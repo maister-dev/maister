@@ -120,3 +120,88 @@ it.each(["resolve_now", "deliver_signal"] as const)(
     }
   },
 );
+
+it("keeps RunWaitCard mounted during Retry after initial failure and disables actions when a refresh fails", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const retryResponse = Promise.withResolvers<Response>();
+  let call = 0;
+
+  const fetchMock = vi.fn(async () => {
+    call += 1;
+    if (call === 1) return new Response(null, { status: 503 });
+    if (call === 2) return retryResponse.promise;
+    return Response.json({
+      id: "wait",
+      status: "open",
+      version: 4,
+      deadline: null,
+      condition: { kind: "signal", label: "release" },
+      allowedActions: ["cancel"],
+      allowedOutcomes: [],
+      allowedSignalOutcomes: [],
+      deliveries: [],
+      nextCursor: null,
+    });
+  });
+
+  document.body.append(host);
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    await act(async () => {
+      root.render(createElement(RunWaitCard, { runId: "run", waitId: "wait" }));
+    });
+    expect(host.querySelector('[data-testid="run-wait-card"]')).not.toBeNull();
+    const retryBtn = [...host.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "retry",
+    )!;
+    expect(retryBtn).toBeDefined();
+
+    // Clicking Retry keeps the card mounted while the retry fetch is in flight.
+    await act(async () => retryBtn.click());
+    expect(host.querySelector('[data-testid="run-wait-card"]')).not.toBeNull();
+    const pendingRetryBtn = [...host.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "retry",
+    )!;
+    expect(pendingRetryBtn.disabled).toBe(true);
+
+    // Resolving Retry loads the snapshot cleanly.
+    await act(async () => {
+      retryResponse.resolve(
+        Response.json({
+          id: "wait",
+          status: "open",
+          version: 4,
+          deadline: null,
+          condition: { kind: "signal", label: "release" },
+          allowedActions: ["cancel"],
+          allowedOutcomes: [],
+          allowedSignalOutcomes: [],
+          deliveries: [],
+          nextCursor: null,
+        }),
+      );
+    });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelector("form")).not.toBeNull();
+
+    // A subsequent failed refresh (e.g. changing waitId -> 503) sets refreshFailed and disables the form select.
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await act(async () => {
+      root.render(
+        createElement(RunWaitCard, { runId: "run", waitId: "wait-2" }),
+      );
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "unavailable",
+    );
+    const selectTrigger = host.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    )!;
+    expect(selectTrigger.disabled).toBe(true);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});

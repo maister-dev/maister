@@ -3,7 +3,8 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchPlacementPolicy } from "./launch-schema";
 
-import { sql } from "drizzle-orm";
+import { sql, eq } from "drizzle-orm";
+import { projects } from "@/lib/db/schema";
 
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { requireAppliedProjectBinding } from "@/lib/execution-host/project-binding-delivery";
@@ -35,8 +36,19 @@ export async function launchSourceHostIds(
   return [...rows.map((row) => row.host_id), ...await eligibleDirectHostIds(db, projectId)];
 }
 
-export async function readLaunchSourceHost(db: Db, projectId: string, hostId: string): Promise<LaunchSourceHost> {
-  if ((await eligibleDirectHostIds(db, projectId)).includes(hostId)) return { hostId, binding: null };
+export async function readLaunchSourceHost(
+  db: Db,
+  projectId: string,
+  hostId: string,
+): Promise<LaunchSourceHost> {
+  if ((await eligibleDirectHostIds(db, projectId)).includes(hostId)) {
+    const [project] = await db
+      .select({ sourceKind: projects.sourceKind })
+      .from(projects)
+      .where(eq(projects.id, projectId));
+    if (project?.sourceKind === "remote") throw sourceUnavailable();
+    return { hostId, binding: null };
+  }
   const lease = await readActiveDeliveryLease(db, hostId);
   if (!lease?.effectiveOperations.includes("resolveWorkspaceRevision")) throw sourceUnavailable();
   try {

@@ -1,4 +1,6 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
+import { managedConfigStatus } from "./managed-config";
 
 import type { ConfigRepositorySnapshot, LocalPackageWitness } from "./types";
 import type { ConfigPersistReason, ConfigStatus } from "./contracts";
@@ -62,7 +64,12 @@ async function optionalConfig(
 export async function inspectRepository(
   project: ProjectRepository,
 ): Promise<RepositoryObservation> {
-  const repo = await realpath(project.repoPath);
+  const repo = await realpath(
+    requireLocalProjectPath(
+      project.repoPath,
+      "project-config-persistence/status",
+    ),
+  );
   const top = (await git(repo, ["rev-parse", "--show-toplevel"])).trim();
   const commonDirectory = await commonGitDirectory(repo);
   const branchResult = await gitResult(repo, [
@@ -262,6 +269,8 @@ export async function currentConfigStatus(
   projectId: string,
 ): Promise<ConfigStatus> {
   const snapshot = await readExportSnapshot(db, projectId);
+  if (snapshot.project.sourceKind === "remote")
+    return managedConfigStatus(db, snapshot);
 
   try {
     const observed = await inspectRepository(snapshot.project);

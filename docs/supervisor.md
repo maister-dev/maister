@@ -1406,7 +1406,7 @@ existing permanent command tombstone and cannot reactivate that command. The
 existing private state directory and Node 24 runtime provide storage and gating;
 no new service, mount, environment variable or port is required.
 
-The file carries a `PRAGMA user_version` (currently 23)
+The file carries a `PRAGMA user_version` (currently 29)
 that gates in-place migrations at open: a version-0 store (inline
 `UNIQUE (run_id, real_path)`, which blocked re-adoption after a release) is
 rebuilt under the partial index with every row kept; a fresh store starts at
@@ -1423,6 +1423,19 @@ is lost, the host mints a new key (unless pinned) — the web registrar then
 retires the idle old row or refuses registration while the old row still owns
 non-terminal runs; fences restart at the first command; handles are
 re-adopted lazily. Cross-host ACP resume is out of scope.
+
+**Version 29 (Implemented, ADR-245 / ADR-246)** installs `non_run_command_receipts`
+and `managed_project_checkouts` (`PROJECT_RECEIPTS_SCHEMA`) alongside
+`workspaces.file_roots` in one forward transaction (upgrading both v28 lineages
+forward to version 29). `workspaces.file_roots` stores the adopted directory and
+optional repository identity so the Supervisor can verify the canonical path,
+device, inode and birth time before and after each file read. Existing handles
+retain their previous state: they can serve text and runtime objects but cannot
+prove the original file roots, so finish the old workload, release its workspace
+and adopt a fresh handle before using file references. The migration never
+derives identity from the path present at upgrade time. Back up the state
+directory before upgrading. Older binaries refuse version 29 with
+`stream_corrupt`.
 
 **Version 23 (Implemented, IDX-12)** adds `session_process_run_idx` on
 `session_process_obligations (run_id, registered_at, command_id)`. The existing
@@ -1715,8 +1728,10 @@ Body validated by `SendPromptRequestSchema` (`stepId` must match
 the body MAY also carry an optional `contentBlocks` array (ACP `text` +
 `resource_link`/`resource` blocks). A `runtime_object` block instead carries an
 opaque object ID: the supervisor verifies its run and assignment epoch, resolves
-the host-private file internally, and forwards only the resulting confined ACP
-resource link. The manager never receives that path. Other ACP blocks are
+the host-private file internally and normally forwards a confined ACP resource
+link. For eligible Scratch images the host sends a bounded native ACP image
+under the [Scratch delivery contract](system-analytics/scratch-input-delivery.md#delivery-and-acceptance-boundaries).
+The manager never receives that path. Other ACP blocks are
 forwarded unchanged after session-bound URI confinement. `prompt` stays the
 plain-text equivalent. (Implemented — ADR-183) A prompt is a `new_work`
 admission, refused `409 PRECONDITION {reason: event_outbox_backpressure,
@@ -1795,6 +1810,50 @@ ordinary runtime object served by the ordinary content route. Raw source paths
 never enter the protocol or the log. Procedure and phases:
 [`system-analytics/execution-data-cutover.md`](system-analytics/execution-data-cutover.md);
 operator runbook: [`deployment.md`](deployment.md#14-stage-b-execution-data-cut-over-upgrade-from-stage-a).
+
+**Multi-window uploads, capability freshness, and `workspace_file_ref` (Implemented — ADR-245 / ADR-246).**
+`GET /capabilities` sets `Vary: x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-execution-host-key`
+and, when capability profile 2 is requested (`x-maister-capability-profile: 2`
+or negotiated `capabilities.profile.v2`), includes `hostKey`, `bootId`,
+`storeId`, `multiWindowUploadV2`, `workspaceFileRefV1`, and (when
+`x-maister-workspace-git-recovery: 1` is sent) `workspaceGitRecovery` alongside the
+validated `structuredAskMediaVersion` / `structuredAskFileRunners` tuple
+(parsed by the shared hand-written TypeScript parser in
+`runtime/structured-ask-capability.ts`; `hostKey`, `bootId`, and `storeId` are
+coupled and required together whenever any profile-2 identity field or flag —
+including `workspaceGitRecovery` — is present). Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` (outside 1–20
+unique `adapter:model` entries) degrades fail-closed with a WARN log and never
+returns HTTP 500; installed workload service templates read it strictly in the
+workload process (`/etc/maister-supervisor/workload.env` on Linux and macOS,
+where starting the workload refreshes the macOS launchd plist; never in the
+connector). Negotiated `delivery.object-upload.multi-window.v2` streams
+outbound uploads up to 25 MiB across sequential ≤8 MiB
+`HostWindowOffer`/`HostWindowAck` windows (`eob2` on WSS, `eot2` on HTTPS) into
+one local workload `PUT /runtime-objects/{id}/content`, returning retryable
+`503 EXECUTOR_UNAVAILABLE` (`runtime_object_upload_interrupted`) and preserving
+`phase = "accepted"` receipts on mid-stream socket truncation for
+restart-from-zero while committing terminal `rejected` on complete-length
+digest mismatch. `DELETE /runtime-objects/{id}` validates the envelope before
+checking object absence so `runtime_object_missing` records a rejected receipt
+for lost-reserve recovery. Negotiated `type: "workspace_file_ref"` prompt blocks
+(`{ type, relativePath, ordinal, name?, mimeType?, description? }`,
+`additionalProperties: false`) resolve workspace-relative `file_path`
+references on the owning supervisor using the native confinement helper
+(`deploy/maister-confined-read.c` with `openat2`/`openat` on Linux/macOS and
+the `read-confined` subcommand in `deploy/windows/` on Windows) into a
+spool-budgeted, pinned turn-bound private read-only view stored in
+`TurnWorkspaceViewStore` under `stateDirReal ?? runtimeRoot` (released per
+session/workspace scope rather than wiping sibling sessions), blocking the
+entire turn with `409 PRECONDITION` (`invalid_file_reference`) and zero ACP
+invocations if any item fails verification. See
+[`system-analytics/scratch-input-delivery.md`](system-analytics/scratch-input-delivery.md).
+
+The production image sets `MAISTER_CONFINED_READ_BIN` to the bundled native
+reader. A source checkout without a configured helper or release manifest
+logs a startup warning when it uses the in-process reader. An invalid configured
+or packaged helper fails closed. The Unix helper confines paths beneath the
+workspace root and rejects symlinks. Operators must control which filesystems
+they mount beneath that root.
 
 ## Limitations on POC
 

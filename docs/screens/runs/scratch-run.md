@@ -55,8 +55,9 @@ it interrupts the current turn (ACP `session/cancel`) while keeping the session
 live; the interrupted turn's end then dispatches any queued message, as any
 turn end does — a queued message cannot be withdrawn. There is no client-side
 queue: queued messages live on the server, so a reload loses nothing, and they
-are dispatched oldest first when the turn ends. While the dialog is `Starting`
-there is no session yet: only Stop is offered. A queued row on a dialog that
+are dispatched oldest first when the turn ends. While the dialog is `Starting`,
+users can draft text. Send and turn Stop stay hidden until the session is ready.
+A queued row on a dialog that
 ended (Review, Done, Abandoned) reads "Not sent". A
 crashed run may expose a recover composer that sends the resume prompt instead
 of a normal message.
@@ -187,6 +188,8 @@ request does not appear beside a newer request on the same run.
 stateDiagram-v2
     [*] --> Starting
     Starting --> Running
+    Starting --> Crashed: preparation or startup fails
+    Starting --> Abandoned: stop or discard after quiescence
     Running --> WaitingForUser
     Running --> NeedsInput
     NeedsInput --> Running: permission or form answered
@@ -202,7 +205,7 @@ stateDiagram-v2
 
 | State | Main focus |
 | --- | --- |
-| `Starting` | Transcript; composer editable for drafting, Stop only (no session to send to yet) |
+| `Starting` | Transcript, startup progress and an editable draft. Send and turn Stop remain hidden until the session is ready. |
 | `Running` | Transcript with latest tool group expanded; composer editable with Send primary (steer or queue) and a secondary Stop button to interrupt the turn |
 | `WaitingForUser` | Transcript plus enabled composer and live slash-command suggestions; while `errorMetadata.cause = host_pressure` a notice above the composer reads `scratch.hostPaused` ("Paused by the execution host — send again when it recovers"; Implemented — ADR-183); after a turn whose prompt was quarantined (`errorMetadata.reason = prompt_terminal_conflict`) an error notice reads `scratch.turnQuarantined` ("The last turn's result could not be stored, so it ended without one. Send a new message to continue.") with the `causeCode` as its diagnostic (Implemented — ADR-184 amendment 2026-09-28). Both notices keep the column's gutter, like the error notice |
 | `NeedsInput` | Pending permission/HITL prompt in the conversation |
@@ -330,10 +333,16 @@ A project Scratch question may show sealed author media and request a file. The 
 
 ## Clipboard image paste & inline previews (Implemented)
 
-`ScratchComposer` supports `Ctrl+V` / `Cmd+V` clipboard screenshot paste, drag-and-drop, and file-picker staging (`PastedImageStrip`, up to 10 files / 25 MiB each / 100 MiB combined), including image-only follow-up turns. `ScratchConversation` renders inline verified image thumbnails backed by `GET /api/scratch-runs/{runId}/attachments/{attachmentId}/preview` with lightbox navigation and `?view=original` downloads. See [Clipboard image paste](../../system-analytics/clipboard-image-paste.md).
+`ScratchComposer` supports `Ctrl+V` / `Cmd+V` clipboard screenshot paste, drag-and-drop, and file-picker staging (`PastedImageStrip`, up to 10 files / 25 MiB each / 100 MiB combined), including image-only follow-up turns. `ScratchConversation` renders inline verified PNG/JPEG image thumbnails for files `<= 8 MiB` backed by `GET /api/scratch-runs/{runId}/attachments/{attachmentId}/preview` (images `> 8 MiB` return `413 preview_too_large` on `view=preview` and render a `?view=original` download link instead) with lightbox navigation and `?view=original` downloads. See [Clipboard image paste](../../system-analytics/clipboard-image-paste.md).
 
 ## Shared Knowledge workspace (Implemented)
 
 A project-visible message or result supports Suggest a project lesson. An owner-private session supports personal suggestions for a selection or completed Run.
 
 [Workspace contract](../../system-analytics/shared-knowledge-workspace.md).
+
+## Pending preparation, busy attachments & recoverable sends (Implemented — ADR-245)
+
+- **Startup progress & blocked startup banner** cover workspace preparation, attachment publication, waiting for a slot, starting a session, and `blocked` (`ScratchPreCreateStage` includes `"blocked"`). A `create_issued` command can still be awaiting acknowledgement while the Run is `Running` and the dialog is `Starting`. When `status === "Starting"` and `preCreateStage === "blocked"` or `errorCode` is set, `ScratchConversation` renders a localized blocked startup notice banner and excludes the blocked startup from the `running` spinner state. Stopping a `Pending` Run uses the inspector’s Stop/Discard action (enabled via `loadWorkbenchGitFacts` selecting `dialog_status` and `pre_create_stage`, and gated on `canAct`) and settles to `Abandoned` after host quiescence; Stop is disabled during an unresolved create handoff (`create_issued` or `claimed_for_create` with an in-flight create).
+- **Follow-up attachments and retries** work while idle and during an active turn (`canAttachMetadata` and `submit()` guard against `sendPending`, reading the latest draft ref and filtering blank attachment rows out of the `requestId` fingerprint). Send requires text, an uploaded file or a repository file reference (`file_path`). The conversation stores issue links (`issue_url`) and notes (`text_note`) as context alongside those inputs. Each draft keeps its `requestId` (generated via `requestUuid()`) until the draft changes or the send succeeds.
+- **Localized allowlisted feedback:** `GET /api/scratch-runs/{runId}` never exposes raw `scratch.errorMessage`; `dialog.ts` and `ScratchConversation` map allowlisted error reasons to localized EN/RU copy and clear next actions within existing `CLIENT_NAMESPACES`, never surfacing raw filenames, paths, hashes, or generic `"errorGeneric"` for recognized reasons. See [Scratch input delivery](../../system-analytics/scratch-input-delivery.md).

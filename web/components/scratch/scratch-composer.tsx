@@ -6,6 +6,7 @@ import type {
   AttachmentKind,
   ComposerAttachment,
   ScratchDialogStatus,
+  ScratchPreCreateStage,
 } from "@/lib/scratch-runs/dialog";
 import type { QuickReply } from "@/lib/scratch-runs/transcript";
 import type { ReactElement } from "react";
@@ -32,7 +33,17 @@ import {
   canRecover,
   canSend,
   canSendWhileBusy,
+  hasScratchFileReference,
+  pendingStartupStage,
+  requestUuid,
+  stableScratchFilesFingerprint,
 } from "@/lib/scratch-runs/dialog";
+
+const SCRATCH_STRIP_LIMITS = {
+  maxFiles: SCRATCH_FILE_LIMITS.maxFiles,
+  maxFileMiB: SCRATCH_FILE_LIMITS.maxFileBytes / (1024 * 1024),
+  maxTotalMiB: SCRATCH_FILE_LIMITS.maxTotalBytes / (1024 * 1024),
+} as const;
 
 const inputBase =
   "min-w-0 max-w-full w-full rounded-lg border border-line bg-paper px-3.5 py-3 font-mono text-[13px] leading-[1.35] text-ink outline-none transition focus:border-amber focus:shadow-[0_0_0_3px_var(--amber-soft)] placeholder:text-mute";
@@ -49,6 +60,8 @@ export interface ScratchComposerProps {
   // `runs.status`: Recover also requires the RUN to be `Crashed` (a budget-
   // `Failed` run keeps a `Crashed` dialog and is not recoverable).
   runStatus: string | null | undefined;
+  preCreateStage?: ScratchPreCreateStage | null;
+  startupBlocked?: boolean;
   pending: boolean;
   quickReplies: QuickReply[];
   agent?: AdapterId;
@@ -75,6 +88,7 @@ export interface ScratchComposerProps {
     content: string;
     attachments: ComposerAttachment[];
     files: File[];
+    requestId?: string;
   }) => Promise<boolean>;
   onRecover: (prompt: string) => Promise<boolean>;
   // Interrupt the agent's in-flight turn (session/cancel). Returns true when the
@@ -90,6 +104,8 @@ export function ScratchComposer({
   runId,
   status,
   runStatus,
+  preCreateStage = null,
+  startupBlocked = false,
   pending,
   quickReplies,
   agent = "claude",
@@ -117,10 +133,21 @@ export function ScratchComposer({
   >([]);
   const [interrupting, setInterrupting] = useState(false);
 
-  const agentBusy = status === "Running" || status === "Starting";
+  const startupStage = pendingStartupStage({
+    runStatus,
+    dialogStatus: status,
+    preCreateStage,
+    errorCode: startupBlocked ? "blocked" : null,
+  });
+  const preSessionPending = startupStage !== null;
+  const agentBusy = status === "Running" && !preSessionPending;
   const sendsWhileBusy =
-    canSendWhileBusy(status) && sendWhileBusy && disabledReason === null;
+    !preSessionPending &&
+    canSendWhileBusy(status) &&
+    sendWhileBusy &&
+    disabledReason === null;
   const canUseComposer =
+    !preSessionPending &&
     canCompose(status, runStatus) &&
     disabledReason === null &&
     (recoverEnabled || !canRecover(status, runStatus));
@@ -130,6 +157,12 @@ export function ScratchComposer({
   const sendPending = pending && !sendsWhileBusy;
   const canAttachFiles =
     filesEnabled &&
+    disabledReason === null &&
+    !recovering &&
+    !sendPending &&
+    (canSend(status) || sendsWhileBusy);
+  const canAttachMetadata =
+    attachmentsEnabled &&
     disabledReason === null &&
     !recovering &&
     !sendPending &&
@@ -145,6 +178,9 @@ export function ScratchComposer({
     attachments: [],
     files: [],
   });
+  // ADR-245 T29: track per-fingerprint retry requestId UUIDs so unchanged
+  // retries reuse the exact same key without clobbering overlapping busy sends.
+  const retryRequestsRef = useRef<Map<string, string>>(new Map());
 
   useLayoutEffect(() => {
     draftRef.current = {
@@ -185,10 +221,14 @@ export function ScratchComposer({
     [filePaste],
   );
 
-  // The editor stays editable while the agent is busy so the user can write
-  // the next message instead of waiting for the turn.
+  // The editor stays editable while the agent is busy or starting up (except
+  // when startup is blocked and can only be stopped or discarded).
   const composerEditable =
-    disabledReason === null && (canUseComposer || agentBusy);
+    disabledReason === null &&
+    (canUseComposer ||
+      agentBusy ||
+      (startupStage !== null && startupStage !== "blocked"));
+
   async function attachCapture(file: File, receipt: string): Promise<void> {
     if (!canAttachFiles) return;
     const accepted = await filePaste.addFiles([file], "picker");
@@ -201,20 +241,24 @@ export function ScratchComposer({
   const showStop = agentBusy && !!onInterrupt;
   const hasMessagePayload = recovering
     ? !!content.trim()
-    : !!content.trim() || composerFiles.length > 0;
+    : !!content.trim() ||
+      composerFiles.length > 0 ||
+      hasScratchFileReference(composerAttachments);
   const canSubmitMessage =
     hasMessagePayload && (canUseComposer || sendsWhileBusy);
   const placeholder = disabledReason
     ? disabledReason
-    : canSend(status)
-      ? t("messagePlaceholder")
-      : sendsWhileBusy
-        ? t("draftWhileBusy")
-        : agentBusy
-          ? t("agentBusy")
-          : canRecover(status, runStatus) && recoverEnabled
-            ? t("recoverPlaceholder")
-            : t("messageDisabled");
+    : startupStage !== null
+      ? t(`startupStage.${startupStage}`)
+      : canSend(status)
+        ? t("messagePlaceholder")
+        : sendsWhileBusy
+          ? t("draftWhileBusy")
+          : agentBusy
+            ? t("agentBusy")
+            : canRecover(status, runStatus) && recoverEnabled
+              ? t("recoverPlaceholder")
+              : t("messageDisabled");
 
   async function handleStop(): Promise<void> {
     if (!onInterrupt || interrupting) return;
@@ -243,11 +287,18 @@ export function ScratchComposer({
   }
 
   async function submit(): Promise<void> {
-    const trimmed = content.trim();
+    if (sendPending) return;
+    const currentDraft = draftRef.current;
+    const trimmed = currentDraft.content.trim();
+    const hasPayload = recovering
+      ? !!trimmed
+      : !!trimmed ||
+        currentDraft.files.length > 0 ||
+        hasScratchFileReference(currentDraft.attachments);
 
-    if (!canSubmitMessage) return;
+    if (!hasPayload || !(canUseComposer || sendsWhileBusy)) return;
 
-    if (canRecover(status, runStatus)) {
+    if (recovering) {
       if (!trimmed) return;
       const draft = clearDraft();
 
@@ -259,17 +310,46 @@ export function ScratchComposer({
     // Attachment normalization (trim, label-coalesce, drop empties) lives once
     // in the conversation's sendMessage; the composer passes its raw draft.
     const draft = clearDraft();
+    const normalizedAttachments = draft.attachments
+      .map((item) => ({
+        kind: item.kind,
+        label: item.label.trim(),
+        value: item.value.trim(),
+      }))
+      .filter((item) => item.value.length > 0);
+    const fingerprint = JSON.stringify({
+      content: trimmed,
+      attachments: normalizedAttachments,
+      files: stableScratchFilesFingerprint(draft.files),
+    });
+    const existingRequestId = retryRequestsRef.current.get(fingerprint);
+    const requestId = existingRequestId ?? requestUuid();
+
+    if (!existingRequestId) {
+      if (retryRequestsRef.current.size >= 32) {
+        const oldest = retryRequestsRef.current.keys().next().value;
+        if (oldest !== undefined) retryRequestsRef.current.delete(oldest);
+      }
+      retryRequestsRef.current.set(fingerprint, requestId);
+    }
     const sent = await onSend({
       content: trimmed,
       attachments: draft.attachments,
       files: draft.files,
+      requestId,
     });
 
-    if (!sent) restoreDraftIfUntouched(draft);
+    if (sent) {
+      if (retryRequestsRef.current.get(fingerprint) === requestId) {
+        retryRequestsRef.current.delete(fingerprint);
+      }
+    } else {
+      restoreDraftIfUntouched(draft);
+    }
   }
 
   const hasClusterContent =
-    (attachmentsEnabled && canSend(status)) || filesEnabled || agentBusy;
+    canAttachMetadata || filesEnabled || agentBusy || startupStage !== null;
   const attachmentCluster = (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       {filesEnabled ? (
@@ -280,7 +360,7 @@ export function ScratchComposer({
           onFiles={(picked) => void filePaste.addFiles(picked, "picker")}
         />
       ) : null}
-      {attachmentsEnabled && canSend(status) ? (
+      {canAttachMetadata ? (
         <Button
           size="sm"
           type="button"
@@ -295,7 +375,29 @@ export function ScratchComposer({
           + {t("attachment")}
         </Button>
       ) : null}
-      {agentBusy ? (
+      {startupStage !== null ? (
+        <div
+          className={
+            startupStage === "blocked"
+              ? "flex min-w-0 items-center gap-2 rounded-full border border-danger/40 bg-danger-soft px-3 py-1.5 font-mono text-[11px] text-danger"
+              : "flex min-w-0 items-center gap-2 rounded-full border border-amber-line bg-amber-soft px-3 py-1.5 font-mono text-[11px] text-ink-2"
+          }
+          data-testid="scratch-startup-stage"
+          role={startupStage === "blocked" ? "alert" : "status"}
+        >
+          {startupStage !== "blocked" ? (
+            <span
+              aria-hidden="true"
+              className="h-3 w-3 rounded-full border-2 border-amber/30 border-t-amber motion-safe:animate-spin"
+            />
+          ) : (
+            <span aria-hidden="true" className="font-bold">
+              !
+            </span>
+          )}
+          <span className="truncate">{t(`startupStage.${startupStage}`)}</span>
+        </div>
+      ) : agentBusy ? (
         <div
           className="flex min-w-0 items-center gap-2 rounded-full border border-amber-line bg-amber-soft px-3 py-1.5 font-mono text-[11px] text-ink-2"
           data-testid="scratch-agent-busy"
@@ -342,7 +444,8 @@ export function ScratchComposer({
     </Button>
   );
   // Busy: Send stays primary where the run accepts it, Stop beside it.
-  const primaryButton = !showStop ? (
+  // Pre-session Pending: hide both Send and in-turn Stop until a session exists.
+  const primaryButton = preSessionPending ? null : !showStop ? (
     sendButton
   ) : sendsWhileBusy ? (
     <div className="flex items-center gap-2">
@@ -410,6 +513,7 @@ export function ScratchComposer({
             <Button
               key={`${index}-${reply.value}`}
               className="h-auto justify-start whitespace-normal text-left w-full"
+              disabled={sendPending}
               size="sm"
               type="button"
               variant="secondary"
@@ -501,7 +605,7 @@ export function ScratchComposer({
           disabled={!canAttachFiles}
           errorReason={filePaste.errorReason}
           files={composerFiles}
-          limits={{ maxFiles: 10, maxFileMiB: 25, maxTotalMiB: 100 }}
+          limits={SCRATCH_STRIP_LIMITS}
           previews={filePaste.previews}
           onDismissError={filePaste.clearError}
           onRemove={filePaste.removeFile}
@@ -528,19 +632,21 @@ export function ScratchComposer({
     </form>
   );
 
-  return <>
-    {showLivePreview && runId && !compact && attachmentsEnabled ? (
-      <LivePreviewPanel
-        runId={runId}
-        onAttachCapture={
-          canAttachFiles
-            ? (file, receipt) => {
-                void attachCapture(file, receipt);
-              }
-            : undefined
-        }
-      />
-    ) : null}
-    {form}
-  </>;
+  return (
+    <>
+      {showLivePreview && runId && !compact && attachmentsEnabled ? (
+        <LivePreviewPanel
+          runId={runId}
+          onAttachCapture={
+            canAttachFiles
+              ? (file, receipt) => {
+                  void attachCapture(file, receipt);
+                }
+              : undefined
+          }
+        />
+      ) : null}
+      {form}
+    </>
+  );
 }

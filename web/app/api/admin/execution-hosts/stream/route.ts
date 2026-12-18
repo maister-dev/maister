@@ -1,5 +1,6 @@
 import pino from "pino";
 
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { privateErrorResponse } from "@/lib/api/private-json";
 import { hasActiveGlobalRoleById, requireGlobalRole } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
@@ -21,7 +22,7 @@ export async function GET(request: Request): Promise<Response> {
     const initial = await readInventoryInvalidation(db);
     const cursor = request.headers.get("last-event-id");
     const close = new AbortController();
-    const signal = AbortSignal.any([request.signal, close.signal]);
+    const signal = streamAbortSignal(request.signal, close.signal);
     const body = new ReadableStream<Uint8Array>({
       async start(controller) {
         const enqueue = (value: string): void => controller.enqueue(encoder.encode(value));

@@ -187,7 +187,8 @@ test("E2E-UIB-04 W09/W10 exposes the server's wait controls in a localized run d
     await expect(card.getByRole("alert")).toHaveText(
       "Ожидание изменилось. Проверьте данные и повторите действие.",
     );
-    await (await refreshed).finished();
+    const latest = await (await refreshed).json();
+    await expect(submitAction).toBeEnabled();
 
     const submitted = page.waitForResponse(
       (response) =>
@@ -199,6 +200,7 @@ test("E2E-UIB-04 W09/W10 exposes the server's wait controls in a localized run d
     await dialog.getByRole("button", { name: "Отменить ожидание" }).click();
     expect((await submitted).status()).toBe(200);
     expect(actionRequests).toHaveLength(2);
+    expect(JSON.parse(actionRequests[1]).expectedVersion).toBe(latest.version);
     await expect(card.getByText("Исход: cancelled")).toBeVisible();
     await expect(
       graph.getByText("Ожидание: build", { exact: true }),

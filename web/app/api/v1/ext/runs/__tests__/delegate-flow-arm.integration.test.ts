@@ -57,26 +57,10 @@ let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
-vi.mock("@/lib/scheduler/start-allocated-run", () => ({
-  startAllocatedRun: async () => ({ started: false, queuePosition: 1 }),
-}));
-// The scheduler is stubbed so no agent/flow session is ever spawned: the run row
-// stays a stable `Pending` with every delegation column set at INSERT, which is
-// what these cases are about. The one case that needs real admission behaviour
-// drives `promoteNextPending` explicitly through the unmocked import.
 vi.mock(
   import("@/lib/scheduler/start-allocated-run"),
   () => import("@/test-support/queued-allocated-run"),
 );
-vi.mock("@/lib/scheduler", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/scheduler")>();
-
-  return {
-    ...actual,
-    tryStartRun: vi.fn(async () => ({ started: false, queuePosition: 1 })),
-    promoteNextPending: vi.fn(async () => null),
-  };
-});
 // ADR-166 (strict): the wire client no longer exports a bare `deleteSession`;
 // the fake host's `session.delete` is routed to this spy instead.
 const deleteSessionSpy = vi.hoisted(() =>
@@ -156,6 +140,16 @@ let secret: string;
 let flowId: string;
 
 beforeEach(async () => {
+  // Observe the same scheduler exports as the cascade, including circular imports.
+  const scheduler = await import("@/lib/scheduler");
+
+  vi.spyOn(scheduler, "tryStartRun").mockResolvedValue({
+    started: false,
+    queuePosition: 1,
+  });
+  vi.spyOn(scheduler, "promoteNextPending").mockResolvedValue({
+    promotedRunId: null,
+  });
   ctx = await resetDelegationFixture({
     pool,
     db,
@@ -1488,10 +1482,7 @@ describe("run_delegate flow arm — failure and crash windows (ADR-163 REQ-21)",
     // whichever pool it did not name.
     const pools = vi
       .mocked(scheduler.promoteNextPending)
-      .mock.calls.map(
-        (call) => (call[0] as { pool?: string } | undefined)?.pool,
-      )
-      .filter(Boolean)
+      .mock.calls.map(([options]) => options?.pool)
       .sort();
 
     expect(pools).toEqual(["agent", "flow"]);

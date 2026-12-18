@@ -50,6 +50,8 @@ import { OUTPUT_COORDINATOR_ENGINE_MIN } from "@/lib/config.schema";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import type { Db as ProjectDb } from "@/lib/execution-host/db";
+import { queueHostFlowProjections } from "@/lib/project-dependencies/host-flow-projections";
 import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 import { manifestDigest } from "@/lib/flows/digest";
 import {
@@ -138,7 +140,7 @@ export type InstallFlowPluginArgs = {
     linkPath: string;
     target: string;
   }) => Promise<void>;
-  workspaceRoot?: string;
+  workspaceRoot?: string | null;
   roleRefs?: readonly string[];
   // Project capability registry (block + capability_imports), built by the
   // register flow via buildCapabilityRefIds(cfg). When supplied, the manifest
@@ -171,7 +173,7 @@ export type InstallResult = {
   // The immutable `flow_revisions` row id this install resolved/created.
   revisionId: string;
   installedPath: string;
-  symlinkPath: string;
+  symlinkPath: string | null;
   manifest: FlowYamlV1;
   // Resolved revision: git SHA (40 hex) or the local manifest-digest prefix.
   revision: string;
@@ -1153,8 +1155,14 @@ async function installFlowPluginImpl(
 ): Promise<InstallResult> {
   const { source, version, projectId, projectSlug, flowId, roleRefs, signal } =
     args;
-  const workspaceRoot = args.workspaceRoot ?? process.cwd();
-  const db = args.db ?? getDb();
+  const db: ProjectDb = args.db ?? getDb();
+  const [owner] = await db
+    .select({ repoPath: schemaModule.projects.repoPath })
+    .from(schemaModule.projects)
+    .where(eq(schemaModule.projects.id, projectId));
+  if (!owner) throw new MaisterError("PRECONDITION", "Flow project not found");
+  const workspaceRoot =
+    owner.repoPath === null ? null : (args.workspaceRoot ?? owner.repoPath);
 
   const rev =
     args.preparedRevision ??
@@ -1230,39 +1238,51 @@ async function installFlowPluginImpl(
   }
 
   // The project symlink tracks the enabled revision's cache directory.
-  const symlinkPath = projectFlowSymlinkPath(
-    workspaceRoot,
-    projectSlug,
-    flowId,
-  );
-
-  // Package attachment materializes the project-level `.maister/` flow link
-  // before any run exists. Prime the same repo-local excludes used by run
-  // materialization so attaching a package never dirties the consumer repo.
-  if (args.projectLink) {
-    await args.projectLink({
-      workspaceRoot,
-      linkPath: symlinkPath,
-      target: rev.installedPath,
-    });
-  } else {
-    await ensureWorktreeGitExclude(workspaceRoot);
-    await ensureSymlink({ target: rev.installedPath, linkPath: symlinkPath });
+  const symlinkPath =
+    workspaceRoot === null
+      ? null
+      : projectFlowSymlinkPath(workspaceRoot, projectSlug, flowId);
+  if (workspaceRoot !== null && symlinkPath !== null) {
+    if (args.projectLink)
+      await args.projectLink({
+        workspaceRoot,
+        linkPath: symlinkPath,
+        target: rev.installedPath,
+      });
+    else {
+      await ensureWorktreeGitExclude(workspaceRoot);
+      await ensureSymlink({ target: rev.installedPath, linkPath: symlinkPath });
+    }
   }
 
-  const flowRowId = await upsertFlowEnablementRow({
-    db,
-    projectId,
-    flowId,
-    source,
-    version,
-    resolvedRevision: rev.resolvedRevision,
-    installedPath: rev.installedPath,
-    manifest: rev.manifest,
-    enabledRevisionId: rev.revisionId,
-    trustStatus,
-    enablementState,
-  });
+  const write = (db: ProjectDb) =>
+    upsertFlowEnablementRow({
+      db,
+      projectId,
+      flowId,
+      source,
+      version,
+      resolvedRevision: rev.resolvedRevision,
+      installedPath: rev.installedPath,
+      manifest: rev.manifest,
+      enabledRevisionId: rev.revisionId,
+      trustStatus,
+      enablementState,
+    });
+
+  const flowRowId =
+    workspaceRoot === null && !args.projectLink
+      ? await db.transaction(async (tx) => {
+          await tx
+            .select({ id: schemaModule.projects.id })
+            .from(schemaModule.projects)
+            .where(eq(schemaModule.projects.id, projectId))
+            .for("update");
+          const id = await write(tx);
+          await queueHostFlowProjections(tx, randomUUID(), projectId, [flowId]);
+          return id;
+        })
+      : await write(db);
 
   log.info(
     {

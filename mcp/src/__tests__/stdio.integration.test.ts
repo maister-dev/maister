@@ -64,6 +64,8 @@ describe("MCP stdio wire contract", () => {
     identity: Readonly<{
       token: string;
       toolset?: string;
+      askHumanOrigin?: string;
+      askHumanVersion?: string;
       installationScopes?: readonly string[];
     }>,
   ): Promise<Client> {
@@ -1104,6 +1106,63 @@ describe("MCP stdio wire contract", () => {
         }),
       },
     ]);
+  });
+
+  it("routes Scratch questions exclusively through the scoped endpoint", async () => {
+    const scratch = await connectClient({
+      token: "mai_scratch_wire",
+      toolset: "scratch-ask",
+      askHumanVersion: "2",
+    });
+    const body = { requestKey: "review", question: "Which task?", schema: r1Ask };
+
+    try {
+      const { tools } = await scratch.listTools();
+
+      expect(tools.map(({ name }) => name)).toEqual(["ask_human"]);
+      expect(tools[0].inputSchema.required).toContain("requestKey");
+      await scratch.callTool({ name: "ask_human", arguments: body });
+      expect(requests.at(-1)).toMatchObject({
+        method: "POST",
+        url: "/api/v1/ext/scratch/human-asks",
+        authorization: "Bearer mai_scratch_wire",
+        body,
+      });
+    } finally {
+      await closeClient(scratch);
+    }
+  });
+
+  it.each([
+    ["scratch-ask", "flow-node"],
+    ["vault", "scratch"],
+    ["flow-node", "scratch"],
+    ["project-run", "scratch"],
+  ])("refuses forged ask_human origin on %s/%s before REST", async (toolset, askHumanOrigin) => {
+    const forged = await connectClient({
+      token: "mai_invalid_origin_wire",
+      toolset,
+      askHumanOrigin,
+      askHumanVersion: "2",
+    });
+    const count = requests.length;
+
+    try {
+      const { tools } = await forged.listTools();
+      const result = await forged.callTool({
+        name: "ask_human",
+        arguments: { slug: "demo", taskId: "task-1", question: "Which task?", schema: r1Ask },
+      });
+
+      expect(requests).toHaveLength(count);
+      expect(tools.map(({ name }) => name)).not.toContain("ask_human");
+      expect(result).toMatchObject({
+        isError: true,
+        content: [{ type: "text", text: "Tool ask_human not found" }],
+      });
+    } finally {
+      await closeClient(forged);
+    }
   });
 
   it("preserves actionable Human-ask schema diagnostics through callTool", async () => {

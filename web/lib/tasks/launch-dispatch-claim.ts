@@ -1,5 +1,7 @@
 import "server-only";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
+
 import type { Db } from "@/lib/execution-host/db";
 import type {
   TaskLaunchPreparationIdentity,
@@ -164,7 +166,10 @@ export async function claimTaskLaunchIntent(
     .where(eq(projects.id, initial.projectId));
 
   if (!project) throw launchRefusal("launch_task_missing", "PRECONDITION");
-  const parentRepoPath = path.resolve(project.repoPath);
+  const localParent = () =>
+    path.resolve(
+      requireLocalProjectPath(project.repoPath, "tasks/launch-dispatch-claim"),
+    );
 
   return db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
@@ -337,6 +342,8 @@ export async function claimTaskLaunchIntent(
             .returning({ n: tasks.attemptNumber });
       const attemptNumber = fixed?.taskAttemptNumber ?? allocated?.[0]?.n;
 
+      if (project.sourceKind === "remote" && (!executionHostId || fixed))
+        throw launchRefusal("launch_target_unsupported", "PRECONDITION");
       if (
         !attemptNumber ||
         (fixed &&
@@ -364,8 +371,6 @@ export async function claimTaskLaunchIntent(
           "PRECONDITION",
         );
       const runId = fixed?.runId ?? triggerReservation?.runId ?? randomUUID();
-      const worktreePath =
-        fixed?.worktreePath ?? path.join(worktreesRoot(), project.slug, runId);
 
       const common = {
         runId,
@@ -435,6 +440,8 @@ export async function claimTaskLaunchIntent(
             ]),
           };
         } else {
+          const parentRepoPath =
+            settings.workspace === "none" ? null : localParent();
           const runtimePath = agentWorkdirPath(project.slug, runId);
           const sharedPath = sharedRootRunId
             ? sharedAgentWorktreePath(project.slug, sharedRootRunId)
@@ -460,17 +467,16 @@ export async function claimTaskLaunchIntent(
             settings.workspace === "repo_read"
               ? settings.agentSnapshot.workspaceRef
                 ? agentReadOnlyWorkdirPath(project.slug, runId)
-                : parentRepoPath
+                : localParent()
               : (sharedPath ?? runtimePath);
-          const repoScope =
-            settings.workspace === "none" ? runtimeRoot() : parentRepoPath;
+          const repoScope = parentRepoPath ?? runtimeRoot();
 
           identity = {
             ...common,
             version: 2,
             kind: "agent",
             workspace: settings.workspace,
-            parentRepoPath: settings.workspace === "none" ? null : parentRepoPath,
+            parentRepoPath,
             worktreePath: resourcePath,
             runtimePath,
             branch,
@@ -498,6 +504,10 @@ export async function claimTaskLaunchIntent(
           ]),
         };
       } else {
+        const parentRepoPath = localParent();
+        const worktreePath =
+          fixed?.worktreePath ??
+          path.join(worktreesRoot(), project.slug, runId);
         identity = {
           ...common,
           version: 1,

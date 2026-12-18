@@ -14,6 +14,7 @@ import { and, eq, gt, inArray, isNull, lte, ne, notExists, or, sql } from "drizz
 import pino from "pino";
 import { z } from "zod";
 
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
 
 import {
@@ -732,7 +733,7 @@ async function readReservedUpload(
   if (parseObjectDigest(request.headers.get("content-digest")) !== sha256)
     uploadIntegrityConflict();
   const deadline = AbortSignal.timeout(bodyDeadlineMs);
-  const signal = AbortSignal.any([request.signal, deadline]);
+  const signal = streamAbortSignal(request.signal, deadline);
   signal.throwIfAborted();
   const reader = request.body.getReader();
   const abort = () => {

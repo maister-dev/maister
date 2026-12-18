@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
+import { RemoteRegistration, type RemoteOptions } from "./remote-registration";
 import { Tabs } from "@/components/navigation/tabs";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
@@ -36,7 +37,7 @@ const REASON_KEY: Record<string, string> = {
 };
 
 type GitStatus = "remote" | "no-remote" | "initialized";
-type Mode = "clone" | "existing" | "new";
+type Mode = "clone" | "existing" | "new" | "remote";
 
 // Mirror the server's task-key derivation (deriveTaskKey) for the live preview,
 // emitting "" for empty input so we never prefill a key with nothing to derive.
@@ -118,11 +119,15 @@ export function CloneErrorBlock({
   );
 }
 
-export function NewProjectForm(): ReactElement {
+export function NewProjectForm({
+  remote,
+}: {
+  remote?: RemoteOptions;
+}): ReactElement {
   const t = useTranslations("projects");
   const router = useRouter();
 
-  const [mode, setMode] = useState<Mode>("clone");
+  const [mode, setMode] = useState<Mode>(remote?.intent ? "remote" : "clone");
   const [repoUrl, setRepoUrl] = useState("");
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");
@@ -203,12 +208,12 @@ export function NewProjectForm(): ReactElement {
   // entered. Host SSH keys / credential helper are the recommended path.
   const urlHasCreds = /:\/\/[^/@\s]+:[^/@\s]+@/.test(repoUrl);
 
+  const showRemoteTab = Boolean(
+    remote && (remote.hosts.length > 0 || Boolean(remote.intent)),
+  );
+
   return (
-    <form
-      aria-busy={pending}
-      className="flex flex-col gap-3.5"
-      onSubmit={handleSubmit}
-    >
+    <div className="flex flex-col gap-3.5">
       <Tabs
         activeKey={mode}
         ariaLabel={t("modeLabel")}
@@ -216,122 +221,140 @@ export function NewProjectForm(): ReactElement {
           { key: "clone", label: t("modeClone") },
           { key: "existing", label: t("modeExisting") },
           { key: "new", label: t("modeNew") },
+          ...(showRemoteTab
+            ? [{ key: "remote", label: t("remote.mode") }]
+            : []),
         ]}
         layout="fill"
         mode="radio"
         tone="sans"
-        onSelect={(key) => setMode(key as "clone" | "existing" | "new")}
+        onSelect={(key) => setMode(key as Mode)}
       />
 
-      {mode === "clone" ? (
-        <div className="flex flex-col gap-1.5">
+      {mode === "remote" && showRemoteTab && remote ? (
+        <RemoteRegistration {...remote} />
+      ) : (
+        <form
+          aria-busy={pending}
+          className="flex flex-col gap-3.5"
+          onSubmit={handleSubmit}
+        >
+          {mode === "clone" ? (
+            <div className="flex flex-col gap-1.5">
+              <TextField
+                autoComplete="off"
+                id="np-url"
+                label={t("urlLabel")}
+                name="repoUrl"
+                placeholder={t("urlPlaceholder")}
+                spellCheck={false}
+                type="text"
+                value={repoUrl}
+                onChange={(url) => {
+                  setRepoUrl(url);
+
+                  const derived = deriveRepoNameSafe(url) ?? "";
+                  const effectiveName = nameDirty ? name : derived;
+
+                  if (!nameDirty) setName(derived);
+                  if (!taskKeyDirty) setTaskKey(previewKey(effectiveName));
+                }}
+              />
+              {urlHasCreds ? (
+                <p
+                  className="text-[11.5px] leading-[1.5] text-amber"
+                  role="alert"
+                >
+                  {t("warnUrlCreds")}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {mode === "clone" && /^https?:\/\//i.test(repoUrl) ? (
+            <TextField
+              autoComplete="off"
+              description={t("tokenHint")}
+              id="np-token"
+              label={t("tokenLabel")}
+              name="token"
+              placeholder={t("tokenPlaceholder")}
+              spellCheck={false}
+              type="password"
+              value={token}
+              onChange={setToken}
+            />
+          ) : null}
+
           <TextField
             autoComplete="off"
-            id="np-url"
-            label={t("urlLabel")}
-            name="repoUrl"
-            placeholder={t("urlPlaceholder")}
+            id="np-name"
+            label={t("nameLabel")}
+            name="name"
+            placeholder={t("namePlaceholder")}
             spellCheck={false}
             type="text"
-            value={repoUrl}
-            onChange={(url) => {
-              setRepoUrl(url);
-
-              const derived = deriveRepoNameSafe(url) ?? "";
-              const effectiveName = nameDirty ? name : derived;
-
-              if (!nameDirty) setName(derived);
-              if (!taskKeyDirty) setTaskKey(previewKey(effectiveName));
+            value={name}
+            onChange={(v) => {
+              setName(v);
+              setNameDirty(true);
+              if (!taskKeyDirty) setTaskKey(previewKey(v));
             }}
           />
-          {urlHasCreds ? (
-            <p className="text-[11.5px] leading-[1.5] text-amber" role="alert">
-              {t("warnUrlCreds")}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
 
-      {mode === "clone" && /^https?:\/\//i.test(repoUrl) ? (
-        <TextField
-          autoComplete="off"
-          description={t("tokenHint")}
-          id="np-token"
-          label={t("tokenLabel")}
-          name="token"
-          placeholder={t("tokenPlaceholder")}
-          spellCheck={false}
-          type="password"
-          value={token}
-          onChange={setToken}
-        />
-      ) : null}
+          <TextField
+            autoComplete="off"
+            id="np-target"
+            label={t("locationLabel")}
+            name="target"
+            placeholder={t("locationPlaceholder")}
+            spellCheck={false}
+            type="text"
+            value={target}
+            onChange={setTarget}
+          />
 
-      <TextField
-        autoComplete="off"
-        id="np-name"
-        label={t("nameLabel")}
-        name="name"
-        placeholder={t("namePlaceholder")}
-        spellCheck={false}
-        type="text"
-        value={name}
-        onChange={(v) => {
-          setName(v);
-          setNameDirty(true);
-          if (!taskKeyDirty) setTaskKey(previewKey(v));
-        }}
-      />
+          <TextField
+            autoComplete="off"
+            errorMessage={taskKeyInvalid ? t("taskKeyFormatHint") : null}
+            id="np-task-key"
+            label={t("taskKeyLabel")}
+            name="taskKey"
+            placeholder={t("taskKeyPlaceholder")}
+            spellCheck={false}
+            type="text"
+            value={taskKey}
+            onChange={(next) => {
+              setTaskKeyDirty(true);
+              setTaskKey(next.toUpperCase().replace(/[^A-Z0-9]/g, ""));
+            }}
+          />
 
-      <TextField
-        autoComplete="off"
-        id="np-target"
-        label={t("locationLabel")}
-        name="target"
-        placeholder={t("locationPlaceholder")}
-        spellCheck={false}
-        type="text"
-        value={target}
-        onChange={setTarget}
-      />
+          <p className="text-[11.5px] leading-[1.5] text-mute">
+            {t("sourceHint")}
+          </p>
 
-      <TextField
-        autoComplete="off"
-        errorMessage={taskKeyInvalid ? t("taskKeyFormatHint") : null}
-        id="np-task-key"
-        label={t("taskKeyLabel")}
-        name="taskKey"
-        placeholder={t("taskKeyPlaceholder")}
-        spellCheck={false}
-        type="text"
-        value={taskKey}
-        onChange={(next) => {
-          setTaskKeyDirty(true);
-          setTaskKey(next.toUpperCase().replace(/[^A-Z0-9]/g, ""));
-        }}
-      />
+          <CloneErrorBlock
+            cloneDetail={cloneDetail}
+            cloneReason={cloneReason}
+            errorCode={errorCode}
+            repoUrl={repoUrl}
+            serverMessage={serverMessage}
+          />
 
-      <p className="text-[11.5px] leading-[1.5] text-mute">{t("sourceHint")}</p>
-
-      <CloneErrorBlock
-        cloneDetail={cloneDetail}
-        cloneReason={cloneReason}
-        errorCode={errorCode}
-        repoUrl={repoUrl}
-        serverMessage={serverMessage}
-      />
-
-      <Button
-        fullWidth
-        className="mt-2"
-        disabled={pending || !canSubmit}
-        size="lg"
-        type="submit"
-        variant="primary"
-      >
-        {pending ? t("registering") : t("register")}
-        <ArrowRightIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
-      </Button>
-    </form>
+          <Button
+            fullWidth
+            className="mt-2"
+            disabled={pending || !canSubmit}
+            size="lg"
+            type="submit"
+            variant="primary"
+          >
+            {pending ? t("registering") : t("register")}
+            <ArrowRightIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
+          </Button>
+        </form>
+      )}
+    </div>
   );
 }

@@ -1,5 +1,7 @@
 import "server-only";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
+
 import type { PoolCapFence } from "@/lib/scheduler";
 import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-launch-authority";
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
@@ -13,7 +15,6 @@ import type { FlowDelegationSnapshotInput } from "@/lib/flows/delegatable-flow";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { AcceptedTaskLaunchExecution } from "@/lib/tasks/launch-execution";
 import type {
-  RunnerCatalogEntry,
   RunSessionResolution,
 } from "@/lib/acp-runners/resolve";
 
@@ -81,6 +82,7 @@ import {
   loadAddressedRunnerCatalog,
   loadFlowRunnerBindings,
   loadRunnerCatalog,
+  runnerCatalogEntry,
 } from "@/lib/acp-runners/catalog";
 import { inspectFlowRunners } from "@/lib/acp-runners/flow-preflight";
 import {
@@ -122,6 +124,7 @@ import { loadProjectMcpBindings } from "@/lib/mcp/binding-service";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { resolveFlowExportContract } from "@/lib/run-results/flow-export";
 import { nativeKnowledgeCaptureAtLaunch } from "@/lib/brain/knowledge-launch-capture";
+import { resolveConsensusAgentSlots } from "@/lib/flows/graph/consensus/agent-slots";
 import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { runDirPath } from "@/lib/flows/graph/mutation-check";
 import { assertFlowLaunchable } from "@/lib/flows/launchability-gate";
@@ -184,6 +187,7 @@ import {
 } from "@/lib/execution-host/workspace-input-capture";
 import { captureAddressedFlowPersonas } from "@/lib/agents/addressed-flow-persona";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
+import { assertLocalContextSources } from "@/lib/context-mounts/service";
 import { captureAddressedFlowContexts } from "@/lib/context-mounts/addressed-capture";
 import {
   addressedFlowUsesPackageAssets,
@@ -583,37 +587,6 @@ async function assertPinnedBaseCommitReachable(args: {
   }
 }
 
-function runnerProviderKind(provider: unknown): string {
-  if (
-    provider &&
-    typeof provider === "object" &&
-    "kind" in provider &&
-    typeof provider.kind === "string"
-  ) {
-    return provider.kind;
-  }
-
-  throw new MaisterError(
-    "CONFIG",
-    `platform ACP runner has invalid provider payload: ${JSON.stringify(provider)}`,
-  );
-}
-
-function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
-  return {
-    id: row.id,
-    adapter: row.adapter,
-    capabilityAgent: row.capabilityAgent,
-    model: row.model,
-    env: row.env,
-    provider: row.provider,
-    providerKind: runnerProviderKind(row.provider),
-    permissionPolicy: row.permissionPolicy,
-    enabled: row.enabled,
-    ready: row.readinessStatus === "Ready",
-  };
-}
-
 export type LaunchRunContext = {
   actorUserId?: string | null;
   authorize: (projectId: string, action?: ProjectAction) => Promise<void>;
@@ -686,6 +659,7 @@ async function* executeFlowLaunch(
     .from(projects)
     .where(eq(projects.id, task.projectId));
   const project = projectRows[0];
+  const localRepoPath = () => requireLocalProjectPath(project.repoPath, "services/runs");
 
   if (!project) {
     throw new MaisterError("PRECONDITION", "project not found for task");
@@ -1259,25 +1233,19 @@ async function* executeFlowLaunch(
     // mid-run after token spend. Check-only: MAIster never auto-installs (trust);
     // each requirement's `hint` carries the remediation. No-op when none declared.
     if (!hostPreparesWorkspace)
-      await checkFlowRequirements(manifest.requirements, project.repoPath);
+      await checkFlowRequirements(manifest.requirements, localRepoPath());
 
     const compiled = compileManifest(manifest);
-    const unsupportedNode = hostPreparesWorkspace
-      ? manifest.nodes.find((node) => node.type === "consensus")
-      : undefined;
-
-    if (unsupportedNode)
-      throw new MaisterError(
-        "PRECONDITION",
-        "Consensus requires a manager-local workspace. Choose the local execution host or remove the consensus node.",
-        {
-          details: {
-            reason: "workspace_protocol_unsupported",
-            nodeId: unsupportedNode.id,
-          },
-        },
+    const contextDeclarations = Array.from(compiled.nodes.values(), (node) => ({
+      stepId: node.id,
+      repositories: capabilityBearingSettings(node.nodeType, node.settings)?.context_repos,
+    }));
+    if (!hostPreparesWorkspace) {
+      await assertLocalContextSources(
+        _db,
+        contextDeclarations.flatMap(({ repositories }) => repositories ?? []),
       );
-
+    }
     const flowPublicationGrant =
       accepted?.settings.version === 2
         ? accepted.settings.flowPublicationGrant
@@ -1330,11 +1298,14 @@ async function* executeFlowLaunch(
       );
     }
 
-    const runnerCatalog = placementPolicy
-      ? await loadAddressedRunnerCatalog(hostDb)
-      : accepted
-      ? await loadRunnerCatalog(_db)
-      : (await _db.select().from(platformAcpRunners)).map(runnerCatalogEntry);
+    const runnerCatalog =
+      placementPolicy || initialPlacementHost?.kind === "outbound"
+        ? await loadAddressedRunnerCatalog(hostDb)
+        : accepted
+          ? await loadRunnerCatalog(_db)
+          : (await _db.select().from(platformAcpRunners)).map(
+              runnerCatalogEntry,
+            );
 
     // M42 (ADR-114): resolve EVERY logical session of the flow to a concrete host
     // runner. A flow with no runner-bearing node still gets the implicit `default`
@@ -1377,13 +1348,33 @@ async function* executeFlowLaunch(
       runners: runnerCatalog,
     });
 
+    const hasAcceptedConsensusAgentSlots =
+      accepted !== null &&
+      accepted.settings.sessions.some(
+        (slot) =>
+          slot.sessionName.startsWith("consensus:") &&
+          !runnerInspection.consensus.some(
+            (candidate) => candidate.slotKey === slot.sessionName,
+          ),
+      );
+    const agentRoles =
+      hostPreparesWorkspace || hasAcceptedConsensusAgentSlots
+        ? await resolveConsensusAgentSlots(
+            hostDb,
+            manifest,
+            project.id,
+            carrier ? null : task.id,
+            runnerCatalog,
+          )
+        : [];
+    const consensusRoles = [...runnerInspection.consensus, ...agentRoles];
     if (accepted) {
       const actualSlots = [
         ...runnerInspection.sessions.map((slot) => ({
           name: slot.sessionName,
           slot,
         })),
-        ...runnerInspection.consensus.map((slot) => ({
+        ...consensusRoles.map((slot) => ({
           name: slot.slotKey,
           slot,
         })),
@@ -1504,9 +1495,22 @@ async function* executeFlowLaunch(
     }
 
     // Recheck the recorded owner before worktree creation.
-    const runnerIds = sessionResolutions.map(({ runnerId }) => runnerId);
+    const roles = [
+      ...sessionResolutions,
+      ...consensusRoles.flatMap((slot) =>
+        slot.status === "resolved"
+          ? [{ ...slot.resolution, sessionName: slot.slotKey }]
+          : [],
+      ),
+    ];
+    const runnerIds = roles.map(({ runnerId }) => runnerId);
+    const workspaceDemand = {
+      flowRevisionId: revision.id,
+      sessionRunners: Object.fromEntries(roles.map(({ sessionName, runnerId }) => [sessionName, runnerId])),
+      runnerConfigs: Object.fromEntries(roles.map(({ runnerId, runnerSnapshot }) => [runnerId, retryDigest(runnerSnapshot)])),
+    };
     const interactivePlacement = placementPolicy ? await prepareInteractiveProjectPlacement(
-      hostDb, project, runnerIds, placementPolicy, { flowRevisionId: revision.id },
+      hostDb, project, runnerIds, placementPolicy, workspaceDemand,
     ) : null;
     const selectedHostId = interactivePlacement?.hostId ?? placementHostId;
     const placementHost = selectedHostId ? await hostForSelection(hostDb, selectedHostId) : initialPlacementHost;
@@ -1747,16 +1751,18 @@ async function* executeFlowLaunch(
       );
     }
 
-    const worktreeRoot = worktreesRoot();
-    const worktreePath =
-      accepted?.claim.identity.worktreePath ??
-      scheduledReservation?.worktreePath ??
-      path.join(worktreeRoot, project.slug, runId);
+    const worktreePath = hostPreparesWorkspace
+      ? null
+      : (accepted?.claim.identity.worktreePath ??
+        scheduledReservation?.worktreePath ??
+        path.join(worktreesRoot(), project.slug, runId));
+    const localWorkspace = () =>
+      requireLocalProjectPath(worktreePath, "services/runs-worktree");
 
     if (
       scheduledReservation &&
       scheduledReservation.worktreePath !==
-        path.join(worktreeRoot, project.slug, scheduledReservation.runId)
+        path.join(worktreesRoot(), project.slug, scheduledReservation.runId)
     ) {
       throw new MaisterError(
         "PRECONDITION",
@@ -1809,11 +1815,11 @@ async function* executeFlowLaunch(
       // remote state. Best-effort — offline / no origin is advisory, the launch
       // continues from whatever refs exist locally.
       try {
-        const remotes = await listProjectRemotes(project.repoPath);
+        const remotes = await listProjectRemotes(localRepoPath());
 
         if (remotes.some((r) => r.name === "origin")) {
           await fetchProjectRemote({
-            project: { id: project.id, repoPath: project.repoPath },
+            project: { id: project.id, repoPath: localRepoPath() },
             name: "origin",
           });
         }
@@ -1827,7 +1833,7 @@ async function* executeFlowLaunch(
       const knownBranches = new Set(
         await listVisibleProjectBranches({
           db: _db as ExecutionDb,
-          repoPath: project.repoPath,
+          repoPath: localRepoPath(),
           projectId: project.id,
           viewerUserId: null,
         }),
@@ -1849,7 +1855,7 @@ async function* executeFlowLaunch(
       baseCommit =
         requestedBaseCommit === undefined
           ? await resolveBaseCommit({
-              projectRepoPath: project.repoPath,
+              projectRepoPath: localRepoPath(),
               baseRef: base,
               // Fork from origin/<base> when present (just fetched) so runs start from
               // the freshest remote state, not a stale local checkout; falls back to the
@@ -1859,7 +1865,7 @@ async function* executeFlowLaunch(
           : await assertPinnedBaseCommitReachable({
               projectId: project.id,
               taskId: task.id,
-              projectRepoPath: project.repoPath,
+              projectRepoPath: localRepoPath(),
               baseRef: base,
               baseCommit: requestedBaseCommit,
             });
@@ -1953,14 +1959,14 @@ async function* executeFlowLaunch(
     // forks from the resolved base commit (M18 startPoint), not parent HEAD.
     const createWorkspace = async (): Promise<void> => {
       await addWorktree({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: localRepoPath(),
         branch,
-        worktreePath,
+        worktreePath: localWorkspace(),
         startPoint: baseCommit,
         provenance: {
           version: 2,
           runId,
-          parentRepoPath: project.repoPath,
+          parentRepoPath: localRepoPath(),
           projectId: project.id,
           branch,
           workspaceKind: "flow",
@@ -2101,7 +2107,7 @@ async function* executeFlowLaunch(
               db: _db,
               delivery: resolvedCapabilitySet.delivery,
               runId,
-              worktreePath,
+              worktreePath: localWorkspace(),
               baseBranch: base,
             }),
           ),
@@ -2112,7 +2118,7 @@ async function* executeFlowLaunch(
             runId,
             projectId: project.id,
             delivery: resolvedCapabilitySet.delivery,
-            worktreePath,
+            worktreePath: localWorkspace(),
             baseBranch: base,
             db: _db,
           }),
@@ -2173,13 +2179,7 @@ async function* executeFlowLaunch(
             )),
             ...(await captureAddressedFlowContexts(
               _db as ExecutionDb,
-              Array.from(compiled.nodes.values(), (node) => ({
-                stepId: node.id,
-                repositories: capabilityBearingSettings(
-                  node.nodeType,
-                  node.settings,
-                )?.context_repos,
-              })),
+              contextDeclarations,
               agentId ? null : ctx.actorUserId,
               placementTransport,
             )),
@@ -2197,7 +2197,7 @@ async function* executeFlowLaunch(
         await accepted?.beginBinding(tx);
         if (interactivePlacement && placementPolicy) {
           await takeSchedulerLock(tx);
-          await assertInteractiveProjectPlacement(tx, project, runnerIds, interactivePlacement, placementPolicy, { flowRevisionId: revision.id });
+          await assertInteractiveProjectPlacement(tx, project, runnerIds, interactivePlacement, placementPolicy, workspaceDemand);
         }
         if (input.specialistAssignment && !agentId)
           throw new MaisterError(
@@ -2502,7 +2502,7 @@ async function* executeFlowLaunch(
         // commit leaves no run; the sweep recovers a commit-without-spawn).
         await tx.insert(runSessions).values(
           [
-            ...sessionResolutions,
+            ...(hostPreparesWorkspace ? roles : sessionResolutions),
             ...Array.from(compiled.nodes.values()).flatMap((node) => {
               const declared = node.session ?? "default";
               const name = sessionNameForPackageNode(
@@ -2604,7 +2604,7 @@ async function* executeFlowLaunch(
             id: randomUUID(),
             runId,
             worktreePath,
-            parentRepoPath: project.repoPath,
+            parentRepoPath: localRepoPath(),
           });
         }
         // ADR-119: attempt_number is allocated atomically up-front (sole writer);
@@ -2680,8 +2680,8 @@ async function* executeFlowLaunch(
         "launch setup failed after addWorktree — removing worktree",
       );
       await removeWorktree({
-        projectRepoPath: project.repoPath,
-        worktreePath,
+        projectRepoPath: localRepoPath(),
+        worktreePath: localWorkspace(),
         force: true,
       }).catch((rmErr) =>
         log.error(
@@ -2717,7 +2717,7 @@ async function* executeFlowLaunch(
   if (adoptedRunId) {
     if (createdWorktreePath) {
       await removeWorktree({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: localRepoPath(),
         worktreePath: createdWorktreePath,
         force: true,
       }).catch((rmErr) =>

@@ -5,7 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { lstat, readlink, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { ensureWorktreeGitExclude } from "@/lib/capabilities/materialize";
@@ -21,6 +21,10 @@ import {
   projectFlowSymlinkPath,
   systemCachePath,
 } from "@/lib/flow-paths";
+import {
+  queueHostFlowProjections,
+  settleSealedFlowProjection,
+} from "./host-flow-projections";
 import { ensureSymlink } from "@/lib/flows";
 
 function missing(error: unknown): boolean {
@@ -89,17 +93,26 @@ export async function queueProjectFlowLinks(
   tx: Db,
   operationId: string,
   projectId: string,
-  workspaceRoot: string,
+  workspaceRoot: string | null,
   refs: readonly string[],
 ): Promise<void> {
   if (!refs.length) return;
+  const [owner] = await tx
+    .select({ repoPath: projects.repoPath })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .for("update");
+  if (!owner) throw new MaisterError("PRECONDITION", "Project not found");
+  if (owner.repoPath === null)
+    return queueHostFlowProjections(tx, operationId, projectId, refs);
+  const localRoot = workspaceRoot ?? owner.repoPath;
   await tx
     .insert(publications)
     .values(
       [...new Set(refs)].map((flowRefId) => ({
         operationId,
         projectId,
-        workspaceRoot,
+        workspaceRoot: localRoot,
         flowRefId,
       })),
     )
@@ -112,6 +125,8 @@ async function applyLink(
   slug: string,
 ): Promise<void> {
   const { projectId, flowRefId, workspaceRoot } = job;
+  if (!workspaceRoot)
+    throw new MaisterError("PRECONDITION", "Missing local project root");
   const [flow] = await tx
     .select({ revision: flows.revision, path: flows.installedPath })
     .from(flows)
@@ -157,7 +172,14 @@ async function publishOne(db: Db, key?: LinkKey): Promise<LinkResult> {
       .select({ job: publications, slug: projects.slug })
       .from(projects)
       .innerJoin(publications, eq(publications.projectId, projects.id))
-      .where(and(scope, sql`${projects.archivedAt} IS NULL`))
+      .where(
+        and(
+          scope,
+          isNull(publications.settledAt),
+          isNull(publications.hostOperationId),
+          sql`${projects.archivedAt} IS NULL`,
+        ),
+      )
       .orderBy(
         publications.dueAt,
         publications.operationId,
@@ -170,6 +192,10 @@ async function publishOne(db: Db, key?: LinkKey): Promise<LinkResult> {
       : await query.for("update", { skipLocked: true });
     if (!selected) return "idle";
     const { job, slug } = selected;
+    if (job.targetKind === "host_managed") {
+      await settleSealedFlowProjection(tx, job);
+      return "published";
+    }
     const exact = and(
       eq(publications.operationId, job.operationId),
       eq(publications.flowRefId, job.flowRefId),
@@ -243,19 +269,26 @@ export async function finishFlowLinkPublication(
   operationId: string,
   attachmentId?: string,
 ): Promise<void> {
+  const outstanding = and(
+    isNull(publications.settledAt),
+    or(
+      eq(publications.operationId, operationId),
+      eq(publications.parentOperationId, operationId),
+    ),
+  );
   const jobs = await db
     .select({
       operationId: publications.operationId,
       flowRefId: publications.flowRefId,
     })
     .from(publications)
-    .where(eq(publications.operationId, operationId));
+    .where(outstanding);
   if (!jobs.length) return;
   for (const job of jobs) await publishOne(db, job);
   const [pending] = await db
     .select({ ref: publications.flowRefId, reason: publications.reason })
     .from(publications)
-    .where(eq(publications.operationId, operationId))
+    .where(outstanding)
     .limit(1);
   if (pending)
     throw new MaisterError(

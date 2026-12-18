@@ -28,6 +28,7 @@ vi.mock("next-intl", () => {
 
 vi.mock("@/components/capabilities/capability-composer", () => ({
   CapabilityComposer: (props: {
+    disabled?: boolean;
     onChange: (value: string) => void;
     onSubmitShortcut?: () => void;
     testId?: string;
@@ -35,6 +36,7 @@ vi.mock("@/components/capabilities/capability-composer", () => ({
   }) =>
     createElement("textarea", {
       "data-testid": props.testId,
+      disabled: props.disabled,
       value: props.value,
       onChange: (event: { currentTarget: { value: string } }) =>
         props.onChange(event.currentTarget.value),
@@ -403,7 +405,7 @@ describe("ScratchComposer while the agent is busy", () => {
     expect(sent).toEqual(["steer this", "and this"]);
   });
 
-  it("does not offer Send while the dialog is Starting — there is no session to steer or queue for yet", async () => {
+  it("keeps drafts editable without Send or turn Stop while session creation is unconfirmed", async () => {
     const sent: string[] = [];
     const starting = mountBusy({
       status: "Starting",
@@ -422,7 +424,8 @@ describe("ScratchComposer while the agent is busy", () => {
     expect(sendButton(starting.container)).toBeNull();
     expect(
       starting.container.querySelector('[data-testid="scratch-composer-stop"]'),
-    ).not.toBeNull();
+    ).toBeNull();
+    expect(starting.container.textContent).toContain("scratch.startupStage.starting_session");
     act(() => {
       textarea.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -434,5 +437,391 @@ describe("ScratchComposer while the agent is busy", () => {
     });
     await flush();
     expect(sent).toEqual([]);
+    starting.rerender("Running");
+    expect(
+      starting.container.querySelector('[data-testid="scratch-composer-stop"]'),
+    ).not.toBeNull();
+    expect(textarea.value).toBe("too early");
+  });
+
+  it("T29: renders dedicated Pending startup stage without agentBusy spinner or non-functional Stop button", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+
+    act(() => {
+      root.render(
+        createElement(ScratchComposer, {
+          status: "Starting",
+          runStatus: "Pending",
+          preCreateStage: "pending_inputs",
+          pending: false,
+          quickReplies: [],
+          sendWhileBusy: true,
+          onRecover: async () => true,
+          onSend: async () => true,
+          onInterrupt: async () => true,
+        } as ScratchComposerProps),
+      );
+    });
+
+    expect(
+      container.querySelector('[data-testid="scratch-startup-stage"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="scratch-startup-stage"]')
+        ?.textContent,
+    ).toContain("scratch.startupStage.publishing_attachments");
+    expect(
+      container.querySelector('[data-testid="scratch-agent-busy"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="scratch-composer-stop"]'),
+    ).toBeNull();
+  });
+
+  it("T29: sends a file reference while busy and keeps a note-only draft unsent", async () => {
+    const onSend = vi.fn(async () => true);
+    const busy = mountBusy({
+      status: "Running",
+      onSend,
+      onInterrupt: async () => true,
+    });
+    const addMetaBtn = [...busy.container.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.includes("scratch.attachment"),
+    );
+
+    expect(addMetaBtn).toBeDefined();
+    expect(addMetaBtn?.disabled).toBe(false);
+    await act(async () => addMetaBtn!.click());
+    const value = busy.container.querySelector<HTMLInputElement>(
+      'input[aria-label="scratch.attachmentValue"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+
+    act(() => {
+      setter.call(value, "README.md");
+      value.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(sendButton(busy.container).disabled).toBe(true);
+    const kind = busy.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="scratch.composerKindAria"]',
+    )!;
+    await act(async () => kind.click());
+    const path = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:file_path"]',
+    )!;
+    await act(async () => path.click());
+    expect(sendButton(busy.container).disabled).toBe(false);
+    await act(async () => sendButton(busy.container).click());
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
+      content: "",
+      attachments: [expect.objectContaining({ kind: "file_path", value: "README.md" })],
+    }));
+  });
+
+  it("T29: reuses requestId UUID across unchanged retry and rotates on draft edit or after success", async () => {
+    const seenRequestIds: Array<string | undefined> = [];
+    let shouldSucceed = false;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+
+    act(() => {
+      root.render(
+        createElement(ScratchComposer, {
+          status: "WaitingForUser",
+          runStatus: "Running",
+          pending: false,
+          quickReplies: [],
+          onRecover: async () => true,
+          onSend: async (payload) => {
+            seenRequestIds.push(
+              (payload as { requestId?: string }).requestId,
+            );
+
+            return shouldSucceed;
+          },
+        }),
+      );
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="scratch-message-composer"]',
+    )!;
+    const sendBtn = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="scratch-composer-send"]',
+      )!;
+
+    setTextarea(textarea, "retry me cleanly");
+    act(() => sendBtn().click());
+    await flush();
+
+    // First attempt failed -> draft restored -> unchanged retry MUST reuse same UUID
+    act(() => sendBtn().click());
+    await flush();
+
+    expect(seenRequestIds[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(seenRequestIds[1]).toBe(seenRequestIds[0]);
+
+    // Editing the draft rotates requestId; succeeding clears it for the next intentional send
+    shouldSucceed = true;
+    setTextarea(textarea, "retry me cleanly v2");
+    act(() => sendBtn().click());
+    await flush();
+
+    expect(seenRequestIds[2]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(seenRequestIds[2]).not.toBe(seenRequestIds[0]);
+
+    // Sending identical text AGAIN after previous success is a new intentional send -> fresh UUID
+    setTextarea(textarea, "retry me cleanly v2");
+    act(() => sendBtn().click());
+    await flush();
+
+    expect(seenRequestIds[3]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(seenRequestIds[3]).not.toBe(seenRequestIds[2]);
+  });
+
+  it("hides metadata attach control and guards submit() when sendPending is true", async () => {
+    const onSend = vi.fn<ScratchComposerProps["onSend"]>(async () => true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+
+    const render = (pending: boolean) =>
+      act(() => {
+        root.render(
+          createElement(ScratchComposer, {
+            status: "WaitingForUser",
+            runStatus: "Running",
+            pending,
+            quickReplies: [],
+            onRecover: async () => true,
+            onSend,
+          }),
+        );
+      });
+
+    render(false);
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="scratch-message-composer"]',
+    )!;
+
+    setTextarea(textarea, "pending guard check");
+    expect(
+      [...container.querySelectorAll("button")].some((btn) =>
+        btn.textContent?.includes("scratch.attachment"),
+      ),
+    ).toBe(true);
+
+    render(true);
+    expect(
+      [...container.querySelectorAll("button")].some((btn) =>
+        btn.textContent?.includes("scratch.attachment"),
+      ),
+    ).toBe(false);
+    expect(sendButton(container).disabled).toBe(true);
+
+    // Direct form requestSubmit() and Cmd+Enter shortcut must both be no-ops while sendPending is true.
+    act(() => {
+      container.querySelector("form")!.requestSubmit();
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          metaKey: true,
+          bubbles: true,
+        }),
+      );
+    });
+    await flush();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea.value).toBe("pending guard check");
+  });
+
+  it("reads draftRef.current on double-submit before re-render and ignores blank attachment rows in requestId fingerprint", async () => {
+    const calls: Array<{ content: string; requestId?: string }> = [];
+    const onSend = vi.fn<ScratchComposerProps["onSend"]>(async (payload) => {
+      calls.push({ content: payload.content, requestId: payload.requestId });
+
+      return false;
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+
+    act(() => {
+      root.render(
+        createElement(ScratchComposer, {
+          status: "WaitingForUser",
+          runStatus: "Running",
+          pending: false,
+          quickReplies: [],
+          onRecover: async () => true,
+          onSend,
+        }),
+      );
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="scratch-message-composer"]',
+    )!;
+    const form = container.querySelector("form")!;
+
+    setTextarea(textarea, "single shot");
+    // Two synchronous form submissions before React commits the cleared state:
+    // the second submit reads draftRef.current (already cleared by clearDraft()) and bails out.
+    act(() => {
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+      form.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+    await flush();
+    expect(calls).toHaveLength(1);
+    const firstRequestId = calls[0]?.requestId;
+
+    expect(firstRequestId).toMatch(/^[0-9a-f-]{36}$/i);
+
+    // Add a blank attachment row (only whitespace in label/value) and retry -> requestId stays identical.
+    const addMetaBtn = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("scratch.attachment"),
+    )!;
+
+    await act(async () => addMetaBtn.click());
+    const labelInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="scratch.attachmentLabel"]',
+    )!;
+    const valueInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="scratch.attachmentValue"]',
+    )!;
+    const inputSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+
+    act(() => {
+      inputSetter.call(labelInput, "   ");
+      labelInput.dispatchEvent(new Event("input", { bubbles: true }));
+      inputSetter.call(valueInput, "   ");
+      valueInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => sendButton(container).click());
+    await flush();
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.requestId).toBe(firstRequestId);
+  });
+
+  it("disables composer textarea when startupStage is blocked, styles pill with danger tokens, disables quick replies when sendPending, and isolates concurrent busy retry requestIds (T15-5 / X03-10)", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    document.body.appendChild(container);
+    roots.push(root);
+
+    // 1. Blocked startup disables textarea and uses danger styling + role=alert.
+    act(() => {
+      root.render(
+        createElement(ScratchComposer, {
+          status: "Starting",
+          runStatus: "Pending",
+          preCreateStage: "blocked",
+          startupBlocked: true,
+          pending: false,
+          quickReplies: [],
+          onRecover: async () => true,
+          onSend: async () => true,
+        }),
+      );
+    });
+    const blockedTextarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="scratch-message-composer"]',
+    )!;
+    const blockedPill = container.querySelector(
+      '[data-testid="scratch-startup-stage"]',
+    )!;
+    expect(blockedTextarea.disabled).toBe(true);
+    expect(blockedPill.getAttribute("role")).toBe("alert");
+    expect(blockedPill.className).toContain("bg-danger-soft");
+
+    // 2. Quick replies are disabled while sendPending is true.
+    act(() => {
+      root.render(
+        createElement(ScratchComposer, {
+          status: "WaitingForUser",
+          runStatus: "Running",
+          pending: true,
+          quickReplies: [{ label: "Ship it", value: "Ship it" }],
+          onRecover: async () => true,
+          onSend: async () => true,
+        }),
+      );
+    });
+    const quickBtn = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Ship it"),
+    ) as HTMLButtonElement;
+    expect(quickBtn.disabled).toBe(true);
+
+    // 3. Overlapping busy sends preserve independent per-fingerprint retry requestIds.
+    const deferredA = Promise.withResolvers<boolean>();
+    const deferredB = Promise.withResolvers<boolean>();
+    const seen: Array<{ content: string; requestId?: string }> = [];
+    act(() => {
+      root.render(
+        createElement(ScratchComposer, {
+          status: "Running",
+          runStatus: "Running",
+          sendWhileBusy: true,
+          pending: false,
+          quickReplies: [],
+          onRecover: async () => true,
+          onSend: async (payload) => {
+            seen.push({ content: payload.content, requestId: payload.requestId });
+            if (payload.content === "msg-a" && seen.length === 1) {
+              return deferredA.promise;
+            }
+            if (payload.content === "msg-b") {
+              return deferredB.promise;
+            }
+            return true;
+          },
+        }),
+      );
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="scratch-message-composer"]',
+    )!;
+    setTextarea(textarea, "msg-a");
+    act(() => sendButton(container).click());
+    setTextarea(textarea, "msg-b");
+    act(() => sendButton(container).click());
+    deferredA.resolve(false);
+    deferredB.resolve(true);
+    await flush();
+
+    // Retrying msg-a must reuse its original requestId (not clobbered by msg-b).
+    setTextarea(textarea, "msg-a");
+    act(() => sendButton(container).click());
+    await flush();
+
+    expect(seen).toHaveLength(3);
+    expect(seen[0]?.content).toBe("msg-a");
+    expect(seen[1]?.content).toBe("msg-b");
+    expect(seen[2]?.content).toBe("msg-a");
+    expect(seen[2]?.requestId).toBe(seen[0]?.requestId);
+    expect(seen[1]?.requestId).not.toBe(seen[0]?.requestId);
   });
 });

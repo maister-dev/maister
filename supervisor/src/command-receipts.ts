@@ -21,6 +21,8 @@ import {
   CommandJsonError,
 } from "../../runtime/command-json";
 
+import { WORKSPACE_COMMAND_SCHEMA } from "../../runtime/workspace-prepare";
+
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import {
   isUnsettledSessionCreateReceipt,
@@ -34,6 +36,7 @@ import {
   isSupervisorError,
   SupervisorError,
 } from "./types";
+import { classifyUploadFailure } from "./upload-failure-classification";
 
 // ADR-166 D6: a command id executes at most once per host. A duplicate with a
 // completed/rejected receipt is replayed verbatim; a duplicate while the
@@ -88,7 +91,9 @@ export class CommandReceipts {
   }
 
   lookup(commandId: string): CommandReceiptRow | null {
-    return this.state.getReceipt(commandId);
+    const row = this.state.getReceipt(commandId);
+
+    return row?.requestSchema === WORKSPACE_COMMAND_SCHEMA ? null : row;
   }
 
   hasInflight(commandId: string): boolean {
@@ -117,6 +122,8 @@ export class CommandReceipts {
     commandId: string,
     proof: CommandRetirementProof,
   ): ReceiptRetirementOutcome {
+    if (this.state.getReceipt(commandId)?.requestSchema === WORKSPACE_COMMAND_SCHEMA)
+      return { outcome: "identity_mismatch" };
     const outcome = this.state.retireReceipt(commandId, proof);
 
     this.logger.info(
@@ -274,6 +281,7 @@ export class CommandReceipts {
     persistReceipt?: (transition: ReceiptTransition) => void;
     afterReceipt?: (transition: ReceiptTransition) => void;
     admission: ReceiptAdmission;
+    onFinally?: () => void;
     run: () => Promise<CommandOutcome>;
   }): Promise<ExecutedCommand> {
     const { envelope } = args;
@@ -328,7 +336,7 @@ export class CommandReceipts {
     } satisfies CommandOutcome;
 
     this.writeReceipt(envelope, "accepted", accepted, receivedAt, args);
-    const completion = this.completeAsync(args, receivedAt);
+    const completion = this.completeAsync(args, receivedAt).finally(args.onFinally);
 
     this.inflight.set(commandId, completion);
     void completion
@@ -438,6 +446,24 @@ export class CommandReceipts {
           logger: this.logger,
         });
         throw err;
+      }
+      if (
+        envelope.command.kind === "runtime_object.upload" &&
+        classifyUploadFailure(err) === "retryable_interrupted"
+      ) {
+        // ADR-245 Decision B: mid-stream abort/truncation leaves the receipt
+        // in `accepted` so restart-from-zero under the same commandId succeeds.
+        const retryable = isSupervisorError(err)
+          ? err
+          : new SupervisorError(
+              "EXECUTOR_UNAVAILABLE",
+              "runtime object upload stream was interrupted before completion",
+              { details: { reason: "runtime_object_upload_interrupted" } },
+            );
+        return {
+          status: httpStatusForCode(retryable.code),
+          body: errorBody(retryable),
+        };
       }
       if (!isSupervisorError(err)) throw err;
 
@@ -678,6 +704,7 @@ function assertReceiptInvariant(
           payload: envelope.payload,
         });
   const mismatch =
+    existing.requestSchema === WORKSPACE_COMMAND_SCHEMA ||
     (existing.requestVersion ?? 1) !== (envelope.requestVersion ?? 1) ||
     existing.runId !== envelope.fence.runId ||
     existing.kind !== envelope.command.kind ||

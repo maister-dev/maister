@@ -991,8 +991,10 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
           const { rows } = await fixture!.database.pool.query<{
             done: boolean;
           }>(
-            `SELECT r.status = 'NeedsInputIdle' AND a.state = 'released' AS done
+            `SELECT r.status = 'NeedsInputIdle' AND a.state = 'released'
+               AND i.state = 'checkpointed' AS done
              FROM runs r JOIN execution_assignments a ON a.run_id = r.id
+             JOIN run_session_incarnations i ON i.execution_assignment_id = a.id
              WHERE r.id = $1 AND a.epoch = 1`,
             [request.run_id],
           );

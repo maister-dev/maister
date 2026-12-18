@@ -3,6 +3,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import pino from "pino";
 import { z } from "zod";
 
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { getDb } from "@/lib/db/client";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
@@ -74,7 +75,7 @@ export async function GET(request: Request): Promise<Response> {
       cookie,
     );
     const cancellation = new AbortController();
-    const signal = AbortSignal.any([cancellation.signal, request.signal]);
+    const signal = streamAbortSignal(cancellation.signal, request.signal);
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {

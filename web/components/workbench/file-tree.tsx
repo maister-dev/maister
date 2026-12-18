@@ -5,6 +5,7 @@ import type { ReactElement } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
+import { Button } from "@/components/ui/button";
 import { buildRunFileHref } from "@/lib/runs/run-query-state";
 
 export type FileTreeEntry = { name: string; type: "file" | "dir" };
@@ -13,6 +14,7 @@ export interface FileTreeLabels {
   empty: string;
   loadError: string;
   treeLabel?: string;
+  retry?: string;
 }
 
 function DirIcon(): ReactElement {
@@ -97,9 +99,14 @@ export interface FileTreeListProps {
   expandedDirs?: Record<string, boolean>;
   parentPath?: string;
   childrenByDir?: Record<string, FileTreeEntry[] | undefined>;
+  dirErrors?: Record<string, boolean>;
+  loadingDirs?: Record<string, boolean>;
+  loadErrorLabel?: string;
+  retryLabel?: string;
   selectedPath?: string | null;
   treeLabel?: string;
   onActivateEntry?: (entry: FileTreeEntry, fullPath: string) => void;
+  onRetryDir?: (fullPath: string) => void;
 }
 
 export function FileTreeList({
@@ -108,9 +115,14 @@ export function FileTreeList({
   expandedDirs = {},
   parentPath = "",
   childrenByDir = {},
+  dirErrors = {},
+  loadingDirs = {},
+  loadErrorLabel,
+  retryLabel,
   selectedPath = null,
   treeLabel,
   onActivateEntry,
+  onRetryDir,
 }: FileTreeListProps): ReactElement {
   return (
     <ul
@@ -125,6 +137,8 @@ export function FileTreeList({
         const isDir = entry.type === "dir";
         const expanded = isDir ? Boolean(expandedDirs[fullPath]) : false;
         const nested = isDir ? childrenByDir[fullPath] : undefined;
+        const dirError = isDir ? Boolean(dirErrors[fullPath]) : false;
+        const dirLoading = isDir ? Boolean(loadingDirs[fullPath]) : false;
 
         return (
           <li key={fullPath} role="none">
@@ -135,15 +149,41 @@ export function FileTreeList({
               selected={!isDir && fullPath === selectedPath}
               onActivate={() => onActivateEntry?.(entry, fullPath)}
             />
+            {isDir && dirError ? (
+              <div
+                className="flex flex-wrap items-center gap-2 py-1 font-mono text-[11px] text-rust"
+                data-testid="file-tree-dir-error"
+                role="alert"
+                style={{ paddingLeft: `${22 + depth * 14}px` }}
+              >
+                <span>{loadErrorLabel}</span>
+                {retryLabel && onRetryDir ? (
+                  <Button
+                    disabled={dirLoading}
+                    size="sm"
+                    type="button"
+                    variant="secondary"
+                    onClick={() => onRetryDir(fullPath)}
+                  >
+                    {retryLabel}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
             {isDir && expanded && nested ? (
               <FileTreeList
                 childrenByDir={childrenByDir}
                 depth={depth + 1}
+                dirErrors={dirErrors}
                 entries={nested}
                 expandedDirs={expandedDirs}
+                loadErrorLabel={loadErrorLabel}
+                loadingDirs={loadingDirs}
                 parentPath={fullPath}
+                retryLabel={retryLabel}
                 selectedPath={selectedPath}
                 onActivateEntry={onActivateEntry}
+                onRetryDir={onRetryDir}
               />
             ) : null}
           </li>
@@ -157,18 +197,22 @@ export interface FileTreeProps {
   filesApiBase: string;
   labels: FileTreeLabels;
   gitRef?: string;
+  gitCommit?: string;
 }
 
 async function fetchEntries(
   filesApiBase: string,
   dir: string,
   gitRef?: string,
+  gitCommit?: string,
+  signal?: AbortSignal,
 ): Promise<FileTreeEntry[] | null> {
   const query = new URLSearchParams({ path: dir });
 
   if (gitRef) query.set("ref", gitRef);
+  if (gitCommit) query.set("commit", gitCommit);
 
-  const res = await fetch(`${filesApiBase}?${query.toString()}`);
+  const res = await fetch(`${filesApiBase}?${query.toString()}`, { signal });
 
   if (!res.ok) return null;
 
@@ -177,10 +221,17 @@ async function fetchEntries(
   return body.entries;
 }
 
-export default function FileTree({
+export default function FileTree(props: FileTreeProps): ReactElement {
+  const sourceKey = `${props.filesApiBase}\0${props.gitRef ?? ""}\0${props.gitCommit ?? ""}`;
+
+  return <FileTreeInner key={sourceKey} {...props} />;
+}
+
+function FileTreeInner({
   filesApiBase,
   labels,
   gitRef,
+  gitCommit,
 }: FileTreeProps): ReactElement {
   const router = useRouter();
   const pathname = usePathname();
@@ -192,28 +243,125 @@ export default function FileTree({
   const [childrenByDir, setChildrenByDir] = useState<
     Record<string, FileTreeEntry[] | undefined>
   >({});
+  const [dirErrors, setDirErrors] = useState<Record<string, boolean>>({});
+  const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
+  const [attempt, retry] = useState(0);
+  const [loadedAttempt, setLoadedAttempt] = useState<number | null>(null);
   const [rootError, setRootError] = useState(false);
+  const loadingRoot = loadedAttempt !== attempt;
+  const generationRef = useRef(0);
+  const subdirControllersRef = useRef<Map<string, AbortController>>(new Map());
   const inFlightDirs = useRef<Set<string>>(new Set());
 
+  const abortAllSubdirs = useCallback(() => {
+    for (const controller of subdirControllersRef.current.values()) {
+      controller.abort();
+    }
+    subdirControllersRef.current.clear();
+    inFlightDirs.current.clear();
+  }, []);
+
   useEffect(() => {
-    let cancelled = false;
+    return () => {
+      generationRef.current += 1;
+      abortAllSubdirs();
+    };
+  }, [abortAllSubdirs]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const generation = generationRef.current;
 
     async function loadRoot(): Promise<void> {
-      const entries = await fetchEntries(filesApiBase, "", gitRef);
+      const entries = await fetchEntries(
+        filesApiBase,
+        "",
+        gitRef,
+        gitCommit,
+        controller.signal,
+      ).catch(() => null);
 
-      if (cancelled) return;
+      if (controller.signal.aborted || generationRef.current !== generation) {
+        return;
+      }
+      setLoadedAttempt(attempt);
       // A null result is a fetch/auth/precondition failure — surface it as an
       // error, never as an empty repo (which would mask a 403/404/network fault).
       if (entries === null) setRootError(true);
-      else setRootEntries(entries);
+      else {
+        setRootEntries(entries);
+        setRootError(false);
+      }
     }
 
     void loadRoot();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [filesApiBase, gitRef]);
+  }, [filesApiBase, gitRef, gitCommit, attempt]);
+
+  const loadSubdir = useCallback(
+    (fullPath: string) => {
+      if (inFlightDirs.current.has(fullPath)) return;
+      const generation = generationRef.current;
+      const controller = new AbortController();
+
+      subdirControllersRef.current.set(fullPath, controller);
+      inFlightDirs.current.add(fullPath);
+      setDirErrors((prev) => {
+        if (!prev[fullPath]) return prev;
+        const next = { ...prev };
+
+        delete next[fullPath];
+
+        return next;
+      });
+      setLoadingDirs((prev) => ({ ...prev, [fullPath]: true }));
+
+      void fetchEntries(
+        filesApiBase,
+        fullPath,
+        gitRef,
+        gitCommit,
+        controller.signal,
+      )
+        .catch(() => null)
+        .then((entries) => {
+          if (
+            controller.signal.aborted ||
+            generationRef.current !== generation
+          ) {
+            return;
+          }
+          if (entries === null) {
+            setDirErrors((prev) => ({ ...prev, [fullPath]: true }));
+            setExpandedDirs((prev) => ({ ...prev, [fullPath]: false }));
+
+            return;
+          }
+          setChildrenByDir((prev) => ({
+            ...prev,
+            [fullPath]: entries,
+          }));
+        })
+        .finally(() => {
+          subdirControllersRef.current.delete(fullPath);
+          inFlightDirs.current.delete(fullPath);
+          if (generationRef.current === generation) {
+            setLoadingDirs((prev) => {
+              if (!prev[fullPath]) return prev;
+              const next = { ...prev };
+
+              delete next[fullPath];
+
+              return next;
+            });
+          }
+        });
+    },
+    [filesApiBase, gitRef, gitCommit],
+  );
 
   const onActivateEntry = useCallback(
     (entry: FileTreeEntry, fullPath: string) => {
@@ -235,50 +383,59 @@ export default function FileTree({
 
       setExpandedDirs((prev) => ({ ...prev, [fullPath]: willExpand }));
 
-      if (
-        willExpand &&
-        childrenByDir[fullPath] === undefined &&
-        !inFlightDirs.current.has(fullPath)
-      ) {
-        inFlightDirs.current.add(fullPath);
-        void fetchEntries(filesApiBase, fullPath, gitRef)
-          .then((entries) => {
-            setChildrenByDir((prev) => ({
-              ...prev,
-              [fullPath]: entries ?? [],
-            }));
-          })
-          .finally(() => {
-            inFlightDirs.current.delete(fullPath);
-          });
+      if (willExpand && childrenByDir[fullPath] === undefined) {
+        loadSubdir(fullPath);
       }
     },
-    [
-      filesApiBase,
-      gitRef,
-      expandedDirs,
-      childrenByDir,
-      router,
-      pathname,
-      searchParams,
-    ],
+    [expandedDirs, childrenByDir, loadSubdir, router, pathname, searchParams],
   );
 
-  const isEmpty = rootEntries !== null && rootEntries.length === 0;
+  const onRetryDir = useCallback(
+    (fullPath: string) => {
+      setExpandedDirs((prev) => ({ ...prev, [fullPath]: true }));
+      loadSubdir(fullPath);
+    },
+    [loadSubdir],
+  );
+
+  const isEmpty =
+    !loadingRoot && rootEntries !== null && rootEntries.length === 0;
 
   return (
     <div
+      aria-busy={loadingRoot}
       className="overflow-auto rounded-[10px] border border-line bg-paper p-1.5"
       data-testid="file-tree"
     >
       {rootError ? (
-        <p
-          className="p-4 text-center font-mono text-[11px] text-rust"
+        <div
+          className="flex flex-wrap items-center justify-center gap-2 p-4 text-center font-mono text-[11px] text-rust"
           data-testid="file-tree-error"
           role="alert"
         >
-          {labels.loadError}
-        </p>
+          <span>{labels.loadError}</span>
+          {labels.retry && (
+            <Button
+              disabled={loadingRoot}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => retry((n) => n + 1)}
+            >
+              {labels.retry}
+            </Button>
+          )}
+        </div>
+      ) : loadingRoot && rootEntries === null ? (
+        <div
+          className="space-y-1.5 p-2"
+          data-testid="file-tree-loading"
+          role="status"
+        >
+          <div className="h-4 w-3/4 animate-pulse rounded bg-ivory" />
+          <div className="h-4 w-1/2 animate-pulse rounded bg-ivory" />
+          <div className="h-4 w-2/3 animate-pulse rounded bg-ivory" />
+        </div>
       ) : isEmpty ? (
         <p
           className="p-4 text-center font-mono text-[11px] text-mute"
@@ -289,11 +446,16 @@ export default function FileTree({
       ) : (
         <FileTreeList
           childrenByDir={childrenByDir}
+          dirErrors={dirErrors}
           entries={rootEntries ?? []}
           expandedDirs={expandedDirs}
+          loadErrorLabel={labels.loadError}
+          loadingDirs={loadingDirs}
+          retryLabel={labels.retry}
           selectedPath={selectedPath}
           treeLabel={labels.treeLabel}
           onActivateEntry={onActivateEntry}
+          onRetryDir={onRetryDir}
         />
       )}
     </div>

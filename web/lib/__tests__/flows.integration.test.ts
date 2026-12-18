@@ -109,7 +109,7 @@ describe("installFlowPlugin (integration)", () => {
 
     expect(flowYamlStat.isFile()).toBe(true);
 
-    const linkTarget = await readlink(result.symlinkPath);
+    const linkTarget = await readlink(result.symlinkPath!);
 
     expect(linkTarget).toBe(result.installedPath);
 
@@ -722,7 +722,7 @@ nodes:
     expect(after.revision).not.toBe(before.revision);
     expect(after.manifest.runner_profiles).toHaveProperty("claude-glm");
 
-    const linkTarget = await readlink(after.symlinkPath);
+    const linkTarget = await readlink(after.symlinkPath!);
 
     expect(linkTarget).toBe(after.installedPath);
 
@@ -789,7 +789,7 @@ nodes:
     // the project enablement at "Installed" — it is NOT auto-enabled.
     expect(result.enablementState).toBe("Installed");
 
-    const linkTarget = await readlink(result.symlinkPath);
+    const linkTarget = await readlink(result.symlinkPath!);
 
     expect(linkTarget).toBe(result.installedPath);
   });

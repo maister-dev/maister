@@ -1,25 +1,30 @@
+import {
+  requireRunnerProbe,
+  validateRunnerReply,
+} from "../project-runner-probes";
+import { isRepositoryRead } from "../../../../runtime/repository-read";
+import { requireRepositoryRead, checkRepositoryReply } from "../repository-read-authority";
 import type { Db } from "../db";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
 } from "../../../../runtime/execution-host-reads";
 
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 import pino from "pino";
 
 import {
   executionAssignments,
   executionCommands,
-  workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { readScopedSessionInventory } from "@/lib/supervisor-client";
 import {
-  WorkspaceEvidenceObjectSchema,
   WorkspaceRevisionObservationSchema,
   WorkspaceSourceRefPageSchema,
-  WorkspaceStatusSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
+import { parseExecutionHostCapabilities } from "../../../../runtime/structured-ask-capability";
+import { isWorkspaceRead, requireWorkspaceReadOwner, validateWorkspaceRead } from "../workspace-read-authority";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
 
 const log = pino({ name: "execution-host-read-authority" });
@@ -55,6 +60,17 @@ export async function assertExecutionHostReadOwner(
   request: ExecutionHostRead,
 ): Promise<void> {
   if (
+    request.operation === "probeProjectEnvRefs" ||
+    request.operation === "resolveProjectModels"
+  ) {
+    await db.transaction((tx) => requireRunnerProbe(tx, hostId, request));
+    return;
+  }
+  if (isRepositoryRead(request)) {
+    await db.transaction((tx) => requireRepositoryRead(tx, hostId, request));
+    return;
+  }
+  if (
     request.operation === "resolveWorkspaceRevision" ||
     request.operation === "listWorkspaceSourceRefs" ||
     request.operation === "probeProjectFacade"
@@ -83,36 +99,8 @@ export async function assertExecutionHostReadOwner(
 
     return;
   }
-  if (
-    request.operation === "getWorkspaceStatus" ||
-    request.operation === "getWorkspaceDiff" ||
-    request.operation === "getWorkspaceLog"
-  ) {
-    const handle = request.arguments[0];
-    const generation =
-      request.operation === "getWorkspaceStatus"
-        ? request.arguments[1]
-        : request.arguments[1].generation;
-    const [owner] = await db
-      .select({ id: workspaces.id })
-      .from(workspaces)
-      .where(
-        and(
-          eq(workspaces.executionHostId, hostId),
-          eq(workspaces.executionWorkspaceId, handle),
-          eq(workspaces.workspaceGeneration, generation),
-          eq(workspaces.ownershipKind, "host_owned"),
-          isNull(workspaces.removedAt),
-        ),
-      )
-      .limit(1);
-
-    if (!owner)
-      throw unavailable(
-        "execution_host_workspace_not_owned",
-        "The host does not retain this workspace generation",
-      );
-
+  if (isWorkspaceRead(request)) {
+    await requireWorkspaceReadOwner(db, hostId, request);
     return;
   }
   if (request.operation === "streamRuntimeEvents")
@@ -154,6 +142,35 @@ export async function validateExecutionHostReadResult(
   request: ExecutionHostRead,
   result: ExecutionHostReadResult,
 ): Promise<void> {
+  if (
+    request.operation === "probeProjectEnvRefs" ||
+    request.operation === "resolveProjectModels"
+  ) {
+    await db.transaction((tx) => requireRunnerProbe(tx, hostId, request));
+    if (result.status === 200) validateRunnerReply(request, result);
+    return;
+  }
+  if (isRepositoryRead(request)) {
+    await db.transaction((tx) => requireRepositoryRead(tx, hostId, request));
+    if (result.status === 200) checkRepositoryReply(request, result);
+    return;
+  }
+  if (request.operation === "capabilities" && result.status === 200) {
+    const parsed = parseExecutionHostCapabilities(result.body);
+
+    if (!parsed.ok) {
+      log.warn(
+        { hostId, reason: parsed.reason },
+        "outbound execution host capabilities rejected",
+      );
+      throw new MaisterError(
+        "ACP_PROTOCOL",
+        "The execution host returned invalid capability evidence",
+        { details: { reason: parsed.reason } },
+      );
+    }
+    return;
+  }
   if (request.operation === "resolveWorkspaceRevision" && result.status === 200) {
     const [id, ref, pin] = request.arguments;
     const parsed = WorkspaceRevisionObservationSchema.safeParse(result.body);
@@ -206,40 +223,6 @@ export async function validateExecutionHostReadResult(
     );
     await assertExecutionHostReadOwner(db, hostId, request);
   }
-  if (request.operation === "getWorkspaceStatus" && result.status === 200) {
-    const status = WorkspaceStatusSchema.safeParse(result.body);
-    const [handle, generation] = request.arguments;
-
-    if (
-      !status.success ||
-      status.data.workspace.handle !== handle ||
-      status.data.workspace.generation !== generation
-    )
-      throw new MaisterError(
-        "ACP_PROTOCOL",
-        "Workspace status identifies a different retained workspace",
-      );
-    await assertExecutionHostReadOwner(db, hostId, request);
-  }
-  if (
-    (request.operation === "getWorkspaceDiff" ||
-      request.operation === "getWorkspaceLog") &&
-    result.status === 200
-  ) {
-    const object = WorkspaceEvidenceObjectSchema.safeParse(result.body);
-
-    if (
-      !object.success ||
-      object.data.generation !== request.arguments[1].generation ||
-      (request.operation === "getWorkspaceLog" &&
-        request.arguments[1].base !== undefined &&
-        (object.data.baseCommit !== request.arguments[1].base ||
-          object.data.headCommit !== request.arguments[1].head))
-    )
-      throw new MaisterError(
-        "ACP_PROTOCOL",
-        "Workspace evidence identifies a different retained workspace generation",
-      );
-    await assertExecutionHostReadOwner(db, hostId, request);
-  }
+  if (isWorkspaceRead(request) && result.status === 200)
+    await validateWorkspaceRead(db, hostId, request, result.body);
 }

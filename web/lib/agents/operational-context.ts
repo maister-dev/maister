@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -264,13 +265,6 @@ export async function operationalWorkspace(
       "PRECONDITION",
       "Project workspace cannot use a company baseline owner",
     );
-  if (owner)
-    return {
-      ...owner,
-      ownerKind: "project",
-      runtimePath: operationalAgentRuntimePath(owner.projectSlug, run.id),
-      resourceKind: operationalResourceKind(run),
-    };
   if (run.projectId === null)
     throw new MaisterError(
       "PRECONDITION",
@@ -286,6 +280,15 @@ export async function operationalWorkspace(
       "PRECONDITION",
       "operational workspace requires its project",
     );
+  const repoPath = requireLocalProjectPath(project.repoPath, "agents/operational-context");
+  if (owner)
+    return {
+      ...owner,
+      ownerKind: "project",
+      runtimePath: operationalAgentRuntimePath(owner.projectSlug, run.id),
+      resourceKind: operationalResourceKind(run),
+    };
+
   const resourceKind = operationalResourceKind(run);
   const [workspace] =
     resourceKind === "worktree"
@@ -299,7 +302,7 @@ export async function operationalWorkspace(
       : [];
   const cwd =
     resourceKind === "shared_repository"
-      ? project.repoPath
+      ? repoPath
       : resourceKind === "ephemeral_checkout"
         ? agentReadOnlyWorkdirPath(project.slug, run.id)
         : (workspace?.path ?? agentWorkdirPath(project.slug, run.id));
@@ -310,7 +313,7 @@ export async function operationalWorkspace(
     runtimePath: operationalAgentRuntimePath(project.slug, run.id),
     resourceKind,
     projectSlug: project.slug,
-    repoPath: workspace?.parentRepoPath ?? project.repoPath,
+    repoPath: workspace?.parentRepoPath ?? repoPath,
   };
 }
 

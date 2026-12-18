@@ -1,5 +1,13 @@
 import { NextRequest } from "next/server";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 const routeMocks = vi.hoisted(() => ({
   verifyToken: vi.fn(),
@@ -22,15 +30,6 @@ vi.mock("@/lib/tokens/audit", async (importOriginal) => {
   };
 });
 
-vi.mock("@/lib/tokens/verify", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/tokens/verify")>();
-
-  return {
-    ...actual,
-    verifyToken: routeMocks.verifyToken,
-  };
-});
-
 vi.mock("@/lib/authz", () => ({
   requireProjectActionForUser: vi.fn(async () => {}),
 }));
@@ -45,12 +44,21 @@ vi.mock("@/lib/ext-activity/service", async (importOriginal) => {
   };
 });
 
+import * as tokenVerification from "@/lib/tokens/verify";
+
 let GET: typeof import("@/app/api/v1/ext/activity/route").GET;
 
 beforeAll(async () => {
+  vi.spyOn(tokenVerification, "verifyToken").mockImplementation(
+    routeMocks.verifyToken,
+  );
   const routeModule = await import("@/app/api/v1/ext/activity/route");
 
   GET = routeModule.GET;
+});
+
+afterAll(() => {
+  vi.restoreAllMocks();
 });
 
 beforeEach(() => {

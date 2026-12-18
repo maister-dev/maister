@@ -3515,6 +3515,146 @@
       "when": 1797275260859,
       "tag": "0505_stage_d_browser_authorization_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 506,
+      "version": "7",
+      "when": 1797364309868,
+      "tag": "0506_stage_d_multi_window_relay",
+      "breakpoints": true
+    },
+    {
+      "idx": 507,
+      "version": "7",
+      "when": 1797369051878,
+      "tag": "0507_scratch_input_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 508,
+      "version": "7",
+      "when": 1797415353243,
+      "tag": "0508_execution_command_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 509,
+      "version": "7",
+      "when": 1797426895645,
+      "tag": "0509_scratch_input_composite_ownership",
+      "breakpoints": true
+    },
+    {
+      "idx": 510,
+      "version": "7",
+      "when": 1797429645947,
+      "tag": "0510_retained_workspace_fences",
+      "breakpoints": true
+    },
+    {
+      "idx": 511,
+      "version": "7",
+      "when": 1797430365018,
+      "tag": "0511_addressed_preparation_stop",
+      "breakpoints": true
+    },
+    {
+      "idx": 512,
+      "version": "7",
+      "when": 1797451528348,
+      "tag": "0512_positive_workspace_disposal",
+      "breakpoints": true
+    },
+    {
+      "idx": 513,
+      "version": "7",
+      "when": 1797458325250,
+      "tag": "0513_remote_project_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 514,
+      "version": "7",
+      "when": 1797463019416,
+      "tag": "0514_project_transfer_windows",
+      "breakpoints": true
+    },
+    {
+      "idx": 515,
+      "version": "7",
+      "when": 1797467850468,
+      "tag": "0515_repository_read_authority",
+      "breakpoints": true
+    },
+    {
+      "idx": 516,
+      "version": "7",
+      "when": 1797473900503,
+      "tag": "0516_project_result_ticket_renewal",
+      "breakpoints": true
+    },
+    {
+      "idx": 517,
+      "version": "7",
+      "when": 1797476804052,
+      "tag": "0517_remote_flow_projections",
+      "breakpoints": true
+    },
+    {
+      "idx": 518,
+      "version": "7",
+      "when": 1797477559730,
+      "tag": "0518_host_dependency_setup",
+      "breakpoints": true
+    },
+    {
+      "idx": 519,
+      "version": "7",
+      "when": 1797478020721,
+      "tag": "0519_freeze_workspace_setups",
+      "breakpoints": true
+    },
+    {
+      "idx": 520,
+      "version": "7",
+      "when": 1797502014132,
+      "tag": "0520_scratch_provisional_tombstones",
+      "breakpoints": true
+    },
+    {
+      "idx": 521,
+      "version": "7",
+      "when": 1797503397408,
+      "tag": "0521_workspace_git_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 522,
+      "version": "7",
+      "when": 1797505449400,
+      "tag": "0522_workspace_review_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 523,
+      "version": "7",
+      "when": 1797505900354,
+      "tag": "0523_scratch_input_writer_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 524,
+      "version": "7",
+      "when": 1797510050869,
+      "tag": "0524_workspace_gate_chat_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 525,
+      "version": "7",
+      "when": 1797587601583,
+      "tag": "0525_remote_project_guard_parity",
+      "breakpoints": true
     }
   ]
 }

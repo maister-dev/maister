@@ -196,7 +196,7 @@ export type InstallPackageArgs = {
   path?: string;
   projectId: string;
   projectSlug: string;
-  workspaceRoot?: string;
+  workspaceRoot?: string | null;
   roleRefs?: readonly string[];
   // FIXME(any): dual drizzle-orm peer-dep variants (see flows.ts).
   db?: any;

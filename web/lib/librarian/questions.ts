@@ -194,7 +194,7 @@ export async function openPrivateQuestion(
           details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE },
         });
       const session = await loadActiveRunSession(tx, conversation.runId);
-      await assertMediaQuestionAssignment(tx, session?.executionAssignmentId ?? null, session?.runnerSnapshot ?? null);
+      await assertMediaQuestionAssignment(tx, session?.executionAssignmentId ?? null, session?.runnerSnapshot ?? null, { domain: "librarian" });
       mediaRunId = conversation.runId;
     }
     const [pending] = await tx

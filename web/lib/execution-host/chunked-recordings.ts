@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { objectDigest, objectEtag } from "../../../runtime/object-integrity";
 import { InvalidRecording, RECORDING_CHUNK_BYTES, RECORDING_PILOT_MAX_BYTES, validateLargeWebm } from "../../../runtime/recording-media";
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { chunkedRecordings, executionRuntimeObjects, mediaPublications, recordingChunks } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
@@ -201,7 +202,7 @@ export async function streamChunkedRecording(db: Db, request: Request, runId: st
   if (activeStreams >= MAX_STREAMS) return retryRecording();
   activeStreams++;
   const abort = new AbortController();
-  const signal = AbortSignal.any([abort.signal, request.signal]);
+  const signal = streamAbortSignal(abort.signal, request.signal);
   let position = Math.floor(start / RECORDING_CHUNK_BYTES);
   const stopPosition = Math.floor(end / RECORDING_CHUNK_BYTES);
   let verified = 0;

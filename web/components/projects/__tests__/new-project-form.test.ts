@@ -44,6 +44,50 @@ describe("NewProjectForm project-name field", () => {
     expect(html).toContain("modeExisting");
     expect(html).toContain("modeNew");
   });
+
+  it("hides the Remote host tab when zero outbound hosts are enrolled and no intent is open", () => {
+    const html = renderToStaticMarkup(
+      createElement(NewProjectForm, { remote: { hosts: [] } }),
+    );
+
+    expect(html).not.toContain("remote.mode");
+  });
+
+  it("renders the Remote host tab when at least one outbound host is enrolled or a registration intent is active", () => {
+    const withHost = renderToStaticMarkup(
+      createElement(NewProjectForm, {
+        remote: {
+          hosts: [
+            {
+              id: "host-1",
+              label: "Remote Host",
+              personal: false,
+              available: true,
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(withHost).toContain("remote.mode");
+
+    const withIntent = renderToStaticMarkup(
+      createElement(NewProjectForm, {
+        remote: {
+          hosts: [],
+          intent: {
+            intentId: "intent-1",
+            hostId: "host-1",
+            state: "pending_consent",
+            previewRevision: 1,
+            expiresAt: "2026-12-20T00:00:00.000Z",
+          } as never,
+        },
+      }),
+    );
+
+    expect(withIntent).toContain("remote.mode");
+  });
 });
 
 // ADR-093: reason-aware clone-failure remediation. The mocked next-intl returns

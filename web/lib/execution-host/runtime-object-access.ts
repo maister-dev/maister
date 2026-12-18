@@ -1,15 +1,26 @@
 import "server-only";
 
+import type { Db } from "./db";
 import type { RuntimeObjectWithRun } from "@/lib/execution-host/runtime-objects";
 
-import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
+import { and, eq, inArray, or } from "drizzle-orm";
+
+import { WORKSPACE_CAPTURE_OBJECT_NAME, WORKSPACE_MEDIA_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
 import { requireProjectAction } from "@/lib/authz";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getDb } from "@/lib/db/client";
-import { assertRunKnowledgeDisclosure, isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  mediaPublications,
+  scratchAttachments,
+  scratchTurnInputItems,
+} from "@/lib/db/schema";
+import {
+  assertRunKnowledgeDisclosure,
+  isRunKnowledgeUnavailable,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
@@ -24,15 +35,87 @@ function assertNativeObjectVisibility(loaded: RuntimeObjectWithRun): void {
   if (loaded.runKind === "librarian" || loaded.runKind === "space_librarian") {
     throw runtimeObjectNotFound();
   }
-  if (loaded.object.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) throw runtimeObjectNotFound();
+  if (loaded.object.logicalName === WORKSPACE_MEDIA_OBJECT_NAME || loaded.object.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) throw runtimeObjectNotFound();
 }
 
-async function authorizeCapturedObject(loaded: RuntimeObjectWithRun, userId: string): Promise<void> {
+/** All project windows recheck the grant. A host seal alone cannot publish a capture. */
+export function authorizeProjectObjectRead(
+  { object }: RuntimeObjectWithRun,
+  userId: string,
+): (tx: Db) => Promise<void> {
+  const authorize = authorizeRunMediaReader(object.runId, userId);
+  return async (tx) => {
+    await authorize(tx);
+    if (object.logicalName !== WORKSPACE_CAPTURE_OBJECT_NAME || object.kind !== "diagnostic") return;
+    if (!object.sha256 || object.sizeBytes === null) throw runtimeObjectNotFound();
+    const [published] = await tx.select({ id: mediaPublications.id }).from(mediaPublications)
+      .where(and(
+        eq(mediaPublications.runId, object.runId),
+        eq(mediaPublications.reservedObjectId, object.id),
+        inArray(mediaPublications.sourceKind, ["workspace_capture", "named_output"]),
+        eq(mediaPublications.state, "available"),
+        eq(mediaPublications.generation, object.generation),
+        eq(mediaPublications.sha256, object.sha256),
+        eq(mediaPublications.sizeBytes, object.sizeBytes),
+      ));
+    if (!published) throw runtimeObjectNotFound();
+  };
+}
+
+async function assertNotProvisionalScratchObject(
+  loaded: RuntimeObjectWithRun,
+): Promise<void> {
+  if (loaded.runKind !== "scratch") return;
+
+  const db = getDb();
+
+  if (loaded.object.kind === "attachment") {
+    const [committed] = await db
+      .select({ id: scratchAttachments.id })
+      .from(scratchAttachments)
+      .where(
+        and(
+          eq(scratchAttachments.runId, loaded.object.runId),
+          eq(scratchAttachments.kind, "uploaded_file"),
+          or(
+            eq(scratchAttachments.runtimeObjectId, loaded.object.id),
+            eq(scratchAttachments.value, loaded.object.id),
+          ),
+        ),
+      )
+      .limit(1);
+
+    if (!committed) throw runtimeObjectNotFound();
+
+    return;
+  }
+
+  const [provisionalItem] = await db
+    .select({ id: scratchTurnInputItems.id })
+    .from(scratchTurnInputItems)
+    .where(
+      and(
+        eq(scratchTurnInputItems.runId, loaded.object.runId),
+        eq(scratchTurnInputItems.runtimeObjectId, loaded.object.id),
+      ),
+    )
+    .limit(1);
+
+  if (provisionalItem) throw runtimeObjectNotFound();
+}
+
+async function authorizeCapturedObject(
+  loaded: RuntimeObjectWithRun,
+  userId: string,
+): Promise<void> {
   try {
-    await getDb().transaction(authorizeRunMediaReader(loaded.object.runId, userId));
+    await getDb().transaction(authorizeProjectObjectRead(loaded, userId));
   } catch (error) {
-    if (isRunKnowledgeUnavailable(error) ||
-        (isMaisterError(error) && error.details?.reason === "resource_unavailable"))
+    if (
+      isRunKnowledgeUnavailable(error) ||
+      (isMaisterError(error) &&
+        error.details?.reason === "resource_unavailable")
+    )
       throw runtimeObjectNotFound();
     throw error;
   }
@@ -43,7 +126,10 @@ export async function authorizeRuntimeObjectActor(
   userId: string,
 ): Promise<void> {
   assertNativeObjectVisibility(loaded);
-  if (loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME)
+  if (
+    loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME &&
+    loaded.object.kind === "diagnostic"
+  )
     return authorizeCapturedObject(loaded, userId);
 
   if (loaded.companyId) {
@@ -54,12 +140,11 @@ export async function authorizeRuntimeObjectActor(
         error instanceof MaisterError &&
         error.details?.reason === "run_unavailable"
       ) {
-        throw new MaisterError("PRECONDITION", "runtime object was not found", {
-          details: { reason: "runtime_object_not_found" },
-        });
+        throw runtimeObjectNotFound();
       }
       throw error;
     }
+    await assertNotProvisionalScratchObject(loaded);
 
     return;
   }
@@ -79,13 +164,12 @@ export async function authorizeRuntimeObjectActor(
       { kind: "user", userId },
       loaded.object.runId,
     );
+    await assertNotProvisionalScratchObject(loaded);
 
     return;
   }
   if (!loaded.localPackageId) {
-    throw new MaisterError("PRECONDITION", "runtime object was not found", {
-      details: { reason: "runtime_object_not_found" },
-    });
+    throw runtimeObjectNotFound();
   }
 
   try {
@@ -101,10 +185,9 @@ export async function authorizeRuntimeObjectActor(
     if (!(error instanceof MaisterError) || error.code !== "UNAUTHORIZED") {
       throw error;
     }
-    throw new MaisterError("PRECONDITION", "runtime object was not found", {
-      details: { reason: "runtime_object_not_found" },
-    });
+    throw runtimeObjectNotFound();
   }
+  await assertNotProvisionalScratchObject(loaded);
 }
 
 /** Repository-derived bytes require a content grant in addition to metadata access. */
@@ -113,7 +196,10 @@ export async function authorizeRuntimeObjectContentActor(
   userId: string,
 ): Promise<void> {
   assertNativeObjectVisibility(loaded);
-  if (loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME)
+  if (
+    loaded.object.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME &&
+    loaded.object.kind === "diagnostic"
+  )
     return authorizeCapturedObject(loaded, userId);
 
   if (loaded.projectId) {
@@ -132,6 +218,7 @@ export async function authorizeRuntimeObjectContentActor(
       { kind: "user", userId },
       loaded.object.runId,
     );
+    await assertNotProvisionalScratchObject(loaded);
 
     return;
   }

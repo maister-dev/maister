@@ -1,5 +1,7 @@
 import "@/lib/load-env";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
+
 import { eq } from "drizzle-orm";
 import pino from "pino";
 
@@ -95,7 +97,7 @@ async function main(): Promise<void> {
     {
       projectId: project.id,
       projectSlug: project.slug,
-      workspaceRoot: project.repoPath,
+      workspaceRoot: requireLocalProjectPath(project.repoPath, "web/scripts/install-package"),
       db,
     },
     {

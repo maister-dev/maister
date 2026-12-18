@@ -13,11 +13,23 @@ import {
   ScratchCreateHandoffPending,
   dispatchOwnedScratchCreatePrompt,
 } from "./create-continuation";
+import {
+  abandonScratchQuestionRebind,
+  assertScratchTurnProvenUnsent,
+  isTransientRebindFailure,
+  rebindScratchQuestionMediaForEpoch,
+  type ScratchQuestionRebind,
+  rebindScratchTurnUploadsForEpoch,
+} from "./epoch-rebind";
 import { lockScratchRunRows } from "./turn-completion";
 
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { mintPlacement } from "@/lib/execution-host";
+import {
+  readHostCapacityWaitReason,
+  reserveRunHostCapacity,
+} from "@/lib/execution-host/host-capacity";
 import { assertUserHoldsLock } from "@/lib/local-packages/lock";
 import {
   productScratchPrompt,
@@ -122,12 +134,19 @@ export async function claimScratchIdleResume(
     return { outcome: "not_locked" };
   }
 
-  // Host pressure fences both project and project-less scratch respawns.
+  // Host pressure and pinned host capacity fence both project and project-less
+  // scratch respawns cleanly on the same FIFO queue.
   const flowCap = await effectivePoolCap(tx, "flow");
-  const atCap = run.projectId
-    ? (await countLiveRuns(tx, "flow")) >= flowCap.cap
-    : flowCap.fence !== null ||
-      (await countLiveAssistantRuns(tx)) >= maxConcurrentAssistantRunsCap();
+  const hostWaitReason = await readHostCapacityWaitReason(
+    tx as ExecutionDb,
+    opts.host.id,
+  );
+  const atCap =
+    hostWaitReason !== null ||
+    (run.projectId
+      ? (await countLiveRuns(tx, "flow")) >= flowCap.cap
+      : flowCap.fence !== null ||
+        (await countLiveAssistantRuns(tx)) >= maxConcurrentAssistantRunsCap());
 
   if (atCap) {
     await tx
@@ -141,6 +160,7 @@ export async function claimScratchIdleResume(
         runId,
         pool: run.projectId ? "flow" : "assistant",
         fence: flowCap?.fence ?? null,
+        hostWaitReason,
       },
       "scratch-idle-resume-queued",
     );
@@ -168,6 +188,15 @@ export async function claimScratchIdleResume(
     reason: "resume",
     host: opts.host,
   });
+  const reserveWait = await reserveRunHostCapacity(tx as ExecutionDb, runId);
+
+  if (reserveWait) {
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Selected execution host capacity changed during idle resume",
+      { details: { reason: reserveWait } },
+    );
+  }
 
   log.info(
     { runId, placementId: assignment.id },
@@ -256,6 +285,7 @@ export async function driveScratchIdleResume(args: {
     );
     throw err;
   }
+  let questionRebind: ScratchQuestionRebind | null = null;
   const turn = await (db as ExecutionDb)
     .transaction(async (tx) => {
       await lockScratchRunRows(tx, runId);
@@ -264,6 +294,7 @@ export async function driveScratchIdleResume(args: {
           id: runMessages.id,
           content: runMessages.content,
           delivery: runMessages.delivery,
+          viaOperationId: runMessages.viaOperationId,
         })
         .from(runMessages)
         .where(
@@ -287,54 +318,90 @@ export async function driveScratchIdleResume(args: {
             .select()
             .from(scratchAttachments)
             .where(eq(scratchAttachments.messageId, message.id))
-            .orderBy(asc(scratchAttachments.createdAt))
+            .orderBy(
+              sql`${scratchAttachments.ordinal} ASC NULLS LAST`,
+              asc(scratchAttachments.createdAt),
+              asc(scratchAttachments.id),
+            )
         : [];
 
-      const orderedAttachments = promptAttachmentOrder(attachments);
+      return { message, attachments };
+    })
+    .then(async ({ message, attachments }) => {
+      const permissionResumeAssignmentId =
+        observed.status === "NeedsInputIdle" ? args.assignmentId : undefined;
+      let files = attachments;
+
+      if (message) {
+        await assertScratchTurnProvenUnsent(
+          db as ExecutionDb,
+          runId,
+          message.id,
+          { permissionResumeAssignmentId },
+        );
+        const hasUploads = attachments.some(
+          (att) => att.kind === "uploaded_file",
+        );
+        const operationId = message.viaOperationId;
+
+        if (hasUploads || operationId?.startsWith("scratch-ask:")) {
+          const client = await hosts.forAssignment({ id: args.assignmentId });
+          const input = {
+            db: db as ExecutionDb,
+            runId,
+            messageId: message.id,
+            client,
+            executionHosts: hosts,
+            permissionResumeAssignmentId,
+          };
+
+          questionRebind = await rebindScratchQuestionMediaForEpoch({
+            ...input,
+            operationId,
+          });
+          if (hasUploads) {
+            files = (await rebindScratchTurnUploadsForEpoch(input)).attachments;
+          }
+        }
+      }
+
+      const orderedAttachments = promptAttachmentOrder([
+        ...files,
+        ...(questionRebind?.attachments ?? []),
+      ]);
       const prompt = normalizeScratchPrompt(
         message?.content ?? rows.scratch.initialPrompt ?? "",
         rows.executor.agent,
         { runId },
       );
-      const payload = {
-        stepId: scratchStepId(),
+      const contentBlocks = scratchPromptContentBlocks(
         prompt,
-        contentBlocks: scratchPromptContentBlocks(prompt, orderedAttachments),
-      };
+        orderedAttachments,
+        {
+          useWorkspaceFileRef: rows.workspaceOwnershipKind === "host_owned",
+        },
+      );
+      const source = message
+        ? await readProductScratchInitialSource(db, runId, message.id)
+        : null;
 
       return {
-        payload,
-        message: (message ?? null) as {
-          id: string;
-          content: string;
-          delivery: string | null;
-        } | null,
-        attachments: promptAttachmentOrder(attachments),
+        message,
+        payload: {
+          stepId: scratchStepId(),
+          ...(source
+            ? productScratchPrompt(prompt, contentBlocks, source.preview)
+            : { prompt, contentBlocks }),
+        },
       };
     })
-    .then(async (turn) => {
-      if (!turn.message) return turn;
-      const source = await readProductScratchInitialSource(
-        db,
-        runId,
-        turn.message.id,
-      );
-
-      return source
-        ? {
-            ...turn,
-            payload: {
-              stepId: turn.payload.stepId,
-              ...productScratchPrompt(
-                turn.payload.prompt,
-                turn.payload.contentBlocks,
-                source.preview,
-              ),
-            },
-          }
-        : turn;
-    })
     .catch(async (error: unknown) => {
+      await abandonScratchQuestionRebind(
+        db,
+        questionRebind,
+        "idle_prepare_failed",
+        { preserveAvailable: false },
+      );
       await rollbackScratchClaim(
         db,
         runId,
@@ -367,6 +434,7 @@ export async function driveScratchIdleResume(args: {
         },
       },
       recordSuccessAudit: args.recordSuccessAudit,
+      questionRebind,
     });
   } catch (error) {
     if (error instanceof SessionCreatePending) {
@@ -381,6 +449,12 @@ export async function driveScratchIdleResume(args: {
 
       return;
     }
+    await abandonScratchQuestionRebind(
+      db,
+      questionRebind,
+      "idle_create_failed",
+      { preserveAvailable: false },
+    );
     throw error;
   }
   const { execution, session, createOwner } = resumed;

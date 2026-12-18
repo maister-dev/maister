@@ -1,5 +1,6 @@
 import type {
   WorkspaceWorkloadRequest,
+  WorkspaceInputObject,
   WorkspaceWorkloadResult,
 } from "../../runtime/workspace-prepare";
 import type { CommandReceiptRow, HostState } from "./host-state";
@@ -8,7 +9,7 @@ import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { Logger } from "pino";
 
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { z } from "zod";
@@ -19,6 +20,9 @@ import {
   WORKSPACE_FLOW_SETUP_COMMAND,
   WORKSPACE_FLOW_SETUP_ID,
   WORKSPACE_FLOW_SETUP_TIMEOUT_MS,
+  WORKSPACE_MAX_ARTIFACTS,
+  workspaceArtifactKey,
+  workspaceArtifactName,
   WORKSPACE_WORKLOAD_FILE,
   WORKSPACE_WORKLOAD_FILE_MAX_BYTES,
   WORKSPACE_WORKLOAD_KINDS,
@@ -32,7 +36,8 @@ import { flowTemplateEnvironment } from "../../runtime/flow-template-environment
 import { renderStrict } from "../../runtime/flow-template-render";
 import { inspectProcessGroup } from "./workload-process-group";
 import { WORKSPACE_CONTEXT_INPUT } from "../../runtime/workspace-context-input";
-import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../runtime/object-integrity";
+import { isPublicChangePath, retainedArtifactTextType } from "../../runtime/workspace-change-preview";
+import { MAX_LOGICAL_OBJECT_BYTES, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../runtime/object-integrity";
 
 import { openPrivateOutput, verifyPrivateOutput } from "./runtime-object-files";
 import { SupervisorError } from "./types";
@@ -68,6 +73,10 @@ const declarationsSchema = z
         structuredOutput: z.enum(["json", "jsonFile"]).optional(),
         flowAssets: z.literal(true).optional(),
         flowSetup: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/u).optional(),
+        artifacts: z.array(z.strictObject({
+          id: z.string().min(1),
+          path: z.string().refine(isPublicChangePath),
+        })).min(1).max(WORKSPACE_MAX_ARTIFACTS).optional(),
         answerAliases: z.array(z.string().regex(WORKSPACE_ANSWER_ALIAS)).min(1).max(WORKSPACE_MAX_ANSWER_FILES).optional(),
       })
       .strict(),
@@ -178,6 +187,7 @@ async function resolveWorkloadCommand(
 
 export async function readDeclaredResult(
   path: string,
+  maxBytes = 262_144,
 ): Promise<
   { kind: "absent" | "invalid" } | { kind: "present"; bytes: Buffer }
 > {
@@ -185,7 +195,8 @@ export async function readDeclaredResult(
 
   try {
     output = await openPrivateOutput(path);
-    const buffer = Buffer.alloc(262_145);
+    if (output.initial.size > maxBytes) return { kind: "invalid" };
+    const buffer = Buffer.alloc(Number(output.initial.size) + 1);
     let length = 0;
 
     while (length < buffer.length) {
@@ -202,7 +213,7 @@ export async function readDeclaredResult(
 
     await verifyPrivateOutput(path, output);
 
-    return length > 262_144
+    return length !== Number(output.initial.size)
       ? { kind: "invalid" }
       : { kind: "present", bytes: buffer.subarray(0, length) };
   } catch (error) {
@@ -216,6 +227,19 @@ export async function readDeclaredResult(
       error.details?.reason === "runtime_object_missing"
     )
       return { kind: "absent" };
+    const causeCode =
+      error instanceof Error &&
+      error.cause &&
+      typeof error.cause === "object" &&
+      "code" in error.cause
+        ? (error.cause as NodeJS.ErrnoException).code
+        : (error as NodeJS.ErrnoException)?.code;
+    if (
+      causeCode === "ENOTDIR" ||
+      causeCode === "EACCES" ||
+      causeCode === "EISDIR"
+    )
+      return { kind: "invalid" };
     throw error;
   } finally {
     await output?.file.close();
@@ -314,6 +338,15 @@ export async function runWorkspaceWorkload(
       },
     );
   const [declaration] = matches;
+  const artifacts = declaration.artifacts ?? [];
+  const keys = artifacts.map(workspaceArtifactKey);
+  if (keys.length !== (payload.artifactKeys?.length ?? 0) ||
+      keys.some((key, index) => key !== payload.artifactKeys?.[index]) ||
+      new Set(artifacts.map(({ id }) => id)).size !== keys.length ||
+      (keys.length && declaration.workload !== "cli" && declaration.workload !== "check"))
+    throw new SupervisorError("PRECONDITION", "Workload outputs differ from the frozen declaration", {
+      details: { reason: "tool_not_declared" },
+    });
   const isSetup = declaration.workload === "setup";
   if ((declaration.flowSetup && !declaration.flowAssets) ||
     (isSetup && (!declaration.flowSetup ||
@@ -358,7 +391,7 @@ export async function runWorkspaceWorkload(
   assertOwner();
   let processGroup: number | undefined;
   let outputDirectory: string | undefined;
-  if (declaration.structuredOutput === "jsonFile" || (declaration.flowAssets && !isSetup)) {
+  if (artifacts.length || declaration.structuredOutput === "jsonFile" || (declaration.flowAssets && !isSetup)) {
     const outputRoot = join(runDirectory, "workload-results");
     await mkdir(outputRoot, { recursive: true, mode: 0o700 });
     if ((await realpath(outputRoot)) !== outputRoot)
@@ -368,10 +401,15 @@ export async function runWorkspaceWorkload(
       );
     outputDirectory = await mkdtemp(join(outputRoot, ".result-"));
   }
-  const outputFile =
-    outputDirectory && declaration.structuredOutput === "jsonFile"
-      ? join(outputDirectory, "output.json")
-      : undefined;
+  // Keep package assets outside the attempt's declared artifact root.
+  const artifactRoot = outputDirectory && artifacts.length ? join(outputDirectory, "outputs") : undefined;
+  if (artifactRoot) await mkdir(artifactRoot, { mode: 0o700 });
+  const rootIdentity = artifactRoot ? await lstat(artifactRoot, { bigint: true }) : undefined;
+  const outputFile = artifactRoot
+    ? join(artifactRoot, "output.json")
+    : outputDirectory && declaration.structuredOutput === "jsonFile" ? join(outputDirectory, "output.json") : undefined;
+  const source = { workspaceWorkloadCommandId: request.command.id };
+  const sealedArtifacts: WorkspaceInputObject[] = [];
   let result: Awaited<ReturnType<typeof executeWorkspaceWorkloadProcess>>;
   let declaredOutput:
     Awaited<ReturnType<typeof readDeclaredResult>> | undefined;
@@ -447,13 +485,35 @@ export async function runWorkspaceWorkload(
       result = await execute(workspace.realPath, flowInstallPath);
     }
     canRemoveOutput = result.retired;
-    if (outputFile && result.retired)
+    if (outputFile && declaration.structuredOutput === "jsonFile" && result.retired)
       declaredOutput = await readDeclaredResult(outputFile);
+    if (artifactRoot && rootIdentity && result.retired) {
+      for (const artifact of artifacts) {
+        assertOwner();
+        const candidate = await readDeclaredResult(join(artifactRoot, artifact.path), MAX_LOGICAL_OBJECT_BYTES);
+        const fields = { commandId: request.command.id, artifactId: artifact.id, runId: owner.runId };
+        if (candidate.kind !== "present") {
+          input.logger.warn({ ...fields, validity: candidate.kind }, "workload-artifact-unavailable");
+          continue;
+        }
+        const current = await lstat(artifactRoot, { bigint: true });
+        if (!current.isDirectory() || current.ino !== rootIdentity.ino || current.dev !== rootIdentity.dev)
+          throw new SupervisorError("PRECONDITION", "Workload artifact directory changed");
+        const reference = await sealWorkspaceOutput(input, owner, {
+          logicalName: workspaceArtifactName(request.command.id, workspaceArtifactKey(artifact)),
+          mimeType: retainedArtifactTextType(artifact.path) ?? "application/octet-stream",
+          bytes: candidate.bytes,
+          source,
+        });
+        sealedArtifacts.push(reference);
+        input.logger.info({ ...fields, objectId: reference.objectId, byteCount: candidate.bytes.length },
+          "workload-artifact-sealed");
+      }
+    }
   } finally {
     if (outputDirectory && canRemoveOutput)
       await rm(outputDirectory, { recursive: true, force: true });
   }
-  const source = { workspaceWorkloadCommandId: request.command.id };
   const objects = [
     await sealWorkspaceOutput(input, owner, {
       logicalName: "workload-stdout.txt",
@@ -490,6 +550,7 @@ export async function runWorkspaceWorkload(
     }
   }
 
+  objects.push(...sealedArtifacts);
   input.logger.info(
     {
       runId: owner.runId,

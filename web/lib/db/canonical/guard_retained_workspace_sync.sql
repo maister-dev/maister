@@ -30,6 +30,7 @@ BEGIN
     WHERE w.run_id=NEW.run_id AND w.execution_host_id=NEW.execution_host_id AND w.execution_workspace_id=NEW.target_session_id
       AND w.ownership_kind='host_owned' AND w.removed_at IS NULL AND to_jsonb(w.workspace_generation)=NEW.payload->'generation'
       AND r.execution_assignment_id=a.id AND r.status=w.lifecycle_operation_expected_run_status
+      AND w.promotion_state<>'claiming' AND w.git_recovery_claim IS NULL
       AND w.lifecycle_operation_state='claiming' AND w.lifecycle_operation_name='sync'
       AND w.lifecycle_operation_attempt_id=NEW.payload->>'claimId'
       AND NEW.payload->>'fence' ~ '^[1-9][0-9]{0,15}$'
@@ -62,7 +63,8 @@ BEGIN
         AND c.payload->'strategy'=NEW.payload->'strategy'
         AND c.payload->'expected'=NEW.payload->'expected'
         AND c.payload->'publish' IS NOT DISTINCT FROM NEW.payload->'publish'
-        AND (c.payload->>'fence')::numeric < (NEW.payload->>'fence')::numeric
+        AND (CASE WHEN c.payload->>'fence' ~ '^[1-9][0-9]{0,15}$' THEN (c.payload->>'fence')::numeric END)
+            < (CASE WHEN NEW.payload->>'fence' ~ '^[1-9][0-9]{0,15}$' THEN (NEW.payload->>'fence')::numeric END)
         AND ((probe_id IS NOT NULL AND c.payload ? 'resolverIntent')
           OR (prepare_id IS NOT NULL AND c.result ? 'resolverPrepared'
             AND c.payload->>'onConflict'='prepareResolver'))
@@ -83,7 +85,8 @@ BEGIN
             AND c.payload->'resolver'->>'commandId'=prepare_id
             AND c.payload->'resolver'->>'action'='verify' AND c.state='failed'
             AND c.last_error ? 'eventId')), false))
-        OR (c.payload->>'fence')::numeric >= (NEW.payload->>'fence')::numeric)
+        OR (CASE WHEN c.payload->>'fence' ~ '^[1-9][0-9]{0,15}$' THEN (c.payload->>'fence')::numeric END)
+           >= (CASE WHEN NEW.payload->>'fence' ~ '^[1-9][0-9]{0,15}$' THEN (NEW.payload->>'fence')::numeric END))
   ) THEN
     RAISE EXCEPTION USING ERRCODE = '23514', CONSTRAINT = 'retained_workspace_sync_owner',
       MESSAGE = 'Sync and other operations require one fresh workspace fence';

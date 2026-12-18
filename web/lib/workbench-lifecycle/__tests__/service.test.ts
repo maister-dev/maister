@@ -854,7 +854,7 @@ describe("workbench lifecycle service", () => {
 
     const result = await stopThenDrop("run-1", { deps: d });
 
-    expect(d.stopScratchWorkbench).toHaveBeenCalledWith("run-1");
+    expect(d.stopScratchWorkbench).toHaveBeenCalledWith("run-1", "user-1");
     expect(d.recordDrop).toHaveBeenCalledWith(
       expect.objectContaining({ removalKind: "drop" }),
     );

@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionCommand } from "@/lib/db/schema";
-import type { WorkspaceGitCheckpointResult, WorkspaceInputObject } from "../../../runtime/workspace-prepare";
+import type { WorkspaceArtifact, WorkspaceGitCheckpointResult, WorkspaceInputObject } from "../../../runtime/workspace-prepare";
 import type { FormAnswerBinding } from "@/lib/config.schema";
 import type { AddressedGitOperation } from "@/lib/execution-host/workspace-checkpoint";
 import type { FlowDriverClaim } from "./graph/driver-claim";
@@ -11,10 +11,14 @@ import type { StepResult } from "./types";
 import pino from "pino";
 
 import {
+  workspaceArtifactKey,
+  workspaceArtifactName,
   WORKSPACE_TEMPLATE_CONTEXT_MAX_BYTES,
   WORKSPACE_TEMPLATE_CONTEXT_NAME,
   workspaceEvidenceDigest,
 } from "../../../runtime/workspace-prepare";
+import { MAX_LOGICAL_OBJECT_BYTES } from "../../../runtime/object-integrity";
+import { retainedArtifactTextType } from "../../../runtime/workspace-change-preview";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { readSealedCliOutput } from "./graph/node-output";
@@ -23,7 +27,7 @@ import {
   FlowDriverClaimLost,
 } from "./graph/driver-claim";
 
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getCommand } from "@/lib/execution-host/commands";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
@@ -56,6 +60,7 @@ export type AddressedCliWorkload = Readonly<{
   db: Db;
   assignmentId: string;
   operationKey: string;
+  artifacts?: readonly WorkspaceArtifact[];
   declarationId: string;
   workload: "cli" | "check";
 }>;
@@ -66,7 +71,7 @@ export function flowWorkloadTarget(
   assignmentId: string | null,
   input: Pick<
     AddressedCliWorkload,
-    "declarationId" | "operationKey" | "workload"
+    "declarationId" | "operationKey" | "workload" | "artifacts"
   >,
 ): AddressedCliWorkload {
   if (
@@ -94,12 +99,37 @@ export class FlowWorkloadContinuationPending extends MaisterError {
 /** Run a driver-owned Git operation through the same retained host command and event plane. */
 export async function runAddressedGitOperation(db: Db, operation: AddressedGitOperation, signal: AbortSignal): Promise<WorkspaceGitCheckpointResult> {
   const command = await reserveWorkspaceGitOperation(db, operation);
+  return settleAddressedGitOperation(db, command, signal);
+}
+
+/** Delivery can yield to a later receipt without granting another effect. */
+export async function settleAddressedGitOperation(
+  db: Db,
+  command: ExecutionCommand,
+  signal: AbortSignal,
+): Promise<WorkspaceGitCheckpointResult> {
+  if (
+    command.kind !== "workspace.restore" &&
+    command.kind !== "workspace.checkpoint"
+  )
+    throw new MaisterError("PRECONDITION", "Expected an addressed Git command");
   if (command.state === "queued" && command.attempts === 0) {
     try {
-      await dispatchQueuedWorkspaceCommand(db, { runId: operation.runId, commandId: command.id });
+      await dispatchQueuedWorkspaceCommand(db, {
+        runId: command.runId,
+        commandId: command.id,
+      });
     } catch (error) {
-      if (!(error instanceof MaisterError) || (error.code !== "EXECUTOR_UNAVAILABLE" && error.code !== "ACP_PROTOCOL")) throw error;
-      throw new FlowWorkloadContinuationPending(command.id);
+      if (!isMaisterError(error) || (error.code !== "EXECUTOR_UNAVAILABLE" && error.code !== "ACP_PROTOCOL")) throw error;
+      // The event can commit on another replica before the acknowledgement times out.
+      log.warn(
+        {
+          runId: command.runId,
+          commandId: command.id,
+          reason: error.details?.reason,
+        },
+        "checking projected Git result after uncertain delivery",
+      );
     }
   }
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
@@ -121,12 +151,12 @@ export async function runAddressedGitOperation(db: Db, operation: AddressedGitOp
         details: { reason: "workspace_checkpoint_unknown", commandId: command.id },
       });
     if (applied?.state === "fenced" || applied?.transportState === "reconciliation_required") break;
-    await runEventWakeBus.wait(operation.runId, 500, deadline);
+    await runEventWakeBus.wait(command.runId, 500, deadline);
   }
   throw new FlowWorkloadContinuationPending(command.id);
 }
 
-type CliOutput = Pick<StepResult, "stdout" | "stderr" | "originalOutput">;
+type CliOutput = Pick<StepResult, "stdout" | "stderr" | "originalOutput" | "sealedArtifacts">;
 
 async function sealTemplateContext(
   work: AddressedCliWorkload,
@@ -183,10 +213,14 @@ async function readWorkloadOutputs(
   db: Db,
   command: ExecutionCommand,
   references: readonly WorkspaceInputObject[],
+  artifacts: readonly WorkspaceArtifact[],
   signal: AbortSignal,
 ): Promise<CliOutput | null> {
   const { runId } = command;
   const records = new Map<string, WorkspaceInputObject>();
+  const declared = new Map(artifacts.map((artifact) =>
+    [workspaceArtifactName(command.id, workspaceArtifactKey(artifact)), artifact]));
+  const sealedArtifacts: NonNullable<StepResult["sealedArtifacts"]>[number][] = [];
   let textSize = 0n;
   for (const reference of references) {
     const metadata = await getRuntimeObjectForRun({
@@ -196,6 +230,19 @@ async function readWorkloadOutputs(
     });
     if (!metadata || metadata.object.state === "pending") return null;
     const { object } = metadata;
+    const artifact = declared.get(object.logicalName);
+    if (artifact) {
+      if (object.executionAssignmentId !== command.executionAssignmentId ||
+          object.assignmentEpoch !== command.assignmentEpoch || object.executionHostId !== command.executionHostId ||
+          object.state !== "available" || !object.sourceEventId || object.generation !== 1 ||
+          object.sha256 !== reference.sha256 || object.kind !== "diagnostic" || object.retentionClass !== "run" ||
+          object.sizeBytes === null || object.sizeBytes > MAX_LOGICAL_OBJECT_BYTES ||
+          object.mimeType !== (retainedArtifactTextType(artifact.path) ?? "application/octet-stream"))
+        throw new MaisterError("PRECONDITION", "The declared file has no matching workload seal");
+      sealedArtifacts.push({ ...reference, id: artifact.id, sizeBytes: Number(object.sizeBytes) });
+      declared.delete(object.logicalName);
+      continue;
+    }
     const structured = object.logicalName === "workload-result.json";
     if (!structured) textSize += object.sizeBytes ?? 0n;
     if (
@@ -238,7 +285,7 @@ async function readWorkloadOutputs(
     ? await readSealedCliOutput({ db, runId, ...structured, signal })
     : undefined;
 
-  return { stdout, stderr, originalOutput };
+  return { stdout, stderr, originalOutput, ...(artifacts.length ? { sealedArtifacts } : {}) };
 }
 
 /** Run a previously sealed declaration using only host ledger and object receipts. */
@@ -271,6 +318,7 @@ export async function runAddressedCliWorkload(
     );
   const recipient = input.formAnswers && {
     ...input.formAnswers,
+    runner: null,
     runId,
     client: await createExecutionHosts({ db }).forAssignment({ id: work.assignmentId }),
   };
@@ -279,6 +327,7 @@ export async function runAddressedCliWorkload(
   const admitted = await reserveWorkspaceWorkload(db, {
     ...work,
     runId,
+    artifactKeys: work.artifacts?.map(workspaceArtifactKey),
     templateContext,
     answerFiles,
     ...(recipient ? {
@@ -298,7 +347,7 @@ export async function runAddressedCliWorkload(
       });
     } catch (error) {
       if (
-        !(error instanceof MaisterError) ||
+        !isMaisterError(error) ||
         error.code !== "EXECUTOR_UNAVAILABLE"
       )
         throw error;
@@ -344,11 +393,12 @@ export async function runAddressedCliWorkload(
         db,
         settled,
         result.data.objects,
+        work.artifacts ?? [],
         signal,
       ).catch((error: unknown) => {
         if (signal.aborted) return null;
         if (
-          error instanceof MaisterError &&
+          isMaisterError(error) &&
           (error.code === "EXECUTOR_UNAVAILABLE" ||
             error.details?.reason === "command_in_progress" ||
             (error.code === "ACP_PROTOCOL" &&

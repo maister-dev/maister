@@ -35,11 +35,13 @@ import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { redactEvidenceText } from "../../runtime/evidence-redaction";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
+  CAPABILITY_PROFILE_HEADER,
+  WORKSPACE_GIT_RECOVERY_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../runtime/execution-host-address";
 import {
-  isMcpDistribution,
+  isMcpPreparationPayload,
   type McpPreparationRequest,
 } from "../../runtime/mcp-distribution";
 
@@ -92,7 +94,6 @@ import {
   applyFence,
   evictLowerEpochSessions,
   terminateSessionProcess,
-  signalOwnedSessionProcess,
   requestOwnedSessionTermination,
   waitForChildExit,
 } from "./execution-fence";
@@ -129,9 +130,17 @@ import { resolveModelCatalog } from "./model-catalog/resolve";
 import { ModelCatalogDraftSchema } from "./model-catalog/types";
 import { checkpointSession } from "./checkpoint-teardown";
 import {
+  admitWaitWorkspaceCommand,
+  requireActiveWorkspace,
   observeWaitWorkspaceHead,
   requireWaitWorkspaceFence,
 } from "./workspace-wait-head";
+import {
+  isOutboundPublication,
+  normalizePublicationOrigin,
+  PUBLICATION_REPO_IDENTITY,
+} from "../../runtime/workspace-publication";
+import { ownedWorkspaceSourceGit } from "./workspace-publish";
 import { executeWorkspacePublication } from "./workspace-publication";
 import {
   settleRetiredSessionCreate,
@@ -139,8 +148,21 @@ import {
 } from "./session-create-outcome";
 import { PRODUCER_PAUSE_MAX_MS } from "./producer-pressure";
 import { pendingPermissions } from "./pending-permissions";
-import { contentBlockUriViolation } from "./prompt-confinement";
-import { resolvePromptRuntimeObjects } from "./prompt-runtime-objects";
+import {
+  contentBlockUriViolation,
+  localFileReference,
+  MAX_TURN_WORKSPACE_VIEW_BYTES,
+  readConfinedWorkspaceFile,
+  TurnWorkspaceViewStore,
+} from "./prompt-confinement";
+import {
+  isWorkspaceFileBlock,
+  resolvePromptRuntimeObjects,
+} from "./prompt-runtime-objects";
+import {
+  invalidFileRefError,
+  type WorkspaceFileRoots,
+} from "./workspace-file-root";
 import { SESSION_EVENT_CHANNEL } from "./registry";
 import { RuntimeEventPublisher } from "./runtime-event-publisher";
 import { completeRecoveredRuntimeObjectReceipts } from "./runtime-object-recovery";
@@ -944,9 +966,14 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       "supervisor-startup-recovered-runtime-objects",
     );
   }
+  const turnViewsRoot = join(
+    hostState.stateDirReal ?? runtimeRoot,
+    "turn-views",
+  );
   const workspaces = new WorkspaceRegistry({
     state: hostState,
     roots: opts.workspaceRoots,
+    excludedRoots: hostState.stateDirReal === null ? [turnViewsRoot] : [],
     runtimeRoot,
     logger,
     isWorkspaceLive: (id) =>
@@ -956,6 +983,15 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           (record) =>
             record.executionWorkspaceId === id && record.status === "live",
         ),
+  });
+  const turnWorkspaceViews = new TurnWorkspaceViewStore(turnViewsRoot, {
+    spoolBudget: hostState,
+  });
+
+  // Sweep any turn-bound private workspace views left behind by an abrupt crash
+  // (and release their stale `turn-view:` spool reservations) before serving.
+  app.addHook("onReady", async () => {
+    await turnWorkspaceViews.sweepAllTurnViews();
   });
   const fenceLog = logger.child({ component: "execution-fence" });
 
@@ -1255,18 +1291,32 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   async function runRuntimeObjectDeleteCommand(args: {
     reply: FastifyReply;
     parsed: ParsedCommand<unknown>;
-    object: HostRuntimeObjectRow;
+    objectId: string;
+    object: HostRuntimeObjectRow | null;
     runtimeEvent: (transition: {
       phase: "accepted" | "completed" | "rejected";
       outcome: CommandOutcome;
     }) => AppendRuntimeEventInput | null;
     execute: () => Promise<CommandOutcome>;
   }): Promise<void> {
-    assertRuntimeObjectDeleteFence(args.object, args.parsed.envelope);
+    if (args.object) {
+      assertRuntimeObjectDeleteFence(args.object, args.parsed.envelope);
+    } else if (args.parsed.envelope.fence.hostKey !== hostState.hostKey) {
+      throw new SupervisorError(
+        "PRECONDITION",
+        "runtime object deletion names a different execution host",
+        {
+          details: {
+            reason: "host_mismatch",
+            runId: args.parsed.envelope.fence.runId,
+          },
+        },
+      );
+    }
     const outcome = await receipts.execute({
       admission: receiptAdmission("runtime_object.delete", {}),
       envelope: args.parsed.envelope,
-      hostSessionId: args.object.id,
+      hostSessionId: args.object?.id ?? args.objectId,
       persistReceipt: (transition) => {
         const event = args.runtimeEvent(transition);
 
@@ -1311,12 +1361,18 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     });
     await requirePriorEpochRetirement(envelope);
 
+    const otherActiveIds = new Set(entry.record.activePromptCommandIds);
+
+    if (entry.record.activePromptCommandId) {
+      otherActiveIds.add(entry.record.activePromptCommandId);
+    }
+    otherActiveIds.delete(envelope.command.id);
     if (
-      entry.record.activePromptCommandId &&
-      entry.record.activePromptCommandId !== envelope.command.id &&
+      otherActiveIds.size > 0 &&
       (envelope.requestVersion === 2 ||
-        receipts.lookup(entry.record.activePromptCommandId)?.requestVersion ===
-          2) &&
+        [...otherActiveIds].some(
+          (id) => receipts.lookup(id)?.requestVersion === 2,
+        )) &&
       !receipts.lookup(envelope.command.id)
     ) {
       throw new SupervisorError(
@@ -1327,93 +1383,125 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         },
       );
     }
+    let promptViewsCleaned = false;
+    const cleanupPromptCommand = (): void => {
+      if (promptViewsCleaned) return;
+      promptViewsCleaned = true;
+      entry.record.activePromptCommandIds?.delete(envelope.command.id);
+      if (entry.record.activePromptCommandId === envelope.command.id) {
+        const latest = entry.record.activePromptCommandIds
+          ? [...entry.record.activePromptCommandIds].at(-1)
+          : undefined;
+
+        if (latest) entry.record.activePromptCommandId = latest;
+        else delete entry.record.activePromptCommandId;
+      }
+      if (entry.record.activePromptCommandIds?.size === 0) {
+        delete entry.record.activePromptCommandIds;
+      }
+      const injected = entry.record.injectedSteerViewIds;
+
+      for (const [steerId, parentId] of injected ?? []) {
+        if (parentId !== envelope.command.id) continue;
+        injected?.delete(steerId);
+        void turnWorkspaceViews.releaseTurnViews(entry.record.runId, steerId);
+      }
+      void turnWorkspaceViews.releaseTurnViews(
+        entry.record.runId,
+        envelope.command.id,
+      );
+    };
     const outcome = await receipts.executeAsync({
       admission: receiptAdmission("session.prompt", {}),
       envelope,
       hostSessionId: entry.record.sessionId,
       persistReceipt: (transition) => {
-        const status = commandStatus(transition.outcome);
-        let receiptBody = transition.outcome.body;
-
-        if (
-          envelope.requestVersion === 2 &&
-          transition.phase === "completed" &&
-          status === "succeeded"
-        ) {
-          const accepted = hostState.getReceipt(envelope.command.id);
-          const response = transition.outcome.responseReference;
+        const persist = (): void => {
+          const status = commandStatus(transition.outcome);
+          let receiptBody = transition.outcome.body;
 
           if (
-            !accepted?.acceptedSequence ||
-            !accepted.requestDigest ||
-            !response
+            envelope.requestVersion === 2 &&
+            transition.phase === "completed" &&
+            status === "succeeded"
           ) {
-            throw new SupervisorError(
-              "ACP_PROTOCOL",
-              "command output evidence is incomplete",
-              {
-                details: { reason: "required_output_incomplete" },
-              },
-            );
-          }
-          const position = hostState.nextRuntimeEventPosition();
-          const manifest = {
-            schema: "maister.command-output.v2" as const,
-            commandId: envelope.command.id,
-            ...envelope.fence,
-            hostSessionId: entry.record.sessionId,
-            requestSha256: accepted.requestDigest,
-            streamId: position.streamId,
-            acceptedSequence: accepted.acceptedSequence,
-            terminalSequence: position.sequence,
-            response,
-          };
-          const output = runtimeObjects.captureCommandOutput({
-            manifest,
-            funding: {
-              kind: "wallet",
-              walletId: entry.record.createdByCommandId,
-            },
-          });
+            const accepted = hostState.getReceipt(envelope.command.id);
+            const response = transition.outcome.responseReference;
 
-          receiptBody = {
-            ...(receiptBody as Record<string, unknown>),
-            output: {
-              ...output,
+            if (
+              !accepted?.acceptedSequence ||
+              !accepted.requestDigest ||
+              !response
+            ) {
+              throw new SupervisorError(
+                "ACP_PROTOCOL",
+                "command output evidence is incomplete",
+                {
+                  details: { reason: "required_output_incomplete" },
+                },
+              );
+            }
+            const position = hostState.nextRuntimeEventPosition();
+            const manifest = {
+              schema: "maister.command-output.v2" as const,
               commandId: envelope.command.id,
+              ...envelope.fence,
               hostSessionId: entry.record.sessionId,
+              requestSha256: accepted.requestDigest,
+              streamId: position.streamId,
               acceptedSequence: accepted.acceptedSequence,
               terminalSequence: position.sequence,
-            },
-          };
-        }
-        const event = createCommandEvent(entry, {
-          type: "session.command",
-          commandId: envelope.command.id,
-          kind: "session.prompt",
-          phase: transition.phase === "accepted" ? "accepted" : "completed",
-          ...(transition.phase === "accepted"
-            ? {}
-            : status === "succeeded"
-              ? {
-                  status,
-                  result: (receiptBody ?? {}) as Record<string, unknown>,
-                }
-              : {
-                  status,
-                  error: transition.outcome.body as SupervisorErrorBody,
-                }),
-        });
+              response,
+            };
+            const output = runtimeObjects.captureCommandOutput({
+              manifest,
+              funding: {
+                kind: "wallet",
+                walletId: entry.record.createdByCommandId,
+              },
+            });
 
-        hostState.putReceiptWithRuntimeEvent(
-          { ...transition.row, body: receiptBody },
-          runtimeEvents.commandReceiptEventInput(entry.record, event, {
-            ...transition.row,
-            body: receiptBody,
-          }),
-          transition.admission,
-        );
-        commandEvents.set(transition.phase, event);
+            receiptBody = {
+              ...(receiptBody as Record<string, unknown>),
+              output: {
+                ...output,
+                commandId: envelope.command.id,
+                hostSessionId: entry.record.sessionId,
+                acceptedSequence: accepted.acceptedSequence,
+                terminalSequence: position.sequence,
+              },
+            };
+          }
+          const event = createCommandEvent(entry, {
+            type: "session.command",
+            commandId: envelope.command.id,
+            kind: "session.prompt",
+            phase: transition.phase === "accepted" ? "accepted" : "completed",
+            ...(transition.phase === "accepted"
+              ? {}
+              : status === "succeeded"
+                ? {
+                    status,
+                    result: (receiptBody ?? {}) as Record<string, unknown>,
+                  }
+                : {
+                    status,
+                    error: transition.outcome.body as SupervisorErrorBody,
+                  }),
+          });
+
+          hostState.putReceiptWithRuntimeEvent(
+            { ...transition.row, body: receiptBody },
+            runtimeEvents.commandReceiptEventInput(entry.record, event, {
+              ...transition.row,
+              body: receiptBody,
+            }),
+            transition.admission,
+          );
+          commandEvents.set(transition.phase, event);
+        };
+
+        persist();
       },
       afterReceipt: (transition) => {
         const event = commandEvents.get(transition.phase);
@@ -1425,16 +1513,17 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         }
         if (transition.phase === "accepted") {
           entry.record.cancelRequested = false;
+          (entry.record.activePromptCommandIds ??= new Set()).add(
+            envelope.command.id,
+          );
           entry.record.activePromptCommandId = envelope.command.id;
+          emitCommandEvent(entry, event, true);
+
+          return;
         }
         emitCommandEvent(entry, event, true);
-        if (
-          transition.phase !== "accepted" &&
-          entry.record.activePromptCommandId === envelope.command.id
-        ) {
-          delete entry.record.activePromptCommandId;
-        }
       },
+      onFinally: cleanupPromptCommand,
       run: async () => {
         try {
           return await args.execute();
@@ -1454,38 +1543,145 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     reply.status(outcome.status).send(outcome.body);
   }
 
-  // ADR-182: the prompt and steer routes confine and resolve content blocks
-  // through one helper, so a steer can carry exactly what a prompt can.
+  // Check authority again after asynchronous file preparation and steering
+  // barriers. A released or superseded handle must not reach the adapter.
+  function workspaceFileRootsForTurn(
+    entry: RegistryEntry,
+    blocks: readonly unknown[] | undefined,
+  ): WorkspaceFileRoots | undefined {
+    if (!blocks?.some(isWorkspaceFileBlock)) return undefined;
+    const ws = hostState.getWorkspace(entry.record.executionWorkspaceId);
+
+    if (!ws?.fileRoots || ws.releasedAt || ws.runId !== entry.record.runId)
+      throw invalidFileRefError();
+    if (
+      entry.record.workspaceGeneration !== undefined &&
+      hostState.getWorkspaceExecutionState(ws.id)?.generation !==
+        entry.record.workspaceGeneration
+    )
+      throw new SupervisorError("FENCED", "Workspace generation has changed", {
+        details: { reason: "stale_workspace_generation" },
+      });
+
+    return ws.fileRoots;
+  }
+
+  // ADR-182 / ADR-245: the prompt and steer routes confine and resolve content
+  // blocks through one helper, so a steer can carry exactly what a prompt can.
+  // Any single bad block aborts the entire turn before ACP is ever invoked.
   async function preparePromptContentBlocks(input: {
     entry: RegistryEntry;
     sessionId: string;
+    commandId: string;
     fence: CommandEnvelope["fence"];
     blocks: readonly unknown[] | undefined;
     route: "prompt" | "steer";
   }): Promise<acp.ContentBlock[] | undefined> {
     const { entry } = input;
+    const isHostOwned = entry.record.workspaceOwnershipKind === "host_owned";
     const uriViolation = contentBlockUriViolation(input.blocks, {
       worktreePath: entry.record.worktreePath,
       repoPath: entry.record.repoPath,
       runDir: dirname(entry.record.logPath),
       confineRoot: entry.record.confineRoot,
+      forbidCallerFileLinks: isHostOwned,
     });
 
     if (uriViolation) {
       logger.warn(
-        { sessionId: input.sessionId, status: 409, message: uriViolation },
+        { sessionId: input.sessionId, status: 409 },
         `${input.route} route: content-block URI confinement violation`,
       );
-      throw new SupervisorError("PRECONDITION", uriViolation);
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Prompt resource reference escapes the run sandbox",
+        { details: { reason: "invalid_file_reference" } },
+      );
     }
 
-    return resolvePromptRuntimeObjects({
-      blocks: input.blocks,
-      resolver: runtimeObjects,
-      runId: entry.record.runId,
-      assignmentId: input.fence.assignmentId,
-      assignmentEpoch: input.fence.assignmentEpoch,
-    });
+    const roots = workspaceFileRootsForTurn(entry, input.blocks);
+
+    try {
+      return await resolvePromptRuntimeObjects({
+        blocks: input.blocks,
+        resolver: runtimeObjects,
+        promptImageSupported: entry.record.promptImageSupported,
+        workspaceFileResolver: roots
+          ? {
+              resolveWorkspaceFileRef: async (block, index) => {
+                const reference =
+                  block.type === "workspace_file_ref"
+                    ? {
+                        root: roots.workspace,
+                        relativePath: block.relativePath,
+                        ordinal: block.ordinal,
+                      }
+                    : {
+                        ...localFileReference(block.uri, [
+                          roots.workspace,
+                          roots.repo,
+                          entry.record.runFileRoot,
+                        ]),
+                        // Negotiated workspace ordinals occupy 0 through 29.
+                        ordinal: 30 + index,
+                      };
+                const pinned = await turnWorkspaceViews.pinWorkspaceFileRef({
+                  runId: entry.record.runId,
+                  commandId: input.commandId,
+                  sessionId: input.sessionId,
+                  workspaceId: entry.record.executionWorkspaceId,
+                  workspaceGeneration: entry.record.workspaceGeneration ?? null,
+                  ...reference,
+                  name: block.name,
+                });
+
+                return { path: pinned.viewPath, name: pinned.name };
+              },
+            }
+          : undefined,
+        runId: entry.record.runId,
+        assignmentId: input.fence.assignmentId,
+        assignmentEpoch: input.fence.assignmentEpoch,
+      });
+    } catch (error) {
+      await turnWorkspaceViews.releaseTurnViews(
+        entry.record.runId,
+        input.commandId,
+      );
+      if (roots) {
+        const mapped = isSupervisorError(error)
+          ? error
+          : error instanceof HostRuntimeEventError &&
+              error.reason === "runtime_storage_pressure"
+            ? new SupervisorError(
+                "EXECUTOR_UNAVAILABLE",
+                "Turn resource storage is under pressure",
+                {
+                  cause: error,
+                  details: { reason: "runtime_storage_pressure" },
+                },
+              )
+            : new SupervisorError(
+                "EXECUTOR_UNAVAILABLE",
+                "Turn resource storage is unavailable",
+                {
+                  cause: error,
+                  details: { reason: "runtime_storage_unavailable" },
+                },
+              );
+
+        logger.warn(
+          {
+            sessionId: input.sessionId,
+            commandId: input.commandId,
+            reason: mapped.details?.reason ?? "runtime_storage_unavailable",
+          },
+          "failed to prepare turn resources",
+        );
+        throw mapped;
+      }
+      throw error;
+    }
   }
 
   // ADR-182 D-B6: a prompt is not written to the adapter while a steer named
@@ -1543,6 +1739,13 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     });
   }
 
+  function isPromptActive(entry: RegistryEntry, commandId: string): boolean {
+    return (
+      entry.record.activePromptCommandId === commandId ||
+      (entry.record.activePromptCommandIds?.has(commandId) ?? false)
+    );
+  }
+
   // ADR-182 D-B2: only the active OWNED prompt can be steered; the checks run
   // before any ACP call and again, synchronously, right before it.
   function assertSteerable(
@@ -1569,7 +1772,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         message: "the session's adapter did not advertise steering",
       });
     }
-    if (entry.record.activePromptCommandId !== parentCommandId) {
+    if (
+      entry.record.cancelRequested ||
+      !isPromptActive(entry, parentCommandId)
+    ) {
       throw steerRefusal({
         sessionId,
         commandId,
@@ -1595,14 +1801,13 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     const contentBlocks = (await preparePromptContentBlocks({
       entry,
       sessionId,
+      commandId,
       fence: parsed.envelope.fence,
       blocks: parsed.payload.contentBlocks,
       route: "steer",
     })) as acp.ContentBlock[];
 
-    assertSteerable(entry, sessionId, commandId, parentCommandId);
-    const connection = entry.connection as AcpConnection;
-    const acpSessionId = entry.acpSessionId as string;
+    let retainedByParent = false;
     let release: () => void = () => undefined;
     const current = new Promise<void>((resolve) => {
       release = resolve;
@@ -1618,10 +1823,13 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       // Steers of one session reach the adapter one at a time: a steer that
       // makes the adapter start an unowned turn has that turn cancelled
       // before the next steer is checked, so none lands in it.
-      if (previous) {
-        await previous;
-        assertSteerable(entry, sessionId, commandId, parentCommandId);
-      }
+      if (previous) await previous;
+      throwIfFenced(entry, parsed.envelope);
+      assertSteerable(entry, sessionId, commandId, parentCommandId);
+      workspaceFileRootsForTurn(entry, parsed.payload.contentBlocks);
+      const connection = entry.connection as AcpConnection;
+      const acpSessionId = entry.acpSessionId as string;
+
       // One timeout budget per steer, waiting included, so the host still
       // answers before the manager's delivery timeout. A steer whose budget
       // went on the wait is refused without reaching the adapter.
@@ -1641,6 +1849,20 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           : { kind: "timeout" };
 
       throwIfFenced(entry, parsed.envelope);
+      // Injection acknowledges delivery. The adapter can defer opening a
+      // resource until the parent continues, including after a lost ACK.
+      if (
+        (attempt.kind === "injected" ||
+          (attempt.kind === "timeout" && remainingMs > 0)) &&
+        isPromptActive(entry, parentCommandId) &&
+        parsed.payload.contentBlocks.some(isWorkspaceFileBlock)
+      ) {
+        (entry.record.injectedSteerViewIds ??= new Map()).set(
+          commandId,
+          parentCommandId,
+        );
+        retainedByParent = true;
+      }
       if (attempt.kind === "injected") {
         const latencyMs = Date.now() - startedAt;
 
@@ -1693,6 +1915,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       release();
       if (entry.record.steerInFlight === barrier)
         delete entry.record.steerInFlight;
+      if (!retainedByParent)
+        await turnWorkspaceViews.releaseTurnViews(
+          entry.record.runId,
+          commandId,
+        );
     }
   }
 
@@ -1812,12 +2039,16 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     const contentBlocks = await preparePromptContentBlocks({
       entry,
       sessionId,
+      commandId: parsed.envelope.command.id,
       fence: parsed.envelope.fence,
       blocks: body.contentBlocks,
       route: "prompt",
     });
 
     entry.record.stepId = body.stepId;
+    (entry.record.activePromptCommandIds ??= new Set()).add(
+      parsed.envelope.command.id,
+    );
     entry.record.activePromptCommandId = parsed.envelope.command.id;
     if (body.nodeAttemptId) entry.record.nodeAttemptId = body.nodeAttemptId;
     else delete entry.record.nodeAttemptId;
@@ -1865,27 +2096,34 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
 
     await awaitSteerBarrier(entry);
     try {
-      response = await sendPromptOnConnection(
-        entry.connection,
-        {
-          adapter: entry.record.adapter,
-          acpSessionId: entry.acpSessionId,
-          stepId: body.stepId,
-          prompt: body.prompt,
-          contentBlocks,
-          preamble: preamble || undefined,
-          isUserCancel: () => entry.record.cancelRequested === true,
-          checkpointStopReason: () =>
-            entry.intentionalShutdown &&
-            entry.intentionalReason === "checkpoint" &&
-            entry.checkpointTransportOpen === true &&
-            entry.intentionalCause !== "outbox_pressure" &&
-            !entry.record.outputFailure
-              ? (entry.record.hookHaltRule ?? "checkpoint")
-              : undefined,
-        },
-        logger,
-      );
+      throwIfFenced(entry, parsed.envelope);
+      if (!entry.record.cancelRequested)
+        workspaceFileRootsForTurn(entry, body.contentBlocks);
+      // A cancel during file preparation or the steering barrier reached
+      // the adapter before this turn. Do not start work after that ACK.
+      response = entry.record.cancelRequested
+        ? { stopReason: "cancelled" }
+        : await sendPromptOnConnection(
+            entry.connection,
+            {
+              adapter: entry.record.adapter,
+              acpSessionId: entry.acpSessionId,
+              stepId: body.stepId,
+              prompt: body.prompt,
+              contentBlocks,
+              preamble: preamble || undefined,
+              isUserCancel: () => entry.record.cancelRequested === true,
+              checkpointStopReason: () =>
+                entry.intentionalShutdown &&
+                entry.intentionalReason === "checkpoint" &&
+                entry.checkpointTransportOpen === true &&
+                entry.intentionalCause !== "outbox_pressure" &&
+                !entry.record.outputFailure
+                  ? (entry.record.hookHaltRule ?? "checkpoint")
+                  : undefined,
+            },
+            logger,
+          );
       awaitingAcpResponse = false;
       if (parsed.envelope.requestVersion === 2) {
         const accepted = hostState.getReceipt(parsed.envelope.command.id);
@@ -2044,7 +2282,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     }
     if (entry.record.reapOnEndTurn && response.stopReason === "end_turn") {
       entry.intentionalShutdown = true;
-      signalOwnedSessionProcess(entry, "SIGTERM");
+      const refusal = requestOwnedSessionTermination(entry, "SIGTERM", logger);
+      // Darwin may refuse a signal while the adapter is already exiting.
+      // Accept the turn only after positively confirming that lifetime ended.
+      if (refusal && (await terminateSessionProcess(entry, killGraceMs, logger)) !== "confirmed")
+        throw refusal;
     }
 
     return {
@@ -2182,30 +2424,63 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   });
 
   app.get("/capabilities", async (req, reply) => {
-    const capabilities = executionHostCapabilities();
+    const profileV2 = req.headers[CAPABILITY_PROFILE_HEADER] === "2";
+    const capabilities = executionHostCapabilities({
+      identity: profileV2
+        ? {
+            hostKey: hostState.hostKey,
+            bootId: hostState.bootId,
+            storeId: hostState.storeId,
+          }
+        : undefined,
+      logger,
+    });
 
     logger.info(
       {
+        profileVersion: profileV2 ? 2 : 1,
         eventStream: capabilities.eventStream,
         asyncPrompt: capabilities.asyncPrompt,
         runtimeObjects: capabilities.runtimeObjects,
+        structuredAskQualified: capabilities.structuredAskMediaVersion === 2,
       },
       "execution-host-capabilities-read",
     );
-    const canPrepare = req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey &&
+    reply.header(
+      "Vary",
+      `${CAPABILITY_PROFILE_HEADER}, ${WORKSPACE_GIT_RECOVERY_HEADER}, ${EXECUTION_HOST_KEY_HEADER}`,
+    );
+    const canPrepare =
+      req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey &&
       (workspaceSources.size > 0 || process.env.MAISTER_WORKSPACE_DIRECTORIES);
 
     reply.status(200).send({
       ...capabilities,
-      ...(canPrepare ? { workspaceProtocol: [1], workspaceSyncResolver: 1 } : {}),
+      ...(canPrepare
+        ? {
+            workspaceProtocol: [1],
+            workspaceSyncResolver: 1,
+            ...(profileV2 && req.headers[WORKSPACE_GIT_RECOVERY_HEADER] === "1"
+              ? { workspaceGitRecovery: 1 }
+              : {}),
+          }
+        : {}),
     });
   });
 
   const workspaceSources: WorkspaceSources = opts.workspaceSources ?? configuredWorkspaceSources();
   registerLivePreviewApi(app, hostState, workspaces);
   registerWorkspacePreparation({
-    app, state: hostState, registry: workspaces, objects: runtimeObjects, events: runtimeEvents, runtimeRoot,
-    sources: workspaceSources, logger,
+    app,
+    state: hostState,
+    registry: workspaces,
+    objects: runtimeObjects,
+    events: runtimeEvents,
+    runtimeRoot,
+    sources: workspaceSources,
+    onWorkspaceReleased: ({ runId, workspaceId, generation }) =>
+      turnWorkspaceViews.releaseWorkspaceViews(runId, workspaceId, generation),
+    logger,
   });
   app.get<{ Params: { repositoryId: string } }>("/v1/repositories/:repositoryId/refs", async (req, reply) => {
     const repository = WorkspaceRepositoryId.safeParse(req.params.repositoryId);
@@ -2604,13 +2879,6 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         },
       );
     }
-    const object = hostState.getRuntimeObject(objectId.data);
-
-    if (!object) {
-      throw new SupervisorError("PRECONDITION", "runtime object is missing", {
-        details: { reason: "runtime_object_missing" },
-      });
-    }
     const parsed = parseCommandBody(
       req.body,
       "runtime_object.delete",
@@ -2618,23 +2886,50 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       { route: "DELETE /runtime-objects/:id" },
     );
 
+    if (parsed.envelope.fence.hostKey !== hostState.hostKey) {
+      throw new SupervisorError(
+        "PRECONDITION",
+        "runtime object deletion names a different execution host",
+        {
+          details: {
+            reason: "host_mismatch",
+            runId: parsed.envelope.fence.runId,
+          },
+        },
+      );
+    }
+    const object = hostState.getRuntimeObject(objectId.data);
+
     await runRuntimeObjectDeleteCommand({
       reply,
       parsed,
+      objectId: objectId.data,
       object,
       runtimeEvent: (transition) =>
         transition.phase === "accepted"
           ? null
           : runtimeObjectEvent(parsed.envelope.fence, transition.outcome),
-      execute: async () => ({
-        status: 204,
-        body: await runtimeObjects.remove({
-          objectId: objectId.data,
-          assignmentId: parsed.envelope.fence.assignmentId,
-          assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
-          generation: parsed.payload.generation,
-        }),
-      }),
+      execute: async () => {
+        if (!object) {
+          throw new SupervisorError(
+            "PRECONDITION",
+            "runtime object is missing",
+            {
+              details: { reason: "runtime_object_missing" },
+            },
+          );
+        }
+
+        return {
+          status: 204,
+          body: await runtimeObjects.remove({
+            objectId: objectId.data,
+            assignmentId: parsed.envelope.fence.assignmentId,
+            assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
+            generation: parsed.payload.generation,
+          }),
+        };
+      },
     });
   });
 
@@ -3044,20 +3339,69 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         requireWaitWorkspaceFence(hostState, current, parsed.envelope.fence);
       };
 
-      assertCurrentFence();
+      if (parsed.payload.action === "evidence") assertCurrentFence();
+      else requireActiveWorkspace(hostState, handle, parsed.envelope.fence);
+      if (opts.workspaceSources && !isOutboundPublication(parsed.payload))
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Enrolled publication requires a credential-free approved destination",
+        );
       await runCommand({
         reply,
         parsed,
         kind: "workspace.publication",
         expectedRunId: handle.runId,
         execute: async () => {
+          const source = opts.workspaceSources?.get(handle.projectSlug);
+          const revision = opts.workspaceSources?.revision?.(
+            handle.projectSlug,
+          );
+          const generation = hostState.getWorkspaceExecutionState(
+            handle.id,
+          )?.generation;
+          const verify = async (): Promise<void> => {
+            if (
+              !source ||
+              !generation ||
+              !revision ||
+              !PUBLICATION_REPO_IDENTITY.test(
+                normalizePublicationOrigin(source) ?? "",
+              )
+            )
+              throw new SupervisorError(
+                "PRECONDITION",
+                "Publication has no approved project binding",
+                { details: { reason: "source_ref_unapproved" } },
+              );
+            await ownedWorkspaceSourceGit({
+              state: hostState,
+              runtimeRoot,
+              source,
+              handle: handle.id,
+              generation,
+              remoteId: handle.projectSlug,
+              targetRef: parsed.payload.headRef,
+            });
+            assertCurrentFence();
+            if (
+              workspaceSources.get(handle.projectSlug) !== source ||
+              workspaceSources.revision?.(handle.projectSlug) !== revision
+            )
+              throw new SupervisorError(
+                "FENCED",
+                "Publication project binding changed",
+                { details: { reason: "source_ref_unapproved" } },
+              );
+          };
+          if (opts.workspaceSources) await verify();
           const body = await executeWorkspacePublication(
-            handle,
+            source ? { ...handle, approved: { source, verify } } : handle,
             parsed.payload,
             assertCurrentFence,
             logger,
           );
 
+          if (opts.workspaceSources) await verify();
           assertCurrentFence();
 
           return { status: 200, body };
@@ -3083,8 +3427,12 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       throw new SupervisorError("PRECONDITION", "unknown execution workspace", {
         details: { reason: "unknown_workspace" },
       });
-    // Refuse before the shared command path can advance the high-water.
-    requireWaitWorkspaceFence(hostState, handle, parsed.envelope.fence);
+    admitWaitWorkspaceCommand(
+      hostState,
+      handle,
+      parsed.envelope.fence,
+      parsed.payload,
+    );
 
     await runCommand({
       reply,
@@ -3158,6 +3506,12 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       expectedRunId: handle.runId,
       execute: async () => {
         const released = await workspaces.release(handle.id);
+        if (released) {
+          await turnWorkspaceViews.releaseWorkspaceViews(
+            handle.runId,
+            handle.id,
+          );
+        }
 
         logger.info(
           { executionWorkspaceId: handle.id, released, status: 200 },
@@ -3300,9 +3654,35 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             request.stepId,
             request.addressedPackageSkills,
           );
-          const workspace: WorkspaceResolution = workspaceInputs === undefined
-            ? resolvedWorkspace
-            : { ...resolvedWorkspace, ...workspaceInputs };
+          const workspace: WorkspaceResolution =
+            workspaceInputs === undefined
+              ? resolvedWorkspace
+              : { ...resolvedWorkspace, ...workspaceInputs };
+
+          let validatedWorkspaceBytes = 0;
+
+          for (const file of [...(request.validateWorkspaceFiles ?? []), ...(request.workspaceFileChecks ?? [])]) {
+            const root =
+              typeof file === "string"
+                ? handle?.fileRoots?.workspace
+                : workspace.ownershipKind !== "host_owned"
+                  ? handle?.fileRoots?.repo
+                  : undefined;
+
+            if (!root) throw invalidFileRefError();
+            const checked = await readConfinedWorkspaceFile({
+              root,
+              relativePath: typeof file === "string" ? file : file.relativePath,
+              maxBytes: Math.min(
+                MAX_RUNTIME_OBJECT_BYTES,
+                MAX_TURN_WORKSPACE_VIEW_BYTES - validatedWorkspaceBytes,
+              ),
+              computeSha256: false,
+              discardBytes: true,
+            });
+
+            validatedWorkspaceBytes += checked.byteSize;
+          }
           const adapter = request.runner?.adapter ?? request.executor.agent;
           const addressedClaude = workspace.ownershipKind === "host_owned" && adapter === "claude";
           if ((request.claudePermissions || workspace.claudeSubagent) && !addressedClaude)
@@ -3434,6 +3814,15 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           // M34 lifecycle: propagate the reap-on-end-turn flag onto the record so
           // the prompt handler can reap a one-shot agent session when its turn ends.
           record.reapOnEndTurn = request.reapOnEndTurn === true;
+          const wsExec = hostState.getWorkspaceExecutionState(
+            workspace.executionWorkspaceId,
+          );
+          if (wsExec) {
+            record.workspaceGeneration = wsExec.generation;
+          }
+          if (workspace.ownershipKind) {
+            record.workspaceOwnershipKind = workspace.ownershipKind;
+          }
           await attachCost({
             sessionId,
             sessionName: record.sessionName,
@@ -3773,6 +4162,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             obligation.commandId,
             new Date().toISOString(),
           );
+        await turnWorkspaceViews.releaseSessionViews(
+          entry.record.runId,
+          entry.record.sessionId,
+        );
 
         logger.info(
           { sessionId: req.params.id, status: 204 },
@@ -4188,17 +4581,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   // exec-trust axis at probe time — that gates RUN materialization, not this
   // one-shot handshake). Deferred-release teardown lives in probeMcpServer.
   app.post("/mcp/prepare", async (req, reply) => {
-    const schema = z.custom<McpPreparationRequest>((value) => {
-      if (!value || typeof value !== "object") return false;
-      const { refId, ...distribution } = value as Record<string, unknown>;
-
-      return (
-        typeof refId === "string" &&
-        refId.length > 0 &&
-        refId.length <= 256 &&
-        isMcpDistribution(distribution)
-      );
-    });
+    const schema = z.custom<McpPreparationRequest>(isMcpPreparationPayload);
     const parsed = parseCommandBody(req.body, "mcp.prepare", schema, {
       route: "POST /mcp/prepare",
     });

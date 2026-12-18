@@ -6,7 +6,6 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { hitlRequests, runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -20,7 +19,7 @@ import {
   buildReviewFeedbackPreview,
 } from "@/lib/review-comments/feedback-packet";
 import { assertNoActiveGateChatTurn } from "@/lib/services/gate-chat";
-import { HUMAN_HITL_SCOPE } from "@/lib/services/human-hitl-authority";
+import { authorizeReviewFeedback, HUMAN_HITL_SCOPE, lockPersonalHumanAnswer } from "@/lib/services/human-hitl-authority";
 import {
   assertPersonalReviewWorkspaceReady,
   isSpecialPlanReview,
@@ -101,9 +100,14 @@ export async function POST(
 
         if (!parsed.success)
           throw new MaisterError("CONFIG", "Invalid review candidate");
-        const recipient = { kind: "token" as const, tokenId: actor.tokenId };
+        const authorize = () => db.transaction(async (tx) => {
+          const responder = await lockPersonalHumanAnswer(tx, actor.tokenId);
+          if (responder.ownerUserId !== actor.ownerUserId)
+            throw new MaisterError("UNAUTHORIZED", "Review preview credential owner changed");
+          await authorizeReviewFeedback(tx, runId, projectId, responder);
+        });
 
-        await assertRunKnowledgeDisclosure(db, recipient, runId);
+        await authorize();
         const decision = assertReviewDecision(parsed.data.response, row.schema);
 
         if (!decision.reworkTarget)
@@ -129,7 +133,7 @@ export async function POST(
           schema: row.schema,
           response: parsed.data.response,
         });
-        await assertRunKnowledgeDisclosure(db, recipient, runId);
+        await authorize();
 
         return privateJson({
           reviewSourceFingerprint: preview.reviewSource.fingerprint,

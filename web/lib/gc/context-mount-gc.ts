@@ -3,7 +3,7 @@ import "server-only";
 import { readdir, readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 
-import { and, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import pino from "pino";
 
 import { atomicWriteJson } from "@/lib/atomic";
@@ -222,10 +222,19 @@ export async function runContextMountGcSweep(
   const now = opts.now ?? (() => new Date());
   const remove = opts.removeWorktree ?? removeWorktree;
 
-  const projectRows: Array<{ slug: string; repoPath: string }> = await db
-    .select({ slug: projects.slug, repoPath: projects.repoPath })
+  const projectRows: Array<{
+    id: string;
+    slug: string;
+    repoPath: string | null;
+  }> = await db
+    .select({
+      id: projects.id,
+      slug: projects.slug,
+      repoPath: projects.repoPath,
+    })
     .from(projects)
-    .where(isNull(projects.archivedAt));
+    // Archived remote slugs still identify host-owned mounts.
+    .where(or(isNull(projects.archivedAt), eq(projects.sourceKind, "remote")));
   const repoBySlug = new Map(projectRows.map((p) => [p.slug, p.repoPath]));
 
   const summary: ContextMountGcSummary = {
@@ -239,6 +248,7 @@ export async function runContextMountGcSweep(
   const touchedRepos = new Set<string>();
 
   for (const project of projectRows) {
+    if (project.repoPath === null) continue;
     const candidates = await listMountCandidates(root, project.slug);
 
     if (candidates.length === 0) continue;
@@ -246,12 +256,14 @@ export async function runContextMountGcSweep(
     const runIds = [...new Set(candidates.map((c) => c.runId))];
     const ownerRows: Array<{
       id: string;
+      projectId: string | null;
       status: string;
       agentKind: string | null;
       taskLaunchIntentId?: string | null;
     }> = await db
       .select({
         id: runs.id,
+        projectId: runs.projectId,
         status: runs.status,
         agentKind: runs.agentKind,
         taskLaunchIntentId: runs.taskLaunchIntentId,
@@ -270,6 +282,11 @@ export async function runContextMountGcSweep(
         )
         .map((row) => row.id),
     );
+    const foreignIds = new Set(
+      ownerRows
+        .filter((row) => row.projectId !== project.id)
+        .map((row) => row.id),
+    );
     const knownIds = new Set(ownerRows.map((row) => row.id));
     const acceptedIds = new Set(
       ownerRows
@@ -282,6 +299,21 @@ export async function runContextMountGcSweep(
     for (const candidate of candidates) {
       summary.scanned += 1;
 
+      if (
+        foreignIds.has(candidate.runId) ||
+        repoBySlug.get(candidate.siblingSlug) === null
+      ) {
+        log.warn(
+          {
+            runId: candidate.runId,
+            siblingSlug: candidate.siblingSlug,
+            reason: "project_binding_required",
+          },
+          "skipping context without a matching local owner",
+        );
+        summary.skipped += 1;
+        continue;
+      }
       if (!knownIds.has(candidate.runId)) {
         const previous = await readMarker(candidate.markerPath);
 

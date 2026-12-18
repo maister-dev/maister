@@ -2,7 +2,7 @@ import type { OpenAiCompatibleClient } from "@/lib/brain/openai-compatible";
 
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -18,9 +18,12 @@ import {
 import {
   BRAIN_SOURCE_MAX_GLOB_MATCHES,
   createBrainSource,
+  deleteBrainSource,
+  updateBrainSource,
   enqueueBrainSourceReindex,
   listBrainSources,
 } from "@/lib/brain/sources";
+import { resolveRecallRanker } from "@/lib/brain/recall-ranker";
 import { runBrainReindexSweep } from "@/lib/brain/reindex";
 import { enqueueSourceReindexForEvents } from "@/lib/brain/index-triggers";
 import {
@@ -383,6 +386,78 @@ describe("Project Brain source indexer (ADR-127)", () => {
     expect(pathsAfterSecond.rows).toHaveLength(fileCount);
   });
 
+  it("IT-EDGE-RPS-02 a failed glob resume preserves chunks, embeddings and edges", async () => {
+    const root = await createIndexerRepo();
+    const projectId = await seedIndexerProject(ctx, root, "brain-offline-glob");
+
+    await addManyMarkdownFiles(root, BRAIN_SOURCE_MAX_GLOB_MATCHES + 1);
+    const source = await createBrainSource(ctx.db, {
+      projectId,
+      repoPath: root,
+      mainBranch: "main",
+      input: { path: "many/**/*.md", kind: "markdown" },
+    });
+
+    await enqueueBrainSourceReindex(ctx.db, {
+      projectId,
+      sourceId: source.id,
+      reason: "manual",
+    });
+    const sweep = () =>
+      runBrainReindexSweep({
+        db: ctx.db,
+        client: fakeEmbeddingClient(),
+        maxItemsPerJob: 10,
+      });
+
+    expect(await sweep()).toMatchObject({ jobsProcessed: 1, jobsCompleted: 0 });
+    const count = await chunkCount(ctx, source.id);
+    const embeddings = await embeddingRows(ctx, source.id);
+    expect(count).toBeGreaterThan(0);
+    expect(embeddings).toHaveLength(count);
+    const edgeId = randomUUID();
+    await ctx.db.execute(sql`
+      INSERT INTO brain_edges (id, project_id, from_ref, to_ref, relation, confidence)
+      SELECT ${edgeId}, project_id, jsonb_build_object('type','item','id',gen_random_uuid()),
+             jsonb_build_object('type','chunk','id',id,'sourceId',source_id,
+               'sourcePath',path,'stableId',stable_id,'contentHash',content_hash),
+             'references', 0.9
+      FROM brain_chunks WHERE source_id = ${source.id} LIMIT 1
+    `);
+    const edge = async () =>
+      (
+        await ctx.db.execute(sql`
+      SELECT to_ref, degraded FROM brain_edges WHERE id = ${edgeId}
+    `)
+      ).rows[0];
+    const before = await edge();
+    expect(before).toMatchObject({ degraded: false });
+    const metadata = join(root, ".git");
+    const offline = join(root, ".git-offline");
+
+    await rename(metadata, offline);
+    try {
+      await sweep();
+      expect(await chunkCount(ctx, source.id)).toBe(count);
+      expect(await embeddingRows(ctx, source.id)).toEqual(embeddings);
+      expect(await edge()).toEqual(before);
+    } finally {
+      await rename(offline, metadata);
+    }
+    await enqueueBrainSourceReindex(ctx.db, {
+      projectId,
+      sourceId: source.id,
+      reason: "manual",
+    });
+    await sweep();
+    await sweep();
+    const restored = await ctx.db.execute(sql`
+      SELECT count(DISTINCT path)::int AS files FROM brain_chunks WHERE source_id = ${source.id}
+    `);
+    expect(restored.rows[0]?.files).toBe(BRAIN_SOURCE_MAX_GLOB_MATCHES + 1);
+    expect(await edge()).toMatchObject({ degraded: false });
+  });
+
   it("excludes exact peer sources from glob chunks for the same project and kind", async () => {
     const overlapRepoPath = await createIndexerRepo();
     const overlapProjectId = await seedIndexerProject(
@@ -547,6 +622,170 @@ describe("Project Brain source indexer (ADR-127)", () => {
       code: "CONFIG",
       chunkerId: "openapi",
     });
+  });
+
+  it("IT-RPS-02 a temporary read failure preserves unchanged tracked content", async () => {
+    const sourcePath = "docs/offline.md";
+    await updateTrackedFile(
+      repoPath,
+      sourcePath,
+      "# Verified content\nStill tracked.\n",
+    );
+    const source = await createBrainSource(ctx.db, {
+      projectId,
+      repoPath,
+      mainBranch: "main",
+      input: { path: sourcePath },
+    });
+    const reindex = async (): Promise<void> => {
+      await enqueueBrainSourceReindex(ctx.db, {
+        projectId,
+        sourceId: source.id,
+        reason: "manual",
+      });
+      await runBrainReindexSweep({
+        db: ctx.db,
+        client: fakeEmbeddingClient(),
+        maxItemsPerJob: 10,
+      });
+    };
+    await reindex();
+    const before = await chunkCount(ctx, source.id);
+    expect(before).toBeGreaterThan(0);
+    const embeddings = await embeddingRows(ctx, source.id);
+    const offline = join(repoPath, ".git-offline");
+    await rename(join(repoPath, ".git"), offline);
+    try {
+      await reindex();
+      expect(await chunkCount(ctx, source.id)).toBe(before);
+      expect(await embeddingRows(ctx, source.id)).toEqual(embeddings);
+    } finally {
+      await rename(offline, join(repoPath, ".git"));
+    }
+    await reindex();
+    expect(await embeddingRows(ctx, source.id)).toEqual(embeddings);
+    const restored = await ctx.db.execute(sql`
+      SELECT enabled, last_error FROM brain_sources WHERE id = ${source.id}
+    `);
+    expect(restored.rows[0]).toEqual({ enabled: true, last_error: null });
+  });
+
+  it("IT-EDGE-RPS-02 a missing nested Git tree is an incomplete enumeration", async () => {
+    const root = await createIndexerRepo();
+    const projectId = await seedIndexerProject(ctx, root, "brain-partial-tree");
+    const source = await createBrainSource(ctx.db, {
+      projectId,
+      repoPath: root,
+      mainBranch: "main",
+      input: { path: "docs/**/*.md" },
+    });
+    const reindex = async (): Promise<void> => {
+      await enqueueBrainSourceReindex(ctx.db, {
+        projectId,
+        sourceId: source.id,
+        reason: "manual",
+      });
+      await runBrainReindexSweep({
+        db: ctx.db,
+        client: fakeEmbeddingClient(),
+        maxItemsPerJob: 10,
+      });
+    };
+    await reindex();
+    const before = await embeddingRows(ctx, source.id);
+    expect(before.length).toBeGreaterThan(2);
+    const { stdout } = await execFileAsync("git", [
+      "-C",
+      root,
+      "rev-parse",
+      "HEAD:docs/guide",
+    ]);
+    const tree = join(
+      root,
+      ".git",
+      "objects",
+      stdout.slice(0, 2),
+      stdout.trim().slice(2),
+    );
+
+    await rename(tree, tree + ".offline");
+    try {
+      await reindex();
+      const error = await ctx.db.execute(sql`
+        SELECT last_error FROM brain_sources WHERE id = ${source.id}
+      `);
+      expect(error.rows[0]?.last_error).toMatchObject({
+        reason: "source_unavailable",
+        category: "incomplete",
+        complete: false,
+      });
+      expect(await embeddingRows(ctx, source.id)).toEqual(before);
+    } finally {
+      await rename(tree + ".offline", tree);
+    }
+  });
+
+  it("IT-RPS-02 revocation during embedding hides knowledge without overwriting it", async () => {
+    const path = "docs/revocation.md";
+    await updateTrackedFile(repoPath, path, "# Quasar\nVerified text.\n");
+    const source = await createBrainSource(ctx.db, {
+      projectId,
+      repoPath,
+      mainBranch: "main",
+      input: { path },
+    });
+    const sourceId = source.id;
+    const reindex = async (client: OpenAiCompatibleClient): Promise<void> => {
+      await enqueueBrainSourceReindex(ctx.db, {
+        projectId,
+        sourceId,
+        reason: "manual",
+      });
+      await runBrainReindexSweep({ db: ctx.db, client, maxItemsPerJob: 10 });
+    };
+    const visible = async () =>
+      (
+        await resolveRecallRanker().rank(ctx.db, {
+          projectId,
+          queryText: "Quasar",
+          queryEmbedding: null,
+          model: null,
+          dimensions: null,
+          limit: 10,
+        })
+      ).some(
+        (hit) => hit.tier === "indexed" && hit.pointer.sourcePath === path,
+      );
+
+    const client = fakeEmbeddingClient();
+    await reindex(client);
+    const before = await embeddingRows(ctx, sourceId);
+    expect(before.length).toBeGreaterThan(0);
+    expect(await visible()).toBe(true);
+
+    await updateTrackedFile(
+      repoPath,
+      path,
+      "# Quasar\nUnapproved new content.\n",
+    );
+    await reindex({
+      ...client,
+      async embed(texts: string[]): Promise<number[][]> {
+        await updateBrainSource(ctx.db, {
+          projectId,
+          sourceId,
+          repoPath,
+          mainBranch: "main",
+          input: { enabled: false },
+        });
+        return client.embed(texts);
+      },
+    });
+
+    expect(await visible()).toBe(false);
+    expect(await embeddingRows(ctx, sourceId)).toEqual(before);
+    await deleteBrainSource(ctx.db, { projectId, sourceId });
+    expect(await chunkCount(ctx, sourceId)).toBe(0);
   });
 
   it("records vanished tracked files and retires old chunks", async () => {

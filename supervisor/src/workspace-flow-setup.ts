@@ -72,7 +72,9 @@ async function setupRoot(source: SetupSource): Promise<string> {
   );
 }
 
-async function completedFingerprint(root: string): Promise<string | null> {
+export async function completedFingerprint(
+  root: string,
+): Promise<string | null> {
   try {
     const path = join(root, "complete");
 
@@ -94,7 +96,7 @@ async function completedFingerprint(root: string): Promise<string | null> {
   }
 }
 
-async function inspectSetupFiles(directory: string): Promise<{
+export async function inspectSetupFiles(directory: string): Promise<{
   entries: readonly PreparedAssetEntry[];
   fingerprint: string;
 }> {

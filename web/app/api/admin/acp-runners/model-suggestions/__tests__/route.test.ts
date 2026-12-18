@@ -274,6 +274,22 @@ describe("admin ACP runner model-suggestions proxy", () => {
     expect(body.code).toBe("EXECUTOR_UNAVAILABLE");
   });
 
+  it("keeps the host readiness reason without disclosing other details", async () => {
+    mocks.resolveModelSuggestions.mockRejectedValue(
+      new MaisterError("PRECONDITION", "Not ready", {
+        details: { reason: "host_readiness_probe_unavailable", secret: "private" },
+      }),
+    );
+
+    const { POST } = await import("../route");
+    const res = await POST(
+      jsonRequest({ adapter: "claude", provider: { kind: "anthropic" } }),
+    );
+
+    expect(res.status).toBe(503);
+    expect((await res.json()).details).toEqual({ reason: "host_readiness_probe_unavailable" });
+  });
+
   it("maps a stray supervisor PRECONDITION to 503", async () => {
     mocks.resolveModelSuggestions.mockRejectedValue(
       new MaisterError("PRECONDITION", "malformed draft"),

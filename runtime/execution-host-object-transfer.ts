@@ -1,22 +1,55 @@
 import type { KeyObject } from "node:crypto";
-import type { ImmutableObjectReference } from "./command-evidence";
+import type { ImmutableObjectReference } from "./command-evidence.ts";
 
+import { connectorCapabilities } from "./execution-host-profile.ts";
 import { sign, verify } from "node:crypto";
 
 import {
   exactRecord,
   executionHostCommandIdPattern as uuid,
   isRuntimeEventWatermark,
-} from "./execution-host-reads";
-import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity";
+} from "./execution-host-reads.ts";
+import {
+  MAX_LOGICAL_OBJECT_BYTES,
+  MAX_OBJECT_RESPONSE_BYTES,
+} from "./object-integrity.ts";
+export {
+  MAX_LOGICAL_OBJECT_BYTES,
+  MAX_OBJECT_RESPONSE_BYTES,
+  MAX_MULTI_WINDOW_COUNT,
+  MULTI_WINDOW_ATTEMPT_DEADLINE_MS,
+  MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
+  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+  MULTI_WINDOW_STATES,
+  MULTI_WINDOW_TICKET_TTL_MS,
+  MULTI_WINDOW_WINDOW_DEADLINE_MS,
+  WindowProgressionTracker,
+  buildWindowDownloadHeaders,
+  computeWindowTicketExpiry,
+  objectWindowDownloadAuthorization,
+  objectWindowWssAuthorization,
+  planObjectUploadWindows,
+  readObjectWindowAck,
+  readObjectWindowOffer,
+  readObjectWindowWssAuthorization,
+  verifyObjectWindowDownload,
+  verifyObjectWindowWssAuthorization,
+  verifyWindowDownloadHeaders,
+  type ObjectWindowAck,
+  type ObjectWindowAckPayload,
+  type ObjectWindowOffer,
+  type ObjectWindowOfferPayload,
+  type PlannedUploadWindow,
+  type RelayWindowState,
+  type WindowDownloadHeaders,
+} from "./object-transfer-windows.ts";
+import type { ObjectWindowOfferPayload } from "./object-transfer-windows.ts";
 
 export const OBJECT_DATA_PROTOCOL = "maister.execution-host.data.v1";
 export const OBJECT_DATA_CHUNK_BYTES = 64 * 1024;
 export const OBJECT_DATA_WINDOW_MS = 15_000;
-export const HTTPS_POLL_OBJECT_READ_CAPABILITY =
-  "delivery.https-poll.object-read.v1";
-export const HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY =
-  "delivery.https-poll.object-upload.v1";
+export const HTTPS_POLL_OBJECT_READ_CAPABILITY = connectorCapabilities.read;
+export const HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY = connectorCapabilities.upload;
 export type ObjectRange = Readonly<{ start: number; end: number }>;
 export type ObjectDataCommand = Readonly<{
   operation: "openRuntimeObjectContent";
@@ -48,6 +81,19 @@ export type HttpsObjectUploadRelay = Readonly<{
   operation: "uploadRuntimeObject";
   arguments: [commandId: string];
   transfer: ObjectTransferOffer["payload"];
+}>;
+export type HttpsMultiWindowUploadRelay = Readonly<{
+  operation: "uploadRuntimeObject";
+  arguments: [commandId: string];
+  multiWindow: Readonly<{
+    attemptId: string;
+    totalLength: number;
+    objectSha256: string;
+    generation: number;
+    assignmentId?: string;
+    commandAttempts?: number;
+    windowOffer?: ObjectWindowOfferPayload;
+  }>;
 }>;
 export type ObjectTransferHeaders = Readonly<{
   contentLength: number;

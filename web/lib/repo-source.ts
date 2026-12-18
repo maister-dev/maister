@@ -15,6 +15,7 @@ import {
   type Provider,
 } from "../../runtime/repository-url";
 
+import { inspectRemoteUrl } from "@/lib/source-availability";
 import { reposRoot } from "@/lib/instance-config";
 import { MaisterError } from "@/lib/errors";
 import {
@@ -48,6 +49,7 @@ export {
 } from "../../runtime/repository-url";
 export type GitStatus = "remote" | "no-remote" | "initialized";
 export type ResolvedSource = {
+  sourceKind: "local";
   dir: string;
   repoUrl: string | null;
   provider: Provider | null;
@@ -304,17 +306,10 @@ export async function cloneRepo(opts: {
 }
 
 export async function readRemoteOrigin(dir: string): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["-C", dir, "remote", "get-url", "origin"],
-      gitExecOptions(GIT_TIMEOUT_MS),
-    );
-
-    return stdout.trim();
-  } catch {
-    return null;
-  }
+  return inspectRemoteUrl(
+    (args) => execFileAsync("git", ["-C", dir, ...args], gitExecOptions(GIT_TIMEOUT_MS)),
+    "origin",
+  );
 }
 
 export async function isGitRepo(dir: string): Promise<boolean> {
@@ -453,6 +448,7 @@ export async function resolveProjectSource(body: {
     }
 
     return {
+      sourceKind: "local",
       dir,
       repoUrl: body.repoUrl,
       provider: detectProvider(body.repoUrl),
@@ -489,6 +485,7 @@ export async function resolveProjectSource(body: {
       log.info({ dir }, "new-empty project dir created exclusively");
 
       return {
+        sourceKind: "local",
         dir,
         repoUrl: null,
         provider: null,
@@ -506,6 +503,7 @@ export async function resolveProjectSource(body: {
     // Defer `git init` to the route — it must not mutate the operator's
     // directory until the manifest and core project identity pass validation.
     return {
+      sourceKind: "local",
       dir,
       repoUrl: null,
       provider: null,
@@ -519,6 +517,7 @@ export async function resolveProjectSource(body: {
   const provider = remote ? detectProvider(remote) : null;
 
   return {
+    sourceKind: "local",
     dir,
     repoUrl: remote,
     provider,

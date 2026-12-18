@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Db } from "./db";
 import type { ExecutionHosts } from "./client";
 import type { CommandRetirementRequest } from "./contracts";
@@ -13,6 +14,7 @@ import {
   promptReceiptAcceptance,
   settledPromptReceiptReceivedAt,
 } from "./prompt-receipt-acceptance";
+import { commandReceiptFamily } from "./command-authority";
 import { TERMINAL_COMMAND_STATES } from "./types";
 import { hostForAssignment } from "./resolver";
 
@@ -77,7 +79,8 @@ type Candidate = {
   runId: string;
   executionHostId: string;
   executionAssignmentId: string;
-  kind: string;
+  kind: ExecutionCommand["kind"];
+  payload: ExecutionCommand["payload"];
   ownerKind: string | null;
   assignmentEpoch: number;
   state: string;
@@ -101,6 +104,7 @@ function retirementCandidates(db: Db) {
       executionHostId: executionCommands.executionHostId,
       executionAssignmentId: executionCommands.executionAssignmentId,
       kind: executionCommands.kind,
+      payload: executionCommands.payload,
       ownerKind: executionCommands.ownerKind,
       assignmentEpoch: executionCommands.assignmentEpoch,
       state: executionCommands.state,
@@ -181,7 +185,7 @@ export function classifyCommandRetirement(
   if (!parkedLibrarian && !isTerminalRunStatus(row.runStatus)) {
     return "run_retained";
   }
-  if (["workspace.prepare", "workspace.materialize", "workspace.run", "workspace.cancel"].includes(row.kind))
+  if (commandReceiptFamily(row) === "workspace")
     return "workspace_lifecycle_evidence";
   if (row.completedAt.getTime() + opts.graceMs > opts.now.getTime()) {
     return "replay_grace";

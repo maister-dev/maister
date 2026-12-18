@@ -25,6 +25,7 @@ import {
   loadRepositoryRun as loadRun,
   loadRunProjectId,
 } from "@/lib/flows/graph/runner-core";
+import { lockHandoffWorkspace } from "@/lib/runs/takeover-context";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
 import { captureClaimHead } from "@/lib/runs/claim-head";
@@ -217,6 +218,12 @@ export async function POST(
     const claimed: { ok: boolean; assignmentId: string | null } =
       await db.transaction(async (tx: Db) => {
         if (addressed) {
+          await lockHandoffWorkspace(
+            tx,
+            workspace,
+            workspace.preparationAssignmentId,
+            user.id,
+          );
           const [current] = await tx
             .select({
               assignmentId: runs.executionAssignmentId,
@@ -288,6 +295,9 @@ export async function POST(
           nodeId,
           userId: user.id,
           claimHeadSha,
+          executionAssignmentId: addressed
+            ? workspace.preparationAssignmentId
+            : null,
           db: tx,
         });
         const manualAssignment = await createAssignment({
@@ -332,6 +342,7 @@ export async function POST(
           ? {
               executionHostId: workspace.executionHostId,
               workspaceHandle: workspace.executionWorkspaceId,
+              workspaceGeneration: workspace.workspaceGeneration,
             }
           : {}),
       },

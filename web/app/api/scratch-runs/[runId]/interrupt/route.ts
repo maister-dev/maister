@@ -6,6 +6,7 @@ import pino from "pino";
 import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-error";
 import { requireActiveSession } from "@/lib/authz";
 import { interruptScratchRun } from "@/lib/scratch-runs/service";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 const log = pino({
   name: "api-scratch-interrupt",
@@ -15,13 +16,15 @@ const log = pino({
 type RouteParams = { params: Promise<{ runId: string }> };
 
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
 
   try {
     const user = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
 
     log.debug(
       {

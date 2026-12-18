@@ -1,4 +1,6 @@
 import "server-only";
+
+import { requireLocalProjectPath } from "@/lib/project-source";
 import {
   readAddressedSharedRoot,
   resolveAddressedWorkspaceRevision,
@@ -55,11 +57,12 @@ import { assertNoBlindShip } from "@/lib/runs/execution-policy";
 import { MaisterError } from "@/lib/errors";
 import { localDirectoryContentDigest } from "@/lib/flows";
 import {
+  assertAddressedScratchBaseVisible,
   listVisibleProjectBranches,
   resolveVisibleProjectBase,
 } from "@/lib/scratch-runs/project-git-visibility";
 import { resolveBaseCommit, assertBaseCommitReachable } from "@/lib/worktree";
-import { loadRunnerCatalog } from "@/lib/acp-runners/catalog";
+import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { splitQualifiedAgentId } from "@/lib/agents/effective";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
@@ -227,7 +230,9 @@ export async function agentTargetMetadataToken(
     !["trusted", "trusted_by_policy"].includes(installed.install.trustStatus)
   )
     throw launchRefusal("launch_agent_unavailable", "PRECONDITION");
-  const catalog = await loadRunnerCatalog(db);
+  const catalog = await loadProjectRunnerCatalog(db, project, {
+    executionHostId: selection.executionHostId,
+  });
   const chosenRunner = selection.runnerId
     ? catalog.find((runner) => runner.id === selection.runnerId)
     : null;
@@ -241,7 +246,12 @@ export async function agentTargetMetadataToken(
       repository:
         (selection.workspace ?? agent.workspace) === "none"
           ? null
-          : project.repoPath,
+          : project.sourceKind === "remote"
+            ? {
+                revision: project.executionHostSourceRevision.toString(),
+                locator: project.sourceLocatorDigest,
+              }
+            : project.repoPath,
       mainBranch: project.mainBranch,
       defaultRunnerId: project.defaultRunnerId,
       promotionMode: project.promotionMode,
@@ -526,7 +536,7 @@ export async function resolveServerAgentTaskLaunchSettings(
     baseCommit:
       row?.baseCommit ??
       (await resolveBaseCommit({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
         baseRef: settings.baseBranch,
         preferRemote: "origin",
       })),
@@ -656,12 +666,27 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
           projectId: project.id,
           workspaceRef: declaredRef,
           repoPath: project.repoPath,
+          ...(project.sourceKind === "remote"
+            ? {
+                observeRevision: async (ref: string) =>
+                  assertAddressedScratchBaseVisible({
+                    db,
+                    projectId: project.id,
+                    viewerUserId: null,
+                    baseBranch: ref,
+                  }),
+              }
+            : {}),
           trigger,
         })
       : runtime.effective.parsed.workspaceRef;
   const baseBranch =
     selection.baseBranch ??
-    (declaredRef === "trigger" ? null : declaredRef) ??
+    (declaredRef === "trigger"
+      ? project.sourceKind === "remote"
+        ? resolvedWorkspaceRef
+        : null
+      : declaredRef) ??
     runtime.link.branchBase ??
     runtime.effective.parsed.recommended?.branch_base ??
     task.baseBranch ??
@@ -813,14 +838,24 @@ export async function resolveTaskLaunchBase(
       return { baseCommit: shared.baseCommit, currentBaseCommit: shared.baseCommit };
     }
     const transport = await transportForSelectedHostId(db, addressedHostId);
+    const visible = (baseBranch: string) =>
+      assertAddressedScratchBaseVisible({
+        db,
+        projectId: project.id,
+        viewerUserId: null,
+        baseBranch,
+      });
     const observeBase = async (ref: string) => {
+      await visible(ref);
       const base = await resolveAddressedWorkspaceRevision(project.id, ref, request.baseCommit, transport);
       if (request.baseCommit && !base.pinnedCommit)
         throw new MaisterError("ACP_PROTOCOL", "The supervisor did not verify the requested base commit");
       return { baseCommit: base.pinnedCommit ?? base.commit, currentBaseCommit: base.commit };
     };
-    if (settings.targetBranch !== settings.baseBranch)
+    if (settings.targetBranch !== settings.baseBranch) {
+      await visible(settings.targetBranch);
       await observeSelectedWorkspaceRevision(project.id, settings.targetBranch, transport);
+    }
     const workspaceRef = settings.workspace === "repo_read" && settings.agentSnapshot?.workspaceRef;
     if (!workspaceRef) return observeBase(settings.baseBranch);
     const { resolveWorkspaceRefCommittish } = await import("@/lib/agents/launch");
@@ -844,7 +879,7 @@ export async function resolveTaskLaunchBase(
   const gitSource = {
     db,
     projectId: project.id,
-    repoPath: project.repoPath,
+    repoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
     viewerUserId: null,
   };
   const branches = new Set(await listVisibleProjectBranches(gitSource));
@@ -868,7 +903,7 @@ export async function resolveTaskLaunchBase(
   const selectedCommit = sharedSeed ?? request.baseCommit;
   const baseCommit = selectedCommit
     ? await assertBaseCommitReachable({
-        projectRepoPath: project.repoPath,
+        projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
         baseRef: settings.baseBranch,
         baseCommit: selectedCommit,
         preferRemote: "origin",
@@ -891,12 +926,22 @@ export async function resolveTaskLaunchAutomaticEvidenceCommit(
     taskId,
   );
 
-  if (addressedHostId)
-    return observeSelectedWorkspaceRevision(project.id, qualification.target,
-      await transportForSelectedHostId(db, addressedHostId));
+  if (addressedHostId) {
+    await assertAddressedScratchBaseVisible({
+      db,
+      projectId: project.id,
+      viewerUserId: null,
+      baseBranch: qualification.target,
+    });
+    return observeSelectedWorkspaceRevision(
+      project.id,
+      qualification.target,
+      await transportForSelectedHostId(db, addressedHostId),
+    );
+  }
 
   return resolveBaseCommit({
-    projectRepoPath: project.repoPath,
+    projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
     baseRef: qualification.target,
     preferRemote: "origin",
   });

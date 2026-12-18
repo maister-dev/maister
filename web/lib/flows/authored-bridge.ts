@@ -33,7 +33,7 @@ type CapRow = {
 type ProjectRow = {
   id: string;
   slug: string;
-  repo_path: string;
+  repo_path: string | null;
 };
 
 export type BridgePublishedAuthoredFlowResult = {

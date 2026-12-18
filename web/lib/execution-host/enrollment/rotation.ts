@@ -14,7 +14,10 @@ import { isUniqueViolation } from "@/lib/db/pg-error";
 import {
   executionHostCredentials,
   executionHostEnrollments,
+  executionHosts,
 } from "@/lib/db/schema";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { stripStaleCapabilityEvidenceSql } from "../capability-evidence";
 
 import {
   invalidCredential,
@@ -217,6 +220,14 @@ export async function rotateCredential(
         now,
         "credential_rotated",
       );
+      await declareStageDHostRegistryWriter(tx);
+      await tx
+        .update(executionHosts)
+        .set({
+          capabilities: stripStaleCapabilityEvidenceSql(),
+          updatedAt: now,
+        })
+        .where(eq(executionHosts.id, scope.hostId));
       return { kind: "active", credential: scope };
     });
   } catch (error) {

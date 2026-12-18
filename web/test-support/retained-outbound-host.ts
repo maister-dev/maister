@@ -1,5 +1,8 @@
+import type { Pool } from "pg";
+import type { StageDRunProof } from "../scripts/stage-d-run-proof";
 import type { Db } from "@/lib/execution-host/db";
 
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 
@@ -8,6 +11,7 @@ import {
   executionHostProjectGrants, executionHostProjectReadiness, executionHosts, platformAcpRunners, projects,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -16,7 +20,33 @@ import { executionProfileDigest } from "@/lib/execution-host/project-run-readine
 import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../runtime/execution-host-runner-check";
 import { executionHostWssOperations } from "../../runtime/execution-host-control";
 
-async function insertOutboundFixture(tx: Db, ownerSlots: number) {
+/** A post-probe SQL seed is useful for routing tests but cannot prove enrollment. */
+export async function requireInvitationRedemption(pool: Pool, hostId: string): Promise<void> {
+  const result = await pool.query(
+    "SELECT 1 FROM execution_host_invitations WHERE redeemed_host_id=$1 AND consumed_at IS NOT NULL",
+    [hostId],
+  );
+  assert.equal(result.rowCount, 1, "Missing invitation redemption");
+}
+
+type ProjectEffect = Readonly<{
+  hostId: string;
+  sourceRevision: string;
+  effects: number;
+  proof: StageDRunProof | null;
+}>;
+
+export function assertProjectEffect(expectedHost: string, expectedRevision: string, effect: ProjectEffect): void {
+  assert(effect.proof, "Missing workspace receipt");
+  assert.equal(effect.hostId, expectedHost, "Wrong execution host");
+  assert.equal(effect.proof.hostId, expectedHost, "Wrong receipt host");
+  assert.equal(effect.proof.commandId, effect.proof.receipt.commandId, "Wrong command receipt");
+  assert.equal(effect.sourceRevision, expectedRevision, "Stale source revision");
+  assert.equal(effect.effects, 1, "Expected one workspace effect");
+}
+
+async function insertOutboundFixture(tx: Db, ownerSlots: number, tokens: readonly string[] = []) {
+  const capabilities = [...executionHostWssOperations, PROJECT_RUNNER_CHECK_CAPABILITY, ...tokens];
   const hostId = randomUUID();
   const hostKey = `eh_${hostId.replaceAll("-", "")}`;
   const bootId = randomUUID();
@@ -29,11 +59,11 @@ async function insertOutboundFixture(tx: Db, ownerSlots: number) {
   await tx.insert(executionHostCredentials).values({ hostId, id: randomUUID(), generation: 1n,
     publicKey: "fixture-key", keyFingerprint: hostId.replaceAll("-", "").repeat(2), state: "active" });
   await tx.insert(executionHostObservations).values({ hostId, observationId, observedAt: now,
-    bootId, ownerSlots, descriptor: { source: "enrolled", negotiatedWireVersion: 1, capabilities: [...executionHostWssOperations, PROJECT_RUNNER_CHECK_CAPABILITY] } });
+    bootId, ownerSlots, descriptor: { source: "enrolled", negotiatedWireVersion: 1, capabilities } });
   await tx.insert(executionHostDelivery).values({ hostId, generation: 1n, credentialGeneration: 1n,
     sessionId: randomUUID(), bootId, gatewayId: `https-poll:${hostId}`, mode: "httpsPoll",
     attemptId: randomUUID(), attemptDigest: "a".repeat(64), successorPublicKey: "fixture-key",
-    lastContactAt: now, expiresAt: new Date(now.getTime() + 180_000), effectiveOperations: [...executionHostWssOperations, PROJECT_RUNNER_CHECK_CAPABILITY] });
+    lastContactAt: now, expiresAt: new Date(now.getTime() + 180_000), effectiveOperations: capabilities });
   return { hostId, hostKey, bootId, now, observationId };
 }
 
@@ -48,10 +78,10 @@ export async function seedRetainedOutboundOwner(db: Db, runId: string) {
 
 /** Seed the post-probe state. Transport qualification is covered by the TLS fixture. */
 export async function seedReadyProjectSupervisor(db: Db, input: Readonly<{
-  projectId: string; adminId: string; runnerId: string; slots: number;
+  projectId: string; adminId: string; runnerId: string; slots: number; tokens?: readonly string[];
 }>) {
   return db.transaction(async (tx) => {
-    const host = await insertOutboundFixture(tx, input.slots);
+    const host = await insertOutboundFixture(tx, input.slots, input.tokens);
     const [project] = await tx.select().from(projects).where(eq(projects.id, input.projectId));
     const [runner] = await tx.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, input.runnerId));
     const lease = await readActiveDeliveryLease(tx, host.hostId);
@@ -64,7 +94,7 @@ export async function seedReadyProjectSupervisor(db: Db, input: Readonly<{
     });
     await tx.insert(executionHostProjectReadiness).values({
       hostId: host.hostId, projectId: project.id, grantRevision: 1n, runnerId: runner.id,
-      runnerRevision: projectRunnerRevision(runner), observationId: host.observationId,
+      runnerRevision: projectRunnerRevision(runner), runnerSmokeProfileDigest: projectRunnerSmokeDigest(runner), observationId: host.observationId,
       effectiveProfileDigest: executionProfileDigest(lease), reason: null, checkedAt: host.now,
       expiresAt: new Date(host.now.getTime() + 180_000),
     });

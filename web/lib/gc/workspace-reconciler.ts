@@ -439,7 +439,7 @@ async function loadTrustedProject(args: {
   const project = rows[0];
 
   if (
-    !project ||
+    !project?.repoPath ||
     path.resolve(project.repoPath) !== path.resolve(provenance.parentRepoPath)
   ) {
     return null;
@@ -450,7 +450,7 @@ async function loadTrustedProject(args: {
   for (const registered of registeredWorktrees) {
     try {
       if ((await realpath(registered.path)) === args.candidate.worktreePath) {
-        return project;
+        return { ...project, repoPath: project.repoPath };
       }
     } catch (error) {
       if (!isMissingPathError(error)) throw error;

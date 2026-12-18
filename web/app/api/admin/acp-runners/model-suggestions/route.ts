@@ -4,6 +4,11 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { getDb } from "@/lib/db/client";
+import {
+  projectModelQuery,
+  resolveProjectModels,
+} from "@/lib/execution-host/project-models";
 import { requireGlobalRole } from "@/lib/authz";
 import {
   ADAPTER_IDS,
@@ -108,7 +113,13 @@ function statusForCode(code: string): number {
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
-      { code: err.code, message: err.message },
+      {
+        code: err.code,
+        message: err.message,
+        ...(err.details?.reason === "host_readiness_probe_unavailable"
+          ? { details: { reason: err.details.reason } }
+          : {}),
+      },
       { status: statusForCode(err.code) },
     );
   }
@@ -222,9 +233,18 @@ function toGroupedResponse(catalog: SupervisorModelCatalog): {
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   try {
-    await requireGlobalRole("admin");
-
-    const parsed = requestSchema.safeParse(await parseJson(req));
+    const user = await requireGlobalRole("admin");
+    const body = await parseJson(req);
+    const project = projectModelQuery.safeParse(body);
+    if (project.success) {
+      const catalog = await resolveProjectModels(
+        getDb(),
+        user.id,
+        project.data,
+      );
+      return NextResponse.json(toGroupedResponse(catalog));
+    }
+    const parsed = requestSchema.safeParse(body);
 
     if (!parsed.success) {
       throw new MaisterError(

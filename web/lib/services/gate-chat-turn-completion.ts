@@ -5,21 +5,23 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import {
+  releaseGateChatRollback,
+  rollbackHostGateChat,
+} from "@/lib/execution-host/gate-chat-workspace";
 import {
   applyWorkspacePolicy,
   captureWorkspaceTree,
 } from "@/lib/flows/graph/workspace-checkpoint";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
-const { gateChatTurns, hitlRequests } = schemaModule as unknown as Record<
-  string,
-  any
->;
+const { executionCommands, gateChatTurns, hitlRequests, workspaces } =
+  schemaModule as unknown as Record<string, any>;
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 type Db = any;
@@ -185,8 +187,100 @@ export async function failGateChatTurn(args: {
   hitlRequestId: string;
   errorCode: string;
   terminalState?: "failed" | "aborted";
+  skipBaselineRetry?: boolean;
 }): Promise<void> {
+  const [turn] = await args.db
+    .select({
+      runId: gateChatTurns.runId,
+      state: gateChatTurns.state,
+      ownership: schemaModule.workspaces.ownershipKind,
+      gitRecoveryClaim: schemaModule.workspaces.gitRecoveryClaim,
+    })
+    .from(gateChatTurns)
+    .innerJoin(
+      schemaModule.workspaces,
+      eq(schemaModule.workspaces.runId, gateChatTurns.runId),
+    )
+    .where(eq(gateChatTurns.id, args.turnId));
+  if (turn?.state !== "pending") return;
+  const addressed = turn.ownership === "host_owned";
+  const owner = {
+    runId: turn.runId,
+    turnId: args.turnId,
+    hitlRequestId: args.hitlRequestId,
+  };
+  let mismatchedBaselineCommandId: string | null = null;
+  let skipRollback = false;
+  if (addressed) {
+    const claim = turn.gitRecoveryClaim as
+      | {
+          commandId: string;
+          turnId?: string;
+          recovery?: {
+            action?: string;
+            claimId?: string;
+            checkpointId?: string;
+            expectedTree?: string;
+          };
+        }
+      | null
+      | undefined;
+    if (
+      claim?.recovery?.action === "gate_chat_baseline" &&
+      claim.turnId === args.turnId
+    ) {
+      const [command] = await args.db
+        .select({
+          id: executionCommands.id,
+          state: executionCommands.state,
+          transportState: executionCommands.transportState,
+          payload: executionCommands.payload,
+          result: executionCommands.result,
+        })
+        .from(executionCommands)
+        .where(eq(executionCommands.id, claim.commandId));
+      const verified =
+        command?.state === "succeeded" &&
+        command.result?.checkpointId === claim.recovery.checkpointId &&
+        command.result?.tree === claim.recovery.expectedTree &&
+        command.result?.generation === command.payload?.generation;
+      if (command?.state === "succeeded" && !verified) {
+        // A settled baseline checkpoint that failed tree/generation verification
+        // never admitted a model prompt; clear the stale claim instead of looping.
+        mismatchedBaselineCommandId = claim.commandId;
+        skipRollback = true;
+      } else if (args.skipBaselineRetry && !verified) {
+        const releasableFailure =
+          (command?.state === "failed" || command?.state === "fenced") &&
+          command.transportState !== "reconciliation_required";
+        if (!releasableFailure) {
+          // Leave unsettled/reconciliation_required baseline claims preserved
+          // for async recovery without triggering a second 20s wait.
+          return;
+        }
+        skipRollback = true;
+      }
+    } else if (args.skipBaselineRetry && !claim) {
+      skipRollback = true;
+    }
+    if (!skipRollback) await rollbackHostGateChat(args.db, owner);
+  }
   await args.db.transaction(async (tx: Db) => {
-    await terminalizePendingGateChatTurn(tx, args);
+    const closed = await terminalizePendingGateChatTurn(tx, args);
+    if (!closed || !addressed) return;
+    if (mismatchedBaselineCommandId) {
+      await tx
+        .update(workspaces)
+        .set({ gitRecoveryClaim: null })
+        .where(
+          and(
+            eq(workspaces.runId, turn.runId),
+            sql`${workspaces.gitRecoveryClaim}->>'commandId'=${mismatchedBaselineCommandId}`,
+            sql`${workspaces.gitRecoveryClaim}->>'turnId'=${args.turnId}`,
+          ),
+        );
+      return;
+    }
+    await releaseGateChatRollback(tx, owner);
   });
 }

@@ -394,8 +394,9 @@ async function runClaimedJob(
       isLeaseLost ||
       (isMaisterError(err) &&
         err.code === "PRECONDITION" &&
-        job.jobKind !== "repo_delivery_scan" &&
-        job.jobKind !== "pr_state_scan");
+        (err.details?.reason === "project_binding_required" ||
+          (job.jobKind !== "repo_delivery_scan" &&
+            job.jobKind !== "pr_state_scan")));
     const status = isSkip ? "Skipped" : "Failed";
     const errorCode =
       err instanceof SystemSweepFailedError

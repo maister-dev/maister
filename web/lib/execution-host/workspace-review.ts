@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { CaptureProducerAuthority } from "@/lib/product-workspace/artifact-publication";
 import type { Db, ExecutionDbTransaction } from "./db";
 import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal } from "../../../runtime/workspace-change-preview";
 import type { MediaPublication, MediaPublicationSource } from "./media-publication-evidence";
@@ -28,20 +29,17 @@ import {
 } from "../../../runtime/workspace-prepare";
 
 import { WorkspaceGitReviewFileSchema } from "./workspace-prepare-schema";
-import { getActiveAssignment } from "./assignments";
+import { getLatestAssignment } from "./assignments";
+import { captureClaimWire, confirmRetainedCaptureOwner, requireRetainedCapture, reserveRetainedCapture } from "./workspace-retained-capture";
 import { createExecutionHosts } from "./client";
-import { runEventWakeBus } from "./events/run-wake";
+import { readWorkspaceEvidence, type WorkspaceRepresentation } from "./workspace-evidence-content";
 import { reserveMediaPublicationIntent } from "./media-publication-evidence";
-import {
-  getRuntimeObjectForRun,
-  publishRuntimeObject,
-  readRuntimeObjectContent,
-} from "./runtime-objects";
+import { publishRuntimeObject } from "./runtime-objects";
 import {
   captureAddressedWorkspaceAttachment,
   lockWorkspaceCaptureSource,
-  readAddressedWorkspaceDiff,
-  readAddressedWorkspaceLog,
+  openAddressedWorkspaceDiff,
+  openAddressedWorkspaceLog,
   readAddressedWorkspaceStatus,
 } from "./workspace-preparation";
 
@@ -69,6 +67,7 @@ type WorkspaceMediaCapture = Readonly<{
 export async function captureAddressedWorkspaceMedia(
   input: WorkspaceReview & Readonly<{
     producerScope: string;
+    producerAuthority?: CaptureProducerAuthority;
     selection: WorktreeMediaSelection;
     authorize: (tx: ExecutionDbTransaction) => Promise<void>;
     producer?: { attemptId: string; outputName: string; declaredOutput?: true; visualEvidence?: NamedVisualEvidence };
@@ -92,13 +91,16 @@ export async function captureRunWorkspaceMedia(
     throw new MaisterError("PRECONDITION", "Workspace capture has no retained source", { details: { reason: "workspace_released" } });
 
   signal.throwIfAborted();
-  const { publication, assignment, replayed } = await db.transaction(async (tx) => {
+  const { publication, assignment, replayed, retained } = await db.transaction(async (tx) => {
     await authorize(tx);
-    const selected = await getActiveAssignment(tx, runId);
-    if (!selected)
+    const selected = await getLatestAssignment(tx, runId);
+    if (!selected || (selected.state !== "active" &&
+        (selected.state !== "released" || !hosted || producer || input.producerAuthority ||
+          !producerScope.startsWith("user:") || producerScope.length <= 5)))
       throw new MaisterError("CONFLICT", "Workspace capture has no current assignment", { details: { reason: "stale_witness" } });
-    const active = await lockWorkspaceCaptureSource(tx, workspace, { assignmentId: selected.id, assignmentEpoch: selected.epoch });
+    const active = selected.state === "released" ? selected : await lockWorkspaceCaptureSource(tx, workspace, { assignmentId: selected.id, assignmentEpoch: selected.epoch });
     const witness = {
+      ...(input.producerAuthority && { producerAuthority: input.producerAuthority }),
       workspaceId: workspace.id,
       workspaceGeneration,
       witness: selection.witness,
@@ -125,14 +127,21 @@ export async function captureRunWorkspaceMedia(
       requestDigest: workspaceEvidenceDigest(requestSource),
     });
 
-    return { assignment: active, ...receipt };
+    const retained = selected.state === "released"
+      ? await (receipt.replayed ? requireRetainedCapture : reserveRetainedCapture)(
+        tx, receipt.publication, producerScope.slice("user:".length))
+      : null;
+    signal.throwIfAborted();
+    return { assignment: active, retained, ...receipt };
   });
   const recheck = async (tx: ExecutionDbTransaction): Promise<void> => {
     await authorize(tx);
+    if (retained) return confirmRetainedCaptureOwner(tx, publication, retained);
     await lockWorkspaceCaptureSource(tx, workspace, { assignmentId: assignment.id, assignmentEpoch: assignment.epoch });
   };
   signal.throwIfAborted();
   const seal = hosted ? await captureAddressedWorkspaceAttachment(db, workspace, {
+    ...(retained && { retained: captureClaimWire(retained) }),
     commandId: publication.reservedObjectId,
     runId,
     assignmentId: assignment.id,
@@ -140,7 +149,7 @@ export async function captureRunWorkspaceMedia(
     payload: { intentKey: selection.intentKey, path: selection.path, side: selection.side,
       witness: selection.witness, workspaceGeneration, base: baseCommit,
       ...(producer?.declaredOutput && { declaredOutput: producer.declaredOutput }) },
-  }, authorize) : await (async (): Promise<WorkspaceAttachmentSeal> => {
+  }, recheck) : await (async (): Promise<WorkspaceAttachmentSeal> => {
     const bytes = await readLocalWorktreeMedia({
       workspaceId: workspace.id,
       worktreePath: workspace.worktreePath ?? "",
@@ -216,7 +225,7 @@ export async function readAddressedWorkspacePatch(
   sizeBytes: number;
 }> {
   input.signal.throwIfAborted();
-  const { object: reference, baseCommit } = await readAddressedWorkspaceDiff(
+  const { result: { object: reference, baseCommit }, recheck } = await openAddressedWorkspaceDiff(
     input.db,
     input.workspace,
     input.range,
@@ -229,6 +238,7 @@ export async function readAddressedWorkspacePatch(
   const { text: patch, sizeBytes } = await readWorkspaceReviewText(
     input,
     reference,
+    recheck,
     {
       logicalName: "workspace-diff.patch",
       mimeType: "text/x-diff",
@@ -245,12 +255,12 @@ export async function readAddressedWorkspaceHistory(
     Readonly<{ page: Omit<WorkspaceLogQuery, "generation"> }>,
 ): Promise<WorkspaceLogPage> {
   input.signal.throwIfAborted();
-  const { object: reference } = await readAddressedWorkspaceLog(
+  const { result: { object: reference }, recheck } = await openAddressedWorkspaceLog(
     input.db,
     input.workspace,
     input.page,
   );
-  const { text } = await readWorkspaceReviewText(input, reference, {
+  const { text } = await readWorkspaceReviewText(input, reference, recheck, {
     logicalName: WORKSPACE_LOG_OBJECT_NAME,
     mimeType: "application/json",
     maxBytes: WORKSPACE_LOG_MAX_BYTES,
@@ -275,10 +285,8 @@ export async function readAddressedWorkspaceCommitSet(
 }> {
   input.signal.throwIfAborted();
   const {
-    object: reference,
-    baseCommit,
-    headCommit,
-  } = await readAddressedWorkspaceLog(input.db, input.workspace, {
+    result: { object: reference, baseCommit, headCommit }, recheck,
+  } = await openAddressedWorkspaceLog(input.db, input.workspace, {
     base: input.base,
     head: input.head,
   });
@@ -287,7 +295,7 @@ export async function readAddressedWorkspaceCommitSet(
       "ACP_PROTOCOL",
       "The selected supervisor returned a different commit set range",
     );
-  const content = await readWorkspaceReviewText(input, reference, {
+  const content = await readWorkspaceReviewText(input, reference, recheck, {
     logicalName: WORKSPACE_COMMIT_SET_OBJECT_NAME,
     mimeType: "text/plain",
     maxBytes: WORKSPACE_LOG_MAX_BYTES,
@@ -321,7 +329,7 @@ export async function readAddressedWorkspaceReviewSnapshot(
     Readonly<{ range: { base: string } | { checkpointId: string } }>,
 ): Promise<WorkspaceGitReview & { sha256: string }> {
   input.signal.throwIfAborted();
-  const { object: reference, baseCommit } = await readAddressedWorkspaceDiff(
+  const { result: { object: reference, baseCommit }, recheck } = await openAddressedWorkspaceDiff(
     input.db,
     input.workspace,
     {
@@ -329,7 +337,7 @@ export async function readAddressedWorkspaceReviewSnapshot(
       format: "review",
     },
   );
-  const { text } = await readWorkspaceReviewText(input, reference, {
+  const { text } = await readWorkspaceReviewText(input, reference, recheck, {
     logicalName: WORKSPACE_REVIEW_OBJECT_NAME,
     mimeType: "application/json",
     maxBytes: WORKSPACE_REVIEW_MAX_BYTES,
@@ -359,57 +367,9 @@ export async function readAddressedWorkspaceReviewSnapshot(
 async function readWorkspaceReviewText(
   input: WorkspaceReview,
   reference: WorkspaceInputObject,
-  expected: Readonly<{
-    logicalName: string;
-    mimeType: string;
-    maxBytes: number;
-    pendingReason: string;
-  }>,
+  recheck: () => Promise<void>,
+  expected: WorkspaceRepresentation,
 ): Promise<{ text: string; sizeBytes: number }> {
-  const { db, workspace } = input;
-  const runId = workspace.runId;
-  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(10_000)]);
-  while (!signal.aborted) {
-    const record = await getRuntimeObjectForRun({
-      db,
-      runId,
-      objectId: reference.objectId,
-    });
-    if (record && record.object.state !== "pending") {
-      const object = record.object;
-      if (
-        object.executionHostId !== workspace.executionHostId ||
-        object.sha256 !== reference.sha256 ||
-        object.mimeType !== expected.mimeType ||
-        object.logicalName !== expected.logicalName ||
-        object.kind !== "diagnostic" ||
-        object.sizeBytes === null ||
-        object.sizeBytes > expected.maxBytes
-      )
-        throw new MaisterError(
-          "ACP_PROTOCOL",
-          "The sealed evidence does not match the addressed workspace reference",
-        );
-      const { content } = await readRuntimeObjectContent({
-        db,
-        runId,
-        objectId: reference.objectId,
-        signal,
-      });
-
-      return {
-        text: new TextDecoder().decode(content.bytes),
-        sizeBytes: Number(object.sizeBytes),
-      };
-    }
-    await runEventWakeBus.wait(runId, 2_000, signal);
-  }
-
-  throw new MaisterError(
-    "EXECUTOR_UNAVAILABLE",
-    "The selected host's evidence has not been applied",
-    {
-      details: { reason: expected.pendingReason },
-    },
-  );
+  const bytes = await readWorkspaceEvidence(input, reference, recheck, expected);
+  return { text: new TextDecoder().decode(bytes), sizeBytes: bytes.byteLength };
 }

@@ -148,6 +148,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
         const accepted = await promoteStoredTaskLaunch(db, request, {
           requestId: row.id, stateVersion: row.stateVersion, payloadDigest: row.payloadDigest,
           sourceRevision: input.sourceRevision, metadataToken: input.metadataToken, sourceHost,
+          placement: policy,
         }, scheduledSource);
         if (accepted) runEventWakeBus.wakeProjection();
         return;

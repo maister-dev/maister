@@ -17,7 +17,7 @@ const conversation = randomUUID();
 const turn = randomUUID();
 const oldCard = randomUUID();
 const otherTurn = randomUUID();
-let old: unknown;
+let old: Record<string, unknown>;
 
 beforeAll(async () => {
   database = await startMainPostgresTestDbUpTo(
@@ -81,7 +81,14 @@ it("IT-ASK-02 populated upgrade retains old cards and rejects incomplete/cross-o
         [oldCard],
       )
     ).rows[0].value,
-  ).toEqual(old);
+  ).toEqual({
+    ...old,
+    source_scratch_run_id: null,
+    source_episode_key: null,
+    candidate_version: null,
+    target_memory_item_id: null,
+    target_memory_revision: null,
+  });
   const insert = (
     key: string | null,
     turnId: string | null,

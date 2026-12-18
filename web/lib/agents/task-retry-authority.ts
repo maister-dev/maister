@@ -10,7 +10,12 @@ import type { RetryPreparation } from "./retry-preparation";
 
 import { eq } from "drizzle-orm";
 
-import { retryDigest, retryRefusal, retrySafetyReason } from "./retry-guards";
+import {
+  deliveryRetryEvidence,
+  retryDigest,
+  retryRefusal,
+  retrySafetyReason,
+} from "./retry-guards";
 
 import { projects, runs, taskLaunchIntents } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -228,7 +233,9 @@ export async function assertStoredAgentTaskRetryLaunchSource(
       })
   )
     throw taskRetryDecisionRequired();
-  const reason = await retrySafetyReason(db, source);
+  const reason =
+    (await retrySafetyReason(db, source)) ??
+    (await deliveryRetryEvidence(db, source)).reason;
 
   if (reason) throw retryRefusal(reason);
 }

@@ -5,12 +5,18 @@ import type { SessionCreateIntent } from "./create-intent";
 
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, gt, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, or, sql, type SQL } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
+import { RetainedWorkspaceReleaseSchema } from "./workspace-prepare-schema";
 import { lockConsensusDraftCommandHierarchy } from "./consensus-command-admission";
+import { storePrivateRequest, type PrivateCommandKind } from "./private-command-request";
 import { redactPayload } from "./redact";
-import { OPEN_COMMAND_STATES, TERMINAL_COMMAND_STATES } from "./types";
+import {
+  COMMAND_TRANSPORT_STATES,
+  OPEN_COMMAND_STATES,
+  TERMINAL_COMMAND_STATES,
+} from "./types";
 
 import {
   executionCommands,
@@ -44,7 +50,14 @@ export type InsertCommandInput = {
   now?: Date;
 };
 
-export type TransitionOptions = { logger?: Logger; now?: Date };
+export type CommandTransportState = (typeof COMMAND_TRANSPORT_STATES)[number];
+
+export type TransitionOptions = {
+  logger?: Logger;
+  now?: Date;
+  transportState?: CommandTransportState;
+  where?: SQL;
+};
 
 export type TransitionResult = {
   changed: boolean;
@@ -72,6 +85,23 @@ export async function insertCommand(
   tx: Db,
   input: InsertCommandInput,
 ): Promise<ExecutionCommand> {
+  return insertCommandRow(tx, input, redactPayload(input.kind, input.payload));
+}
+
+async function insertCommandRow(
+  tx: Db,
+  input: InsertCommandInput,
+  projection: Record<string, unknown>,
+): Promise<ExecutionCommand> {
+  // A partial disposition must never redact to the unclaimed release variant.
+  const payload = input.payload;
+  if (
+    input.kind === "workspace.release" &&
+    payload && typeof payload === "object" &&
+    Object.keys(RetainedWorkspaceReleaseSchema.shape).some((key) => Object.hasOwn(payload, key)) &&
+    !RetainedWorkspaceReleaseSchema.safeParse(payload).success
+  )
+    throw new MaisterError("ACP_PROTOCOL", "Invalid retained workspace.release command");
   const now = input.now ?? new Date();
   const [row] = await tx
     .insert(executionCommands)
@@ -83,7 +113,7 @@ export async function insertCommand(
       assignmentEpoch: input.assignmentEpoch,
       kind: input.kind,
       targetSessionId: input.targetSessionId ?? null,
-      payload: redactPayload(input.kind, input.payload),
+      payload: projection,
       createIntent: input.createIntent ?? null,
       state: "queued",
       attempts: 0,
@@ -96,6 +126,22 @@ export async function insertCommand(
     .catch(rethrowCommandAdmissionError);
 
   return row;
+}
+
+export async function insertPrivateCommand(
+  db: Db,
+  input: InsertCommandInput & { kind: PrivateCommandKind },
+): Promise<ExecutionCommand> {
+  return db.transaction(async (tx) => {
+    const row = await insertCommandRow(tx, input, {
+      ...redactPayload(input.kind, input.payload),
+      privateRequestVersion: 1,
+    });
+
+    await storePrivateRequest(tx, row, input.payload);
+
+    return row;
+  });
 }
 
 export async function getCommand(
@@ -175,10 +221,14 @@ async function applyCommandTransition(
 
   if (attempts !== null)
     predicate.push(eq(executionCommands.attempts, attempts));
+  if (opts.where) predicate.push(opts.where);
 
   const rows = await db
     .update(executionCommands)
-    .set({ ...patch, updatedAt: now })
+    .set({
+      ...patch,
+      updatedAt: now,
+    })
     .where(and(...predicate))
     .returning();
 
@@ -231,6 +281,7 @@ export async function claimDelivering(
       attempts: expectedAttempts + 1,
       deliveringSince: now,
       nextAttemptAt: null,
+      ...(opts.transportState ? { transportState: opts.transportState } : {}),
     },
     { ...opts, now },
   );
@@ -395,7 +446,15 @@ export async function markSucceeded(
     id,
     ["delivering", "accepted"],
     attempts,
-    { state: "succeeded", completedAt: now, result },
+    {
+      state: "succeeded",
+      completedAt: now,
+      result,
+      transportState:
+        opts.transportState ??
+        sql`CASE WHEN ${executionCommands.transportState} IN ('unknown', 'reconciliation_required')
+          THEN 'acknowledged' ELSE ${executionCommands.transportState} END`,
+    },
     { ...opts, now },
   );
 }
@@ -414,7 +473,14 @@ export async function markFailed(
     id,
     [...OPEN_COMMAND_STATES],
     attempts,
-    { state: "failed", completedAt: now, lastError: error },
+    {
+      state: "failed",
+      completedAt: now,
+      lastError: error,
+      ...(opts.transportState !== undefined
+        ? { transportState: opts.transportState }
+        : {}),
+    },
     { ...opts, now },
   );
 }
@@ -433,7 +499,14 @@ export async function markFenced(
     id,
     [...OPEN_COMMAND_STATES],
     attempts,
-    { state: "fenced", completedAt: now, lastError: error },
+    {
+      state: "fenced",
+      completedAt: now,
+      lastError: error,
+      ...(opts.transportState !== undefined
+        ? { transportState: opts.transportState }
+        : {}),
+    },
     { ...opts, now },
   );
 }
@@ -454,12 +527,20 @@ export async function failRetryable(
   if (!current) return { changed: false, row: null, exhausted: false };
 
   if (attempts >= current.maxAttempts) {
-    const failed = await markFailed(db, id, attempts, error, opts);
+    const failed = await markFailed(db, id, attempts, error, {
+      ...opts,
+      transportState: opts.transportState ?? "reconciliation_required",
+    });
 
     return { ...failed, exhausted: true };
   }
 
   const now = opts.now ?? new Date();
+  const transportState =
+    opts.transportState ??
+    (current.transportState === "reconciliation_required"
+      ? "reconciliation_required"
+      : "unknown");
   const result = await casTransition(
     db,
     id,
@@ -470,6 +551,7 @@ export async function failRetryable(
       nextAttemptAt: backoff.nextAttemptAt,
       deliveringSince: null,
       lastError: error,
+      transportState,
     },
     { ...opts, now },
   );

@@ -31,6 +31,7 @@ const log = pino({
 });
 
 const evidenceStatus: Record<string, number> = {
+  source_access_revoked: 403,
   run_unavailable: 404,
   resource_unavailable: 404,
   runtime_object_missing: 404,
@@ -73,6 +74,7 @@ type EvidenceReader = Readonly<{
   db: Db;
   run: typeof runs.$inferSelect;
   tokenId: string;
+  authorizeWindow: () => Promise<void>;
 }>;
 
 /** Use the original credential and current source grants at both ends of a buffered read. */
@@ -144,6 +146,7 @@ export async function handleExternalEvidence(
             if (
               credential.token_kind !== "user" ||
               credential.company_id !== null ||
+              credential.bound_run_id !== null ||
               credential.project_id !== null ||
               credential.owner_user_id !== ownerUserId ||
               !credential.scopes?.includes(scope)
@@ -164,9 +167,15 @@ export async function handleExternalEvidence(
             return run;
           });
         const run = await authorize();
-        const payload = await work({ db, run, tokenId });
+        const authorizeWindow = async (): Promise<void> => {
+          const current = await authorize();
+          if (current.runKind !== run.runKind || current.companyId !== run.companyId ||
+              current.localPackageId !== run.localPackageId || current.createdByUserId !== run.createdByUserId)
+            evidenceUnavailable("resource_unavailable");
+        };
+        const payload = await work({ db, run, tokenId, authorizeWindow });
 
-        await authorize();
+        await authorizeWindow();
         log.debug({ runId, scope }, "External run evidence authorized");
 
         return privateJson(payload);

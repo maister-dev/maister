@@ -1,6 +1,9 @@
+import type { ProjectOperationRelay } from "../../../../runtime/execution-host-project-operation";
+import { projectWorkloadControl, checkedProjectRelayReply } from "../project-operations";
 import type { ProjectRunnerCheckRelay } from "../../../../runtime/execution-host-runner-check";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type {
   ActiveDeliveryLease,
@@ -16,7 +19,11 @@ import type {
   RuntimeObjectMetadata,
   RuntimeObjectReadOptions,
 } from "@/lib/execution-host/contracts";
-import type { ObjectTransferOffer } from "../../../../runtime/execution-host-object-transfer";
+import type {
+  ObjectTransferOffer,
+  ObjectWindowAck,
+  ObjectWindowOffer,
+} from "../../../../runtime/execution-host-object-transfer";
 import type {
   CreateSessionResult,
   PromptAccepted,
@@ -26,12 +33,22 @@ import type {
   ExecutionHostControlCommand,
   ExecutionHostLedgerOperation,
   ExecutionHostLedgerRelay,
+  WorkspaceCaptureControl,
+  WorkspaceCaptureRelay,
 } from "../../../../runtime/execution-host-control";
 import {
   acknowledgeBinding,
   bindingControl,
   pendingBindings,
 } from "../project-binding-delivery";
+import { workspaceCaptureControl } from "../workspace-capture-control";
+import { GIT_OBJECT_ID } from "../../../../runtime/wait-head";
+import {
+  matchesPublicationPullRequest,
+  PUBLICATION_REPO_IDENTITY,
+} from "../../../../runtime/workspace-publication";
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { createOutboundCapabilityRefresher } from "../capability-refresh";
 import {
   pendingProjectRunnerReadiness,
   refreshProjectRunnerReadiness,
@@ -44,7 +61,7 @@ import type {
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { STATUS_CODES } from "node:http";
 
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import pino from "pino";
 import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
@@ -57,11 +74,24 @@ import {
 import {
   EXECUTION_HOST_CONTROL_PROTOCOL,
   executionHostControlTimeoutMs,
+  permitsExecutionHostControl,
   readWssCommand,
+  ledgerCommandId,
+  readLedgerFault,
   readWssReply,
 } from "../../../../runtime/execution-host-control";
-import { OBJECT_DATA_PROTOCOL } from "../../../../runtime/execution-host-object-transfer";
 import {
+  connectorCapabilities,
+  workloadVariants,
+} from "../../../../runtime/execution-host-profile";
+import {
+  MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS,
+  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+  OBJECT_DATA_PROTOCOL,
+  readObjectWindowAck,
+} from "../../../../runtime/execution-host-object-transfer";
+import {
+  MAX_LOGICAL_OBJECT_BYTES,
   MAX_OBJECT_RESPONSE_BYTES,
   objectDigest,
   objectEtag,
@@ -70,6 +100,7 @@ import {
 import {
   readLedgerControl,
   readLedgerCommand,
+  readLedgerCommandIdentity,
   renderLedgerControl,
 } from "./ledger-control";
 import {
@@ -77,14 +108,24 @@ import {
   validateExecutionHostReadResult,
 } from "./read-authority";
 import { readProjectRunnerCheckResult, runnerCheckWorkloadControl, supportsProjectRunnerCheck } from "../project-runner-check";
-import { createWssReadRelay } from "./wss-read-relay";
+import {
+  createWssReadRelay,
+  databaseNowMs,
+  databaseRemainingMs,
+  type MultiWindowRelayConsumerHelpers,
+  type MultiWindowUploadSource,
+} from "./wss-read-relay";
 import { createWssObjectDataGateway } from "./wss-object-data";
 
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { executionHosts } from "@/lib/db/schema";
 import { enrollmentError } from "@/lib/execution-host/enrollment/http";
 import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
-import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
+import { requiresOrdinaryReceipt } from "@/lib/execution-host/command-authority";
+import {
+  assertCommandReceipt,
+  readTransportCommandReceipt,
+} from "@/lib/execution-host/command-receipt";
 import { startRuntimeEventConsumer } from "@/lib/execution-host/events/consumer";
 import { createOutboundEventTransport } from "@/lib/execution-host/events/outbound-delivery";
 import { runtimeObjectResponseIntegrityError } from "@/lib/execution-host/runtime-object-response";
@@ -96,7 +137,6 @@ import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
 import {
   OUTBOUND_RECEIPT_UNPROVEN,
   recordOutboundPreflightRefusal,
-  wasProvenUnsent,
 } from "@/lib/execution-host/outbound-command-continuity";
 import { WorkspacePrepareAcceptanceSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import {
@@ -130,6 +170,7 @@ type PendingRead = {
   resolve: (result: ExecutionHostReadResult) => void;
   reject: (error: Error) => void;
   deadline: NodeJS.Timeout;
+  onWindowAck?: (ack: ObjectWindowAck) => void;
 };
 
 function unavailable(reason: string, message: string): MaisterError {
@@ -184,6 +225,7 @@ export function createExecutionHostWssGateway(
   });
 
   function release(attachment: WssAttachment): void {
+    capabilityRefresher.forget(attachment.hostId);
     const cleanup = closeWssAttachment(db, attachment).catch(
       (error: unknown) => {
         log.error(
@@ -223,6 +265,7 @@ export function createExecutionHostWssGateway(
           const lease = await readActiveDeliveryLease(db, attachment.hostId);
 
           if (!lease || lease.attachmentId !== attachment.attachmentId) return;
+          capabilityRefresher.trigger(lease);
           reconcileBindings(lease);
           if (
             eventsBound ||
@@ -293,7 +336,36 @@ export function createExecutionHostWssGateway(
       void (async () => {
         if (binary)
           throw new Error("The execution control lane requires JSON text");
-        const frame = readWssReply(decodeControlJson(data, HOST_WSS_MAX_BYTES));
+        const decoded = decodeControlJson(data, HOST_WSS_MAX_BYTES);
+        if (
+          decoded &&
+          typeof decoded === "object" &&
+          "kind" in decoded &&
+          decoded.kind === "window_ack"
+        ) {
+          const ack = readObjectWindowAck(decoded);
+          const waiting = pending.get(ack.correlationId);
+          if (!waiting) {
+            log.debug(
+              { correlationId: ack.correlationId },
+              "ignored late execution host window ack",
+            );
+            return;
+          }
+          if (
+            ack.sessionId !== waiting.command.sessionId ||
+            ack.generation !== waiting.command.generation ||
+            waiting.command.payload.operation !== "uploadRuntimeObject"
+          ) {
+            throw new Error(
+              "Execution host window ack did not match the dispatched upload",
+            );
+          }
+          // Do NOT delete pending entry before final reply arrives!
+          waiting.onWindowAck?.(ack);
+          return;
+        }
+        const frame = readWssReply(decoded);
         const bytes = Array.isArray(data)
           ? data.reduce((total, chunk) => total + chunk.length, 0)
           : data.byteLength;
@@ -324,6 +396,9 @@ export function createExecutionHostWssGateway(
         const authority = await readActiveDeliveryLease(db, attachment.hostId);
 
         if (pending.get(frame.correlationId) !== waiting) return;
+        if (authority)
+          readLedgerFault(frame.payload.result, authority.effectiveOperations,
+            frame.correlationId, ledgerCommandId(waiting.command.payload));
         pending.delete(frame.correlationId);
         clearTimeout(waiting.deadline);
         if (
@@ -393,7 +468,9 @@ export function createExecutionHostWssGateway(
   async function dispatchLocal(
     lease: ActiveDeliveryLease,
     request: ExecutionHostControl,
-    transfer?: ObjectTransferOffer,
+    transfer?: ObjectTransferOffer | ObjectWindowOffer,
+    onWindowAck?: (ack: ObjectWindowAck) => void,
+    timeoutMsOverride?: number,
   ): Promise<ExecutionHostReadResult> {
     if (draining)
       throw unavailable(
@@ -413,7 +490,7 @@ export function createExecutionHostWssGateway(
         "execution_host_gateway_unavailable",
         "The host has no live read channel on this Web instance",
       );
-    if (!lease.effectiveOperations.includes(request.operation))
+    if (!permitsExecutionHostControl(lease.effectiveOperations, request))
       throw unavailable(
         "execution_host_operation_unavailable",
         "The host did not negotiate this read operation",
@@ -426,7 +503,9 @@ export function createExecutionHostWssGateway(
         "execution_host_read_pressure",
         "The host has too many pending reads",
       );
-    const correlationId = transfer?.correlationId ?? randomUUID();
+    const correlationId = request.operation === "transferProjectWindow"
+      ? request.arguments[0].correlationId
+      : transfer?.correlationId ?? randomUUID();
     const command = readWssCommand({
       kind: "command",
       sessionId: lease.sessionId,
@@ -452,9 +531,15 @@ export function createExecutionHostWssGateway(
             "Execution host read timed out",
           ),
         );
-      }, executionHostControlTimeoutMs(request.operation));
+      }, timeoutMsOverride ?? executionHostControlTimeoutMs(request.operation, { multiWindowV2: transfer?.kind === "window_offer" }));
 
-      reader.pending.set(correlationId, { command, resolve, reject, deadline });
+      reader.pending.set(correlationId, {
+        command,
+        resolve,
+        reject,
+        deadline,
+        ...(onWindowAck ? { onWindowAck } : {}),
+      });
       const sendError = (error?: Error): void => {
         if (!error || !reader.pending.delete(correlationId)) return;
         clearTimeout(deadline);
@@ -515,9 +600,84 @@ export function createExecutionHostWssGateway(
     );
   }
 
+  async function handleLedgerFaultReply(
+    result: ExecutionHostReadResult,
+    effectiveOperations: readonly string[],
+    operation: ExecutionHostLedgerOperation,
+    commandId: string,
+    attempt?: ExecutionCommand,
+  ): Promise<void> {
+    // Both relay owners have already bound the disposition to their exact frame.
+    if (
+      result.status !== 503 ||
+      !result.body ||
+      typeof result.body !== "object" ||
+      !("correlationId" in result.body) ||
+      typeof result.body.correlationId !== "string"
+    )
+      return;
+    const fault = readLedgerFault(
+      result,
+      effectiveOperations,
+      result.body.correlationId,
+      commandId,
+    );
+    if (fault?.outcome === "unknown")
+      throw unknownCommandOutcome(operation, fault.reason);
+    if (fault?.outcome === "not_sent") {
+      const refusal = new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "The connector refused local admission before dispatch",
+        {
+          details: {
+            reason: fault.reason,
+            operation,
+            transport: "not_sent",
+          },
+        },
+      );
+      await recordOutboundPreflightRefusal(db, attempt, refusal);
+      throw refusal;
+    }
+  }
+
+  function permitsProjectRelayOperation(
+    effective: readonly string[],
+    operation: ProjectOperationRelay["operation"],
+  ): boolean {
+    if (!effective.includes(operation)) return false;
+    if (operation === "transferProjectWindow")
+      return effective.includes(workloadVariants.transferProjectWindow.token);
+    if (operation === "inspectRegistrationSource")
+      return (
+        effective.includes(workloadVariants.inspectRegistrationSource.token) &&
+        effective.includes(connectorCapabilities.slots)
+      );
+    if (operation === "probeProjectMcp")
+      return effective.includes(connectorCapabilities.slots);
+    if (operation === "runProjectSetup")
+      return (
+        effective.includes(workloadVariants.runProjectSetup.token) &&
+        effective.includes(connectorCapabilities.slots)
+      );
+    if (
+      operation === "manageProjectRemotes" ||
+      operation === "disposeProjectCheckout" ||
+      operation === "persistProjectConfig" ||
+      operation === "pushProjectConfig"
+    )
+      return (
+        effective.includes(workloadVariants.manageProjectRemotes.token) &&
+        effective.includes(connectorCapabilities.slots)
+      );
+    return true;
+  }
+
   async function deliverLedgerCommand(
     hostId: string,
     request: ExecutionHostLedgerRelay,
+    attempt?: ExecutionCommand,
+    control?: ExecutionHostControl,
   ): Promise<ExecutionHostReadResult> {
     const lease = await readActiveDeliveryLease(db, hostId);
 
@@ -525,14 +685,17 @@ export function createExecutionHostWssGateway(
       const refusal = new MaisterError("EXECUTOR_UNAVAILABLE", "The original execution host has no active delivery lease", {
         details: { reason: "execution_host_lease_unavailable", transport: "not_sent" },
       });
-      await recordOutboundPreflightRefusal(db, request.arguments[0], refusal);
+      await recordOutboundPreflightRefusal(db, attempt, refusal);
       throw refusal;
     }
-    if (!lease.effectiveOperations.includes(request.operation)) {
+    const permitted = control
+      ? permitsExecutionHostControl(lease.effectiveOperations, control)
+      : lease.effectiveOperations.includes(request.operation);
+    if (!permitted) {
       const refusal = new MaisterError("EXECUTOR_UNAVAILABLE", "The original execution host is waiting for a capable transport", {
         details: { reason: "waiting_for_transport_capability", transport: "not_sent", hostId, operation: request.operation, mode: lease.mode },
       });
-      await recordOutboundPreflightRefusal(db, request.arguments[0], refusal);
+      await recordOutboundPreflightRefusal(db, attempt, refusal);
       throw refusal;
     }
     const delivery =
@@ -540,22 +703,45 @@ export function createExecutionHostWssGateway(
         ? dispatchLedgerCommandLocal(lease, request)
         : relay.request(hostId, lease, request);
 
-    return delivery.catch((cause: unknown) => {
+    const result = await delivery.catch((cause: unknown) => {
       throw unknownCommandOutcome(request.operation, "network", cause);
     });
+    await handleLedgerFaultReply(
+      result,
+      lease.effectiveOperations,
+      request.operation,
+      request.arguments[0],
+      attempt,
+    );
+    return result;
   }
 
   async function sendLedgerCommand(
     hostId: string,
     request: ExecutionHostLedgerRelay,
   ) {
-    const witness = await readLedgerCommand(db, hostId, request);
+    const identity = await readLedgerCommandIdentity(db, hostId, request);
+    const recovered = requiresOrdinaryReceipt(identity.owner.command)
+      ? await recoverLedgerReply(hostId, request, identity)
+      : undefined;
+    let witness = identity;
+    let control: ExecutionHostControl;
+    let result: ExecutionHostReadResult;
 
-    renderLedgerControl(request, witness);
+    if (recovered) {
+      control = renderLedgerControl(request, identity);
+      result = recovered;
+    } else {
+      witness = await readLedgerCommand(db, hostId, request);
+      control = renderLedgerControl(request, witness);
+      result = await deliverLedgerCommand(
+        hostId,
+        request,
+        witness.owner.command,
+        control,
+      );
+    }
     const { target } = witness;
-    const result =
-      (await recoverLedgerReply(hostId, request, witness)) ??
-      (await deliverLedgerCommand(hostId, request));
 
     if (request.operation === "deleteSession" && result.status === 404)
       return { result, target };
@@ -582,7 +768,7 @@ export function createExecutionHostWssGateway(
       throw refusal;
     }
 
-    return { result, target };
+    return { result, target, control };
   }
 
   async function recoverLedgerReply(
@@ -591,16 +777,8 @@ export function createExecutionHostWssGateway(
     witness: Awaited<ReturnType<typeof readLedgerCommand>>,
   ): Promise<ExecutionHostReadResult | undefined> {
     const { command, hostKey } = witness.owner;
-    // Addressed workspace commands use their separate Stage C receipt and
-    // reconciler before entering this transport with an existing command.
-    if (
-      command.kind.startsWith("workspace.") ||
-      wasProvenUnsent(command) ||
-      (command.attempts < 2 &&
-        command.transportState !== "unknown" &&
-        command.transportState !== "reconciliation_required")
-    )
-      return;
+
+    if (!requiresOrdinaryReceipt(command)) return;
     let result: ExecutionHostReadResult;
     try {
       result = await read(hostId, {
@@ -628,24 +806,8 @@ export function createExecutionHostWssGateway(
 
     try {
       const receipt = readTransportCommandReceipt(result.body);
-      const evidence = receipt.evidenceV2;
-      const expectedDigest =
-        command.requestSha256 ?? command.createIntent?.requestSha256;
-      if (
-        receipt.commandId !== command.id ||
-        receipt.runId !== command.runId ||
-        receipt.kind !== command.kind ||
-        receipt.assignmentEpoch !== command.assignmentEpoch ||
-        (expectedDigest && evidence?.requestSha256 !== expectedDigest) ||
-        (evidence &&
-          (evidence.hostKey !== hostKey ||
-            evidence.assignmentId !== command.executionAssignmentId)) ||
-        (command.kind === "session.prompt" &&
-          evidence?.hostSessionId !== witness.target)
-      )
-        throw new Error(
-          "The retained command receipt identifies a different request or owner",
-        );
+
+      assertCommandReceipt(command, hostKey, receipt);
       if (request.operation === "startPrompt" && receipt.phase !== "rejected")
         return {
           status: 202,
@@ -657,6 +819,13 @@ export function createExecutionHostWssGateway(
           request.operation,
           "command_receipt_pending",
         );
+      if (
+        request.operation === "steer" &&
+        receipt.httpStatus === 200 &&
+        receipt.body &&
+        typeof receipt.body === "object"
+      )
+        return { status: 200, body: { ...receipt.body, replayed: true } };
       return {
         status: receipt.httpStatus,
         body: receipt.httpStatus === 204 ? null : receipt.body,
@@ -719,6 +888,151 @@ export function createExecutionHostWssGateway(
       "deleteSession",
       "invalid_session_delete_reply",
     );
+  }
+
+  async function observeWaitWorkspaceHead(hostId: string, commandId: string) {
+    const { result, control } = await sendLedgerCommand(hostId, {
+      operation: "observeWaitWorkspaceHead",
+      arguments: [commandId],
+    });
+    const receipt = z
+      .strictObject({ headSha: z.string().regex(GIT_OBJECT_ID) })
+      .safeParse(result.body);
+    if (
+      control?.operation !== "observeWaitWorkspaceHead" ||
+      result.status !== 200 ||
+      !receipt.success
+    )
+      throw unknownCommandOutcome(
+        "observeWaitWorkspaceHead",
+        "invalid_wait_head_receipt",
+      );
+    return receipt.data;
+  }
+
+  async function workspacePublication(hostId: string, commandId: string) {
+    const { result, control } = await sendLedgerCommand(hostId, {
+      operation: "workspacePublication",
+      arguments: [commandId],
+    });
+    if (control?.operation !== "workspacePublication" || result.status !== 200)
+      throw unknownCommandOutcome(
+        "workspacePublication",
+        "invalid_publication_receipt",
+      );
+    const input = control.arguments[1].payload;
+    const sha = z.string().regex(GIT_OBJECT_ID);
+    const path = z
+      .string()
+      .min(1)
+      .max(4096)
+      .regex(/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[^\0]+$/u);
+    const receipt = z
+      .strictObject({
+        headSha: sha,
+        remoteHeadSha: sha.nullable(),
+        repoIdentity: z.string().max(512).regex(PUBLICATION_REPO_IDENTITY),
+        pullRequest: z
+          .strictObject({
+            number: z.int().positive(),
+            url: z.string().max(2048),
+            reused: z.boolean(),
+          })
+          .optional(),
+        evidence: z
+          .strictObject({
+            baseSha: sha,
+            clean: z.boolean(),
+            files: z
+              .array(
+                z.strictObject({
+                  path,
+                  oldPath: path.optional(),
+                  status: z.enum(["M", "R"]),
+                  binary: z.boolean(),
+                  additions: z.int().nonnegative(),
+                  deletions: z.int().nonnegative(),
+                }),
+              )
+              .max(4096),
+          })
+          .optional(),
+      })
+      .safeParse(result.body);
+    if (!receipt.success)
+      throw unknownCommandOutcome(
+        "workspacePublication",
+        "invalid_publication_receipt",
+      );
+    const observed = receipt.data;
+    const pr = observed.pullRequest;
+    if (
+      (input.action === "open_pr") !== !!pr ||
+      (input.action === "evidence") !== !!observed.evidence ||
+      ("expectedHead" in input &&
+        (observed.headSha !== input.expectedHead ||
+          observed.remoteHeadSha !== input.expectedHead ||
+          observed.repoIdentity !== input.repoIdentity)) ||
+      (pr &&
+        !matchesPublicationPullRequest(
+          observed.repoIdentity,
+          pr.url,
+          pr.number,
+        ))
+    )
+      throw unknownCommandOutcome(
+        "workspacePublication",
+        "mismatched_publication_receipt",
+      );
+    return observed;
+  }
+
+  async function prepareMcp(hostId: string, commandId: string) {
+    const { result, control } = await sendLedgerCommand(hostId, {
+      operation: "prepareMcp",
+      arguments: [commandId],
+    });
+    if (control?.operation !== "prepareMcp" || result.status !== 200)
+      throw unknownCommandOutcome("prepareMcp", "invalid_mcp_receipt");
+    const [input] = control.arguments;
+    const receipt = z
+      .strictObject({
+        commandId: z.literal(commandId),
+        hostId: z.literal(input.fence.hostKey),
+        assignmentEpoch: z.literal(input.fence.assignmentEpoch),
+        artifactDigest: z.literal(input.payload.artifactDigest),
+        runtime: z
+          .string()
+          .regex(/^v\d+\.\d+\.\d+(?:[-+].*)?$/u)
+          .max(128),
+        cacheHit: z.boolean(),
+      })
+      .safeParse(result.body);
+    if (!receipt.success)
+      throw unknownCommandOutcome("prepareMcp", "invalid_mcp_receipt");
+    return receipt.data;
+  }
+
+  async function steer(hostId: string, commandId: string) {
+    const { result, control } = await sendLedgerCommand(hostId, {
+      operation: "steer",
+      arguments: [commandId],
+    });
+    if (control?.operation !== "steer" || result.status !== 200)
+      throw unknownCommandOutcome("steer", "invalid_steer_receipt");
+    const reply = z
+      .strictObject({
+        outcome: z.literal("injected"),
+        parentCommandId: z.literal(
+          control.arguments[1].payload.parentCommandId,
+        ),
+        latencyMs: z.int().nonnegative(),
+        replayed: z.boolean(),
+      })
+      .safeParse(result.body);
+    if (!reply.success)
+      throw unknownCommandOutcome("steer", "invalid_steer_receipt");
+    return reply.data;
   }
 
   async function checkpointSession(hostId: string, commandId: string) {
@@ -830,6 +1144,7 @@ export function createExecutionHostWssGateway(
   function checkedUpload(
     witness: Awaited<ReturnType<typeof readLedgerCommand>>,
     bytes: Uint8Array,
+    opts?: { multiWindowV2?: boolean },
   ) {
     const { owner, target } = witness;
     const { command } = owner;
@@ -851,7 +1166,10 @@ export function createExecutionHostWssGateway(
           details: { reason: "runtime_object_integrity_mismatch" },
         },
       );
-    if (bytes.byteLength > MAX_OBJECT_RESPONSE_BYTES)
+    const maxBytes = opts?.multiWindowV2
+      ? MAX_LOGICAL_OBJECT_BYTES
+      : MAX_OBJECT_RESPONSE_BYTES;
+    if (bytes.byteLength > maxBytes)
       throw new MaisterError(
         "PRECONDITION",
         "Runtime object upload exceeds the transfer window",
@@ -862,6 +1180,26 @@ export function createExecutionHostWssGateway(
     return { target, generation, sizeBytes, sha256 };
   }
 
+  async function assertUploadWitnessCurrent(
+    hostId: string,
+    upload: ExecutionHostLedgerRelay,
+    expected: Awaited<ReturnType<typeof readLedgerCommand>>,
+  ): Promise<void> {
+    const observed = await readLedgerCommand(db, hostId, upload);
+    if (
+      observed.owner.command.attempts !== expected.owner.command.attempts ||
+      observed.owner.command.executionAssignmentId !==
+        expected.owner.command.executionAssignmentId ||
+      observed.owner.command.assignmentEpoch !==
+        expected.owner.command.assignmentEpoch
+    ) {
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The upload command attempt or assignment changed before the next window",
+      );
+    }
+  }
+
   async function sendWssObjectUpload(
     lease: ActiveDeliveryLease,
     upload: ExecutionHostLedgerRelay,
@@ -870,7 +1208,12 @@ export function createExecutionHostWssGateway(
     bytes: Uint8Array,
   ): Promise<ExecutionHostReadResult> {
     const current = await revalidateLedgerLease(lease);
-    const ticket = objectData.offerUpload(current, sha256, bytes);
+    const ticket = objectData.offerUpload(
+      current,
+      sha256,
+      bytes,
+      await databaseNowMs(db),
+    );
     try {
       const [result] = await Promise.all([
         dispatchLocal(
@@ -886,52 +1229,430 @@ export function createExecutionHostWssGateway(
     }
   }
 
+  async function sendWssMultiWindowUpload(
+    lease: ActiveDeliveryLease,
+    upload: ExecutionHostLedgerRelay,
+    witness: Awaited<ReturnType<typeof readLedgerCommand>>,
+    relayConsumer: {
+      correlationId: string;
+      attemptId: string;
+      attemptExpiresAtMs: number;
+      helpers: MultiWindowRelayConsumerHelpers;
+    },
+  ): Promise<ExecutionHostReadResult> {
+    const current = await revalidateLedgerLease(lease);
+    if (!current.effectiveOperations.includes(MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY)) {
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The execution host did not negotiate multi-window runtime object upload",
+      );
+    }
+    const reader = current.attachmentId
+      ? readers.get(current.attachmentId)
+      : undefined;
+    if (
+      current.gatewayId !== gatewayId ||
+      !reader ||
+      reader.socket.readyState !== WebSocket.OPEN
+    ) {
+      throw unavailable(
+        "execution_host_gateway_unavailable",
+        "The host has no live WSS channel on this Web instance",
+      );
+    }
+
+    const { attemptId, correlationId, attemptExpiresAtMs, helpers } =
+      relayConsumer;
+    let onAck: ((ack: ObjectWindowAck) => void) | undefined;
+    let finalReply: Promise<ExecutionHostReadResult> | undefined;
+    const earlyError = Promise.withResolvers<ExecutionHostReadResult>();
+    const abort = new AbortController();
+    try {
+      for (let index = 0; ; index++) {
+        const claimed =
+          index === 0
+            ? await helpers.claimWindow(0)
+            : await Promise.race([
+                helpers.waitAndClaimWindow(index, abort.signal),
+                earlyError.promise,
+              ]);
+        if ("status" in claimed) return claimed;
+        const claimedAt = performance.now();
+        if (index > 0) {
+          const liveLease = await revalidateLedgerLease(current);
+          if (liveLease.attachmentId !== current.attachmentId) {
+            throw unavailable(
+              "execution_host_lease_changed",
+              "Execution host attachment changed before the next window",
+            );
+          }
+          await assertUploadWitnessCurrent(current.hostId, upload, witness);
+        }
+        const elapsedSinceClaimMs = performance.now() - claimedAt;
+        const payload = claimed.windowOffer;
+        const offer: ObjectWindowOffer = {
+          kind: "window_offer",
+          sessionId: current.sessionId,
+          generation: current.generation.toString(),
+          correlationId,
+          payload,
+        };
+        const remaining =
+          (claimed.windowRemainingMs ?? 0) - elapsedSinceClaimMs;
+        const ticketMs =
+          Date.parse(payload.expiresAt) -
+          claimed.dbNowMs -
+          elapsedSinceClaimMs;
+        const attemptRemaining =
+          claimed.attemptRemainingMs - elapsedSinceClaimMs;
+        if (
+          !Number.isFinite(remaining) ||
+          !Number.isFinite(ticketMs) ||
+          !Number.isFinite(attemptRemaining) ||
+          remaining <= 0 ||
+          ticketMs <= 0 ||
+          attemptRemaining <= 0
+        )
+          throw unavailable(
+            "execution_host_read_timeout",
+            "Upload window expired before dispatch",
+          );
+
+        const ticket = objectData.offerUploadWindow(
+          current,
+          offer,
+          claimed.bytes,
+          ticketMs,
+        );
+        const ack = Promise.withResolvers<void>();
+        onAck = ({ payload: incoming }) => {
+          if (
+            incoming.attemptId !== attemptId ||
+            incoming.windowIndex !== index ||
+            incoming.transferId !== payload.transferId ||
+            incoming.offset !== payload.offset ||
+            incoming.length !== payload.length ||
+            incoming.windowSha256 !== payload.windowSha256
+          )
+            return;
+          if (incoming.status === "accepted") ack.resolve();
+          else
+            ack.reject(
+              unavailable(
+                "object_transfer_window_failed",
+                "Execution host rejected upload window",
+              ),
+            );
+        };
+        const timer = setTimeout(
+          () =>
+            ack.reject(
+              unavailable(
+                "execution_host_read_timeout",
+                "Execution host window ack timed out",
+              ),
+            ),
+          Math.max(1, Math.floor(remaining)),
+        );
+        timer.unref();
+        try {
+          let sending: Promise<void> | undefined;
+          if (!finalReply) {
+            finalReply = dispatchLocal(
+              current,
+              renderLedgerControl(upload, witness),
+              offer,
+              (frame) => onAck?.(frame),
+              Math.max(1, Math.floor(attemptRemaining)),
+            );
+            // A refusal may arrive before the data socket attaches. A success
+            // can race the last ACK transaction and must wait for that proof.
+            void finalReply.then((result) => {
+              if (result.status >= 400) {
+                earlyError.resolve(result);
+              }
+            }, earlyError.reject);
+          } else {
+            sending = new Promise<void>((resolve, reject) =>
+              reader.socket.send(JSON.stringify(offer), (error) =>
+                error ? reject(error) : resolve(),
+              ),
+            );
+          }
+          const refusal = await Promise.race([
+            Promise.all([ticket.attached, ack.promise, sending]).then(
+              () => undefined,
+            ),
+            earlyError.promise,
+          ]);
+          if (refusal) return refusal;
+          const advanced = await helpers.acknowledgeWindow({
+            windowIndex: index,
+            nextOffset: claimed.offset + payload.length,
+            isFinal: claimed.isFinal,
+            lease: {
+              mode: "wss",
+              sessionId: current.sessionId,
+              generation: current.generation,
+              gatewayId: current.gatewayId,
+              attachmentId: current.attachmentId,
+            },
+          });
+          if (!advanced)
+            throw unavailable(
+              "execution_host_read_timeout",
+              "Upload window expired before acknowledgement",
+            );
+        } finally {
+          onAck = undefined;
+          clearTimeout(timer);
+          ticket.cancel();
+        }
+        if (claimed.isFinal) break;
+      }
+
+      const finalAttemptRemainingMs = await databaseRemainingMs(
+        db,
+        new Date(attemptExpiresAtMs),
+      );
+      const finalReplyBudgetMs = Math.floor(
+        Math.min(MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS, finalAttemptRemainingMs),
+      );
+      if (finalReplyBudgetMs <= 0)
+        throw unavailable(
+          "execution_host_read_timeout",
+          "Execution host final upload reply timed out",
+        );
+      const timeout = Promise.withResolvers<never>();
+      const timer = setTimeout(
+        () =>
+          timeout.reject(
+            unavailable(
+              "execution_host_read_timeout",
+              "Execution host final upload reply timed out",
+            ),
+          ),
+        finalReplyBudgetMs,
+      );
+      timer.unref();
+      try {
+        return await Promise.race([finalReply!, timeout.promise]);
+      } finally {
+        clearTimeout(timer);
+      }
+    } finally {
+      abort.abort();
+      const pendingEntry = reader.pending.get(correlationId);
+      if (pendingEntry) {
+        clearTimeout(pendingEntry.deadline);
+        reader.pending.delete(correlationId);
+      }
+    }
+  }
+
   async function uploadRuntimeObject(
     hostId: string,
     commandId: string,
-    bytes: Uint8Array,
+    bytes?: Uint8Array,
+    readWindow?: (offset: number, length: number) => Promise<Uint8Array>,
   ): Promise<RuntimeObjectMetadata> {
     const upload = {
       operation: "uploadRuntimeObject",
       arguments: [commandId],
     } satisfies ExecutionHostLedgerRelay;
-    const witness = await readLedgerCommand(db, hostId, upload);
-    const { target, generation, sizeBytes, sha256 } = checkedUpload(
-      witness,
-      bytes,
-    );
-    const lease = await readActiveDeliveryLease(db, hostId);
+    const identity = await readLedgerCommandIdentity(db, hostId, upload);
+    const recovered = requiresOrdinaryReceipt(identity.owner.command)
+      ? await (async () => {
+          try {
+            return await recoverLedgerReply(hostId, upload, identity);
+          } catch (error) {
+            if (
+              error instanceof MaisterError &&
+              (error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN ||
+                error.details?.reason === "runtime_object_integrity_mismatch" ||
+                error.details?.reason === "runtime_object_upload_interrupted")
+            )
+              throw error;
+            throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
+          }
+        })()
+      : undefined;
 
-    if (!lease || !lease.effectiveOperations.includes("uploadRuntimeObject"))
-      throw unavailable(
-        "execution_host_operation_unavailable",
-        "The Web socket owner cannot upload this runtime object",
-      );
+    let target: string;
+    let generation: number;
+    let sizeBytes: number;
+    let sha256: string;
     let result: ExecutionHostReadResult;
 
-    try {
-      const retained = await recoverLedgerReply(hostId, upload, witness);
-      if (retained) result = retained;
-      else if (lease.mode === "httpsPoll" || lease.gatewayId !== gatewayId)
-        result = await relay.requestObjectUpload(
-          hostId,
-          lease,
-          upload,
-          sha256,
-          bytes,
+    if (recovered) {
+      const declaredSize = identity.owner.command.payload.sizeBytes;
+      const declaredGen = identity.owner.command.payload.generation;
+      const declaredSha = identity.owner.command.payload.sha256;
+      if (
+        !identity.target ||
+        typeof declaredGen !== "number" ||
+        !Number.isSafeInteger(declaredGen) ||
+        declaredGen < 1 ||
+        typeof declaredSize !== "number" ||
+        !Number.isSafeInteger(declaredSize) ||
+        declaredSize < 0 ||
+        typeof declaredSha !== "string"
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Runtime object upload differs from its committed declaration",
+          { details: { reason: "runtime_object_integrity_mismatch" } },
         );
-      else
-        result = await sendWssObjectUpload(
-          lease,
-          upload,
+      }
+      target = identity.target;
+      generation = declaredGen;
+      sizeBytes = declaredSize;
+      sha256 = declaredSha;
+      result = recovered;
+    } else {
+      const witness = await readLedgerCommand(db, hostId, upload);
+      const lease = await readActiveDeliveryLease(db, hostId);
+
+      if (!lease || !lease.effectiveOperations.includes("uploadRuntimeObject")) {
+        if (requiresOrdinaryReceipt(witness.owner.command))
+          throw unknownCommandOutcome(
+            "uploadRuntimeObject",
+            "runtime_object_upload_interrupted",
+          );
+        const refusal = new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "The Web socket owner cannot upload this runtime object",
+          {
+            details: {
+              reason: !lease
+                ? "execution_host_lease_unavailable"
+                : "execution_host_operation_unavailable",
+              transport: "not_sent",
+            },
+          },
+        );
+        await recordOutboundPreflightRefusal(db, witness.owner.command, refusal);
+        throw refusal;
+      }
+      const supportsMultiWindow = lease.effectiveOperations.includes(
+        MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+      );
+      const declaredSize = witness.owner.command.payload.sizeBytes;
+      const declaredGen = witness.owner.command.payload.generation;
+      const declaredSha = witness.owner.command.payload.sha256;
+
+      let singleWindowBytes: Uint8Array | undefined = bytes;
+
+      if (bytes !== undefined) {
+        ({ target, generation, sizeBytes, sha256 } = checkedUpload(
           witness,
-          sha256,
           bytes,
+          { multiWindowV2: supportsMultiWindow },
+        ));
+      } else {
+        if (
+          !readWindow ||
+          !witness.target ||
+          typeof declaredGen !== "number" ||
+          !Number.isSafeInteger(declaredGen) ||
+          declaredGen < 1 ||
+          typeof declaredSize !== "number" ||
+          !Number.isSafeInteger(declaredSize) ||
+          declaredSize < 0 ||
+          typeof declaredSha !== "string"
+        ) {
+          throw new MaisterError(
+            "CONFLICT",
+            "Runtime object upload differs from its committed declaration",
+            { details: { reason: "runtime_object_integrity_mismatch" } },
+          );
+        }
+        const maxBytes = supportsMultiWindow
+          ? MAX_LOGICAL_OBJECT_BYTES
+          : MAX_OBJECT_RESPONSE_BYTES;
+
+        if (declaredSize > maxBytes) {
+          throw new MaisterError(
+            "PRECONDITION",
+            "Runtime object upload exceeds the transfer window",
+            { details: { reason: "runtime_object_too_large" } },
+          );
+        }
+        target = witness.target;
+        generation = declaredGen;
+        sizeBytes = declaredSize;
+        sha256 = declaredSha;
+      }
+
+      const useMultiWindow =
+        supportsMultiWindow &&
+        (sizeBytes > MAX_OBJECT_RESPONSE_BYTES || sizeBytes === 0);
+      const baseReadWindow =
+        readWindow ??
+        (async (offset: number, length: number) =>
+          bytes!.subarray(offset, offset + length));
+      let preSendReadError: MaisterError | null = null;
+      const source: MultiWindowUploadSource = {
+        totalLength: sizeBytes,
+        objectSha256: sha256,
+        generation,
+        assignmentId: witness.owner.command.executionAssignmentId,
+        commandAttempts: witness.owner.command.attempts,
+        readWindow: async (offset, length) => {
+          if (offset > 0) {
+            await assertUploadWitnessCurrent(hostId, upload, witness);
+          }
+          try {
+            return await baseReadWindow(offset, length);
+          } catch (error) {
+            if (offset === 0 && error instanceof MaisterError) {
+              preSendReadError = error;
+            }
+            throw error;
+          }
+        },
+      };
+      const runUploadTransport = async <T>(
+        step: () => Promise<T>,
+      ): Promise<T> => {
+        try {
+          return await step();
+        } catch (error) {
+          if (
+            error instanceof MaisterError &&
+            (error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN ||
+              error.details?.reason === "runtime_object_integrity_mismatch" ||
+              error.details?.reason === "runtime_object_upload_interrupted" ||
+              error === preSendReadError)
+          )
+            throw error;
+          throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
+        }
+      };
+
+      if (useMultiWindow) {
+        result = await runUploadTransport(() =>
+          relay.requestMultiWindowUpload(hostId, lease, upload, source),
         );
-    } catch (error) {
-      if (error instanceof MaisterError && error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN)
-        throw error;
-      throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
+      } else {
+        if (singleWindowBytes === undefined) {
+          singleWindowBytes = await readWindow!(0, sizeBytes);
+          checkedUpload(witness, singleWindowBytes, {
+            multiWindowV2: supportsMultiWindow,
+          });
+        }
+        const uploadBytes = singleWindowBytes;
+        result = await runUploadTransport(() =>
+          relay.requestObjectUpload(hostId, lease, upload, sha256, uploadBytes),
+        );
+      }
+      await handleLedgerFaultReply(
+        result,
+        lease.effectiveOperations,
+        "uploadRuntimeObject",
+        commandId,
+        witness.owner.command,
+      );
     }
     if (result.status >= 400) {
       const error = supervisorErrorToMaister(
@@ -939,8 +1660,30 @@ export function createExecutionHostWssGateway(
         result.body,
         "ACP_PROTOCOL",
       );
+
+      // Older connectors put their synthetic 502 reason at the top level.
+      // Preserve the command ID for an interruption on either wire version.
+      if (
+        error.details?.reason === "runtime_object_upload_interrupted" ||
+        (result.status === 502 &&
+          result.body &&
+          typeof result.body === "object" &&
+          !("code" in result.body) &&
+          "reason" in result.body &&
+          typeof result.body.reason === "string" &&
+          /^[a-z][a-z0-9_]{0,63}$/u.test(result.body.reason))
+      )
+        throw unknownCommandOutcome(
+          "uploadRuntimeObject",
+          "runtime_object_upload_interrupted",
+          error,
+        );
       if (error.details?.reason === "command_in_progress")
-        throw unknownCommandOutcome("uploadRuntimeObject", "command_receipt_pending", error);
+        throw unknownCommandOutcome(
+          "uploadRuntimeObject",
+          "command_receipt_pending",
+          error,
+        );
       throw error;
     }
     try {
@@ -1062,8 +1805,11 @@ export function createExecutionHostWssGateway(
     hostId: string,
     commandId: string,
     operation:
+      | "stopWorkspacePreparation"
       | "sendWorkspacePreparation"
       | "sendWorkspaceMaterialization"
+      | "sendRetainedWorkspaceCommand"
+      | "sendWorkspaceGitCommand"
       | "sendWorkspaceWorkload"
       | "cancelWorkspaceWorkload",
   ): Promise<void> {
@@ -1081,6 +1827,31 @@ export function createExecutionHostWssGateway(
       throw unknownCommandOutcome(operation, "invalid_workspace_acceptance");
   }
 
+  async function dispatchProjectLocal(lease: ActiveDeliveryLease, request: ProjectOperationRelay) {
+    const current = await revalidateLedgerLease(lease);
+    const control = await projectWorkloadControl(db, current, request);
+    const result = await dispatchLocal(current, control);
+    return checkedProjectRelayReply(lease, request, result);
+  }
+
+  async function projectOperation(
+    hostId: string,
+    request: ProjectOperationRelay,
+  ): Promise<ExecutionHostReadResult> {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      !lease ||
+      !permitsProjectRelayOperation(lease.effectiveOperations, request.operation)
+    )
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "Project operation unavailable on this host",
+      );
+    return lease.mode === "wss" && lease.gatewayId === gatewayId
+      ? dispatchProjectLocal(lease, request)
+      : relay.request(hostId, lease, request);
+  }
+
   async function dispatchRunnerCheckLocal(lease: ActiveDeliveryLease, request: ProjectRunnerCheckRelay) {
     const control = await runnerCheckWorkloadControl(db, lease, request);
     return readProjectRunnerCheckResult(request, await dispatchLocal(lease, control));
@@ -1095,17 +1866,41 @@ export function createExecutionHostWssGateway(
       : relay.request(hostId, lease, request);
   }
 
+  async function dispatchCaptureLocal(lease: ActiveDeliveryLease, request: WorkspaceCaptureRelay) {
+    const current = await revalidateLedgerLease(lease);
+    const control = await workspaceCaptureControl(db, current.hostId, request);
+    return dispatchLocal(current, control);
+  }
+
+  async function captureWorkspaceAttachment(hostId: string, input: WorkspaceCaptureControl) {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (!lease || !permitsExecutionHostControl(lease.effectiveOperations, input))
+      throw unavailable("execution_host_operation_unavailable", "The assigned host cannot capture workspace attachments");
+    const request: WorkspaceCaptureRelay = { operation: input.operation, arguments: [input.arguments[1].commandId] };
+    const expected = await workspaceCaptureControl(db, hostId, request);
+    if (workspaceEvidenceDigest(expected) !== workspaceEvidenceDigest(input))
+      throw new MaisterError("CONFLICT", "Workspace attachment request differs from its publication", {
+        details: { reason: "stale_witness" },
+      });
+    return lease.mode === "wss" && lease.gatewayId === gatewayId
+      ? dispatchCaptureLocal(lease, request)
+      : relay.request(hostId, lease, request);
+  }
+
   const relay = createWssReadRelay({
+    dispatchCaptureLocal,
     db,
     gatewayId,
     readLocal,
     dispatchLedgerCommandLocal,
+    dispatchProjectLocal,
     dispatchRunnerCheckLocal,
     dispatchBindingLocal: async (lease, request) =>
       dispatchLocal(lease, await bindingControl(db, lease.hostId, request)),
     dispatchObjectReadLocal: async (lease, request, expectedReference) => {
       const current = await revalidateLedgerLease(lease);
-      return openObjectOnLease(current, request.arguments[0], {
+
+      return openWssObject(current, request.arguments[0], {
         range: request.arguments[1] ?? undefined,
         expectedReference,
       });
@@ -1115,7 +1910,46 @@ export function createExecutionHostWssGateway(
       const { sha256 } = checkedUpload(witness, bytes);
       return sendWssObjectUpload(lease, request, witness, sha256, bytes);
     },
+    dispatchMultiWindowUploadLocal: async (lease, row, helpers) => {
+      const upload: ExecutionHostLedgerRelay = {
+        operation: "uploadRuntimeObject",
+        arguments: row.request.arguments,
+      };
+      const witness = await readLedgerCommand(db, lease.hostId, upload);
+      const { attemptId, assignmentId, commandAttempts } =
+        row.request.multiWindow;
+      if (
+        (commandAttempts !== undefined &&
+          witness.owner.command.attempts !== commandAttempts) ||
+        (assignmentId !== undefined &&
+          witness.owner.command.executionAssignmentId !== assignmentId)
+      ) {
+        throw unavailable(
+          "execution_host_command_not_owned",
+          "The upload command attempt or assignment changed before delivery",
+        );
+      }
+      return sendWssMultiWindowUpload(lease, upload, witness, {
+        correlationId: row.id,
+        attemptId,
+        attemptExpiresAtMs: row.expiresAt.getTime(),
+        helpers,
+      });
+    },
     createListener,
+  });
+
+  const capabilityRefresher = createOutboundCapabilityRefresher({
+    db,
+    readCapabilities: (lease) =>
+      lease.mode === "wss" && lease.gatewayId === gatewayId
+        ? readLocal(lease, { operation: "capabilities", arguments: [] })
+        : relay.request(lease.hostId, lease, {
+            operation: "capabilities",
+            arguments: [],
+          }),
+    isDraining: () => draining,
+    logger: log,
   });
 
   function reconcileBindings(lease: ActiveDeliveryLease): void {
@@ -1149,8 +1983,10 @@ export function createExecutionHostWssGateway(
   async function reconcileHttpsBindings(hostId: string, sessionId: string): Promise<void> {
     if (draining) return;
     const lease = await readActiveDeliveryLease(db, hostId);
-    if (lease?.mode === "httpsPoll" && lease.sessionId === sessionId)
+    if (lease?.mode === "httpsPoll" && lease.sessionId === sessionId) {
+      capabilityRefresher.trigger(lease);
       reconcileBindings(lease);
+    }
   }
 
   async function ensureHttpsEventConsumer(
@@ -1215,7 +2051,7 @@ export function createExecutionHostWssGateway(
         "execution_host_gateway_unavailable",
         "The host has no live read channel",
       );
-    if (!lease.effectiveOperations.includes(request.operation))
+    if (!permitsExecutionHostControl(lease.effectiveOperations, request))
       throw unavailable(
         "execution_host_operation_unavailable",
         "The host did not negotiate this read operation",
@@ -1243,14 +2079,40 @@ export function createExecutionHostWssGateway(
         "execution_host_operation_unavailable",
         "The Web socket owner cannot serve this object transfer",
       );
-    return openObjectOnLease(lease, objectId, opts);
+
+    const { operation, range, verifyTransfer } = await describeObjectTransfer(
+      lease,
+      objectId,
+      opts,
+    );
+    const { reply, transferBytes } = await relay.requestObjectRead(
+      hostId,
+      lease,
+      operation,
+      range,
+      opts.signal,
+    );
+    const headers = verifyTransfer(reply);
+
+    if (!transferBytes || transferBytes.byteLength !== range.length)
+      throw runtimeObjectResponseIntegrityError();
+
+    return {
+      ...headers,
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (transferBytes.byteLength > 0) controller.enqueue(transferBytes);
+          controller.close();
+        },
+      }),
+    };
   }
 
-  async function openObjectOnLease(
+  async function describeObjectTransfer(
     lease: ActiveDeliveryLease,
     objectId: string,
     opts: RuntimeObjectReadOptions,
-  ): Promise<RuntimeObjectContentStream> {
+  ) {
     const hostId = lease.hostId;
     const reference = opts.expectedReference;
 
@@ -1286,7 +2148,7 @@ export function createExecutionHostWssGateway(
         "PRECONDITION",
         "The runtime object range exceeds the transfer window",
         {
-          details: { reason: "invalid_runtime_object_range" },
+          details: { reason: "runtime_object_range_invalid" },
         },
       );
     const reprDigest = objectDigest(object.sha256);
@@ -1326,32 +2188,32 @@ export function createExecutionHostWssGateway(
       return parsed.data;
     };
 
-    if (lease.mode === "httpsPoll" || lease.gatewayId !== gatewayId) {
-      const { reply, transferBytes } = await relay.requestObjectRead(
-        hostId,
-        lease,
-        operation,
-        { start, length, sha256: object.sha256, expectedReference: reference },
-        opts.signal,
-      );
-      const headers = verifyTransfer(reply);
-      if (!transferBytes || transferBytes.byteLength !== length)
-        throw runtimeObjectResponseIntegrityError();
-      return {
-        ...headers,
-        body: new ReadableStream<Uint8Array>({
-          start(controller) {
-            if (transferBytes.byteLength > 0) controller.enqueue(transferBytes);
-            controller.close();
-          },
-        }),
-      };
-    }
+    return {
+      operation,
+      range: {
+        start,
+        length,
+        sha256: object.sha256,
+        expectedReference: reference,
+      },
+      verifyTransfer,
+    };
+  }
+
+  async function openWssObject(
+    lease: ActiveDeliveryLease,
+    objectId: string,
+    opts: RuntimeObjectReadOptions,
+  ): Promise<RuntimeObjectContentStream> {
+    const { operation, range, verifyTransfer } = await describeObjectTransfer(
+      lease,
+      objectId,
+      opts,
+    );
     const ticket = objectData.offerRead(lease, {
-      start,
-      length,
-      sha256: object.sha256,
+      ...range,
       signal: opts.signal,
+      nowMs: await databaseNowMs(db),
     });
 
     try {
@@ -1461,10 +2323,16 @@ export function createExecutionHostWssGateway(
     upgrade,
     shutdown: () => (shutdownPromise ??= closeGateway()),
     read,
+    projectOperation,
     checkProjectRunner,
+    captureWorkspaceAttachment,
     openObject,
     cancelPrompt,
     deleteSession,
+    prepareMcp,
+    workspacePublication,
+    observeWaitWorkspaceHead,
+    steer,
     checkpointSession,
     retireCommand,
     reserveRuntimeObject,
@@ -1472,6 +2340,8 @@ export function createExecutionHostWssGateway(
     uploadRuntimeObject,
     createSession,
     deliverInput,
+    stopWorkspacePreparation: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(hostId, commandId, "stopWorkspacePreparation"),
     sendWorkspacePreparation: (hostId: string, commandId: string) =>
       sendAddressedWorkspaceCommand(
         hostId,
@@ -1484,6 +2354,10 @@ export function createExecutionHostWssGateway(
         commandId,
         "sendWorkspaceMaterialization",
       ),
+    sendRetainedWorkspaceCommand: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(hostId, commandId, "sendRetainedWorkspaceCommand"),
+    sendWorkspaceGitCommand: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(hostId, commandId, "sendWorkspaceGitCommand"),
     sendWorkspaceWorkload: (hostId: string, commandId: string) =>
       sendAddressedWorkspaceCommand(hostId, commandId, "sendWorkspaceWorkload"),
     cancelWorkspaceWorkload: (hostId: string, commandId: string) =>

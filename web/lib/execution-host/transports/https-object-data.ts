@@ -5,15 +5,19 @@ import type { ObjectTransferHeaders } from "../../../../runtime/execution-host-o
 
 import { createHash } from "node:crypto";
 
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 
 import { readWssCommand } from "../../../../runtime/execution-host-control";
 import { decodeMachinePublicKey } from "../../../../runtime/execution-host-enrollment";
 import {
+  MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
   OBJECT_DATA_WINDOW_MS,
   readObjectTransferOffer,
+  readObjectWindowOffer,
   verifyObjectHttpsDownload,
   verifyObjectHttpsUpload,
+  verifyObjectWindowDownload,
+  type ObjectWindowOffer,
 } from "../../../../runtime/execution-host-object-transfer";
 import {
   MAX_OBJECT_RESPONSE_BYTES,
@@ -28,7 +32,11 @@ import { EnrollmentProblem } from "@/lib/execution-host/enrollment/problem";
 import { isApplicationStopping } from "@/lib/server-lifecycle";
 import { findAvailableRuntimeObjectSeal } from "../runtime-object-metadata";
 import { isMaisterError } from "@/lib/errors";
-import { readLedgerControl } from "./ledger-control";
+import {
+  readLedgerCommand,
+  readLedgerControl,
+  renderLedgerControl,
+} from "./ledger-control";
 
 type RelayIdentity = Pick<
   typeof executionHostReadRelays.$inferSelect,
@@ -63,6 +71,42 @@ export function readHttpsInputOffer(row: RelayIdentity) {
       operation: row.request.operation,
       arguments: row.request.arguments,
     },
+  };
+}
+
+export function readHttpsMultiWindowOffer(row: RelayIdentity): {
+  offer: ObjectWindowOffer;
+  relay: { operation: "uploadRuntimeObject"; arguments: [string] };
+  offeredTransferId?: string;
+} | null {
+  if (
+    row.request.operation !== "uploadRuntimeObject" ||
+    !("multiWindow" in row.request) ||
+    !row.request.multiWindow.windowOffer
+  ) {
+    return null;
+  }
+  const offer = readObjectWindowOffer({
+    kind: "window_offer",
+    sessionId: row.sessionId,
+    generation: row.generation.toString(),
+    correlationId: row.id,
+    payload: row.request.multiWindow.windowOffer,
+  });
+  const offeredTransferId =
+    "offeredTransferId" in row.request.multiWindow &&
+    typeof (row.request.multiWindow as { offeredTransferId?: unknown })
+      .offeredTransferId === "string"
+      ? (row.request.multiWindow as { offeredTransferId: string })
+          .offeredTransferId
+      : undefined;
+  return {
+    offer,
+    relay: {
+      operation: row.request.operation,
+      arguments: row.request.arguments,
+    },
+    offeredTransferId,
   };
 }
 
@@ -104,6 +148,13 @@ async function loadTransferRelay(
     .from(executionHostReadRelays)
     .where(eq(executionHostReadRelays.id, id));
   return row;
+}
+
+function hasValidEot2Syntax(authorization: string): boolean {
+  const match = /^Bearer eot2\.([A-Za-z0-9_-]{86})$/u.exec(authorization);
+  if (!match) return false;
+  const decoded = Buffer.from(match[1], "base64url");
+  return decoded.length === 64 && decoded.toString("base64url") === match[1];
 }
 
 function invalidTicket(): EnrollmentProblem {
@@ -157,7 +208,7 @@ function readHeaders(request: Request): ObjectTransferHeaders {
   return { contentLength, contentRange, contentDigest, reprDigest, etag };
 }
 
-async function readRange(
+export async function readRange(
   request: Request,
   length: number,
   deadline: number,
@@ -334,8 +385,138 @@ export async function downloadHttpsInputRange(
   const range = request.headers.get("range");
   const expectedEtag = request.headers.get("if-match");
   const authorization = request.headers.get("authorization");
-  if (!expectedEtag || !authorization?.startsWith("Bearer eot1."))
-    throw invalidTicket();
+  if (!expectedEtag || !authorization) throw invalidTicket();
+
+  if (authorization.startsWith("Bearer eot2.")) {
+    // Validate eot2 syntax before querying Postgres; full Ed25519 verification
+    // needs the stored offer payload and delivery public key loaded below.
+    if (!hasValidEot2Syntax(authorization)) throw invalidTicket();
+    const [row] = await db
+      .select({
+        id: executionHostReadRelays.id,
+        request: executionHostReadRelays.request,
+        sessionId: executionHostReadRelays.sessionId,
+        generation: executionHostReadRelays.generation,
+      })
+      .from(executionHostReadRelays)
+      .where(
+        and(
+          inArray(executionHostReadRelays.state, ["queued", "running"]),
+          ne(executionHostReadRelays.windowState, "single"),
+          sql`(${executionHostReadRelays.request}->'multiWindow'->'windowOffer'->>'transferId') IS NOT NULL`,
+          sql`(${executionHostReadRelays.request}->'multiWindow'->'windowOffer'->>'transferId') = ${id}`,
+        ),
+      )
+      .limit(1);
+    const mw = row && readHttpsMultiWindowOffer(row);
+    if (!mw || mw.offer.payload.transferId !== id) throw invalidTicket();
+    const { offer, relay } = mw;
+
+    return db.transaction(async (tx) => {
+      const { lease, now } = await lockPollLease(tx, offer);
+      if (!lease.effectiveOperations.includes(MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY))
+        throw invalidTicket();
+      const key = decodeMachinePublicKey(lease.successorPublicKey);
+      if (
+        !key ||
+        !verifyObjectWindowDownload(
+          offer,
+          range,
+          expectedEtag,
+          authorization,
+          key.key,
+        )
+      )
+        throw invalidTicket();
+      if (Date.parse(offer.payload.expiresAt) <= now.getTime())
+        throw staleTicket();
+      const witness = await readLedgerCommand(tx, lease.hostId, relay).catch(
+        (error: unknown) => {
+          if (!isMaisterError(error)) throw error;
+          throw new EnrollmentProblem(
+            403,
+            "resource_forbidden",
+            "The host no longer owns the approved input command",
+          );
+        },
+      );
+      const mwMeta =
+        "multiWindow" in row.request &&
+        row.request.multiWindow &&
+        typeof row.request.multiWindow === "object"
+          ? (row.request.multiWindow as {
+              assignmentId?: string;
+              commandAttempts?: number;
+            })
+          : null;
+      if (
+        (mwMeta?.commandAttempts !== undefined &&
+          witness.owner.command.attempts !== mwMeta.commandAttempts) ||
+        (mwMeta?.assignmentId !== undefined &&
+          witness.owner.command.executionAssignmentId !== mwMeta.assignmentId)
+      )
+        throw new EnrollmentProblem(
+          403,
+          "resource_forbidden",
+          "The upload command attempt or assignment changed before delivery",
+        );
+      const control = renderLedgerControl(relay, witness);
+      if (control.operation !== "uploadRuntimeObject")
+        throw new Error("The HTTPS input relay identifies another operation");
+      const { sha256, sizeBytes, generation } = control.arguments[0].payload;
+      const etag = objectEtag(generation, sha256);
+      const offsetNum = Number(offer.payload.offset);
+      const end = offsetNum + offer.payload.length - 1;
+      const expectedRange =
+        sizeBytes === 0 ? null : `bytes=${offsetNum}-${end}`;
+      if (
+        etag !== expectedEtag ||
+        sha256 !== offer.payload.objectSha256 ||
+        sizeBytes !== offer.payload.totalLength ||
+        range !== expectedRange
+      )
+        throw new EnrollmentProblem(
+          416,
+          "range_outside_transfer",
+          "Request the exact input window on the transfer ticket",
+        );
+      const [claimed] = await tx
+        .update(executionHostReadRelays)
+        .set({
+          windowState: "window_claimed",
+          transferClaimed: true,
+        })
+        .where(
+          and(
+            eq(executionHostReadRelays.id, row.id),
+            eq(executionHostReadRelays.hostId, lease.hostId),
+            eq(executionHostReadRelays.attemptId, offer.payload.attemptId),
+            eq(executionHostReadRelays.state, "running"),
+            eq(executionHostReadRelays.windowState, "window_ready"),
+            eq(executionHostReadRelays.windowIndex, offer.payload.windowIndex),
+            eq(executionHostReadRelays.transferClaimed, false),
+            gt(executionHostReadRelays.expiresAt, now),
+            sql`(${executionHostReadRelays.windowExpiresAt} IS NULL OR ${executionHostReadRelays.windowExpiresAt} > ${now})`,
+          ),
+        )
+        .returning({ bytes: executionHostReadRelays.transferBytes });
+      if (
+        !claimed?.bytes ||
+        claimed.bytes.byteLength !== offer.payload.length
+      )
+        throw staleTicket();
+      return {
+        bytes: claimed.bytes,
+        etag,
+        contentDigest: objectDigest(offer.payload.windowSha256),
+        reprDigest: objectDigest(sha256),
+        contentRange:
+          sizeBytes === 0 ? null : `bytes ${offsetNum}-${end}/${sizeBytes}`,
+      };
+    });
+  }
+
+  if (!authorization.startsWith("Bearer eot1.")) throw invalidTicket();
   const row = await loadTransferRelay(db, id);
   const transfer = row && readHttpsInputOffer(row);
   if (!transfer) throw invalidTicket();
@@ -399,10 +580,12 @@ export async function downloadHttpsInputRange(
       .returning({ bytes: executionHostReadRelays.transferBytes });
     if (!claimed?.bytes || claimed.bytes.byteLength !== sizeBytes)
       throw staleTicket();
+    const digest = objectDigest(sha256);
     return {
       bytes: claimed.bytes,
       etag,
-      digest: objectDigest(sha256),
+      contentDigest: digest,
+      reprDigest: digest,
       contentRange: sizeBytes ? `bytes 0-${end}/${sizeBytes}` : null,
     };
   });

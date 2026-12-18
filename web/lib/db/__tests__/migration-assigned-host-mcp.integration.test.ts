@@ -64,8 +64,8 @@ it("upgrades populated host and command ledgers without changing old witnesses o
       );
     const read = async () =>
       (
-        await client.query<{ witness: string; capture: string | null }>(
-          `SELECT row_to_json(c)::text AS witness, row_to_json(input)::text AS capture
+        await client.query<{ witness: string; capture: Record<string, unknown> | null }>(
+          `SELECT row_to_json(c)::text AS witness, row_to_json(input) AS capture
            FROM execution_commands AS c
            LEFT JOIN workspace_input_captures AS input ON input.workspace_id = c.target_session_id
            WHERE c.run_id = $1 ORDER BY c.id`,
@@ -75,7 +75,7 @@ it("upgrades populated host and command ledgers without changing old witnesses o
     const witness = await read();
 
     expect(witness).toEqual([
-      { witness: expect.any(String), capture: expect.any(String) },
+      { witness: expect.any(String), capture: expect.objectContaining({files: [], requirement_probe_count: 0, flow_setup_revision_id: null}) },
     ]);
     const host = (kind: string, role: string | null = null) =>
       client.query(
@@ -92,7 +92,10 @@ it("upgrades populated host and command ledgers without changing old witnesses o
     await host("local_direct", "secondary");
     await upgradeMainTestDb(database, cutoff);
     await migrate(database.db, { migrationsFolder: "./lib/db/migrations" });
-    expect(await read()).toEqual(witness);
+    expect(await read()).toEqual(witness.map(({ witness, capture }) => ({
+      witness,
+      capture: capture && { ...capture, dependency_setup_keys: [] },
+    })));
     await host("local_direct", "secondary");
     await expect(host("remote_direct")).rejects.toMatchObject({
       code: "23514",

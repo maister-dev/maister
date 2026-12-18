@@ -2,6 +2,8 @@ import "server-only";
 
 
 import type { Db } from "@/lib/execution-host/db";
+import { budgetExportConflict, budgetExportSchema, type BudgetExport } from "@/lib/execution-host/budget-park-authority";
+import { exportBudgetPark, reviewBudgetExport } from "@/lib/workbench-lifecycle/budget-park";
 import type {
   BudgetAxis,
   BudgetScope,
@@ -36,6 +38,7 @@ import {
 import {
   assertPersonalHumanAnswerAllowed,
   authorizePersonalHumanAnswerSource,
+  authorizeReviewFeedback,
   lockPersonalHumanAnswer,
   parseHumanAnswerNote,
   requiresPersonalHumanGrant,
@@ -2211,6 +2214,28 @@ async function handlePermissionResponse(
         };
 
         if (hostReason === "session_checkpointed") {
+          // The input refusal can arrive before both the exit and prompt terminal.
+          // Record only the incarnation addressed by this delivery, under the Run lock.
+          if (runRow.runKind === "scratch") {
+            await tx
+              .update(runSessionIncarnations)
+              .set({ state: "checkpointed", terminalReason: { reason: "checkpoint" } })
+              .where(and(
+                eq(runSessionIncarnations.runId, runId),
+                eq(runSessionIncarnations.hostSessionId, schema.supervisorSessionId),
+                inArray(runSessionIncarnations.state, ["created", "active"]),
+                sql`EXISTS (
+                  SELECT 1 FROM execution_commands c
+                  JOIN runs r ON r.id = c.run_id AND r.execution_assignment_id = c.execution_assignment_id
+                  WHERE c.id = ${prepared.commandId} AND c.kind = 'session.input'
+                    AND c.run_id = ${runId} AND r.status = 'NeedsInput'
+                    AND c.execution_assignment_id = ${runSessionIncarnations.executionAssignmentId}
+                    AND c.assignment_epoch = ${runSessionIncarnations.assignmentEpoch}
+                    AND c.execution_host_id = ${runSessionIncarnations.executionHostId}
+                    AND c.target_session_id = ${runSessionIncarnations.hostSessionId}
+                )`,
+              ));
+          }
           await withdrawRefusedDelivery();
 
           return { transition: "checkpointed-resume" } as const;
@@ -3768,8 +3793,9 @@ async function handleFormHumanResponse(
       lockedRun.projectId,
       lockedRun.companyId,
     );
-    await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
-
+    if (reviewPreviewFingerprints && lockedRun.projectId)
+      await authorizeReviewFeedback(tx, runId, lockedRun.projectId, answerAttribution);
+    else await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
 
     if (args.retryStoredStructuredAnswer && args.actor.kind === "user") {
       if (
@@ -4995,19 +5021,16 @@ async function markBudgetParkedRun(args: {
 }
 
 async function preflightParkExportBranch(args: {
-  db: any;
+  db: Db;
   runId: string;
   branchName: string;
-}): Promise<void> {
-  const rows = await args.db
-    .select({
-      worktreePath: workspaces.worktreePath,
-      parentRepoPath: workspaces.parentRepoPath,
-      removedAt: workspaces.removedAt,
-    })
-    .from(workspaces)
-    .where(eq(workspaces.runId, args.runId));
-  const workspace = rows[0] ?? null;
+  pauseId: string;
+  actorId: string;
+}): Promise<BudgetExport | undefined> {
+  const [workspace] = await args.db
+    .select()
+    .from(schemaModule.workspaces)
+    .where(eq(schemaModule.workspaces.runId, args.runId));
 
   if (!workspace || workspace.removedAt) {
     throw new MaisterError(
@@ -5015,6 +5038,9 @@ async function preflightParkExportBranch(args: {
       `workspace unavailable for budget park export: ${args.runId}`,
     );
   }
+  if (workspace.ownershipKind === "host_owned")
+    return reviewBudgetExport(args.db, workspace, args.pauseId, args.actorId, args.branchName);
+
   if (!workspace.worktreePath || !workspace.parentRepoPath) {
     throw new MaisterError(
       "PRECONDITION",
@@ -5395,16 +5421,15 @@ async function handleBudgetBreachResponse(args: {
     assertBudgetBreachOptionAvailable(decision.optionId, availabilityContext);
   }
 
-  if (
-    needsPreClaimChecks &&
-    decision.optionId === "park" &&
-    decision.mode === "export"
-  ) {
-    await preflightParkExportBranch({
-      db,
-      runId,
-      branchName: decision.branchName ?? "",
-    });
+  let reviewedExport: BudgetExport | undefined;
+  if (decision.optionId === "park" && decision.mode === "export") {
+    if (args.actor.kind !== "user" || args.actor.personalTokenId)
+      throw new MaisterError("UNAUTHORIZED", "Budget export requires an interactive user");
+    if (needsPreClaimChecks)
+      reviewedExport = await preflightParkExportBranch({
+        db, runId, pauseId: hitlRequestId, actorId: args.actor.userId,
+        branchName: decision.branchName ?? "",
+      });
   }
 
   const outcome = await db.transaction(async (tx: any) => {
@@ -5462,6 +5487,8 @@ async function handleBudgetBreachResponse(args: {
       if (decision.optionId === "park") {
         return {
           transition: "park-claimed",
+          parkExport: locked.response?.parkExport === undefined ? undefined :
+            budgetExportSchema.parse(locked.response.parkExport),
           reDrive: true,
           stage: claim.stage,
           ref: budgetBreachClaimRef(locked.response),
@@ -5473,13 +5500,17 @@ async function handleBudgetBreachResponse(args: {
       await tx
         .update(hitlRequests)
         .set({
-          response: stagedBudgetDecision(decision, "preserving"),
+          response: {
+            ...stagedBudgetDecision(decision, "preserving"),
+            ...(reviewedExport ? { parkExport: reviewedExport } : {}),
+          },
           respondedAt: null,
         })
         .where(eq(hitlRequests.id, hitlRequestId));
 
       return {
         transition: "park-claimed",
+        parkExport: reviewedExport,
         reDrive: false,
         stage: "preserving",
         ref: null,
@@ -5609,10 +5640,15 @@ async function handleBudgetBreachResponse(args: {
         throw new MaisterError("CONFIG", "budget park decision lost narrowing");
       }
 
+      if (outcome.parkExport && (args.actor.kind !== "user" ||
+        outcome.parkExport.actorId !== args.actor.userId ||
+        outcome.parkExport.pauseId !== hitlRequestId)) budgetExportConflict();
       const parked =
         outcome.reDrive && outcome.stage === "terminalized"
           ? { runStatus: "Abandoned", ref: outcome.ref ?? null }
-          : await performBudgetPark({
+          : outcome.parkExport
+            ? await exportBudgetPark(db, runId, outcome.parkExport)
+            : await performBudgetPark({
               db,
               executionHosts,
               decision,
@@ -5673,7 +5709,15 @@ async function handleBudgetBreachResponse(args: {
         { status: 200 },
       );
     } catch (err) {
-      if (preservationRecorded) {
+      if (
+        preservationRecorded ||
+        (outcome.parkExport &&
+          !(
+            err instanceof MaisterError &&
+            (err.details?.reason === "budget_export_rejected" ||
+              err.details?.reason === "budget_export_unconfirmed")
+          ))
+      ) {
         log.warn(
           {
             runId,
@@ -6514,6 +6558,7 @@ async function handleNodeInterruptResponse(args: {
   let effectiveWorkspacePolicy = workspacePolicy;
   let resolvedCheckpointRef: string | null = null;
   let resolvedWorktreePath: string | null = null;
+  let addressedCheckpoint: string | null = null;
 
   if (workspacePolicy !== "keep") {
     const targetCheckpointRef = (
@@ -6533,23 +6578,20 @@ async function handleNodeInterruptResponse(args: {
       .from(workspaces)
       .where(eq(workspaces.runId, runId));
 
-    if (workspaceRows[0]?.ownershipKind === "host_owned") {
-      throw new MaisterError(
-        "PRECONDITION",
-        "This restart cannot restore a selected-host workspace. Choose Keep changes to restart.",
-        {
-          details: {
-            reason: "workspace_protocol_unsupported",
-            runId,
-            targetNodeId,
-          },
-        },
-      );
-    }
     const worktreePath = workspaceRows[0]?.worktreePath as
       string | null | undefined;
 
-    if (!targetCheckpointRef || !worktreePath) {
+    if (workspaceRows[0]?.ownershipKind === "host_owned") {
+      if (!targetCheckpointRef || !targetNodeId)
+        throw new MaisterError(
+          "CHECKPOINT",
+          "The interrupted target has no retained checkpoint",
+          {
+            details: { reason: "workspace_checkpoint_unknown" },
+          },
+        );
+      addressedCheckpoint = targetCheckpointRef;
+    } else if (!targetCheckpointRef || !worktreePath) {
       log.warn(
         { runId, targetNodeId, workspacePolicy },
         "[node-interrupt] no checkpoint_ref for the target — degrading workspace policy to keep",
@@ -6697,6 +6739,35 @@ async function handleNodeInterruptResponse(args: {
       );
     }
 
+    let addressedRestore:
+      { checkpointId: string; actorId: string; attemptId: string } | undefined;
+    if (addressedCheckpoint) {
+      if (actor.kind !== "user" || !targetNodeId)
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "A human restart decision is required",
+        );
+      const { verifiedAttemptCheckpoint } =
+        await import("@/lib/execution-host/workspace-checkpoint");
+      const checkpoint = await verifiedAttemptCheckpoint(
+        tx,
+        runId,
+        targetNodeId,
+      );
+      if (checkpoint.ref !== addressedCheckpoint)
+        throw new MaisterError(
+          "CHECKPOINT",
+          "The interrupted target checkpoint changed",
+          {
+            details: { reason: "workspace_checkpoint_unknown" },
+          },
+        );
+      addressedRestore = {
+        checkpointId: checkpoint.id,
+        actorId: actor.userId,
+        attemptId: parked.id,
+      };
+    }
     // The operator's correction is persisted as the HITL RESPONSE — its natural
     // home — and read back at prompt-build time by the runner. It is never a
     // template variable and never touches `commentsVar`.
@@ -6708,6 +6779,7 @@ async function handleNodeInterruptResponse(args: {
           optionId,
           workspacePolicy: effectiveWorkspacePolicy,
           targetNodeId,
+          ...(addressedRestore ? { addressedRestore } : {}),
           ...(typeof body.correction === "string" && body.correction.length > 0
             ? { correction: body.correction.slice(0, OPERATOR_CORRECTION_MAX) }
             : {}),

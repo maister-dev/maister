@@ -69,6 +69,7 @@ export type TaskLaunchInputV1Snapshot = Readonly<{
   prompt: string;
   statementRevision: number | null;
   sourceVersion: string | null;
+  repositoryRevision?: string;
   target: string;
   deliveryTarget: string;
   clarifications: ReadonlyArray<

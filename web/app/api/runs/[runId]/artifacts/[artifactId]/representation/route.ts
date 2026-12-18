@@ -6,9 +6,11 @@ import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "
 import { and, eq } from "drizzle-orm";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
-import { requireActiveSession } from "@/lib/authz";
+import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
+import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
-import { artifactInstances } from "@/lib/db/schema";
+import { artifactInstances, runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
   mediaPreviewResponse,
@@ -22,6 +24,65 @@ import {
   getRuntimeObjectForRun,
   readRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
+import { bindArtifactSource } from "@/lib/runs/artifact-source";
+import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
+
+async function authorizeRunForRepresentation(
+  db: ReturnType<typeof getDb>,
+  runId: string,
+  userId: string,
+): Promise<boolean> {
+  const [run] = await db
+    .select({
+      id: runs.id,
+      projectId: runs.projectId,
+      companyId: runs.companyId,
+      localPackageId: runs.localPackageId,
+      createdByUserId: runs.createdByUserId,
+      runKind: runs.runKind,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
+
+  if (!run || run.runKind === "librarian" || run.runKind === "space_librarian")
+    return false;
+
+  if (run.projectId) {
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, userId, "readRepoFiles", {
+        authMode: "session",
+      });
+    } else {
+      await requireProjectAction(run.projectId, "readRepoFiles");
+    }
+    await assertRunKnowledgeDisclosure(db, { kind: "user", userId }, runId);
+
+    return true;
+  }
+
+  if (run.companyId) {
+    await assertCompanyRunReadAccess(db, userId, runId);
+
+    return true;
+  }
+
+  if (run.localPackageId) {
+    try {
+      await assertLocalPackageAssistantActor(run, userId, {
+        requireLock: false,
+      });
+      await assertRunKnowledgeDisclosure(db, { kind: "user", userId }, runId);
+    } catch (error) {
+      if (isMaisterError(error) && error.code === "UNAUTHORIZED") return false;
+      throw error;
+    }
+
+    return true;
+  }
+
+  return false;
+}
 
 export async function GET(
   request: Request,
@@ -31,8 +92,10 @@ export async function GET(
     const { runId, artifactId } = await params;
     const user = await requireActiveSession();
     const db = getDb();
+    if (!(await authorizeRunForRepresentation(db, runId, user.id)))
+      return privateJson({ message: "not found" }, 404);
     const [artifact] = await db
-      .select({ locator: artifactInstances.locator })
+      .select()
       .from(artifactInstances)
       .where(
         and(
@@ -45,7 +108,9 @@ export async function GET(
     const objectId = artifact.locator.objectId;
     const loaded = await getRuntimeObjectForRun({ db, runId, objectId });
     if (!loaded) return privateJson({ message: "not found" }, 404);
-    await authorizeRuntimeObjectContentActor(loaded, user.id);
+    const authorizeWindow = bindArtifactSource(db, artifact, () =>
+      authorizeRuntimeObjectContentActor(loaded, user.id));
+    await authorizeWindow();
     const mediaName = artifact.locator.mediaName ?? loaded.object.logicalName;
     const recording = recordingMediaTypeForPath(mediaName);
     if (request.headers.has("range") && !recording)
@@ -72,6 +137,8 @@ export async function GET(
       runId,
       objectId,
       signal: request.signal,
+      expected: loaded,
+      authorizeWindow,
     });
     const bytes = Buffer.from(content.bytes);
     if (recording && loaded.object.sha256) {
@@ -81,12 +148,12 @@ export async function GET(
         if (!(error instanceof InvalidRecording)) throw error;
         return privateJson({ message: error.message, details: { reason: "invalid_media" } }, 422);
       }
-      await authorizeRuntimeObjectContentActor(loaded, user.id);
+      await authorizeWindow();
       return recordingRepresentation(request, bytes, recording, { generation: loaded.object.generation, sha256: loaded.object.sha256 });
     }
     if (isPdfReviewCandidate(mediaName)) {
       const response = await pdfMediaPreviewResponse(bytes, request);
-      await authorizeRuntimeObjectContentActor(loaded, user.id);
+      await authorizeWindow();
 
       return response;
     }
@@ -100,7 +167,7 @@ export async function GET(
         415,
       );
     const representation = await validatePassiveMedia(bytes, profile);
-    await authorizeRuntimeObjectContentActor(loaded, user.id);
+    await authorizeWindow();
 
     return mediaPreviewResponse(representation);
   } catch (error) {
@@ -115,9 +182,13 @@ export async function GET(
       );
     if (
       isMaisterError(error) &&
-      ["runtime_object_not_found", "runtime_object_missing"].includes(
-        String(error.details?.reason),
-      )
+      [
+        "runtime_object_not_found",
+        "runtime_object_missing",
+        "source_access_revoked",
+        "resource_unavailable",
+        "run_unavailable",
+      ].includes(String(error.details?.reason))
     )
       return privateJson({ message: "not found" }, 404);
     if (

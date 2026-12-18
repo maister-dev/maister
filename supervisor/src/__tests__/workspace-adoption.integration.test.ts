@@ -504,6 +504,7 @@ describe("workspace adoption", () => {
     // Shared-state consumers must stop before the fixture that owns the store.
     booted.unshift(handleHost);
     process.env.MOCK_ACP_NEWSESSION_RECORD_PATH = recordPath;
+    await writeFile(join(l.repo, "repo-only.txt"), "local reference");
     const handle = await postJson(
       `${handleHost.url}/sessions`,
       envelope(
@@ -511,6 +512,10 @@ describe("workspace adoption", () => {
         { hostKey: l.host.hostState.hostKey, runId: l.runId },
         {
           executionWorkspaceId: adopted.body.executionWorkspaceId,
+          validateWorkspaceFiles: [
+            "README.md",
+            { root: "repo", relativePath: "repo-only.txt" },
+          ],
           stepId: "plan",
           executor: { agent: "claude", model: "claude-sonnet-4-6" },
         },

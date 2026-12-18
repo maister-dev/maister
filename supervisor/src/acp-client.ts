@@ -1186,6 +1186,9 @@ export async function createAcpConnection(
 
   const capabilities = readSessionCapabilities(initResp);
 
+  record.promptImageSupported =
+    initResp.agentCapabilities?.promptCapabilities?.image === true;
+
   logger.info(
     {
       sessionId,
@@ -1537,12 +1540,22 @@ export async function sendPromptOnConnection(
   },
   logger: Logger,
 ): Promise<acp.PromptResponse> {
-  // T5.4: forward the web tier's assembled content blocks verbatim; otherwise
-  // wrap the plain string into a single text block (verbatim-forward).
-  const body: acp.ContentBlock[] =
-    args.contentBlocks && args.contentBlocks.length > 0
+  // T5.4 / ADR-245: forward structured content blocks verbatim while
+  // guaranteeing full authored text is included once when nonempty (never
+  // silently overwritten by nonempty attachment-only contentBlocks).
+  let body: acp.ContentBlock[];
+  if (args.contentBlocks && args.contentBlocks.length > 0) {
+    const hasAuthoredText =
+      args.prompt.length === 0 ||
+      args.contentBlocks.some(
+        (block) => block.type === "text" && block.text === args.prompt,
+      );
+    body = hasAuthoredText
       ? args.contentBlocks
-      : [{ type: "text", text: args.prompt }];
+      : [{ type: "text", text: args.prompt }, ...args.contentBlocks];
+  } else {
+    body = [{ type: "text", text: args.prompt }];
+  }
   // ADR-157: the mount preamble is a PREPENDED block of its own — the caller's
   // blocks are still forwarded verbatim, never rewritten.
   const prompt: acp.ContentBlock[] = args.preamble
@@ -1555,6 +1568,7 @@ export async function sendPromptOnConnection(
       stepId: args.stepId,
       len: args.prompt.length,
       blocks: prompt.length,
+      images: prompt.filter((block) => block.type === "image").length,
     },
     "acp prompt-sent",
   );

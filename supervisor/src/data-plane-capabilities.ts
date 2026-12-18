@@ -1,59 +1,77 @@
+import type { Logger } from "pino";
+
 import { z } from "zod";
-import { STRUCTURED_ASK_FILE_RUNNER } from "../../runtime/structured-ask-capability";
 
-const qualifiedRunners = z.array(z.string().regex(STRUCTURED_ASK_FILE_RUNNER))
-  .min(1).max(20).refine((runners) => new Set(runners).size === runners.length);
+import {
+  EXECUTION_HOST_CAPABILITY_LIMITS,
+  EXECUTION_HOST_DATA_PLANE_VERSION,
+  parseExecutionHostCapabilities,
+  parseStructuredAskFileRunnersEnv,
+  type ExecutionHostCapabilitiesWire,
+} from "../../runtime/structured-ask-capability";
 
-// Additive Stage B discovery starts conservatively. Each feature flips only in
-// the task that exposes its complete durable implementation; `/health` stays
-// protocol v1 so an old web process remains compatible with a new supervisor.
-export const EXECUTION_HOST_DATA_PLANE_VERSION = "execution-host-data-plane.v1";
-export const EXECUTION_HOST_CAPABILITY_LIMITS = {
-  maxEventBytes: 1_048_576,
-  maxObjectBytes: 26_214_400,
-  maxReplayBatch: 500,
-} as const;
+export { EXECUTION_HOST_CAPABILITY_LIMITS, EXECUTION_HOST_DATA_PLANE_VERSION };
 
-export const ExecutionHostCapabilitiesSchema = z
-  .object({
-    dataPlaneVersion: z.literal(EXECUTION_HOST_DATA_PLANE_VERSION),
-    eventStream: z.boolean(),
-    asyncPrompt: z.boolean(),
-    runtimeObjects: z.boolean(),
-    structuredAskMediaVersion: z.literal(2).optional(),
-    structuredAskFileRunners: qualifiedRunners.optional(),
-    limits: z
-      .object({
-        maxEventBytes: z.literal(
-          EXECUTION_HOST_CAPABILITY_LIMITS.maxEventBytes,
-        ),
-        maxObjectBytes: z.literal(
-          EXECUTION_HOST_CAPABILITY_LIMITS.maxObjectBytes,
-        ),
-        maxReplayBatch: z.literal(
-          EXECUTION_HOST_CAPABILITY_LIMITS.maxReplayBatch,
-        ),
-      })
-      .strict(),
-  })
-  .strict();
+// Single canonical schema delegated to runtime/structured-ask-capability.ts.
+export const ExecutionHostCapabilitiesSchema: z.ZodType<ExecutionHostCapabilitiesWire> =
+  z.unknown().transform((raw, ctx) => {
+    const parsed = parseExecutionHostCapabilities(raw);
 
-export type ExecutionHostCapabilities = z.infer<
-  typeof ExecutionHostCapabilitiesSchema
->;
+    if (!parsed.ok) {
+      ctx.addIssue({
+        code: "custom",
+        message: `invalid execution-host capabilities: ${parsed.reason}`,
+      });
 
-export function executionHostCapabilities(): ExecutionHostCapabilities {
-  const configured = process.env.MAISTER_STRUCTURED_ASK_FILE_RUNNERS;
-  const fileRunners = configured
-    ? qualifiedRunners.parse(configured.split(",").map((runner) => runner.trim()))
-    : undefined;
+      return z.NEVER;
+    }
+
+    return parsed.value;
+  });
+
+export type ExecutionHostCapabilities = ExecutionHostCapabilitiesWire;
+
+export function executionHostCapabilities(opts?: {
+  identity?: {
+    hostKey: string;
+    bootId: string;
+    storeId: string;
+  };
+  logger?: Pick<Logger, "warn">;
+}): ExecutionHostCapabilities {
+  const parsedEnv = parseStructuredAskFileRunnersEnv(
+    process.env.MAISTER_STRUCTURED_ASK_FILE_RUNNERS,
+  );
+  let fileRunners: string[] | undefined;
+
+  if (parsedEnv.ok) {
+    fileRunners = parsedEnv.runners;
+  } else {
+    opts?.logger?.warn(
+      { reason: parsedEnv.reason },
+      "structured-ask-file-runners-env-invalid-fail-closed",
+    );
+  }
 
   return {
     dataPlaneVersion: EXECUTION_HOST_DATA_PLANE_VERSION,
+    // An older Web validates a strict v1 document, even for additive fields.
+    ...(opts?.identity
+      ? {
+          ...opts.identity,
+          multiWindowUploadV2: true,
+          workspaceFileRefV1: true,
+        }
+      : {}),
     eventStream: true,
     asyncPrompt: true,
     runtimeObjects: true,
-    ...(fileRunners ? { structuredAskMediaVersion: 2 as const, structuredAskFileRunners: fileRunners } : {}),
+    ...(fileRunners
+      ? {
+          structuredAskMediaVersion: 2 as const,
+          structuredAskFileRunners: fileRunners,
+        }
+      : {}),
     limits: EXECUTION_HOST_CAPABILITY_LIMITS,
   };
 }

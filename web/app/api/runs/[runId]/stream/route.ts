@@ -15,6 +15,7 @@ import {
   requireActiveUserById,
   requireProjectRoleForUser,
 } from "@/lib/authz";
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { getDb } from "@/lib/db/client";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import {
@@ -306,7 +307,7 @@ function canonicalRunEventStream(input: {
   inspector: boolean;
 }): Response {
   const cancellation = new AbortController();
-  const signal = AbortSignal.any([input.req.signal, cancellation.signal]);
+  const signal = streamAbortSignal(input.req.signal, cancellation.signal);
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const encoder = new TextEncoder();

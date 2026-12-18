@@ -1522,6 +1522,13 @@ produces. Each entry:
 | `retention?`   | `run` \| `ephemeral`                   | Lifetime policy. **Declared/recorded here; enforcement lives in capability materialization (ADR-041).**                                         |
 | `requiredFor?` | (`"review"` \| `"merge"`)[]            | Phases this artifact blocks if missing/stale. It is a field ON a `produces[]` entry, so the artifact is always produced by the declaring node.  |
 
+For an addressed `cli` or `check`, write nonvisual `path` outputs relative
+to `dirname "$MAISTER_OUTPUT_FILE"`. Each attempt has a fresh directory.
+The host accepts up to thirteen regular files of up to 25 MiB each.
+Links and changing files fail verification. Review and downstream nodes
+read sealed objects from the producing attempt. An earlier report cannot
+satisfy a new attempt. See [the host contract](system-analytics/remote-project-channel-parity.md).
+
 `visual_evidence` optionally labels a declared file output as
 `{role: screenshot}`, `{role: recording}`, `{role: report}`,
 `{role: baseline, pair: checkout}` or `{role: actual, pair: checkout}`.

@@ -28,6 +28,7 @@ import {
   actorIdentities as actorIdentitiesTable,
   assignmentEvents as assignmentEventsTable,
   assignments as assignmentsTable,
+  projects as projectsTable,
   runs as runsTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -143,6 +144,17 @@ const recordArtifactSpy = vi.fn(async () => ({ id: "art-1" }));
 const supersedePriorSpy = vi.fn(async () => undefined);
 const getCurrentRequiredForGitArtifactsSpy = vi.fn(async () => [] as unknown[]);
 const resolveRefShaSpy = vi.fn(async () => "headsha");
+const readAddressedWorkspaceStatusSpy = vi.fn(async () => ({
+  workspace: { observedCommit: "a".repeat(40) },
+}));
+const lockHandoffWorkspaceSpy = vi.fn(async () => undefined);
+const readAddressedTakeoverReturnSpy = vi.fn(async () => ({
+  baseRef: "a".repeat(40),
+  headRef: "b".repeat(40),
+  returnedCommits: "bbbb Commit on remote host\n",
+  returnedDiff: "diff --git a/x b/x\n",
+  operatorCommitCount: 1,
+}));
 
 // A db whose transaction passes the same fake through. The claim/return
 // CAS + selects are exercised through the mocked helpers above, so the db
@@ -163,6 +175,8 @@ function makeDb(): Row {
     return "unknown";
   };
   const rowsFor = (table: unknown) => {
+    if (table === projectsTable)
+      return projectRowRef.value ? [projectRowRef.value] : [];
     const name = tableOf(table);
 
     if (name === "runs") return lockedRun();
@@ -291,21 +305,26 @@ vi.mock("@/lib/worktree", () => ({
   statusPorcelain: (...a: unknown[]) => statusPorcelainSpy(...(a as [])),
 }));
 
-vi.mock("@/lib/flows/runner", () => ({
-  runFlow: (...a: unknown[]) => runFlowSpy(...(a as [])),
+vi.mock("@/lib/execution-host/workspace-preparation", () => ({
+  readAddressedWorkspaceStatus: (...a: unknown[]) =>
+    readAddressedWorkspaceStatusSpy(...(a as [])),
 }));
 
-// Project row read (mainBranch) — loaded directly in the return route.
 vi.mock("@/lib/runs/takeover-context", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/runs/takeover-context")>();
-
   return {
     ...actual,
-    loadProjectMainBranch: async () =>
-      (projectRowRef.value?.mainBranch as string) ?? "main",
+    lockHandoffWorkspace: (...a: unknown[]) =>
+      lockHandoffWorkspaceSpy(...(a as [])),
+    readAddressedTakeoverReturn: (...a: unknown[]) =>
+      readAddressedTakeoverReturnSpy(...(a as [])),
   };
 });
+
+vi.mock("@/lib/flows/runner", () => ({
+  runFlow: (...a: unknown[]) => runFlowSpy(...(a as [])),
+}));
 
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: vi.fn(async () => ({
@@ -592,5 +611,89 @@ describe("POST /api/runs/{runId}/takeover/return — contract", () => {
     expect(res.status).toBe(503);
     expect((await res.json()).code).toBe("EXECUTOR_UNAVAILABLE");
     expect(markDownstreamStaleSpy).toHaveBeenCalledOnce();
+  });
+
+  it("addressed (host_owned) claim verifies workspace HEAD, locks handoff workspace, and returns workspaceGeneration (T14-12)", async () => {
+    lockHandoffWorkspaceSpy.mockClear();
+    readAddressedWorkspaceStatusSpy.mockClear();
+    loadedRef.value = freshLoaded({
+      run: {
+        id: "run-1",
+        projectId: "proj-1",
+        status: "NeedsInput",
+        currentStepId: TAKEOVER_NODE_ID,
+        flowId: "flow-1",
+        executionAssignmentId: "assign-1",
+      },
+      workspace: {
+        id: "ws-remote-1",
+        runId: "run-1",
+        projectId: "proj-1",
+        branch: "maister/task-1",
+        ownershipKind: "host_owned",
+        worktreePath: null,
+        executionHostId: "host-remote",
+        executionWorkspaceId: "ews-1",
+        preparationAssignmentId: "assign-1",
+        workspaceGeneration: 3,
+      },
+    });
+    // Also expose assignmentId/stepId on locked run select in claim tx.
+    (loadedRef.value.run as Row).assignmentId = "assign-1";
+    (loadedRef.value.run as Row).stepId = TAKEOVER_NODE_ID;
+
+    const res = await invokeClaim();
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(readAddressedWorkspaceStatusSpy).toHaveBeenCalledOnce();
+    expect(lockHandoffWorkspaceSpy).toHaveBeenCalledOnce();
+    expect(body).toMatchObject({
+      worktreePath: null,
+      workspaceGeneration: 3,
+    });
+  });
+
+  it("addressed (host_owned) return reads addressed evidence, locks handoff workspace, and resumes runFlow (T14-12)", async () => {
+    lockHandoffWorkspaceSpy.mockClear();
+    readAddressedTakeoverReturnSpy.mockClear();
+    loadedRef.value = freshLoaded({
+      run: {
+        id: "run-1",
+        projectId: "proj-1",
+        status: "HumanWorking",
+        currentStepId: TAKEOVER_NODE_ID,
+        flowId: "flow-1",
+        executionAssignmentId: "assign-1",
+      },
+      workspace: {
+        id: "ws-remote-1",
+        runId: "run-1",
+        projectId: "proj-1",
+        branch: "maister/task-1",
+        ownershipKind: "host_owned",
+        worktreePath: null,
+        executionHostId: "host-remote",
+        executionWorkspaceId: "ews-1",
+        preparationAssignmentId: "assign-1",
+        workspaceGeneration: 3,
+      },
+    });
+    (loadedRef.value.run as Row).assignmentId = "assign-1";
+    getActiveTakeoverSpy.mockResolvedValue({
+      id: "na-1",
+      nodeId: TAKEOVER_NODE_ID,
+      ownerUserId: "u-test",
+      attempt: 2,
+      endedAt: null,
+      claimHeadSha: "a".repeat(40),
+    } as never);
+
+    const res = await invokeReturn();
+
+    expect(res.status).toBe(200);
+    expect(readAddressedTakeoverReturnSpy).toHaveBeenCalledOnce();
+    expect(lockHandoffWorkspaceSpy).toHaveBeenCalled();
+    expect(runFlowSpy).toHaveBeenCalledOnce();
   });
 });

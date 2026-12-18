@@ -28,6 +28,7 @@ import {
   deleteChatCheckpoint,
   deleteRunCheckpointRefs,
 } from "@/lib/flows/graph/workspace-checkpoint";
+import { bugfixEntryRetry } from "@/test-support/aif-bugfix-retry";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import {
   applyScratchCheckpointTree,
@@ -388,7 +389,7 @@ describe("applyWorkspacePolicy — rewind-to-node-checkpoint (DD6)", () => {
     ).toBe("S .ai-factory/config.yaml\nS .gitignore\n");
   });
 
-  it("restores the captured state unstaged; attempt commits discarded; untracked nuances hold", async () => {
+  it("RPE RPC-05 aif-bugfix restores the captured state unstaged; attempt commits discarded; untracked nuances hold", async () => {
     const wb = await createPolicyWorkbench("run-rewind");
 
     // Capture-time state: modified tracked file + captured-untracked file.
@@ -418,7 +419,7 @@ describe("applyWorkspacePolicy — rewind-to-node-checkpoint (DD6)", () => {
     const rematerialize = vi.fn(async () => undefined);
 
     await applyWorkspacePolicy({
-      policy: "rewind-to-node-checkpoint",
+      policy: bugfixEntryRetry.workspace,
       worktreePath: wb.worktree,
       checkpointRef: ref,
       rematerialize,

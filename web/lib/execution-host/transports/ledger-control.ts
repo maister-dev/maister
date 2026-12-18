@@ -4,6 +4,14 @@ import type {
   ExecutionHostLedgerRelay,
 } from "../../../../runtime/execution-host-control";
 
+import {
+  approvedDistribution,
+  requirePreparedDistributions,
+} from "../mcp-distribution-authority";
+import { isWaitHeadRequest } from "../../../../runtime/wait-head";
+import { isOutboundPublication } from "../../../../runtime/workspace-publication";
+import { requireWorkspaceReadOwner } from "../workspace-read-authority";
+import { isMcpPreparationRequest } from "../../../../runtime/mcp-distribution";
 import { and, eq, gt, inArray } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
@@ -11,28 +19,47 @@ import { z } from "zod";
 import {
   executionHostLedgerOperations,
   parsePermissionInput,
+  parseSteerPayload,
 } from "../../../../runtime/execution-host-control";
 import { canReconcileWorkspaceCommand } from "../../../../runtime/workspace-prepare";
 
 import {
   executionAssignments,
+  runSyncAttempts,
+  workspaces,
   executionCommands,
   executionHosts,
   runs,
   executionRuntimeObjects,
 } from "@/lib/db/schema";
-import { isAdmissible } from "@/lib/execution-host/assignments";
 import { readPromptRequest } from "@/lib/execution-host/command-request";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
 import {
   retainedWorkspaceCancellation,
+  retainedWorkspaceGitRequest,
+  retainedWorkspaceOperationRequest,
   retainedWorkspaceMaterializeRequest,
   retainedWorkspacePrepareRequest,
   retainedWorkspaceWorkloadRequest,
 } from "@/lib/execution-host/workspace-prepare-delivery";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { MaisterError } from "@/lib/errors";
+import { assertSyncResolverOwner, assertSyncResolverRunner } from "../project-placement";
+import { RetainedWorkspaceSyncSchema } from "../workspace-prepare-schema";
+import { assertOutboundGitAuthority } from "../workspace-checkpoint";
+import { assertWorkspaceRunAuthority } from "../workspace-input-authority";
+import {
+  admitsCommandEffect,
+  admitsPreparationStop,
+  isAddressedRetainedWorkspaceCommand,
+  requiresOrdinaryReceipt,
+} from "../command-authority";
+import { evaluateAssignmentCapability } from "../capability-decision";
+import { isPrivateCommandKind, readPrivateLedgerRequest } from "../private-command-request";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
+
+export { readPrivateLedgerRequest };
 
 const log = pino({ name: "execution-host-ledger-control" });
 
@@ -49,21 +76,28 @@ function unavailable(reason: string, message: string): MaisterError {
 
 const ledgerCommandKinds = {
   cancelPrompt: "session.cancel",
+  workspacePublication: "workspace.publication",
+  observeWaitWorkspaceHead: "workspace.observe_head",
+  prepareMcp: "mcp.prepare",
+  steer: "session.steer",
   checkpointSession: "session.checkpoint",
   createSession: "session.create",
   deleteSession: "session.delete",
   deliverInput: "session.input",
   startPrompt: "session.prompt",
+  stopWorkspacePreparation: ["workspace.prepare", "workspace.materialize"],
   sendWorkspacePreparation: "workspace.prepare",
   sendWorkspaceMaterialization: "workspace.materialize",
   sendWorkspaceWorkload: "workspace.run",
+  sendRetainedWorkspaceCommand: ["workspace.sync", "workspace.publish", "workspace.preserve", "workspace.release"],
+  sendWorkspaceGitCommand: ["workspace.checkpoint", "workspace.restore"],
   cancelWorkspaceWorkload: "workspace.cancel",
   reserveRuntimeObject: "runtime_object.reserve",
   deleteRuntimeObject: "runtime_object.delete",
   uploadRuntimeObject: "runtime_object.upload",
 } as const;
 
-export async function readLedgerCommand(
+export async function readLedgerCommandIdentity(
   db: Db,
   hostId: string,
   request:
@@ -79,8 +113,7 @@ export async function readLedgerCommand(
     .select({
       command: executionCommands,
       hostKey: executionHosts.hostKey,
-      assignmentState: executionAssignments.state,
-      workspaceId: executionAssignments.executionWorkspaceId,
+      assignment: executionAssignments,
       projectId: runs.projectId,
     })
     .from(executionCommands)
@@ -108,31 +141,57 @@ export async function readLedgerCommand(
       and(
         eq(executionCommands.id, commandId),
         eq(executionCommands.executionHostId, hostId),
-        eq(executionCommands.kind, kind),
-        canReconcileWorkspaceCommand(kind)
+        typeof kind === "string" ? eq(executionCommands.kind, kind) : inArray(executionCommands.kind, [...kind]),
+        request.operation === "stopWorkspacePreparation" || (typeof kind === "string" ? canReconcileWorkspaceCommand(kind) : kind.every(canReconcileWorkspaceCommand))
           ? inArray(executionCommands.state, ["delivering", "accepted"])
           : eq(executionCommands.state, "delivering"),
         gt(executionCommands.attempts, 0),
       ),
     );
-  const target = owner?.command.targetSessionId;
+  if (!owner) {
+    log.debug(
+      { hostId, commandId, kind },
+      "execution host command has no committed owner",
+    );
+    throw unavailable(
+      "execution_host_command_not_owned",
+      "The command has no admissible assignment on this host",
+    );
+  }
+  const target = owner.command.targetSessionId;
+  const payload = isPrivateCommandKind(owner.command.kind)
+    ? await readPrivateLedgerRequest(db, owner.command)
+    : owner.command.payload;
+
+  return {
+    owner: { ...owner, command: { ...owner.command, payload } },
+    target,
+  };
+}
+
+export async function readLedgerCommand(
+  db: Db,
+  hostId: string,
+  request:
+    | ExecutionHostLedgerRelay
+    | { operation: "uploadRuntimeObject"; arguments: [commandId: string] },
+) {
+  if (request.operation === "retireCommand")
+    throw new Error("Receipt retirement requires a terminal command witness");
+  const [commandId] = request.arguments;
+  const { owner, target } = await readLedgerCommandIdentity(db, hostId, request);
+  const kind = ledgerCommandKinds[request.operation];
+  const payload = owner.command.payload;
 
   if (
-    !owner ||
-    !isAdmissible(
-      kind,
-      owner.assignmentState,
-      request.operation === "deliverInput"
-        ? { inputAction: parsePermissionInput(owner.command.payload).action }
-        : {},
-    ) ||
+    (request.operation === "sendRetainedWorkspaceCommand" && !isAddressedRetainedWorkspaceCommand(owner.command)) ||
+    !(request.operation === "stopWorkspacePreparation"
+      ? await admitsPreparationStop(db, owner.command, owner.assignment)
+      : await admitsCommandEffect(db, owner.command, owner.assignment, payload)) ||
     (!target &&
+      request.operation !== "prepareMcp" &&
       request.operation !== "createSession" &&
-      request.operation !== "sendWorkspacePreparation") ||
-    ((request.operation === "sendWorkspaceMaterialization" ||
-      request.operation === "sendWorkspaceWorkload" ||
-      request.operation === "cancelWorkspaceWorkload") &&
-      target !== owner.workspaceId)
+      request.operation !== "sendWorkspacePreparation")
   ) {
     log.debug(
       { hostId, commandId, kind },
@@ -142,6 +201,126 @@ export async function readLedgerCommand(
       "execution_host_command_not_owned",
       "The command has no admissible assignment on this host",
     );
+  }
+  if (
+    request.operation === "workspacePublication" ||
+    request.operation === "observeWaitWorkspaceHead" ||
+    (request.operation === "sendRetainedWorkspaceCommand" &&
+      owner.command.kind === "workspace.publish")
+  ) {
+    if (!target)
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "Missing physical workspace handle",
+      );
+    const [workspace] = await db
+      .select({ generation: workspaces.workspaceGeneration })
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.runId, owner.command.runId),
+          eq(workspaces.executionHostId, hostId),
+          eq(workspaces.executionWorkspaceId, target),
+        ),
+      );
+    if (!workspace?.generation)
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The physical workspace is missing",
+      );
+    const retained = await requireWorkspaceReadOwner(db, hostId, {
+      operation: "getWorkspaceStatus",
+      arguments: [target, workspace.generation],
+    });
+    if (
+      retained.projectId !== owner.projectId ||
+      retained.runId !== owner.command.runId ||
+      (owner.command.kind === "workspace.publish" &&
+        (payload.grantRevision !== retained.grant ||
+          !payload.reviewDigest ||
+          payload.generation !== workspace.generation)) ||
+      (request.operation === "observeWaitWorkspaceHead" &&
+        (!isWaitHeadRequest(payload) ||
+          payload.workspaceGeneration !== workspace.generation))
+    )
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The project or workspace generation changed",
+      );
+  }
+  if (request.operation === "prepareMcp") {
+    if (!owner.projectId)
+      throw unavailable(
+        "project_binding_required",
+        "MCP preparation requires an assigned project",
+      );
+    await requireAppliedProjectBinding(db, hostId, owner.projectId);
+    await approvedDistribution(db, owner.projectId, payload);
+  }
+  if (request.operation === "createSession") {
+    const { envelope } = readCreateIntent(owner.command, owner.hostKey);
+    const servers = envelope.payload.mcpServers ?? [];
+    if (servers.some((server) => server.distribution)) {
+      if (!owner.projectId)
+        throw unavailable(
+          "project_binding_required",
+          "A distributed MCP requires an assigned project",
+        );
+      await requireAppliedProjectBinding(db, hostId, owner.projectId);
+      await requirePreparedDistributions(
+        db,
+        owner.projectId,
+        owner.command,
+        owner.hostKey,
+        servers,
+      );
+    }
+  }
+  if (request.operation === "sendRetainedWorkspaceCommand" && owner.command.kind === "workspace.sync") {
+    const step = RetainedWorkspaceSyncSchema.parse(owner.command.payload);
+    if (step.onConflict === "prepareResolver" || step.resolver?.action === "verify")
+      await assertSyncResolverOwner(db, hostId);
+    if (step.resolver?.action !== "abort") {
+      if (step.expected.remoteId !== owner.projectId)
+        throw unavailable("project_binding_required", "The sync source is outside this project");
+      await requireAppliedProjectBinding(db, hostId, step.expected.remoteId);
+    }
+  }
+  if (owner.assignment.placementReason === "sync_resolver" &&
+      (request.operation === "createSession" || request.operation === "startPrompt")) {
+    const [resolver] = await db.select({
+      runnerId: runSyncAttempts.runnerId, actorType: runSyncAttempts.actorType, actorId: runSyncAttempts.actorId,
+    }).from(runSyncAttempts)
+      .innerJoin(workspaces, eq(workspaces.id, runSyncAttempts.workspaceId))
+      .innerJoin(runs, eq(runs.id, runSyncAttempts.runId))
+      .where(and(eq(runs.id, owner.command.runId), eq(runs.executionAssignmentId, owner.assignment.id),
+        eq(workspaces.lifecycleOperationName, "sync"), eq(workspaces.lifecycleOperationState, "claiming"),
+        eq(workspaces.lifecycleOperationAttemptId, runSyncAttempts.id),
+        eq(runSyncAttempts.mode, "agent"), eq(runSyncAttempts.phase, "agent_running")));
+    if (!owner.projectId || !resolver?.runnerId)
+      throw unavailable("execution_host_command_not_owned", "No active resolver owns this assignment");
+    if (resolver.actorType === "user") {
+      if (!resolver.actorId) throw unavailable("execution_host_command_not_owned", "Missing resolver actor");
+      await assertTaskLaunchUserAuthority(db, owner.projectId, resolver.actorId, ["promoteRun"]);
+    }
+    await assertSyncResolverRunner(db, hostId, owner.projectId, resolver.runnerId);
+  }
+  if (request.operation === "sendWorkspaceGitCommand") {
+    const { command } = owner;
+    const git = retainedWorkspaceGitRequest(command, owner.hostKey);
+    if (!target) throw unavailable("execution_host_command_not_owned", "No Git workspace handle");
+    // The recovery path was checked against its specific retained claim by admitsCommandEffect.
+    if (!git.payload.recovery) {
+      await assertWorkspaceRunAuthority(db, command.runId);
+      await assertOutboundGitAuthority(
+        db,
+        command.runId,
+        command.executionAssignmentId,
+        hostId,
+        target,
+        git.payload.generation,
+      );
+    }
   }
   if (request.operation === "sendWorkspacePreparation") {
     if (!owner.projectId)
@@ -216,7 +395,62 @@ export async function readLedgerCommand(
       );
   }
 
-  return { owner, target };
+  if (
+    request.operation === "steer" &&
+    !requiresOrdinaryReceipt(owner.command)
+  ) {
+    const steer = parseSteerPayload(payload);
+    const [parent] = await db
+      .select({ id: executionCommands.id })
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.id, steer.parentCommandId),
+          eq(executionCommands.kind, "session.prompt"),
+          eq(executionCommands.runId, owner.command.runId),
+          eq(executionCommands.executionAssignmentId, owner.assignment.id),
+          eq(executionCommands.assignmentEpoch, owner.assignment.epoch),
+          eq(executionCommands.executionHostId, hostId),
+          eq(executionCommands.targetSessionId, target!),
+          eq(executionCommands.state, "accepted"),
+        ),
+      );
+    if (!parent)
+      throw unavailable(
+        "steer_no_active_turn",
+        "The steering turn is no longer active",
+      );
+    const media = steer.contentBlocks.filter(
+      (block) =>
+        block &&
+        typeof block === "object" &&
+        "type" in block &&
+        block.type !== "text",
+    );
+    if (media.length) {
+      const decision = await evaluateAssignmentCapability(
+        db,
+        owner.assignment.id,
+        {
+          kind: "data_plane_media",
+          requireWorkspaceFileRef: media.some(
+            (block) =>
+              block &&
+              typeof block === "object" &&
+              "type" in block &&
+              block.type === "workspace_file_ref",
+          ),
+        },
+      );
+      if (!decision.allowed)
+        throw unavailable(
+          decision.reason,
+          "The active supervisor cannot deliver these steering attachments",
+        );
+    }
+  }
+  const command: typeof owner.command = { ...owner.command, payload };
+  return { owner: { ...owner, command }, target };
 }
 
 export function renderLedgerControl(
@@ -225,7 +459,74 @@ export function renderLedgerControl(
 ): ExecutionHostControl {
   const { owner, target } = witness;
   const { command, hostKey } = owner;
+  const fence = {
+    hostKey,
+    assignmentId: command.executionAssignmentId,
+    assignmentEpoch: command.assignmentEpoch,
+    runId: command.runId,
+  };
+  const identity = {
+    id: command.id,
+    issuedAt: command.createdAt.toISOString(),
+  };
 
+  if (request.operation === "workspacePublication") {
+    if (!target || !isOutboundPublication(command.payload))
+      throw unavailable(
+        "private_request_invalid",
+        "Invalid publication intent",
+      );
+    return {
+      operation: request.operation,
+      arguments: [
+        target,
+        {
+          command: { ...identity, kind: "workspace.publication" },
+          fence,
+          payload: command.payload,
+        },
+      ],
+    };
+  }
+  if (request.operation === "observeWaitWorkspaceHead") {
+    if (!target || !isWaitHeadRequest(command.payload))
+      throw unavailable("private_request_invalid", "Invalid wait observation");
+    return {
+      operation: request.operation,
+      arguments: [
+        target,
+        {
+          command: { ...identity, kind: "workspace.observe_head" },
+          fence,
+          payload: command.payload,
+        },
+      ],
+    };
+  }
+  if (request.operation === "prepareMcp") {
+    if (target !== null || !isMcpPreparationRequest(command.payload))
+      throw unavailable(
+        "private_request_invalid",
+        "Invalid private preparation intent",
+      );
+    return {
+      operation: "prepareMcp",
+      arguments: [
+        {
+          command: { ...identity, kind: "mcp.prepare" },
+          fence,
+          payload: command.payload,
+        },
+      ],
+    };
+  }
+
+  if (request.operation === "stopWorkspacePreparation") {
+    if (command.kind === "workspace.prepare")
+      return { operation: request.operation, arguments: [null, retainedWorkspacePrepareRequest(command, hostKey)] };
+    if (!target) throw unavailable("execution_host_command_not_owned", "Missing workspace Stop target");
+    return { operation: request.operation, arguments: [target, retainedWorkspaceMaterializeRequest(command, hostKey)] };
+  }
   if (request.operation === "sendWorkspacePreparation") {
     return {
       operation: request.operation,
@@ -250,6 +551,11 @@ export function renderLedgerControl(
       "execution_host_command_not_owned",
       "The command has no recorded session",
     );
+  if (request.operation === "sendRetainedWorkspaceCommand")
+    return {
+      operation: request.operation,
+      arguments: [retainedWorkspaceOperationRequest(command, hostKey)],
+    };
   if (request.operation === "sendWorkspaceMaterialization")
     return {
       operation: request.operation,
@@ -257,6 +563,11 @@ export function renderLedgerControl(
         target,
         retainedWorkspaceMaterializeRequest(command, hostKey),
       ],
+    };
+  if (request.operation === "sendWorkspaceGitCommand")
+    return {
+      operation: request.operation,
+      arguments: [target, retainedWorkspaceGitRequest(command, hostKey)],
     };
   if (request.operation === "sendWorkspaceWorkload")
     return {
@@ -283,17 +594,6 @@ export function renderLedgerControl(
       arguments: [target, { command: identity, fence, payload }],
     };
   }
-  const fence = {
-    hostKey,
-    assignmentId: command.executionAssignmentId,
-    assignmentEpoch: command.assignmentEpoch,
-    runId: command.runId,
-  };
-  const identity = {
-    id: command.id,
-    issuedAt: command.createdAt.toISOString(),
-  };
-
   if (request.operation === "reserveRuntimeObject")
     return {
       operation: request.operation,
@@ -359,6 +659,19 @@ export function renderLedgerControl(
           command: { ...identity, kind: "runtime_object.delete" },
           fence,
           payload: { generation },
+        },
+      ],
+    };
+  }
+  if (request.operation === "steer") {
+    return {
+      operation: "steer",
+      arguments: [
+        target,
+        {
+          command: { ...identity, kind: "session.steer" },
+          fence,
+          payload: parseSteerPayload(command.payload),
         },
       ],
     };

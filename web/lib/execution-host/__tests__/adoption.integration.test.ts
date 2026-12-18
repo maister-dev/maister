@@ -7,8 +7,9 @@ import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { AdoptWorkspaceWire } from "@/lib/execution-host/contracts";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -448,12 +449,21 @@ describe("workspace adoption (real supervisor)", () => {
     expect(health.kind).toBe("ready");
     if (health.kind !== "ready") return;
 
-    // Wipe the state dir; restart with the SAME identity pinned so only the
-    // handles are lost (an identity change would be X-EH-02, not K5).
-    await rm(sup.stateDir, { recursive: true, force: true });
-    sup = await sup.restart({
-      env: { MAISTER_EXECUTION_HOST_KEY: health.identity!.hostKey },
-    });
+    // Lose the handle only. Replacing the SQLite store would also replace
+    // the enrolled store identity and must trigger X-EH-02 instead of K5.
+    const state = new DatabaseSync(path.join(sup.stateDir, "state.sqlite"));
+
+    try {
+      state.exec("PRAGMA busy_timeout = 5000");
+      const removed = state
+        .prepare("DELETE FROM workspaces WHERE id = ? AND run_id = ?")
+        .run(before, runId);
+
+      expect(removed.changes).toBe(1);
+    } finally {
+      state.close();
+    }
+    sup = await sup.restart();
     resetResolverForTests();
 
     expect(await hosts.local().getWorkspace(before)).toBeNull();

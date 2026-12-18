@@ -57,7 +57,9 @@ describe("agent materialization cleanup sweep", () => {
     const from = vi
       .fn()
       .mockResolvedValueOnce([{ slug: "p", repoPath: projectRoot }])
-      .mockResolvedValueOnce([{ worktreePath: workspaceRoot }, { worktreePath: null }])
+      .mockReturnValueOnce({
+        where: vi.fn(async () => [{ worktreePath: workspaceRoot }, { worktreePath: null }]),
+      })
       .mockResolvedValueOnce([{ workingDir: localPackageRoot }]);
     const db = {
       select: vi.fn(() => ({ from })),

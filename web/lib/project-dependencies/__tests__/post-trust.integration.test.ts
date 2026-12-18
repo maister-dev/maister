@@ -337,15 +337,31 @@ it("retries an exact trusted standalone Flow revision after a settings-visible s
 });
 
 it("keeps executable Flow setup on its selected boundary while Auto has no connected supervisor", async () => {
-  const { db, projectId, flow, ready, head } = await pendingFlow("automatic-host");
+  const { db, projectId, flow, ready, head } =
+    await pendingFlow("automatic-host");
   await expect(access(ready)).rejects.toMatchObject({ code: "ENOENT" });
-  await db.update(projects).set({ executionHostAutoPlacement: true }).where(eq(projects.id, projectId));
-  await trustExecutable({ db, projectId, flowId: flow.flowRowId, actorUserId: actor });
-  const [revision] = await db.select({ setup: flowRevisions.setupStatus, trust: flowRevisions.execTrust })
-    .from(flowRevisions).innerJoin(flows, eq(flows.enabledRevisionId, flowRevisions.id))
+  await db
+    .update(projects)
+    .set({ executionHostAutoPlacement: true })
+    .where(eq(projects.id, projectId));
+  await trustExecutable({
+    db,
+    projectId,
+    flowId: flow.flowRowId,
+    actorUserId: actor,
+  });
+  const [revision] = await db
+    .select({
+      setup: flowRevisions.setupStatus,
+      trust: flowRevisions.execTrust,
+    })
+    .from(flowRevisions)
+    .innerJoin(flows, eq(flows.enabledRevisionId, flowRevisions.id))
     .where(eq(flows.id, flow.flowRowId));
   expect(revision).toEqual({ setup: "pending", trust: "trusted" });
-  expect(await db.select().from(attempts).where(eq(attempts.declarationId, head.id))).toEqual([]);
+  expect(
+    await db.select().from(attempts).where(eq(attempts.declarationId, head.id)),
+  ).toEqual([]);
 });
 
 it("reports a repairable failure when a pending Flow script disappears before trust", async () => {
@@ -549,5 +565,68 @@ it.each(["platform", "mixed", "ready"] as const)(
         { status: "succeeded", checkpoint: { postTrust: { id: install.id } } },
       ]);
     }
+  },
+);
+
+it.each(["trusted_by_policy", "untrusted"] as const)(
+  "IT-RPW-02 defers %s capability setup to the selected host without local effects",
+  async (trustStatus) => {
+    const db = database.db;
+    const id = randomUUID();
+    const slug = trustStatus === "untrusted" ? "host-trust" : "host-policy";
+    const rootPath = join(root, slug);
+    const source = join(rootPath, "source");
+    const member = join(source, "bundle");
+    const effect = join(rootPath, "executed");
+    await mkdir(member, { recursive: true });
+    await writeFile(
+      join(source, "maister-package.yaml"),
+      "schemaVersion: 1\nname: " +
+        slug +
+        "\ncapabilities:\n  - {id: " +
+        slug +
+        ", path: bundle}\n",
+    );
+    await writeFile(join(member, "instructions.md"), "host-owned capability");
+    await writeFile(join(member, "setup.sh"), "echo ran >> '" + effect + "'\n");
+    await db
+      .insert(projects)
+      .values({
+        id,
+        slug,
+        name: slug,
+        repoPath: rootPath,
+        taskKey: slug === "host-trust" ? "HTR" : "HPO",
+        executionHostAutoPlacement: true,
+      });
+    const install = await installPackageRevision({
+      db,
+      source,
+      version: "local",
+      trustStatus,
+    });
+    await attachPackage({
+      db,
+      projectId: id,
+      projectSlug: slug,
+      workspaceRoot: rootPath,
+      packageInstallId: install.id,
+    });
+    if (trustStatus === "untrusted")
+      await trustPackageRevision({
+        db,
+        packageInstallId: install.id,
+        actorUserId: actor,
+      });
+    await expect(access(effect)).rejects.toMatchObject({ code: "ENOENT" });
+    const rows = await db.execute(
+      sql`SELECT setup_status,trust_status FROM capability_imports WHERE project_id=${id}`,
+    );
+    expect(rows.rows).toEqual([
+      {
+        setup_status: "pending",
+        trust_status: trustStatus === "untrusted" ? "trusted" : trustStatus,
+      },
+    ]);
   },
 );

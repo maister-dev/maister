@@ -10,6 +10,9 @@ import { createHash, randomUUID, verify } from "node:crypto";
 import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { effectiveExecutionHostOperations } from "../../../../runtime/execution-host-control";
+import { SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS } from "../../../../runtime/execution-host-hello";
+import { intersectOperations } from "../../../../runtime/execution-host-profile";
 import { canonicalCommandJson } from "../../../../runtime/command-json";
 import { decodeMachinePublicKey } from "../../../../runtime/execution-host-enrollment";
 import {
@@ -28,6 +31,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { stripStaleCapabilityEvidenceSql } from "../capability-evidence";
 
 import { databaseNow } from "./invitations";
 import { machineChallengeProofFields, proveMachineCredential } from "./proof";
@@ -380,9 +384,18 @@ export async function activateDeliverySession(
       current.expiresAt > now && current.effectiveOperations.includes("streamRuntimeEvents");
     const rewound = hello.outboxContinuity && !sameLiveWorkload &&
       await workloadStoreRewound(tx, scope.hostId, hello.outboxContinuity);
+    // A different Web build may have prepared this offer before a rolling upgrade.
+    if (!SUPPORTED_EXECUTION_HOST_WIRE_VERSIONS.includes(offer.wireVersion) ||
+        !hello.supportedWireVersions.includes(offer.wireVersion))
+      throw new EnrollmentProblem(426, "incompatible_wire_version", "Obtain a compatible session offer");
+
+    const currentOperations = intersectOperations(
+      effectiveExecutionHostOperations(offer.mode, hello.capabilities),
+      offer.effectiveOperations,
+    );
     const effectiveOperations = rewound
-      ? offer.effectiveOperations.filter((operation) => rewoundStoreReadOperations.has(operation))
-      : offer.effectiveOperations;
+      ? currentOperations.filter((operation) => rewoundStoreReadOperations.has(operation))
+      : currentOperations;
     const delivery = {
       generation: (current?.generation ?? 0n) + 1n,
       credentialGeneration: credential.generation,
@@ -447,6 +460,7 @@ export async function activateDeliverySession(
         updatedAt: now,
         readiness: "unknown",
         readinessReason: rewound ? "workload_store_rewound" : "reconciling",
+        capabilities: stripStaleCapabilityEvidenceSql(),
       })
       .where(eq(executionHosts.id, scope.hostId));
     if (current?.mode === "httpsPoll")
@@ -523,12 +537,18 @@ export type ActiveDeliveryLease = Pick<
   | "hostId"
   | "sessionId"
   | "generation"
+  | "credentialGeneration"
+  | "bootId"
   | "attachmentId"
   | "effectiveOperations"
   | "gatewayId"
   | "mode"
   | "successorPublicKey"
->;
+> &
+  Readonly<{
+    storeId: string;
+    observationId: string | null;
+  }>;
 
 function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrapper, requiredOperations: readonly string[] = []) {
   return db
@@ -536,11 +556,15 @@ function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrappe
       hostId: executionHostDelivery.hostId,
       sessionId: executionHostDelivery.sessionId,
       generation: executionHostDelivery.generation,
+      credentialGeneration: executionHostDelivery.credentialGeneration,
+      bootId: executionHostDelivery.bootId,
       attachmentId: executionHostDelivery.attachmentId,
       gatewayId: executionHostDelivery.gatewayId,
       mode: executionHostDelivery.mode,
       successorPublicKey: executionHostDelivery.successorPublicKey,
       effectiveOperations: executionHostDelivery.effectiveOperations,
+      storeId: executionHostEnrollments.storeId,
+      observationId: executionHostObservations.observationId,
     })
     .from(executionHostDelivery)
     .innerJoin(
@@ -557,6 +581,10 @@ function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrappe
         ),
       ),
     )
+    .leftJoin(
+      executionHostObservations,
+      eq(executionHostObservations.hostId, executionHostDelivery.hostId),
+    )
     .leftJoin(users, eq(users.id, executionHostEnrollments.ownerUserId))
     .where(
       and(
@@ -572,6 +600,14 @@ function activeDeliveryLeases(db: Pick<Db, "select">, hostId: string | SQLWrappe
         requiredOperations.length ? sql`${executionHostDelivery.effectiveOperations} ?& ${sql.param(requiredOperations)}::text[]` : undefined,
       ),
     );
+}
+
+/** Activation, disconnect and revocation serialize on enrollment before touching the host row. */
+export async function lockPlacementHost(db: Pick<Db, "select">, hostId: string) {
+  await db.select({ hostId: executionHostEnrollments.hostId }).from(executionHostEnrollments)
+    .where(eq(executionHostEnrollments.hostId, hostId)).for("share");
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId)).for("share");
+  return host;
 }
 
 export async function readActiveDeliveryLease(

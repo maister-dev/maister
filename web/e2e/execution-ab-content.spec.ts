@@ -663,12 +663,6 @@ test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correctio
   if (!turn) throw new Error("Fixture Scratch assignment is unavailable");
   await withE2EDb(async (pool) => {
     await pool.query(
-      `UPDATE execution_hosts
-        SET capabilities = capabilities || '{"structuredAskMediaVersion":2}'::jsonb
-        WHERE id = (SELECT execution_host_id FROM execution_assignments WHERE id = $1)`,
-      [turn.assignmentId],
-    );
-    await pool.query(
       `INSERT INTO project_tokens(id,project_id,owner_user_id,name,token_kind,prefix,token_hash,scopes,expires_at)
        SELECT $1,r.project_id,s.created_by_user_id,$2,'project',$3,$4,$5::jsonb,now() + interval '5 minutes'
        FROM runs r JOIN scratch_runs s ON s.run_id = r.id WHERE r.id = $6`,

@@ -13,6 +13,8 @@ const {
   authorizeMediaRef,
   authorizeDisclosureRef,
   readRuntimeObjectErrorRef,
+  readRuntimeObjectCallsRef,
+  openRuntimeObjectCallsRef,
 } = vi.hoisted(() => ({
   sessionUserRef: {
     value: {
@@ -51,6 +53,8 @@ const {
   authorizeMediaRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
   authorizeDisclosureRef: { value: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}) },
   readRuntimeObjectErrorRef: { value: null as Error | null },
+  readRuntimeObjectCallsRef: { value: 0 },
+  openRuntimeObjectCallsRef: { value: 0 },
 }));
 
 vi.mock("@/lib/authz", async (original) => {
@@ -58,6 +62,7 @@ vi.mock("@/lib/authz", async (original) => {
   return {
     ...actual,
     requireActiveSession: async () => sessionUserRef.value,
+    requireActiveUserById: async () => sessionUserRef.value,
   };
 });
 
@@ -102,17 +107,44 @@ vi.mock("@/lib/scratch-runs/authorization", () => ({
 }));
 
 vi.mock("@/lib/services/workspace-media", () => ({
-  authorizeRunMediaReader: () => (...args: unknown[]) =>
-    authorizeMediaRef.value(...args),
+  authorizeRunMediaReader: (runId: string, userId: string) => async (db: unknown) => {
+    await authorizeMediaRef.value(db);
+    await authorizeDisclosureRef.value(db, { kind: "user", userId }, runId);
+  },
 }));
 
 vi.mock("@/lib/brain/knowledge-run-disclosure", () => ({
+  // Stream-time revocation is exercised against Postgres in IT-EDGE-SID-10.
+  protectRunKnowledgeStream: (async (db, recipient, runId, body, authorize) => {
+    await authorizeDisclosureRef.value(db, recipient, runId);
+    await authorize?.();
+    return body;
+  }) satisfies typeof import("@/lib/brain/knowledge-run-disclosure").protectRunKnowledgeStream,
   assertRunKnowledgeDisclosure: (...args: unknown[]) =>
     authorizeDisclosureRef.value(...args),
 }));
 
 vi.mock("@/lib/execution-host/runtime-objects", () => ({
+  getRuntimeObjectForRun: async () => {
+    if (readRuntimeObjectErrorRef.value) {
+      throw readRuntimeObjectErrorRef.value;
+    }
+    const sha256 =
+      attachmentRowRef.value?.sha256 ||
+      createHash("sha256").update(objectBytesRef.value).digest("hex");
+    return {
+      object: {
+        id: attachmentRowRef.value?.value ?? "33333333-3333-4333-8333-333333333333",
+        runId: runRowRef.value?.id ?? "11111111-1111-4111-8111-111111111111",
+        sha256,
+        sizeBytes: BigInt(attachmentRowRef.value?.byteSize ?? objectBytesRef.value.byteLength),
+        generation: 1,
+        state: "available",
+      },
+    };
+  },
   readRuntimeObjectContent: async () => {
+    readRuntimeObjectCallsRef.value += 1;
     if (readRuntimeObjectErrorRef.value) {
       throw readRuntimeObjectErrorRef.value;
     }
@@ -121,6 +153,45 @@ vi.mock("@/lib/execution-host/runtime-objects", () => ({
         sha256: createHash("sha256").update(objectBytesRef.value).digest("hex"),
       },
       content: { bytes: objectBytesRef.value },
+    };
+  },
+  openRuntimeObjectContent: async ({ authorizeWindow }: { authorizeWindow: () => Promise<void> }) => {
+    await authorizeWindow();
+    openRuntimeObjectCallsRef.value += 1;
+    if (readRuntimeObjectErrorRef.value) {
+      throw readRuntimeObjectErrorRef.value;
+    }
+    const bytes = objectBytesRef.value;
+    const sha256 =
+      bytes.byteLength > 0
+        ? createHash("sha256").update(bytes).digest("hex")
+        : attachmentRowRef.value?.sha256 ?? createHash("sha256").update(bytes).digest("hex");
+    const sizeBytes =
+      bytes.byteLength > 0
+        ? bytes.byteLength
+        : attachmentRowRef.value?.byteSize ?? 0;
+    return {
+      object: {
+        id: attachmentRowRef.value?.value ?? "33333333-3333-4333-8333-333333333333",
+        runId: runRowRef.value?.id ?? "11111111-1111-4111-8111-111111111111",
+        sha256,
+        sizeBytes: BigInt(sizeBytes),
+        generation: 1,
+        state: "available",
+      },
+      content: {
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (bytes.byteLength > 0) controller.enqueue(bytes);
+            controller.close();
+          },
+        }),
+        contentLength: sizeBytes,
+        contentRange: null,
+        contentDigest: `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:`,
+        reprDigest: `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:`,
+        etag: `"1-${sha256}"`,
+      },
     };
   },
 }));
@@ -180,6 +251,24 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     authorizeMediaRef.value = vi.fn(async () => {});
     authorizeDisclosureRef.value = vi.fn(async () => {});
     readRuntimeObjectErrorRef.value = null;
+    readRuntimeObjectCallsRef.value = 0;
+    openRuntimeObjectCallsRef.value = 0;
+  });
+
+  it("cloaks revocation in the object download window", async () => {
+    authorizeMediaRef.value = vi.fn(async (): Promise<void> => {
+      throw new MaisterError("PRECONDITION", "private details", {
+        details: { reason: "resource_unavailable" },
+      });
+    }).mockResolvedValueOnce(undefined);
+    const res = await GET(
+      new Request(`http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview?view=original`),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+
+    expect(authorizeMediaRef.value).toHaveBeenCalledTimes(2);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ message: "Attachment unavailable" });
   });
 
   it("IT-CLIP-05 serves authorized PNG previews with sandboxed CSP headers and supports ?view=original download", async () => {
@@ -228,7 +317,7 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
 
     // Knowledge disclosure refusal with knowledge_reference_unavailable also normalizes to identical 404 shape
     authorizeProjectRef.value = vi.fn(async () => {});
-    authorizeDisclosureRef.value = vi.fn(async () => {
+    authorizeMediaRef.value = vi.fn(async () => {
       throw new MaisterError("PRECONDITION", "Knowledge unavailable", {
         details: { reason: "knowledge_reference_unavailable" },
       });
@@ -243,6 +332,7 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     expect(await disclosure404.json()).toEqual({
       message: "Attachment unavailable",
     });
+    authorizeMediaRef.value = vi.fn(async () => {});
   });
 
   it("IT-EDGE-CLIP-02 handles 4 concurrent Scratch preview requests without 503 decoder_busy and returns 415 for opaque files", async () => {
@@ -378,7 +468,7 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
       (
         await GET(
           new Request(
-            `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+            `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview?view=original`,
           ),
           { params: Promise.resolve({ runId, attachmentId }) },
         )
@@ -466,6 +556,8 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
       ).toBe(404);
     }
     readRuntimeObjectErrorRef.value = null;
+    readRuntimeObjectCallsRef.value = 0;
+    openRuntimeObjectCallsRef.value = 0;
   });
 
   it("validatePassiveMediaQueued rejects aborted signals immediately without failing active decodes", async () => {
@@ -487,5 +579,142 @@ describe("IT-CLIP-05 & IT-EDGE-CLIP-02 Scratch attachment preview route", () => 
     const ok = await validatePassiveMediaQueued(png, "image/png");
     expect(ok.kind).toBe("image");
     expect(ok.mediaType).toBe("image/png");
+  });
+
+  it("IT-SID-06(c): rejects >8 MiB view=preview without fetching object bytes and streams view=original", async () => {
+    const oversizedBytes = 8 * 1024 * 1024 + 1;
+    const sha = createHash("sha256").update("fake-oversized").digest("hex");
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value!,
+      byteSize: oversizedBytes,
+      sha256: sha,
+      fileName: "huge-image.png",
+      mimeType: "image/png",
+    };
+    readRuntimeObjectErrorRef.value = new Error("MUST NOT fetch bytes on oversized view=preview");
+
+    const previewRes = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+    expect(previewRes.status).toBe(413);
+    expect(readRuntimeObjectCallsRef.value).toBe(0);
+    expect(openRuntimeObjectCallsRef.value).toBe(0);
+
+    // view=original streams >8 MiB through openRuntimeObjectContent without calling readRuntimeObjectContent
+    readRuntimeObjectErrorRef.value = null;
+    const oversizedBuf = Buffer.alloc(oversizedBytes, 0x5a);
+    objectBytesRef.value = oversizedBuf;
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value!,
+      byteSize: oversizedBuf.byteLength,
+      sha256: createHash("sha256").update(oversizedBuf).digest("hex"),
+    };
+    const originalRes = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview?view=original`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+    expect(originalRes.status).toBe(200);
+    expect(originalRes.headers.get("content-disposition")).toContain("attachment");
+    expect(originalRes.headers.get("content-length")).toBe(String(oversizedBytes));
+    expect(readRuntimeObjectCallsRef.value).toBe(0);
+    expect(openRuntimeObjectCallsRef.value).toBe(1);
+    const downloaded = new Uint8Array(await originalRes.arrayBuffer());
+    expect(downloaded.byteLength).toBe(oversizedBytes);
+  });
+
+  it("allows exact 8 MiB previews, resolves null byteSize from the runtime object catalogue, and returns 404 (not 413) to unauthorized callers", async () => {
+    const exactLimit = 8 * 1024 * 1024;
+    const png = await makePng();
+    // Pad a valid PNG with trailing bytes so byteSize is exactly 8 MiB while sniffRasterMediaType matches PNG.
+    const exactPng = Buffer.concat([
+      png,
+      Buffer.alloc(exactLimit - png.byteLength, 0),
+    ]);
+    const exactSha = createHash("sha256").update(exactPng).digest("hex");
+
+    objectBytesRef.value = exactPng;
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value!,
+      byteSize: exactLimit,
+      sha256: exactSha,
+      fileName: "exact-8mib.png",
+      mimeType: "image/png",
+    };
+
+    const exactRes = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+
+    expect(exactRes.status).toBe(200);
+    expect(readRuntimeObjectCallsRef.value).toBe(1);
+
+    // byteSize === null falls back to getRuntimeObjectForRun; >8 MiB catalogue size returns 413 without reading bytes.
+    readRuntimeObjectCallsRef.value = 0;
+    objectBytesRef.value = Buffer.alloc(exactLimit + 1, 0x01);
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value!,
+      byteSize: null as unknown as number,
+      sha256: createHash("sha256").update(objectBytesRef.value).digest("hex"),
+    };
+    const nullSizeOver = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+
+    expect(nullSizeOver.status).toBe(413);
+    expect(await nullSizeOver.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "preview_too_large" },
+    });
+    expect(readRuntimeObjectCallsRef.value).toBe(0);
+
+    // byteSize === null with <=8 MiB catalogue size proceeds to preview.
+    objectBytesRef.value = png;
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value!,
+      byteSize: null as unknown as number,
+      sha256: createHash("sha256").update(png).digest("hex"),
+    };
+    const nullSizeOk = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+
+    expect(nullSizeOk.status).toBe(200);
+    expect(readRuntimeObjectCallsRef.value).toBe(1);
+
+    // Unauthorized caller requesting an >8 MiB attachment receives uniform 404, not 413 oracle.
+    readRuntimeObjectCallsRef.value = 0;
+    attachmentRowRef.value = {
+      ...attachmentRowRef.value!,
+      byteSize: exactLimit + 1,
+    };
+    authorizeProjectRef.value = vi.fn(async () => {
+      throw new MaisterError("UNAUTHORIZED", "no access");
+    });
+    const unauthOversized = await GET(
+      new Request(
+        `http://localhost/api/scratch-runs/${runId}/attachments/${attachmentId}/preview`,
+      ),
+      { params: Promise.resolve({ runId, attachmentId }) },
+    );
+
+    expect(unauthOversized.status).toBe(404);
+    expect(await unauthOversized.json()).toEqual({
+      message: "Attachment unavailable",
+    });
+    expect(readRuntimeObjectCallsRef.value).toBe(0);
   });
 });

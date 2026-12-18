@@ -96,7 +96,7 @@ export async function POST(
 
     // Gate the optional attach BEFORE any irreversible side-effect: an
     // inaccessible attach target must not leave a cut install behind.
-    let attachTarget: { id: string; slug: string; repoPath: string } | null =
+    let attachTarget: { id: string; slug: string; repoPath: string | null } | null =
       null;
 
     if (parsed.data.attachToProjectId) {
@@ -104,7 +104,7 @@ export async function POST(
         parsed.data.attachToProjectId,
         "manageLocalPackages",
       );
-      const db = getDb() as unknown as { select: any };
+      const db = getDb();
       const [row] = await db
         .select({
           id: projects.id,

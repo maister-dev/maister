@@ -6,7 +6,9 @@ DECLARE stop_requested boolean;
 DECLARE ancestor_stopped boolean;
 BEGIN
   IF NEW.kind NOT IN ('workspace.prepare', 'workspace.materialize', 'workspace.run',
-    'session.create', 'session.prompt', 'session.input', 'session.steer') THEN
+    'session.create', 'session.prompt', 'session.input', 'session.steer',
+    'workspace.checkpoint', 'workspace.restore', 'workspace.publication', 'workspace.observe_head',
+    'mcp.prepare', 'runtime_object.reserve', 'runtime_object.upload') THEN
     RETURN NEW;
   END IF;
   SELECT addressed_stop_requested_at IS NOT NULL INTO stop_requested

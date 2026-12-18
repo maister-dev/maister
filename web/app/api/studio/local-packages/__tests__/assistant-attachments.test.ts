@@ -198,7 +198,10 @@ describe("IT-CLIP-06 Flow Studio AI Assistant multipart launch and follow-up upl
         "http://localhost:3000/api/studio/local-packages/pkg-1/assistant/run-studio-1/messages",
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: {
+            "content-type": "application/json",
+            origin: "http://localhost:3000",
+          },
           body: JSON.stringify({ sessionId: "lock-1", content: "" }),
         },
       ) as NextRequest,

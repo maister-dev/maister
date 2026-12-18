@@ -39,6 +39,7 @@ describe("resolvePromptRuntimeObjects", () => {
         assignmentId: "a0f7f6c8-9f3b-471e-8e0d-74af1bf4c7a8",
         assignmentEpoch: 2,
         expectedKind: "attachment",
+        imageByteBudget: 0,
       },
     ]);
     expect(blocks).toEqual([
@@ -50,6 +51,39 @@ describe("resolvePromptRuntimeObjects", () => {
         mimeType: "text/plain",
         description: "uploaded evidence",
       },
+    ]);
+  });
+
+  it("charges base64 padding once per image and keeps overflow and mismatched signatures as links", async () => {
+    const sizes: number[] = [];
+    const block = { type: "runtime_object", name: "sample.jpg", mimeType: "image/jpeg" };
+    const blocks = await resolvePromptRuntimeObjects({
+      blocks: ["invalid", "large", "overflow"].map((objectId) => ({ ...block, objectId })),
+      promptImageSupported: true,
+      resolver: {
+        async resolvePromptReference({ objectId, imageByteBudget = 0 }) {
+          sizes.push(imageByteBudget);
+          const bytes = Buffer.alloc(objectId === "large" ? 393_215 : 3);
+
+          if (objectId !== "invalid") bytes.set([255, 216, 255]);
+
+          return {
+            metadata: { mimeType: block.mimeType },
+            path: `/private/${objectId}`,
+            imageBytes: bytes,
+          };
+        },
+      },
+      runId: "run-1",
+      assignmentId: "a0f7f6c8-9f3b-471e-8e0d-74af1bf4c7a8",
+      assignmentEpoch: 2,
+    });
+
+    expect(sizes).toEqual([393_216, 393_216, 0]);
+    expect(blocks?.map((entry) => entry.type)).toEqual([
+      "resource_link",
+      "image",
+      "resource_link",
     ]);
   });
 

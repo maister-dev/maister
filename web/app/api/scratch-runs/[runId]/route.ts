@@ -26,6 +26,7 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { encodeJsonbSafe } from "@/lib/execution-host/events/jsonb-safe";
+import { readBoundedJson } from "@/lib/http/bounded-json";
 import { projectHitlAnswer } from "@/lib/hitl-answer-view";
 import { extractOptions } from "@/lib/queries/hitl";
 import { parseScratchMessageContent } from "@/lib/run-transcript/transcript";
@@ -46,6 +47,7 @@ import {
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
 import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const {
@@ -625,8 +627,9 @@ export async function GET(
         baseCommit: scratch.baseCommit,
         targetBranch: scratch.targetBranch,
         dialogStatus: scratch.dialogStatus,
+        preCreateStage: scratch.preCreateStage ?? null,
         errorCode: scratch.errorCode,
-        errorMessage: scratch.errorMessage,
+        errorMessage: null,
         errorMetadata: publicErrorMetadata(scratch.errorMetadata),
         lastUserMessageAt: scratch.lastUserMessageAt,
         lastAgentMessageAt: scratch.lastAgentMessageAt,
@@ -677,6 +680,8 @@ export async function PATCH(
   try {
     const sessionUser = await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
+
     log.debug(
       {
         route: "PATCH /api/scratch-runs/[runId]",
@@ -708,7 +713,11 @@ export async function PATCH(
     // name is body-controlled: validated for shape only (trimmed, 1..200,
     // non-empty) and written through a parameterized UPDATE — never used as a
     // path component or interpolated into SQL.
-    const body = (await req.json().catch(() => ({}))) as { name?: unknown };
+    const rawBody = await readBoundedJson(req, 16_384);
+    const body =
+      rawBody !== null && typeof rawBody === "object" && !Array.isArray(rawBody)
+        ? (rawBody as { name?: unknown })
+        : {};
 
     if (typeof body.name !== "string") {
       throw new MaisterError("CONFIG", "name is required");

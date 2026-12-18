@@ -15,6 +15,12 @@ import path from "node:path";
 
 import { SupervisorError } from "./types";
 import { isUnderRoot } from "./workspace-roots";
+import {
+  captureWorkspaceFileRoot,
+  verifyWorkspaceFileRoot,
+  type WorkspaceFileRoot,
+  type WorkspaceFileRoots,
+} from "./workspace-file-root";
 
 // ADR-166 D7: opaque adopted-workspace handles. `POST /workspaces/adopt` is the
 // ONLY path-bearing route; every later route derives its paths from the handle
@@ -112,9 +118,22 @@ function hasParentSegment(p: string): boolean {
   return p.split(path.sep).includes("..");
 }
 
+function sameWorkspaceFileRoot(
+  a: WorkspaceFileRoot,
+  b: WorkspaceFileRoot,
+): boolean {
+  return (
+    a.realPath === b.realPath &&
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.birthtimeNs === b.birthtimeNs
+  );
+}
+
 export type WorkspaceRegistryOptions = {
   state: HostState;
   roots: string[];
+  excludedRoots?: readonly string[];
   runtimeRoot: string;
   logger: Logger;
   now?: () => Date;
@@ -137,7 +156,8 @@ export class WorkspaceRegistry {
   async adopt(
     payload: AdoptWorkspacePayload,
   ): Promise<{ handle: WorkspaceRow; replayed: boolean }> {
-    const realPath = await this.validate(payload);
+    const fileRoots = await this.validate(payload);
+    const realPath = fileRoots.workspace.realPath;
 
     if (payload.owner) {
       const expected = createHash("sha256")
@@ -161,6 +181,32 @@ export class WorkspaceRegistry {
     if (existing) {
       if ((existing.companyId ?? null) !== (payload.owner?.companyId ?? null))
         throw this.reject("owner_mismatch", payload.path);
+      // Pre-v28 workspace rows lack a file-root witness, so re-adoption cannot
+      // prove physical directory identity without inventing a witness. Refuse
+      // explicitly (same-commandId retries are still served from receipts, and
+      // callers must release and freshly adopt to obtain a witnessed handle).
+      if (!existing.fileRoots) {
+        throw this.reject("owner_mismatch", payload.path);
+      }
+      if (
+        !sameWorkspaceFileRoot(
+          existing.fileRoots.workspace,
+          fileRoots.workspace,
+        ) ||
+        Boolean(existing.fileRoots.repo) !== Boolean(fileRoots.repo) ||
+        (existing.fileRoots.repo &&
+          fileRoots.repo &&
+          !sameWorkspaceFileRoot(existing.fileRoots.repo, fileRoots.repo))
+      ) {
+        throw this.reject("symlink_escape", payload.path);
+      }
+      await this.verifyRootOrReject(
+        existing.fileRoots.workspace,
+        "symlink_escape",
+      );
+      if (existing.fileRoots.repo) {
+        await this.verifyRootOrReject(existing.fileRoots.repo, "not_a_repo");
+      }
       this.log.info(
         {
           executionWorkspaceId: existing.id,
@@ -182,6 +228,7 @@ export class WorkspaceRegistry {
       kind: payload.kind,
       path: payload.path,
       realPath,
+      fileRoots,
       repoPath: payload.repoPath ?? null,
       runDir: runDirFor(
         this.opts.runtimeRoot,
@@ -218,6 +265,12 @@ export class WorkspaceRegistry {
     if (!handle)
       throw new SupervisorError("PRECONDITION", "unknown execution workspace", {
         details: { reason: "unknown_workspace" },
+      });
+    const mode = this.opts.state.getWorkspaceExecutionState(id)?.preparationMode;
+
+    if (!handle.releasedAt && (mode === "ownWorktree" || mode === "readOnlyCheckout" || mode === "emptyDirectory"))
+      throw new SupervisorError("PRECONDITION", "Workspace release requires verified preservation", {
+        details: { reason: "retained_disposition_required" },
       });
     const librarianRoot =
       handle.kind === "directory" && handle.projectSlug === "_librarian"
@@ -349,14 +402,46 @@ export class WorkspaceRegistry {
     );
   }
 
-  private insideStateDir(real: string): boolean {
+  private async insideExcludedRoot(real: string): Promise<boolean> {
     const stateDir = this.opts.state.stateDirReal;
 
-    return stateDir !== null && isUnderRoot(stateDir, real);
+    if (stateDir !== null && isUnderRoot(stateDir, real)) return true;
+    for (const excluded of this.opts.excludedRoots ?? []) {
+      const resolved = (await realpathOrNull(excluded)) ?? path.resolve(excluded);
+
+      if (isUnderRoot(resolved, real)) return true;
+    }
+
+    return false;
   }
 
-  // The D7 kind matrix. Returns the realpath the handle is keyed on.
-  private async validate(payload: AdoptWorkspacePayload): Promise<string> {
+  private async captureRootOrReject(
+    rawPath: string,
+    expectedReal: string,
+    rule: WorkspaceRule,
+  ): Promise<WorkspaceFileRoot> {
+    try {
+      return await captureWorkspaceFileRoot(rawPath, expectedReal);
+    } catch {
+      throw this.reject(rule, rawPath);
+    }
+  }
+
+  private async verifyRootOrReject(
+    root: WorkspaceFileRoot,
+    rule: WorkspaceRule,
+  ): Promise<void> {
+    try {
+      await verifyWorkspaceFileRoot(root);
+    } catch {
+      throw this.reject(rule, root.path);
+    }
+  }
+
+  // Bind the same physical directories that passed the D7 kind checks.
+  private async validate(
+    payload: AdoptWorkspacePayload,
+  ): Promise<WorkspaceFileRoots> {
     const { kind } = payload;
 
     for (const candidate of [payload.path, payload.repoPath]) {
@@ -373,7 +458,7 @@ export class WorkspaceRegistry {
 
     if (!real) throw this.reject("not_found", payload.path);
 
-    if (this.insideStateDir(real)) {
+    if (await this.insideExcludedRoot(real)) {
       throw this.reject("inside_state_dir", payload.path);
     }
 
@@ -395,11 +480,26 @@ export class WorkspaceRegistry {
       }
     }
 
+    const workspace = await this.captureRootOrReject(
+      payload.path,
+      real,
+      "not_found",
+    );
+
     if (kind === "git_worktree") {
       const repoPath = payload.repoPath as string;
       const repoReal = await realpathOrNull(repoPath);
 
-      if (!repoReal || !(await isGitRepoRoot(repoReal))) {
+      if (!repoReal) {
+        throw this.reject("not_a_repo", repoPath);
+      }
+      const repo = await this.captureRootOrReject(
+        repoPath,
+        repoReal,
+        "not_a_repo",
+      );
+
+      if (!(await isGitRepoRoot(repoReal))) {
         throw this.reject("not_a_repo", repoPath);
       }
 
@@ -410,6 +510,11 @@ export class WorkspaceRegistry {
       if (!gitdirReal || !isUnderRoot(worktreesDir, gitdirReal)) {
         throw this.reject("gitdir_mismatch", payload.path, { repoPath });
       }
+
+      await this.verifyRootOrReject(workspace, "symlink_escape");
+      await this.verifyRootOrReject(repo, "not_a_repo");
+
+      return { workspace, repo };
     }
 
     if (kind === "repo_checkout") {
@@ -424,9 +529,11 @@ export class WorkspaceRegistry {
       if (!repoReal || repoReal !== real) {
         throw this.reject("repo_path_mismatch", payload.path, { repoPath });
       }
+
+      await this.verifyRootOrReject(workspace, "symlink_escape");
     }
 
-    return real;
+    return { workspace };
   }
 
   // Every mount must be a git checkout the host can actually read; the stored
@@ -451,7 +558,7 @@ export class WorkspaceRegistry {
       if (!real || !(await isDirectory(real))) {
         throw this.reject("not_found", mount.path, context);
       }
-      if (this.insideStateDir(real)) {
+      if (await this.insideExcludedRoot(real)) {
         throw this.reject("inside_state_dir", mount.path, context);
       }
       if (!(await isGitCheckout(real))) {

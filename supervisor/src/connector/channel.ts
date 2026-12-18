@@ -7,7 +7,6 @@ import type {
   ExecutionHostMode,
 } from "../../../runtime/execution-host-hello";
 
-import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../runtime/execution-host-runner-check";
 import {
   createHash,
   createPrivateKey,
@@ -40,20 +39,19 @@ import {
 } from "../../../runtime/execution-host-hello";
 import {
   EXECUTION_HOST_CONTROL_PROTOCOL,
-  PROTECTED_WORKSPACE_INPUTS,
-  HTTPS_POLL_LEDGER_CAPABILITY,
-  HTTPS_POLL_EVENTS_CAPABILITY,
+  effectiveExecutionHostOperations,
 } from "../../../runtime/execution-host-control";
 import {
-  HTTPS_POLL_OBJECT_READ_CAPABILITY,
-  HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
-} from "../../../runtime/execution-host-object-transfer";
+  connectorCapabilities,
+  intersectWorkloadProfile,
+  MAX_HOST_OPERATIONS,
+  validNegotiation,
+  workloadTokens,
+} from "../../../runtime/execution-host-profile";
 import { executionHostPollReadOperations } from "../../../runtime/execution-host-reads";
-import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
 import { readInstalledSupervisorRelease } from "../release-manifest";
 import { ownConnectorGeneration } from "./generation";
-import { artifactExecutionOperations, artifactWireVersions } from "../artifact-execution-profile";
-import { LOCAL_SLOT_CLAIMS_CAPABILITY } from "../../../runtime/execution-host-slot-claims";
+import { artifactExecutionProfile, artifactWireVersions } from "../artifact-execution-profile";
 
 import {
   challengeShape,
@@ -69,7 +67,7 @@ import {
 } from "./enrollment";
 import { observeProcessEnvironment } from "./environment";
 import { runHttpsControlChannel } from "./poll-channel";
-import { bindWorkloadControl } from "./read-dispatch";
+import { bindWorkloadControl, executeWorkloadControl } from "./read-dispatch";
 import { createLocalSlotAdmission, reconcileStoppedAdmission } from "./slot-admission";
 import {
   connectorDirectory,
@@ -80,13 +78,15 @@ import {
 } from "./state";
 
 const log = pino({ name: "execution-host-connector" });
+const operations = z.array(z.string().min(1).max(128)).max(MAX_HOST_OPERATIONS)
+  .refine((names) => new Set(names).size === names.length);
 const offerShape = z.strictObject({
   kind: z.literal("offer"),
   mode: z.enum(executionHostModes),
   offerId: z.uuid(),
   expiresAt: z.iso.datetime(),
   negotiatedWireVersion: z.number().int(),
-  effectiveOperations: z.array(z.string()).max(128),
+  effectiveOperations: operations,
 });
 const activeShape = z.strictObject({
   kind: z.literal("active"),
@@ -94,7 +94,7 @@ const activeShape = z.strictObject({
   generation: z.string().regex(/^[1-9][0-9]{0,18}$/u),
   activeMode: z.enum(executionHostModes),
   negotiatedWireVersion: z.number().int(),
-  effectiveOperations: z.array(z.string()).max(128),
+  effectiveOperations: operations,
   heartbeatInterval: z.number().int().positive(),
   serverTime: z.iso.datetime(),
 });
@@ -251,8 +251,7 @@ async function activateConnectorSession(
     credentialKey: string;
     hostKey: string;
     mode: ExecutionHostMode;
-    offerId: string;
-    offerExpiresAt: string;
+    offer: z.infer<typeof offerShape>;
     connection?: SocketCandidate;
     previous?: DeliverySession;
     directory: string;
@@ -265,7 +264,7 @@ async function activateConnectorSession(
     credentialKey,
     hostKey,
     mode,
-    offerId,
+    offer: { offerId },
     connection,
     previous,
   } = input;
@@ -298,7 +297,7 @@ async function activateConnectorSession(
       : { kind: "activate", ...base };
   const attemptId = randomUUID();
   const offerClock =
-    Date.parse(input.offerExpiresAt) -
+    Date.parse(input.offer.expiresAt) -
     EXECUTION_HOST_SESSION_OFFER_TTL_MS -
     performance.now();
   const ready = signedSessionRequest(
@@ -325,8 +324,13 @@ async function activateConnectorSession(
     })
     .then((value) => {
       const active = activeShape.parse(value);
-      if (active.activeMode !== mode)
-        throw new Error("Session activation changed its transport");
+      if (active.activeMode !== mode || !validNegotiation(input.offer, active))
+        throw new ConnectorRequestError(409, "session_profile_mismatch", "activation");
+      log.info({
+        hostId: scope.hostId, generation: active.generation, mode,
+        wireVersion: active.negotiatedWireVersion, operationCount: active.effectiveOperations.length,
+        variants: workloadTokens.filter((token) => active.effectiveOperations.includes(token)),
+      }, "execution host profile activated");
       return active;
     });
   if (connection) {
@@ -589,8 +593,7 @@ async function pollWithUpgradeProbes(
           const delivery = await activateConnectorSession({
             ...input,
             mode: "wss",
-            offerId: offer.offerId,
-            offerExpiresAt: offer.expiresAt,
+            offer,
             previous: prior,
             connection,
           });
@@ -719,6 +722,16 @@ export async function runConnectorChannel(): Promise<void> {
           });
           if (state.paused) await reconcileStoppedAdmission({
             active, privateKey, directory, hostId: scope.hostId, origin: enrollment.origin, advertisedSlots: 0,
+            settleProject: (settlement) =>
+              executeWorkloadControl(
+                { operation: "settleProjectOperation", arguments: [settlement] },
+                stop.signal,
+                enrollment.hostKey,
+                enrollment.origin,
+                undefined,
+                undefined,
+                active.effectiveOperations,
+              ).catch(() => ({ status: 503, body: null })),
           }, stop.signal).catch((error: unknown) => {
             if (!stop.signal.aborted)
               log.warn({ hostId: scope.hostId, errorType: error instanceof Error ? error.name : "unknown" },
@@ -741,24 +754,20 @@ export async function runConnectorChannel(): Promise<void> {
           profile.bootId !== workload.bootId
         ))
           throw new ConnectorRequestError(409, "workload_store_conflict", "workload profile");
-        const supportedWireVersions = profile
-          ? artifactWireVersions.filter((version) => profile.supportedWireVersions.includes(version))
-          : artifactWireVersions;
-        if (!supportedWireVersions.length)
+        const common = profile
+          ? intersectWorkloadProfile(artifactExecutionProfile, profile)
+          : { supportedWireVersions: artifactWireVersions, operations: executionHostPollReadOperations };
+        if (!common) {
+          log.warn({ hostId: scope.hostId, versions: profile?.supportedWireVersions },
+            "workload has no compatible execution host wire version");
           throw new ConnectorRequestError(426, "workload_profile_incompatible", "workload profile");
+        }
+        const supportedWireVersions = common.supportedWireVersions;
         const capabilities = profile
-          ? [
-              ...artifactExecutionOperations.filter((operation) => profile.operations.includes(operation)),
-              ...(profile.operations.includes(PROTECTED_WORKSPACE_INPUTS) ? [PROTECTED_WORKSPACE_INPUTS] : []),
-              ...(profile.operations.includes(PROJECT_RUNNER_CHECK_CAPABILITY) ? [PROJECT_RUNNER_CHECK_CAPABILITY] : []),
-              ...(profile.operations.includes(facadeHttpsProbeCapability) ? [facadeHttpsProbeCapability] : []),
-              HTTPS_POLL_LEDGER_CAPABILITY,
-              HTTPS_POLL_EVENTS_CAPABILITY,
-              HTTPS_POLL_OBJECT_READ_CAPABILITY,
-              HTTPS_POLL_OBJECT_UPLOAD_CAPABILITY,
-              LOCAL_SLOT_CLAIMS_CAPABILITY,
-            ]
-          : executionHostPollReadOperations;
+          ? [...common.operations, ...Object.values(connectorCapabilities)]
+          : common.operations;
+        if (capabilities.length > MAX_HOST_OPERATIONS)
+          throw new ConnectorRequestError(409, "workload_profile_too_large", "workload profile");
         if (profile?.supervisor && profile.supervisor.buildId !== packageRelease?.buildId)
           log.info({ workloadBuildId: profile.supervisor.buildId, connectorBuildId: packageRelease?.buildId },
             "workload and connector builds negotiated a common wire version");
@@ -801,8 +810,13 @@ export async function runConnectorChannel(): Promise<void> {
               helloOfferDigest(mode, candidate),
             ),
           );
-          if (offer.mode !== mode)
-            throw new Error("Session offer changed its transport");
+          if (offer.mode !== mode ||
+              !candidate.supportedWireVersions.includes(offer.negotiatedWireVersion) ||
+              !validNegotiation({
+                negotiatedWireVersion: offer.negotiatedWireVersion,
+                effectiveOperations: effectiveExecutionHostOperations(mode, candidate.capabilities),
+              }, offer))
+            throw new ConnectorRequestError(409, "session_profile_mismatch", "offer");
           return offer;
         };
         let mode: ExecutionHostMode =
@@ -853,8 +867,7 @@ export async function runConnectorChannel(): Promise<void> {
           const delivery = await activateConnectorSession({
             ...activationContext,
             mode,
-            offerId: offer.offerId,
-            offerExpiresAt: offer.expiresAt,
+            offer,
             connection,
             previous: previousDelivery,
           });
@@ -929,6 +942,20 @@ export async function runConnectorChannel(): Promise<void> {
         if (isTerminalChannelError(error) || (!state.rotation && isCredentialRefusal(error))) {
           const reason = error instanceof ConnectorTlsError ? "tls_certificate_refused"
             : error instanceof ConnectorRequestError ? error.reason ?? "web_connection_refused" : "web_connection_refused";
+          log.error(
+            {
+              hostId: scope.hostId,
+              reason,
+              ...(error instanceof ConnectorRequestError
+                ? {
+                    status: error.status,
+                    operation: error.operation,
+                    errorReason: error.reason,
+                  }
+                : { errorType: error instanceof Error ? error.name : "unknown" }),
+            },
+            "connector channel refused; operator action required",
+          );
           await saveConnectorLeaseStatus(directory, {
             ...witness, connection: "refused", checkedAt: Date.now(), reason,
           });

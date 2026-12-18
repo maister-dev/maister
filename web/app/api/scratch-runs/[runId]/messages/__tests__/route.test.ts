@@ -1,3 +1,4 @@
+import { deterministicRuntimeObjectId } from "@/lib/execution-host/runtime-objects";
 import type { NextRequest } from "next/server";
 
 import { mkdtemp, rm } from "node:fs/promises";
@@ -66,7 +67,9 @@ type FakeDb = {
         for: (mode: string) => Promise<Record<string, unknown>[]>;
         limit: (count: number) => Promise<Record<string, unknown>[]>;
         orderBy: (...order: unknown[]) => {
+          for: (mode: string) => Promise<Record<string, unknown>[]>;
           limit: (count: number) => Promise<Record<string, unknown>[]>;
+          then: PromiseLike<Record<string, unknown>[]>["then"];
         };
         then: PromiseLike<Record<string, unknown>[]>["then"];
       };
@@ -80,6 +83,9 @@ type FakeDb = {
       where: (predicate: unknown) => Promise<void>;
     };
   };
+  delete: (table: unknown) => {
+    where: (predicate: unknown) => Promise<void>;
+  };
   transaction: <T>(fn: (tx: FakeDb) => Promise<T>) => Promise<T>;
 };
 
@@ -90,11 +96,17 @@ const state: {
   inserts: unknown[];
   updates: unknown[];
   runtimeRoot: string | null;
+  stagedItems: Array<Record<string, unknown>>;
+  stagedBytes: Map<string, Buffer>;
+  publicationLeases: Map<string, string>;
 } = {
   scratchStatus: "WaitingForUser",
   inserts: [],
   updates: [],
   runtimeRoot: null,
+  stagedItems: [],
+  stagedBytes: new Map(),
+  publicationLeases: new Map(),
 };
 const tableNameSymbol = Symbol.for("drizzle:Name");
 
@@ -119,6 +131,7 @@ const fakeDb: FakeDb = {
               projectId,
               createdByUserId: "user-1",
               status: "Running",
+              executionAssignmentId: `assignment-${runId}`,
             },
           ];
         }
@@ -183,7 +196,19 @@ const fakeDb: FakeDb = {
       const query = {
         for: async () => rows(),
         limit: limited,
-        orderBy: () => ({ limit: limited }),
+        orderBy: () => ({
+          for: async () => rows(),
+          limit: limited,
+          then: <TResult1 = Record<string, unknown>[], TResult2 = never>(
+            onfulfilled?:
+              | ((
+                  value: Record<string, unknown>[],
+                ) => TResult1 | PromiseLike<TResult1>)
+              | null,
+            onrejected?:
+              ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+          ) => rows().then(onfulfilled, onrejected),
+        }),
         then: <TResult1 = Record<string, unknown>[], TResult2 = never>(
           onfulfilled?:
             | ((
@@ -198,8 +223,23 @@ const fakeDb: FakeDb = {
       return { where: () => query };
     },
   }),
-  insert: () => ({
+  insert: (table: unknown) => ({
     values: async (values: unknown) => {
+      const name = tableName(table);
+
+      if (name === "scratch_turn_input_items" && Array.isArray(values)) {
+        state.stagedItems.push(...(values as Array<Record<string, unknown>>));
+        return;
+      }
+      if (name === "scratch_turn_input_bytes" && Array.isArray(values)) {
+        for (const row of values as Array<{ itemId: string; bytes: Buffer }>) {
+          state.stagedBytes.set(row.itemId, row.bytes);
+        }
+        return;
+      }
+      if (name === "scratch_turn_input_captures") {
+        return;
+      }
       state.inserts.push(values);
     },
   }),
@@ -214,6 +254,9 @@ const fakeDb: FakeDb = {
         }
       },
     }),
+  }),
+  delete: () => ({
+    where: async () => undefined,
   }),
   transaction: async <T>(fn: (tx: FakeDb) => Promise<T>) => fn(fakeDb),
 };
@@ -236,6 +279,96 @@ vi.mock("@/lib/scratch-runs/prompt-intent", async (importOriginal) => {
       )) satisfies typeof actual.freezeScratchPromptIntent,
   };
 });
+vi.mock("@/lib/scratch-runs/input-publication", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/scratch-runs/input-publication")
+    >();
+  return {
+    ...actual,
+    abandonScratchTurnInputCapture: vi.fn(async () => undefined),
+    assertScratchPublicationOwner: async (
+      _db: unknown,
+      captureId: string,
+      leaseToken: string,
+    ) => {
+      if (!leaseToken || state.publicationLeases.get(captureId) !== leaseToken)
+        throw new Error("Message commit must own the published capture");
+    },
+    publishScratchTurnInputCaptureById: vi.fn(
+      async (
+        _db: unknown,
+        captureId: string,
+        opts: {
+          leaseToken: string;
+          client?: {
+            reserveRuntimeObject: (p: Record<string, unknown>) => Promise<{
+              generation: number;
+              state: string;
+            }>;
+            uploadRuntimeObject: (
+              p: Record<string, unknown>,
+            ) => Promise<unknown>;
+          };
+        },
+      ) => {
+        state.publicationLeases.set(captureId, opts.leaseToken);
+        const items = state.stagedItems.filter(
+          (item) =>
+            item.captureId === captureId && item.kind === "uploaded_file",
+        );
+        const uploaded = [];
+
+        for (const item of items) {
+          const itemId = String(item.id);
+          const bytes = state.stagedBytes.get(itemId) ?? Buffer.alloc(0);
+          const sha256 = String(item.sha256);
+          const objectId = deterministicRuntimeObjectId({
+            runId,
+            sourceKey: `scratch-turn:${captureId}:${String(item.ordinal)}`,
+            sha256,
+          });
+
+          if (opts.client) {
+            await opts.client.reserveRuntimeObject({
+              objectId,
+              kind: "attachment",
+              logicalName: String(item.fileName),
+              mimeType: String(item.mimeType),
+              generation: 1,
+              retentionClass: "run",
+              sizeBytes: Number(item.byteSize),
+              sha256,
+            });
+            await opts.client.uploadRuntimeObject({
+              objectId,
+              generation: 1,
+              sha256,
+              sizeBytes: Number(item.byteSize),
+              bytes,
+            });
+          }
+
+          uploaded.push({
+            itemId,
+            ordinal: Number(item.ordinal),
+            objectId,
+            generation: 1,
+            fileName: String(item.fileName),
+            label: (item.label as string | null) ?? null,
+            mimeType: String(item.mimeType),
+            byteSize: Number(item.byteSize),
+            sha256,
+            sourceProvenance: (item.sourceProvenance ?? null) as never,
+          });
+        }
+
+        return { outcome: "published" as const, captureId, runId, uploaded };
+      },
+    ),
+  };
+});
+
 vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
 
 // M42 (ADR-114): the scratch service reads runner identity + writes the resume
@@ -315,6 +448,9 @@ beforeEach(async () => {
   state.scratchStatus = "WaitingForUser";
   state.inserts = [];
   state.updates = [];
+  state.stagedItems = [];
+  state.stagedBytes = new Map();
+  state.publicationLeases.clear();
   state.runtimeRoot = await mkdtemp(
     path.join(tmpdir(), "maister-scratch-message-"),
   );
@@ -342,7 +478,10 @@ afterEach(async () => {
 function request(content = "Continue"): NextRequest {
   return new Request("http://x/api/scratch-runs/run/messages", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      origin: "http://x",
+    },
     body: JSON.stringify({ content, attachments: [] }),
   }) as NextRequest;
 }
@@ -403,6 +542,49 @@ describe("POST /api/scratch-runs/[runId]/messages", () => {
         prompt: "Continue please",
       }),
     );
+  });
+
+  it("accepts file_path as the only follow-up input and sends the reference to the supervisor", async () => {
+    const response = await POST(
+      new Request("http://x/api/scratch-runs/run/messages", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://x",
+        },
+        body: JSON.stringify({
+          content: "",
+          attachments: [{ kind: "file_path", value: "README.md" }],
+        }),
+      }) as NextRequest,
+      ctx(),
+    );
+
+    expect(response.status, await response.clone().text()).toBe(202);
+    expect(mocks.sendScratchPromptAndProjectEvents).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contentBlocks: [
+          expect.objectContaining({ type: "resource_link", name: "README.md" }),
+        ],
+      }),
+    );
+  });
+
+  it("refuses an empty follow-up containing only history metadata", async () => {
+    const response = await POST(
+      multipartRequest({
+        content: " ",
+        attachments: [
+          { kind: "text_note", value: "note" },
+          { kind: "issue_url", value: "https://example.test" },
+        ],
+      }),
+      ctx(),
+    );
+
+    expect(response.status).toBe(400);
+    expect(state.inserts).toHaveLength(0);
+    expect(mocks.sendScratchPromptAndProjectEvents).not.toHaveBeenCalled();
   });
 
   it("accepts multipart messages with mixed metadata and uploaded files", async () => {
@@ -537,5 +719,24 @@ describe("POST /api/scratch-runs/[runId]/messages", () => {
     expect(state.updates).not.toContainEqual(
       expect.objectContaining({ dialogStatus: "Crashed" }),
     );
+  });
+
+  it("rejects JSON requests without Origin with 403 launch_interactive_origin_required", async () => {
+    const res = await POST(
+      new Request("http://x/api/scratch-runs/run/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ content: "Continue", attachments: [] }),
+      }) as NextRequest,
+      ctx(),
+    );
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+    expect(state.inserts).toHaveLength(0);
+    expect(mocks.sendScratchPromptAndProjectEvents).not.toHaveBeenCalled();
   });
 });

@@ -1,8 +1,15 @@
+import type {
+  RecoveryCheckpointPayload,
+  RecoveryRestorePayload,
+} from "./workspace-recovery.ts";
 import { createHash } from "node:crypto";
 
-import { canonicalCommandJson } from "./command-json";
-import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
-import { branchNameViolation } from "./git-branch";
+import { canonicalCommandJson } from "./command-json.ts";
+import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address.ts";
+import { branchNameViolation } from "./git-branch.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
+
+export const WORKSPACE_COMMAND_SCHEMA = "maister.workspace.command.request.v1";
 
 export type WorkspacePrepareInput =
   | Readonly<{
@@ -68,11 +75,17 @@ export type WorkspaceGitReview = Readonly<{
   patch: string;
   files: WorkspaceGitReviewFile[];
 }>;
+export type WorkspaceMediaEvidence = Readonly<{
+  generation: number;
+  object: WorkspaceInputObject;
+  baseCommit: string;
+  sourceWitness: string;
+}>;
 export type WorkspaceChangeSummaryQuery = Readonly<{
   generation: number;
   base?: string;
   checkpointId?: string;
-  fingerprint?: "review";
+  fingerprint?: "review" | "restart" | "current";
 }>;
 export type WorkspaceChangeSummary = Readonly<{
   handle: string;
@@ -81,7 +94,14 @@ export type WorkspaceChangeSummary = Readonly<{
   baseCommit: string;
   checkpointId?: string;
   sha256?: string;
+  restart?: WorkspaceRestartState;
   files: WorkspaceGitReviewFile[];
+}>;
+export type WorkspaceRestartState = Readonly<{
+  checkpointHead: string;
+  head: string;
+  tree: string;
+  indexDigest: string;
 }>;
 export type WorkspaceReviewFingerprint = Readonly<{
   generation: number;
@@ -155,6 +175,18 @@ export type WorkspaceWorkloadKind = (typeof WORKSPACE_WORKLOAD_KINDS)[number];
 export const WORKSPACE_ANSWER_ALIAS = /^[A-Z][A-Z0-9_]{0,31}$/u;
 export const WORKSPACE_MAX_ANSWER_FILES = 8;
 export type WorkspaceAnswerFile = WorkspaceInputObject & Readonly<{ alias: string }>;
+// A receipt has sixteen slots including stdout, stderr and optional structured JSON.
+export const WORKSPACE_MAX_ARTIFACTS = 13;
+export type WorkspaceArtifact = Readonly<{ id: string; path: string }>;
+
+export function workspaceArtifactKey({ id, path }: WorkspaceArtifact): string {
+  return workspaceEvidenceDigest([id, path]);
+}
+
+export function workspaceArtifactName(commandId: string, key: string): string {
+  return "workload-artifact-" + workspaceEvidenceDigest([commandId, key]);
+}
+
 export type WorkspaceWorkloadDeclaration = Readonly<{
   id: string;
   workload: WorkspaceWorkloadKind;
@@ -164,6 +196,7 @@ export type WorkspaceWorkloadDeclaration = Readonly<{
   flowAssets?: true;
   flowSetup?: string;
   answerAliases?: readonly string[];
+  artifacts?: readonly WorkspaceArtifact[];
 }>;
 export type WorkspaceWorkloadRequest = Readonly<{
   workspaceProtocol: 1;
@@ -177,6 +210,7 @@ export type WorkspaceWorkloadRequest = Readonly<{
     inputDigest: string;
     templateContext?: WorkspaceInputObject;
     answerFiles?: readonly WorkspaceAnswerFile[];
+    artifactKeys?: readonly string[];
   }>;
 }>;
 export type WorkspaceWorkloadResult = Readonly<{
@@ -207,13 +241,13 @@ export type WorkspaceCheckpointRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.checkpoint"; issuedAt: string }>;
   owner: WorkspaceAssignmentOwner;
-  payload: Readonly<{ generation: number }>;
+  payload: Readonly<RecoveryCheckpointPayload>;
 }>;
 export type WorkspaceRestoreRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.restore"; issuedAt: string }>;
   owner: WorkspaceAssignmentOwner;
-  payload: Readonly<{ generation: number; checkpointId: string; policy?: "fresh-attempt" }>;
+  payload: Readonly<RecoveryRestorePayload>;
 }>;
 export type WorkspaceGitCheckpointResult = Readonly<{
   generation: number;
@@ -294,6 +328,8 @@ export type WorkspacePublishRequest = Readonly<{
   payload: Readonly<{
     generation: number;
     expected: CheckoutExpectation;
+    reviewDigest?: string;
+    grantRevision?: string;
     publication: "push" | "promote" | "openPullRequest";
     integration?: "merge" | "rebase";
     pullRequest?: Readonly<{
@@ -322,6 +358,12 @@ export type WorkspacePublicationTarget = Readonly<{
   targetRef: string;
   priorTarget: string | null;
 }>;
+export type WorkspacePublicationEvidence = Readonly<{
+  workspaceHead: string;
+  reviewDigest: string;
+  observationRevision: string;
+}>;
+export type WorkspacePublicationObservation = WorkspacePublicationTarget & WorkspacePublicationEvidence;
 export type WorkspacePullRequestQuery = Readonly<{
   generation: number;
   remoteId: string;
@@ -329,33 +371,55 @@ export type WorkspacePullRequestQuery = Readonly<{
   url: string;
   baseRef: string;
 }>;
-export type WorkspacePullRequestStatus = WorkspacePullRequestQuery & Readonly<{
-  state: "open" | "closed" | "merged";
-  prHead: string;
-  workspaceHead: string;
-}>;
+export type WorkspacePullRequestStatus = WorkspacePullRequestQuery &
+  WorkspacePublicationEvidence &
+  Readonly<{
+    state: "open" | "closed" | "merged";
+    prHead: string;
+    hasConflicts?: boolean | null;
+    mergedAt?: string | null;
+    mergeCommitSha?: string | null;
+  }>;
+export type WorkspaceDisposition =
+  "archive" | "clean_verified" | "empty_verified";
 export type WorkspacePreserveRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.preserve"; issuedAt: string }>;
   owner: WorkspaceOperationOwner;
-  payload: Readonly<{ generation: number; disposition: "archive"; quiescenceId: string }>;
+  payload: Readonly<{ generation: number; disposition: WorkspaceDisposition; quiescenceId: string }>;
 }>;
 export type WorkspaceReleaseRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.release"; issuedAt: string }>;
   owner: WorkspaceOperationOwner;
-  payload: Readonly<{ generation: number; dispositionId: string; quiescenceId: string }>;
+  payload: Readonly<{
+    generation: number; dispositionId: string; quiescenceId: string;
+    disposition: WorkspaceDisposition; proof: string;
+  }>;
 }>;
-export type WorkspacePreserveResult = Readonly<{
-  generation: number;
-  dispositionId: string;
-  retainedCommit: string;
-}>;
-export type WorkspaceReleaseResult = Readonly<{
+export type DispositionWitness = Readonly<{
   handle: string;
   generation: number;
+  claimId: string;
+  fence: number;
+  quiescenceId: string;
   dispositionId: string;
 }>;
+export type PreservationEvidence =
+  | Readonly<{ disposition: "archive"; retainedCommit: string; retainedRef: string }>
+  | Readonly<{ disposition: "clean_verified"; baseline: string }>
+  | Readonly<{ disposition: "empty_verified"; empty: true }>;
+export type WorkspacePreserveResult = DispositionWitness & PreservationEvidence & Readonly<{ proof: string }>;
+export type WorkspaceReleaseResult = DispositionWitness & Readonly<{
+  disposition: WorkspaceDisposition;
+  proof: string;
+  removed: true;
+  gitRegistration: "removed" | "never_registered";
+}>;
+
+export function isWorkspaceDisposition(value: unknown): value is WorkspaceDisposition {
+  return value === "archive" || value === "clean_verified" || value === "empty_verified";
+}
 
 export type WorkspaceRecord = Readonly<{
   handle: string;
@@ -584,6 +648,87 @@ export function workspaceTerminalOutcome(
   if (receipt.phase === "rejected") return { refusal: receipt.refusal };
 
   return { condition: receipt.condition };
+}
+
+function exactPayload(value: Record<string, unknown>, required: string[], optional: string[]): boolean {
+  return required.every((key) => Object.hasOwn(value, key)) &&
+    Object.keys(value).every((key) => required.includes(key) || optional.includes(key));
+}
+
+function isRetainedTarget(target: Record<string, unknown>): boolean {
+  return typeof target.targetRef === "string" && isWorkspaceSourceRef(target.targetRef) &&
+    (target.priorTarget === null || matches(target.priorTarget, GIT_OBJECT_ID));
+}
+
+function isRetainedSync(payload: Record<string, unknown>): boolean {
+  const { publish, resolver, strategy, onConflict } = payload;
+  if (!exactPayload(payload, ["generation", "expected", "strategy"], ["publish", "resolver", "onConflict"]) ||
+      !(strategy === "fastForward" || strategy === "merge" || strategy === "rebase") ||
+      !(onConflict === undefined || onConflict === "report" || onConflict === "prepareResolver") ||
+      (publish !== undefined && (!exactRecord(publish, ["targetRef", "priorTarget"]) || !isRetainedTarget(publish))))
+    return false;
+  if (resolver === undefined) return isWorkspaceSyncConflictPolicyValid({ strategy, onConflict });
+  if (!exactRecord(resolver, ["commandId", "action"]) || !matches(resolver.commandId, UUID) ||
+      !(resolver.action === "verify" || resolver.action === "abort")) return false;
+  return isWorkspaceSyncConflictPolicyValid({
+    strategy, onConflict, resolver: { commandId: resolver.commandId, action: resolver.action },
+  });
+}
+
+function isRetainedPublication(payload: Record<string, unknown>, expected: Record<string, unknown>): boolean {
+  const { pullRequest, publication, integration } = payload;
+  if (
+    !exactPayload(
+      payload,
+      ["generation", "expected", "publication"],
+      ["pullRequest", "integration", "reviewDigest", "grantRevision"],
+    )
+  )
+    return false;
+  if ("reviewDigest" in payload && !matches(payload.reviewDigest, DIGEST))
+    return false;
+  if (
+    "grantRevision" in payload &&
+    (!matches(payload.grantRevision, /^[1-9][0-9]{0,18}$/) ||
+      !payload.reviewDigest)
+  )
+    return false;
+  if (publication === "openPullRequest")
+    return integration === undefined && exactRecord(pullRequest, ["baseRef", "baseCommit", "title", "body", "draft"]) &&
+      typeof pullRequest.baseRef === "string" && isWorkspaceSourceRef(pullRequest.baseRef) &&
+      pullRequest.baseRef !== expected.targetRef && matches(pullRequest.baseCommit, GIT_OBJECT_ID) &&
+      typeof pullRequest.title === "string" && pullRequest.title.length > 0 && pullRequest.title.length <= 256 &&
+      typeof pullRequest.body === "string" && pullRequest.body.length <= 32_768 && typeof pullRequest.draft === "boolean";
+  return (publication === "push" || publication === "promote") && pullRequest === undefined &&
+    (integration === undefined || (publication === "promote" && expected.priorTarget !== null &&
+      (integration === "merge" || integration === "rebase")));
+}
+
+/** Independent retained owners cannot be represented by a session assignment. */
+export function isWorkspaceRetainedRequest(input: unknown): input is WorkspaceRetainedRequest {
+  if (!exactRecord(input, ["workspaceProtocol", "command", "owner", "payload"]) ||
+      input.workspaceProtocol !== 1 || !isWorkspaceOperationOwner(input.owner) ||
+      !exactRecord(input.command, ["id", "kind", "issuedAt"]) ||
+      !matches(input.command.id, UUID) || !matches(input.command.issuedAt, UTC_INSTANT) ||
+      input.command.issuedAt.length > 35 || !Number.isFinite(Date.parse(input.command.issuedAt)) ||
+      !input.payload || typeof input.payload !== "object" || Array.isArray(input.payload))
+    return false;
+  const payload = input.payload as Record<string, unknown>;
+  if (payload.generation !== input.owner.workspaceGeneration) return false;
+  const { kind } = input.command;
+  if (kind === "workspace.preserve")
+    return exactRecord(payload, ["generation", "disposition", "quiescenceId"]) &&
+      isWorkspaceDisposition(payload.disposition) && matches(payload.quiescenceId, RUN_ID);
+  if (kind === "workspace.release")
+    return exactRecord(payload, ["generation", "dispositionId", "quiescenceId", "disposition", "proof"]) &&
+      isWorkspaceDisposition(payload.disposition) && matches(payload.proof, DIGEST) &&
+      matches(payload.dispositionId, UUID) && matches(payload.quiescenceId, RUN_ID);
+  const { expected } = payload;
+  if (!exactRecord(expected, ["head", "remoteId", "targetRef", "priorTarget"]) ||
+      !matches(expected.head, GIT_OBJECT_ID) || !matches(expected.remoteId, RUN_ID) || !isRetainedTarget(expected))
+    return false;
+  if (kind === "workspace.sync") return isRetainedSync(payload);
+  return kind === "workspace.publish" && isRetainedPublication(payload, expected);
 }
 
 export function isWorkspaceOperationOwner(

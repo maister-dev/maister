@@ -756,6 +756,7 @@ See [the governing contract](waits.md).
 ## Linked artifacts
 
 - [Stage D placement](execution-host-placement.md) describes the ordinary task reservation while source is pending, the provisional host debit, and its transfer to the Run assignment under the scheduler lock. Global Flow and agent limits still apply to the placement transaction.
+- [Scratch input delivery](scratch-input-delivery.md) and [ADR-245](../decisions/adr-245.md) describe explicit C1 `scratch_create` promotion (EPQ-safe `runs` + `execution_assignments` lock, `workspacePreparationReadySql`, `pre_create_deadline_at > clock_timestamp()`, and refusing `run_kind = 'scratch'` in `tryStartRun`).
 
 - Spec: [`../../.ai-factory/specs/feature-m24-scheduler-service.md`](../../.ai-factory/specs/feature-m24-scheduler-service.md).
 - API: [`../api/web.openapi.yaml`](../api/web.openapi.yaml).

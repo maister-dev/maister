@@ -1,3 +1,4 @@
+import { localSnapshot } from "../store";
 import { randomUUID } from "node:crypto";
 import {
   chmod,
@@ -345,11 +346,11 @@ it("IT-CPC-08/09: lost final receipt reconciles the published ancestor after arc
     };
 
     await insertConfigReview(database.db, poison, {
-      ...original.snapshot,
+      ...localSnapshot(original),
       projectId: unavailableProject,
       registeredRepoPath: unavailableRepo,
       repository: {
-        ...original.snapshot.repository,
+        ...localSnapshot(original).repository,
         repoPath: unavailableRepo,
         commonDirectory: `${unavailableRepo}/.git`,
       },
@@ -604,7 +605,7 @@ it("IT-CPC-10: signalled Git after a private commit retains the same SHA for rec
   });
   if (!interrupted) throw new Error("Missing interrupted fixture operation");
   const sha = (
-    await git(join(interrupted.snapshot.contentDirectory, "worktree"), [
+    await git(join(localSnapshot(interrupted).contentDirectory, "worktree"), [
       "rev-parse",
       "HEAD",
     ])
@@ -628,7 +629,7 @@ it("IT-CPC-10: private cleanup retains unknown output, retries partial removal, 
     identity,
     authorized,
   );
-  const unexpected = join(receipt.snapshot.contentDirectory, "operator-note");
+  const unexpected = join(localSnapshot(receipt).contentDirectory, "operator-note");
 
   await writeFile(unexpected, "preserve this evidence\n");
   await cleanupConfigOperation(database.db, receipt, authorized);
@@ -640,7 +641,7 @@ it("IT-CPC-10: private cleanup retains unknown output, retries partial removal, 
   expect(await readFile(unexpected, "utf8")).toBe("preserve this evidence\n");
   await unlink(unexpected);
   // A previous cleanup can have removed a verified file before an I/O failure.
-  await unlink(join(receipt.snapshot.contentDirectory, "after"));
+  await unlink(join(localSnapshot(receipt).contentDirectory, "after"));
   await cleanupConfigOperation(database.db, receipt, authorized);
   expect(await findConfigOperation(database.db, identity)).toMatchObject({
     state: "committed",
@@ -648,7 +649,7 @@ it("IT-CPC-10: private cleanup retains unknown output, retries partial removal, 
     cleanupReason: null,
   });
   await expect(
-    readFile(join(receipt.snapshot.contentDirectory, "operation.json")),
+    readFile(join(localSnapshot(receipt).contentDirectory, "operation.json")),
   ).rejects.toMatchObject({ code: "ENOENT" });
   expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(
     receipt.committedSha,
@@ -681,7 +682,7 @@ it("IT-CPC-10: private cleanup retains unknown output, retries partial removal, 
   // The copied row cannot authorize removal of the original operation's directory.
   expect(
     await readFile(
-      join(preview.snapshot.contentDirectory, "operation.json"),
+      join(localSnapshot(preview).contentDirectory, "operation.json"),
       "utf8",
     ),
   ).toContain(expiredId);
@@ -711,7 +712,7 @@ it("IT-CPC-10: expiry removes only an unused owned review and cannot publish it"
     cleanupState: "complete",
   });
   await expect(
-    readFile(join(reviewed.snapshot.contentDirectory, "operation.json")),
+    readFile(join(localSnapshot(reviewed).contentDirectory, "operation.json")),
   ).rejects.toMatchObject({ code: "ENOENT" });
   expect(
     await confirmProjectConfiguration(database.db, identity, authorized),

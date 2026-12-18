@@ -1,10 +1,13 @@
 import "server-only";
 
+import type { FlowDriverClaim } from "./driver-claim";
 import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import type { ProductPublisher } from "@/lib/product-workspace/artifact-publication";
 
 import { and, eq } from "drizzle-orm";
 
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { assertFlowDriverClaim } from "./driver-claim";
 import { nodeAttempts } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { getActiveAssignment } from "@/lib/execution-host/assignments";
@@ -19,7 +22,7 @@ type VisualOutput = Readonly<{
   id: string;
   path: string;
   signal?: AbortSignal;
-  assertDriver?: (tx: ExecutionDbTransaction) => Promise<void>;
+  driverClaim?: FlowDriverClaim;
 }>;
 
 export async function retainAddressedVisualOutput(db: Db, output: VisualOutput) {
@@ -27,7 +30,7 @@ export async function retainAddressedVisualOutput(db: Db, output: VisualOutput) 
   const assignment = await getActiveAssignment(db, runId);
   if (!assignment) throw new MaisterError("CONFLICT", "Visual output assignment is unavailable");
   const authorize = async (tx: ExecutionDbTransaction): Promise<void> => {
-    await output.assertDriver?.(tx);
+    if (output.driverClaim) await assertFlowDriverClaim(tx, output.driverClaim);
     const [attempt] = await tx.select({ id: nodeAttempts.id }).from(nodeAttempts)
       .where(and(eq(nodeAttempts.id, nodeAttemptId), eq(nodeAttempts.runId, runId), eq(nodeAttempts.status, "Running")))
       .for("share");
@@ -36,7 +39,12 @@ export async function retainAddressedVisualOutput(db: Db, output: VisualOutput) 
       throw new MaisterError("CONFLICT", "Visual output attempt changed", { details: { reason: "stale_witness" } });
     await assertWorkspaceRunAuthority(tx, runId);
   };
+  const claim = output.driverClaim;
   const publisher: ProductPublisher = {
+    ...(claim?.scope === "assignment" && { producerAuthority: {
+      kind: "driver", tokenDigest: workspaceEvidenceDigest(claim.token),
+      ...(claim.specialistOwnerEpoch !== undefined && { specialistOwnerEpoch: claim.specialistOwnerEpoch }),
+    } }),
     runId, turnId: nodeAttemptId, assignmentId: assignment.id, assignmentEpoch: assignment.epoch, recheck: authorize,
   };
   const deadline = AbortSignal.timeout(10_000);

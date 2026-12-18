@@ -504,7 +504,14 @@ export async function runPass2(db: Db): Promise<number> {
       if (updated[0].runKind === "scratch")
         await tx
           .update(scratchRuns)
-          .set({ dialogStatus: "Abandoned", updatedAt: new Date() })
+          .set({
+            dialogStatus: "Abandoned",
+            preCreateStage: sql`CASE WHEN ${scratchRuns.preCreateStage} IN ('pending_workspace', 'pending_inputs', 'ready_for_create', 'claimed_for_create') THEN 'blocked' ELSE ${scratchRuns.preCreateStage} END`,
+            preCreateLeaseToken: null,
+            preCreateLeaseExpiresAt: null,
+            preCreateNextAttemptAt: null,
+            updatedAt: new Date(),
+          })
           .where(eq(scratchRuns.runId, row.id));
 
       // M8 T12: mark any open hitl_requests row for this run with

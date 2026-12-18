@@ -95,6 +95,7 @@ vi.mock("@/lib/authz", () => ({
     role: "admin",
   })),
   requireProjectAction: vi.fn(async () => undefined),
+  requireProjectActionForUser: vi.fn(async () => undefined),
 }));
 
 type Service = typeof import("@/lib/scratch-runs/service");
@@ -700,7 +701,10 @@ describe("scratch re-drive — the agent continuation worker's scratch arm (ADR-
     const response = await recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          origin: "http://localhost",
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ prompt: "continue after the death" }),
       }),
       { params: Promise.resolve({ runId }) },

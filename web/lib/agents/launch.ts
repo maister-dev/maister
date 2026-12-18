@@ -1,3 +1,5 @@
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
@@ -380,7 +382,11 @@ import {
   resolveProjectEventChainDepth,
 } from "@/lib/agents/chain-depth";
 import { maxAgentChainDepth } from "@/lib/instance-config";
-import { admitDelegatedChild } from "@/lib/orchestrator/admission";
+import { draftRoundIdentity } from "@/lib/execution-host/consensus-command-admission";
+import {
+  admitDelegatedChild,
+  lockDelegationParent,
+} from "@/lib/orchestrator/admission";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import {
   permissionsFromSnapshot,
@@ -421,6 +427,7 @@ import {
 } from "@/lib/execution-host/selected-endpoint";
 import { captureAddressedAgentPackages } from "@/lib/execution-host/workspace-input-capture";
 import { taskAgentPackageContentDigest } from "@/lib/tasks/launch-agent-resolution";
+import { assertLocalContextSources } from "@/lib/context-mounts/service";
 import { captureAddressedAgentContexts } from "@/lib/context-mounts/addressed-capture";
 import {
   observeSelectedWorkspaceRevision,
@@ -428,10 +435,15 @@ import {
   reserveHostWorkspace,
   usesHostWorkspacePreparation,
 } from "@/lib/execution-host/workspace-preparation";
+import {
+  lockDraftSource,
+  readDraftSource,
+} from "@/lib/execution-host/consensus-draft-workspace";
 import { assertBoundTaskLaunchHost } from "@/lib/execution-host/project-preference";
 import { hostForSelection, resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import {
+  assertChildPlacement,
   assertInteractiveProjectPlacement,
   effectiveTaskLaunchHostId,
   interactiveProjectPlacementPolicy,
@@ -815,7 +827,12 @@ export async function resolveRunnerForAgent(
     );
   }
 
-  const runners = catalog ?? (await _db.select().from(platformAcpRunners)).map(runnerCatalogEntry);
+  const runners =
+    catalog ??
+    (ctx.project.sourceKind === "remote" &&
+    ctx.effective.parsed.kind === "code_delivery"
+      ? await loadAddressedRunnerCatalog(_db)
+      : (await _db.select().from(platformAcpRunners)).map(runnerCatalogEntry));
 
   return resolveAgentRunner({
     launchOverrideRunnerId,
@@ -901,6 +918,7 @@ export function resolveAgentContextExecutionPolicy(
 
 export async function resolveAgentLaunchRuntime(
   input: LaunchAgentRunInput,
+  catalog?: readonly RunnerCatalogEntry[],
 ): Promise<AgentLaunchRuntime> {
   const _db = input.db ?? getDb();
   const ctx = await loadAgentContext(_db, input);
@@ -910,6 +928,7 @@ export async function resolveAgentLaunchRuntime(
     ctx,
     input.launchOverrideRunnerId,
     workspace,
+    catalog,
   );
 
   return { ...ctx, resolution };
@@ -942,7 +961,7 @@ export async function resolveWorkspaceRefCommittish(
     projectId: string;
     workspaceRef: string;
     taskQualificationSnapshot?: TaskQualificationLaunchSnapshot | null;
-    repoPath: string;
+    repoPath: string | null;
     observeRevision?: (ref: string) => Promise<string>;
     trigger: {
       source: AgentTriggerSource;
@@ -1031,7 +1050,10 @@ export async function resolveWorkspaceRefCommittish(
     {
       db: _db as ExecutionDb,
       projectId: args.projectId,
-      repoPath: args.repoPath,
+      repoPath: requireLocalProjectPath(
+        args.repoPath,
+        "agents/resolve-workspace-ref",
+      ),
       viewerUserId: null,
     },
     ref,
@@ -1477,11 +1499,14 @@ export async function launchAcceptedTaskAgentRun(
 /** A consensus node lends one immutable participant turn, never authority for a new root task launch. */
 export async function launchConsensusDraftAgentRun(
   input: LaunchAgentRunInput,
-  admission: ConsensusDraftAdmission,
+  admission: ConsensusDraftAdmission | null,
   childDispatchDb: Db,
 ): Promise<AllocatedAgentRunResult> {
-  assertPreparedConsensusDraftAdmission(admission);
+  if (admission) assertPreparedConsensusDraftAdmission(admission);
   if (
+    (input.taskId != null) !== (admission !== null) ||
+    !input.parentRunId ||
+    !input.rootRunId ||
     input.trigger.source !== "flow" ||
     input.workspace !== "repo_read" ||
     input.persistent ||
@@ -1497,19 +1522,20 @@ export async function launchConsensusDraftAgentRun(
     );
   const db = input.db ?? getDb();
 
-  await assertConsensusDraftAdmission(db, admission.snapshot, {
-    projectId: input.projectId,
-    taskId: input.taskId ?? null,
-    parentRunId: input.parentRunId ?? null,
-    rootRunId: input.rootRunId ?? null,
-    agentId: input.agentId,
-    triggerPayload: input.trigger.payload ?? null,
-  });
+  if (admission)
+    await assertConsensusDraftAdmission(db, admission.snapshot, {
+      projectId: input.projectId,
+      taskId: input.taskId ?? null,
+      parentRunId: input.parentRunId ?? null,
+      rootRunId: input.rootRunId ?? null,
+      agentId: input.agentId,
+      triggerPayload: input.trigger.payload ?? null,
+    });
 
   return launchAgentRunWithAdmission({
     ...input,
     db,
-    consensusAdmission: admission,
+    consensusAdmission: admission ?? undefined,
     consensusDispatchDb: childDispatchDb,
   });
 }
@@ -1722,11 +1748,15 @@ async function launchAgentRunWithAdmission(
       scratchAutomationTriggerRunId(input.trigger.payload),
     );
 
+  if (ctx.effective.parsed.kind === "operational") {
+    requireLocalProjectPath(ctx.project.repoPath, "agents/launch:operational");
+  }
+
   // M39 (ADR-106): branch on the flow_ref discriminant BEFORE the standalone
   // routing — an agent that declares a same-package flow drives that flow
   // (run_kind='flow', persona on every ai_coding node), not a standalone session.
   if (ctx.effective.parsed.flow) {
-    if (input.consensusAdmission)
+    if (input.consensusDispatchDb)
       throw new MaisterError(
         "PRECONDITION",
         "Consensus drafts require a standalone agent participant",
@@ -1737,21 +1767,57 @@ async function launchAgentRunWithAdmission(
   }
 
   const hostDb = _db as unknown as ExecutionDb;
-  const isShared = input.workspaceMode === "shared" && input.rootRunId != null;
+  const participant = input.consensusDispatchDb
+    ? consensusDraftPayload({ triggerPayload: input.trigger.payload })
+    : null;
+  if (input.consensusDispatchDb && participant?.participantKind !== "agent")
+    throw new MaisterError(
+      "PRECONDITION",
+      "Consensus agent participant identity is required",
+    );
+  const draftIdentity =
+    participant && input.parentRunId && input.rootRunId
+      ? {
+          projectId: input.projectId,
+          parentRunId: input.parentRunId,
+          rootRunId: input.rootRunId,
+          taskId: input.taskId ?? null,
+          nodeId: participant.nodeId,
+          participantId: participant.participantId,
+          nodeAttemptId: participant.nodeAttemptId,
+        }
+      : null;
+  const draftSource = draftIdentity
+    ? await readDraftSource(hostDb, draftIdentity)
+    : null;
+  const isShared =
+    input.workspaceMode === "shared" &&
+    input.rootRunId != null &&
+    (input.workspace ?? ctx.effective.parsed.workspace) === "worktree";
   const sharedRoot =
     isShared && input.rootRunId
       ? await readAddressedSharedRoot(hostDb, input.rootRunId)
       : null;
   // Only standalone manual launches opt into automatic placement. A pinned outbound
   // host, including an inherited workspace owner, always needs admission evidence.
-  const allowAutoPlacement = input.trigger.source === "manual" && !input.taskId &&
-    !input.parentRunId && input.workspaceMode !== "shared" && !input.retryClaim && !input.consensusAdmission;
-  const placementPolicy = !acceptedExecution && ctx.effective.parsed.kind === "code_delivery"
-    ? await interactiveProjectPlacementPolicy(hostDb, {
-      ...ctx.project,
-      defaultExecutionHostId: sharedRoot?.executionHostId ?? ctx.project.defaultExecutionHostId,
-      executionHostAutoPlacement: allowAutoPlacement && ctx.project.executionHostAutoPlacement,
-    }) : null;
+  const allowAutoPlacement =
+    input.trigger.source === "manual" &&
+    !input.taskId &&
+    !input.parentRunId &&
+    input.workspaceMode !== "shared" &&
+    !input.consensusAdmission;
+  const placementPolicy =
+    !draftSource &&
+    !acceptedExecution &&
+    ctx.effective.parsed.kind === "code_delivery"
+      ? await interactiveProjectPlacementPolicy(hostDb, {
+          ...ctx.project,
+          defaultExecutionHostId:
+            sharedRoot?.executionHostId ?? ctx.project.defaultExecutionHostId,
+          executionHostAutoPlacement:
+            allowAutoPlacement && ctx.project.executionHostAutoPlacement,
+        })
+      : null;
   const currentResolution =
     acceptedExecution?.runtime.resolution ??
     (await resolveRunnerForAgent(
@@ -1759,7 +1825,9 @@ async function launchAgentRunWithAdmission(
       ctx,
       input.launchOverrideRunnerId,
       input.workspace ?? ctx.effective.parsed.workspace,
-      placementPolicy ? await loadAddressedRunnerCatalog(hostDb) : undefined,
+      placementPolicy || draftSource?.host.kind === "outbound"
+        ? await loadAddressedRunnerCatalog(hostDb)
+        : undefined,
     ));
 
   const resolution: RunnerResolution = retryIntent
@@ -1828,6 +1896,7 @@ async function launchAgentRunWithAdmission(
           taskId: input.taskId,
         })
       : null);
+  const localRepoPath = () => requireLocalProjectPath(ctx.project.repoPath, "agents/launch");
   let taskQualificationSnapshot: TaskQualificationLaunchSnapshot | null = null;
 
   if (ctx.effective.parsed.taskQualification) {
@@ -1844,7 +1913,7 @@ async function launchAgentRunWithAdmission(
         input.taskId,
       );
       const currentSha = await resolveBaseCommit({
-        projectRepoPath: ctx.project.repoPath,
+        projectRepoPath: localRepoPath(),
         baseRef: qualificationInput.target,
       });
       const frozenSha =
@@ -1937,13 +2006,29 @@ async function launchAgentRunWithAdmission(
 
   const runnerIds = [resolution.runnerId];
   const workspaceDemand = { agentId: input.agentId, readOnlyCheckout: workspace === "repo_read" };
-  const interactivePlacement = placementPolicy
-    ? await prepareInteractiveProjectPlacement(hostDb, ctx.project, runnerIds, placementPolicy, workspaceDemand) : null;
+  // A delegated writer queues on the root owner. Charging it before the
+  // parent can park would deadlock a one-slot supervisor.
+  const inheritedPlacement = sharedRoot && !acceptedExecution;
+  const interactivePlacement =
+    placementPolicy && !inheritedPlacement
+      ? await prepareInteractiveProjectPlacement(
+          hostDb,
+          ctx.project,
+          runnerIds,
+          placementPolicy,
+          workspaceDemand,
+        )
+      : null;
   const selectedHostId =
+    draftSource?.host.id ??
     sharedRoot?.executionHostId ??
     (acceptedExecution
       ? effectiveTaskLaunchHostId(acceptedExecution.intent)
       : interactivePlacement?.hostId ?? ctx.project.defaultExecutionHostId);
+  if (ctx.project.sourceKind === "remote" && !selectedHostId)
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The project has no selected supervisor", {
+      details: { reason: "project_binding_required" },
+    });
   const selectedHost = selectedHostId
     ? await hostForSelection(hostDb, selectedHostId)
     : configuredSelectedExecutionEndpoint() &&
@@ -1951,6 +2036,12 @@ async function launchAgentRunWithAdmission(
       ? await localHost({ db: hostDb, force: true })
       : null;
 
+  if (
+    selectedHost?.kind === "local_direct" && ctx.project.sourceKind === "remote"
+  )
+    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The remote project requires a bound outbound supervisor", {
+      details: { reason: "project_binding_required" },
+    });
   if (
     selectedHost?.kind === "local_direct" &&
     !selectedEndpointAllowsProject(input.projectId, selectedHost.hostKey)
@@ -1962,13 +2053,27 @@ async function launchAgentRunWithAdmission(
         details: { reason: "host_ineligible" },
       },
     );
-  if (selectedHost?.kind === "outbound" && !acceptedExecution && interactivePlacement?.hostId !== selectedHost.id)
-    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The selected host needs a project placement", {
-      details: { reason: "project_binding_required" },
-    });
+  if (
+    selectedHost?.kind === "outbound" &&
+    !acceptedExecution &&
+    draftSource?.host.id !== selectedHost.id &&
+    sharedRoot?.executionHostId !== selectedHost.id &&
+    interactivePlacement?.hostId !== selectedHost.id
+  )
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The selected host needs a project placement",
+      {
+        details: { reason: "project_binding_required" },
+      },
+    );
   const hostPreparesWorkspace =
     selectedHost !== null && usesHostWorkspacePreparation(selectedHost);
 
+  if (!hostPreparesWorkspace) {
+    localRepoPath();
+    await assertLocalContextSources(hostDb, ctx.link.contextRepos);
+  }
   if (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational")
     throw new MaisterError(
       "PRECONDITION",
@@ -1985,7 +2090,7 @@ async function launchAgentRunWithAdmission(
     if (ctx.effective.parsed.workspaceRef) {
       if (replacement?.readOnly)
         await resolveBaseCommit({
-          projectRepoPath: ctx.project.repoPath,
+          projectRepoPath: localRepoPath(),
           baseRef: replacement.readOnly.commit,
         });
       else
@@ -1994,18 +2099,18 @@ async function launchAgentRunWithAdmission(
           projectId: input.projectId,
           workspaceRef: ctx.effective.parsed.workspaceRef,
           taskQualificationSnapshot,
-          repoPath: ctx.project.repoPath,
+          repoPath: localRepoPath(),
           trigger: input.trigger,
         });
     } else {
       const porcelain = await statusPorcelain({
-        worktreePath: ctx.project.repoPath,
+        worktreePath: localRepoPath(),
       });
 
       if (porcelain.trim() !== "") {
         throw new MaisterError(
           "PRECONDITION",
-          `repo_read agent launch refused: parent checkout ${ctx.project.repoPath} is dirty — commit or stash first`,
+          `repo_read agent launch refused: parent checkout ${localRepoPath()} is dirty — commit or stash first`,
         );
       }
     }
@@ -2129,12 +2234,12 @@ async function launchAgentRunWithAdmission(
     // forks the worktree and is the promote target on the workspaces row. Stays
     // project main for non-worktree modes (unused there).
     let resolvedBranchBase = ctx.project.mainBranch;
-    const gitSource = {
+    const gitSource = () => ({
       db: _db as ExecutionDb,
       projectId: input.projectId,
-      repoPath: ctx.project.repoPath,
+      repoPath: localRepoPath(),
       viewerUserId: null,
-    };
+    });
     // M37 Phase 10 (ADR-099): a shared-mode child whose tree a sibling already
     // allocated reuses that tree — it gets NO workspaces row of its own (the
     // worktree_path column is UNIQUE; the allocating sibling owns the record).
@@ -2148,6 +2253,7 @@ async function launchAgentRunWithAdmission(
 
     if (hostPreparesWorkspace) {
       resolvedBranchBase =
+        draftSource?.branch ??
         acceptedExecution?.settings.baseBranch ??
         replacement?.worktree?.baseBranch ??
         ctx.link.branchBase ??
@@ -2162,6 +2268,7 @@ async function launchAgentRunWithAdmission(
           );
 
         baseCommit =
+          draftSource?.commit ??
           acceptedExecution?.settings.baseCommit ??
           replacement?.worktree?.baseCommit ??
           replacement?.readOnly?.commit ??
@@ -2202,7 +2309,7 @@ async function launchAgentRunWithAdmission(
 
       if (declaredBranchBase && !acceptedExecution && !replacement?.worktree) {
         const knownBranches = new Set(
-          await listVisibleProjectBranches(gitSource),
+          await listVisibleProjectBranches(gitSource()),
         );
 
         if (!knownBranches.has(declaredBranchBase)) {
@@ -2269,7 +2376,7 @@ async function launchAgentRunWithAdmission(
         } else {
           // No row ⇒ THIS child owns the tree's row. Branch on whether the dir is
           // already present.
-          const existing = await listWorktrees(ctx.project.repoPath);
+          const existing = await listWorktrees(localRepoPath());
 
           if (existing.some((w) => w.path === worktreePath)) {
             // ORPHAN-CLAIM: the path exists from a crashed prior allocation with no
@@ -2290,18 +2397,18 @@ async function launchAgentRunWithAdmission(
             baseCommit =
               acceptedExecution?.settings.agentSnapshot?.sharedRoot
                 ?.baseCommit ??
-              (await resolveVisibleProjectBase(gitSource, resolvedBranchBase));
+              (await resolveVisibleProjectBase(gitSource(), resolvedBranchBase));
 
             try {
               await addWorktree({
-                projectRepoPath: ctx.project.repoPath,
+                projectRepoPath: localRepoPath(),
                 worktreePath,
                 branch,
                 startPoint: baseCommit,
                 provenance: {
                   version: 2,
                   runId,
-                  parentRepoPath: ctx.project.repoPath,
+                  parentRepoPath: localRepoPath(),
                   projectId: ctx.project.id,
                   branch,
                   workspaceKind: "agent",
@@ -2316,7 +2423,7 @@ async function launchAgentRunWithAdmission(
               // dir and claim-as-orphan (base lost), letting the insert's
               // onConflictDoNothing arbitrate the single row. Otherwise it is a genuine
               // git failure → surface as a typed CONFLICT, never a raw 500.
-              const after = await listWorktrees(ctx.project.repoPath);
+              const after = await listWorktrees(localRepoPath());
 
               if (after.some((w) => w.path === worktreePath)) {
                 baseCommit = null;
@@ -2351,7 +2458,7 @@ async function launchAgentRunWithAdmission(
         } catch (err) {
           if (allocatedWorktree) {
             await removeWorktree({
-              projectRepoPath: ctx.project.repoPath,
+              projectRepoPath: localRepoPath(),
               worktreePath,
             }).catch(() => undefined);
           }
@@ -2382,28 +2489,28 @@ async function launchAgentRunWithAdmission(
         worktreePath = agentWorkdirPath(ctx.project.slug, runId);
         const pinnedBaseCommit: string =
           replacement?.worktree?.baseCommit ??
-          (await resolveVisibleProjectBase(gitSource, resolvedBranchBase));
+          (await resolveVisibleProjectBase(gitSource(), resolvedBranchBase));
 
         baseCommit = pinnedBaseCommit;
         if (input.retryClaim) {
           await allocateAgentRetryWorktree(_db, input.retryClaim, {
             runId,
             projectId: input.projectId,
-            repositoryPath: ctx.project.repoPath,
+            repositoryPath: localRepoPath(),
             path: worktreePath,
             branch,
             baseCommit: pinnedBaseCommit,
           });
         } else
           await addWorktree({
-            projectRepoPath: ctx.project.repoPath,
+            projectRepoPath: localRepoPath(),
             worktreePath,
             branch,
             startPoint: pinnedBaseCommit,
             provenance: {
               version: 2,
               runId,
-              parentRepoPath: ctx.project.repoPath,
+              parentRepoPath: localRepoPath(),
               projectId: ctx.project.id,
               branch,
               workspaceKind: "agent",
@@ -2519,6 +2626,7 @@ async function launchAgentRunWithAdmission(
         : {}),
       taskQualificationSnapshot,
       projectId: input.projectId,
+      ...(draftSource ? { createdByUserId: draftSource.createdByUserId } : {}),
       ...(specialistAssignment
         ? { createdByUserId: specialistAssignment.userId }
         : {}),
@@ -2572,6 +2680,20 @@ async function launchAgentRunWithAdmission(
     try {
       const inserted = await _db.transaction(async (tx: Db) => {
         if (acceptedExecution) await acceptedExecution.beginBinding(tx);
+        if (inheritedPlacement) {
+          await takeSchedulerLock(tx);
+          await assertChildPlacement(tx, placementHost, {
+            ...workspaceDemand,
+            projectId: input.projectId,
+            policyKind: "pinned",
+            runnerIds,
+            runnerConfigs: {
+              [resolution.runnerId]: workspaceEvidenceDigest(
+                resolution.runnerSnapshot,
+              ),
+            },
+          });
+        }
         if (interactivePlacement && placementPolicy) {
           await takeSchedulerLock(tx);
           await assertInteractiveProjectPlacement(tx, ctx.project, runnerIds, interactivePlacement, placementPolicy, workspaceDemand);
@@ -2666,8 +2788,24 @@ async function launchAgentRunWithAdmission(
         // — because all of them arrive through this single insert. No-op for a
         // top-level run (no parentRunId).
         if (input.parentRunId) {
+          if (participant) {
+            await lockDelegationParent(tx, input.parentRunId);
+            const [existing] = await tx
+              .select({ id: runs.id })
+              .from(runs)
+              .where(
+                draftRoundIdentity(
+                  input.parentRunId,
+                  participant.nodeAttemptId,
+                  participant.round,
+                  participant.participantId,
+                ),
+              );
+            if (existing) return false;
+          }
           await admitDelegatedChild(tx, {
             parentRunId: input.parentRunId,
+            expectedRootRunId: input.rootRunId ?? undefined,
             ...(work && {
               assignmentBounds: work.bounds,
               reservedRunId: work.reservedRunId,
@@ -2677,6 +2815,15 @@ async function launchAgentRunWithAdmission(
               : {}),
           });
         }
+
+        if (draftSource && draftIdentity)
+          await lockDraftSource(
+            tx,
+            draftIdentity,
+            draftSource,
+            resolution.runnerSnapshot,
+            input.agentId,
+          );
 
         // Claim-first: the INSERT itself is the at-least-once dedup claim. The
         // persistent addressable_key uniqueness is enforced by the pre-insert
@@ -2821,7 +2968,15 @@ async function launchAgentRunWithAdmission(
               )
               .for("share");
 
-            if (!root?.executionWorkspaceId || !root.workspaceGeneration)
+            if (
+              !root?.executionWorkspaceId || !root.workspaceGeneration ||
+              !sharedRoot || root.id !== sharedRoot.id ||
+              root.executionWorkspaceId !== sharedRoot.executionWorkspaceId ||
+              root.workspaceGeneration !== sharedRoot.workspaceGeneration ||
+              !root.workspaceMaterializationGeneration ||
+              root.workspaceMaterializationGeneration !== sharedRoot.workspaceMaterializationGeneration ||
+              root.gitRecoveryClaim
+            )
               throw new MaisterError(
                 "PRECONDITION",
                 "Shared work requires a ready workspace on its original supervisor",
@@ -2892,7 +3047,7 @@ async function launchAgentRunWithAdmission(
               projectId: input.projectId,
               branch,
               worktreePath,
-              parentRepoPath: ctx.project.repoPath,
+              parentRepoPath: localRepoPath(),
               baseBranch: resolvedBranchBase,
               baseCommit,
               targetBranch:
@@ -2950,7 +3105,7 @@ async function launchAgentRunWithAdmission(
           !acceptedExecution
         ) {
           await removeWorktree({
-            projectRepoPath: ctx.project.repoPath,
+            projectRepoPath: localRepoPath(),
             worktreePath,
           }).catch(() => undefined);
         }
@@ -2975,7 +3130,7 @@ async function launchAgentRunWithAdmission(
         !acceptedExecution
       ) {
         await removeWorktree({
-          projectRepoPath: ctx.project.repoPath,
+          projectRepoPath: localRepoPath(),
           worktreePath,
         }).catch(() => undefined);
       }
@@ -3976,20 +4131,25 @@ async function startConsensusRunnerDraftSession(args: {
   assignmentId: string | null;
 }): Promise<void> {
   const runId = args.run.id as string;
-  const cwd = args.project.repoPath as string;
+  const addressed = await readAddressedSharedRoot(args.db, runId);
 
   try {
-    await materializeAgentReadOnlySettings(
-      cwd,
-      args.snapshot.adapter,
-      runId,
-    ).catch((err: unknown) => {
-      log.warn(
-        { runId, err: err instanceof Error ? err.message : String(err) },
-        "L2 materialization failed — L1 carries consensus runner draft read-only contract",
+    if (!addressed) {
+      const cwd = requireLocalProjectPath(
+        args.project.repoPath,
+        "agents/launch",
       );
-    });
-
+      await materializeAgentReadOnlySettings(
+        cwd,
+        args.snapshot.adapter,
+        runId,
+      ).catch((err: unknown) => {
+        log.warn(
+          { runId, err: err instanceof Error ? err.message : String(err) },
+          "L2 materialization failed — L1 carries consensus runner draft read-only contract",
+        );
+      });
+    }
     const execution = await bindAgentExecution(
       args.hosts,
       runId,
@@ -5729,6 +5889,9 @@ async function driveAgentSession(
         )
     : [];
 
+  if (run.projectId && !addressedWorkspace) {
+    requireLocalProjectPath(project.repoPath, "agents/launch:dispatch");
+  }
   if (addressedWorkspace && run.agentKind === "operational")
     throw new MaisterError(
       "PRECONDITION",
@@ -5946,7 +6109,7 @@ async function driveAgentSession(
               projectId: project.id,
               workspaceRef: effective.parsed.workspaceRef,
               taskQualificationSnapshot: run.taskQualificationSnapshot,
-              repoPath: project.repoPath as string,
+              repoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
               trigger: {
                 source: run.triggerSource as AgentTriggerSource,
                 eventId: run.triggerEventId as number | bigint | null,
@@ -6014,7 +6177,7 @@ async function driveAgentSession(
             });
             if (!existing)
               await addDetachedWorktree({
-                projectRepoPath: project.repoPath,
+                projectRepoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
                 worktreePath: cwd,
                 committish,
               });
@@ -6024,12 +6187,12 @@ async function driveAgentSession(
             });
           } else {
             await removeWorktree({
-              projectRepoPath: project.repoPath as string,
+              projectRepoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
               worktreePath: cwd,
               force: true,
             });
             await addDetachedWorktree({
-              projectRepoPath: project.repoPath as string,
+              projectRepoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
               worktreePath: cwd,
               committish,
             });
@@ -6050,7 +6213,7 @@ async function driveAgentSession(
         return;
       }
     } else if (workspace === "repo_read") {
-      cwd = preparationWorkspace?.cwd ?? project.repoPath;
+      cwd = preparationWorkspace?.cwd ?? requireLocalProjectPath(project.repoPath, "agents/launch");
       if (replacementReadOnly) {
         if (!cwd)
           throw new MaisterError(
@@ -6678,7 +6841,7 @@ async function driveAgentSession(
               .limit(1);
             if (appointment) mediaOwner = "specialist";
           }
-          if (mediaOwner && await readMediaQuestionVersion(_db, execution.client.assignment.id, snapshot))
+          if (mediaOwner && await readMediaQuestionVersion(_db, execution.client.assignment.id, snapshot, { domain: mediaOwner }))
             return [{
               ...facadeServer,
               env: { ...facadeServer.env, MAISTER_NATIVE_MEDIA_ASK_OWNER: mediaOwner },

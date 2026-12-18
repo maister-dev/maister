@@ -239,10 +239,12 @@ export default async function ScratchRunDetailLayout({
     evidence: tWorkbench("tab.evidence"),
     timeline: tWorkbench("tab.timeline"),
   };
+  const tCommon = await getTranslations("common");
   const workbenchFilesLabels: FileTreeLabels = {
     empty: tWorkbench("files.empty"),
     loadError: tWorkbench("files.loadError"),
     treeLabel: tWorkbench("files.treeLabel"),
+    retry: tCommon("retry"),
   };
   const workbenchDiffLabels: RunDiffLabels = {
     title: tWorkbench("diff.title"),
@@ -316,7 +318,8 @@ export default async function ScratchRunDetailLayout({
       href: `/scratch-runs/${detail.runId}?wb=diff`,
     },
   ];
-  const promoteTargetBranch = targetBranch;
+  const promoteTargetBranch =
+    detail.worktreePath && !detail.addressedCheckout ? targetBranch : null;
   const shellSubtitle = `${t("eyebrow")} / ${detail.projectSlug}`;
 
   if (followup?.source) {
@@ -386,11 +389,14 @@ export default async function ScratchRunDetailLayout({
               runId={detail.runId}
               runStatus={detail.status}
             />
-            <ScratchInspectorActions
-              lifecycleActions={detail.lifecycleActions}
-              promoteTargetBranch={promoteTargetBranch}
-              runId={detail.runId}
-            />
+            {canAct ? (
+              <ScratchInspectorActions
+                lifecycleActions={detail.lifecycleActions}
+                promoteTargetBranch={promoteTargetBranch}
+                runId={detail.runId}
+                stopLabel={tScratch("stopRun")}
+              />
+            ) : null}
           </div>
         }
         labels={shellLabels}
@@ -482,10 +488,20 @@ export default async function ScratchRunDetailLayout({
                 }
                 filesPane={children}
                 filesTree={
-                  <FileTree
-                    filesApiBase={`/api/runs/${detail.runId}/files`}
-                    labels={workbenchFilesLabels}
-                  />
+                  !detail.addressedCheckout && detail.worktreePath !== null ? (
+                    <FileTree
+                      filesApiBase={`/api/runs/${detail.runId}/files`}
+                      labels={workbenchFilesLabels}
+                    />
+                  ) : (
+                    <p
+                      className="rounded-[10px] border border-line bg-paper p-4 text-center font-mono text-[11px] text-mute"
+                      data-testid="file-tree-unavailable"
+                      role="status"
+                    >
+                      {tWorkbench("files.remoteUnavailable")}
+                    </p>
+                  )
                 }
                 runId={detail.runId}
                 tabLabels={workbenchTabLabels}

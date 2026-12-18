@@ -2,10 +2,13 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
+import { isDeepStrictEqual } from "node:util";
+
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  retainedArtifactTextType,
   TEXT_PREVIEW_LOOKAHEAD_BYTES,
   TEXT_PREVIEW_MAX_BYTES,
 } from "../../../runtime/workspace-change-preview";
@@ -17,7 +20,6 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
-import { retainedArtifactTextType } from "@/lib/flows/graph/artifact-content";
 import {
   evidenceBody,
   evidenceUnavailable,
@@ -52,9 +54,12 @@ function artifactMetadata(db: Db) {
       size: artifacts.sizeBytes,
       locator: sql<string>`${artifacts.locator}->>'kind'`,
       localPath: sql<string | null>`CASE WHEN ${artifacts.locator}->>'kind' = 'file' THEN ${artifacts.locator}->>'path' END`,
+      mediaName: sql<string | null>`CASE WHEN ${artifacts.locator}->>'kind' = 'execution-object' THEN ${artifacts.locator}->>'mediaName' END`,
       hasFilePreview: sql<boolean>`coalesce(jsonb_typeof(${artifacts.locator}->'externalTextPreview') = 'object', false)`,
       contentType: objects.mimeType,
       objectId: objects.id,
+      generation: objects.generation,
+      sha256: objects.sha256,
       objectSize: objects.sizeBytes,
       state: objects.state,
     })
@@ -74,17 +79,24 @@ type Metadata = Awaited<ReturnType<typeof artifactMetadata>>[number];
 
 function artifactDto(row: Metadata) {
   const rawType = row.contentType?.split(";")[0].trim().toLowerCase() ?? null;
+  const inferredMediaTextType =
+    row.locator === "execution-object" &&
+    rawType === "application/octet-stream" &&
+    row.mediaName
+      ? retainedArtifactTextType(row.mediaName)
+      : null;
   const contentType =
     row.locator === "inline"
       ? "text/plain"
       : row.locator === "file"
         ? retainedArtifactTextType(row.localPath)
-      : rawType &&
+      : inferredMediaTextType ??
+        (rawType &&
           (safeContentType.test(rawType) ||
             assetContentType.test(rawType) ||
             rawType === "application/octet-stream")
-        ? rawType
-        : null;
+          ? rawType
+          : null);
   const size =
     row.objectSize === null || row.objectSize > BigInt(Number.MAX_SAFE_INTEGER)
       ? row.size
@@ -177,6 +189,7 @@ export async function readExternalArtifact(
   runId: string,
   artifactId: string,
   signal: AbortSignal,
+  authorizeWindow?: () => Promise<void>,
 ) {
   if (!selector.safeParse(artifactId).success)
     throw new MaisterError("CONFIG", "Invalid artifact selector");
@@ -252,6 +265,11 @@ export async function readExternalArtifact(
     runId,
     objectId: row.objectId,
     signal,
+    authorizeWindow: async () => {
+      await authorizeWindow?.();
+      const [current] = await artifactMetadata(db).where(filter).limit(1);
+      if (!isDeepStrictEqual(current, row)) evidenceUnavailable("resource_unavailable");
+    },
     range: { start: 0, end: TEXT_PREVIEW_LOOKAHEAD_BYTES - 1 },
   });
   const sourceTruncated =
@@ -261,7 +279,7 @@ export async function readExternalArtifact(
 
   if (
     !current ||
-    current.objectId !== row.objectId ||
+    !isDeepStrictEqual(current, row) ||
     current.state !== "available"
   )
     evidenceUnavailable("resource_unavailable");

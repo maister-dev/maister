@@ -5,6 +5,27 @@ import { readFile } from "node:fs/promises";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 
+/** Fields introduced in 0490 stay absent from the provenance of historical Runs. */
+export const memoryAuthoringRunDefaults = {
+  knowledge_language: null,
+  lesson_suggestion_generation: null,
+  memory_authoring_command_id: null,
+  memory_authoring_revision_id: null,
+} as const;
+
+/** Additive Run fields after the launch intent schema in 0226. */
+export const postLaunchIntentRunDefaults = {
+  knowledge_access: null,
+  company_id: null,
+  company_execution_snapshot: null,
+  company_cancellation_intent: null,
+  agent_memory_hash_format: null,
+  flow_publication_grant: null,
+  autonomous_completion_grant: null,
+  project_agent_profile: null,
+  ...memoryAuthoringRunDefaults,
+} as const;
+
 /** Seed the production migrator's ledger for a fresh partial-schema fixture, then apply its remaining migrations. */
 export async function upgradeMainTestDb(
   database: StartedPostgresTestDb,

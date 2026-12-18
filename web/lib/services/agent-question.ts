@@ -319,11 +319,11 @@ async function persistPendingQuestion(
           { details: { reason: "operational_question_source_missing" } },
         );
       if (isMediaStructuredAsk(input.schema))
-        await assertMediaQuestionAssignment(tx, source.executionAssignmentId, session.runnerSnapshot);
+        await assertMediaQuestionAssignment(tx, source.executionAssignmentId, session.runnerSnapshot, { domain: "task" });
     }
     if (mediaQuestion && !operationalSource) {
       const session = await loadActiveRunSession(tx, source.id);
-      await assertMediaQuestionAssignment(tx, source.executionAssignmentId, session?.runnerSnapshot ?? null);
+      await assertMediaQuestionAssignment(tx, source.executionAssignmentId, session?.runnerSnapshot ?? null, { domain: "task" });
     }
     await createHitlRequest(tx, {
       id: hitlRequestId,

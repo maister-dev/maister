@@ -1,5 +1,9 @@
+import type { EnvironmentProbe, ModelProbe } from "../../../runtime/project-runner-probe";
+import type { RepositoryRead } from "../../../runtime/repository-read";
+import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
 import type { ProjectRunnerCheckRelay } from "../../../runtime/execution-host-runner-check";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
+import type { ExecutionHostCapabilitiesWire } from "../../../runtime/structured-ask-capability";
 import type {
   McpPreparationReceipt,
   McpPreparationRequest,
@@ -55,11 +59,12 @@ import type {
   WorkspaceRestoreRequest,
   WorkspaceRetainedRequest,
   WorkspacePublicationTarget,
+  WorkspacePublicationObservation,
   WorkspaceReviewFingerprint,
   WorkspaceRevisionObservation,
   WorkspaceSourceRefPage,
 } from "../../../runtime/workspace-prepare";
-import type { WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceCommandReceipt, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../../runtime/workspace-prepare";
+import type { WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceCommandReceipt, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceMediaEvidence, WorkspaceLogQuery, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../../runtime/workspace-prepare";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../../runtime/workspace-prepare";
 
 // ADR-166 D10: the typed boundary domain code addresses execution through.
@@ -77,21 +82,7 @@ export type HostHealth =
     }
   | { kind: "unavailable"; reason: string; message: string };
 
-export type ExecutionHostDataPlaneCapabilities = {
-  dataPlaneVersion: "execution-host-data-plane.v1";
-  workspaceProtocol?: [1];
-  workspaceSyncResolver?: 1;
-  eventStream: boolean;
-  asyncPrompt: boolean;
-  runtimeObjects: boolean;
-  structuredAskMediaVersion?: 2;
-  structuredAskFileRunners?: string[];
-  limits: {
-    maxEventBytes: 1_048_576;
-    maxObjectBytes: 26_214_400;
-    maxReplayBatch: 500;
-  };
-};
+export type ExecutionHostDataPlaneCapabilities = ExecutionHostCapabilitiesWire;
 
 export type AdoptWorkspaceWire = {
   owner?: Readonly<{ kind: "company"; companyId: string }>;
@@ -286,7 +277,61 @@ export type RuntimeObjectReadOptions = {
 export type CommandCallOptions = { timeoutMs?: number | null };
 
 export interface ExecutionHostTransport {
-  checkProjectRunner?(request: ProjectRunnerCheckRelay): Promise<ExecutionHostReadResult>;
+  probeProjectEnvRefs?(request: EnvironmentProbe): Promise<ExecutionHostReadResult>;
+  resolveProjectModels?(request: ModelProbe): Promise<ExecutionHostReadResult>;
+  listRepositoryTree?(
+    request: RepositoryRead,
+  ): Promise<ExecutionHostReadResult>;
+  readRepositoryBlob?(
+    request: RepositoryRead,
+  ): Promise<ExecutionHostReadResult>;
+  readRepositoryHistory?(
+    request: RepositoryRead,
+  ): Promise<ExecutionHostReadResult>;
+  readRepositoryDiff?(
+    request: RepositoryRead,
+  ): Promise<ExecutionHostReadResult>;
+  inspectRegistrationSource?(
+    request: ProjectOperationRelay & { operation: "inspectRegistrationSource" },
+  ): Promise<ExecutionHostReadResult>;
+  manageProjectRemotes?(
+    request: ProjectOperationRelay & { operation: "manageProjectRemotes" },
+  ): Promise<ExecutionHostReadResult>;
+  disposeProjectCheckout?(
+    request: ProjectOperationRelay & { operation: "disposeProjectCheckout" },
+  ): Promise<ExecutionHostReadResult>;
+  runProjectSetup?(
+    request: ProjectOperationRelay & { operation: "runProjectSetup" },
+  ): Promise<ExecutionHostReadResult>;
+  observeProjectChecks?(
+    request: ProjectOperationRelay & { operation: "observeProjectChecks" },
+  ): Promise<ExecutionHostReadResult>;
+  probeProjectMcp?(
+    request: ProjectOperationRelay & { operation: "probeProjectMcp" },
+  ): Promise<ExecutionHostReadResult>;
+  persistProjectConfig?(
+    request: ProjectOperationRelay & { operation: "persistProjectConfig" },
+  ): Promise<ExecutionHostReadResult>;
+  pushProjectConfig?(
+    request: ProjectOperationRelay & { operation: "pushProjectConfig" },
+  ): Promise<ExecutionHostReadResult>;
+  transferProjectWindow?(
+    request: ProjectOperationRelay & { operation: "transferProjectWindow" },
+  ): Promise<ExecutionHostReadResult>;
+  getProjectOperationReceipt?(
+    request: ProjectOperationRelay & {
+      operation: "getProjectOperationReceipt";
+    },
+  ): Promise<ExecutionHostReadResult>;
+  settleProjectOperation?(
+    request: ProjectOperationRelay & { operation: "settleProjectOperation" },
+  ): Promise<ExecutionHostReadResult>;
+  retireProjectOperation?(
+    request: ProjectOperationRelay & { operation: "retireProjectOperation" },
+  ): Promise<ExecutionHostReadResult>;
+  checkProjectRunner?(
+    request: ProjectRunnerCheckRelay,
+  ): Promise<ExecutionHostReadResult>;
   prepareMcp?(
     envelope: CommandEnvelope<McpPreparationRequest>,
     opts: CommandCallOptions,
@@ -342,6 +387,7 @@ export interface ExecutionHostTransport {
     signal?: AbortSignal;
   }): Promise<RuntimeEventSpanPage>;
   getCommandReceipt(commandId: string): Promise<CommandReceipt | null>;
+  stopWorkspacePreparation?(handle: string | null, request: WorkspacePrepareRequest | WorkspaceMaterializeRequest): Promise<void>;
   sendWorkspacePreparation?(request: WorkspacePrepareRequest): Promise<void>;
   sendWorkspaceMaterialization?(handle: string, request: WorkspaceMaterializeRequest): Promise<void>;
   sendWorkspaceWorkload?(handle: string, request: WorkspaceWorkloadRequest): Promise<void>;
@@ -366,12 +412,17 @@ export interface ExecutionHostTransport {
     handle: string,
     query: WorkspaceChangeQuery,
   ): Promise<WorkspaceChangePreview>;
-  getWorkspaceFileMedia?(handle: string, query: WorkspaceFileMediaQuery, signal?: AbortSignal): Promise<Uint8Array>;
+  getWorkspaceFileMedia?(
+    handle: string,
+    query: WorkspaceFileMediaQuery,
+    signal?: AbortSignal,
+    representation?: "object",
+  ): Promise<WorkspaceMediaEvidence | Uint8Array>;
   captureWorkspaceAttachment?(
     handle: string,
     input: WorkspaceAttachmentCapture,
   ): Promise<WorkspaceAttachmentSeal>;
-  getWorkspacePublicationTarget?(handle: string, input: Omit<WorkspacePublicationTarget, "priorTarget">): Promise<WorkspacePublicationTarget>;
+  getWorkspacePublicationTarget?(handle: string, input: Omit<WorkspacePublicationTarget, "priorTarget">): Promise<WorkspacePublicationObservation>;
   getWorkspacePullRequest?(handle: string, input: WorkspacePullRequestQuery): Promise<WorkspacePullRequestStatus>;
   observeWorkspaceRevision?(repositoryId: string, ref: string): Promise<string>;
   resolveWorkspaceRevision?(repositoryId: string, ref: string, pinnedCommit?: string): Promise<WorkspaceRevisionObservation>;
@@ -402,7 +453,9 @@ export interface ExecutionHostTransport {
       sizeBytes: number;
       sha256: string;
     }>;
-    bytes: Uint8Array;
+    bytes?: Uint8Array;
+    readWindow?: (offset: number, length: number) => Promise<Uint8Array>;
+    timeoutMs?: number | null;
   }): Promise<RuntimeObjectMetadata>;
   deleteRuntimeObject(
     objectId: string,

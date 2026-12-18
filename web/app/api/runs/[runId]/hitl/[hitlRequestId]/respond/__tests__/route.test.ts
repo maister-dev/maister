@@ -36,6 +36,12 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { hasFlowPermissionResume } from "@/lib/flows/graph/permission-resume";
+import { authorizeReviewFeedback } from "@/lib/services/human-hitl-authority";
+
+vi.mock("@/lib/services/human-hitl-authority", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/services/human-hitl-authority")>()),
+  authorizeReviewFeedback: vi.fn(),
+}));
 
 vi.mock("@/lib/review-comments/feedback-packet", () => ({
   assertReviewFeedbackPresent: vi.fn(),
@@ -1491,6 +1497,12 @@ describe("HITL respond route — graph review decision (M11a)", () => {
     expect(res.status).toBe(200);
     const row = dbState.tables.hitl_requests[0];
 
+    expect(authorizeReviewFeedback).toHaveBeenCalledWith(
+      expect.anything(),
+      runId,
+      "proj-1",
+      expect.objectContaining({ answeredVia: "session", ownerUserId: "u-test" }),
+    );
     expect(row.decision).toBe("rework");
     expect(row.workspacePolicy).toBe("keep");
     expect(row.reworkTarget).toBe("implement");

@@ -5,11 +5,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { authorizeCatalogRouteProject } from "@/lib/catalog/route-auth";
 import { catalogErrorResponse } from "@/lib/catalog/route-errors";
 import { probeSchema } from "@/lib/mcp/binding-schemas";
-import { probeAndCache } from "@/lib/mcp/probe-service";
+import { probeProjectMcp } from "@/lib/mcp/project-probe";
 
 // ADR-129 (W-F): test-connection probe. Resolves the target's NAMES-only config,
 // enforces the WEB-SIDE trust gate (untrusted-source stdio → CONFIG, no override
-// in v1), proxies to the supervisor, and caches the result. No secret VALUE is
+// in v1), probes on the selected supervisor. No secret VALUE is
 // ever returned to the client or persisted.
 
 type RouteContext = { params: Promise<{ slug: string }> };
@@ -20,9 +20,9 @@ export async function POST(
 ): Promise<NextResponse> {
   try {
     const { slug } = await ctx.params;
-    const { projectId } = await authorizeCatalogRouteProject(slug);
+    const { projectId, userId } = await authorizeCatalogRouteProject(slug);
     const body = probeSchema.parse(await req.json());
-    const result = await probeAndCache(projectId, body);
+    const result = await probeProjectMcp(projectId, userId, body);
 
     return NextResponse.json(result, { status: 200 });
   } catch (err) {

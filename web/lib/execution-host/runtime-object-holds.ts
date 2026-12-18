@@ -4,19 +4,23 @@ import type { Db } from "./db";
 import type { RuntimeObjectHoldReason } from "./types";
 import type { ExecutionRuntimeObject } from "@/lib/db/schema";
 
-import { and, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import {
   artifactInstances,
   executionCommands,
+  executionCommandRequests,
   executionRuntimeObjects,
   hitlMediaUploads,
   hitlMediaUses,
   mediaPublications,
+  retainedWorkspaceCaptures,
   runResults,
   runSessionIncarnations,
   runs,
   scratchAttachments,
+  scratchTurnInputCaptures,
+  scratchTurnInputItems,
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -27,6 +31,60 @@ const REFERENCEABLE_STATES = new Set<ExecutionRuntimeObject["state"]>([
 ]);
 const OPEN_COMMAND_STATES = ["queued", "delivering", "accepted"] as const;
 
+/** Only the exact failed Scratch reservation may be reclaimed without a seal. */
+export function abandonedScratchAttachment() {
+  const object = executionRuntimeObjects;
+  const item = scratchTurnInputItems;
+  const capture = scratchTurnInputCaptures;
+
+  return sql<boolean>`(
+    ${object.kind} = 'attachment' AND ${object.retentionClass} = 'run'
+    AND EXISTS (
+      SELECT 1 FROM ${item}
+      JOIN ${capture} ON ${capture.id} = ${item.captureId} AND ${capture.runId} = ${item.runId}
+      WHERE ${item.runId} = ${object.runId}
+        AND ${item.runtimeObjectId} = ${object.id}
+        AND ${item.runtimeObjectGeneration} = ${object.generation}
+        AND ${item.kind} = 'uploaded_file'
+        AND ${item.sha256} = ${object.declaredSha256}
+        AND ${item.byteSize} = ${object.declaredSizeBytes}
+        AND ${capture.executionAssignmentId} = ${object.executionAssignmentId}
+        AND ${capture.assignmentEpoch} = ${object.assignmentEpoch}
+        AND ${capture.state} IN ('abandoned', 'blocked')
+    )
+  )`;
+}
+
+export async function isAbandonedScratchAttachment(
+  tx: Db,
+  objectId: string,
+): Promise<boolean> {
+  const [object] = await tx
+    .select({ id: executionRuntimeObjects.id })
+    .from(executionRuntimeObjects)
+    .where(
+      and(
+        eq(executionRuntimeObjects.id, objectId),
+        abandonedScratchAttachment(),
+      ),
+    );
+
+  return Boolean(object);
+}
+
+/** Caller holds the object lock. Abandoned, unpublished inputs were never
+ * delivered to a session, but other references and live commands still win. */
+export async function assertAbandonedAttachmentUnreferenced(
+  tx: Db,
+  object: ExecutionRuntimeObject,
+): Promise<void> {
+  const hold = await referenceHold(tx, object);
+
+  if (hold) throw new RuntimeObjectHeldError(hold);
+  if (await hasOpenRuntimeObjectCommand(tx, object.id))
+    throw new RuntimeObjectHeldError("open_command");
+}
+
 export async function assertRuntimeObjectHasNoMediaHold(
   tx: Db,
   object: ExecutionRuntimeObject,
@@ -36,8 +94,13 @@ export async function assertRuntimeObjectHasNoMediaHold(
       id: mediaPublications.id,
       kind: mediaPublications.sourceKind,
       state: mediaPublications.state,
+      capture: retainedWorkspaceCaptures.commandId,
     })
     .from(mediaPublications)
+    .leftJoin(retainedWorkspaceCaptures, and(
+      eq(retainedWorkspaceCaptures.publicationId, mediaPublications.id),
+      isNull(retainedWorkspaceCaptures.settledAt),
+    ))
     .where(
       and(
         eq(mediaPublications.runId, object.runId),
@@ -48,8 +111,9 @@ export async function assertRuntimeObjectHasNoMediaHold(
 
   if (!publication) return;
   if (publication.kind !== "responder_upload") {
-    if (publication.state === "available")
+    if (publication.state === "available" || publication.capture)
       throw new RuntimeObjectHeldError("referenced_attachment");
+
     return;
   }
 
@@ -90,7 +154,8 @@ export async function assertRuntimeObjectsReferenceable(
   tx: Db,
   objectIds: readonly string[],
 ): Promise<void> {
-  const ids = [...new Set(objectIds)];
+  // ADR-245: Sort deduplicated IDs before FOR UPDATE to guarantee deterministic lock order.
+  const ids = [...new Set(objectIds)].sort();
 
   if (ids.length === 0) return;
   const rows = await tx
@@ -100,6 +165,7 @@ export async function assertRuntimeObjectsReferenceable(
     })
     .from(executionRuntimeObjects)
     .where(inArray(executionRuntimeObjects.id, ids))
+    .orderBy(asc(executionRuntimeObjects.id))
     .for("update");
   const referenceable = new Set(
     rows.filter((row) => REFERENCEABLE_STATES.has(row.state)).map((r) => r.id),
@@ -162,6 +228,17 @@ async function referenceHold(
     .limit(1);
 
   if (continuation) return "open_command";
+  const [injection] = await tx
+    .select({ id: executionCommands.id })
+    .from(executionCommands)
+    .innerJoin(executionCommandRequests, eq(executionCommandRequests.commandId, executionCommands.id))
+    .where(and(
+      eq(executionCommands.runId, object.runId),
+      eq(executionCommands.kind, "session.steer"),
+      inArray(executionCommands.state, [...OPEN_COMMAND_STATES]),
+      sql`(${executionCommandRequests.payload}->'contentBlocks') @> ${JSON.stringify([{ type: "runtime_object", objectId: object.id }])}::jsonb`,
+    )).limit(1);
+  if (injection) return "open_command";
   const [attachment] = await tx
     .select({ id: scratchAttachments.id })
     .from(scratchAttachments)
@@ -169,12 +246,42 @@ async function referenceHold(
       and(
         eq(scratchAttachments.runId, object.runId),
         eq(scratchAttachments.kind, "uploaded_file"),
-        eq(scratchAttachments.value, object.id),
+        or(
+          eq(scratchAttachments.value, object.id),
+          eq(scratchAttachments.runtimeObjectId, object.id),
+        ),
       ),
     )
     .limit(1);
 
-  return attachment ? "referenced_attachment" : null;
+  if (attachment) return "referenced_attachment";
+
+  // ADR-245 (T23/T27): Hold provisional Scratch turn input objects against
+  // retention GC while staged/publishing, and hold published cross-epoch
+  // Structured Ask rebind deliveries (`rebind-ask:%`) as referenced attachments.
+  const [provisionalTurnInput] = await tx
+    .select({ id: scratchTurnInputItems.id })
+    .from(scratchTurnInputItems)
+    .innerJoin(
+      scratchTurnInputCaptures,
+      eq(scratchTurnInputCaptures.id, scratchTurnInputItems.captureId),
+    )
+    .where(
+      and(
+        eq(scratchTurnInputItems.runId, object.runId),
+        eq(scratchTurnInputItems.runtimeObjectId, object.id),
+        or(
+          inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
+          and(
+            eq(scratchTurnInputCaptures.state, "published"),
+            sql`${scratchTurnInputCaptures.turnScopeKey} LIKE 'rebind-ask:%'`,
+          ),
+        ),
+      ),
+    )
+    .limit(1);
+
+  return provisionalTurnInput ? "referenced_attachment" : null;
 }
 
 export async function hasOpenRuntimeObjectCommand(

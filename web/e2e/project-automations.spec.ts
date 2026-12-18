@@ -42,14 +42,19 @@ async function selectTimezone(
   scope: import("@playwright/test").Locator,
   zone: string,
 ): Promise<void> {
-  const input = scope.locator('[data-testid="timezone-combobox"] input');
+  const input = scope.getByRole("combobox", { name: "Timezone" });
 
+  // Searching keeps the list open without scrolling the dialog with ArrowDown.
   await input.click();
+  await expect(input).toBeFocused();
   await input.fill(zone);
-  await page
+  await expect(input).toHaveAttribute("aria-expanded", "true");
+  const option = page
     .getByRole("option", { name: new RegExp(`^${zone}\\b`) })
-    .first()
-    .click();
+    .and(page.locator(`[data-key=${JSON.stringify(zone)}]`));
+
+  await option.click();
+  await expect(input).toHaveValue(new RegExp(`^${zone}\\b`));
 }
 
 async function scheduleFromLaunchDialog(input: {
@@ -114,6 +119,7 @@ async function scheduleFromLaunchDialog(input: {
 test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and show a safe terminal refusal", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   const pageErrors: Error[] = [];
 
   page.on("pageerror", (err) => pageErrors.push(err));

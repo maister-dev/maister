@@ -9,12 +9,10 @@ import {
   and,
   asc,
   eq,
-  exists,
   inArray,
   isNotNull,
   isNull,
   lte,
-  or,
   sql,
 } from "drizzle-orm";
 import pino from "pino";
@@ -759,29 +757,29 @@ export async function retrieveLibrarianContext(
     "[LibrarianRetrieval.ambient] librarian context retrieved",
   );
 
+  // Keep the knowledge probe eligible for the partial segment index. A
+  // receipt alone also guards history, even on a turn with no capture.
+  const segment = eq(librarianTurns.segmentId, input.segmentId);
   const [guardedTurn] = await tx
     .select({ id: librarianTurns.id })
     .from(librarianTurns)
-    .where(
-      and(
-        eq(librarianTurns.segmentId, input.segmentId),
-        or(
-          isNotNull(librarianTurns.knowledgeAccess),
-          exists(
-            tx
-              .select({ turnId: librarianMemoryReadReceipts.turnId })
-              .from(librarianMemoryReadReceipts)
-              .where(
-                and(
-                  eq(librarianMemoryReadReceipts.userId, input.ownerId),
-                  eq(librarianMemoryReadReceipts.consumerKind, "librarian"),
-                  eq(librarianMemoryReadReceipts.consumerId, librarianTurns.id),
-                  eq(librarianMemoryReadReceipts.turnId, librarianTurns.id),
-                ),
-              ),
+    .where(and(segment, isNotNull(librarianTurns.knowledgeAccess)))
+    .unionAll(
+      tx
+        .select({ id: librarianTurns.id })
+        .from(librarianTurns)
+        .innerJoin(
+          librarianMemoryReadReceipts,
+          eq(librarianMemoryReadReceipts.turnId, librarianTurns.id),
+        )
+        .where(
+          and(
+            segment,
+            eq(librarianMemoryReadReceipts.userId, input.ownerId),
+            eq(librarianMemoryReadReceipts.consumerKind, "librarian"),
+            eq(librarianMemoryReadReceipts.consumerId, librarianTurns.id),
           ),
         ),
-      ),
     )
     .limit(1);
 

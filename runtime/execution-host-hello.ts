@@ -1,8 +1,8 @@
-import type { ExecutionHostDescriptor } from "./execution-host-descriptor";
+import type { ExecutionHostDescriptor } from "./execution-host-descriptor.ts";
 
 import { createHash } from "node:crypto";
 
-import { canonicalCommandJson } from "./command-json";
+import { canonicalCommandJson } from "./command-json.ts";
 
 export const executionHostModes = ["wss", "httpsPoll"] as const;
 export type ExecutionHostMode = (typeof executionHostModes)[number];

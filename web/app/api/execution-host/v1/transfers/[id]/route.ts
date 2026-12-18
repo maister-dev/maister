@@ -26,20 +26,25 @@ export async function GET(
   { params }: Context,
 ): Promise<Response> {
   try {
-    const { bytes, etag, digest, contentRange } = await downloadHttpsInputRange(
-      getDb(),
-      request,
-      await ticketId(params),
-    );
-    return new Response(new Uint8Array(bytes), {
+    const { bytes, etag, contentDigest, reprDigest, contentRange } =
+      await downloadHttpsInputRange(
+        getDb(),
+        request,
+        await ticketId(params),
+      );
+    const body =
+      bytes.buffer instanceof ArrayBuffer
+        ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        : Uint8Array.from(bytes);
+    return new Response(body, {
       status: contentRange ? 206 : 200,
       headers: {
         "Cache-Control": "private, no-store, no-transform",
         "Content-Type": "application/octet-stream",
         "Content-Length": String(bytes.byteLength),
         ETag: etag,
-        "Content-Digest": digest,
-        "Repr-Digest": digest,
+        "Content-Digest": contentDigest,
+        "Repr-Digest": reprDigest,
         ...(contentRange ? { "Content-Range": contentRange } : {}),
       },
     });

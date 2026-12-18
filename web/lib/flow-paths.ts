@@ -9,6 +9,7 @@ import {
   capabilityRefIdSchema,
   flowIdSchema,
 } from "@/lib/manifest-path-segments";
+import { PROJECT_SLUG_MAX_LENGTH } from "@/lib/project-slug";
 import { assertDependencySource } from "@/lib/project-dependencies/source";
 import { MaisterError } from "@/lib/errors";
 
@@ -38,7 +39,7 @@ export const flowRevisionSchema = z
 export const projectSlugSchema = z
   .string()
   .min(1)
-  .max(64)
+  .max(PROJECT_SLUG_MAX_LENGTH)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "projectSlug must be kebab-case");
 
 export const sourceUrlSchema = z

@@ -12,6 +12,7 @@ import {
 async function main(): Promise<void> {
   const runId = process.argv[2];
   const runtimeRoot = process.argv[3];
+  const targetStepId = process.argv[4];
 
   if (!runId || !runtimeRoot)
     throw new Error("run ID and runtime root are required");
@@ -19,7 +20,11 @@ async function main(): Promise<void> {
 
   startCanonicalProjectionWorker();
   try {
-    await runFlow(runId, { db, runtimeRoot });
+    await runFlow(runId, {
+      db,
+      runtimeRoot,
+      ...(targetStepId ? { consensusResume: { targetStepId } } : {}),
+    });
   } catch (error) {
     await stopCanonicalProjectionWorker();
     throw error;

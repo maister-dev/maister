@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { NoProgressDiagnostics } from "@/lib/runs/no-progress-diagnostics";
+import type { WorkspaceFileValidation } from "../../runtime/repository-path";
 import type { ClaudeNativePermissions } from "../../runtime/claude-native-permissions";
 import type { SharedMediaReceipt, SharedMediaWrite } from "../../runtime/s3-media-store";
 import type { LivePreviewContainer, LivePreviewProfile } from "../../runtime/live-preview-profile";
@@ -16,6 +17,7 @@ import type {
   WorkspaceRestoreRequest,
   WorkspaceRetainedRequest,
   WorkspacePublicationTarget,
+  WorkspacePublicationObservation,
   WorkspaceReviewFingerprint,
   WorkspaceRevisionObservation,
   WorkspaceSourceRefPage,
@@ -64,11 +66,17 @@ import {
   type CommandReceiptV2,
 } from "../../runtime/command-evidence";
 import {
+  CAPABILITY_PROFILE_HEADER,
+  WORKSPACE_GIT_RECOVERY_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   EXECUTION_HOST_KEY_PATTERN,
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
-import { STRUCTURED_ASK_FILE_RUNNER } from "../../runtime/structured-ask-capability";
+import {
+  parseExecutionHostCapabilities,
+  STRUCTURED_ASK_FILE_RUNNER,
+  type ExecutionHostCapabilitiesWire,
+} from "../../runtime/structured-ask-capability";
 import {
   MAX_OBJECT_RESPONSE_BYTES,
   parseObjectContentLength,
@@ -87,12 +95,15 @@ import {
   type MaisterErrorCode,
 } from "@/lib/errors";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
+import { legacyReceiptInFlight } from "@/lib/execution-host/command-receipt";
 import {
   WorkspaceRepositoryFilesSchema,
   WorkspaceChangePreviewSchema,
+  WorkspaceMediaEvidenceSchema,
   WorkspacePrepareAcceptanceSchema,
   WorkspaceCommandReceiptSchema,
   WorkspaceEvidenceObjectSchema,
+  WorkspaceAttachmentSealSchema,
   WorkspacePublicationTargetSchema,
   WorkspacePullRequestStatusSchema,
   WorkspaceChangeSummarySchema,
@@ -190,6 +201,7 @@ export type SupervisorRunnerInput = {
 export type CreateSessionInput = {
   packageSkillView?: PackageSkillView;
   addressedPackageSkills?: readonly AddressedPackageSkill[];
+  validateWorkspaceFiles?: readonly WorkspaceFileValidation[];
   stepId: string;
   nodeAttemptId?: string;
   // M42 (ADR-114): the logical Flow session this ACP process serves — stamped
@@ -198,6 +210,7 @@ export type CreateSessionInput = {
   executor: SupervisorExecutorInput;
   runner?: SupervisorRunnerInput;
   resumeSessionId?: string;
+  workspaceFileChecks?: readonly string[];
   capabilityProfileObjectId?: string;
   capabilityInstructionsObjectId?: string;
   claudePermissions?: ClaudeNativePermissions;
@@ -299,6 +312,17 @@ export type PromptContentBlock =
       name: string;
       mimeType?: string;
       description?: string;
+    }
+  // Negotiated workspace-relative file reference (ADR-245): resolved and
+  // confined strictly on the owning supervisor into a turn-bound private
+  // read-only view; never forwarded to ACP verbatim.
+  | {
+      type: "workspace_file_ref";
+      relativePath: string;
+      ordinal: number;
+      name?: string;
+      mimeType?: string;
+      description?: string;
     };
 
 export type SendPromptInput = {
@@ -374,29 +398,23 @@ export const ExecutionHostIdentitySchema = z
 
 export type ExecutionHostIdentity = z.infer<typeof ExecutionHostIdentitySchema>;
 
-export const ExecutionHostDataPlaneCapabilitiesSchema = z
-  .object({
-    dataPlaneVersion: z.literal("execution-host-data-plane.v1"),
-    workspaceProtocol: z.tuple([z.literal(1)]).optional(),
-    workspaceSyncResolver: z.literal(1).optional(),
-    eventStream: z.boolean(),
-    asyncPrompt: z.boolean(),
-    runtimeObjects: z.boolean(),
-    structuredAskMediaVersion: z.literal(2).optional(),
-    structuredAskFileRunners: z.array(z.string().regex(STRUCTURED_ASK_FILE_RUNNER)).min(1).max(20).optional(),
-    limits: z
-      .object({
-        maxEventBytes: z.literal(1_048_576),
-        maxObjectBytes: z.literal(26_214_400),
-        maxReplayBatch: z.literal(500),
-      })
-      .strict(),
-  })
-  .strict();
+export const ExecutionHostDataPlaneCapabilitiesSchema: z.ZodType<ExecutionHostCapabilitiesWire> =
+  z.unknown().transform((raw, ctx) => {
+    const parsed = parseExecutionHostCapabilities(raw);
 
-export type ExecutionHostDataPlaneCapabilities = z.infer<
-  typeof ExecutionHostDataPlaneCapabilitiesSchema
->;
+    if (!parsed.ok) {
+      ctx.addIssue({
+        code: "custom",
+        message: `invalid execution-host capabilities: ${parsed.reason}`,
+      });
+
+      return z.NEVER;
+    }
+
+    return parsed.value;
+  });
+
+export type ExecutionHostDataPlaneCapabilities = ExecutionHostCapabilitiesWire;
 
 export const SupervisorHealthSchema = z
   .object({
@@ -1991,7 +2009,7 @@ export async function getCommandReceipt(
 
     if ("receiptVersion" in res.body) return parseCommandReceiptV2(res.body);
 
-    return { ...res.body, inflight: res.body.inflight === true };
+    return { ...res.body, inflight: legacyReceiptInFlight(res.body) };
   } catch (err) {
     if (httpStatusOf(err) === 404) return null;
     throw err;
@@ -2012,6 +2030,12 @@ async function sendWorkspaceCommand(path: string, input: WorkspaceCommandRequest
   if (!received.success || received.data.commandId !== input.command.id ||
       res.status !== 202 || res.headers.get("location") !== commandPath)
     throw new MaisterError("ACP_PROTOCOL", "Selected host returned an invalid workspace acceptance");
+}
+
+export function stopWorkspacePreparation(handle: string | null, input: WorkspacePrepareRequest | WorkspaceMaterializeRequest): Promise<void> {
+  const path = handle === null ? "/v1/workspaces/prepare/stop" :
+    "/v1/workspaces/" + encodeURIComponent(handle) + "/materialization/stop";
+  return sendWorkspaceCommand(path, input);
 }
 
 export function sendWorkspacePreparation(input: WorkspacePrepareRequest): Promise<void> {
@@ -2044,7 +2068,7 @@ export function sendRetainedWorkspaceCommand(input: WorkspaceRetainedRequest): P
 export async function getWorkspacePublicationTarget(
   handle: string,
   input: Omit<WorkspacePublicationTarget, "priorTarget">,
-): Promise<WorkspacePublicationTarget> {
+): Promise<WorkspacePublicationObservation> {
   const query = new URLSearchParams({ ...input, generation: String(input.generation) });
   const result = await request<unknown>({
     method: "GET",
@@ -2199,6 +2223,8 @@ export async function getWorkspaceChangeSummary(
     parsed.data.generation !== input.generation ||
     parsed.data.checkpointId !== input.checkpointId ||
     (input.base !== undefined && parsed.data.baseCommit !== input.base) ||
+    (parsed.data.restart !== undefined) !==
+      (input.fingerprint === "restart" || input.fingerprint === "current") ||
     (parsed.data.sha256 !== undefined) !== (input.fingerprint === "review")
   )
     throw new MaisterError(
@@ -2309,10 +2335,7 @@ export async function captureWorkspaceAttachment(
     fallbackCode: "ACP_PROTOCOL",
     timeoutMs: 15_000,
   });
-  const receipt = z.strictObject({
-    objectId: z.uuid(), generation: z.literal(1),
-    sha256: z.string().regex(/^[a-f0-9]{64}$/), byteSize: z.int().nonnegative(),
-  }).safeParse(result.body);
+  const receipt = WorkspaceAttachmentSealSchema.safeParse(result.body);
   if (!receipt.success || receipt.data.objectId !== input.commandId)
     throw new MaisterError("ACP_PROTOCOL", "Selected host returned an invalid attachment capture seal");
 
@@ -2595,21 +2618,19 @@ async function runtimeObjectBinaryResponse(input: {
       ...supervisorAddressOptions(input.headers),
       body: input.bytes,
       cache: "no-store",
-      signal: combineSignals(input.signal, controller.signal),
     });
   } catch {
     throw invalidBinaryRequest(input.ctx);
   }
-  const timer = controller
-    ? setTimeout(() => controller.abort(), timeoutMs)
-    : null;
-  const finish = () => {
-    if (timer) clearTimeout(timer);
-  };
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const finish = () => clearTimeout(timer);
 
   try {
+    // Undici clones the preflight Request and follows its signal weakly.
+    // Bind cancellation directly to the fetch that owns the response body.
     const response = await undiciFetch(request, {
-      dispatcher: binaryDispatcher,
+      signal: combineSignals(input.signal, controller.signal),
+      dispatcher: timeoutMs > 10_000 ? longLivedDispatcher : binaryDispatcher,
     });
 
     logger.debug(
@@ -2744,6 +2765,27 @@ export async function openRuntimeObjectContent(
   opts: { range?: { start: number; end?: number }; signal?: AbortSignal } = {},
 ): Promise<RuntimeObjectContentStream> {
   return openBoundedHostContent(`/runtime-objects/${encodeURIComponent(objectId)}/content`, "getRuntimeObjectContent", opts);
+}
+
+export async function getWorkspaceFileObject(
+  handle: string,
+  input: WorkspaceFileMediaQuery,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({
+    ...input,
+    generation: String(input.generation),
+  });
+  signal?.throwIfAborted();
+  const result = await request<unknown>({
+    method: "GET",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/media-object?${query}`,
+    ctx: "getWorkspaceFileMedia",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+  });
+  signal?.throwIfAborted();
+  return WorkspaceMediaEvidenceSchema.parse(result.body);
 }
 
 export async function getWorkspaceFileMedia(
@@ -2920,6 +2962,10 @@ export async function getExecutionHostCapabilities(): Promise<ExecutionHostDataP
     const res = await request<unknown>({
       method: "GET",
       path: "/capabilities",
+      headers: {
+        [CAPABILITY_PROFILE_HEADER]: "2",
+        [WORKSPACE_GIT_RECOVERY_HEADER]: "1",
+      },
       ctx: "getExecutionHostCapabilities",
       fallbackCode: "ACP_PROTOCOL",
       timeoutMs: ADMIN_READ_TIMEOUT_MS,

@@ -9,15 +9,27 @@ import { performance } from "node:perf_hooks";
 import { inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { reconcilePendingTaskLaunchSources } from "./launch-v2-source";
+
 import { runWorkerLoop } from "@/lib/workers/loop";
-import { taskLaunchIntents, runs } from "@/lib/db/schema";
+import {
+  runs,
+  scratchRuns,
+  scratchTurnInputCaptures,
+  taskLaunchIntents,
+  workspaces,
+} from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
 import { operationalCauseChain } from "@/lib/agents/operational-diagnostics";
 import { POOL_RUN_KINDS, promoteNextPending } from "@/lib/scheduler";
+import {
+  advancePendingScratchWorkPass,
+  pendingScratchActionableSql,
+} from "@/lib/scratch-runs/pending-recovery";
+import { expireOrphanedScratchCaptures } from "@/lib/scratch-runs/input-publication";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
-import { reconcilePendingTaskLaunchSources } from "./launch-v2-source";
 
 const log = pino({
   name: "task-launch-worker",
@@ -53,12 +65,72 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
         WHERE ${runs.companyId} IS NOT NULL AND ${runs.status}='Pending'
           AND ${runs.runKind}=${pool}
         LIMIT 1
+      ), scratch_expiry AS (
+        SELECT greatest(${scratchTurnInputCaptures.deadlineAt}, ${scratchTurnInputCaptures.leaseExpiresAt}) AS deadline
+        FROM ${scratchTurnInputCaptures}
+        WHERE ${pool} = 'flow'
+          AND ${scratchTurnInputCaptures.turnScopeKey} <> 'launch'
+          AND ${scratchTurnInputCaptures.state} IN ('staged', 'publishing')
+        ORDER BY 1 LIMIT 1
+      ), scratch_work AS (
+        SELECT 1 FROM ${runs}
+        JOIN ${scratchRuns} ON ${scratchRuns.runId} = ${runs.id}
+        WHERE ${pool} = 'flow'
+          AND ${runs.runKind} = 'scratch'
+          AND ${runs.projectId} IS NOT NULL
+          AND (
+            (${runs.status} = 'Pending' AND ${scratchRuns.preCreateStage} = 'ready_for_create')
+            OR (
+              ${runs.status} = 'Pending'
+              AND ${scratchRuns.preCreateStage} IS NULL
+              AND EXISTS (
+                SELECT 1 FROM ${workspaces} w
+                WHERE w.run_id = ${runs.id}
+                  AND w.ownership_kind = 'host_owned'
+                  AND w.removed_at IS NULL
+              )
+            )
+            OR (
+              ${runs.status} = 'Pending'
+              AND ${scratchRuns.preCreateStage} IN ('pending_workspace', 'pending_inputs', 'ready_for_create')
+              AND ${scratchRuns.preCreateDeadlineAt} IS NOT NULL
+              AND ${scratchRuns.preCreateDeadlineAt} <= clock_timestamp()
+              AND (${scratchRuns.preCreateNextAttemptAt} IS NULL OR ${scratchRuns.preCreateNextAttemptAt} <= clock_timestamp())
+            )
+            OR (
+              ${runs.status} = 'Pending'
+              AND ${scratchRuns.preCreateStage} IN ('pending_workspace', 'pending_inputs')
+              AND (${scratchRuns.preCreateNextAttemptAt} IS NULL OR ${scratchRuns.preCreateNextAttemptAt} <= clock_timestamp())
+              AND ${pendingScratchActionableSql()}
+            )
+            OR (
+              ${runs.status} = 'Running'
+              AND ${scratchRuns.preCreateStage} = 'claimed_for_create'
+              AND ${scratchRuns.preCreateLeaseExpiresAt} IS NOT NULL
+              AND ${scratchRuns.preCreateLeaseExpiresAt} <= clock_timestamp()
+            )
+            OR (
+              ${runs.status} = 'Running'
+              AND ${scratchRuns.preCreateStage} IN ('pending_inputs', 'ready_for_create')
+              AND (${scratchRuns.preCreateLeaseExpiresAt} IS NULL OR ${scratchRuns.preCreateLeaseExpiresAt} <= clock_timestamp())
+              AND (${scratchRuns.preCreateNextAttemptAt} IS NULL OR ${scratchRuns.preCreateNextAttemptAt} <= clock_timestamp())
+              AND EXISTS (
+                SELECT 1 FROM ${workspaces} w
+                WHERE w.run_id = ${runs.id}
+                  AND w.ownership_kind = 'legacy_path'
+                  AND w.removed_at IS NULL
+              )
+            )
+          )
+        LIMIT 1
       ), resumes AS (
         SELECT 1 FROM ${runs}
         WHERE ${runs.status}='NeedsInputIdle' AND ${runs.resumeRequestedAt} IS NOT NULL
           AND ${inArray(runs.runKind, POOL_RUN_KINDS[pool])}
         LIMIT 1
       ), future AS (
+        SELECT deadline FROM scratch_expiry WHERE deadline > clock_timestamp()
+        UNION ALL
         (SELECT ${taskLaunchIntents.dueAt} AS deadline
           FROM ${taskLaunchIntents} WHERE ${pending}
           AND ${taskLaunchIntents.state}='queued'
@@ -76,8 +148,36 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
           AND ${taskLaunchIntents.state}='preparing'
           AND ${taskLaunchIntents.leaseExpiresAt}>clock_timestamp()
           ORDER BY ${taskLaunchIntents.leaseExpiresAt},${taskLaunchIntents.id} LIMIT 1)
+        UNION ALL
+        (SELECT ${scratchRuns.preCreateLeaseExpiresAt} AS deadline
+          FROM ${scratchRuns}
+          JOIN ${runs} ON ${runs.id} = ${scratchRuns.runId}
+          WHERE ${pool} = 'flow'
+            AND ${runs.status} = 'Running'
+            AND ${scratchRuns.preCreateStage} IN ('pending_inputs', 'ready_for_create', 'claimed_for_create')
+            AND ${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()
+          ORDER BY ${scratchRuns.preCreateLeaseExpiresAt}, ${scratchRuns.runId} LIMIT 1)
+        UNION ALL
+        (SELECT ${scratchRuns.preCreateNextAttemptAt} AS deadline
+          FROM ${scratchRuns}
+          JOIN ${runs} ON ${runs.id} = ${scratchRuns.runId}
+          WHERE ${pool} = 'flow'
+            AND ${runs.status} = 'Pending'
+            AND ${scratchRuns.preCreateStage} IN ('pending_workspace', 'pending_inputs', 'ready_for_create')
+            AND ${scratchRuns.preCreateNextAttemptAt} > clock_timestamp()
+          ORDER BY ${scratchRuns.preCreateNextAttemptAt}, ${scratchRuns.runId} LIMIT 1)
+        UNION ALL
+        (SELECT ${scratchRuns.preCreateDeadlineAt} AS deadline
+          FROM ${scratchRuns}
+          JOIN ${runs} ON ${runs.id} = ${scratchRuns.runId}
+          WHERE ${pool} = 'flow'
+            AND ${runs.status} = 'Pending'
+            AND ${scratchRuns.preCreateStage} IN ('pending_workspace', 'pending_inputs', 'ready_for_create')
+            AND ${scratchRuns.preCreateDeadlineAt} > clock_timestamp()
+          ORDER BY ${scratchRuns.preCreateDeadlineAt}, ${scratchRuns.runId} LIMIT 1)
       )
-      SELECT (exists(SELECT 1 FROM due) OR exists(SELECT 1 FROM company_work) OR exists(SELECT 1 FROM resumes)) AS due,
+      SELECT (exists(SELECT 1 FROM due) OR exists(SELECT 1 FROM company_work) OR exists(SELECT 1 FROM scratch_work)
+        OR exists(SELECT 1 FROM scratch_expiry WHERE deadline <= clock_timestamp()) OR exists(SELECT 1 FROM resumes)) AS due,
         coalesce(least(${MAX_RECONCILE_WAIT_MS},greatest(1,
           ceil(extract(epoch FROM (min(deadline)-clock_timestamp()))*1000)
         )),${MAX_RECONCILE_WAIT_MS})::int AS "waitMs"
@@ -86,6 +186,10 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
   );
 
   return result.rows[0];
+}
+
+async function advancePendingScratchWork(db: Db): Promise<boolean> {
+  return advancePendingScratchWorkPass(db);
 }
 
 /** Unrelated projection hints must not hot-loop a pool with unchanged ineligible work. */
@@ -124,9 +228,47 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
 
         while (work.due && serviced < MAX_DRAIN_PASS) {
           if (controller.signal.aborted) return;
+          let scratchAdvanced = false;
+
+          if (pool === "flow") {
+            try {
+              scratchAdvanced = await advancePendingScratchWork(input.db);
+            } catch (error) {
+              if (!controller.signal.aborted) {
+                log.warn(
+                  {
+                    workerId,
+                    pool,
+                    code: isMaisterError(error)
+                      ? error.code
+                      : "service_failure",
+                  },
+                  "pending scratch work pass failed; continuing flow pool",
+                );
+              }
+            }
+            try {
+              const expired = await expireOrphanedScratchCaptures(input.db);
+              if (expired > 0) scratchAdvanced = true;
+            } catch (error) {
+              if (!controller.signal.aborted) {
+                log.warn(
+                  {
+                    workerId,
+                    pool,
+                    code: isMaisterError(error)
+                      ? error.code
+                      : "service_failure",
+                  },
+                  "orphaned scratch capture expiry failed; continuing flow pool",
+                );
+              }
+            }
+          }
           const outcome = await promoteNextPending({ db: input.db, pool });
           const progress =
-            outcome.taskLaunchProgress ?? outcome.promotedRunId !== null;
+            scratchAdvanced ||
+            (outcome.taskLaunchProgress ?? outcome.promotedRunId !== null);
 
           serviced += 1;
           failures.delete(pool);
@@ -180,13 +322,33 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
       }
     });
   };
-  let sourceCursor: Awaited<ReturnType<typeof reconcilePendingTaskLaunchSources>>;
+  let sourceCursor: Awaited<
+    ReturnType<typeof reconcilePendingTaskLaunchSources>
+  >;
   const source = runWorkerLoop(controller.signal, async () => {
     try {
       if (upgradeMaintenanceEngaged()) {
         sourceCursor = undefined;
       } else {
-        sourceCursor = await reconcilePendingTaskLaunchSources(input.db, sourceCursor);
+        if (sourceCursor === undefined) {
+          try {
+            await expireOrphanedScratchCaptures(input.db);
+          } catch (error) {
+            if (!controller.signal.aborted) {
+              log.warn(
+                {
+                  workerId,
+                  code: isMaisterError(error) ? error.code : "service_failure",
+                },
+                "orphaned scratch capture expiry failed; continuing launch source worker",
+              );
+            }
+          }
+        }
+        sourceCursor = await reconcilePendingTaskLaunchSources(
+          input.db,
+          sourceCursor,
+        );
       }
       failures.delete("source");
       if (sourceCursor === undefined)
@@ -195,8 +357,14 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
           controller.signal,
         );
     } catch (error) {
-      failures.set("source", isMaisterError(error) ? error.code : "service_failure");
-      log.error({ workerId, causeChain: operationalCauseChain(error) }, "task launch source worker degraded");
+      failures.set(
+        "source",
+        isMaisterError(error) ? error.code : "service_failure",
+      );
+      log.error(
+        { workerId, causeChain: operationalCauseChain(error) },
+        "task launch source worker degraded",
+      );
       await waitAfterNoProgress(MAX_RECONCILE_WAIT_MS, controller.signal);
     }
   });

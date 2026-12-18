@@ -14,7 +14,15 @@ import { MaisterError } from "@/lib/errors";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { preserveWorktree } from "@/lib/gc/preserve";
 import { worktreesRoot } from "@/lib/instance-config";
-import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/service";
+import {
+  assertLocalPackageAssistantActor,
+  stopScratchWorkbench,
+} from "@/lib/scratch-runs/service";
+import {
+  cleanupAbandonedProvisionalObjects,
+  settleScratchTerminalInTx,
+  type AbandonedProvisionalObjectBatch,
+} from "@/lib/scratch-runs/pending-settlement";
 import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
@@ -24,7 +32,6 @@ import { cleanupLocalPackageAssistantMaterialization } from "@/lib/scratch-runs/
 import {
   createExecutionHosts,
   isFencedError,
-  releaseAssignmentForRun,
 } from "@/lib/execution-host";
 import { removeOwnedWorktree } from "@/lib/worktree";
 import { stopThenDrop } from "@/lib/workbench-lifecycle/service";
@@ -32,6 +39,7 @@ import {
   closeOpenScratchPermissions,
   closeTerminalScratchPermissions,
 } from "@/lib/scratch-runs/open-permissions";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { localPackages, runs, scratchRuns, workspaces } =
@@ -103,13 +111,15 @@ async function deleteSupervisorSessionIfLive(
 }
 
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
 
   try {
     const sessionUser = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
 
     log.debug(
       {
@@ -160,6 +170,34 @@ export async function POST(
         dialogStatus: terminal.dialogStatus,
         runStatus: terminal.runStatus,
         supervisorStopped: false,
+        workspaceRemoved: false,
+      });
+    }
+
+    // ADR-245 T28: a host-owned Scratch Run that is still Pending or has no
+    // materialized `executionWorkspaceId` yet has no supervisor worktree to
+    // preserve/release (and `require_addressed_workspace_disposal_receipt`
+    // forbids marking `workspaces.removed_at` without a disposal receipt).
+    // Stop it through `stopScratchWorkbench` (quiescing pending commands,
+    // abandoning active captures/bytes/provisional objects, releasing debit
+    // strictly once, and settling to `Abandoned`).
+    if (
+      run.projectId &&
+      workspace &&
+      !workspace.removedAt &&
+      workspace.ownershipKind === "host_owned" &&
+      !workspace.executionWorkspaceId
+    ) {
+      const stopped = await stopScratchWorkbench(runId, {
+        db: db as unknown as ExecutionDb,
+        requestedBy: sessionUser.id,
+      });
+
+      return NextResponse.json({
+        runId,
+        dialogStatus: stopped.dialogStatus,
+        runStatus: stopped.runStatus,
+        supervisorStopped: stopped.supervisorStopped,
         workspaceRemoved: false,
       });
     }
@@ -230,6 +268,7 @@ export async function POST(
     }
 
     const now = new Date();
+    let abandonedBatches: AbandonedProvisionalObjectBatch[] = [];
 
     const discarded = await db.transaction(async (tx: Db) => {
       // Re-checked under the run's locks (`runs`, then the dialog): a
@@ -242,7 +281,10 @@ export async function POST(
         .where(eq(runs.id, runId))
         .for("update");
       const [locked] = await tx
-        .select({ dialogStatus: scratchRuns.dialogStatus })
+        .select({
+          dialogStatus: scratchRuns.dialogStatus,
+          preCreateStage: scratchRuns.preCreateStage,
+        })
         .from(scratchRuns)
         .where(eq(scratchRuns.runId, runId))
         .for("update");
@@ -277,6 +319,14 @@ export async function POST(
         .update(scratchRuns)
         .set({
           dialogStatus: "Abandoned",
+          ...(locked.preCreateStage &&
+          locked.preCreateStage !== "create_issued" &&
+          locked.preCreateStage !== "blocked"
+            ? { preCreateStage: "blocked" as const }
+            : {}),
+          preCreateLeaseToken: null,
+          preCreateLeaseExpiresAt: null,
+          preCreateNextAttemptAt: null,
           updatedAt: now,
         })
         .where(eq(scratchRuns.runId, runId));
@@ -288,15 +338,14 @@ export async function POST(
           endedAt: now,
         })
         .where(eq(runs.id, runId));
-      await closeOpenScratchPermissions(
+      abandonedBatches = await settleScratchTerminalInTx(
         tx as unknown as ExecutionDb,
-        runId,
-        now,
-      );
-      await releaseAssignmentForRun(
-        tx as unknown as ExecutionDb,
-        runId,
-        "abandoned",
+        {
+          runId,
+          releaseReason: "abandoned",
+          captureReason: "discard",
+          now,
+        },
       );
       // B6 (C17 c): the discard is a terminal writer like any other.
       if (run.projectId)
@@ -319,6 +368,13 @@ export async function POST(
 
       return true;
     });
+
+    if (abandonedBatches.length > 0) {
+      await cleanupAbandonedProvisionalObjects(
+        db as unknown as ExecutionDb,
+        abandonedBatches,
+      );
+    }
 
     if (!discarded)
       log.info(

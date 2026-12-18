@@ -13,7 +13,11 @@ import {
 } from "@/lib/db/schema";
 import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
 
-export async function loadFailedNodeRestartTarget(db: Db, runId: string) {
+export async function loadFailedNodeRestartTarget(
+  db: Db,
+  runId: string,
+  opts?: { allowGitRecoveryCommandId?: string; allowRestartAttemptId?: string },
+) {
   const [target] = await db
     .select({
       attempt: {
@@ -25,12 +29,23 @@ export async function loadFailedNodeRestartTarget(db: Db, runId: string) {
         checkpointRef: nodeAttempts.checkpointRef,
       },
       workspace: {
+        id: workspaces.id,
+        runId: workspaces.runId,
+        projectId: workspaces.projectId,
+        ownershipKind: workspaces.ownershipKind,
+        executionHostId: workspaces.executionHostId,
+        executionWorkspaceId: workspaces.executionWorkspaceId,
+        workspaceGeneration: workspaces.workspaceGeneration,
+        preparationAssignmentId: workspaces.preparationAssignmentId,
+        removedAt: workspaces.removedAt,
+        baseCommit: workspaces.baseCommit,
         lifecycleOperationState: workspaces.lifecycleOperationState,
         lifecycleOperationName: workspaces.lifecycleOperationName,
         lifecycleOperationLeaseExpiresAt:
           workspaces.lifecycleOperationLeaseExpiresAt,
         promotionState: workspaces.promotionState,
         promotionClaimedAt: workspaces.promotionClaimedAt,
+        gitRecoveryClaim: workspaces.gitRecoveryClaim,
         branch: workspaces.branch,
         worktreePath: workspaces.worktreePath,
       },
@@ -65,7 +80,30 @@ export async function loadFailedNodeRestartTarget(db: Db, runId: string) {
     )
     .limit(1);
 
-  if (!target?.workspace.worktreePath || workbenchClaimHoldsTree(target.workspace)) return null;
+  if (!target) return null;
+  const claim = target.workspace.gitRecoveryClaim;
+  const ownRestartClaim =
+    (Boolean(opts?.allowGitRecoveryCommandId) &&
+      claim?.commandId === opts?.allowGitRecoveryCommandId) ||
+    (Boolean(opts?.allowRestartAttemptId) &&
+      claim?.recovery.action === "restart" &&
+      claim?.attemptId === opts?.allowRestartAttemptId);
+  if (
+    workbenchClaimHoldsTree(
+      ownRestartClaim
+        ? { ...target.workspace, gitRecoveryClaim: null }
+        : target.workspace,
+    )
+  )
+    return null;
+  const { workspace } = target;
+  const addressed = workspace.ownershipKind === "host_owned";
+  if (
+    addressed
+      ? !workspace.executionWorkspaceId || !workspace.workspaceGeneration
+      : !workspace.worktreePath
+  )
+    return null;
   const { attempt } = target;
 
   if (
@@ -83,6 +121,7 @@ export async function loadFailedNodeRestartTarget(db: Db, runId: string) {
     nodeType: attempt.nodeType,
     checkpointRef: attempt.checkpointRef,
     branch: target.workspace.branch,
-    worktreePath: target.workspace.worktreePath,
+    worktreePath: workspace.worktreePath,
+    addressed: addressed ? workspace : null,
   };
 }

@@ -32,6 +32,7 @@ import {
   ensureLocalExecutionHost,
   resetRegistrarStateForTests,
 } from "@/lib/execution-host/registrar";
+import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { runSweepTick } from "@/lib/runs/keepalive-sweeper";
 import { countLiveRuns, promoteNextPending } from "@/lib/scheduler";
@@ -61,6 +62,7 @@ vi.mock("@/lib/authz", () => ({
     role: "admin",
   })),
   requireProjectAction: vi.fn(async () => undefined),
+  requireProjectActionForUser: vi.fn(async () => undefined),
 }));
 
 type Service = typeof import("@/lib/scratch-runs/service");
@@ -88,6 +90,8 @@ beforeAll(async () => {
     env: {
       MOCK_ACP_REQUEST_PERMISSION: "1",
       MOCK_ACP_STATE_DIR: journalDir,
+      // A checkpoint interrupts this turn even if the adapter replies before SIGTERM.
+      MOCK_ACP_INITIAL_PERMISSION_CANCEL_STOP_REASON: "cancelled",
       // ~8 s: the host cap is the only writer that parks a scratch permission.
       MAISTER_PERMISSION_MAX_HOURS: "0.00222",
     },
@@ -655,22 +659,38 @@ describe("scratch idle resume after a host park (D-A8)", () => {
 
       return row.delivery === "prompted";
     }, "the queued row's own dispatch");
-    const echoes = async (text: string) =>
+    // The adapter joins the supervisor's workspace preamble and user text
+    // into a single echo. Check the user block on each turn, in order.
+    const echoedTurns = async () =>
       (
         await db
-          .select({ content: schema.runMessages.content })
+          .select({
+            role: schema.runMessages.role,
+            content: schema.runMessages.content,
+          })
           .from(schema.runMessages)
-          .where(eq(schema.runMessages.runId, runId))
-      ).filter((row) => row.content.includes(`echo: ${text}`)).length;
+          .where(
+            and(
+              eq(schema.runMessages.runId, runId),
+              eq(schema.runMessages.role, "assistant"),
+            ),
+          )
+          .orderBy(asc(schema.runMessages.sequence))
+      )
+        .filter(({ content }) => content.startsWith("echo: "))
+        .map(({ content }) =>
+          content.match(/\s(needs a permission|queued later)$/)?.[1],
+        );
 
     await waitFor(
-      async () => (await echoes("queued later")) >= 1,
+      async () => (await echoedTurns()).length >= 3,
       "the queued turn's reply",
     );
-    // The launch prompt went out twice — the parked session, then the
-    // resumed one — and the queued text once, on its own turn.
-    expect(await echoes("needs a permission")).toBe(2);
-    expect(await echoes("queued later")).toBe(1);
+    expect(await echoedTurns()).toEqual([
+      "needs a permission",
+      "needs a permission",
+      "queued later",
+    ]);
     const [stored] = await hitlOf(runId);
 
     expect(stored.response).toMatchObject({
@@ -972,10 +992,28 @@ describe("scratch idle resume after a host park (D-A8)", () => {
       // The answer never reaches the host: its delivery fails.
       held.cut();
     }
-    await waitFor(
-      () => storedAnswerAckSettled(runId),
-      "the failed delivery settled",
-    );
+    // Stop fences the retry, but only recovery can prove that the first
+    // delivery has no receipt. This fixture starts only the projection worker.
+    const intent = await waitFor(async () => {
+      const [input] = await db
+        .select({ id: schema.executionCommands.id })
+        .from(schema.executionCommands)
+        .where(
+          and(
+            eq(schema.executionCommands.runId, runId),
+            eq(schema.executionCommands.kind, "session.input"),
+            eq(schema.executionCommands.transportState, "reconciliation_required"),
+          ),
+        );
+
+      return input;
+    }, "the interrupted delivery to require a receipt");
+    const recovery = await recoverExecutionCommands({ db: db as unknown as Db, graceMs: 0 });
+    expect(recovery.errors).toEqual([]);
+    const [settled] = await db.select({ state: schema.executionCommands.state })
+      .from(schema.executionCommands).where(eq(schema.executionCommands.id, intent.id));
+    expect(settled.state).toBe("failed");
+    expect(await storedAnswerAckSettled(runId)).toBe(true);
     expect({
       status: (await runOf(runId)).status,
       dialogStatus: await dialogOf(runId),

@@ -6,7 +6,7 @@ import type { ProjectAccess } from "@/lib/authz";
 
 import { createHash } from "node:crypto";
 
-import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
@@ -53,6 +53,8 @@ import {
   usesSharedRunWorktree,
 } from "@/lib/runs/shared-run-workspace";
 import {
+  loadLastNodeCheckpointRef,
+  loadPriorReviewTipSha,
   readAddressedReviewSource,
   readReviewSource,
 } from "@/lib/runs/review-source";
@@ -67,7 +69,7 @@ import {
 } from "@/lib/worktree";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
-const { runs, scratchRuns, workspaces, projects, hitlRequests, nodeAttempts } =
+const { runs, scratchRuns, workspaces, projects } =
   schemaModule as unknown as Record<string, any>;
 
 const log = pino({
@@ -104,6 +106,11 @@ function errorResponse(err: unknown, runId: string): NextResponse {
 
   if (unavailable) return unavailable;
   if (isMaisterError(err)) {
+    if (err.code === "EXECUTOR_UNAVAILABLE" && err.details?.reason === "project_binding_pending")
+      return NextResponse.json(
+        { code: err.code, message: err.message, details: { reason: "project_binding_pending" } },
+        { status: 503, headers: { "Retry-After": "2", "Cache-Control": "private, no-store" } },
+      );
     return NextResponse.json(
       { code: err.code, message: err.message },
       { status: httpStatusForCode(err.code) },
@@ -338,53 +345,6 @@ function parseScope(req: Request): DiffScope {
   }
 
   return raw;
-}
-
-// Prior review visit = the most recent RESPONDED human HITL carrying a
-// review_tip_sha. The currently-open visit has responded_at NULL, so it is
-// excluded by construction.
-async function loadPriorReviewTipSha(
-  db: Db,
-  runId: string,
-): Promise<string | null> {
-  const rows = await db
-    .select({ reviewTipSha: hitlRequests.reviewTipSha })
-    .from(hitlRequests)
-    .where(
-      and(
-        eq(hitlRequests.runId, runId),
-        eq(hitlRequests.kind, "human"),
-        isNotNull(hitlRequests.respondedAt),
-        isNotNull(hitlRequests.reviewTipSha),
-      ),
-    )
-    .orderBy(desc(hitlRequests.createdAt))
-    .limit(1);
-
-  return rows[0]?.reviewTipSha ?? null;
-}
-
-// Latest completed agent attempt carrying a checkpoint ref — the `last-node`
-// base (exact even with zero/many agent commits, ADR-079/082).
-async function loadLastNodeCheckpointRef(
-  db: Db,
-  runId: string,
-): Promise<string | null> {
-  const rows = await db
-    .select({ checkpointRef: nodeAttempts.checkpointRef })
-    .from(nodeAttempts)
-    .where(
-      and(
-        eq(nodeAttempts.runId, runId),
-        inArray(nodeAttempts.nodeType, ["ai_coding", "cli"]),
-        inArray(nodeAttempts.status, ["Succeeded", "Reworked", "Failed"]),
-        isNotNull(nodeAttempts.checkpointRef),
-      ),
-    )
-    .orderBy(desc(nodeAttempts.startedAt))
-    .limit(1);
-
-  return rows[0]?.checkpointRef ?? null;
 }
 
 async function addressedDiffResponse(

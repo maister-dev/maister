@@ -417,8 +417,53 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 The proxy disables buffering on `/api/runs/` — the run-event SSE stream stalls
-behind a buffering proxy. (Caddy: `reverse_proxy 127.0.0.1:3000` with
-`flush_interval -1` for that path.)
+behind a buffering proxy. It also defines two anchored Scratch upload blocks —
+`location = /api/scratch-runs` and `location ~ ^/api/scratch-runs/[^/]+/messages$` —
+each with `client_max_body_size 101m;`, `proxy_request_buffering off;`,
+`proxy_buffering off;`, `proxy_cache off;`, and `proxy_read_timeout 3600s;` so
+Scratch multipart uploads (up to 100 MiB files + 1 MiB framing) and staged
+launch SSE streams work without raising body limits on other `/api/scratch-runs/*`
+JSON routes, `/api/execution-host/v1/transfers/` (bounded at `8m`, unbuffered),
+`/api/execution-host/v1/project-transfers/` (`location ^~ /api/execution-host/v1/project-transfers/`,
+bounded at `8m`, `proxy_request_buffering off;`, `proxy_buffering off;`, `proxy_cache off;`),
+`/api/execution-host/v1/send` (`2m`), `/api/execution-host/v1/receive` (`4k`),
+or `location /`. (Caddy: `reverse_proxy 127.0.0.1:3000` with `flush_interval -1`
+for `/api/runs/`, `/api/scratch-runs`, `/api/scratch-runs/*/messages`,
+`/api/execution-host/v1/transfers/`, and `/api/execution-host/v1/project-transfers/`.)
+
+This lineage reserves `0508` for execution command requests and `0509` for Scratch composite ownership. Preserve the original migration journal and compare the applied SQL hashes before upgrading. Databases that used the separate Scratch branch's consolidated `0506` or `0507` at `451031d81` (same timestamps, different SQL), or its independent `0508` or `0509`, require a reviewed lineage migration. Do not upgrade those databases directly using this journal. For a disposable development database with an earlier version of any migration from `0506` through `0509`, recreate the database and apply the full current migration chain. To preserve local data, back it up and migrate a copy using a reviewed mapping before switching over. Never mark rewritten SQL as applied by editing the journal.
+
+For [ADR-245](decisions/adr-245.md) and [ADR-246](decisions/adr-246.md), take a
+coordinated pre-upgrade backup of PostgreSQL, supervisor SQLite/WAL, connector
+identity, and runtime/workspace storage, then drain and stop older Web writers
+before applying migrations `0506` through `0525`:
+- `0513`/`0514`/`0525` enforce `maister.remote_project_source_writer = 'v1'` and
+  `maister.remote_project_ops_writer = 'v1'` via `require_remote_project_writer()`
+  triggers on remote-project source, registration, operation, transfer, config,
+  projection, and setup tables;
+- `0523` enforces `maister.scratch_input_delivery_writer = 'v1'` via
+  `guard_scratch_input_delivery_writer()` triggers on Scratch delivery rows/columns.
+Keep the intermediate migrations for upgrades from populated databases on this
+lineage. Rehearse the full pending chain on a restored copy to size the maintenance
+window. Migration `0520` replaces a CHECK on `execution_runtime_objects`,
+scans existing rows and builds an index. Drizzle runs pending migrations in one
+transaction, so the exclusive table lock persists through commit. A separate
+validation statement in that transaction would retain the lock.
+
+Upgrade all Web replicas before accepting new work, then upgrade workload and
+connector pairs together. Direct Web requests use
+`x-maister-capability-profile: 2`. For project Git recovery the direct request also sends `x-maister-workspace-git-recovery: 1`. Enrolled peers must negotiate `workspace.git.recovery.v1` independently for those actions. For Scratch, enrolled peers negotiate
+`capabilities.profile.v2` and `delivery.object-upload.multi-window.v2` for WSS
+and HTTPS. Verify the observed flags (and coupled `hostKey`, `bootId`,
+`storeId`) for each live assignment. Older peers keep the single-window limit of
+8 MiB and cannot handle workspace file references. Supervisor SQLite v29 is a
+one-way upgrade (older binaries refuse v29; retain your pre-upgrade backup).
+Adopt a fresh workspace before sending file paths on an older handle that lacks
+a recorded root identity. Text and object inputs remain usable on that handle.
+On installed Linux and macOS hosts, configure optional
+`MAISTER_STRUCTURED_ASK_FILE_RUNNERS` (1–20 unique `adapter:model` entries) in
+`/etc/maister-supervisor/workload.env` (never on the connector); on macOS,
+restarting the workload service refreshes the launchd plist from `workload.env`.
 
 ### Outbound supervisor TLS
 
@@ -484,6 +529,52 @@ node scripts/stage-d-qualification.mjs "$STAGE_D_EVIDENCE/evidence.json" "$CANDI
   --repository "$QUALIFICATION_REPOSITORY" --run-id "$QUALIFICATION_RUN_ID"
 node scripts/stage-d-qualification.mjs "$STAGE_D_PHYSICAL_EVIDENCE/evidence.json" "$CANDIDATE_SHA" "$QUALIFICATION_ATTEMPT" \
   --topology physical --verification-key "$RELEASE_VERIFICATION_KEY" --operator-key "$OPERATOR_VERIFICATION_KEY"
+```
+
+##### Remote project release evidence
+
+Run `web/scripts/qualify-stage-d.ts` with `--remote-project-probe` when producing
+the installed evidence. Its seeded control exercises independent registration,
+checkpoint restore and lost acknowledgements over WSS and HTTPS polling. Validate
+that probe with `--require-remote-project-probe`. An installed release verdict
+also requires the [unseeded journeys](../.ai-factory/plans/feature-remote-project-execution.md#journey-ledger).
+
+Keep a separate set of the following files beside each topology's Stage D
+envelope. Record only redacted identifiers, digests and measurements. Store
+original provider and repository observations in restricted evidence storage.
+
+- `remote-project.json` uses schema version 1. Bind the exact revision, attempt,
+  topology, Web build and independently verified production image digest to
+  `stageSha256` over the raw Stage D envelope. Record `seeded: false`, separate
+  primary, selected and denied host and store IDs per transport, the installed
+  build and archive digest, completed teardown and zero remaining effects and resources.
+- `remote-project-journeys.log` contains one JSON object per line for J01–J18
+  in each of `wss` and `httpsPoll`. Record the actual workload recipient, command,
+  intent, receipt, effect, result, positive controls for the negative measurements
+  and each journey's observed outcomes. Preserve Run, session, attempt, assignment,
+  epoch, generation and terminal event identities for execution.
+- `remote-project-receipts.log` contains one JSON object per observation with
+  the redacted `audit` and `result` records. Link the audit by `observationId`.
+  Hash the UTF-8 JSON serialization of each object using its recorded field order
+  and no whitespace for `effect.auditSha256` and `effect.resultSha256`. Bind
+  both raw log files to `transcriptSha256` and `receiptsSha256` in the record.
+  The [validator](../scripts/remote-project-qualification.mjs) defines the required
+  fields and comparisons for each journey.
+
+For installed validation append `--image-digest "$CANDIDATE_IMAGE_DIGEST"` and
+`--remote-project-record "$STAGE_D_EVIDENCE/remote-project.json"` to the production
+command above. An installed pass leaves physical and external evidence pending.
+For physical validation set `installedSha256` to the digest of the installed
+remote project record. Sign the physical record's exact bytes with the authorized
+operator key and save the signature as `remote-project.json.sig`. Append these
+arguments to the physical command above, retaining the hosted repository and
+run ID when the installed companion came from CI.
+
+```sh
+--image-digest "$CANDIDATE_IMAGE_DIGEST" \
+  --remote-project-record "$STAGE_D_PHYSICAL_EVIDENCE/remote-project.json" \
+  --installed-evidence "$STAGE_D_EVIDENCE/evidence.json" \
+  --installed-remote-project-record "$STAGE_D_EVIDENCE/remote-project.json"
 ```
 
 For rollback, run Web with `MAISTER_UPGRADE_MAINTENANCE=1` to pause new enrollment

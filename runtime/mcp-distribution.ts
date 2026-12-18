@@ -41,6 +41,23 @@ export function isMcpDistribution(value: unknown): value is McpDistribution {
 }
 
 export type McpPreparationRequest = McpDistribution & { refId: string };
+export function isMcpPreparationPayload(
+  value: unknown,
+): value is McpPreparationRequest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { refId, ...distribution } = value as Record<string, unknown>;
+  return (
+    typeof refId === "string" &&
+    refId.length > 0 && refId.length <= 256 &&
+    isMcpDistribution(distribution)
+  );
+}
+
+/** Project refs must also be valid capability names on both peers. */
+export function isMcpPreparationRequest(value: unknown): value is McpPreparationRequest {
+  return isMcpPreparationPayload(value) && /^[a-zA-Z0-9_.-]{1,128}$/u.test(value.refId);
+}
+
 export type McpPreparationReceipt = {
   hostId: string;
   commandId: string;

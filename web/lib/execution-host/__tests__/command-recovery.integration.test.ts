@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
@@ -17,11 +18,19 @@ import { isMaisterError } from "@/lib/errors";
 import {
   getAssignmentById,
   mintAssignment,
+  releaseAssignmentForRun,
 } from "@/lib/execution-host/assignments";
+import {
+  commandReceiptFamily,
+  requiresOrdinaryReceipt,
+} from "@/lib/execution-host/command-authority";
+import { deliverCommand } from "@/lib/execution-host/deliverer";
+import { buildEnvelope, issueCommand } from "@/lib/execution-host/ledger";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import {
   getCommand,
   insertCommand,
+  requeueDelivering,
   listCommandsForRun,
 } from "@/lib/execution-host/commands";
 import {
@@ -58,6 +67,8 @@ import {
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import { addWorktree, initRepo } from "@/test-support/git-fixture";
 import {
+  closeTestPool,
+  createTestPool,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -68,6 +79,7 @@ import {
 import { holdProjection } from "@/test-support/projection-hold";
 import { seedNodePromptOwner } from "@/test-support/prompt-owner-fixture";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
+import { hasPendingStopBlockingCommands } from "@/lib/execution-host/workspace-stop";
 import {
   findProcessIdentity,
   invocationFromEnvironment,
@@ -214,6 +226,210 @@ afterAll(async () => {
 });
 
 describe("execution-command recovery (real supervisor)", () => {
+  it("IT-EDGE-RPC-02 fences a detached driver before its first host effect", async () => {
+    const runId = await seedFlowRun("stale-driver");
+    const assignment = await mint(runId);
+    const client = await hosts.forAssignment(assignment);
+
+    await releaseAssignmentForRun(db, runId, "run_terminal");
+
+    await expect(
+      issueCommand(db, {
+        assignment,
+        host: client.host,
+        kind: "session.create",
+        payload: CREATE_PAYLOAD,
+        maxAttempts: 1,
+      }),
+    ).rejects.toMatchObject({ details: { reason: "assignment_fenced" } });
+    const [row] = await listCommandsForRun(db, runId);
+
+    expect(row).toMatchObject({ state: "fenced", attempts: 0 });
+    expect(await defaultTransport().getCommandReceipt(row.id)).toBeNull();
+  });
+
+  it("IT-EDGE-RPC-02 keeps a lost ACK recoverable if the assignment changes before retry", async () => {
+    const runId = await seedFlowRun("changed-before-retry");
+    const assignment = await mint(runId);
+    const faulty = withAckFault(db);
+    const client = await createExecutionHosts({ db: faulty.db }).forAssignment(assignment);
+    const handle = await client.ensureWorkspace();
+    faulty.arm();
+    await expect(client.releaseWorkspace(handle)).rejects.toThrow(/injected/);
+    const release = (await listCommandsForRun(db, runId)).find((row) => row.kind === "workspace.release")!;
+    const { row } = await requeueDelivering(db, release.id);
+    if (!row) throw new Error("Expected the original command");
+    await mint(runId, "resume");
+    const envelope = buildEnvelope({
+      commandId: row.id,
+      kind: row.kind,
+      hostKey: client.host.hostKey,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      runId,
+      payload: {},
+      issuedAt: row.createdAt,
+    });
+    await expect(deliverCommand({
+      db, command: row, envelope,
+      send: () => defaultTransport().releaseWorkspace(handle, envelope),
+    })).rejects.toMatchObject({ details: { reason: "effect_unconfirmed" } });
+    expect(await getCommand(db, release.id)).toMatchObject({
+      state: "delivering", transportState: "reconciliation_required",
+    });
+    await recoverExecutionCommands({ db, graceMs: 0 });
+    expect(await getCommand(db, release.id)).toMatchObject({ state: "succeeded" });
+  });
+
+  it("IT-RPC-02 folds an ordinary release after ACK loss and assignment closure exactly once", async () => {
+    const runId = await seedFlowRun("receipt-release");
+    const assignment = await mint(runId);
+    const faulty = withAckFault(db);
+    const client = await createExecutionHosts({ db: faulty.db }).forAssignment(
+      assignment,
+    );
+    const handle = await client.ensureWorkspace();
+
+    faulty.arm();
+    await expect(client.releaseWorkspace(handle)).rejects.toThrow(/injected/);
+    const row = (await listCommandsForRun(db, runId)).find(
+      (command) => command.kind === "workspace.release",
+    )!;
+
+    expect(row).toMatchObject({ state: "delivering", attempts: 1 });
+    await releaseAssignmentForRun(db, runId, "run_terminal");
+    const retry = { ...row, attempts: 2 };
+
+    for (const kind of [
+      "workspace.release",
+      "workspace.observe_head",
+      "workspace.publication",
+    ] as const)
+      expect(requiresOrdinaryReceipt({ ...retry, kind })).toBe(true);
+    const claimed = {
+      ...retry,
+      payload: {
+        dispositionId: randomUUID(),
+        disposition: "archive",
+        proof: "3".repeat(64),
+        quiescenceId: randomUUID(),
+        generation: 1,
+        claimId: randomUUID(),
+        fence: 1,
+      },
+    };
+
+    expect(requiresOrdinaryReceipt(claimed)).toBe(false);
+    expect(commandReceiptFamily(claimed)).toBe("workspace");
+    expect(() =>
+      commandReceiptFamily({ ...claimed, payload: { claimId: "invalid" } }),
+    ).toThrow(/release/);
+    await expect(insertCommand(db, {
+      assignmentId: assignment.id,
+      hostId: assignment.executionHostId,
+      runId,
+      assignmentEpoch: assignment.epoch,
+      kind: "workspace.release",
+      targetSessionId: handle,
+      payload: { generation: 1, dispositionId: randomUUID() },
+      maxAttempts: 1,
+    })).rejects.toThrow(/Invalid retained workspace.release/);
+    const receipt = await defaultTransport().getCommandReceipt(row.id);
+
+    expect(receipt).toMatchObject({
+      commandId: row.id,
+      phase: "completed",
+      kind: row.kind,
+    });
+
+    const pool = createTestPool({ connectionString: testDatabase.databaseUrl });
+
+    try {
+      const replica = drizzle(pool, { schema: fullSchema });
+
+      await recoverExecutionCommands({ db: replica, graceMs: 0 });
+      await recoverExecutionCommands({ db, graceMs: 0 });
+      expect(await getCommand(db, row.id)).toMatchObject({
+        state: "succeeded",
+        attempts: 1,
+      });
+
+      await replica
+        .update(fullSchema.runs)
+        .set({ status: "Done" })
+        .where(eq(fullSchema.runs.id, runId));
+      const now = new Date(Date.now() + 8 * 86_400_000);
+
+      await retireEligibleCommands({
+        db: replica,
+        hosts: createExecutionHosts({ db: replica }),
+        now,
+      });
+      const retired = await getCommand(db, row.id);
+
+      expect(retired?.retiredAt).toEqual(now);
+      expect(
+        (await defaultTransport().getCommandReceipt(row.id))?.body,
+      ).toEqual({ retired: true });
+      await retireEligibleCommands({
+        db,
+        hosts,
+        now: new Date(now.getTime() + 1_000),
+      });
+      expect((await getCommand(db, row.id))?.retiredAt).toEqual(now);
+    } finally {
+      await closeTestPool(pool);
+    }
+  });
+
+  it("settles a queued owned create from its completed receipt before Stop", async () => {
+    const runId = await seedFlowGraphRun("lost-create-reply");
+    const assignment = await mint(runId);
+    const nodeAttemptId = randomUUID();
+
+    await db.insert(fullSchema.nodeAttempts).values({
+      id: nodeAttemptId, runId, nodeId: "s1", nodeType: "ai_coding", attempt: 1,
+      status: "Running", executionAssignmentId: assignment.id, actionPromptOrdinal: 0,
+    });
+    const base = defaultTransport();
+    const client = await createExecutionHosts({
+      db,
+      transport: {
+        ...base,
+        createSession: async (envelope, options) => {
+          await base.createSession(envelope, options);
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "lost create reply", {
+            details: { transport: UNKNOWN_OUTCOME_DETAIL },
+          });
+        },
+      },
+    }).forAssignment(assignment);
+
+    await client.ensureWorkspace();
+    await expect(client.createOwnedSession(
+      { variant: "node", nodeAttemptId, promptOrdinal: 0 },
+      async () => ({ ...CREATE_PAYLOAD, nodeAttemptId }),
+    )).rejects.toBeInstanceOf(SessionCreatePending);
+    const [create] = (await listCommandsForRun(db, runId)).filter((row) => row.kind === "session.create");
+
+    expect(create).toMatchObject({ state: "queued", attempts: 1 });
+    expect(hasPendingStopBlockingCommands([create])).toBe(true);
+    const receipt = await base.getCommandReceipt(create.id);
+
+    if (receipt?.phase !== "completed") throw new Error("Supervisor did not finish the create");
+    await recoverExecutionCommands({ db, graceMs: 0 });
+    const settled = await getCommand(db, create.id);
+
+    if (!settled) throw new Error("Lost the original session create command");
+    expect(settled).toMatchObject({
+      state: "succeeded", attempts: 1, result: receipt.body,
+      transportState: "acknowledged", nextAttemptAt: null,
+    });
+    expect(hasPendingStopBlockingCommands([settled])).toBe(false);
+    expect((await runSessionRow(runId))?.hostSessionId).toBe(receipt.body.sessionId);
+    expect((await hosts.local().listSessions()).filter((session) => session.runId === runId)).toHaveLength(1);
+  });
+
   it("V1 (W2): a create whose ack write died is folded from the receipt — no second session; the fold stamps the attempt's driver generation", async () => {
     const runId = await seedFlowRun("v1");
     const assignment = await mint(runId);

@@ -1,10 +1,18 @@
+import type { WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "./workspace-change-preview.ts";
 import type {
+  WorkspaceChangeSummaryQuery,
   WorkspaceDiffQuery,
   WorkspaceLogQuery,
-} from "./workspace-prepare";
+  WorkspacePublicationTarget,
+  WorkspacePullRequestQuery,
+} from "./workspace-prepare.ts";
 
-import { GIT_OBJECT_ID } from "./wait-head";
-import { isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare";
+import { readRunnerProbe, type RunnerProbe } from "./project-runner-probe.ts";
+import { repositoryReadOperations } from "./repository-methods.ts";
+import { type RepositoryRead, isRepositoryMethod, readRepositoryRequest, readRepositoryRange, readRepositoryPage } from "./repository-read.ts";
+import { isPublicChangePath } from "./workspace-change-preview.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
+import { isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare.ts";
 
 export const executionHostPollReadOperations = [
   "health",
@@ -16,12 +24,22 @@ export const executionHostReadOperations = [
   "getCommandReceipt",
   "getWorkspaceCommandReceipt",
   "getWorkspaceStatus",
+  "getWorkspacePublicationTarget",
+  "getWorkspacePullRequest",
   "getWorkspaceDiff",
+  "getWorkspaceChangeSummary",
+  "getWorkspaceReviewFingerprint",
+  "getWorkspaceRepositoryFiles",
+  "getWorkspaceChangePreview",
+  "getWorkspaceFileMedia",
   "getWorkspaceLog",
   "listSessionsForRun",
   "streamRuntimeEvents",
   "resolveWorkspaceRevision",
   "listWorkspaceSourceRefs",
+  ...repositoryReadOperations,
+  "probeProjectEnvRefs",
+  "resolveProjectModels",
   "probeProjectFacade",
 ] as const;
 export type ExecutionHostReadOperation =
@@ -33,6 +51,8 @@ export type ProjectFacadeProbe = Readonly<{
 }>;
 
 export type ExecutionHostRead =
+  | RunnerProbe
+  | RepositoryRead
   | { operation: "health"; arguments: [] }
   | { operation: "capabilities"; arguments: [] }
   | { operation: "diagnostics"; arguments: [refresh: boolean] }
@@ -56,8 +76,36 @@ export type ExecutionHostRead =
       arguments: [handle: string, generation: number];
     }
   | {
+      operation: "getWorkspacePullRequest";
+      arguments: [handle: string, query: WorkspacePullRequestQuery];
+    }
+  | {
+      operation: "getWorkspacePublicationTarget";
+      arguments: [handle: string, query: Omit<WorkspacePublicationTarget, "priorTarget">];
+    }
+  | {
       operation: "getWorkspaceDiff";
       arguments: [handle: string, query: WorkspaceDiffQuery];
+    }
+  | {
+      operation: "getWorkspaceChangeSummary";
+      arguments: [handle: string, query: WorkspaceChangeSummaryQuery];
+    }
+  | {
+      operation: "getWorkspaceReviewFingerprint";
+      arguments: [handle: string, query: { generation: number; base: string }];
+    }
+  | {
+      operation: "getWorkspaceRepositoryFiles";
+      arguments: [handle: string, query: { generation: number; base: string }];
+    }
+  | {
+      operation: "getWorkspaceChangePreview";
+      arguments: [handle: string, query: WorkspaceChangeQuery];
+    }
+  | {
+      operation: "getWorkspaceFileMedia";
+      arguments: [handle: string, query: WorkspaceFileMediaQuery];
     }
   | {
       operation: "getWorkspaceLog";
@@ -200,6 +248,60 @@ function readWorkspaceDiffQuery(value: unknown): WorkspaceDiffQuery {
   };
 }
 
+function readWorkspaceSummaryQuery(value: unknown): WorkspaceChangeSummaryQuery {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some((key) => !["generation", "base", "checkpointId", "fingerprint"].includes(key)))
+    throw new Error("Invalid execution-host workspace summary query");
+  const { fingerprint, ...range } = value as Record<string, unknown>;
+  const query = readWorkspaceDiffQuery(range);
+  if (fingerprint === undefined) return query;
+  if (fingerprint === "current" && !query.base && !query.checkpointId)
+    return { ...query, fingerprint };
+  if (fingerprint === "restart" && query.checkpointId)
+    return { ...query, fingerprint };
+  if (fingerprint !== "review" || query.base === undefined)
+    throw new Error("Invalid execution-host review fingerprint range");
+  return { ...query, fingerprint };
+}
+
+function readWorkspaceBase(value: unknown): { generation: number; base: string } {
+  const range = exactRecord(value, ["generation", "base"]);
+  const { generation, base } = readWorkspaceDiffQuery(range);
+  if (!base) throw new Error("Missing execution-host review base");
+  return { generation, base };
+}
+
+function readWorkspaceChangeQuery(value: unknown): WorkspaceChangeQuery {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some((key) => !["generation", "base", "mode", "path", "sourceWitness", "limit", "cursor", "includeIndexWitness"].includes(key)))
+    throw new Error("Invalid workspace change query");
+  const { mode, path, sourceWitness, cursor, limit, includeIndexWitness, ...range } = value as Record<string, unknown>;
+  const selected = readWorkspaceBase(range);
+  if (
+    (mode !== "changes" && mode !== "diff" && mode !== "file" && mode !== "literal") ||
+    (path !== undefined && (typeof path !== "string" || !isPublicChangePath(path))) ||
+    (sourceWitness !== undefined && (typeof sourceWitness !== "string" || !/^[a-f0-9]{64}$/u.test(sourceWitness))) ||
+    ((mode === "file" || mode === "literal") && (!path || !sourceWitness)) ||
+    (includeIndexWitness !== undefined && typeof includeIndexWitness !== "boolean") ||
+    (cursor !== undefined && (typeof cursor !== "string" || !cursor || cursor.length > 2048)) ||
+    (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50)) ||
+    ((mode !== "changes" || path !== undefined) && (cursor !== undefined || limit !== undefined || includeIndexWitness))
+  ) throw new Error("Invalid workspace change selection");
+  return { ...selected, mode, ...(path === undefined ? {} : { path }),
+    ...(sourceWitness === undefined ? {} : { sourceWitness }), ...(limit === undefined ? {} : { limit }),
+    ...(cursor === undefined ? {} : { cursor }), ...(includeIndexWitness === undefined ? {} : { includeIndexWitness }) };
+}
+
+function readWorkspaceMediaQuery(value: unknown): WorkspaceFileMediaQuery {
+  const query = exactRecord(value, ["generation", "base", "path", "sourceWitness", "side"]);
+  if (!query || (query.side !== "worktree" && query.side !== "base") ||
+      typeof query.path !== "string" || !isPublicChangePath(query.path) ||
+      typeof query.sourceWitness !== "string" || !/^[a-f0-9]{64}$/u.test(query.sourceWitness))
+    throw new Error("Invalid workspace file media selection");
+  const { generation, base } = readWorkspaceBase({ generation: query.generation, base: query.base });
+  return { generation, base, path: query.path, sourceWitness: query.sourceWitness, side: query.side };
+}
+
 function readWorkspaceLogQuery(value: unknown): WorkspaceLogQuery {
   if (
     !value ||
@@ -253,6 +355,17 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
   if (!payload || !Array.isArray(payload.arguments))
     throw new Error("Invalid execution-host read arguments");
   const { operation, arguments: args } = payload;
+  if (
+    operation === "probeProjectEnvRefs" ||
+    operation === "resolveProjectModels"
+  )
+    return {
+      ...context,
+      kind: "command",
+      payload: readRunnerProbe(operation, args),
+    };
+  if (isRepositoryMethod(operation))
+    return { ...context, kind: "command", payload: readRepositoryRequest(operation, args) };
   if (
     (operation === "health" || operation === "capabilities") &&
     args.length === 0
@@ -362,34 +475,50 @@ export function readCommand(value: unknown): ExecutionHostReadCommand {
       kind: "command",
       payload: { operation, arguments: [args[0], args[1]] },
     };
-  if (
-    operation === "getWorkspaceDiff" &&
-    args.length === 2 &&
-    typeof args[0] === "string" &&
-    /^ws_[a-f0-9]{32}$/u.test(args[0])
-  )
-    return {
-      ...context,
-      kind: "command",
-      payload: {
-        operation,
-        arguments: [args[0], readWorkspaceDiffQuery(args[1])],
-      },
-    };
-  if (
-    operation === "getWorkspaceLog" &&
-    args.length === 2 &&
-    typeof args[0] === "string" &&
-    /^ws_[a-f0-9]{32}$/u.test(args[0])
-  )
-    return {
-      ...context,
-      kind: "command",
-      payload: {
-        operation,
-        arguments: [args[0], readWorkspaceLogQuery(args[1])],
-      },
-    };
+  if (args.length === 2 && typeof args[0] === "string" && /^ws_[a-f0-9]{32}$/u.test(args[0])) {
+    const handle = args[0];
+    const frame = { ...context, kind: "command" as const };
+    switch (operation) {
+      case "getWorkspacePullRequest": {
+        const query = exactRecord(args[1], ["generation", "remoteId", "number", "url", "baseRef"]);
+        if (!query || typeof query.generation !== "number" || !Number.isSafeInteger(query.generation) || query.generation < 1 ||
+            typeof query.remoteId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(query.remoteId) ||
+            typeof query.number !== "number" || !Number.isSafeInteger(query.number) || query.number < 1 ||
+            typeof query.url !== "string" || query.url.length > 2048 ||
+            typeof query.baseRef !== "string" || !isWorkspaceSourceRef(query.baseRef))
+          throw new Error("Invalid workspace PR identity");
+        const { generation, remoteId, number, url, baseRef } = query;
+        const target = URL.parse(url);
+        if (!target || target.protocol !== "https:" || target.username || target.password ||
+            target.origin + target.pathname !== url || !target.pathname.endsWith("/" + number))
+          throw new Error("Invalid workspace PR URL");
+        return { ...frame, payload: { operation, arguments: [handle, { generation, remoteId, number, url, baseRef }] } };
+      }
+      case "getWorkspacePublicationTarget": {
+        const query = exactRecord(args[1], ["generation", "remoteId", "targetRef"]);
+        if (!query || typeof query.generation !== "number" || !Number.isSafeInteger(query.generation) || query.generation < 1 ||
+            typeof query.remoteId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(query.remoteId) ||
+            typeof query.targetRef !== "string" || !isWorkspaceSourceRef(query.targetRef))
+          throw new Error("Invalid publication target");
+        const { generation, remoteId, targetRef } = query;
+        return { ...frame, payload: { operation, arguments: [handle, { generation, remoteId, targetRef }] } };
+      }
+      case "getWorkspaceDiff":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceDiffQuery(args[1])] } };
+      case "getWorkspaceChangeSummary":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceSummaryQuery(args[1])] } };
+      case "getWorkspaceReviewFingerprint":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceBase(args[1])] } };
+      case "getWorkspaceRepositoryFiles":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceBase(args[1])] } };
+      case "getWorkspaceChangePreview":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceChangeQuery(args[1])] } };
+      case "getWorkspaceFileMedia":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceMediaQuery(args[1])] } };
+      case "getWorkspaceLog":
+        return { ...frame, payload: { operation, arguments: [handle, readWorkspaceLogQuery(args[1])] } };
+    }
+  }
   if (operation === "streamRuntimeEvents" && args.length === 1) {
     const cursor = exactRecord(args[0], ["streamId", "afterSequence"]);
     if (
@@ -431,6 +560,11 @@ export function readReply(value: unknown): ExecutionHostReadReply {
     result.status > 599
   )
     throw new Error("Invalid execution-host read reply result");
+  if (isRepositoryMethod(operation) && result.status < 300) {
+    if (result.status !== 200) throw new Error("Invalid repository reply status");
+    if (operation === "readRepositoryBlob") readRepositoryRange(result.body);
+    else readRepositoryPage(result.body);
+  }
   return {
     ...context,
     kind: "reply",

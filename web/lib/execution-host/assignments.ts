@@ -1,19 +1,18 @@
 import type { Db } from "./db";
 import type {
   AssignmentId,
-  AssignmentState,
-  CommandKind,
   PlacementReason,
 } from "./types";
 
 import { randomUUID } from "node:crypto";
 
-import { and, desc, eq, max, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, max, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import {
   executionAssignments,
-  executionHosts,
+  executionCommands,
+  retainedWorkspaceCaptures,
   runs,
   type ExecutionAssignment,
 } from "@/lib/db/schema";
@@ -22,7 +21,7 @@ import { isUniqueViolation } from "@/lib/db/pg-error";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 
 import { assertCapacityOwnerQuiescent } from "./host-capacity";
-import { readActiveDeliveryLease } from "./enrollment/session-lease";
+import { assertRetainedProjectDemand } from "./project-admission";
 
 const defaultLog = pino({
   name: "execution-host",
@@ -34,33 +33,7 @@ const retainedPlacementReasons = new Set<PlacementReason>([
   "scratch_recover", "node_interrupt", "node_restart",
 ]);
 
-// Kinds admissible under a `released` assignment: an incarnation that has
-// ended may still tear its own sessions down (the orchestrator park checkpoint
-// would otherwise be fenced locally — X-EH-20).
-export const TEARDOWN_COMMAND_KINDS = [
-  "session.checkpoint",
-  "session.delete",
-  "session.cancel",
-  "runtime_object.delete",
-  "workspace.release",
-] as const satisfies readonly CommandKind[];
-
-export function isAdmissible(
-  kind: CommandKind,
-  state: AssignmentState,
-  opts: { inputAction?: "select" | "cancel" } = {},
-): boolean {
-  switch (state) {
-    case "active":
-      return true;
-    case "released":
-      if (kind === "session.input") return opts.inputAction === "cancel";
-
-      return (TEARDOWN_COMMAND_KINDS as readonly string[]).includes(kind);
-    case "superseded":
-      return false;
-  }
-}
+export { isAdmissible, TEARDOWN_COMMAND_KINDS } from "./command-authority";
 
 export async function getActiveAssignment(
   db: Pick<Db, "select">,
@@ -148,21 +121,46 @@ export async function mintAssignment(
   // handle is harmless: the host answers `unknown_workspace` and the client
   // re-adopts once.
   const previous = await getLatestAssignment(tx, input.runId);
+  if (previous) {
+    // A pre-slot assignment can still own a checkout. Keep its disposal
+    // authority on the Run until the original preparation has settled.
+    const [pending] = await tx.select({ id: executionCommands.id })
+      .from(executionCommands)
+      .where(and(
+        eq(executionCommands.executionAssignmentId, previous.id),
+        sql`${executionCommands.kind} IN ('workspace.prepare', 'workspace.materialize')`,
+        sql`(${executionCommands.state} NOT IN ('succeeded','failed')
+          OR ${executionCommands.transportState} IN ('unknown','reconciliation_required')
+          OR ${executionCommands.result}->>'cleanupOnly' = 'true')`,
+      ))
+      .limit(1);
+    if (pending)
+      throw new MaisterError("CONFLICT", "The original workspace preparation still owns this Run", {
+        details: { reason: "workspace_preparation_pending", assignmentId: previous.id },
+      });
+  }
+  if (previous?.state === "released" && previous.executionWorkspaceId) {
+    const [held] = await tx.select({ id: retainedWorkspaceCaptures.commandId })
+      .from(retainedWorkspaceCaptures)
+      .where(and(
+        eq(retainedWorkspaceCaptures.workspaceHandle, previous.executionWorkspaceId),
+        eq(retainedWorkspaceCaptures.executionHostId, previous.executionHostId),
+        isNull(retainedWorkspaceCaptures.settledAt),
+      )).limit(1);
+    if (held)
+      throw new MaisterError("CONFLICT", "A retained capture still owns the workspace", {
+        details: { reason: "retained_workspace_capture_pending", assignmentId: previous.id },
+      });
+  }
   if (previous && retainedPlacementReasons.has(input.reason)) {
     if (previous.executionHostId !== input.hostId)
       throw new MaisterError("CONFLICT", "The Run's retained supervisor changed before the placement claim", {
         details: { reason: "assignment_owner_changed", assignmentId: previous.id },
       });
-    const [host] = await tx.select({ kind: executionHosts.kind, retiredAt: executionHosts.retiredAt })
-      .from(executionHosts).where(eq(executionHosts.id, input.hostId)).for("share");
-    if (host?.kind === "outbound") {
-      const lease = host.retiredAt ? undefined : await readActiveDeliveryLease(tx, input.hostId);
-      const operation = input.reason === "wait_resume" ? "sendWorkspaceWorkload" : "createSession";
-      if (!lease?.effectiveOperations.includes(operation))
-        throw new MaisterError("EXECUTOR_UNAVAILABLE", "The original supervisor lacks an active lease for the retained Run", {
-          details: { reason: "host_channel_unavailable", assignmentId: previous.id, operation },
-        });
-    }
+    await assertRetainedProjectDemand(tx, input.runId, input.hostId, {
+      assignmentId: previous.id,
+      operation: input.reason === "wait_resume" ? "sendWorkspaceWorkload" : "createSession",
+    });
   }
   if (previous) await assertCapacityOwnerQuiescent(tx, input.runId);
   const inherited =

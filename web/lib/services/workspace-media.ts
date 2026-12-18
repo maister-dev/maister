@@ -3,6 +3,8 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { MediaPublication } from "@/lib/execution-host/media-publication-evidence";
 
+import { isDeepStrictEqual } from "node:util";
+
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
@@ -14,6 +16,7 @@ import {
 
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import {
+  executionRuntimeObjects,
   hitlMediaUses,
   hitlRequests,
   mediaPublications,
@@ -270,7 +273,7 @@ export async function readPublishedRunMedia(
     await authorizeReader(tx);
     await input.authorizeCredential?.(tx);
   };
-  return db.transaction(async (tx) => {
+  const loadPublication = async (tx: Db) => {
     await authorize(tx);
     const [publication] = await tx
       .select()
@@ -281,6 +284,10 @@ export async function readPublishedRunMedia(
           eq(mediaPublications.id, attachmentId),
           eq(mediaPublications.state, "available"),
           visibleRunMediaSource(runId),
+          sql`EXISTS (SELECT 1 FROM ${executionRuntimeObjects} o
+            WHERE o.id = ${mediaPublications.objectId} AND o.run_id = ${mediaPublications.runId}
+              AND o.generation = ${mediaPublications.generation} AND o.sha256 = ${mediaPublications.sha256}
+              AND o.size_bytes = ${mediaPublications.sizeBytes})`,
         ),
       );
     const name =
@@ -296,7 +303,6 @@ export async function readPublishedRunMedia(
       throw unavailable();
 
     return {
-      authorize,
       name,
       objectId: publication.objectId,
       generation: publication.generation,
@@ -305,5 +311,13 @@ export async function readPublishedRunMedia(
       mediaType: publication.verifiedMediaType,
       byteSize: Number(publication.sizeBytes),
     };
-  });
+  };
+  const selected = await db.transaction(loadPublication);
+  return {
+    ...selected,
+    async authorize(tx: Db): Promise<void> {
+      const current = await loadPublication(tx);
+      if (!isDeepStrictEqual(selected, current)) throw unavailable();
+    },
+  };
 }

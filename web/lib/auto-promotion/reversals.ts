@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
@@ -188,6 +189,7 @@ export async function recordAutonomousReversal(
     .where(eq(runAutonomousReversals.id, receiptId));
 
   if (existing) return { receiptId, created: false };
+  const projectRepoPath = requireLocalProjectPath(owner.project.repoPath, "auto-promotion/reversals");
   const provider = await readGithubReversal(
     {
       repository: grant.repoIdentity.slice("github.com/".length),
@@ -200,7 +202,7 @@ export async function recordAutonomousReversal(
   if (
     provider.reversedAt < owner.decision.createdAt ||
     !(await verifyDeliveredCommitReversal({
-      projectRepoPath: owner.project.repoPath,
+      projectRepoPath,
       deliveredCommit,
       revertCommit: input.revertSha,
       targetHead: provider.targetHead,

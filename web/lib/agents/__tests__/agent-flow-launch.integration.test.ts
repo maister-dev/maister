@@ -47,7 +47,7 @@ import { respondToHitl } from "@/lib/services/hitl";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { createAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
-import { enrolledLaunchRunnerPreview, selectInteractiveProjectHost } from "@/lib/execution-host/project-placement";
+import { enrolledLaunchRunnerPreview, flowPlacement, selectInteractiveProjectHost } from "@/lib/execution-host/project-placement";
 import * as lifecycle from "@/lib/server-lifecycle";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
@@ -433,10 +433,11 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
     await pool.query(`UPDATE flow_revisions SET manifest=jsonb_set(
       jsonb_set(manifest, '{compat,engine_min}', '"3.4.0"'), '{nodes,0,settings}', $2::jsonb) WHERE id=$1`,
       [revision.id, JSON.stringify({ context_repos: [{ project: mounted.slug }] })]);
-    const preview = () => enrolledLaunchRunnerPreview(testDatabase.db, projectId, hostId, ["afl-runner"], revision.id);
+    const flow = flowPlacement(revision.id, [{ sessionName: "default", runnerId: "afl-runner" }]);
+    const preview = () => enrolledLaunchRunnerPreview(testDatabase.db, projectId, hostId, ["afl-runner"], flow);
     await expect(preview()).resolves.toMatchObject({ readiness: "host_transport_operations_unavailable" });
     await expect(selectInteractiveProjectHost(testDatabase.db, projectId, "afl-runner", { kind: "anyEligible" },
-      { flowRevisionId: revision.id })).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      flow)).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
     vi.stubEnv("MAISTER_CONTEXT_MOUNT_ENABLED", "false");
     try {
       await expect(preview()).resolves.toMatchObject({ readiness: "ready" });

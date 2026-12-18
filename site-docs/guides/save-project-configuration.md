@@ -10,9 +10,11 @@ Commit those settings to `maister.yaml` when you want Git to reflect the project
 ## Prerequisites
 
 - Project owner or administrator access, including permission to read repository files
-- The configured main branch checked out on the MAIster server
+- The configured main branch checked out on the host managing the repository
 - A clean working tree and Git index, with no unfinished Git operation
 - Package source URLs and paths free of embedded credentials
+
+For a remote project, the execution host maintains the checkout used to save configuration. Confirm the host and branch in the preview. If the host disconnects after confirmation, use the operation's recovery action when the same host reconnects. Check the recorded commit before reviewing a push.
 
 ## Review and commit
 

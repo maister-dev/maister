@@ -19,7 +19,13 @@ import {
 
 import { workbenchMaxFileBytes } from "@/lib/instance-config";
 import { MaisterError } from "@/lib/errors";
-import { listTree, readBlob, repoRelPathSchema } from "@/lib/worktree";
+import { SourceInspectionError } from "@/lib/source-availability";
+import {
+  listTree,
+  readBlob,
+  repoRelPathSchema,
+  verifyTrackedPathAbsent,
+} from "@/lib/worktree";
 
 const log = pino({
   name: "brain:sources",
@@ -221,7 +227,19 @@ async function listTrackedGlobMatches(args: {
   async function visit(dir: string): Promise<void> {
     const tree = await listTree({ repo: args.repoPath, ref: args.ref, dir });
 
-    if (!tree) return;
+    if (!tree) {
+      if (
+        dir &&
+        dir === args.dir &&
+        (await verifyTrackedPathAbsent(args.repoPath, args.ref, dir))
+      ) {
+        return;
+      }
+      throw new SourceInspectionError(
+        "incomplete",
+        "Brain source enumeration interrupted",
+      );
+    }
 
     for (const entry of tree.entries) {
       const nextPath = dir === "" ? entry.name : `${dir}/${entry.name}`;
@@ -289,8 +307,8 @@ export async function listBrainSourceMatchedPaths(args: {
   });
 
   if (result.trackedMatchCount === 0) {
-    throw new MaisterError(
-      "PRECONDITION",
+    throw new SourceInspectionError(
+      "verified_absent",
       `Brain source glob "${path}" matched no tracked files at ${args.ref}`,
     );
   }
@@ -355,9 +373,15 @@ export async function readBrainSourceContent(args: {
     );
   }
 
-  throw new MaisterError(
-    "PRECONDITION",
-    `Brain source "${path}" is not a tracked text file at ${args.ref}`,
+  if (await verifyTrackedPathAbsent(args.repoPath, args.ref, path)) {
+    throw new SourceInspectionError(
+      "verified_absent",
+      `Brain source "${path}" is not a tracked text file at ${args.ref}`,
+    );
+  }
+  throw new SourceInspectionError(
+    "incomplete",
+    "Brain source content is unreadable",
   );
 }
 
@@ -407,6 +431,18 @@ export async function readBrainSourceFiles(args: {
     const file = await readBrainSourceContent({
       ...args,
       path: filePath,
+    }).catch((error: unknown) => {
+      if (
+        error instanceof SourceInspectionError &&
+        error.category === "verified_absent"
+      ) {
+        throw new SourceInspectionError(
+          "incomplete",
+          "A listed Brain file disappeared",
+          error,
+        );
+      }
+      throw error;
     });
 
     totalBytes += Buffer.byteLength(file.content, "utf8");

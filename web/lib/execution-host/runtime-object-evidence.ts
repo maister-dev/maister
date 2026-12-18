@@ -49,7 +49,7 @@ type StateEvidence = {
   state: RuntimeObjectState;
   deletedAt: Date | null;
 } & (
-  | { source: "delete_intent" | "delete_ack" }
+  | { source: "delete_intent" | "delete_ack" | "abandoned_scratch_input" }
   | { source: "event"; eventId: string }
 );
 type Evidence = SealEvidence | StateEvidence;
@@ -186,7 +186,17 @@ function stateChange(
     evidence.state !== "deleted"
   )
     return {};
-  if (object.sealedAt === null)
+  const provisionalDelete =
+    object.kind === "attachment" &&
+    object.retentionClass === "run" &&
+    object.declaredSha256 !== null &&
+    object.declaredSizeBytes !== null &&
+    ((object.state === "pending" &&
+      evidence.state === "deleting" &&
+      evidence.source === "abandoned_scratch_input") ||
+      (object.state === "deleting" && evidence.state === "deleted"));
+
+  if (object.sealedAt === null && !provisionalDelete)
     throw new RuntimeObjectEvidenceError("transition_conflict");
 
   return {

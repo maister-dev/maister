@@ -11,7 +11,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { chromium } from "@playwright/test";
@@ -37,6 +37,10 @@ import { buildEnvelope } from "../ledger";
 import { recoverExecutionCommands } from "../recovery";
 import { advanceAddressedWorkspaceAdmission, dispatchQueuedWorkspaceCommand } from "../workspace-dispatch";
 import { ensureLocalExecutionHost } from "../registrar";
+import { bugfixEntryRetry } from "@/test-support/aif-bugfix-retry";
+import { createOutboundExecutionHostTransport } from "../transports/outbound";
+import { createExecutionHostWssGateway } from "../transports/wss-gateway";
+import { recoverWorkspacePreparation } from "../workspace-prepare-delivery";
 import { createLocalDirectTransport } from "../transports/local-direct";
 import {
   readAddressedWorkspaceChangePreview,
@@ -48,7 +52,7 @@ import { readRuntimeObjectContent } from "../runtime-objects";
 import { WorkspaceMaterializationPayloadSchema } from "../workspace-prepare-schema";
 import { asExecutionWorkspaceId } from "../types";
 import { reserveWorkspaceWorkload } from "../workspace-workloads";
-import { reserveWorkspaceGitOperation } from "../workspace-checkpoint";
+import { reserveWorkspaceGitOperation, verifiedAttemptCheckpoint } from "../workspace-checkpoint";
 
 import { captureAddressedFlowContexts } from "@/lib/context-mounts/addressed-capture";
 import { stageProjectFlowMemory } from "@/lib/agent-memory-vault/injection";
@@ -57,6 +61,7 @@ import { issueProjectVaultNodeToken } from "@/lib/agents/tokens";
 import { closeDb } from "@/lib/db/client";
 import { cliOutputFilePath } from "@/lib/flows/graph/node-output";
 import { runFlow } from "@/lib/flows/runner";
+import { appendHumanReworkGatesAttempt, appendNodeAttempt, setCheckpointRef } from "@/lib/flows/graph/ledger";
 import { dispatchBoundTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { runCliStep } from "@/lib/flows/runner-cli";
 import { readExternalWorktree } from "@/lib/runs/external-worktree";
@@ -110,14 +115,47 @@ vi.mock("@/auth", () => ({
 }));
 
 afterEach(async () => {
-  await stopRuntimeEventConsumers();
-  await supervisor?.kill();
-  if (webServer)
-    await new Promise<void>((resolve) => webServer!.close(() => resolve()));
-  await closeDb();
-  vi.unstubAllEnvs();
-  await database?.stop();
-  if (root) await rm(root, { recursive: true, force: true });
+  const errors: unknown[] = [];
+  const runCleanup = async (step: () => Promise<unknown> | void) => {
+    try {
+      await step();
+    } catch (error) {
+      errors.push(error);
+    }
+  };
+  const currentSupervisor = supervisor;
+  const currentWebServer = webServer;
+  const currentDatabase = database;
+  const currentRoot = root;
+  supervisor = undefined;
+  webServer = undefined;
+  database = undefined;
+  root = undefined;
+
+  await runCleanup(() => stopRuntimeEventConsumers());
+  await runCleanup(() => currentSupervisor?.kill());
+  if (currentWebServer) {
+    await runCleanup(
+      () =>
+        new Promise<void>((resolve) => {
+          currentWebServer.closeAllConnections?.();
+          currentWebServer.close(() => resolve());
+        }),
+    );
+  }
+  await runCleanup(() => closeDb());
+  await runCleanup(() => {
+    vi.unstubAllEnvs();
+  });
+  await runCleanup(() => currentDatabase?.stop());
+  if (currentRoot)
+    await runCleanup(() => rm(currentRoot, { recursive: true, force: true }));
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1)
+    throw new AggregateError(
+      errors,
+      "workspace-prepare-recovery teardown failed",
+    );
 });
 
 async function startVaultRoute(): Promise<{
@@ -174,35 +212,32 @@ async function startVaultRoute(): Promise<{
 }
 
 it.each([
-  { probe: "node --version", probeExit: 0 },
-  { probe: "exit 42", probeExit: 42 },
+  { probe: "maister-executor-only", probeExit: 0 },
+  { probe: "maister-manager-only", probeExit: 127 },
 ])(
-  "IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
+  "IT-RPW-02 IT-RPW-03 IT-EDGE-RPW-02 IT-MP-02 IT-MP-03 IT-MRV-02 QL-MRV-07 RPE RPC-05 IT-EDGE-RPC-04 C-06/C-08 applies one checkout and the owning host's requirement result ($probeExit)",
   assertAddressedRequirement,
   120_000,
 );
 
-it.each([
-  {
-    outcome:
-      "finishes a resumed pathless Run and seals visual evidence in its original selected checkout",
-    refusedRoot: false,
-    missingVisual: false,
-  },
-  {
-    outcome:
-      "holds a pathless board launch whose supervisor refuses the preparation root",
-    refusedRoot: true,
-    missingVisual: false,
-  },
-  {
-    outcome: "records a missing declared visual output as a failed node after the gate passes",
-    refusedRoot: false,
-    missingVisual: true,
-  },
-])(
-  "C-05/C-08 $outcome",
-  async ({ refusedRoot, missingVisual }) => {
+it("C-05/C-08 IT-RPC-06 IT-EDGE-RPC-04 finishes a resumed pathless Run and seals visual evidence in its original selected checkout",
+  () => assertAddressedGraph({ refusedRoot: false, output: "visual" }), 90_000);
+it("C-05/C-08 holds a pathless board launch whose supervisor refuses the preparation root",
+  () => assertAddressedGraph({ refusedRoot: true, output: "visual" }), 90_000);
+it("C-05/C-08 records a missing declared visual output as a failed node after the gate passes",
+  () => assertAddressedGraph({ refusedRoot: false, output: "absent" }), 90_000);
+it("C-05/C-08 IT-EDGE-RPC-06 refuses a link to a file present only in the checkout",
+  () => assertAddressedGraph({ refusedRoot: false, output: "symlink" }), 90_000);
+it("C-05/C-08 IT-RPC-09 seals the env-e2e report and logs from the addressed attempt",
+  () => assertAddressedGraph({ refusedRoot: false, output: "nonvisual" }), 90_000);
+
+async function assertAddressedGraph({ refusedRoot, output }: {
+  refusedRoot: boolean;
+  output: "visual" | "absent" | "symlink" | "nonvisual";
+}): Promise<void> {
+    const missingVisual = output === "absent";
+    const unsafe = output === "symlink";
+    const nonvisual = output === "nonvisual" || unsafe;
     root = await mkdtemp(join(tmpdir(), "stage-c-pathless-graph-"));
     database = await startMainPostgresTestDb({
       databaseName: "eh_graph_workload",
@@ -231,9 +266,16 @@ it.each([
     const setupPath = join(root, "flow", "setup.sh");
     if (!refusedRoot)
       await writeFile(setupPath, "printf prepared >> setup-output.txt\n");
+    const artifacts = nonvisual ? [
+      'attempt="$(dirname "$MAISTER_OUTPUT_FILE")"',
+      'printf "check log" > "$attempt/e2e-compose-logs.txt"',
+      unsafe
+        ? 'ln -s "$PWD/test-results/summary.txt" "$attempt/e2e-report.tar.gz"'
+        : 'printf "archive" > "$attempt/e2e-report.tar.gz"',
+    ].join("\n") : "";
     await writeFile(
       installedScript,
-      "#!/bin/sh\nset -eu\ntest \"$(cat \"$MAISTER_FLOW_DIR/setup-output.txt\")\" = prepared\ntest \"$(cat acp-marker)\" = 'written by addressed ACP'\nprintf 'from owning host' > graph-marker\ngit add -- graph-marker\ngit -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'fixture graph marker'\nmkdir -p test-results\nprintf 'review evidence' > test-results/summary.txt\ncat graph-marker\nprintf '%s' '{\"verified\":true}' > \"$MAISTER_OUTPUT_FILE\"\n",
+      "#!/bin/sh\nset -eu\ntest \"$(cat \"$MAISTER_FLOW_DIR/setup-output.txt\")\" = prepared\ntest \"$(cat acp-marker)\" = 'written by addressed ACP'\nprintf 'from owning host' > graph-marker\ngit add -- graph-marker\ngit -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm 'fixture graph marker'\nmkdir -p test-results\nprintf 'review evidence' > test-results/summary.txt\ncat graph-marker\n" + artifacts + "\nprintf '%s' '{\"verified\":true}' > \"$MAISTER_OUTPUT_FILE\"\n",
       { mode: 0o755 },
     );
     await writeFile(
@@ -263,11 +305,7 @@ it.each([
               hooks: { pathGuard: { allowedPaths: ["src/**"] } },
             },
           } : {}),
-          retry_policy: {
-            attempts: 2,
-            on_errors: ["SPAWN"],
-            workspace: "rewind-to-node-checkpoint",
-          },
+          retry_policy: { ...bugfixEntryRetry, workspace: "fresh-attempt" },
           action: {
             prompt: `fixture-output:${JSON.stringify({
               bytes: 0,
@@ -287,6 +325,10 @@ it.each([
             produces: [
               { id: "delta", kind: "diff", requiredFor: ["review"] },
               { id: "commits", kind: "commit_set", requiredFor: ["review"] },
+              ...(nonvisual ? [
+                { id: "e2e-report", kind: "test_report", path: "e2e-report.tar.gz", requiredFor: ["review", "merge"] },
+                { id: "e2e-logs", kind: "log", path: "e2e-compose-logs.txt", visibility: "shared" },
+              ] : []),
               { id: "summary", kind: "generic_file", path: missingVisual ? "test-results/absent.txt" : "test-results/summary.txt", visual_evidence: { role: "report" } },
             ],
           },
@@ -628,11 +670,18 @@ it.each([
       }, { timeout: 8_000 });
     }
     expect(await tryStartRun(childRunId, { db })).toMatchObject({ started: true });
-    const childDriver = startAgentSession(childRunId, { db, signal: AbortSignal.timeout(12_000) });
-    await expect(childDriver).resolves.toBeUndefined();
+    // The child driver waits for canonical prompt completion, just like the parent.
+    startCanonicalProjectionWorker();
+    try {
+      await expect(startAgentSession(childRunId, { db, signal: AbortSignal.timeout(12_000) })).resolves.toBeUndefined();
+    } finally {
+      await stopCanonicalProjectionWorker();
+    }
     const childCommands = await listCommandsForRun(db, childRunId);
     expect(childCommands.filter(({ kind }) => kind === "session.create")).toHaveLength(1);
     expect(childCommands.filter(({ kind }) => kind === "session.prompt")).toHaveLength(1);
+    const childPrompt = childCommands.find(({ kind }) => kind === "session.prompt");
+    expect(childPrompt, JSON.stringify(childPrompt?.lastError)).toMatchObject({ state: "succeeded" });
     const preparedWorkspace = childCommands.find(({ kind }) => kind === "workspace.prepare");
     const materializedWorkspace = childCommands.find(({ kind }) => kind === "workspace.materialize");
     const manifestDigest = materializedWorkspace?.payload.manifestDigest;
@@ -662,7 +711,7 @@ it.each([
     });
     expect(dispatchedChild.dispatchReceipt?.addressedPreparation?.handle)
       .not.toBe(rootWorkspace.executionWorkspaceId);
-    const resumed = missingVisual ? undefined : await db.transaction(async (tx) => {
+    const resumed = missingVisual || unsafe ? undefined : await db.transaction(async (tx) => {
       const prepared = await releaseAssignmentForRun(tx, runId, "fixture_resume");
       if (!prepared) throw new Error("The prepared Run did not release its assignment");
       expect(prepared.id).toBe(rootWorkspace.preparationAssignmentId);
@@ -672,6 +721,14 @@ it.each([
       return next;
     });
     const runtimeRoot = join(root, "web");
+    const previousReportId = randomUUID();
+    if (unsafe) {
+      await db.insert(artifactInstances).values({
+        id: previousReportId, runId, nodeId: "work", artifactDefId: "e2e-report", kind: "test_report",
+        producer: "runner", validity: "current", requiredFor: ["review", "merge"],
+        locator: { kind: "file", path: "e2e-report.tar.gz" },
+      });
+    }
     const firstDriver = new AbortController();
     const startDriver = (signal: AbortSignal) =>
       runFlow(runId, { db, runtimeRoot, signal }).then(
@@ -712,8 +769,6 @@ it.each([
       if (!attempt) throw new Error("The resumed producer must own the active node attempt");
       const { issueProductPublicationNodeToken } = await import("@/lib/agents/tokens");
       const { GET: scopedSources } = await import("@/app/api/v1/ext/runs/[runId]/attachments/sources/route");
-      await db.update(executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } })
-        .where(eq(executionHosts.id, host.id));
       const credential = await issueProductPublicationNodeToken({
         db, runId, projectId, nodeAttemptId: attempt.id, publicationAssignmentId: resumed.id,
       });
@@ -750,14 +805,47 @@ it.each([
               .select({ status: runs.status })
               .from(runs)
               .where(eq(runs.id, runId)),
-          ).toEqual([{ status: missingVisual ? "Failed" : "Review" }]);
+          ).toEqual([{ status: missingVisual || unsafe ? "Failed" : "Review" }]);
         },
         { timeout: 20_000 },
       );
     } finally {
       expect(await driving).toEqual({ state: "returned" });
     }
-    if (missingVisual) {
+    if (nonvisual) {
+      const sealed = await db.select().from(artifactInstances)
+        .where(eq(artifactInstances.runId, runId));
+      const log = sealed.find((item) => item.artifactDefId === "e2e-logs");
+      const archive = sealed.find((item) => item.artifactDefId === "e2e-report" && item.id !== previousReportId);
+      expect(log).toMatchObject({ visibility: "shared", validity: unsafe ? "failed" : "current",
+        locator: { kind: "execution-object" }, sizeBytes: 9 });
+      if (!log) throw new Error("Expected the sealed log for this attempt");
+      const { resolveArtifactContent } = await import("@/lib/flows/graph/artifact-content");
+      expect(await resolveArtifactContent(log, { db, runId, worktreePath: undefined, projectSlug: "missing", runtimeRoot: managerRepoPath }))
+        .toMatchObject({ kind: "text", text: "check log" });
+      if (unsafe) {
+        expect(archive).toBeUndefined();
+        const { assertEvidenceReady } = await import("@/lib/flows/graph/evidence-readiness");
+        for (const phase of ["review", "merge"] as const)
+          expect((await assertEvidenceReady(runId, phase, db)).reasons)
+            .toContain(`artifact def "e2e-report" required for ${phase} has no current row`);
+      } else {
+        expect(archive).toMatchObject({ validity: "current", sizeBytes: 7, requiredFor: ["review", "merge"],
+          hash: createHash("sha256").update("archive").digest("hex"), locator: { kind: "execution-object" } });
+        const { readExternalArtifact } = await import("@/lib/runs/external-artifacts");
+        expect(await readExternalArtifact(db, runId, log.id, AbortSignal.timeout(5_000)))
+          .toMatchObject({ preview: { text: "check log" } });
+        if (!archive) throw new Error("Expected the sealed archive for this attempt");
+        expect(archive.visibility).toBe("internal");
+        await expect(
+          readExternalArtifact(db, runId, archive.id, AbortSignal.timeout(5_000)),
+        ).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "resource_unavailable" },
+        });
+      }
+    }
+    if (missingVisual || unsafe) {
       expect(await db.select({ status: nodeAttempts.status, errorCode: nodeAttempts.errorCode }).from(nodeAttempts)
         .where(and(eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "work"))))
         .toEqual([{ status: "Failed", errorCode: "PRECONDITION" }]);
@@ -789,6 +877,7 @@ it.each([
     ]);
     const [editAttempt] = await db
       .select({
+        id: nodeAttempts.id,
         status: nodeAttempts.status,
         acpSessionId: nodeAttempts.acpSessionId,
         checkpointRef: nodeAttempts.checkpointRef,
@@ -797,11 +886,16 @@ it.each([
       .where(
         and(eq(nodeAttempts.runId, runId), eq(nodeAttempts.nodeId, "edit")),
       );
-    expect(editAttempt).toMatchObject({
+    expect.soft(editAttempt).toMatchObject({
       status: "Succeeded",
       acpSessionId: expect.stringMatching(/^mock-/),
       checkpointRef: expect.stringMatching(/^host-checkpoint:[0-9a-f-]{36}$/),
     });
+    const checkpoints = (await listCommandsForRun(db, runId)).filter(({ kind }) => kind === "workspace.checkpoint");
+    expect.soft(checkpoints).toHaveLength(2);
+    expect.soft(editAttempt.checkpointRef).toBe("host-checkpoint:" + checkpoints[0]?.id);
+    await expect(setCheckpointRef(editAttempt.id, "host-checkpoint:" + randomUUID(), db))
+      .rejects.toMatchObject({ code: "PRECONDITION" });
     expect(
       await db
         .select({ gateId: gateResults.gateId, status: gateResults.status, verdict: gateResults.verdict })
@@ -857,6 +951,23 @@ it.each([
       assignmentEpoch: resumed.epoch,
     });
     expect(Buffer.from(retainedSummary.content.bytes).toString()).toBe("review evidence");
+    // Re-enter the same node in a transaction that leaves the review fixture untouched.
+    const rollback = new Error("Rollback checkpoint probes");
+    await expect(db.transaction(async (tx) => {
+      const target = { runId, nodeId: "edit", nodeType: "ai_coding" as const, executionAssignmentId: resumed.id, db: tx };
+      const gatesOnly = await appendHumanReworkGatesAttempt(target);
+      const inherited = await verifiedAttemptCheckpoint(tx, runId, target.nodeId);
+      expect(inherited.ref).toBe(editAttempt.checkpointRef);
+      await setCheckpointRef(gatesOnly.id, inherited.ref, tx);
+      const latest = await appendNodeAttempt(target);
+      await expect(verifiedAttemptCheckpoint(tx, runId, target.nodeId))
+        .rejects.toMatchObject({ code: "PRECONDITION" });
+      // A genuine checkpoint for another node in the same workspace is still the wrong baseline.
+      await setCheckpointRef(latest.id, "host-checkpoint:" + checkpoints[1].id, tx);
+      await expect(verifiedAttemptCheckpoint(tx, runId, target.nodeId))
+        .rejects.toMatchObject({ code: "PRECONDITION" });
+      throw rollback;
+    })).rejects.toBe(rollback);
     const { readRunEvidence } = await import("@/lib/queries/evidence-graph");
     expect((await readRunEvidence(runId, db)).graph).toMatchObject({
       nodes: expect.arrayContaining([expect.objectContaining({ id: `art:${summary.id}`, meta: expect.objectContaining({ visualEvidence: { role: "report" } }) })]),
@@ -990,9 +1101,7 @@ it.each([
       stopProjecting = true;
       await projection;
     }
-  },
-  90_000,
-);
+}
 
 async function assertAddressedRequirement({
   probe,
@@ -1038,9 +1147,19 @@ async function assertAddressedRequirement({
   vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "web-runtime"));
   const web = await startVaultRoute();
   vi.stubEnv("MAISTER_API_BASE_URL", web.origin);
+  const basePath = process.env.PATH;
+  if (!basePath) throw new Error("Requirement fixture needs a system PATH");
+  const executorTools = await mkdtemp(join(root, "executor-tools-"));
+  const managerTools = await mkdtemp(join(root, "manager-tools-"));
+  await writeFile(join(executorTools, "maister-executor-only"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await writeFile(join(managerTools, "maister-manager-only"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  vi.stubEnv("PATH", managerTools + delimiter + basePath);
+  execFileSync("maister-manager-only");
+  expect(() => execFileSync("maister-executor-only")).toThrow();
   supervisor = await startRealSupervisor({
     fixture: "mock-acp-librarian.mjs",
     env: {
+      PATH: executorTools + delimiter + basePath,
       MAISTER_API_BASE_URL: web.origin,
       MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({
         [project.id]: source,
@@ -1119,14 +1238,14 @@ async function assertAddressedRequirement({
       ),
     },
   ];
-  const assignment = await db.transaction(async (tx) => {
-    const placed = await mintPlacement(tx as unknown as Db, {
+  const place = async (tx: Db) => {
+    const placed = await mintPlacement(tx, {
       runId,
       reason: "launch",
       host,
     });
     await reserveHostWorkspace(
-      tx as unknown as Db,
+      tx,
       { host, assignment: placed },
       { projectId: project.id, branch: "fixture", baseCommit: commit },
       {
@@ -1139,7 +1258,29 @@ async function assertAddressedRequirement({
       { requirementProbeCount: 1 },
     );
     return placed;
-  });
+  };
+  expect(host.kind).toBe("local_direct");
+  await expect(
+    db.transaction(async (tx) => {
+      await tx.insert(capabilityImports).values({
+        id: randomUUID(),
+        projectId: project.id,
+        capabilityRefId: "direct-setup",
+        source: "local",
+        versionTag: "v1",
+        resolvedRevision: "a".repeat(40),
+        manifestDigest: "a".repeat(64),
+        manifest: {},
+        installedPath: installed,
+        packageStatus: "Installed",
+        trustStatus: "trusted",
+        setupStatus: "pending",
+      });
+      return place(tx);
+    }),
+  ).rejects.toMatchObject({ details: { reason: "host_setup_unverified" } });
+  expect(await listCommandsForRun(db, runId)).toHaveLength(0);
+  const assignment = await db.transaction(place);
   const [queued] = await listCommandsForRun(db, runId);
   const dropAcceptance = {
     ...transport,
@@ -1274,8 +1415,21 @@ async function assertAddressedRequirement({
       owner: "fixture", maxEvents: 1, signal: AbortSignal.timeout(15_000),
     })).toMatchObject({ received: 1 });
     await projectCanonicalRuntimeObjects({ db, runId });
+    const [pendingCapture] = await db.select().from(mediaPublications).where(eq(mediaPublications.id, intentId));
+    expect(pendingCapture.state).toBe("pending");
+    const { GET: download } = await import("@/app/api/runs/[runId]/runtime-objects/[objectId]/content/route");
+    const objectId = pendingCapture.reservedObjectId;
+    const readOriginal = () => download(new Request(
+      `${web.origin}/api/runs/${runId}/runtime-objects/${objectId}/content`,
+      { headers: { range: "bytes=1-3" } },
+    ), { params: Promise.resolve({ runId, objectId }) });
+    // IT-RPC-10: a catalogued capture still awaits Web verification.
+    expect((await readOriginal()).status).toBe(404);
     const resolved = await status();
     expect(resolved.status).toBe(200);
+    const verified = await readOriginal();
+    expect(verified.status).toBe(206);
+    expect(await verified.text()).toBe("rig");
     expect(await resolved.json()).toEqual({ intentId, attachmentId: intentId, state: "sealed" });
     expect((await capture()).status).toBe(200);
     expect((await capture("Changed name")).status).toBe(409);
@@ -1396,7 +1550,6 @@ async function assertAddressedRequirement({
       attempt: 1, status: "Running", executionAssignmentId: assignment.id,
     });
     await db.update(runs).set({ status: "Running", currentStepId: nodeId, flowRevisionId: revisionId }).where(eq(runs.id, runId));
-    await db.update(executionHosts).set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } }).where(eq(executionHosts.id, host.id));
     const { issueProductPublicationNodeToken } = await import("@/lib/agents/tokens");
     const credential = await issueProductPublicationNodeToken({ runId, projectId: project.id,
       nodeAttemptId: namedAttemptId, publicationAssignmentId: assignment.id, db,
@@ -1552,6 +1705,8 @@ async function assertAddressedRequirement({
   });
   expect(gitPanel).toMatchObject({
     head: commit,
+    targetHead: commit,
+    remoteReachable: true,
     worktreePresent: true,
     workspaceStatus: { workingTree: "clean", headState: "detached" },
   });
@@ -1900,6 +2055,22 @@ async function assertAddressedRequirement({
   const checkpoint = await reserveWorkspaceGitOperation(db, {
     runId, assignmentId: assignment.id, kind: "workspace.checkpoint", operationKey: "fixture:checkpoint",
   });
+  // A gateway on a separate pool connection must not see an uncommitted delivery claim.
+  // The same untouched checkpoint can then prove the direct path.
+  const gateway = createExecutionHostWssGateway(db);
+  try {
+    const outbound = createOutboundExecutionHostTransport(host.id, gateway);
+    const sender = { ...transport, sendWorkspaceGitCommand: outbound.sendWorkspaceGitCommand };
+    expect(checkpoint).toMatchObject({ state: "queued", attempts: 0 });
+    await expect(db.transaction((tx) =>
+      recoverWorkspacePreparation(tx, checkpoint, sender, new Date(Date.now() + 90_000)),
+    )).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE", details: { reason: "execution_host_command_not_owned" },
+    });
+  } finally {
+    await gateway.shutdown();
+  }
+  expect(await getCommand(db, checkpoint.id)).toMatchObject({ state: "queued", attempts: 0 });
   const projectGit = async (future: number, id: string): Promise<Record<string, unknown>> => {
     expect(await recoverAt(future)).toMatchObject({ errors: [], redelivered: 1 });
     expect(await consumeRuntimeEventStreamOnce({
@@ -1913,6 +2084,15 @@ async function assertAddressedRequirement({
   };
   const checkpointResult = await projectGit(90, checkpoint.id);
   expect(checkpointResult).toMatchObject({ checkpointId: checkpoint.id, generation: 1, tree: expect.any(String) });
+  const legacy = new Error("Discard the unverified legacy result");
+  await expect(db.transaction(async (tx) => {
+    await tx.execute(sql`UPDATE execution_commands SET result = result - 'baseTree' WHERE id = ${checkpoint.id}`);
+    await expect(reserveWorkspaceGitOperation(tx, {
+      runId, assignmentId: assignment.id, kind: "workspace.restore", operationKey: "fixture:legacy",
+      checkpointId: checkpoint.id, policy: "fresh-attempt",
+    })).rejects.toMatchObject({ code: "PRECONDITION", details: { reason: "workspace_checkpoint_unknown" } });
+    throw legacy;
+  })).rejects.toBe(legacy);
   await writeFile(file, "changed after snapshot\n");
   const restored = await reserveWorkspaceGitOperation(db, {
     runId, assignmentId: assignment.id, kind: "workspace.restore", operationKey: "fixture:restore", checkpointId: checkpoint.id,

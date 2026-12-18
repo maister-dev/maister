@@ -1,6 +1,187 @@
 {
   "version": 1,
+  "workloadVariants": {
+    "steer": { "token": "session.steer.v1", "required": true },
+    "workspacePublication": { "token": "workspace.publication.v1", "required": true },
+    "observeWaitWorkspaceHead": { "token": "workspace.wait-head.v1", "required": true },
+    "prepareMcp": { "token": "mcp.prepare.v1", "required": true },
+    "resolveProjectModels": { "token": "project.remote-source.v1", "required": true },
+    "listRepositoryTree": { "token": "project.remote-source.v1", "required": true },
+    "readRepositoryBlob": { "token": "project.remote-source.v1", "required": true },
+    "readRepositoryHistory": { "token": "project.remote-source.v1", "required": true },
+    "readRepositoryDiff": { "token": "project.remote-source.v1", "required": true },
+    "transferProjectWindow": { "token": "project.remote-source.v1", "required": true },
+    "inspectRegistrationSource": { "token": "project.remote-source.v1", "required": true },
+    "manageProjectRemotes": { "token": "project.managed-git.v1", "required": true },
+    "disposeProjectCheckout": { "token": "project.managed-git.v1", "required": true },
+    "runProjectSetup": { "token": "project.dependency-setup.v1", "required": true },
+    "persistProjectConfig": { "token": "project.managed-git.v1", "required": true },
+    "pushProjectConfig": { "token": "project.managed-git.v1", "required": true },
+    "checkProjectRunner": { "token": "project.runner.smoke-check.v1", "required": true },
+    "probeProjectFacade": { "token": "project.facade.https-proof.v1", "required": false },
+    "sendRetainedWorkspaceCommand": { "token": "workspace.retained.v1", "required": true },
+    "sendWorkspaceGitCommand": { "token": "workspace.git.v1", "required": true },
+    "sendWorkspaceWorkload": { "token": "workspace.artifacts.v1", "required": false },
+    "sendWorkspaceMaterialization": { "token": "workspace.protected-inputs.v1", "required": false },
+    "uploadRuntimeObject": { "token": "delivery.object-upload.multi-window.v2", "required": false }
+  },
+  "additionalWorkloadVariants": {
+    "gitRecovery": { "method": "sendWorkspaceGitCommand", "token": "workspace.git.recovery.v1", "required": false },
+    "answerFiles": { "method": "sendWorkspaceWorkload", "token": "workspace.workload.answer-files.v1", "required": false }
+  },
+  "connectorCapabilities": {
+    "slots": "capacity.local-claims.v1",
+    "commandOutcome": "delivery.command-outcome.v1",
+    "ledger": "delivery.https-poll.ledger.v1",
+    "events": "delivery.https-poll.events.v1",
+    "read": "delivery.https-poll.object-read.v1",
+    "upload": "delivery.https-poll.object-upload.v1"
+  },
   "operations": {
+    "probeProjectEnvRefs": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedRunner",
+      "owner": "host environment presence only",
+      "deadlineMs": 10000,
+      "outcome": "read"
+    },
+    "resolveProjectModels": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedRunner",
+      "owner": "named runner model catalog and project_transfer_objects",
+      "deadlineMs": 60000,
+      "outcome": "read"
+    },
+    "listRepositoryTree": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedSource",
+      "owner": "visible repository revision and project_transfer_objects",
+      "deadlineMs": 60000,
+      "outcome": "read"
+    },
+    "readRepositoryBlob": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedSource",
+      "owner": "visible repository revision and project_transfer_objects",
+      "deadlineMs": 60000,
+      "outcome": "read"
+    },
+    "readRepositoryHistory": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedSource",
+      "owner": "visible repository revision and project_transfer_objects",
+      "deadlineMs": 60000,
+      "outcome": "read"
+    },
+    "readRepositoryDiff": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedSource",
+      "owner": "visible repository revision and project_transfer_objects",
+      "deadlineMs": 60000,
+      "outcome": "read"
+    },
+    "transferProjectWindow": {
+      "profile": "data",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_transfer_objects and project_transfer_windows",
+      "deadlineMs": 30000,
+      "outcome": "read"
+    },
+    "inspectRegistrationSource": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "hostAdmin",
+      "owner": "project_registration_intents and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
+    "manageProjectRemotes": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
+    "disposeProjectCheckout": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
+    "observeProjectChecks": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedSource",
+      "owner": "observed run_publications and generation-bound run_waits",
+      "deadlineMs": 30000,
+      "outcome": "read"
+    },
+    "probeProjectMcp": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "approvedRunner",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
+    "runProjectSetup": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
+    "persistProjectConfig": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
+    "pushProjectConfig": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 60000,
+      "outcome": "reconcileReceipt"
+    },
+    "getProjectOperationReceipt": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 5000,
+      "outcome": "read"
+    },
+    "settleProjectOperation": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 30000,
+      "outcome": "reconcileReceipt"
+    },
+    "retireProjectOperation": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "projectSettings",
+      "owner": "project_host_operations and non_run_command_receipts",
+      "deadlineMs": 5000,
+      "outcome": "reconcileReceipt"
+    },
     "checkProjectRunner": {
       "profile": "control",
       "direction": "webToHost",
@@ -184,6 +365,8 @@
       "profile": "control",
       "direction": "webToHost",
       "direct": "createLocalDirectTransport.steer",
+      "wss": "gateway.steer",
+      "httpsPoll": "gateway.steer",
       "authority": "assignment",
       "owner": "run_fences and command_receipts",
       "deadlineMs": 30000,
@@ -242,6 +425,15 @@
       "direct": "createLocalDirectTransport.cancelWorkspaceWorkload",
       "authority": "assignment",
       "owner": "command_receipts and workspace_workload_cancel_fences",
+      "deadlineMs": 5000,
+      "outcome": "reconcileReceipt"
+    },
+    "stopWorkspacePreparation": {
+      "profile": "urgent",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.stopWorkspacePreparation",
+      "authority": "assignment",
+      "owner": "command_receipts",
       "deadlineMs": 5000,
       "outcome": "reconcileReceipt"
     },
@@ -344,6 +536,15 @@
       "deadlineMs": 10000,
       "outcome": "read"
     },
+    "getWorkspaceChangeSummary": {
+      "profile": "control",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.getWorkspaceChangeSummary",
+      "authority": "workspaceReader",
+      "owner": "workspace generation and recorded Run",
+      "deadlineMs": 10000,
+      "outcome": "read"
+    },
     "getWorkspaceReviewFingerprint": {
       "profile": "control",
       "direction": "webToHost",
@@ -379,6 +580,24 @@
       "owner": "workspace_execution_state and workspaces",
       "deadlineMs": 10000,
       "outcome": "read"
+    },
+    "getWorkspaceFileMedia": {
+      "profile": "control",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.getWorkspaceFileMedia",
+      "authority": "workspaceReader",
+      "owner": "workspace generation and bounded file",
+      "deadlineMs": 10000,
+      "outcome": "retryRange"
+    },
+    "captureWorkspaceAttachment": {
+      "profile": "control",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.captureWorkspaceAttachment",
+      "authority": "workspaceOwner",
+      "owner": "current Run assignment and workspace generation",
+      "deadlineMs": 15000,
+      "outcome": "reconcileReceipt"
     },
     "getWorkspacePublicationTarget": {
       "profile": "control",
@@ -476,7 +695,7 @@
       "direct": "createLocalDirectTransport.uploadRuntimeObject",
       "authority": "assignment",
       "owner": "runtime_objects and command_receipts",
-      "deadlineMs": 30000,
+      "deadlineMs": 120000,
       "outcome": "reconcileReceipt"
     },
     "dispatchStandRestart": {
@@ -522,33 +741,6 @@
       "authority": "standOperationGrant",
       "owner": "stand connector operation journal",
       "deadlineMs": null,
-      "outcome": "directOnly"
-    },
-    "getWorkspaceChangeSummary": {
-      "profile": "directOnly",
-      "direction": "webToHost",
-      "direct": "createLocalDirectTransport.getWorkspaceChangeSummary",
-      "authority": "workspaceReader",
-      "owner": "workspace generation and recorded Run",
-      "deadlineMs": 10000,
-      "outcome": "directOnly"
-    },
-    "getWorkspaceFileMedia": {
-      "profile": "directOnly",
-      "direction": "webToHost",
-      "direct": "createLocalDirectTransport.getWorkspaceFileMedia",
-      "authority": "workspaceReader",
-      "owner": "workspace generation and bounded file",
-      "deadlineMs": 10000,
-      "outcome": "directOnly"
-    },
-    "captureWorkspaceAttachment": {
-      "profile": "directOnly",
-      "direction": "webToHost",
-      "direct": "createLocalDirectTransport.captureWorkspaceAttachment",
-      "authority": "workspaceOwner",
-      "owner": "current Run assignment and workspace generation",
-      "deadlineMs": 15000,
       "outcome": "directOnly"
     },
     "writeSharedMedia": {

@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import type { WorkspaceFileRoots } from "./workspace-file-root";
 import type {
   ProjectBindingOutcome,
   ProjectBindingUpdate,
@@ -19,6 +20,7 @@ import { isWorkspaceCancelTarget, isWorkspaceGenerationTarget } from "../../runt
 import type { WorkspacePrepareInput, WorkspaceTerminalPayload } from "../../runtime/workspace-prepare";
 import { SupervisorError } from "./types";
 
+import { PROJECT_RECEIPTS_SCHEMA, projectReceiptStore } from "./non-run-receipts";
 import { reuseSqliteStatements } from "./sqlite-statements";
 import {
   readHostProcessContext,
@@ -136,7 +138,7 @@ export type ReceiptRetirementOutcome =
     };
 export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration below.
-export const HOST_STATE_SCHEMA_VERSION = 27;
+export const HOST_STATE_SCHEMA_VERSION = 29;
 
 /** Native retirement survives registry loss. Released identities share the receipt tombstone's permanent retention and cannot reactivate. */
 export type SessionProcessObligation = Readonly<{
@@ -265,6 +267,7 @@ export type WorkspaceRow = {
   kind: string;
   path: string;
   realPath: string;
+  fileRoots?: WorkspaceFileRoots;
   repoPath: string | null;
   runDir: string;
   contextMounts: unknown[] | null;
@@ -477,6 +480,7 @@ export type HostState = {
   sealRuntimeFile(fileId: string, writtenBytes: number): void;
   releaseRuntimeFile(fileId: string): void;
   releaseRuntimeSpool(fileId: string): void;
+  releaseRuntimeSpoolsByPrefix(prefix: string): number;
   runtimeStorageAvailable(): boolean;
   reportRuntimeStorageFailure(error: unknown): void;
   subscribeRuntimeStorageFailure(listener: () => void): () => void;
@@ -484,9 +488,15 @@ export type HostState = {
   readonly hostKey: string;
   readonly bootId: string;
   readonly storeId: string;
+  readonly projectOperations: ReturnType<typeof projectReceiptStore>;
   applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
   getProjectRepository(repositoryId: string): string | undefined;
   getProjectRepositoryRevision(repositoryId: string): string | undefined;
+  boundRepository(
+    projectId: string,
+    grant: string,
+    source: string,
+  ): string | undefined;
   countProjectRepositories(): number;
   // Realpath of the state dir (null in memory): path checks against it must
   // compare realpaths, or a symlinked dir (macOS /tmp) slips past them.
@@ -538,10 +548,14 @@ export type HostState = {
   activeWorkspacePathOwner(realPath: string): { runId: string } | null;
   getWorkspace(id: string): WorkspaceRow | null;
   getWorkspaceExecutionState(id: string): WorkspaceExecutionState | null;
+  workspacePreparationBaseline(handle: string, generation: number): string | null;
+  journalWorkspaceRemoval(commandId: string, dispositionId: string, proof: string): void;
   recordWorkspaceInput(id: string, generation: number, digest: string, mode: WorkspacePrepareInput["mode"]): void;
   recordWorkspaceMaterialization(id: string, generation: number, digest: string): void;
   recordWorkspaceWorkloadProcess(commandId: string, group: number, physicalKey: string, ownerToken?: string): boolean;
+  recordWorkspacePreparationStop(commandId: string, requestDigest: string): void;
   recordWorkspaceWorkloadRetirement(commandId: string, group: number): void;
+  pinCheckpointCommit(commandId: string, snapshot: string): boolean;
   claimWorkspaceGitOperation(input: Readonly<{
     commandId: string;
     runId: string;
@@ -551,6 +565,7 @@ export type HostState = {
     generation: number;
     physicalKey: string;
     retainedFence?: number;
+    disposition?: "archive" | "clean_verified" | "empty_verified";
     requireExclusiveHandle?: true;
   }>): boolean;
   isWorkspaceWorkloadCancelled(input: Readonly<{
@@ -583,6 +598,16 @@ export type HostState = {
     fileId: string,
     writtenBytes: number,
   ): void;
+  sealRuntimeObject(
+    id: string,
+    patch: Pick<
+      HostRuntimeObjectRow,
+      "state" | "sizeBytes" | "sha256" | "sealedAt" | "deletedAt" | "lastError"
+    > &
+      Partial<Pick<HostRuntimeObjectRow, "sealedDevice" | "sealedInode">>,
+    fileId: string,
+    writtenBytes: number,
+  ): HostRuntimeObjectRow;
   reserveRuntimeObject(
     row: HostRuntimeObjectRow,
     capacityBytes: number,
@@ -849,6 +874,7 @@ CREATE TABLE IF NOT EXISTS host_project_bindings (
 const SCHEMA = `
 ${HOST_CHANNEL_SCHEMA}
 ${HOST_PROJECT_BINDING_SCHEMA}
+${PROJECT_RECEIPTS_SCHEMA}
 CREATE TABLE IF NOT EXISTS host_identity (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   host_key TEXT NOT NULL,
@@ -860,7 +886,7 @@ CREATE TABLE IF NOT EXISTS run_fences (
   epoch INTEGER NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS workspaces (${WORKSPACES_COLUMNS},company_id TEXT CHECK ((company_id IS NULL AND project_slug <> '_company') OR (company_id IS NOT NULL AND length(company_id) BETWEEN 1 AND 128 AND project_slug='_company' AND kind='directory' AND repo_path IS NULL AND context_mounts IS NULL)));
+CREATE TABLE IF NOT EXISTS workspaces (${WORKSPACES_COLUMNS},file_roots TEXT,company_id TEXT CHECK ((company_id IS NULL AND project_slug <> '_company') OR (company_id IS NOT NULL AND length(company_id) BETWEEN 1 AND 128 AND project_slug='_company' AND kind='directory' AND repo_path IS NULL AND context_mounts IS NULL)));
 ${WORKSPACES_ACTIVE_INDEX};
 ${WORKSPACE_WAIT_SCHEMA}
 ${WORKSPACE_EXECUTION_SCHEMA}
@@ -1254,6 +1280,12 @@ function assertSupportedHostStore(db: DatabaseSync, version: number): void {
   if (version >= 23) required.push("session_process_run_idx");
   if (version >= 24) required.push("host_channel_state");
   if (version >= 25) required.push("host_project_bindings");
+  const receipts = ["non_run_command_receipts", "managed_project_checkouts", "managed_project_current"];
+  const hasRoots = db.prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name='file_roots'").get() !== undefined;
+  if (version >= 29 || (version === 28 && (!hasRoots || receipts.some((name) => names.has(name)))))
+    required.push(...receipts);
+  if (version >= 29 && !hasRoots)
+    throw new HostRuntimeEventError("stream_corrupt", "missing workspace root identity column");
   const divergences = objects.filter(({ name }) =>
     name.startsWith("operation_") || name === "session_isolation_scopes" ||
     name === "workspace_root_identities",
@@ -1369,6 +1401,21 @@ function applySchema(
         DROP TABLE prior_process_obligations;
         PRAGMA user_version = 27;
         COMMIT;`);
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  // Both v28 lineages exist. Install missing receipt tables and leave old root identities unknown.
+  if (userVersion < 29) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(PROJECT_RECEIPTS_SCHEMA);
+      // A pre-upgrade directory may already have changed. Never backfill a
+      // witness from a later observation of an untrusted filesystem path.
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name='file_roots'").get())
+        db.exec("ALTER TABLE workspaces ADD COLUMN file_roots TEXT");
+      db.exec("PRAGMA user_version = 29; COMMIT");
     } catch (error) {
       if (db.isTransaction) db.exec("ROLLBACK");
       throw error;
@@ -1800,6 +1847,56 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     );
   };
 
+  const applyRuntimeObjectUpdate = (
+    id: string,
+    patch: Pick<
+      HostRuntimeObjectRow,
+      "state" | "sizeBytes" | "sha256" | "sealedAt" | "deletedAt" | "lastError"
+    > &
+      Partial<Pick<HostRuntimeObjectRow, "sealedDevice" | "sealedInode">>,
+  ): HostRuntimeObjectRow => {
+    const existing = db
+      .prepare("SELECT * FROM runtime_objects WHERE id = ?")
+      .get(id);
+
+    if (!existing)
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "runtime object update has no intent",
+      );
+    db.prepare(
+      `UPDATE runtime_objects
+       SET state = ?, size_bytes = ?, sha256 = ?, sealed_at = ?,
+           deleted_at = ?, last_error_json = ?, sealed_device = ?, sealed_inode = ?
+       WHERE id = ?`,
+    ).run(
+      patch.state,
+      patch.sizeBytes,
+      patch.sha256,
+      patch.sealedAt,
+      patch.deletedAt,
+      patch.lastError ? JSON.stringify(patch.lastError) : null,
+      patch.sealedDevice === undefined
+        ? existing.sealed_device
+        : patch.sealedDevice,
+      patch.sealedInode === undefined
+        ? existing.sealed_inode
+        : patch.sealedInode,
+      id,
+    );
+    const updated = db
+      .prepare("SELECT * FROM runtime_objects WHERE id = ?")
+      .get(id);
+
+    if (!updated)
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "runtime object vanished during update",
+      );
+
+    return toHostRuntimeObjectRow(updated);
+  };
+
   const withRuntimeFileWrite = <T>(operation: () => T): T =>
     storage.write(() => {
       db.exec("BEGIN IMMEDIATE");
@@ -2040,6 +2137,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     bootId,
     storeId,
     stateDirReal,
+    projectOperations: projectReceiptStore({db,storage,hostKey,storeId,stateDirReal,now,assertPhysicalAdmission}),
     applyProjectBinding(update) {
       return storage.write(() => applyHostProjectBinding(db, update));
     },
@@ -2048,6 +2146,15 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         "SELECT locator FROM host_project_bindings WHERE repository_id = ? AND locator IS NOT NULL",
       ).get(repositoryId) as { locator: string } | undefined;
       return row?.locator;
+    },
+    boundRepository(projectId, grant, source) {
+      const row = db
+        .prepare(
+          "SELECT locator FROM host_project_bindings WHERE project_id=? AND repository_id=? AND revision=? AND source_revision=? AND locator IS NOT NULL",
+        )
+        .get(projectId, projectId, BigInt(grant), source);
+
+      return typeof row?.locator === "string" ? row.locator : undefined;
     },
     getProjectRepositoryRevision(repositoryId) {
       const row = db.prepare(
@@ -2120,6 +2227,28 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         db.prepare(
           "DELETE FROM runtime_files WHERE file_id = ? AND kind = 'spool' AND capacity_bytes = 0",
         ).run(fileId);
+      });
+    },
+    releaseRuntimeSpoolsByPrefix(prefix) {
+      if (prefix.length === 0) return 0;
+
+      return withRuntimeFileWrite(() => {
+        const rows = db
+          .prepare(
+            "SELECT file_id FROM runtime_files WHERE kind = 'spool' AND substr(file_id, 1, ?) = ?",
+          )
+          .all(prefix.length, prefix) as Array<{ file_id: string }>;
+        let released = 0;
+
+        for (const row of rows) {
+          releaseRuntimeFile(db, limits, row.file_id);
+          db.prepare(
+            "DELETE FROM runtime_files WHERE file_id = ? AND kind = 'spool' AND capacity_bytes = 0",
+          ).run(row.file_id);
+          released += 1;
+        }
+
+        return released;
       });
     },
     runtimeStorageAvailable: storage.available,
@@ -2770,6 +2899,35 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
 
       return row ?? null;
     },
+    workspacePreparationBaseline(handle, generation) {
+      const row = db.prepare(`
+        SELECT min(json_extract(r.body_json,'$.result.workspace.observedCommit')) AS baseline
+        FROM command_receipts r JOIN workspaces w ON w.run_id=r.run_id
+        JOIN workspace_execution_state x ON x.workspace_id=w.id
+        WHERE w.id=? AND x.generation=? AND r.kind='workspace.prepare' AND r.phase='completed'
+          AND json_extract(r.body_json,'$.result.workspace.handle')=w.id
+          AND json_extract(r.body_json,'$.result.workspace.generation')=x.generation
+          AND json_extract(r.body_json,'$.result.workspace.mode')=x.preparation_mode
+          AND json_extract(r.body_json,'$.result.inputDigest')=x.input_digest
+        HAVING count(*)=1`).get(handle, generation);
+      return typeof row?.baseline === "string" ? row.baseline : null;
+    },
+    journalWorkspaceRemoval(commandId, dispositionId, proof) {
+      storage.write(() => {
+        const recorded = db.prepare(`
+          UPDATE command_receipts SET body_json=json_set(body_json, '$.removalProof', ?)
+          WHERE command_id=? AND kind='workspace.release' AND phase='accepted'
+            AND json_extract(body_json, '$.archiveDispositionId')=?
+            AND (json_extract(body_json, '$.removalProof') IS NULL OR json_extract(body_json, '$.removalProof')=?)
+            AND EXISTS (SELECT 1 FROM workspace_execution_state x
+              WHERE x.workspace_id=json_extract(command_receipts.body_json,'$.workspaceTarget.handle')
+                AND x.generation=json_extract(command_receipts.body_json,'$.workspaceTarget.generation')
+                AND x.operation_claim_id=?)
+        `).run(proof, commandId, dispositionId, proof, dispositionId);
+        if (recorded.changes !== 1)
+          throw new SupervisorError("FENCED", "Workspace removal has no accepted release and matching preservation");
+      });
+    },
     recordWorkspaceInput(id, generation, digest, mode) {
       storage.write(() => {
         const changed = db.prepare(
@@ -2819,6 +2977,19 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         return updated.changes === 1;
       });
     },
+    recordWorkspacePreparationStop(commandId, requestDigest) {
+      storage.write(() => {
+        const updated = db.prepare(`
+          UPDATE command_receipts SET body_json=json_set(body_json, '$.preparationStopped', json('true'))
+          WHERE command_id=? AND request_digest=? AND phase='accepted'
+            AND kind IN ('workspace.prepare','workspace.materialize')
+            AND EXISTS (SELECT 1 FROM run_fences f WHERE f.run_id=command_receipts.run_id
+              AND f.assignment_id=command_receipts.assignment_id AND f.epoch=command_receipts.epoch)
+        `).run(commandId, requestDigest);
+        if (updated.changes !== 1)
+          throw new HostRuntimeEventError("command_invariant_conflict", "Preparation Stop lost its command owner");
+      });
+    },
     recordWorkspaceWorkloadRetirement(commandId, group) {
       storage.write(() => {
         const updated = db.prepare(`
@@ -2831,12 +3002,32 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           throw new HostRuntimeEventError("command_invariant_conflict", "Workload retirement lost its recorded group");
       });
     },
+    pinCheckpointCommit(commandId, snapshot) {
+      // Persist the commit before publishing the ref so a restart cannot adopt an unrelated Git object.
+      return storage.write(() => db.prepare(`
+        UPDATE command_receipts SET body_json=json_set(body_json, '$.checkpointCommit', ?)
+        WHERE command_id=? AND kind IN ('workspace.checkpoint','workspace.restore') AND phase='accepted'
+          AND json_extract(body_json, '$.checkpointCommit') IS NULL
+          AND EXISTS (SELECT 1 FROM workspace_execution_state w
+            JOIN run_fences f ON f.run_id=command_receipts.run_id
+            WHERE w.operation_claim_id=command_receipts.command_id
+              AND w.workspace_id=json_extract(command_receipts.body_json, '$.workspaceTarget.handle')
+              AND w.generation=json_extract(command_receipts.body_json, '$.workspaceTarget.generation')
+              AND f.assignment_id=command_receipts.assignment_id AND f.epoch=command_receipts.epoch)
+      `).run(snapshot, commandId).changes === 1);
+    },
     claimWorkspaceGitOperation(input) {
+      const mode = input.disposition === "clean_verified" ? "readOnlyCheckout"
+        : input.disposition === "empty_verified" ? "emptyDirectory" : "ownWorktree";
       return storage.write(() => db.prepare(`
         UPDATE workspace_execution_state
         SET operation_fence=operation_fence + (operation_claim_id IS NULL), operation_claim_id=?,
             publication_fence=COALESCE(?, publication_fence)
-        WHERE workspace_id=? AND generation=? AND preparation_mode='ownWorktree'
+        WHERE workspace_id=? AND generation=? AND preparation_mode=?
+          AND (?='ownWorktree' OR EXISTS (
+            SELECT 1 FROM command_receipts r WHERE r.command_id=? AND r.kind='workspace.preserve'
+              AND r.phase IN ('accepted','completed') AND json_extract(r.body_json,'$.workspaceTarget.handle')=workspace_id
+          ))
           AND (operation_claim_id IS NULL OR operation_claim_id=?)
           AND (? IS NULL OR publication_fence<? OR (publication_fence=? AND operation_claim_id=?))
           AND (?=0 OR NOT EXISTS (
@@ -2865,7 +3056,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
               AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
               AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved'
           )
-      `).run(input.commandId, input.retainedFence ?? null, input.handle, input.generation, input.commandId,
+      `).run(input.commandId, input.retainedFence ?? null, input.handle, input.generation, mode, mode, input.commandId, input.commandId,
         input.retainedFence ?? null, input.retainedFence ?? null, input.retainedFence ?? null, input.commandId,
         input.requireExclusiveHandle ? 1 : 0,
         input.runId, input.assignmentId, input.assignmentEpoch, input.commandId, input.physicalKey).changes === 1);
@@ -2928,8 +3119,8 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           });
         db.prepare(
           `INSERT INTO workspaces
-           (id, run_id, project_slug, kind, path, real_path, repo_path, run_dir, context_mounts, adopted_at, released_at, company_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, run_id, project_slug, kind, path, real_path, repo_path, run_dir, context_mounts, adopted_at, released_at, company_id, file_roots)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           row.id,
           row.runId,
@@ -2943,6 +3134,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           row.adoptedAt,
           row.releasedAt,
           row.companyId ?? null,
+          row.fileRoots ? JSON.stringify(row.fileRoots) : null,
         );
       });
     },
@@ -2951,7 +3143,11 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         const result = db
           .prepare(
             `UPDATE workspaces SET released_at = ? WHERE id = ? AND released_at IS NULL
-               AND NOT EXISTS (SELECT 1 FROM workspace_execution_state WHERE workspace_id=workspaces.id AND operation_claim_id IS NOT NULL)`,
+               AND NOT EXISTS (SELECT 1 FROM workspace_execution_state WHERE workspace_id=workspaces.id
+                 AND (operation_claim_id IS NOT NULL OR preparation_mode IN ('ownWorktree','readOnlyCheckout','emptyDirectory')))
+               AND NOT EXISTS (SELECT 1 FROM session_process_obligations p
+                 JOIN workspace_execution_state x ON x.workspace_id=workspaces.id AND x.preparation_mode='sharedWorktree'
+                 WHERE p.run_id=workspaces.run_id AND p.phase<>'released')`,
           )
           .run(releasedAt, id);
 
@@ -3007,6 +3203,15 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         sealRuntimeFile(db, limits, fileId, writtenBytes);
       });
     },
+    sealRuntimeObject(id, patch, fileId, writtenBytes) {
+      return withRuntimeFileWrite(() => {
+        const updated = applyRuntimeObjectUpdate(id, patch);
+
+        sealRuntimeFile(db, limits, fileId, writtenBytes);
+
+        return updated;
+      });
+    },
     deleteRuntimeObject(id) {
       return storage.write(() => {
         const result = db
@@ -3017,48 +3222,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
       });
     },
     updateRuntimeObject(id, patch) {
-      return storage.write(() => {
-        const existing = db
-          .prepare("SELECT * FROM runtime_objects WHERE id = ?")
-          .get(id);
-
-        if (!existing)
-          throw new HostRuntimeEventError(
-            "stream_corrupt",
-            "runtime object update has no intent",
-          );
-        db.prepare(
-          `UPDATE runtime_objects
-         SET state = ?, size_bytes = ?, sha256 = ?, sealed_at = ?,
-             deleted_at = ?, last_error_json = ?, sealed_device = ?, sealed_inode = ?
-         WHERE id = ?`,
-        ).run(
-          patch.state,
-          patch.sizeBytes,
-          patch.sha256,
-          patch.sealedAt,
-          patch.deletedAt,
-          patch.lastError ? JSON.stringify(patch.lastError) : null,
-          patch.sealedDevice === undefined
-            ? existing.sealed_device
-            : patch.sealedDevice,
-          patch.sealedInode === undefined
-            ? existing.sealed_inode
-            : patch.sealedInode,
-          id,
-        );
-        const updated = db
-          .prepare("SELECT * FROM runtime_objects WHERE id = ?")
-          .get(id);
-
-        if (!updated)
-          throw new HostRuntimeEventError(
-            "stream_corrupt",
-            "runtime object vanished during update",
-          );
-
-        return toHostRuntimeObjectRow(updated);
-      });
+      return storage.write(() => applyRuntimeObjectUpdate(id, patch));
     },
     failRuntimeObject(id, nextState) {
       try {
@@ -3190,7 +3354,8 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             db.prepare(`UPDATE command_receipts SET terminal_stream_id=?, terminal_sequence=?
               WHERE command_id=? AND event_id=?`).run(event.streamId, event.sequence, receipt.commandId, event.eventId);
           settleReceiptBudget(db, receipt);
-          if (receipt.kind === "workspace.checkpoint" || receipt.kind === "workspace.restore" || receipt.kind === "workspace.publish" || receipt.kind === "workspace.sync") {
+          if (receipt.kind === "workspace.checkpoint" || receipt.kind === "workspace.restore" || receipt.kind === "workspace.publish" || receipt.kind === "workspace.sync" ||
+              (receipt.kind === "workspace.preserve" && receipt.phase === "rejected")) {
             const body = receipt.body as { workspacePhase?: unknown; workspaceTarget?: unknown };
             if ((body.workspacePhase === "completed" || body.workspacePhase === "rejected") && isWorkspaceGenerationTarget(body.workspaceTarget))
               db.prepare(`UPDATE workspace_execution_state SET operation_claim_id=NULL
@@ -3991,6 +4156,10 @@ function writeReceiptRow(db: DatabaseSync, row: CommandReceiptRow): void {
     row.receivedAt,
     row.completedAt,
   );
+  if (row.kind === "workspace.attachment-capture" && (row.phase === "completed" || row.phase === "rejected"))
+    db.prepare(`UPDATE workspace_execution_state SET operation_claim_id=NULL
+      WHERE operation_claim_id=? AND workspace_id IN (SELECT id FROM workspaces WHERE run_id=?)`)
+      .run(row.commandId, row.runId);
 }
 
 function auditRuntimeEventState(db: DatabaseSync): void {
@@ -4245,6 +4414,9 @@ function toWorkspaceRow(row: Record<string, unknown>): WorkspaceRow {
     kind: String(row.kind),
     path: String(row.path),
     realPath: String(row.real_path),
+    ...(typeof row.file_roots === "string"
+      ? { fileRoots: JSON.parse(row.file_roots) as WorkspaceFileRoots }
+      : {}),
     repoPath: row.repo_path === null ? null : String(row.repo_path),
     runDir: String(row.run_dir),
     contextMounts:

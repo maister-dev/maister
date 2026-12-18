@@ -20,7 +20,11 @@ import {
 
 import { SupervisorError } from "./types";
 import { sealWorkspaceOutput } from "./workspace-output-object";
-import { resolveOwnedCheckpoint } from "./workspace-git-checkpoint";
+import {
+  inspectOwnedRestart,
+  inspectOwnedGitState,
+  resolveOwnedCheckpoint,
+} from "./workspace-git-checkpoint";
 import { withPreparedGitIndex } from "./workspace-git-index";
 import {
   inspectWorkspaceReview,
@@ -143,7 +147,8 @@ async function readVerifiedWorkspaceDiff<T>(
   } catch (error) {
     if (
       error instanceof SupervisorError &&
-      error.details?.reason === "workspace_diff_too_large"
+      (error.details?.reason === "workspace_diff_too_large" ||
+        error.details?.reason === "restart_checkpoint_ignored_files")
     )
       throw error;
     if (
@@ -203,13 +208,31 @@ export async function readWorkspaceChangeSummary(
     state,
     query,
     async (workspace, git, baseCommit) => {
+      const inspect = () =>
+        query.fingerprint === "current"
+          ? inspectOwnedGitState({ workspace, git }, baseCommit, baseCommit)
+          : inspectOwnedRestart({ workspace, git }, baseCommit);
+      const restart =
+        query.fingerprint === "restart" || query.fingerprint === "current"
+          ? await inspect()
+          : null;
       const { files, review } = await inspectWorkspaceReview(
         workspace,
         git,
         baseCommit,
-        query.fingerprint,
+        query.fingerprint === "review" ? "review" : undefined,
       );
+      if (restart) {
+        const verified = await inspect();
+        if (
+          verified.head !== restart.head ||
+          verified.tree !== restart.tree ||
+          verified.indexDigest !== restart.indexDigest
+        )
+          throw diffRefusal();
+      }
       const result: WorkspaceChangeSummary = {
+        ...(restart ? { restart } : {}),
         handle: query.handle,
         runId: workspace.runId,
         generation: query.generation,

@@ -11,6 +11,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { objectDigest } from "../../../runtime/object-integrity";
+import { sniffRasterMediaType, type RasterMediaType } from "../../../runtime/passive-media-profile";
 
 export type RuntimeObjectContentBlock = Extract<
   PromptContentBlock,
@@ -44,8 +45,6 @@ export const DIALOGUE_MAX_MULTIPART_BYTES =
   DIALOGUE_MAX_TOTAL_BYTES + 512 * 1024;
 export const ACP_CONTENT_BLOCK_LIMIT = 64;
 
-const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const JPEG_SIGNATURE = Buffer.from([255, 216, 255]);
 const MAX_FILE_NAME_LENGTH = 160;
 
 const log = pino({
@@ -53,7 +52,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-export type DialogueVerifiedMediaType = "image/png" | "image/jpeg";
+export type DialogueVerifiedMediaType = RasterMediaType;
 
 export type DialogueAttachmentOwner =
   | { ownerKind: "librarian_message"; librarianMessageId: string }
@@ -135,16 +134,14 @@ function invalidMediaError(message: string): MaisterError {
   });
 }
 
-export function sniffRasterMediaType(
-  bytes: Buffer,
-): DialogueVerifiedMediaType | null {
-  if (bytes.length >= PNG_SIGNATURE.length && bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
-    return "image/png";
-  }
-  if (bytes.length >= JPEG_SIGNATURE.length && bytes.subarray(0, JPEG_SIGNATURE.length).equals(JPEG_SIGNATURE)) {
-    return "image/jpeg";
-  }
-  return null;
+export { sniffRasterMediaType };
+
+function safeLogicalExtension(fileName: string): string {
+  const base = fileName.split(/[\\/]/u).pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return "";
+  const rawExt = base.slice(dot + 1).toLowerCase();
+  return /^[a-z0-9]{1,7}$/u.test(rawExt) ? `.${rawExt}` : "";
 }
 
 function sanitizeFileName(rawName: string, mediaType: DialogueVerifiedMediaType, ordinal: number): string {
@@ -927,16 +924,18 @@ export async function materializeDialogueAttachmentsToHost(
       runId: input.client.assignment.runId,
       // Scope by execution assignment ID so retries/resumes on a replacement
       // assignment reserve cleanly instead of colliding with prior assignment bindings.
-      sourceKey: `dialogue-attachment:${input.client.assignment.id}:${input.scopeKey}:${row.id}`,
+      // Bumped to v2 when logicalName switched away from raw user-supplied fileName.
+      sourceKey: `dialogue-attachment:v2:${input.client.assignment.id}:${input.scopeKey}:${row.id}`,
       sha256: row.sha256,
     });
+    const logicalName = `dialogue-attachment-${row.id}${safeLogicalExtension(row.fileName)}`;
 
     try {
       await publishRuntimeObject({
         client: input.client,
         objectId,
         kind: "attachment",
-        logicalName: row.fileName,
+        logicalName,
         mimeType: row.verifiedMediaType,
         retentionClass: "run",
         bytes: new Uint8Array(bytes),

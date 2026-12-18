@@ -26,12 +26,14 @@ import {
   gateResults,
   hitlRequests,
   nodeAttempts,
+  platformAcpRunners,
   projectMembers,
   runSessionIncarnations,
   runSessions,
   runs,
   users,
 } from "@/lib/db/schema";
+import { testPlatformRunnerRow, testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { loadProjectRun as loadRun } from "@/lib/flows/graph/runner-core";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { buildContext } from "@/lib/flows/context";
@@ -153,6 +155,10 @@ beforeAll(async () => {
   supervisor = await startRealSupervisor({
     fixtureArgs: ["--hang", "--lines", "0", "--supports-resume"],
     fixtureAdapters: ["claude", "codex"],
+    env: {
+      MAISTER_STRUCTURED_ASK_FILE_RUNNERS:
+        "claude:claude-sonnet-4-6,codex:gpt-5-codex",
+    },
   });
   restoreUrl = useRealSupervisorUrl(supervisor.url);
   resetRegistrarStateForTests();
@@ -255,7 +261,11 @@ async function seedGate(kind: "ai_judgment" | "skill_check", prefixBytes = 0) {
   ]);
 }
 
-it("IT-MQ-07 delivers the sealed form response to its declared downstream agent", async () => {
+it.each([
+  { primary: "gemini", consumer: "claude", downgrade: false },
+  { primary: "claude", consumer: "gemini", downgrade: false },
+  { primary: "codex", consumer: "claude", downgrade: true },
+] as const)("IT-MQ-07 checks the file recipient ($consumer), independently of the primary runner ($primary), downgrade=$downgrade", async ({ primary, consumer, downgrade }) => {
   const db = database.db;
   const installedPath = await mkdtemp(
     path.join(supervisor.runtimeRoot, "form-answer-"),
@@ -294,6 +304,7 @@ it("IT-MQ-07 delivers the sealed form response to its declared downstream agent"
       {
         id: "consumer",
         type: "ai_coding",
+        session: "reviewer",
         input: {
           form_answers: [{ form: "intake", field: "correction", as: "LAYOUT" }],
         },
@@ -307,8 +318,18 @@ it("IT-MQ-07 delivers the sealed form response to its declared downstream agent"
         transitions: { success: "done" },
       },
     ],
-    { installedPath, engineMin: "3.17.0" },
+    { installedPath, engineMin: "3.17.0", adapter: primary },
   );
+  const recipientId = randomUUID();
+  await db.insert(platformAcpRunners).values(testPlatformRunnerRow(recipientId, consumer));
+  await db.insert(runSessions).values({
+    id: randomUUID(),
+    runId: seeded.runId,
+    sessionName: "reviewer",
+    runnerId: recipientId,
+    capabilityAgent: consumer,
+    runnerSnapshot: testRunnerSnapshot(recipientId, consumer),
+  });
   const [reviewer] = await db
     .insert(users)
     .values({
@@ -325,12 +346,6 @@ it("IT-MQ-07 delivers the sealed form response to its declared downstream agent"
     });
   const hosts = createExecutionHosts({ db });
   const host = await localHost({ db, transport: hosts.transport });
-  await db
-    .update(executionHosts)
-    .set({
-      capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 },
-    })
-    .where(eq(executionHosts.id, host.id));
   const options = {
     db,
     runtimeRoot: supervisor.runtimeRoot,
@@ -343,6 +358,14 @@ it("IT-MQ-07 delivers the sealed form response to its declared downstream agent"
       .select()
       .from(hitlRequests)
       .where(eq(hitlRequests.runId, seeded.runId));
+    if (consumer === "gemini") {
+      expect(question).toBeUndefined();
+      const [attempt] = await db.select().from(nodeAttempts)
+        .where(eq(nodeAttempts.runId, seeded.runId));
+      expect(attempt).toMatchObject({ nodeId: "intake", status: "Failed", errorCode: "PRECONDITION" });
+
+      return;
+    }
     expect(question?.kind, JSON.stringify(logLines.slice(-18))).toBe("form");
     const owner = {
       runId: seeded.runId,
@@ -382,6 +405,22 @@ it("IT-MQ-07 delivers the sealed form response to its declared downstream agent"
       answers: { correction: { attachmentId: sealed.attachmentId } },
     };
     const additionalNote = "Keep the original layout for mobile.";
+    if (downgrade) {
+      const changed = await localHost({
+        db,
+        force: true,
+        transport: {
+          ...hosts.transport,
+          capabilities: async (opts) => {
+            const current = await hosts.transport.capabilities(opts);
+            if (!current) throw new Error("Expected the registered media host");
+
+            return { ...current, structuredAskFileRunners: ["codex:gpt-5-codex"] };
+          },
+        },
+      });
+      expect(changed.capabilities.structuredAskFileRunners).toEqual(["codex:gpt-5-codex"]);
+    }
     const receipt = await respondToHitl(
       {
         runId: seeded.runId,
@@ -397,6 +436,53 @@ it("IT-MQ-07 delivers the sealed form response to its declared downstream agent"
       options,
     );
     expect(receipt.status, await receipt.clone().text()).toBe(200);
+    if (downgrade) {
+      await expect.poll(async () => {
+        const [attempt] = await db.select().from(nodeAttempts)
+          .where(and(eq(nodeAttempts.runId, seeded.runId), eq(nodeAttempts.nodeId, "consumer")));
+
+        return attempt?.status;
+      }, { timeout: 15_000 }).toBe("Failed");
+      const [failedAttempt] = await db.select().from(nodeAttempts)
+        .where(and(eq(nodeAttempts.runId, seeded.runId), eq(nodeAttempts.nodeId, "consumer")));
+
+      expect(failedAttempt).toMatchObject({
+        nodeId: "consumer",
+        status: "Failed",
+        errorCode: "PRECONDITION",
+      });
+      await expect
+        .poll(
+          async () => {
+            const [event] = await db
+              .select({ payload: domainEvents.payload })
+              .from(domainEvents)
+              .where(
+                and(
+                  eq(domainEvents.runId, seeded.runId),
+                  eq(domainEvents.kind, "run.failed"),
+                ),
+              );
+
+            return event?.payload;
+          },
+          { timeout: 15_000 },
+        )
+        .toMatchObject({
+          cause: {
+            code: "PRECONDITION",
+            reason: "structured_ask_version_unavailable",
+            source: "graph",
+          },
+          reason: "PRECONDITION",
+        });
+      expect(await db.select({ id: executionCommands.id }).from(executionCommands).where(and(
+        eq(executionCommands.runId, seeded.runId),
+        eq(executionCommands.kind, "session.prompt"),
+      ))).toEqual([]);
+
+      return;
+    }
     const { readProjectRunHumanDecisions } =
       await import("@/lib/runs/human-decisions");
     const readDecision = async () =>
@@ -483,6 +569,7 @@ it("IT-MQ-07 delivers the sealed form response to its declared downstream agent"
     });
   } finally {
     mediaFixtureDb = undefined;
+    if (downgrade) await localHost({ db, transport: hosts.transport, force: true });
   }
 }, 90_000);
 
@@ -504,8 +591,6 @@ it("IT-MQ-06 resumes the exact direct Flow question with its accepted file", asy
   await db.insert(projectMembers).values({ projectId: seeded.projectId, userId: reviewer.id, role: "member" });
   const hosts = createExecutionHosts({ db });
   const host = await localHost({ db, transport: hosts.transport });
-  await db.update(executionHosts)
-    .set({ capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 } }).where(eq(executionHosts.id, host.id));
   const options = { db, runtimeRoot: supervisor.runtimeRoot, executionHosts: hosts };
   const driver = runFlow(seeded.runId, options);
   let driverFailure: unknown;

@@ -73,12 +73,31 @@ function redriveScratchContinuation(
   return (async () => {
     if (signal.aborted) return;
     const [scratch] = await db
-      .select({ status: scratchRuns.dialogStatus })
+      .select({
+        status: scratchRuns.dialogStatus,
+        preCreateStage: scratchRuns.preCreateStage,
+        preCreateLeaseExpired: sql<boolean>`(${scratchRuns.preCreateLeaseExpiresAt} IS NOT NULL AND ${scratchRuns.preCreateLeaseExpiresAt} <= clock_timestamp())`,
+      })
       .from(scratchRuns)
       .where(eq(scratchRuns.runId, runId));
 
     if (signal.aborted) return;
     if (scratch?.status === "Starting") {
+      if (
+        scratch.preCreateStage === "claimed_for_create" &&
+        scratch.preCreateLeaseExpired
+      ) {
+        const { recoverExpiredScratchPreCreateClaims } =
+          await import("@/lib/scratch-runs/owned-create-dispatch");
+
+        await recoverExpiredScratchPreCreateClaims(db, {
+          executionHosts: hosts,
+          runId,
+          signal,
+        });
+
+        return;
+      }
       const { redriveOwnedScratchCreate } =
         await import("@/lib/scratch-runs/create-recovery");
 
@@ -180,22 +199,39 @@ export function startAgentContinuationWorker(input: {
                           ),
                         ),
                     ),
-                    exists(
-                      tx
-                        .select({ id: executionCommands.id })
-                        .from(executionCommands)
-                        .where(
-                          and(
-                            eq(executionCommands.runId, runs.id),
-                            eq(
-                              executionCommands.executionAssignmentId,
-                              runs.executionAssignmentId,
+                    or(
+                      exists(
+                        tx
+                          .select({ id: executionCommands.id })
+                          .from(executionCommands)
+                          .where(
+                            and(
+                              eq(executionCommands.runId, runs.id),
+                              eq(
+                                executionCommands.executionAssignmentId,
+                                runs.executionAssignmentId,
+                              ),
+                              eq(executionCommands.kind, "session.create"),
+                              sql`${executionCommands.createIntent}->'owner'->>'variant' IN ('scratch','package_scratch')`,
+                              sql`(${executionCommands.nextAttemptAt} IS NULL OR ${executionCommands.nextAttemptAt} <= clock_timestamp())`,
                             ),
-                            eq(executionCommands.kind, "session.create"),
-                            sql`${executionCommands.createIntent}->'owner'->>'variant' IN ('scratch','package_scratch')`,
-                            sql`(${executionCommands.nextAttemptAt} IS NULL OR ${executionCommands.nextAttemptAt} <= clock_timestamp())`,
                           ),
-                        ),
+                      ),
+                      exists(
+                        tx
+                          .select({ id: scratchRuns.runId })
+                          .from(scratchRuns)
+                          .where(
+                            and(
+                              eq(scratchRuns.runId, runs.id),
+                              eq(
+                                scratchRuns.preCreateStage,
+                                "claimed_for_create",
+                              ),
+                              sql`${scratchRuns.preCreateLeaseExpiresAt} IS NOT NULL AND ${scratchRuns.preCreateLeaseExpiresAt} <= clock_timestamp()`,
+                            ),
+                          ),
+                      ),
                     ),
                   ),
                   // Age only selects a wake; admission proves ledger absence

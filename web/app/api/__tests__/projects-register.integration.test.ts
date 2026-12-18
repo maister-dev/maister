@@ -231,6 +231,27 @@ describe("POST /api/projects — maister.yaml bootstrap (integration)", () => {
     });
   }
 
+  it("RPE RPS-05 T22 refuses confirmation without a same-origin request before touching local Git", async () => {
+    const before = vi.mocked(resolveProjectSource).mock.calls.length;
+    const response = await POST(
+      req({
+        mode: "remote",
+        intentId: "11111111-1111-4111-8111-111111111111",
+        previewRevision: 1,
+        previewDigest: "a".repeat(64),
+        slug: "remote-only",
+        name: "Remote Only",
+        taskKey: "RPE",
+        manifestDecision: "defaults",
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "UNAUTHORIZED" });
+    expect(resolveProjectSource).toHaveBeenCalledTimes(before);
+    expect(await projectRows("remote-only")).toEqual([]);
+  });
+
   it("registers validated DB defaults without creating a manifest", async () => {
     currentResolved = {
       dir: noManifestDir,

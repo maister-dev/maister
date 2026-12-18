@@ -106,8 +106,16 @@ BEGIN
           AND workspace.project_id=successor.project_id
           AND workspace.base_commit=witness->'worktree'->>'baseCommit'
           AND workspace.base_branch=witness->'worktree'->>'baseBranch'
-          AND task_launch_admission_digest(to_jsonb(workspace.parent_repo_path))=witness->'worktree'->>'repositorySha256'
+          AND ((workspace.ownership_kind='legacy_path' AND NOT (witness->'worktree' ? 'preparation')
+            AND task_launch_admission_digest(to_jsonb(workspace.parent_repo_path))=witness->'worktree'->>'repositorySha256')
+          OR (workspace.ownership_kind='host_owned' AND workspace.preparation_source=witness->'worktree'->'preparation'
+            AND workspace.preparation_source=project_host_preparation_source(workspace)))
         FOR SHARE))
+      AND (NOT coalesce(witness->'readOnly' ? 'preparation',false) OR EXISTS (
+        SELECT 1 FROM workspaces workspace WHERE workspace.run_id=successor.id
+          AND workspace.project_id=successor.project_id AND workspace.ownership_kind='host_owned'
+          AND workspace.preparation_source=witness->'readOnly'->'preparation'
+          AND workspace.preparation_source=project_host_preparation_source(workspace) FOR SHARE))
       AND successor.result_contract=source.result_contract AND successor.knowledge_access=source.knowledge_access
       AND link.role='continuation' AND link.work_id IS NULL AND link.assignment_id=witness->>'assignmentId'
       AND to_jsonb(link.input_revision)=witness->'inputRevision' AND session.runner_snapshot=NEW.recipe->'runner'

@@ -272,6 +272,7 @@ describe("launchConsensusDraftRuns", () => {
         [
           {
             id: "existing-child",
+            agentId: "pkg:architect",
             status: "Running",
             triggerPayload: {
               kind: "consensus_draft",

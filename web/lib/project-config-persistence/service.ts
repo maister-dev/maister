@@ -1,3 +1,5 @@
+import { previewManagedConfig, confirmManagedConfig } from "./managed-config";
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { ExportProjection, ConfigPersistSnapshot } from "./types";
@@ -16,6 +18,7 @@ import { eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
+  localSnapshot,
   findConfigOperation,
   insertConfigReview,
   transitionConfigOperation,
@@ -111,7 +114,7 @@ async function assertReviewedConfiguration(
 async function verifyPrivateBytes(
   operation: ConfigOperation,
 ): Promise<string | null> {
-  const snapshot = operation.snapshot;
+  const snapshot = localSnapshot(operation);
   const expected = join(
     await configReviewRoot(snapshot.repository.repoPath),
     operation.id,
@@ -242,6 +245,8 @@ export async function previewProjectConfiguration(
   actorUserId: string,
 ): Promise<ConfigPreview> {
   const current = await readExportSnapshot(db, projectId);
+  if (current.project.sourceKind === "remote")
+    return previewManagedConfig(db, current, actorUserId);
   const observed = await inspectRepository(current.project);
   const { status, localWitnesses } = await statusForObservation(
     current,
@@ -281,7 +286,10 @@ export async function previewProjectConfiguration(
     ? { contentDirectory: "", diff: "" }
     : await writeConfigReviewFiles({
         operationId: id,
-        repoPath: current.project.repoPath,
+        repoPath: requireLocalProjectPath(
+          current.project.repoPath,
+          "project-config-persistence/service",
+        ),
         source: observed.source,
         proposed,
         manifestMode: observed.repository.manifestMode,
@@ -292,7 +300,10 @@ export async function previewProjectConfiguration(
     projectId,
     actorUserId,
     exportRevision: current.exportRevision,
-    registeredRepoPath: current.project.repoPath,
+    registeredRepoPath: requireLocalProjectPath(
+      current.project.repoPath,
+      "project-config-persistence/service",
+    ),
     projection: current.projection,
     repository: observed.repository,
     proposedDigest: sha256(proposed),
@@ -398,7 +409,7 @@ async function finalizeConfigOperation(
       .update(projects)
       .set({
         maisterYamlPath: join(
-          operation.snapshot.repository.repoPath,
+          localSnapshot(operation).repository.repoPath,
           "maister.yaml",
         ),
       })
@@ -427,7 +438,11 @@ export async function confirmProjectConfiguration(
   let operation = await configOperation(db, identity);
 
   if (terminal.has(operation.state)) return operation;
-  const snapshot = operation.snapshot;
+  if (operation.snapshot.version === 3) {
+    await authorize();
+    return confirmManagedConfig(db, operation);
+  }
+  const snapshot = localSnapshot(operation);
   const fence = await acquireRepositoryFence(
     snapshot.repository.repoPath,
     operation.id,

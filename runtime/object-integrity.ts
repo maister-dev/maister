@@ -1,5 +1,7 @@
 /** Runtime-object HTTP representations are unencoded and bounded per response. */
 export const MAX_OBJECT_RESPONSE_BYTES = 8 * 1024 * 1024;
+/** Maximum logical runtime-object size across bounded sequential windows. */
+export const MAX_LOGICAL_OBJECT_BYTES = 25 * 1024 * 1024;
 export const MAX_ACTIVE_OBJECT_READS = 2;
 export const STRUCTURED_ASK_UPLOAD_OBJECT_NAME = "structured-ask-upload";
 

@@ -19,7 +19,7 @@ const log = pino({
 type ProjectRow = {
   id: string;
   slug: string;
-  repoPath: string;
+  repoPath: string | null;
 };
 
 export type InstallAuthoredFlowPackageArgs = {

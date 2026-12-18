@@ -32,7 +32,7 @@ import {
 type FakeDb = {
   calls: Array<Record<string, unknown>>;
   update: () => {
-    set: (v: Record<string, unknown>) => { where: () => Promise<void> };
+    set: (v: Record<string, unknown>) => { where: () => { returning: () => Promise<Array<{ id: string }>> } };
   };
 };
 
@@ -43,15 +43,18 @@ function fakeDb(): FakeDb {
     calls,
     update: () => ({
       set: (vals: Record<string, unknown>) => ({
-        where: async () => {
-          calls.push(vals);
-        },
+        where: () => ({
+          returning: async () => {
+            calls.push(vals);
+            return [{ id: project.id }];
+          },
+        }),
       }),
     }),
   };
 }
 
-const project = { id: "p1", repoPath: "/repo" };
+const project = { id: "p1", repoPath: "/repo", executionHostSourceRevision: 1n };
 
 beforeEach(() => {
   vi.clearAllMocks();

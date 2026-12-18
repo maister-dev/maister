@@ -9,6 +9,8 @@ import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
 import { WORKSPACE_FLOW_SETUP_ID, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
+import { transportForExecutionHost } from "./default-transport";
+import { hasAddressedStop } from "./command-authority";
 import { createExecutionHosts } from "./client";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { queueWorkspaceInputs } from "./workspace-inputs";
@@ -18,12 +20,19 @@ import { reserveWorkspaceWorkload } from "./workspace-workloads";
 import {
   executionAssignments,
   executionCommands,
+  executionHosts,
   runs,
   workspaceInputCaptures,
   workspaceInputPublicationLeases,
   workspaces,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+
+const recoveryOwner = {
+  id: executionHosts.id,
+  hostKey: executionHosts.hostKey,
+  transport: executionHosts.transport,
+};
 
 type SweepPosition = Readonly<{ createdAt: string; workspaceId: string }>;
 const capturePositions = new WeakMap<Db, SweepPosition>();
@@ -37,14 +46,21 @@ async function publishWorkspaceInputCapture(
   entry: Readonly<{ workspaceId: string; runId: string; assignmentId: string }>,
 ): Promise<void> {
   const token = randomUUID();
-  const [claim] = await db.insert(workspaceInputPublicationLeases)
-    .values({ workspaceId: entry.workspaceId, token, expiresAt: publicationDeadline })
-    .onConflictDoUpdate({
-      target: workspaceInputPublicationLeases.workspaceId,
-      set: { token, expiresAt: publicationDeadline },
-      setWhere: publicationExpired,
-    })
-    .returning({ token: workspaceInputPublicationLeases.token });
+  const [claim] = await db.transaction(async (tx) => {
+    const [owner] = await tx.select({ id: executionAssignments.id }).from(executionAssignments)
+      .where(and(eq(executionAssignments.id, entry.assignmentId), eq(executionAssignments.state, "active"),
+        eq(executionAssignments.runId, entry.runId), isNull(executionAssignments.addressedStopRequestedAt)))
+      .for("share");
+    if (!owner || await hasAddressedStop(tx, entry.runId, entry.assignmentId)) return [];
+    return tx.insert(workspaceInputPublicationLeases)
+      .values({ workspaceId: entry.workspaceId, token, expiresAt: publicationDeadline })
+      .onConflictDoUpdate({
+        target: workspaceInputPublicationLeases.workspaceId,
+        set: { token, expiresAt: publicationDeadline },
+        setWhere: publicationExpired,
+      })
+      .returning({ token: workspaceInputPublicationLeases.token });
+  });
   if (!claim) return;
 
   const ownsPublication = and(
@@ -75,6 +91,10 @@ async function publishWorkspaceInputCapture(
       })),
       assertAuthority: async (tx) => {
         await assertWorkspaceRunAuthority(tx, entry.runId);
+        if (await hasAddressedStop(tx, entry.runId, entry.assignmentId))
+          throw new MaisterError("CONFLICT", "Stop fenced workspace input publication", {
+            details: { reason: "addressed_stop_pending", runId: entry.runId },
+          });
         const [renewed] = await tx.update(workspaceInputPublicationLeases)
           .set({ expiresAt: publicationDeadline })
           .where(and(ownsPublication, sql`${workspaceInputPublicationLeases.expiresAt} > clock_timestamp()`))
@@ -112,6 +132,7 @@ export async function recoverWorkspaceInputCaptures(
       workspaceId: workspaces.id,
       createdAt: sql<string>`${workspaces.createdAt}::text`,
       assignmentId: executionAssignments.id,
+      owner: recoveryOwner,
     })
     .from(workspaces)
     .innerJoin(
@@ -123,6 +144,7 @@ export async function recoverWorkspaceInputCaptures(
       executionAssignments,
       eq(executionAssignments.id, workspaces.preparationAssignmentId),
     )
+    .innerJoin(executionHosts, eq(executionHosts.id, executionAssignments.executionHostId))
     .innerJoin(
       runs,
       and(
@@ -154,6 +176,7 @@ export async function recoverWorkspaceInputCaptures(
 
   for (const entry of ready) {
     try {
+      if (!transportForExecutionHost(entry.owner, transport).sendWorkspaceMaterialization) continue;
       await publishWorkspaceInputCapture(db, hosts, entry);
     } catch (error) {
       reportError(entry.runId, isMaisterError(error) && error.details?.reason === "command_in_progress"
@@ -168,6 +191,7 @@ export async function recoverWorkspaceInputCaptures(
 /** Queue frozen setup first, then the next probe only after its predecessors succeed. */
 export async function recoverWorkspacePreflight(
   db: Db,
+  transport: ExecutionHostTransport,
   reportError: (runId: string, error: unknown) => void,
   onlyRunId?: string,
 ): Promise<void> {
@@ -187,6 +211,7 @@ export async function recoverWorkspacePreflight(
       workspaceId: workspaces.id,
       createdAt: sql<string>`${workspaces.createdAt}::text`,
       assignmentId: executionAssignments.id,
+      owner: recoveryOwner,
       declarationId: declaration,
     })
     .from(workspaces)
@@ -198,6 +223,7 @@ export async function recoverWorkspacePreflight(
       executionAssignments,
       eq(executionAssignments.id, workspaces.preparationAssignmentId),
     )
+    .innerJoin(executionHosts, eq(executionHosts.id, executionAssignments.executionHostId))
     .innerJoin(
       runs,
       and(
@@ -214,7 +240,7 @@ export async function recoverWorkspacePreflight(
         isNull(executionAssignments.addressedStopRequestedAt),
         isNotNull(workspaces.workspaceMaterializationGeneration),
         isNull(workspaces.removedAt),
-        sql`${declaration} IS NOT NULL AND NOT EXISTS (
+        sql`NOT workspace_dependency_setup_pending(${workspaces.id}) AND ${declaration} IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM execution_commands command
         WHERE command.execution_assignment_id = ${executionAssignments.id}
           AND command.kind = 'workspace.run'
@@ -228,8 +254,9 @@ export async function recoverWorkspacePreflight(
   const last = candidates.at(-1);
   if (!onlyRunId && last) preflightPositions.set(db, last);
 
-  for (const { runId, assignmentId, declarationId } of candidates) {
+  for (const { runId, assignmentId, declarationId, owner } of candidates) {
     try {
+      if (!transportForExecutionHost(owner, transport).sendWorkspaceWorkload) continue;
       await reserveWorkspaceWorkload(db, {
         runId,
         assignmentId,

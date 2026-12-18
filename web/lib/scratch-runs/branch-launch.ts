@@ -1,5 +1,7 @@
 import "server-only";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
+
 import type { ScratchBranchRequest } from "./branch-request";
 
 import { and, eq, isNull } from "drizzle-orm";
@@ -147,7 +149,7 @@ export async function launchScratchBranch(
     {
       ...input,
       sourceWorktreePath: source.worktreePath,
-      repoPath: source.repoPath,
+      repoPath: requireLocalProjectPath(source.repoPath, "scratch-runs/branch-launch"),
     },
   );
   const result = await launchCheckpointBranchUntilReady({

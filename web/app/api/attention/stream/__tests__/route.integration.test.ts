@@ -16,6 +16,8 @@
 
 import { randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
+import { Session } from "node:inspector/promises";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { eq, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -680,6 +682,25 @@ describe("IT-ATN-11 the stream is a read path", () => {
     expect(getEventListeners(request.signal, "abort")).toHaveLength(0);
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   }, 30_000);
+
+  it("closes on disconnect after the route has returned its only Request reference", async () => {
+    const controller = new AbortController();
+    const response = await GET(streamRequest(controller));
+    const reader = response.body!.getReader();
+    const inspector = new Session();
+
+    inspector.connect();
+    try {
+      await readFrame(reader);
+      await inspector.post("HeapProfiler.collectGarbage");
+      controller.abort();
+      expect(await Promise.race([reader.read(), delay(2_000, "still open")]))
+        .toMatchObject({ done: true });
+    } finally {
+      inspector.disconnect();
+      await reader.cancel();
+    }
+  });
 
   it("removes abort listeners when the response stream is cancelled while the request signal stays live", async () => {
     const controller = new AbortController();

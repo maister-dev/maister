@@ -24,7 +24,7 @@ import type {
 } from "@/lib/config.schema";
 import type { ExecutionFlowContext, StepResult } from "../types";
 import type { AgentExecution, AgentSessionCapabilities } from "../runner-agent";
-import type { CompiledNode } from "./compile";
+import type { CompiledNode, FlowGraph } from "./compile";
 import type { Db, LoadedRun, RunFlowOptions } from "./runner-core";
 import type { FlowDriverClaim } from "./driver-claim";
 import type { EmitWebhookEventInput } from "@/lib/webhooks/outbox";
@@ -46,7 +46,9 @@ import { buildContext, buildCompanyContext } from "../context";
 import { hookEnvDefaults, resolveHooksConfig } from "../hooks-config";
 import { bindExecution, runAgentStep } from "../runner-agent";
 import { runCliStep } from "../runner-cli";
-import { nodeWorkloadDeclarationId } from "../addressed-workload-input";
+import type { NodeOutput } from "@/lib/config.schema";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import { declaredWorkloadArtifacts, nodeWorkloadDeclarationId } from "../addressed-workload-input";
 import { retainAddressedVisualOutput } from "./visual-output";
 import {
   parsePlanReviewContract,
@@ -66,6 +68,7 @@ import {
   requireRepositoryFlowRun,
 } from "./runner-core";
 import { compileManifest, resolveTransition } from "./compile";
+import { flowFormConsumerKinds } from "./form-consumers";
 import {
   transitionFailureReason,
   transitionNodeId,
@@ -87,7 +90,7 @@ import {
   runAddressedGitOperation,
 } from "../addressed-workload";
 import { ConsensusGenerationPending } from "./consensus/prompt-owner";
-import { assertFlowDriverClaim, FlowDriverClaimLost, isFlowDriverClaimLost } from "./driver-claim";
+import { assertFlowDriverClaim, assertFlowDriverCommit, FlowDriverClaimLost, isFlowDriverClaimLost } from "./driver-claim";
 import { persistLocalActionCompletion } from "./action-completion";
 import {
   persistFinishContinuation,
@@ -123,6 +126,7 @@ import {
   captureCheckpoint,
   deleteRunCheckpointRefs,
 } from "./workspace-checkpoint";
+import { workspaceCheckpointTargets } from "./traversal-requirements";
 import { resolveSessionPolicy } from "./session-policy";
 import {
   captureExternalArtifactText,
@@ -172,6 +176,7 @@ import {
 import { finalizeClassifiedFlowFailure } from "@/lib/auto-promotion/classified-failure";
 import { redactQueryError } from "@/lib/db/pg-error";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
+import { restoreInterruptedWorkspace } from "@/lib/runs/interrupt-workspace";
 import { applyNodeRestartCheckpoint } from "@/lib/runs/node-restart-checkpoint";
 import { taskLaunchClarificationsForRun } from "@/lib/tasks/launch-execution-input";
 import { resolveNodeResumeSessionId } from "@/lib/runs/node-resume-session";
@@ -212,7 +217,11 @@ import {
   readHitlFormSchemaDoc,
   validateFormSchemaVersion,
 } from "@/lib/config";
-import { assertMediaQuestionAssignment, bindFormAuthorMedia } from "@/lib/services/structured-ask-media";
+import {
+  assertDataPlaneMediaAssignment,
+  assertMediaQuestionAssignment,
+  bindFormAuthorMedia,
+} from "@/lib/services/structured-ask-media";
 import { isMediaStructuredAsk, storeHumanAskForm } from "@/lib/services/agent-question-contract";
 import { formAnswerBindingProblem } from "@/lib/flows/artifact-validate";
 import { semverGte } from "@/lib/flows/engine-version";
@@ -352,6 +361,7 @@ import {
 } from "@/lib/agents/company-flow-workspace";
 import { finalizeCompanyFlowRun } from "@/lib/run-results/company-flow-terminal";
 import { assertTaskAdmissionForDispatch } from "@/lib/tasks/qualification-admission";
+import { attemptCheckpointKey, verifiedAttemptCheckpoint } from "@/lib/execution-host/workspace-checkpoint";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import { readAddressedHeadCommitSet, readAddressedWorkspacePatch } from "@/lib/execution-host/workspace-review";
 
@@ -1556,7 +1566,7 @@ export async function runFormCollect(
   node: CompiledNode,
   loaded: LoadedRun,
   settings: FormSettings,
-  ctx: { runtimeRoot: string; db: Db; nodeAttemptId?: string },
+  ctx: { runtimeRoot: string; db: Db; nodeAttemptId?: string; graph: FlowGraph },
 ): Promise<NodeResult> {
   const startedAt = Date.now();
   const dir = runDir(ctx.runtimeRoot, loaded.projectSlug, loaded.run.id);
@@ -1619,9 +1629,32 @@ export async function runFormCollect(
 
   const persistHitlRequestAndAssignment = async (tx: Db): Promise<void> => {
     if (v2) {
-      const [run] = await tx.select({ assignmentId: runs.executionAssignmentId })
-        .from(runs).where(eq(runs.id, loaded.run.id)).for("no key update");
-      await assertMediaQuestionAssignment(tx, run?.assignmentId ?? null);
+      const [run] = await tx
+        .select({ assignmentId: runs.executionAssignmentId })
+        .from(runs)
+        .where(eq(runs.id, loaded.run.id))
+        .for("no key update");
+      // formAnswerBindingProblem already verified that every binding names
+      // a declared file/image field of this form.
+      const { aiFormConsumerSessions, hasCliCheckFormAnswers } = flowFormConsumerKinds(
+        ctx.graph.nodes.values(),
+        {
+          formId: node.id,
+          delivery: isCompanyFlowRun(loaded) ? undefined : loaded.run.resolvedCapabilitySet?.delivery,
+        },
+      );
+
+      if (hasCliCheckFormAnswers || aiFormConsumerSessions.length === 0)
+        await assertDataPlaneMediaAssignment(tx, run?.assignmentId ?? null);
+      for (const sessionName of aiFormConsumerSessions) {
+        const recipient = loaded.sessions.get(sessionName);
+
+        if (!recipient)
+          throw new MaisterError("CONFIG", `Missing form recipient session "${sessionName}"`);
+        await assertMediaQuestionAssignment(tx, run?.assignmentId ?? null, recipient.runner, {
+          domain: "flow",
+        });
+      }
     }
     await createHitlRequest(
       tx,
@@ -1785,6 +1818,7 @@ async function executeNodeAction(
   loaded: LoadedRun,
   context: ExecutionFlowContext,
   ctx: {
+    graph: FlowGraph;
     runtimeRoot: string;
     worktreePath: string | undefined;
     execution?: AgentExecution;
@@ -1864,6 +1898,7 @@ async function executeNodeAction(
                   project.run.executionAssignmentId,
                   {
                     declarationId: nodeWorkloadDeclarationId(node.id),
+                    artifacts: declaredWorkloadArtifacts(def.output?.produces),
                     operationKey: `node:${ctx.nodeAttemptId}`,
                     workload: def.type,
                   },
@@ -2138,10 +2173,10 @@ async function executeNodeAction(
       return runConsensusNode({
         node,
         def,
-        loaded: requireProjectFlowRun(loaded),
+        loaded: requireRepositoryFlowRun(loaded),
         context,
         runtimeRoot: ctx.runtimeRoot,
-        worktreePath: requireFlowWorktree(ctx.worktreePath),
+        worktreePath: ctx.worktreePath,
         execution: ctx.execution,
         bindExecution: ctx.bindExecution,
         nodeAttemptId: ctx.nodeAttemptId,
@@ -2191,6 +2226,7 @@ async function executeNodeAction(
     }
     case "form":
       return runFormCollect(node, loaded, def.settings, {
+        graph: ctx.graph,
         runtimeRoot: ctx.runtimeRoot,
         db: ctx.db,
         nodeAttemptId: ctx.nodeAttemptId,
@@ -3348,43 +3384,37 @@ export async function runGraph(
   // the same budget. An apply failure abandons the retry (fails), never corrupts.
   type AutoRetryDecision = "retry" | "escalate" | "fail";
   const addressedProject = !isCompanyFlowRun(loaded) && loaded.workspace.ownershipKind === "host_owned";
-  const addressedReworkCheckpointTargets = new Set(
-    addressedProject
-      ? [...graph.nodes.values()].flatMap((node) =>
-          node.rework?.workspacePolicies.some((policy) => policy !== "keep")
-            ? [
-                ...node.rework.allowedTargets,
-                ...(node.output?.result?.on_mismatch === "retry" ? [node.id] : []),
-              ]
-            : [],
-        )
-      : [],
-  );
+  const checkpointTargets = workspaceCheckpointTargets(graph);
   const addressedGitOwner = () => {
     const driver = opts.driver;
     if (driver?.claim.scope !== "assignment" || driver.claim.assignmentId !== loaded.run.executionAssignmentId)
       throw new MaisterError("CHECKPOINT", "An assigned Flow driver is required for the workspace Git operation");
 
     return { runId, assignmentId: driver.claim.assignmentId, signal: driver.signal,
-      assertDriver: (tx: Db) => assertFlowDriverClaim(tx, driver.claim) };
+      assertDriver: (tx: Db) => assertFlowDriverClaim(tx, driver.claim),
+      assertCommit: (tx: Db) => assertFlowDriverCommit(tx, driver.claim) };
   };
   const applyGraphWorkspacePolicy = async (
     policy: Exclude<WorkspacePolicy, "keep">,
     checkpointRef: string | null,
     operationKey: string,
+    targetNodeId: string | null | undefined,
   ): Promise<void> => {
     if (addressedProject) {
-      if (!checkpointRef?.startsWith(WORKSPACE_GIT_CHECKPOINT_PREFIX))
-        throw new MaisterError("CHECKPOINT", "The selected workspace requires a retained checkpoint for this policy",
+      const verified = targetNodeId ? await verifiedAttemptCheckpoint(db, runId, targetNodeId) : null;
+      if (!verified || verified.ref !== checkpointRef)
+        throw new MaisterError("PRECONDITION", "The selected workspace requires a retained checkpoint for this policy",
           { details: { reason: "workspace_checkpoint_unknown" } });
       const owner = addressedGitOwner();
       await runAddressedGitOperation(rootDb, {
         ...owner,
         kind: "workspace.restore",
         operationKey,
-        checkpointId: checkpointRef.slice(WORKSPACE_GIT_CHECKPOINT_PREFIX.length),
+        checkpointId: verified.id,
         ...(policy === "fresh-attempt" ? { policy } : {}),
       }, owner.signal);
+      log2.debug({ runId, targetNodeId, workspacePolicy: policy, checkpointId: verified.id },
+        "verified workspace restore for graph re-entry");
 
       return;
     }
@@ -3465,7 +3495,7 @@ export async function runGraph(
         try {
           await applyGraphWorkspacePolicy(
             retryPolicy.workspace, state.attemptCheckpointRef,
-            `rewind:${state.attemptCheckpointRef}`,
+            `rewind:${state.attemptCheckpointRef}`, node.id,
           );
         } catch (err) {
           if (err instanceof FlowWorkloadContinuationPending || isFencedError(err) || isFlowDriverClaimLost(err)) throw err;
@@ -3499,7 +3529,8 @@ export async function runGraph(
       {
         nodeId: node.id,
         code,
-        attempt: `${state.nodeAttemptNumber}/${retryPolicy.attempts}`,
+        attempt: state.nodeAttemptNumber, maxAttempts: retryPolicy.attempts,
+        workspacePolicy: retryPolicy.workspace,
       },
       "[retry] scheduling auto-retry",
     );
@@ -3575,6 +3606,8 @@ export async function runGraph(
     if (isCompanyFlowRun(loaded)) await prepareCompanyFlowWorkspace(db, runId);
     if (!isCompanyFlowRun(loaded))
       await assertTaskAdmissionForDispatch(rootDb, runId);
+    if (addressedProject && opts.driver)
+      await restoreInterruptedWorkspace(rootDb, opts.driver, currentNodeId);
     if (
       isFailedNodeRestart &&
       opts.crashResume?.checkpoint &&
@@ -4051,7 +4084,7 @@ export async function runGraph(
       // the prior non-human attempt's pre-node checkpoint (if any) instead of
       // capturing a new checkpoint or start-head at the post-human-commit HEAD
       // (which would make `must_touch` see an empty node diff).
-      if (isHumanReworkGatesResume && !attemptCheckpointRef) {
+      if (!addressedProject && isHumanReworkGatesResume && !attemptCheckpointRef) {
         const priorWithCheckpoint = [...attempts]
           .reverse()
           .find(
@@ -4067,26 +4100,33 @@ export async function runGraph(
         }
       }
 
-      const retryWorkspace = (node.source.node as { retry_policy?: RetryPolicy }).retry_policy?.workspace;
-      const needsMutationCheckpoint = node.gates.some((gate) => gate.must_touch !== undefined || gate.must_not_touch !== undefined);
-      if (
-        !isHumanReworkGatesResume &&
-        addressedProject &&
-        (retryWorkspace === "rewind-to-node-checkpoint" ||
-          needsMutationCheckpoint ||
-          addressedReworkCheckpointTargets.has(node.id)) &&
-        !attemptCheckpointRef
-      ) {
+      if (addressedProject && checkpointTargets.has(node.id)) {
         const owner = addressedGitOwner();
-        const checkpoint = await runAddressedGitOperation(rootDb, { ...owner, kind: "workspace.checkpoint",
-          operationKey: `attempt-checkpoint:${nodeAttemptId}`,
-        }, owner.signal);
-        const checkpointRef = `${WORKSPACE_GIT_CHECKPOINT_PREFIX}${checkpoint.checkpointId}`;
-        await db.transaction(async (tx: Db) => {
-          await owner.assertDriver(tx);
-          await setCheckpointRef(nodeAttemptId, checkpointRef, tx);
-        });
-        attemptCheckpointRef = checkpointRef;
+        // An action that already ran cannot establish its own pre-action baseline.
+        const capture = !isHumanReworkGatesResume && !attemptCheckpointRef &&
+          (!resumingThisNode || lastForNode?.status === "Pending");
+        const verified = capture
+          ? await runAddressedGitOperation(rootDb, {
+              ...owner, kind: "workspace.checkpoint", operationKey: attemptCheckpointKey(nodeAttemptId),
+            }, owner.signal).then(({ checkpointId }) => WORKSPACE_GIT_CHECKPOINT_PREFIX + checkpointId)
+          : (await verifiedAttemptCheckpoint(db, runId, node.id)).ref;
+        if (attemptCheckpointRef && attemptCheckpointRef !== verified)
+          throw new MaisterError("PRECONDITION", "Workspace checkpoint does not match this attempt", {
+            details: { reason: "workspace_checkpoint_unknown", nodeAttemptId },
+          });
+        if (!attemptCheckpointRef) {
+          await db.transaction(async (tx: Db) => {
+            await owner.assertDriver(tx);
+            await setCheckpointRef(nodeAttemptId, verified, tx);
+            await owner.assertCommit(tx);
+          });
+          attemptCheckpointRef = verified;
+        }
+        log2.debug({
+          nodeId: node.id, nodeAttemptId, attempt: nodeAttemptNumber,
+          source: capture ? "capture" : isHumanReworkGatesResume ? "human_rework" : "resume",
+          verified: true,
+        }, "verified pre-attempt workspace checkpoint");
       }
 
       // M29 (ADR-074, D-C3): capture HEAD at this node's FIRST attempt start
@@ -4577,8 +4617,11 @@ export async function runGraph(
                       ? "product-flow"
                       : "project-run",
               );
-              const { readMediaQuestionVersion } = await import("@/lib/services/structured-ask-media");
-              const mediaPublisher = publicationAssignmentId && await readMediaQuestionVersion(db, publicationAssignmentId) === "2";
+              const { readDataPlaneMediaCapability } = await import("@/lib/services/structured-ask-media");
+              const mediaPublisher = Boolean(
+                publicationAssignmentId &&
+                  (await readDataPlaneMediaCapability(db, publicationAssignmentId)),
+              );
               const facadeServer = descriptor && mediaPublisher ? {
                 ...descriptor, env: { ...descriptor.env, MAISTER_RUN_ATTACHMENT_PUBLISH: "1" },
               } : descriptor;
@@ -4706,6 +4749,7 @@ export async function runGraph(
           }
           try {
             result = await executeNodeAction(node, loaded, context, {
+              graph,
               runtimeRoot,
               worktreePath,
               execution: execution ?? undefined,
@@ -5027,28 +5071,58 @@ export async function runGraph(
         ? (node.output?.produces ?? []).flatMap((item) => item.path && item.visual_evidence ? [{ ...item, path: item.path }] : [])
         : [];
       type VisualArtifact = typeof addressedVisualOutputs[number];
+      type Declaration = NonNullable<NodeOutput["produces"]>[number];
+      const recordSealedArtifact = async (
+        tx: Db, produces: Declaration, seal: { objectId: string; sha256: string; sizeBytes: number; name?: string },
+        validity: "current" | "failed",
+      ): Promise<void> => {
+        const artifact = {
+          id: `run:${nodeAttemptId}:${produces.id}`,
+          runId, nodeAttemptId, nodeId: node.id, attempt: nodeAttemptNumber,
+          artifactDefId: produces.id, kind: produces.kind, producer: "runner" as const,
+          locator: { kind: "execution-object" as const, objectId: seal.objectId, ...(seal.name && { mediaName: seal.name }) },
+          hash: seal.sha256, sizeBytes: seal.sizeBytes, validity,
+          visibility: produces.visibility ?? "internal", retention: produces.retention ?? "run",
+        };
+        if (validity === "failed") await recordArtifact(artifact, tx);
+        else await recordCurrentArtifact({ ...artifact, requiredFor: produces.requiredFor }, tx);
+        log2.info({ nodeAttemptId, artifactId: produces.id, objectId: seal.objectId, byteCount: seal.sizeBytes, validity },
+          "workload-artifact-recorded");
+      };
+      const fileOutputs = artifactEnforcementActive && loaded.workspace?.ownershipKind === "host_owned"
+        ? (node.output?.produces ?? []).filter((item) => item.path !== undefined && !item.visual_evidence)
+        : [];
+      const files = new Map(result.sealedArtifacts?.map((seal) => [seal.id, seal]));
+      const recordFiles = async (validity: "current" | "failed"): Promise<void> => {
+        if (!fileOutputs.length) return;
+        await db.transaction(async (tx: Db) => {
+          if (opts.driver) await assertFlowDriverClaim(tx, opts.driver.claim);
+          await assertRuntimeObjectsReferenceable(tx, [...files.values()].map((seal) => seal.objectId));
+          for (const output of fileOutputs) {
+            if (validity === "failed") {
+              const prior = await getCurrentArtifact(runId, output.id, tx);
+              if (prior?.nodeId === node.id && prior.nodeAttemptId !== nodeAttemptId)
+                await failArtifact(prior.id, tx);
+            }
+            const seal = files.get(output.id);
+            if (seal) await recordSealedArtifact(tx, output, seal, validity);
+          }
+        });
+      };
       const recordVisualArtifact = async (produces: VisualArtifact, validity: "current" | "failed"): Promise<void> => {
         const claim = opts.driver?.claim;
         const media = await retainAddressedVisualOutput(rootDb, {
           runId, nodeAttemptId, id: produces.id, path: produces.path,
           signal: opts.driver?.signal,
-          ...(claim && { assertDriver: (tx: Db) => assertFlowDriverClaim(tx, claim) }),
+          driverClaim: claim,
         });
         await db.transaction(async (tx: Db) => {
           await media.authorize(tx);
-          const artifact = {
-            id: `run:${nodeAttemptId}:${produces.id}`,
-            runId, nodeAttemptId, nodeId: node.id, attempt: nodeAttemptNumber,
-            artifactDefId: produces.id, kind: produces.kind, producer: "runner" as const,
-            locator: { kind: "execution-object" as const, objectId: media.objectId, mediaName: media.name },
-            hash: media.sha256, sizeBytes: media.sizeBytes, validity,
-            visibility: produces.visibility ?? "internal", retention: produces.retention ?? "run",
-          };
-          if (validity === "failed") await recordArtifact(artifact, tx);
-          else await recordCurrentArtifact({ ...artifact, requiredFor: produces.requiredFor }, tx);
+          await recordSealedArtifact(tx, produces, media, validity);
         });
       };
-      const retainFailedVisualOutputs = async (): Promise<void> => {
+      const retainFailedOutputs = async (): Promise<void> => {
+        await recordFiles("failed");
         for (const produces of addressedVisualOutputs) {
           try {
             await recordVisualArtifact(produces, "failed");
@@ -5108,7 +5182,7 @@ export async function runGraph(
 
       if (!result.ok) {
         const code = (result.errorCode ?? "PRECONDITION") as MaisterErrorCode;
-        await retainFailedVisualOutputs();
+        await retainFailedOutputs();
 
         const failRetry = await recordActionFailure(
           node,
@@ -5172,6 +5246,7 @@ export async function runGraph(
       });
 
       if (!structuredOutput.ok) {
+        await recordFiles("failed");
         // M38 (ADR-103): engine-initiated rework on malformed structured output.
         // `on_mismatch: retry` re-runs THIS node (self-target); any other value
         // routes via transitions[onMismatch] to a rework target (∈
@@ -5241,7 +5316,7 @@ export async function runGraph(
                 break;
               }
               try {
-                await applyGraphWorkspacePolicy(onMismatchPolicy, checkpointRef, `mismatch:${nodeAttemptId}:${reworkTarget}`);
+                await applyGraphWorkspacePolicy(onMismatchPolicy, checkpointRef, `mismatch:${nodeAttemptId}:${reworkTarget}`, reworkTarget);
                 log2.info(
                   {
                     nodeId: node.id,
@@ -5428,7 +5503,7 @@ export async function runGraph(
           const errorReason = gateOutcome.blockingFailureReason;
           const errorCode = errorReason ? "ACP_PROTOCOL" : "PRECONDITION";
 
-          await retainFailedVisualOutputs();
+          await retainFailedOutputs();
           await markNodeFailed(nodeAttemptId, { errorCode }, db);
           failed = true;
           runErrorCode = errorCode;
@@ -5573,8 +5648,20 @@ export async function runGraph(
         const nodeRunDir = runDir(runtimeRoot, loaded.projectSlug, runId);
         const currentAttempt = nodeAttemptNumber;
 
+        const missing = fileOutputs.find((file) => !planReviewCapturedArtifactIds.has(file.id) && !files.has(file.id));
+        if (missing) {
+          await recordFiles("failed");
+          await markNodeFailed(nodeAttemptId, {
+            errorCode: "PRECONDITION", stdout: `Missing or invalid declared file for artifact ${missing.id}`,
+          }, db);
+          log2.warn({ nodeAttemptId, artifactId: missing.id }, "workload-artifact-unavailable");
+          failed = true;
+          runErrorCode = "PRECONDITION";
+          break;
+        }
+
         for (const produces of node.output.produces) {
-          if (planReviewCapturedArtifactIds.has(produces.id)) continue;
+          if (planReviewCapturedArtifactIds.has(produces.id) || files.has(produces.id)) continue;
 
           const visual = addressedVisualOutputs.find(({ id }) => id === produces.id);
           if (visual) {
@@ -5582,6 +5669,7 @@ export async function runGraph(
               await recordVisualArtifact(visual, "current");
             } catch (error) {
               if (isFlowDriverClaimLost(error) || isFencedError(error) || isProjectionTransactionUnavailable(error)) throw error;
+              await recordFiles("failed");
               const refusal = isMaisterError(error) ? error : new MaisterError("CRASH", "Visual output capture failed", { cause: error });
               runErrorCode = refusal.code;
               runErrorReason = refusalReason(refusal);
@@ -5668,26 +5756,7 @@ export async function runGraph(
               ? await readAddressedWorkspacePatch({ ...source, range: { base: workspace.baseCommit } })
               : await readAddressedHeadCommitSet({ ...source, base: workspace.baseCommit });
 
-            await recordCurrentArtifact(
-              {
-                id: `run:${nodeAttemptId}:${produces.id}`,
-                runId,
-                nodeAttemptId,
-                nodeId: node.id,
-                attempt: currentAttempt,
-                artifactDefId: produces.id,
-                kind: produces.kind,
-                producer: "runner",
-                locator: { kind: "execution-object", objectId: reference.objectId },
-                hash: reference.sha256,
-                sizeBytes,
-                validity: "current",
-                requiredFor: produces.requiredFor,
-                visibility: produces.visibility ?? "internal",
-                retention: produces.retention ?? "run",
-              },
-              db,
-            );
+            await recordSealedArtifact(db, produces, { ...reference, sizeBytes }, "current");
           } else if (produces.kind === "diff") {
             // Diff kind: always record with git-range locator. The range
             // (merge-base vs main → immutable head SHA, EMPTY_TREE /
@@ -5851,6 +5920,7 @@ export async function runGraph(
         }
 
         if (failed) break;
+        await recordFiles("current");
       }
 
       // F1 §3.6 backstop: every declared output MUST have a current artifact by
@@ -6405,7 +6475,7 @@ export async function runGraph(
             // the review attempt still open — re-deciding the review re-runs
             // an idempotent apply against the same checkpoint.
             try {
-              await applyGraphWorkspacePolicy(chosenPolicy, checkpointRef, `review:${nodeAttemptId}:${target}`);
+              await applyGraphWorkspacePolicy(chosenPolicy, checkpointRef, `review:${nodeAttemptId}:${target}`, target);
               log2.info(
                 {
                   nodeId: node.id,

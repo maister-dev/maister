@@ -32,7 +32,9 @@ import {
 import { projects, runs, tasks, taskQualifications } from "@/lib/db/schema";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { MaisterError, isMaisterError } from "@/lib/errors";
-import { resolveBaseCommit, listTree, repoRelPathSchema } from "@/lib/worktree";
+import { remoteDirectoryPage } from "@/lib/execution-host/project-repository-view";
+import { qualificationSource } from "./qualification-source";
+import { listTree, repoRelPathSchema } from "@/lib/worktree";
 
 const log = pino({
   name: "human-assessment",
@@ -126,12 +128,20 @@ export async function getHumanTaskAssessmentDraft(
       "editTask",
       "readRepoFiles",
     ]);
-    const sha = await resolveBaseCommit({
-      projectRepoPath: project.repoPath,
-      baseRef: input.target,
-    });
-
-    repository = { ref: sha, token: repositoryContextToken(contextToken, sha) };
+    const { commit: ref, pin } = await qualificationSource(
+      db,
+      {
+        projectId: scope.projectId,
+        repoPath: project.repoPath,
+        branch: input.target,
+      },
+      scope.userId,
+    );
+    repository = {
+      ref,
+      token: repositoryContextToken(contextToken, ref),
+      ...(pin ? { branch: input.target } : {}),
+    };
   }
 
   return {
@@ -223,12 +233,18 @@ export async function recordHumanTaskAssessment(
         "PRECONDITION",
         "Assessment project is unavailable",
       );
-    const evidenceSha = needsRepository
-      ? await resolveBaseCommit({
-          projectRepoPath: project.repoPath,
-          baseRef: input.target,
-        })
+    const proof = needsRepository
+      ? await qualificationSource(
+          db,
+          {
+            projectId: scope.projectId,
+            repoPath: project.repoPath,
+            branch: input.target,
+          },
+          scope.userId,
+        )
       : null;
+    const evidenceSha = proof?.commit ?? null;
 
     if (
       evidenceSha &&
@@ -248,11 +264,13 @@ export async function recordHumanTaskAssessment(
         )
           throw unavailableEvidence(index);
         const parent = posix.dirname(selection.path);
-        const tree = await listTree({
-          repo: project.repoPath,
-          ref: evidenceSha,
-          dir: parent === "." ? "" : parent,
-        });
+        const dir = parent === "." ? "" : parent;
+        const tree =
+          project.repoPath !== null
+            ? await listTree({ repo: project.repoPath, ref: evidenceSha, dir })
+            : proof?.pin
+              ? await remoteDirectoryPage(db, proof.pin, dir)
+              : null;
 
         if (
           !tree?.entries.some(
@@ -339,6 +357,7 @@ export async function recordHumanTaskAssessment(
         await loadTaskQualificationInput(tx, scope.projectId, scope.taskId),
         request,
       );
+      await proof?.verify?.(tx);
       const receipt = await prepared.apply(tx);
 
       log.info(

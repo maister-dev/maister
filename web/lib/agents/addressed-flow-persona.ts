@@ -29,6 +29,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { consensusRoleStep } from "@/lib/flows/graph/consensus/role-step";
 
 const trusted = ["trusted", "trusted_by_policy"] as const;
 const personasSchema = z
@@ -155,16 +156,34 @@ export async function captureAddressedFlowPersonas(
     string,
     Awaited<ReturnType<typeof resolveEffectiveAgentDefinition>>
   >();
+  const roles: { stepId: string; explicit?: string }[] = [];
   for (const {
     id: stepId,
     source: { node },
   } of graph.nodes.values()) {
+    if (node.type === "consensus") {
+      for (const { id, agent } of node.participants) {
+        if (agent)
+          roles.push({
+            stepId: consensusRoleStep(stepId, { verifier: id }),
+            explicit: agent,
+          });
+      }
+      if (node.synthesizer.agent)
+        roles.push({
+          stepId: consensusRoleStep(stepId, { synthesizer: true }),
+          explicit: node.synthesizer.agent,
+        });
+      continue;
+    }
     if (
       node.type !== "ai_coding" &&
       !(scope === "structured" && node.type === "orchestrator")
     )
       continue;
-    const explicit = node.settings?.agent;
+    roles.push({ stepId, explicit: node.settings?.agent });
+  }
+  for (const { stepId, explicit } of roles) {
     const agentId = explicit ?? drivingAgentId;
     if (!agentId) continue;
     const definition =

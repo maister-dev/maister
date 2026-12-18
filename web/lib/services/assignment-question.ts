@@ -281,7 +281,7 @@ async function persistAssignmentQuestion(
       .from(runSessions)
       .innerJoin(runSessionIncarnations, eq(runSessionIncarnations.runSessionId, runSessions.id))
       .where(eq(runSessionIncarnations.id, flowSource.flowQuestion.incarnationId));
-    await assertMediaQuestionAssignment(tx, flowSource.flowQuestion.assignmentId, session?.runner ?? null);
+    await assertMediaQuestionAssignment(tx, flowSource.flowQuestion.assignmentId, session?.runner ?? null, { domain: "specialist" });
   }
   const capture = knowledgeAccessCaptureSchema.safeParse(
     source.knowledge_access,
@@ -338,7 +338,7 @@ async function persistAssignmentQuestion(
         );
 
       if (mediaQuestion)
-        await assertMediaQuestionAssignment(tx, source.execution_assignment_id, session.runnerSnapshot);
+        await assertMediaQuestionAssignment(tx, source.execution_assignment_id, session.runnerSnapshot, { domain: "specialist" });
 
       return captured;
     })());

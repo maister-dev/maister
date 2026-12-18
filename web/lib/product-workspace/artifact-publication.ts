@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { PublicationOwner } from "./artifact-publisher";
 import type { Db } from "@/lib/execution-host/db";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -65,7 +66,14 @@ export const productPublicationSchema = z
 export type ProductPublication = z.infer<typeof productPublicationSchema>;
 type Revision = typeof productArtifactRevisions.$inferSelect;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type CaptureProducerAuthority = PublicationOwner | Readonly<{
+  kind: "driver";
+  tokenDigest: string;
+  specialistOwnerEpoch?: number;
+}>;
+
 export interface ProductPublisher {
+  producerAuthority?: CaptureProducerAuthority;
   runId: string;
   assignmentId: string;
   assignmentEpoch: number;

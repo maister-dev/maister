@@ -1120,6 +1120,21 @@ describe("promoteRun — scratch dispatch (behavior preserved)", () => {
     expect(dbState.tables.workspaces[0].promotionState).toBe("done");
   });
 
+  it("refuses host-owned Scratch promotion before taking a local Git claim", async () => {
+    const runId = seedScratchRun();
+    Object.assign(dbState.tables.workspaces[0], {
+      ownershipKind: "host_owned",
+      worktreePath: null,
+    });
+
+    await expect(callPromote(runId, { mode: "local_merge" })).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "workspace_protocol_unsupported" },
+    });
+    expect(promoteLocalMerge).not.toHaveBeenCalled();
+    expect(dbState.tables.workspaces[0].promotionState).toBe("none");
+  });
+
   it("refuses a not-ready scratch promotion (M15 merge-readiness guard, no claim)", async () => {
     const runId = seedScratchRun();
 

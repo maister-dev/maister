@@ -13,7 +13,7 @@ import { PRODUCT_ARTIFACT_SCOPE, RUN_ATTACHMENT_PUBLISH_SCOPE } from "./artifact
 import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import { projectTokens, runs, scratchRuns } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
-import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
+import { readDataPlaneMediaCapability } from "@/lib/services/structured-ask-media";
 import { stampRunHostGrant } from "@/lib/execution-host/project-run-credentials";
 import { generateToken } from "@/lib/tokens/secret";
 
@@ -29,8 +29,17 @@ const productLaunch = sql<boolean>`CASE WHEN ${scratchRuns.branchSourceRunId} IS
     UNION SELECT s.run_id, s.branch_source_run_id, s.launch_key FROM scratch_runs s JOIN lineage ON s.run_id=lineage.branch_source_run_id
   ) SELECT 1 FROM lineage WHERE branch_source_run_id IS NULL AND launch_key IS NOT NULL) END`;
 
-export async function productScratchFacade(db: Db, client: BoundClient) {
-  const { runId, id: assignmentId, epoch } = client.assignment;
+export type PreparedProductScratchFacade = Readonly<{
+  prefix: string;
+  hash: string;
+  facade: NonNullable<Awaited<ReturnType<typeof agentFacadeMcpServerForRun>>>;
+}>;
+
+export async function prepareProductScratchFacade(
+  db: Db,
+  client: BoundClient,
+): Promise<PreparedProductScratchFacade | null> {
+  const { runId } = client.assignment;
   const [eligible] = await db
     .select({ id: scratchRuns.runId })
     .from(scratchRuns)
@@ -57,66 +66,103 @@ export async function productScratchFacade(db: Db, client: BoundClient) {
 
     return null;
   }
-  const tokenId = randomUUID();
-  const issued = await db.transaction(async (tx) => {
-    const assignment = await lockCurrentSessionAssignment(tx, {
-      runId,
-      assignmentId,
-    });
 
-    if (!assignment || assignment.epoch !== epoch) return null;
-    const [owner] = await tx
-      .select({
-        projectId: scratchRuns.projectId,
-        userId: scratchRuns.createdByUserId,
-      })
-      .from(scratchRuns)
-      .innerJoin(runs, eq(runs.id, scratchRuns.runId))
-      .where(
-        and(
-          eq(scratchRuns.runId, runId),
-          productLaunch,
-          isNull(runs.companyId),
-        ),
-      )
-      .for("update", { of: scratchRuns });
+  return { prefix, hash, facade };
+}
 
-    if (!owner?.projectId) return null;
-    const media = await readMediaQuestionVersion(tx, assignmentId) === "2";
-
-    await tx
-      .update(projectTokens)
-      .set({ revoked_at: new Date(), revocation_reason: "revoked" })
-      .where(
-        and(
-          eq(projectTokens.bound_run_id, runId),
-          eq(projectTokens.origin_kind, "product_scratch"),
-          isNull(projectTokens.revoked_at),
-        ),
-      );
-    await tx.insert(projectTokens).values({
-      id: tokenId,
-      project_id: owner.projectId,
-      bound_run_id: runId,
-      origin_kind: "product_scratch",
-      name: `product-scratch:${runId}:${assignmentId}:${epoch}`,
-      token_kind: "project",
-      owner_user_id: owner.userId,
-      prefix,
-      token_hash: hash,
-      scopes: media ? [PRODUCT_ARTIFACT_SCOPE, RUN_ATTACHMENT_PUBLISH_SCOPE] : [PRODUCT_ARTIFACT_SCOPE],
-      expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
-    });
-    await stampRunHostGrant(tx, { tokenId, runId, projectId: owner.projectId });
-
-    return { media };
+export async function issueProductScratchFacadeInTx(
+  tx: Db,
+  client: BoundClient,
+  prepared: PreparedProductScratchFacade,
+  fence?: Readonly<{ leaseToken: string }>,
+) {
+  const { runId, id: assignmentId, epoch } = client.assignment;
+  const assignment = await lockCurrentSessionAssignment(tx, {
+    runId,
+    assignmentId,
   });
 
-  if (!issued) return null;
+  if (!assignment || assignment.epoch !== epoch) return null;
+  const [owner] = await tx
+    .select({
+      projectId: scratchRuns.projectId,
+      userId: scratchRuns.createdByUserId,
+      preCreateStage: scratchRuns.preCreateStage,
+      preCreateLeaseToken: scratchRuns.preCreateLeaseToken,
+      leaseValid: sql<boolean>`${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()`,
+      deadlineValid: sql<boolean>`(${scratchRuns.preCreateDeadlineAt} IS NULL OR ${scratchRuns.preCreateDeadlineAt} > clock_timestamp())`,
+    })
+    .from(scratchRuns)
+    .innerJoin(runs, eq(runs.id, scratchRuns.runId))
+    .where(
+      and(
+        eq(scratchRuns.runId, runId),
+        productLaunch,
+        isNull(runs.companyId),
+      ),
+    )
+    .for("update", { of: scratchRuns });
+
+  if (!owner?.projectId) return null;
+  if (
+    fence &&
+    (owner.preCreateStage !== "claimed_for_create" ||
+      owner.preCreateLeaseToken !== fence.leaseToken ||
+      !owner.leaseValid ||
+      !owner.deadlineValid)
+  ) {
+    return null;
+  }
+
+  const tokenId = randomUUID();
+  const media = await readDataPlaneMediaCapability(tx, assignmentId);
+
+  await tx
+    .update(projectTokens)
+    .set({ revoked_at: new Date(), revocation_reason: "revoked" })
+    .where(
+      and(
+        eq(projectTokens.bound_run_id, runId),
+        eq(projectTokens.origin_kind, "product_scratch"),
+        isNull(projectTokens.revoked_at),
+      ),
+    );
+  await tx.insert(projectTokens).values({
+    id: tokenId,
+    project_id: owner.projectId,
+    bound_run_id: runId,
+    origin_kind: "product_scratch",
+    name: `product-scratch:${runId}:${assignmentId}:${epoch}`,
+    token_kind: "project",
+    owner_user_id: owner.userId,
+    prefix: prepared.prefix,
+    token_hash: prepared.hash,
+    scopes: media
+      ? [PRODUCT_ARTIFACT_SCOPE, RUN_ATTACHMENT_PUBLISH_SCOPE]
+      : [PRODUCT_ARTIFACT_SCOPE],
+    expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000),
+  });
+  await stampRunHostGrant(tx, { tokenId, runId, projectId: owner.projectId });
+
   log.debug(
-    { runId, assignmentId, epoch, tokenId, media: issued.media },
+    { runId, assignmentId, epoch, tokenId, media },
     "Product artifact capability issued",
   );
 
-  return issued.media ? { ...facade, env: { ...facade.env, MAISTER_RUN_ATTACHMENT_PUBLISH: "1" } } : facade;
+  return media
+    ? {
+        ...prepared.facade,
+        env: { ...prepared.facade.env, MAISTER_RUN_ATTACHMENT_PUBLISH: "1" },
+      }
+    : prepared.facade;
+}
+
+export async function productScratchFacade(db: Db, client: BoundClient) {
+  const prepared = await prepareProductScratchFacade(db, client);
+
+  if (!prepared) return null;
+
+  return db.transaction((tx) =>
+    issueProductScratchFacadeInTx(tx, client, prepared),
+  );
 }

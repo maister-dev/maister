@@ -56,6 +56,10 @@ const workloadState = isMac ? darwinPaths.workloadState : "/var/lib/maister-supe
 const workloadSocketPath = isMac ? darwinPaths.socket : "/run/maister-supervisor/workload.sock";
 const stateDirectories = [connectorState, workloadState];
 const connectorEnvironmentFile = "/etc/maister-supervisor/connector.env";
+const workloadEnvironmentFile = "/etc/maister-supervisor/workload.env";
+const workloadSettings = [
+  "MAISTER_STRUCTURED_ASK_FILE_RUNNERS",
+];
 const connectorTlsSettings = [
   "HTTP_PROXY",
   "HTTPS_PROXY",
@@ -148,11 +152,11 @@ async function createAccounts() {
   }
 }
 
-async function connectorTlsEnvironment() {
-  const info = await existingStat(connectorEnvironmentFile);
+async function readProtectedEnvironmentFile(filePath, allowedKeys, label) {
+  const info = await existingStat(filePath);
   if (!info) return {};
   const file = await open(
-    connectorEnvironmentFile,
+    filePath,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
@@ -164,18 +168,26 @@ async function connectorTlsEnvironment() {
       config.size > 65_536
     ) {
       throw new Error(
-        "The connector environment must be a bounded, root-owned configuration file",
+        `The ${label} environment must be a bounded, root-owned configuration file`,
       );
     }
     const values = parseEnv(await file.readFile("utf8"));
     return Object.fromEntries(
-      connectorTlsSettings.flatMap((key) =>
+      allowedKeys.flatMap((key) =>
         Object.hasOwn(values, key) ? [[key, values[key]]] : [],
       ),
     );
   } finally {
     await file.close();
   }
+}
+
+async function connectorTlsEnvironment() {
+  return readProtectedEnvironmentFile(connectorEnvironmentFile, connectorTlsSettings, "connector");
+}
+
+async function workloadEnvironment() {
+  return readProtectedEnvironmentFile(workloadEnvironmentFile, workloadSettings, "workload");
 }
 
 async function connectorInvocation(args) {
@@ -264,7 +276,7 @@ function posixManager(signal = new AbortController().signal) {
     transition: (operation, operationSignal = signal) => withInstallationTransition(join(installation, "installation-transition.lock"), operation, operationSignal),
     coordinateStart: (operation) => withStartCoordinator(join(installation,"browser-start.lock"),operation),
     async startWorkload() {
-      if (isMac) macStartWorkload();
+      if (isMac) await macStartWorkload(current, await installedNode(), await workloadEnvironment());
       else systemctl("start", workloadSocket, workloadService);
       await waitForWorkload(signal);
     },
@@ -577,15 +589,20 @@ async function installVerifiedService(releaseDir, verificationKey, upgrade, expe
     }
     const peerDirectory = join(existingVersion ? version : contents, "runtime");
     await assertProtectedReleaseDirectory(peerDirectory);
-    const peer = join(peerDirectory, "maister-browser-peer");
-    const peerInfo = await existingStat(peer);
-    if (peerInfo) {
-      if (!peerInfo.isFile() || peerInfo.uid !== 0) throw new Error("The browser peer helper must be a regular root-owned file");
-      await chmod(peer, 0o755);
+    for (const [helperName, label] of [
+      ["maister-browser-peer", "browser peer"],
+      ["maister-confined-read", "confined read"],
+    ]) {
+      const helper = join(peerDirectory, helperName);
+      const helperInfo = await existingStat(helper);
+      if (helperInfo) {
+        if (!helperInfo.isFile() || helperInfo.uid !== 0) throw new Error(`The ${label} helper must be a regular root-owned file`);
+        await chmod(helper, 0o755);
+      }
     }
     await bindInstalledNode(existingVersion ? version : contents, stage, node, previousVersion);
     if (!existingVersion) await rename(contents, version);
-    if (isMac) await installDarwinLaunchers(current, node, stage, await connectorTlsEnvironment());
+    if (isMac) await installDarwinLaunchers(current, node, stage, await connectorTlsEnvironment(), await workloadEnvironment());
     else {
       await assertProtectedReleaseDirectory(unitDir);
       for (const unit of managedUnits) {

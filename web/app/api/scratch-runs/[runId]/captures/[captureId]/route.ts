@@ -31,6 +31,7 @@ export async function GET(request: Request, { params }: Context) {
         capture.sha256 !== capture.sourceProvenance.sha256 || capture.mimeType !== "image/png") return unavailable();
     const { object, content } = await readRuntimeObjectContent({
       db, runId, objectId: capture.value, signal: request.signal,
+      authorizeWindow: () => db.transaction(authorize),
     });
     if (object.sha256 !== capture.sha256 || content.bytes.byteLength !== capture.byteSize) return unavailable();
     await db.transaction(authorize);

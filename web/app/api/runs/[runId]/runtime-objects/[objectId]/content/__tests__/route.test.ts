@@ -1,12 +1,17 @@
 import { NextRequest } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import {
+  requireActiveSession,
+  requireActiveUserById,
+  requireProjectAction,
+} from "@/lib/authz";
 import { MaisterError } from "@/lib/errors";
 import {
   getRuntimeObjectForRun,
   openRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
+import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 
 const RUN_ID = "run-runtime-object";
 const OBJECT_ID = "d0b23d15-a3de-49e8-a73f-5e9e96c847cb";
@@ -23,18 +28,48 @@ vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
       _recipient: unknown,
       _runId: string,
       body: ReadableStream<Uint8Array>,
-    ) => body,
+      authorize?: () => Promise<void>,
+    ) => {
+      await authorize?.();
+
+      return body;
+    },
   ),
 }));
 
-vi.mock("@/lib/db/client", () => ({ getDb: () => ({}) }));
+const db = vi.hoisted(() => ({ transaction: vi.fn(async () => undefined) }));
+vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 vi.mock("@/lib/authz", () => ({
   httpStatusForAuthz: (code: string) =>
-    code === "UNAUTHENTICATED" ? 401 : code === "UNAUTHORIZED" ? 403 : null,
+    code === "UNAUTHENTICATED"
+      ? 401
+      : code === "UNAUTHORIZED" ||
+          code === "ACCOUNT_INACTIVE" ||
+          code === "PASSWORD_CHANGE_REQUIRED"
+        ? 403
+        : null,
   requireActiveSession: vi.fn(async () => ({ id: "user-1" })),
+  requireActiveUserById: vi.fn(async () => ({
+    id: "user-1",
+    accountStatus: "active",
+    mustChangePassword: false,
+  })),
   requireProjectAction: vi.fn(async () => ({ role: "member" })),
 }));
+
+vi.mock("@/lib/scratch-runs/authorization", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("@/lib/scratch-runs/authorization")
+  >();
+
+  return {
+    ...actual,
+    assertLocalPackageAssistantActor: vi.fn(
+      actual.assertLocalPackageAssistantActor,
+    ),
+  };
+});
 
 vi.mock("@/lib/execution-host/runtime-objects", () => ({
   getRuntimeObjectForRun: vi.fn(),
@@ -51,12 +86,18 @@ function loadedObject() {
       logicalName: "scratch-upload-0123456789abcdef-evil.html",
       mimeType: "text/html",
       sha256: "abc",
+      sizeBytes: 8n,
     },
   };
 }
 
+let GET: typeof import("../route").GET;
+
+beforeAll(async () => {
+  ({ GET } = await import("../route"));
+}, 60_000);
+
 async function invoke(headers?: HeadersInit): Promise<Response> {
-  const { GET } = await import("../route");
   const req = new NextRequest(
     new Request(
       `http://localhost/api/runs/${RUN_ID}/runtime-objects/${OBJECT_ID}/content`,
@@ -72,6 +113,13 @@ async function invoke(headers?: HeadersInit): Promise<Response> {
 beforeEach(() => {
   vi.mocked(requireActiveSession).mockReset();
   vi.mocked(requireActiveSession).mockResolvedValue({ id: "user-1" } as never);
+  vi.mocked(requireActiveUserById).mockReset();
+  vi.mocked(requireActiveUserById).mockResolvedValue({
+    id: "user-1",
+    accountStatus: "active",
+    mustChangePassword: false,
+  } as never);
+  vi.mocked(assertLocalPackageAssistantActor).mockClear();
   vi.mocked(requireProjectAction).mockReset();
   vi.mocked(requireProjectAction).mockResolvedValue({
     role: "member",
@@ -79,8 +127,9 @@ beforeEach(() => {
   vi.mocked(getRuntimeObjectForRun).mockReset();
   vi.mocked(getRuntimeObjectForRun).mockResolvedValue(loadedObject() as never);
   vi.mocked(openRuntimeObjectContent).mockReset();
-  vi.mocked(openRuntimeObjectContent).mockResolvedValue({
+  vi.mocked(openRuntimeObjectContent).mockImplementation(async ({ authorizeWindow }) => ({
     object: loadedObject().object,
+    recheck: authorizeWindow,
     content: {
       body: new ReadableStream<Uint8Array>({
         start(controller) {
@@ -94,7 +143,7 @@ beforeEach(() => {
       reprDigest: "sha-256=:representation=:",
       etag: '"1-abc"',
     },
-  } as never);
+  } as never));
 });
 
 describe("GET /api/runs/[runId]/runtime-objects/[objectId]/content", () => {
@@ -124,7 +173,9 @@ describe("GET /api/runs/[runId]/runtime-objects/[objectId]/content", () => {
       "readRepoFiles",
     );
     expect(openRuntimeObjectContent).toHaveBeenCalledWith({
-      db: {},
+      db,
+      expected: loadedObject(),
+      authorizeWindow: expect.any(Function),
       runId: RUN_ID,
       objectId: OBJECT_ID,
       range: { start: 1, end: 5 },
@@ -176,9 +227,12 @@ describe("GET /api/runs/[runId]/runtime-objects/[objectId]/content", () => {
     const response = await invoke({ range: "bytes=-5" });
 
     expect(response.status).toBe(416);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("content-range")).toBe("bytes */8");
     expect(await response.json()).toEqual({
       code: "PRECONDITION",
       message: "runtime object Range must use a single byte range",
+      details: { reason: "runtime_object_range_invalid" },
     });
     expect(openRuntimeObjectContent).not.toHaveBeenCalled();
   });
@@ -223,7 +277,39 @@ describe("GET /api/runs/[runId]/runtime-objects/[objectId]/content", () => {
     expect(response.status).toBe(206);
     expect(await response.text()).toBe("owned");
     expect(requireProjectAction).not.toHaveBeenCalled();
+    expect(requireActiveUserById).toHaveBeenCalledWith("user-1");
+    expect(assertLocalPackageAssistantActor).toHaveBeenCalledTimes(2);
+    expect(assertLocalPackageAssistantActor).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        createdByUserId: "user-1",
+        localPackageId: "package-1",
+      }),
+      "user-1",
+      { requireLock: false },
+    );
     expect(openRuntimeObjectContent).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a projectless local-package assistant object when stream recheck sees an inactive user", async () => {
+    vi.mocked(getRuntimeObjectForRun).mockResolvedValueOnce({
+      ...loadedObject(),
+      projectId: null,
+      localPackageId: "package-1",
+    } as never);
+    vi.mocked(requireActiveUserById).mockRejectedValueOnce(
+      new MaisterError("ACCOUNT_INACTIVE", "account deactivated"),
+    );
+
+    const response = await invoke();
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      code: "ACCOUNT_INACTIVE",
+      message: "account deactivated",
+    });
+    // Initial authorizeRuntimeObjectContentActor called assertLocalPackageAssistantActor once;
+    // the stream recheck stopped at requireActiveUserById before calling it a second time.
+    expect(assertLocalPackageAssistantActor).toHaveBeenCalledTimes(1);
   });
 
   it("hides a projectless local-package assistant object from another user", async () => {

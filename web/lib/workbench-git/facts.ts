@@ -201,8 +201,22 @@ export async function loadWorkbenchGitFacts(args: {
       ? db.execute(sql`SELECT ${queuedConditionResumeExists(run.id)} AS queued`)
       : null,
     run.runKind === "scratch"
-      ? db.execute(sql`SELECT personal_memory_protected_at IS NOT NULL AS protected
-          FROM scratch_runs WHERE run_id=${run.id}`)
+      ? db.execute(sql`SELECT
+          sr.personal_memory_protected_at IS NOT NULL AS protected,
+          sr.dialog_status AS dialog_status,
+          sr.pre_create_stage AS pre_create_stage,
+          EXISTS (
+            SELECT 1 FROM execution_commands ec
+            LEFT JOIN runs r ON r.id = sr.run_id
+            WHERE ec.run_id = sr.run_id
+              AND (r.execution_assignment_id IS NULL OR ec.execution_assignment_id = r.execution_assignment_id)
+              AND ec.kind = 'session.create'
+              AND (
+                ec.state IN ('queued', 'delivering', 'accepted')
+                OR ec.transport_state IN ('unknown', 'reconciliation_required')
+              )
+          ) AS create_in_flight
+          FROM scratch_runs sr WHERE sr.run_id=${run.id}`)
       : null,
   ]);
   const worktreePresent = workspace
@@ -233,6 +247,14 @@ export async function loadWorkbenchGitFacts(args: {
       isLaunchedLineage: launched,
     }) === null;
 
+  const scratchRow = scratchMemory?.rows[0] as
+    | {
+        protected?: boolean;
+        dialog_status?: string | null;
+        pre_create_stage?: string | null;
+        create_in_flight?: boolean;
+      }
+    | undefined;
   const facts: WorkbenchGitFacts = {
     policy: {
       runKind: run.runKind,
@@ -243,8 +265,13 @@ export async function loadWorkbenchGitFacts(args: {
         : {}),
       scratchDialogStatus:
         (run.scratchDialogStatus as WorkbenchGitPolicyInput["scratchDialogStatus"]) ??
+        (scratchRow?.dialog_status as WorkbenchGitPolicyInput["scratchDialogStatus"]) ??
         null,
-      scratchMemoryProtected: scratchMemory?.rows[0]?.protected === true,
+      scratchPreCreateStage:
+        (scratchRow?.pre_create_stage as WorkbenchGitPolicyInput["scratchPreCreateStage"]) ??
+        null,
+      scratchCreateInFlight: scratchRow?.create_in_flight === true,
+      scratchMemoryProtected: scratchRow?.protected === true,
       hasWorkspace: workspace !== null,
       workspaceRemoved: workspace?.removedAt != null,
       workspaceArchived: workspace?.archivedBranch != null,

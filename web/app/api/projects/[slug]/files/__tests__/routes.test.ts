@@ -83,10 +83,6 @@ vi.mock("@/lib/worktree", async () => {
   };
 });
 
-vi.mock("@/lib/instance-config", () => ({
-  workbenchMaxFileBytes: vi.fn(() => 524288),
-}));
-
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(requireActiveSession).mockResolvedValue({

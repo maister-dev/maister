@@ -9,6 +9,7 @@ import {
   deterministicRuntimeObjectId,
   readRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
+import { createVerifiedSpoolStream } from "@/lib/execution-host/runtime-object-multi-range";
 import { MaisterError } from "@/lib/errors";
 
 describe("deterministicRuntimeObjectId", () => {
@@ -210,6 +211,233 @@ describe("openRuntimeObjectContent range clamping", () => {
     await expect(read(f, { start: 8, end: BUDGET_END })).rejects.toMatchObject({
       code: "PRECONDITION",
       details: { reason: "runtime_object_range_invalid" },
+    });
+  });
+
+  it("rejects inverted end < start ranges before consulting the host", async () => {
+    const bytes = new Uint8Array(8).fill(1);
+    const f = fixture(bytes);
+
+    await expect(read(f, { start: 5, end: 2 })).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "runtime_object_range_invalid" },
+    });
+    expect(f.seen).toHaveLength(0);
+  });
+
+  it("IT-SID-06(a): assembles 25 MiB full read and open-ended Range: bytes=0- over sequential <=8 MiB windows with pinned digest", async () => {
+    const total = 25 * 1024 * 1024;
+    const bytes = Buffer.alloc(total);
+    // Distinct per-window pattern so any offset/reorder bug fails SHA-256 immediately
+    bytes.fill(0x11, 0, 8 * 1024 * 1024);
+    bytes.fill(0x22, 8 * 1024 * 1024, 16 * 1024 * 1024);
+    bytes.fill(0x33, 16 * 1024 * 1024, 24 * 1024 * 1024);
+    bytes.fill(0x44, 24 * 1024 * 1024, total);
+    const fullSha = createHash("sha256").update(bytes).digest("hex");
+
+    // 1. Whole 25 MiB read (range omitted)
+    const fFull = fixture(bytes);
+    const fullResult = await read(fFull);
+    expect(fFull.seen).toHaveLength(4);
+    for (const r of fFull.seen) {
+      expect(r).toBeDefined();
+      expect(r!.end! - r!.start + 1).toBeLessThanOrEqual(8 * 1024 * 1024);
+    }
+    expect(fullResult.content.bytes.byteLength).toBe(total);
+    expect(createHash("sha256").update(fullResult.content.bytes).digest("hex")).toBe(fullSha);
+    expect(fullResult.content.contentRange).toBeNull();
+    expect(fullResult.content.contentDigest).toBe(objectDigest(fullSha));
+    expect(fullResult.content.reprDigest).toBe(objectDigest(fullSha));
+
+    // 2. Open-ended Range: bytes=0- (25 MiB)
+    const fOpen = fixture(bytes);
+    const openResult = await read(fOpen, { start: 0 });
+    expect(fOpen.seen).toHaveLength(4);
+    expect(openResult.content.bytes.byteLength).toBe(total);
+    expect(createHash("sha256").update(openResult.content.bytes).digest("hex")).toBe(fullSha);
+    expect(openResult.content.contentRange).toBe(`bytes 0-${total - 1}/${total}`);
+
+    // 3. Explicit multi-window interior range (>8 MiB)
+    const fSlice = fixture(bytes);
+    const sliceStart = 1024;
+    const sliceEnd = 9 * 1024 * 1024 + 1023;
+    const expectedSliceSha = createHash("sha256")
+      .update(bytes.subarray(sliceStart, sliceEnd + 1))
+      .digest("hex");
+    const sliceResult = await read(fSlice, { start: sliceStart, end: sliceEnd });
+    expect(fSlice.seen).toHaveLength(2);
+    expect(sliceResult.content.bytes.byteLength).toBe(sliceEnd - sliceStart + 1);
+    expect(createHash("sha256").update(sliceResult.content.bytes).digest("hex")).toBe(expectedSliceSha);
+    expect(sliceResult.content.contentRange).toBe(`bytes ${sliceStart}-${sliceEnd}/${total}`);
+    expect(sliceResult.content.contentDigest).toBe(objectDigest(expectedSliceSha));
+    expect(sliceResult.content.reprDigest).toBe(objectDigest(fullSha));
+    const spoolState = (
+      globalThis as typeof globalThis & {
+        [key: symbol]: { activeSpoolReads: number; activeSpoolBytes: number } | undefined;
+      }
+    )[Symbol.for("maister.runtimeObjectMultiRange.spoolState")];
+    expect(spoolState ?? { activeSpoolReads: 0, activeSpoolBytes: 0 }).toEqual({
+      activeSpoolReads: 0,
+      activeSpoolBytes: 0,
+    });
+  });
+});
+
+describe("createVerifiedSpoolStream cleanup and early-EOF integrity", () => {
+  const dummyMeta = {
+    contentDigest: objectDigest("a".repeat(64)),
+    reprDigest: objectDigest("a".repeat(64)),
+    etag: objectEtag(1, "a".repeat(64)),
+    contentRange: null,
+  };
+
+  it("retries spool unlink after handle close on completion, cancellation, and pre-handoff failure when initial unlink fails", async () => {
+    const events: string[] = [];
+    let unlinkAttempts = 0;
+    const makeFakeFs = (data: Uint8Array, failFirstUnlink: boolean) => ({
+      open: async (path: string) => {
+        events.push(`open:${path}`);
+        return {
+          write: async (chunk: Uint8Array, offset: number, length: number) => ({
+            bytesWritten: Math.min(length, chunk.byteLength - offset),
+            buffer: chunk,
+          }),
+          read: async (buf: Buffer, bufOffset: number, length: number, pos: number) => {
+            const slice = data.subarray(pos, pos + length);
+            buf.set(slice, bufOffset);
+            return { bytesRead: slice.byteLength, buffer: buf };
+          },
+          close: async () => {
+            events.push("close");
+          },
+        } as unknown as import("node:fs/promises").FileHandle;
+      },
+      unlink: async () => {
+        unlinkAttempts += 1;
+        if (failFirstUnlink && unlinkAttempts === 1) {
+          events.push("unlink:EBUSY");
+          const err = Object.assign(new Error("busy"), { code: "EBUSY" });
+          throw err;
+        }
+        events.push("unlink:ok");
+      },
+    });
+
+    // 1. Stream completion retries unlink after close
+    const payload = new Uint8Array([1, 2, 3, 4]);
+    const completed = await createVerifiedSpoolStream({
+      totalBytes: payload.byteLength,
+      writeInto: async (writeChunk) => {
+        await writeChunk(payload);
+        return dummyMeta;
+      },
+      _fs: makeFakeFs(payload, true),
+    });
+    const reader = completed.body.getReader();
+    while (!(await reader.read()).done) {
+      // drain
+    }
+    expect(events).toEqual([
+      expect.stringMatching(/^open:/),
+      "unlink:EBUSY",
+      "close",
+      "unlink:ok",
+    ]);
+
+    // 2. Stream cancellation retries unlink after close
+    events.length = 0;
+    unlinkAttempts = 0;
+    const cancelled = await createVerifiedSpoolStream({
+      totalBytes: payload.byteLength,
+      writeInto: async (writeChunk) => {
+        await writeChunk(payload);
+        return dummyMeta;
+      },
+      _fs: makeFakeFs(payload, true),
+    });
+    await cancelled.body.cancel();
+    expect(events).toEqual([
+      expect.stringMatching(/^open:/),
+      "unlink:EBUSY",
+      "close",
+      "unlink:ok",
+    ]);
+
+    // 3. Pre-handoff error retries unlink after close
+    events.length = 0;
+    unlinkAttempts = 0;
+    await expect(
+      createVerifiedSpoolStream({
+        totalBytes: payload.byteLength,
+        writeInto: async () => {
+          throw new Error("write boom");
+        },
+        _fs: makeFakeFs(payload, true),
+      }),
+    ).rejects.toThrow("write boom");
+    expect(events).toEqual([
+      expect.stringMatching(/^open:/),
+      "unlink:EBUSY",
+      "close",
+      "unlink:ok",
+    ]);
+  });
+
+  it("treats unexpected early zero-byte EOF before totalBytes as an integrity failure and cleans up", async () => {
+    const events: string[] = [];
+    let unlinkAttempts = 0;
+    const stream = await createVerifiedSpoolStream({
+      totalBytes: 16,
+      writeInto: async (writeChunk) => {
+        await writeChunk(new Uint8Array(16).fill(0x55));
+        return dummyMeta;
+      },
+      _fs: {
+        open: async () =>
+          ({
+            write: async (chunk: Uint8Array, offset: number, length: number) => ({
+              bytesWritten: Math.min(length, chunk.byteLength - offset),
+              buffer: chunk,
+            }),
+            // Simulate truncated spool returning 4 bytes then 0 bytes (premature EOF)
+            read: async (buf: Buffer, bufOffset: number, _length: number, pos: number) => {
+              if (pos === 0) {
+                buf.fill(0x55, bufOffset, bufOffset + 4);
+                return { bytesRead: 4, buffer: buf };
+              }
+              return { bytesRead: 0, buffer: buf };
+            },
+            close: async () => {
+              events.push("close");
+            },
+          }) as unknown as import("node:fs/promises").FileHandle,
+        unlink: async () => {
+          unlinkAttempts += 1;
+          if (unlinkAttempts === 1) {
+            throw Object.assign(new Error("busy"), { code: "EBUSY" });
+          }
+          events.push("unlink:ok");
+        },
+      },
+    });
+
+    const reader = stream.body.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    expect(first.value?.byteLength).toBe(4);
+    await expect(reader.read()).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "runtime_object_integrity_mismatch" },
+    });
+    expect(events).toEqual(["close", "unlink:ok"]);
+    const spoolState = (
+      globalThis as typeof globalThis & {
+        [key: symbol]: { activeSpoolReads: number; activeSpoolBytes: number } | undefined;
+      }
+    )[Symbol.for("maister.runtimeObjectMultiRange.spoolState")];
+    expect(spoolState ?? { activeSpoolReads: 0, activeSpoolBytes: 0 }).toEqual({
+      activeSpoolReads: 0,
+      activeSpoolBytes: 0,
     });
   });
 });

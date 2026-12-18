@@ -755,9 +755,10 @@ async function prepareStart(
       hasUndeliveredAnswer: answeredQuestions.hasUndeliveredAnswer,
       mediaCardIds: answeredQuestions.mediaCardIds,
       mediaQuestionVersion:
-        turn.variant === "owner_message" &&
-        process.env.MAISTER_R3_LIBRARIAN_FILE_QUESTIONS === "1"
-          ? await readMediaQuestionVersion(tx, run.assignmentId, runner)
+        turn.variant === "owner_message"
+          ? await readMediaQuestionVersion(tx, run.assignmentId, runner, {
+              domain: "librarian",
+            })
           : undefined,
     };
   });

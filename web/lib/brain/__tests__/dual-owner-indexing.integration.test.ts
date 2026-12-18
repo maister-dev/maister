@@ -342,11 +342,9 @@ describe("dual-owner indexing, stale-hash re-embed & vault parity (Task 6)", () 
       );
       await tx.execute(sql`
         INSERT INTO brain_record_revisions
-          (record_id, revision, assertion, title, kind, basis, content_sha256, attribution, freshness, limitations, missing_evidence, provenance, source_restrictions)
+          (record_id, revision, assertion, title, kind, basis, content_sha256, attribution, freshness, limitations, missing_evidence, provenance, source_restrictions, tags)
         VALUES
-          (${itemId}, 1, ${v1Content}, 'Mutable lesson', 'lesson', 'observed', ${v1Hash}, '{"kind":"user","id":"u1"}'::jsonb, '{"state":"unknown","applicability":"unknown","observedAt":null,"sourceAt":null,"capturedAt":"2026-12-01T00:00:00Z"}'::jsonb, '[]'::jsonb, '[]'::jsonb, 'human_direct', '[]'::jsonb),
-          (${itemId}, 2, ${v2Content}, 'Mutable lesson', 'lesson', 'observed', ${v2Hash}, '{"kind":"user","id":"u1"}'::jsonb, '{"state":"unknown","applicability":"unknown","observedAt":null,"sourceAt":null,"capturedAt":"2026-12-01T00:00:00Z"}'::jsonb, '[]'::jsonb, '[]'::jsonb, 'human_direct', '[]'::jsonb)
-        ON CONFLICT (record_id, revision) DO NOTHING
+          (${itemId}, 2, ${v2Content}, 'Mutable lesson', 'lesson', 'observed', ${v2Hash}, '{"kind":"user","id":"u1"}'::jsonb, '{"state":"unknown","applicability":"unknown","observedAt":null,"sourceAt":null,"capturedAt":"2026-12-01T00:00:00Z"}'::jsonb, '[]'::jsonb, '[]'::jsonb, 'human_direct', '[]'::jsonb, '[]'::jsonb)
       `);
       await tx.execute(sql`
         UPDATE brain_items

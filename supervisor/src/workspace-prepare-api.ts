@@ -1,3 +1,4 @@
+import type { WorkspaceSources } from "./workspace-source";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Logger } from "pino";
 import type { HostState, CommandReceiptRow, SettledReceiptRow } from "./host-state";
@@ -26,11 +27,15 @@ import type { RuntimeObjectRegistry } from "./runtime-objects";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 
 import { isAbsolute } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "../../runtime/execution-host-address";
+import {
+  checkpointPayloadSchema,
+  restorePayloadSchema,
+} from "../../runtime/workspace-recovery";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import { objectDigest, objectEtag } from "../../runtime/object-integrity";
 import {
@@ -40,12 +45,13 @@ import {
   isWorkspaceOperationOwner,
   isWorkspaceRetainedOperation,
   isWorkspaceSourceRef,
-  isWorkspaceSyncConflictPolicyValid,
+  isWorkspaceRetainedRequest,
   WORKSPACE_CANCEL_OPERATION,
   WORKSPACE_CHECKPOINT_OPERATION,
   WORKSPACE_LOG_MAX_PAGE_SIZE,
   WORKSPACE_MATERIALIZE_OPERATION,
   WORKSPACE_PREPARE_OPERATION,
+  WORKSPACE_COMMAND_SCHEMA,
   WORKSPACE_PREPARE_TARGET,
   WORKSPACE_RUN_OPERATION,
   WORKSPACE_RESTORE_OPERATION,
@@ -56,6 +62,7 @@ import {
   WORKSPACE_WORKLOAD_KINDS,
   WORKSPACE_ANSWER_ALIAS,
   WORKSPACE_MAX_ANSWER_FILES,
+  WORKSPACE_MAX_ARTIFACTS,
   workspaceEvidenceDigest,
   workspaceCommandRequestDigest,
 } from "../../runtime/workspace-prepare";
@@ -66,6 +73,7 @@ import {
   readOwnedWorkspaceChangePreview,
   readOwnedWorkspaceFileBytes,
   readOwnedWorkspaceRepositoryFiles,
+  sealWorkspaceFilePreview,
 } from "./workspace-change-preview";
 import { isSupervisorError, SupervisorError } from "./types";
 import { prepareOwnedWorkspace } from "./prepare-owned-workspace";
@@ -80,17 +88,17 @@ import {
   sealWorkspaceDiff,
 } from "./workspace-diff";
 import { sealWorkspaceLog } from "./workspace-log";
+import { workspaceCaptureIdentity } from "../../runtime/workspace-change-preview";
 import { sealWorkspaceAttachmentCapture, workspaceAttachmentCaptureSchema } from "./workspace-attachment-capture";
 import { checkpointOwnedWorkspace, restoreOwnedWorkspace, WorkspaceGitEffectUnconfirmed } from "./workspace-git-checkpoint";
 import { openRetainedWorkspacePullRequest, publishOwnedWorkspace, readOwnedPublicationTarget, readOwnedWorkspacePullRequest } from "./workspace-publish";
 import { syncOwnedWorkspace } from "./workspace-sync";
-import { preserveOwnedWorkspace, releaseArchivedWorkspace } from "./workspace-archive";
+import { preserveOwnedWorkspace, releaseArchivedWorkspace, UnprovenWorkspaceRemoval } from "./workspace-archive";
 import {
   recoverWorkspaceWorkload,
   runWorkspaceWorkload,
 } from "./workspace-workload";
 
-const requestSchemaTag = "maister.workspace.command.request.v1";
 const opaqueId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const generation = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
@@ -167,11 +175,17 @@ const summaryQuery = workspaceQuery
   .extend({
     base: z.string().regex(GIT_OBJECT_ID).optional(),
     checkpointId: z.uuid().optional(),
-    fingerprint: z.literal("review").optional(),
+    fingerprint: z.enum(["review", "restart", "current"]).optional(),
   })
   .refine(
     ({ base, checkpointId, fingerprint }) =>
-      !(base && checkpointId) && (!fingerprint || Boolean(base)),
+      !(base && checkpointId) &&
+      (!fingerprint ||
+        (fingerprint === "current"
+          ? !base && !checkpointId
+          : fingerprint === "restart"
+            ? Boolean(checkpointId)
+            : Boolean(base))),
   );
 const reviewFingerprintQuery = workspaceQuery.extend({ base: z.string().regex(GIT_OBJECT_ID) });
 const workspaceFileMediaQuery = reviewFingerprintQuery.extend({
@@ -247,6 +261,7 @@ const workloadSchema = z
         inputGeneration: generation,
         inputDigest: sha256,
         templateContext: z.object({ objectId: z.string().uuid(), sha256 }).strict().optional(),
+        artifactKeys: z.array(sha256).min(1).max(WORKSPACE_MAX_ARTIFACTS).optional(),
         answerFiles: z.array(z.strictObject({
           alias: z.string().regex(WORKSPACE_ANSWER_ALIAS),
           objectId: z.string().uuid(),
@@ -264,72 +279,33 @@ const cancelSchema = workloadSchema.extend({
 });
 const checkpointSchema = workloadSchema.extend({
   command: workloadSchema.shape.command.extend({ kind: z.literal("workspace.checkpoint") }),
-  payload: z.object({ generation }).strict(),
+  payload: checkpointPayloadSchema,
 });
 const restoreSchema = workloadSchema.extend({
   command: workloadSchema.shape.command.extend({ kind: z.literal("workspace.restore") }),
-  payload: z.object({ generation, checkpointId: z.string().uuid(), policy: z.literal("fresh-attempt").optional() }).strict(),
+  payload: restorePayloadSchema,
 });
-const publishSchema = workloadSchema.extend({
-  command: workloadSchema.shape.command.extend({ kind: z.literal("workspace.publish") }),
-  owner: z.object({
-    kind: z.literal("workspaceOperation"),
-    hostKey: z.string().regex(EXECUTION_HOST_KEY_PATTERN),
-    workspaceHandle,
-    workspaceGeneration: generation,
-    claimId: z.string().uuid(),
-    fence: generation,
-  }).strict(),
-  payload: z.object({
-    generation,
-    expected: z.object({
-      head: z.string().regex(GIT_OBJECT_ID),
-      remoteId: opaqueId,
-      targetRef: z.string().refine(isWorkspaceSourceRef),
-      priorTarget: z.string().regex(GIT_OBJECT_ID).nullable(),
-    }).strict(),
-    publication: z.enum(["push", "promote", "openPullRequest"]),
-    integration: z.enum(["merge", "rebase"]).optional(),
-    pullRequest: z.object({
-      baseRef: z.string().refine(isWorkspaceSourceRef),
-      baseCommit: z.string().regex(GIT_OBJECT_ID),
-      title: z.string().min(1).max(256),
-      body: z.string().max(32_768),
-      draft: z.boolean(),
-    }).strict().optional(),
-  }).strict().refine(({ integration, publication, expected, pullRequest }) =>
-    (!integration || (publication === "promote" && expected.priorTarget !== null)) &&
-    (publication === "openPullRequest") === Boolean(pullRequest) &&
-    pullRequest?.baseRef !== expected.targetRef,
-  ),
-});
-const archiveSchema = publishSchema.extend({
-  command: publishSchema.shape.command.extend({ kind: z.literal("workspace.preserve") }),
-  payload: z.object({ generation, disposition: z.literal("archive"), quiescenceId: opaqueId }).strict(),
-});
-const syncSchema = publishSchema.extend({
-  command: publishSchema.shape.command.extend({ kind: z.literal("workspace.sync") }),
-  payload: z.object({
-    generation,
-    expected: publishSchema.shape.payload.shape.expected,
-    strategy: z.enum(["fastForward", "merge", "rebase"]),
-    onConflict: z.enum(["report", "prepareResolver"]).optional(),
-    publish: publishSchema.shape.payload.shape.expected.omit({ head: true, remoteId: true }).optional(),
-    resolver: z.object({ commandId: z.string().uuid(), action: z.enum(["verify", "abort"]) }).strict().optional(),
-  }).strict().refine(isWorkspaceSyncConflictPolicyValid),
-});
-const releaseSchema = publishSchema.extend({
-  command: publishSchema.shape.command.extend({ kind: z.literal("workspace.release") }),
-  payload: z.object({ generation, dispositionId: z.string().uuid(), quiescenceId: opaqueId }).strict(),
-});
+/** The local API and both outbound transports validate the same operation envelope. */
+function retainedRequestSchema<K extends WorkspaceRetainedRequest["command"]["kind"]>(kind: K) {
+  return z.custom<Extract<WorkspaceRetainedRequest, { command: { kind: K } }>>(
+    (value) => isWorkspaceRetainedRequest(value) && value.command.kind === kind,
+  );
+}
+
+const publishSchema = retainedRequestSchema("workspace.publish");
+const archiveSchema = retainedRequestSchema("workspace.preserve");
+const syncSchema = retainedRequestSchema("workspace.sync");
+const releaseSchema = retainedRequestSchema("workspace.release");
 
 type WorkspaceEffect = (
   | { request: WorkspaceCommandRequest; binding: WorkspaceCommandBinding }
   | { request: WorkspaceRetainedRequest; binding: WorkspaceRetainedBinding }
 ) & Readonly<{
   sourceDigest: string | null;
+  preparationStop?: true;
   run: (
     assertOwner: () => void,
+    assertMayCreate: () => void,
   ) => Promise<
     | PreparedWorkspace
     | MaterializedWorkspaceInputs
@@ -409,6 +385,13 @@ function acceptance(commandId: string): {
   return { commandId, state: "accepted" };
 }
 
+function refuseWorkspaceMedia(reply: FastifyReply, error: unknown): FastifyReply {
+  if (!isSupervisorError(error)) throw error;
+  const reason = String(error.details?.reason ?? "resource_unavailable");
+  const status = reason === "unsupported_representation" ? 415 : reason.startsWith("stale_") ? 409 : 404;
+  return reply.status(status).send(refusal(error.code, reason, "Workspace representation is unavailable"));
+}
+
 function refusal(code: string, reason: string, message: string) {
   return { code, message, details: { reason } };
 }
@@ -451,7 +434,12 @@ export function registerWorkspacePreparation(args: {
   objects: RuntimeObjectRegistry;
   events: RuntimeEventPublisher;
   runtimeRoot: string;
-  sources: Pick<ReadonlyMap<string, string>, "get">;
+  sources: Pick<WorkspaceSources, "get" | "revision">;
+  onWorkspaceReleased?: (info: {
+    runId: string;
+    workspaceId: string;
+    generation: number;
+  }) => Promise<void>;
   logger: Logger;
 }): void {
   const {
@@ -563,7 +551,16 @@ export function registerWorkspacePreparation(args: {
     let outcome: Record<string, unknown>;
     let phase: "completed" | "rejected" | "indeterminate";
     try {
-      const result = await effect.run(() => assertCurrent(row));
+      const assertMayCreate = (): void => {
+        assertCurrent(row);
+        const witness = state.getReceipt(row.commandId);
+        if (!witness || witness.phase !== "accepted" ||
+          (witness.body as { preparationStopped?: unknown }).preparationStopped === true)
+          throw new SupervisorError("FENCED", "The owner stopped workspace preparation", {
+            details: { reason: "addressed_stop_before_workspace_delivery" },
+          });
+      };
+      const result = await effect.run(() => assertCurrent(row), assertMayCreate);
       if (result === null) return;
       if (reconciling && request.command.kind === "workspace.cancel" &&
         (result as { quiescence?: unknown }).quiescence !== "proved") return;
@@ -574,7 +571,8 @@ export function registerWorkspacePreparation(args: {
         error.details?.reason === "publication_refused";
       const unconfirmed = error instanceof WorkspaceGitEffectUnconfirmed || !isSupervisorError(error);
       if (!confirmedRefusal && (reconciling ||
-        (unconfirmed && request.command.kind !== "workspace.run" && retainsReconciliationOwner(row, effect)))) {
+        (unconfirmed && !(error instanceof UnprovenWorkspaceRemoval) &&
+          request.command.kind !== "workspace.run" && retainsReconciliationOwner(row, effect)))) {
         logger.warn(
           { commandId: row.commandId, runId: row.runId },
           "workspace operation awaiting same-command reconciliation",
@@ -636,10 +634,24 @@ export function registerWorkspacePreparation(args: {
     } else {
       throw new SupervisorError("ACP_PROTOCOL", "Workspace command owner and target disagree");
     }
-    const processEvidence = request.command.kind === "workspace.run"
-      ? state.getReceipt(row.commandId)?.body as
-          { workspaceProcess?: unknown; workspaceProcessRetired?: unknown } | undefined
-      : undefined;
+    const checkpoint =
+      request.command.kind === "workspace.checkpoint" ||
+      request.command.kind === "workspace.restore"
+        ? (state.getReceipt(row.commandId)?.body as
+            { checkpointCommit?: string } | undefined)
+        : undefined;
+    const processEvidence =
+      request.command.kind === "workspace.run"
+        ? (state.getReceipt(row.commandId)?.body as
+            | { workspaceProcess?: unknown; workspaceProcessRetired?: unknown }
+            | undefined)
+        : undefined;
+    const removalEvidence =
+      request.command.kind === "workspace.release"
+        ? (state.getReceipt(row.commandId)?.body as
+            | { removalProof?: string }
+            | undefined)
+        : undefined;
     persistTerminal(
       {
         ...row,
@@ -647,6 +659,16 @@ export function registerWorkspacePreparation(args: {
         body: {
           ...outcome,
           sourceDigest: effect.sourceDigest,
+          ...(checkpoint?.checkpointCommit
+            ? { checkpointCommit: checkpoint.checkpointCommit }
+            : {}),
+          ...(removalEvidence?.removalProof
+            ? { removalProof: removalEvidence.removalProof }
+            : {}),
+          ...("recovery" in request.payload &&
+          request.payload.recovery?.action === "gate_chat_baseline"
+            ? { gateChatPauseId: request.payload.recovery.claimId }
+            : {}),
           ...(reconciling ? { priorWorkspaceReceipt: row } : {}),
           workspacePhase: phase,
           outcomeSha256,
@@ -673,6 +695,9 @@ export function registerWorkspacePreparation(args: {
         generation: request.owner.workspaceGeneration,
         claimId: request.owner.claimId,
         fence: request.owner.fence,
+        receiptKind: binding.operationId,
+        ...("disposition" in request.payload && { disposition: request.payload.disposition }),
+        ...("dispositionId" in request.payload && { dispositionId: request.payload.dispositionId }),
         phase,
         outcomeSha256,
         ...("expected" in request.payload && phase === "completed"
@@ -701,7 +726,7 @@ export function registerWorkspacePreparation(args: {
       retainsReconciliationOwner(existing, effect);
     if (
       existing &&
-      (existing.requestSchema !== requestSchemaTag ||
+      (existing.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
         existing.requestDigest !== requestDigest)
     )
       return reply
@@ -719,11 +744,18 @@ export function registerWorkspacePreparation(args: {
         .status(202)
         .send(acceptance(command.id));
     if (existing) reply.header(REPLAYED_HEADER, "true");
+    if (effect.preparationStop && existing?.phase === "accepted") {
+      assertCurrent(existing);
+      state.recordWorkspacePreparationStop(command.id, requestDigest);
+      logger.info({ commandId: command.id, runId: existing.runId, assignmentId: existing.assignmentId,
+        active: inflight.has(command.id) }, "workspace preparation Stop retained");
+    }
     if (existing && ((existing.phase !== "accepted" && !reconcile) || inflight.has(command.id)))
       return accept();
 
     if (
       existing &&
+      !effect.preparationStop &&
       (!reconcile || historical?.sourceDigest !== undefined) &&
       historical?.sourceDigest !== sourceDigest
     )
@@ -759,13 +791,15 @@ export function registerWorkspacePreparation(args: {
       hostSessionId: null,
       hostKey: owner.hostKey,
       requestVersion: 1,
-      requestSchema: requestSchemaTag,
+      requestSchema: WORKSPACE_COMMAND_SCHEMA,
       requestDigest,
       eventId: null,
       phase: "accepted",
       httpStatus: 202,
       body: {
         sourceDigest,
+        ...(effect.preparationStop && { preparationStopped: true }),
+        ...(command.kind === "workspace.materialize" && { inputStagingId: randomUUID() }),
         workspaceTarget: binding.target,
         ...(owner.kind === "workspaceOperation" ? { workspaceOwner: owner } : {}),
         ...("dispositionId" in request.payload ? { archiveDispositionId: request.payload.dispositionId } : {}),
@@ -775,7 +809,7 @@ export function registerWorkspacePreparation(args: {
     };
     if (!existing)
       state.putReceipt(row, {
-        kind: command.kind === "workspace.cancel" || command.kind === "workspace.release" ? "teardown" : "new_work",
+        kind: effect.preparationStop || command.kind === "workspace.cancel" || command.kind === "workspace.release" ? "teardown" : "new_work",
       });
 
     const execution = finish(
@@ -883,7 +917,7 @@ export function registerWorkspacePreparation(args: {
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Invalid workspace capture selector"));
 
     const input = parsed.data;
-    const digest = workspaceEvidenceDigest({ handle: handle.data, ...input });
+    const digest = workspaceEvidenceDigest({ handle: handle.data, ...workspaceCaptureIdentity(input) });
     const active = captures.get(input.commandId);
     const replayed = Boolean(active || state.getReceipt(input.commandId));
     if (active && active.digest !== digest)
@@ -903,7 +937,14 @@ export function registerWorkspacePreparation(args: {
       const reason = String(error.details?.reason ?? "capture_unavailable");
       const status = reason === "resource_unavailable" ? 404 : reason === "workspace_released" ? 410 : 409;
       logger.warn({ commandId: input.commandId, side: input.payload.side, reason }, "workspace-attachment-capture-refused");
-      return reply.status(status).send(refusal(error.code, reason, error.message));
+      const receipt = state.getReceipt(input.commandId);
+      const problem = refusal(error.code, reason, error.message);
+      if (input.retained && receipt?.kind === "workspace.attachment-capture" &&
+          receipt.phase === "rejected" && receipt.requestDigest === digest)
+        return reply.status(status).send({ ...problem, details: {
+          reason, rejectedCaptureId: input.commandId, rejectedCaptureDigest: digest,
+        } });
+      return reply.status(status).send(problem);
     }
   });
 
@@ -933,6 +974,18 @@ export function registerWorkspacePreparation(args: {
       return result ?? reply.status(404).send(missingWorkspace);
     },
   );
+  app.get<StatusRequest>("/v1/workspaces/:id/media-object", async (req, reply) => {
+    const handle = workspaceHandle.safeParse(req.params.id);
+    const parsed = workspaceFileMediaQuery.safeParse(req.query);
+    if (!handle.success || !parsed.success)
+      return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Invalid workspace media selector"));
+    try {
+      const sealed = await sealWorkspaceFilePreview({ state, objects, events }, handle.data, parsed.data);
+      return sealed ?? reply.status(410).send(refusal("PRECONDITION", "workspace_released", "Workspace is no longer retained"));
+    } catch (error) {
+      return refuseWorkspaceMedia(reply, error);
+    }
+  });
   app.get<StatusRequest>(
     "/v1/workspaces/:id/file-content",
     async (req, reply) => {
@@ -952,10 +1005,7 @@ export function registerWorkspacePreparation(args: {
           .header("ETag", objectEtag(1, digest))
           .send(bytes);
       } catch (error) {
-        if (!isSupervisorError(error)) throw error;
-        const reason = String(error.details?.reason ?? "resource_unavailable");
-        const status = reason === "unsupported_representation" ? 415 : reason.startsWith("stale_") ? 409 : 404;
-        return reply.status(status).send(refusal(error.code, reason, "Workspace representation is unavailable"));
+        return refuseWorkspaceMedia(reply, error);
       }
     },
   );
@@ -1031,26 +1081,99 @@ export function registerWorkspacePreparation(args: {
     if (owned.mode !== "ownWorktree" || owned.workspace.projectSlug !== remoteId || !source)
       return reply.status(409).send(refusal("PRECONDITION", "source_ref_unapproved", "The workspace has no approved publication source"));
 
-    return readOwnedPublicationTarget({ state, runtimeRoot, source, handle: handle.data, generation, remoteId, targetRef });
-  });
-  app.get<StatusRequest>("/v1/workspaces/:id/pull-request", async (req, reply) => {
-    const handle = workspaceHandle.safeParse(req.params.id);
-    const parsed = pullRequestQuery.safeParse(req.query);
-    if (!handle.success || !parsed.success)
-      return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "PR read requires the recorded repository, number and base"));
-    const { generation, remoteId } = parsed.data;
-    const owned = loadPreparedWorkspace(state, handle.data, generation);
-    if (!owned) return reply.status(404).send(missingWorkspace);
-    const source = sources.get(remoteId);
-    if (!source || owned.mode !== "ownWorktree" || owned.workspace.projectSlug !== remoteId)
-      return reply.status(409).send(refusal("PRECONDITION", "source_ref_unapproved", "The workspace has no approved PR repository"));
+      const revision = sources.revision?.(remoteId);
+      const result = await readOwnedPublicationTarget({
+        state,
+        runtimeRoot,
+        source,
+        handle: handle.data,
+        generation,
+        remoteId,
+        targetRef,
+      });
+      if (
+        sources.get(remoteId) !== source ||
+        sources.revision?.(remoteId) !== revision
+      )
+        return reply
+          .status(409)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "source_ref_unapproved",
+              "The publication binding changed",
+            ),
+          );
+      logger.debug(
+        { generation, remoteId, targetPresent: result.priorTarget !== null },
+        "workspace publication target verified",
+      );
+      return result;
+    },
+  );
+  app.get<StatusRequest>(
+    "/v1/workspaces/:id/pull-request",
+    async (req, reply) => {
+      const handle = workspaceHandle.safeParse(req.params.id);
+      const parsed = pullRequestQuery.safeParse(req.query);
+      if (!handle.success || !parsed.success)
+        return reply
+          .status(400)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "invalid_request",
+              "PR read requires the recorded repository, number and base",
+            ),
+          );
+      const { generation, remoteId } = parsed.data;
+      const owned = loadPreparedWorkspace(state, handle.data, generation);
+      if (!owned) return reply.status(404).send(missingWorkspace);
+      const source = sources.get(remoteId);
+      if (
+        !source ||
+        owned.mode !== "ownWorktree" ||
+        owned.workspace.projectSlug !== remoteId
+      )
+        return reply
+          .status(409)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "source_ref_unapproved",
+              "The workspace has no approved PR repository",
+            ),
+          );
 
-    return readOwnedWorkspacePullRequest(
-      { state, runtimeRoot, source, handle: handle.data, generation, remoteId },
-      parsed.data,
-      logger,
-    );
-  });
+      const revision = sources.revision?.(remoteId);
+      const result = await readOwnedWorkspacePullRequest(
+        {
+          state,
+          runtimeRoot,
+          source,
+          handle: handle.data,
+          generation,
+          remoteId,
+        },
+        parsed.data,
+        logger,
+      );
+      if (
+        sources.get(remoteId) !== source ||
+        sources.revision?.(remoteId) !== revision
+      )
+        return reply
+          .status(409)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "source_ref_unapproved",
+              "The PR binding changed",
+            ),
+          );
+      return result;
+    },
+  );
   app.get<StatusRequest>("/v1/workspaces/:id/log", async (req, reply) => {
     const handle = workspaceHandle.safeParse(req.params.id);
     const parsed = logQuery.safeParse(req.query);
@@ -1061,7 +1184,8 @@ export function registerWorkspacePreparation(args: {
     return result ?? reply.status(404).send(missingWorkspace);
   });
 
-  app.post("/v1/workspaces/prepare", async (req, reply) => {
+  for (const route of ["/v1/workspaces/prepare", "/v1/workspaces/prepare/stop"])
+  app.post(route, async (req, reply) => {
     if (
       req.body &&
       typeof req.body === "object" &&
@@ -1097,8 +1221,10 @@ export function registerWorkspacePreparation(args: {
         target: WORKSPACE_PREPARE_TARGET,
       },
       sourceDigest: source === null ? null : workspaceEvidenceDigest(source),
-      run: (assertOwner) =>
+      ...(route.endsWith("/stop") && { preparationStop: true as const }),
+      run: (assertOwner, assertMayCreate) =>
         prepareOwnedWorkspace({
+          assertMayCreate,
           request,
           source,
           state,
@@ -1109,8 +1235,9 @@ export function registerWorkspacePreparation(args: {
     });
   });
 
+  for (const route of ["/v1/workspaces/:id/materialization", "/v1/workspaces/:id/materialization/stop"])
   app.post<{ Params: { id: string } }>(
-    "/v1/workspaces/:id/materialization",
+    route,
     async (req, reply) => {
       const parsed = materializeSchema.safeParse(req.body);
       const handle = workspaceHandle.safeParse(req.params.id);
@@ -1136,7 +1263,8 @@ export function registerWorkspacePreparation(args: {
           },
         },
         sourceDigest: null,
-        run: (assertOwner) =>
+        ...(route.endsWith("/stop") && { preparationStop: true as const }),
+        run: (_assertOwner, assertMayCreate) =>
           materializeWorkspaceInputs({
             handle: handle.data,
             request,
@@ -1144,7 +1272,7 @@ export function registerWorkspacePreparation(args: {
             objects,
             runtimeRoot,
             sources,
-            assertOwner,
+            assertOwner: assertMayCreate,
           }),
       });
     },
@@ -1324,7 +1452,19 @@ export function registerWorkspacePreparation(args: {
       request: parsed.data,
       binding: { operationId: WORKSPACE_CHECKPOINT_OPERATION, target: { kind: "workspace", handle: handle.data, generation: parsed.data.payload.generation } },
       sourceDigest: null,
-      run: (assertOwner) => checkpointOwnedWorkspace({ state, handle: handle.data, assertOwner }, parsed.data),
+      async run(assertOwner) {
+        const dirtyResolution = parsed.data.payload.recovery?.action === "dirty_resolution";
+        const replayingClaim =
+          dirtyResolution &&
+          state.getWorkspaceExecutionState(handle.data)?.operationClaimId === parsed.data.command.id;
+        try {
+          return await checkpointOwnedWorkspace({ state, handle: handle.data, assertOwner }, parsed.data);
+        } catch (cause) {
+          if (!replayingClaim || cause instanceof WorkspaceGitEffectUnconfirmed) throw cause;
+          // Once a dirty_resolution may have reached Git, refusal cannot release its writer fence.
+          throw new WorkspaceGitEffectUnconfirmed("Retained dirty resolution could not prove its exact resulting tree", { cause });
+        }
+      },
     });
   });
 
@@ -1352,8 +1492,7 @@ export function registerWorkspacePreparation(args: {
 
   app.post<{ Params: { id: string } }>("/v1/workspaces/:id/publication", async (req, reply) => {
     const parsed = publishSchema.safeParse(req.body);
-    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id ||
-      parsed.data.owner.workspaceGeneration !== parsed.data.payload.generation)
+    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id)
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Publication owner and workspace must match"));
 
     const request = parsed.data;
@@ -1372,9 +1511,19 @@ export function registerWorkspacePreparation(args: {
             throw new SupervisorError("PRECONDITION", "The publication source or checkout is unavailable", {
               details: { reason: "source_ref_unapproved" },
             });
-          assertOwner();
+          const verifyBinding = () => {
+            assertOwner();
+            const { remoteId } = request.payload.expected;
+            if (sources.get(remoteId) !== source ||
+                sources.revision?.(remoteId) !== request.payload.grantRevision ||
+                (sources.revision && (!request.payload.grantRevision || !request.payload.reviewDigest)))
+              throw new SupervisorError("FENCED", "The reviewed publication binding changed", {
+                details: { reason: "source_ref_unapproved" },
+              });
+          };
+          verifyBinding();
           const input = {
-            state, runtimeRoot, source, runId: workspace.runId,
+            state, runtimeRoot, source, runId: workspace.runId, verifyBinding,
             assignmentId: fence.assignmentId, assignmentEpoch: fence.epoch,
           };
           return request.payload.publication === "openPullRequest"
@@ -1392,12 +1541,12 @@ export function registerWorkspacePreparation(args: {
 
   app.post<{ Params: { id: string } }>("/v1/workspaces/:id/sync", async (req, reply) => {
     const parsed = syncSchema.safeParse(req.body);
-    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id ||
-      parsed.data.owner.workspaceGeneration !== parsed.data.payload.generation)
+    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id)
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Sync owner and workspace must match"));
     const request = parsed.data;
     const { workspaceHandle: handle, workspaceGeneration: generation } = request.owner;
     const source = sources.get(request.payload.expected.remoteId);
+    const sourceRevision = sources.revision?.(request.payload.expected.remoteId);
     return admit(reply, {
       request,
       binding: { operationId: WORKSPACE_SYNC_OPERATION, target: { kind: "workspace", handle, generation } },
@@ -1409,10 +1558,21 @@ export function registerWorkspacePreparation(args: {
           throw new SupervisorError("PRECONDITION", "The sync source or checkout is unavailable", {
             details: { reason: "source_ref_unapproved" },
           });
-        assertOwner();
+        const verifyBinding = () => {
+          assertOwner();
+          const { remoteId } = request.payload.expected;
+          if (
+            sources.get(remoteId) !== source ||
+            sources.revision?.(remoteId) !== sourceRevision
+          )
+            throw new SupervisorError("FENCED", "The reviewed sync binding changed", {
+              details: { reason: "source_ref_unapproved" },
+            });
+        };
+        verifyBinding();
         return syncOwnedWorkspace({
           state, runtimeRoot, source, runId: workspace.runId,
-          assignmentId: fence.assignmentId, assignmentEpoch: fence.epoch, assertOwner,
+          assignmentId: fence.assignmentId, assignmentEpoch: fence.epoch, assertOwner, verifyBinding,
         }, request);
       },
     });
@@ -1420,8 +1580,7 @@ export function registerWorkspacePreparation(args: {
 
   app.post<{ Params: { id: string } }>("/v1/workspaces/:id/preserve", async (req, reply) => {
     const parsed = archiveSchema.safeParse(req.body);
-    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id ||
-      parsed.data.owner.workspaceGeneration !== parsed.data.payload.generation)
+    if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id)
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Archive owner and workspace must match"));
     const request = parsed.data;
     const { workspaceHandle: handle, workspaceGeneration: generation } = request.owner;
@@ -1436,7 +1595,7 @@ export function registerWorkspacePreparation(args: {
   app.delete<{ Params: { id: string } }>("/v1/workspaces/:id", async (req, reply) => {
     const parsed = releaseSchema.safeParse(req.body);
     if (!parsed.success || parsed.data.owner.workspaceHandle !== req.params.id ||
-      parsed.data.owner.workspaceGeneration !== parsed.data.payload.generation)
+        parsed.data.owner.workspaceGeneration !== parsed.data.payload.generation)
       return reply.status(400).send(refusal("PRECONDITION", "invalid_request", "Release owner and workspace must match"));
     const request = parsed.data;
     const { workspaceHandle: handle, workspaceGeneration: generation } = request.owner;
@@ -1444,7 +1603,12 @@ export function registerWorkspacePreparation(args: {
     return admit(reply, {
       request, sourceDigest: null,
       binding: { operationId: WORKSPACE_RELEASE_OPERATION, target: { kind: "workspace", handle, generation } },
-      run: (assertOwner) => releaseArchivedWorkspace({ state, runtimeRoot, assertOwner }, request),
+      run: async (assertOwner) => {
+        const runId = state.getWorkspace(request.owner.workspaceHandle)?.runId;
+        const result = await releaseArchivedWorkspace({ state, runtimeRoot, assertOwner }, request);
+        if (runId) await args.onWorkspaceReleased?.({ runId, workspaceId: handle, generation });
+        return result;
+      },
     });
   });
 
@@ -1461,7 +1625,7 @@ export function registerWorkspacePreparation(args: {
       if (
         !row ||
         (row.body as { retired?: unknown }).retired === true ||
-        row.requestSchema !== requestSchemaTag ||
+        row.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
         row.hostKey !== state.hostKey
       )
         return reply
@@ -1496,6 +1660,9 @@ export function registerWorkspacePreparation(args: {
 
       const {
         workspacePhase,
+        checkpointCommit: _checkpointCommit,
+        removalProof: _removalProof,
+        gateChatPauseId: _gateChatPauseId,
         workspaceTarget: _workspaceTarget,
         workspaceProcess: _workspaceProcess,
         workspaceProcessRetired: _workspaceProcessRetired,

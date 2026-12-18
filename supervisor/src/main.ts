@@ -1,5 +1,6 @@
 import type { HostState } from "./host-state";
 import type { RegisterRoutesOptions } from "./http-api";
+import { hasNativeConfinedReader } from "./prompt-confinement";
 import { registerWorkloadProjectBindings } from "./workload-project-bindings";
 
 import { createHash } from "node:crypto";
@@ -238,6 +239,11 @@ export async function start(
 
   const logger = pino(loggerConfig);
   const release = readInstalledSupervisorRelease();
+  if (!hasNativeConfinedReader())
+    logger.warn(
+      { platform: process.platform, reader: "in_process" },
+      "Native workspace reader unavailable. Source runs use best-effort filesystem checks.",
+    );
   logger.info(
     release ? { release } : { source: "checkout" },
     "supervisor-release-resolved",
@@ -267,8 +273,11 @@ export async function start(
   }
   const app = Fastify({ logger: loggerConfig });
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
-  if (listener.kind === "workload") {
-    const runnerChecks = registerProjectRunnerCheck(app, hostState, root);
+  const runnerChecks =
+    listener.kind === "workload"
+      ? registerProjectRunnerCheck(app, hostState, root)
+      : undefined;
+  if (runnerChecks) {
     const executionEnvironment = await observeProcessEnvironment();
     const identity = {
       hostKey: hostState.hostKey,
@@ -348,8 +357,13 @@ export async function start(
       workspaceRoots,
       producerPauseMaxMs: testProducerPauseMaxMs(),
       softwareRelease: release?.release,
-      workspaceSources: listener.kind === "workload"
-        ? registerWorkloadProjectBindings(app, hostState)
+      workspaceSources: runnerChecks
+        ? registerWorkloadProjectBindings(
+            app,
+            hostState,
+            runnerChecks.approved,
+            root,
+          )
         : undefined,
       dispatchStandRestart: standTransport?.dispatch,
       readStandReceipt: standTransport?.readReceipt,

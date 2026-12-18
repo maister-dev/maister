@@ -75,6 +75,9 @@ export function registerApplicationLifecycle(
   lifecycle: ApplicationLifecycle,
 ): void {
   (globalThis as LifecycleGlobal)[KEY] = lifecycle;
+  if (isApplicationStopping()) {
+    lifecycle.quiesce();
+  }
   (globalThis as ReadyGlobal)[READY_KEY]?.resolve(lifecycle);
 }
 
@@ -106,4 +109,10 @@ export function waitForApplicationLifecycle(
 
 export function applicationLifecycle(): ApplicationLifecycle | undefined {
   return (globalThis as LifecycleGlobal)[KEY];
+}
+
+export function resetApplicationLifecycleForTests(): void {
+  delete (globalThis as LifecycleGlobal)[KEY];
+  delete (globalThis as ReadyGlobal)[READY_KEY];
+  delete (globalThis as StoppingGlobal)[STOPPING_KEY];
 }

@@ -16,7 +16,8 @@ import { errorText } from "@/lib/scratch-runs/dialog";
 export interface ScratchInspectorActionsProps {
   runId: string;
   lifecycleActions: WorkbenchLifecycleActionId[];
-  promoteTargetBranch: string;
+  promoteTargetBranch: string | null;
+  stopLabel?: string;
 }
 
 // The scratch run's interactive action group inside the shared inspector
@@ -29,6 +30,7 @@ export function ScratchInspectorActions({
   runId,
   lifecycleActions,
   promoteTargetBranch,
+  stopLabel,
 }: ScratchInspectorActionsProps): ReactElement {
   const t = useTranslations("scratch");
   const tGit = useTranslations("workbenchGit.errors");
@@ -88,9 +90,11 @@ export function ScratchInspectorActions({
           className="rounded-[6px] border border-line bg-paper p-2"
           runId={runId}
           runKind="scratch"
+          stopLabel={stopLabel ?? t("stopRun")}
           variant="detail"
         />
       ) : null}
+      {promoteTargetBranch !== null ? (
       <div className="flex flex-col gap-1.5 rounded-[6px] border border-line bg-paper p-2">
         <SelectField
           aria-label={t("promoteMode")}
@@ -119,6 +123,7 @@ export function ScratchInspectorActions({
           {pending ? t("pendingAction", { action: "promote" }) : t("promote")}
         </Button>
       </div>
+      ) : null}
       {error ? (
         <p className="font-mono text-[10.5px] text-danger" role="alert">
           {error}

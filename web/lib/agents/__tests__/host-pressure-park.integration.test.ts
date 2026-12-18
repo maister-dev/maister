@@ -33,7 +33,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { and, asc, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
 import { startAgentContinuationWorker } from "@/lib/agents/continuation-worker";
@@ -77,7 +77,6 @@ let db: Db;
 let sup: RealSupervisor;
 let proxy: SupervisorFaultProxy;
 let projectionWorker: ProjectionWorker;
-let continuationWorker: { stop: () => Promise<void> } | null = null;
 let restoreUrl: () => void = () => {};
 let hosts: ExecutionHosts;
 const previousWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
@@ -184,7 +183,6 @@ afterAll(async () => {
   if (previousRuntimeRoot === undefined)
     delete process.env.MAISTER_RUNTIME_ROOT;
   else process.env.MAISTER_RUNTIME_ROOT = previousRuntimeRoot;
-  await continuationWorker?.stop();
   await stopRuntimeEventConsumers();
   await projectionWorker?.stop();
   await proxy?.close();
@@ -261,10 +259,13 @@ describe("ADR-183 D3-agent — host-pressure park of agent turns", () => {
       "the host to clear its pressure",
     );
     await applyHostPressureSample(await hosts.local().platformStatus());
-    continuationWorker = startAgentContinuationWorker({
+    const continuationWorker = startAgentContinuationWorker({
       db,
       executionHosts: hosts,
     });
+
+    // Later cases drive their own claimed turns and must have a single dispatcher.
+    onTestFinished(() => continuationWorker.stop());
     const resumeTurn = await waitFor(
       async () => {
         const turns = await turnsOf(runId);

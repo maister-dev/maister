@@ -3,17 +3,15 @@ import "server-only";
 import type { Db } from "../db";
 import type { ExecutionCommand, ExecutionEvent } from "@/lib/db/schema";
 
-import { and, eq, inArray, isNull, lte, or } from "drizzle-orm";
+import { dirtyRecoverySchema } from "../../../../runtime/workspace-recovery";
+import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import pino from "pino";
 
 import {
   isWorkspaceTerminalPayload,
   WORKSPACE_TERMINAL_EVENT,
   workspaceEvidenceDigest,
-  workspaceCommandRequestDigest,
-  workspacePrepareRequestDigest,
   workspaceTerminalOutcome,
-  type WorkspaceCommandBinding,
-  type WorkspaceRetainedBinding,
   type WorkspacePublishReceipt,
   type WorkspaceSyncReceipt,
   type WorkspacePreserveReceipt,
@@ -30,19 +28,21 @@ import {
   markFailed,
   markSucceeded,
 } from "../commands";
+import { retainedClaimPredicate } from "../command-authority";
 import { defaultTransport } from "../default-transport";
 import {
+  assertWorkspaceReceipt,
+  matchingCommandKind,
   resolveWorkspaceReceiptPeer,
   retainedWorkspacePrepareRequest,
   retainedWorkspaceMaterializeRequest,
-  retainedWorkspaceWorkloadRequest,
-  retainedWorkspaceCancellation,
-  retainedWorkspaceGitRequest,
   retainedWorkspaceOperationRequest,
 } from "../workspace-prepare-delivery";
 import { WorkspaceCommandReceiptSchema } from "../workspace-prepare-schema";
 
 import { ExecutionEventProjectionError } from "./projector";
+import { abandonActiveScratchCapturesInTx } from "@/lib/scratch-runs/pending-settlement";
+import { closeOpenScratchPermissions } from "@/lib/scratch-runs/open-permissions";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
 
 import {
@@ -55,10 +55,64 @@ import {
   executionAssignments,
   executionCommands,
   executionEventStreams,
+  hitlRequests,
   runSyncAttempts,
   runs,
+  scratchRuns,
+  scratchTurnInputCaptures,
+  scratchTurnInputItems,
   workspaces,
 } from "@/lib/db/schema";
+
+const gitLog = pino({ name: "workspace-git-projection" });
+
+async function canSettlePendingScratchInline(
+  tx: Db,
+  runId: string,
+  assignmentId: string,
+): Promise<boolean> {
+  const [activePublisher] = await tx
+    .select({ id: scratchTurnInputCaptures.id })
+    .from(scratchTurnInputCaptures)
+    .where(
+      and(
+        eq(scratchTurnInputCaptures.runId, runId),
+        eq(scratchTurnInputCaptures.state, "publishing"),
+        sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`,
+      ),
+    )
+    .limit(1);
+  if (activePublisher) return false;
+
+  const [reservedItem] = await tx
+    .select({ id: scratchTurnInputItems.id })
+    .from(scratchTurnInputItems)
+    .where(
+      and(
+        eq(scratchTurnInputItems.runId, runId),
+        sql`${scratchTurnInputItems.runtimeObjectId} IS NOT NULL`,
+      ),
+    )
+    .limit(1);
+  if (reservedItem) return false;
+
+  const [inflightUpload] = await tx
+    .select({ id: executionCommands.id })
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.runId, runId),
+        eq(executionCommands.executionAssignmentId, assignmentId),
+        inArray(executionCommands.kind, [
+          "runtime_object.reserve",
+          "runtime_object.upload",
+        ]),
+        sql`(${executionCommands.state} IN ('queued','delivering','accepted') OR ${executionCommands.transportState} IN ('unknown','reconciliation_required'))`,
+      ),
+    )
+    .limit(1);
+  return !inflightUpload;
+}
 
 function inconsistent(): ExecutionEventProjectionError {
   return new ExecutionEventProjectionError(
@@ -74,19 +128,6 @@ function matchesWorkspaceEvent(event: ExecutionEvent): boolean {
     event.ingestDisposition === "accepted"
   );
 }
-
-const matchingCommandKind = {
-  stageCPrepare: "workspace.prepare",
-  stageCMaterialize: "workspace.materialize",
-  stageCRunWorkload: "workspace.run",
-  stageCCancelWorkload: "workspace.cancel",
-  stageCCheckpoint: "workspace.checkpoint",
-  stageCRestore: "workspace.restore",
-  stageCPublish: "workspace.publish",
-  stageCSync: "workspace.sync",
-  stageCPreserve: "workspace.preserve",
-  stageCRelease: "workspace.release",
-} as const satisfies Record<(WorkspaceCommandBinding | WorkspaceRetainedBinding)["operationId"], string>;
 
 /** Read the receipt outside the projection transaction. Event commit and ACK
  * can finish while the supervisor is unavailable or this application retries. */
@@ -112,51 +153,6 @@ export async function prepareWorkspaceEvidence(
     command,
     defaultTransport(),
   );
-  let expectedDigest: string;
-  if (payload.operationId === "stageCPrepare") {
-    expectedDigest = workspacePrepareRequestDigest(
-      retainedWorkspacePrepareRequest(command, host.hostKey),
-    );
-  } else if (payload.operationId === "stageCPublish" || payload.operationId === "stageCSync" || payload.operationId === "stageCPreserve" || payload.operationId === "stageCRelease") {
-    const request = retainedWorkspaceOperationRequest(command, host.hostKey);
-    expectedDigest = workspaceCommandRequestDigest(request, {
-      operationId: payload.operationId,
-      target: { kind: "workspace", handle: request.owner.workspaceHandle, generation: request.owner.workspaceGeneration },
-    });
-    if (workspaceEvidenceDigest(request.owner) !== workspaceEvidenceDigest(payload.owner)) throw inconsistent();
-  } else {
-    if (!command.targetSessionId) throw inconsistent();
-    if (payload.operationId === "stageCCancelWorkload") {
-      const { request, targetCommandId } = retainedWorkspaceCancellation(
-        command,
-        host.hostKey,
-      );
-      expectedDigest = workspaceCommandRequestDigest(request, {
-        operationId: payload.operationId,
-        target: {
-          kind: "cancelWorkload",
-          handle: command.targetSessionId,
-          generation: request.payload.generation,
-          commandId: targetCommandId,
-        },
-      });
-    } else {
-      const request =
-        payload.operationId === "stageCMaterialize"
-          ? retainedWorkspaceMaterializeRequest(command, host.hostKey)
-          : payload.operationId === "stageCRunWorkload"
-            ? retainedWorkspaceWorkloadRequest(command, host.hostKey)
-            : retainedWorkspaceGitRequest(command, host.hostKey);
-      expectedDigest = workspaceCommandRequestDigest(request, {
-        operationId: payload.operationId,
-        target: {
-          kind: "workspace",
-          handle: command.targetSessionId,
-          generation: request.payload.generation,
-        },
-      });
-    }
-  }
   signal.throwIfAborted();
   const receipt = await transport.getWorkspaceCommandReceipt?.(command.id, event.id);
   if (!receipt || receipt.phase === "accepted")
@@ -164,13 +160,15 @@ export async function prepareWorkspaceEvidence(
       "Workspace terminal receipt is temporarily unavailable",
       false,
     );
+  assertWorkspaceReceipt(command, host.hostKey, receipt);
   const [stream] =
     event.eventStreamId === null
       ? []
       : await db
           .select({ streamId: executionEventStreams.streamId })
           .from(executionEventStreams)
-          .where(eq(executionEventStreams.id, event.eventStreamId));
+          .where(and(eq(executionEventStreams.id, event.eventStreamId),
+            eq(executionEventStreams.executionHostId, command.executionHostId)));
   if (
     receipt.eventId !== event.id ||
     receipt.streamId !== stream?.streamId ||
@@ -179,7 +177,6 @@ export async function prepareWorkspaceEvidence(
     workspaceEvidenceDigest(receipt.target) !==
       workspaceEvidenceDigest(payload.target) ||
     receipt.requestSha256 !== payload.requestSha256 ||
-    receipt.requestSha256 !== expectedDigest ||
     receipt.outcomeSha256 !== payload.outcomeSha256 ||
     receipt.outcomeSha256 !==
       workspaceEvidenceDigest(workspaceTerminalOutcome(receipt)) ||
@@ -206,21 +203,22 @@ async function applyRetainedWorkspaceReceipt(
 ): Promise<void> {
   const { owner, target } = receipt;
   const request = retainedWorkspaceOperationRequest(command, owner.hostKey);
-  const [workspace] = await tx.select({ id: workspaces.id }).from(workspaces).where(and(
-    eq(workspaces.runId, event.runId), eq(workspaces.ownershipKind, "host_owned"),
-    eq(workspaces.executionHostId, command.executionHostId), eq(workspaces.executionWorkspaceId, target.handle),
-    eq(workspaces.workspaceGeneration, target.generation), isNull(workspaces.removedAt),
-    or(
-      and(eq(workspaces.promotionState, "claiming"), eq(workspaces.promotionAttemptId, owner.claimId)),
-      and(eq(workspaces.lifecycleOperationState, "claiming"), eq(workspaces.lifecycleOperationAttemptId, owner.claimId)),
-    ),
-  ));
+  const [workspace] = await tx
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(retainedClaimPredicate(command));
   if (!workspace || command.executionHostId !== event.executionHostId ||
     workspaceEvidenceDigest(request.owner) !== workspaceEvidenceDigest(owner))
     throw inconsistent();
 
   if (receipt.phase === "rejected") {
-    await markFailed(tx, command.id, null, { ...receipt.refusal, eventId: event.id });
+    await markFailed(
+      tx,
+      command.id,
+      null,
+      { ...receipt.refusal, eventId: event.id },
+      { transportState: "acknowledged" },
+    );
     if (receipt.operationId === "stageCSync" && !command.payload.resolver)
       await settleAddressedSyncAttempt(tx, workspace.id, receipt);
 
@@ -270,13 +268,16 @@ async function applyRetainedWorkspaceReceipt(
         publication.priorTarget !== publish.priorTarget ||
         publication.observedTarget !== head)))
       throw inconsistent();
-  } else if (receipt.operationId === "stageCPreserve") {
-    if (receipt.result.generation !== target.generation || receipt.result.dispositionId !== command.id)
+  } else {
+    if (!("quiescenceId" in request.payload) || receipt.result.generation !== target.generation ||
+        receipt.result.handle !== target.handle || receipt.result.fence !== owner.fence || receipt.result.claimId !== owner.claimId ||
+        receipt.result.disposition !== request.payload.disposition || receipt.result.quiescenceId !== request.payload.quiescenceId)
       throw inconsistent();
-  } else if (!("dispositionId" in request.payload) ||
-    receipt.result.generation !== target.generation || receipt.result.handle !== target.handle ||
-    receipt.result.dispositionId !== request.payload.dispositionId)
-    throw inconsistent();
+    if (receipt.operationId === "stageCPreserve") {
+      if (receipt.result.dispositionId !== command.id) throw inconsistent();
+    } else if (!("dispositionId" in request.payload) || receipt.result.dispositionId !== request.payload.dispositionId ||
+        receipt.result.proof !== request.payload.proof) throw inconsistent();
+  }
   const transition = await markSucceeded(tx, command.id, null, {
     ...result, eventId: event.id, outcomeSha256: receipt.outcomeSha256,
   });
@@ -348,8 +349,7 @@ export async function applyWorkspaceEvidence(
     .for("update");
   if (
     !run ||
-    (isPreparation && run.status !== "Pending") ||
-    (receipt.owner.kind === "assignment" && run.executionAssignmentId !== receipt.owner.assignmentId)
+    (!isPreparation && receipt.owner.kind === "assignment" && run.executionAssignmentId !== receipt.owner.assignmentId)
   )
     return;
   const [command] = await tx
@@ -375,20 +375,224 @@ export async function applyWorkspaceEvidence(
     .where(eq(executionAssignments.id, receipt.owner.assignmentId))
     .for("update");
   if (
-    (!assignment || (assignment.state !== "active" && (
-      assignment.state !== "released" ||
-      (receipt.operationId !== "stageCRunWorkload" && receipt.operationId !== "stageCCancelWorkload")
-    ))) ||
+    !assignment ||
+    (!isPreparation &&
+      assignment.state !== "active" &&
+      (assignment.state !== "released" ||
+        (receipt.operationId !== "stageCRunWorkload" &&
+          receipt.operationId !== "stageCCancelWorkload" &&
+          !(
+            (receipt.operationId === "stageCRestore" ||
+              receipt.operationId === "stageCCheckpoint") &&
+            command.payload.recovery
+          )))) ||
+    assignment.runId !== run.id ||
+    assignment.id !== command.executionAssignmentId ||
     assignment.epoch !== receipt.owner.assignmentEpoch ||
-    assignment.executionHostId !== event.executionHostId
+    assignment.epoch !== command.assignmentEpoch ||
+    assignment.executionHostId !== event.executionHostId ||
+    assignment.executionHostId !== command.executionHostId
   )
     return;
 
+  if (
+    (receipt.operationId === "stageCRestore" ||
+      receipt.operationId === "stageCCheckpoint") &&
+    command.payload.recovery !== undefined
+  ) {
+    if (!run.projectId) throw inconsistent();
+    const [workspace] = await tx
+      .select({
+        claim: workspaces.gitRecoveryClaim,
+        fence: workspaces.retainedFence,
+        generation: workspaces.workspaceGeneration,
+      })
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.runId, run.id),
+          eq(workspaces.projectId, run.projectId),
+          eq(workspaces.ownershipKind, "host_owned"),
+          eq(workspaces.executionHostId, assignment.executionHostId),
+          eq(workspaces.executionWorkspaceId, command.targetSessionId),
+          isNull(workspaces.removedAt),
+          isNull(workspaces.archivedAt),
+        ),
+      )
+      .for("update");
+    const claim = workspace?.claim;
+    if (
+      !claim ||
+      claim.commandId !== command.id ||
+      claim.recovery.fence !== workspace.fence ||
+      workspace.generation !== command.payload.generation ||
+      command.targetSessionId !== assignment.executionWorkspaceId ||
+      workspaceEvidenceDigest(claim.recovery) !==
+        workspaceEvidenceDigest(command.payload.recovery)
+    )
+      return;
+    const recovery = claim.recovery;
+    if (
+      (recovery.action === "gate_chat_baseline" ||
+        recovery.action === "gate_chat_rollback") &&
+      (receipt.operationId !==
+        (recovery.action === "gate_chat_baseline"
+          ? "stageCCheckpoint"
+          : "stageCRestore") ||
+        (receipt.phase === "completed" &&
+          (receipt.result.checkpointId !== recovery.checkpointId ||
+            receipt.result.tree !== recovery.expectedTree)))
+    )
+      throw inconsistent();
+    if (
+      recovery.action === "dirty_resolution" &&
+      receipt.phase !== "indeterminate"
+    ) {
+      if (
+        receipt.operationId !== "stageCCheckpoint" ||
+        command.id !== recovery.checkpointId
+      )
+        throw inconsistent();
+      if (receipt.phase === "completed") {
+        const { result } = receipt;
+        if (
+          !result.baseTree ||
+          result.tree !== recovery.expectedTree ||
+          result.resultingTree !==
+            (recovery.choice === "discard" ? result.baseTree : result.tree)
+        )
+          throw inconsistent();
+        const [saved] = await tx
+          .update(hitlRequests)
+          .set({ dirtyResolution: recovery.choice })
+          .where(
+            and(
+              eq(hitlRequests.id, recovery.claimId),
+              eq(hitlRequests.runId, run.id),
+              eq(hitlRequests.kind, "human"),
+              isNull(hitlRequests.respondedAt),
+              isNull(hitlRequests.response),
+              isNull(hitlRequests.dirtyResolution),
+            ),
+          )
+          .returning({ id: hitlRequests.id });
+        if (!saved) throw inconsistent();
+      }
+      await tx
+        .update(workspaces)
+        .set({ gitRecoveryClaim: null })
+        .where(eq(workspaces.runId, run.id));
+    }
+    if (
+      recovery.action === "restart" &&
+      receipt.operationId === "stageCRestore" &&
+      receipt.phase === "rejected"
+    ) {
+      await tx
+        .update(workspaces)
+        .set({ gitRecoveryClaim: null })
+        .where(eq(workspaces.runId, run.id));
+    }
+    // This records the host fact. New attempts must independently reauthorize.
+  }
+
+  // A verified terminal receipt resolves even a lost delivery ACK. Leaving
+  // reconciliation_required here would hold the original slot indefinitely.
+  if (isPreparation && (receipt.phase === "completed" || receipt.phase === "rejected")) {
+    if (command.attempts < 1 || (command.state !== "accepted" && command.state !== "delivering"))
+      throw inconsistent();
+    if (command.transportState !== "acknowledged")
+      await casTransition(tx, command.id, [command.state], command.attempts, {
+        transportState: "acknowledged", nextAttemptAt: null,
+      });
+  }
+  const historical = run.executionAssignmentId !== assignment.id || assignment.state !== "active";
+  const cleanupOnly = isPreparation && (historical || !!assignment.addressedStopRequestedAt || run.status !== "Pending");
   if (receipt.phase === "rejected") {
-    await markFailed(tx, command.id, null, {
-      ...receipt.refusal,
-      eventId: event.id,
-    });
+    await markFailed(
+      tx,
+      command.id,
+      null,
+      {
+        ...receipt.refusal,
+        eventId: event.id,
+      },
+      { transportState: "acknowledged" },
+    );
+    if (cleanupOnly || assignment.addressedStopRequestedAt) return;
+    const isPendingScratchPrepFailure =
+      assignment.addressedStopRequestedAt === null &&
+      run.runKind === "scratch" &&
+      run.status === "Pending" &&
+      (isPreparation ||
+        (receipt.operationId === "stageCRunWorkload" &&
+          (command.payload.workload === "setup" ||
+            command.payload.workload === "requirementProbe")));
+    if (isPendingScratchPrepFailure) {
+      const occurredAt = new Date(event.occurredAt);
+      const reason = "workspace_preparation_refused";
+      if (await canSettlePendingScratchInline(tx, run.id, assignment.id)) {
+        await tx
+          .update(runs)
+          .set({ status: "Failed", endedAt: occurredAt })
+          .where(eq(runs.id, run.id));
+        await tx
+          .update(scratchRuns)
+          .set({
+            dialogStatus: "Crashed",
+            preCreateStage: "blocked",
+            preCreateLeaseToken: null,
+            preCreateLeaseExpiresAt: null,
+            preCreateNextAttemptAt: null,
+            errorCode: "PRECONDITION",
+            errorMessage: reason,
+            errorMetadata: { reason, stage: "pending_workspace" },
+            updatedAt: occurredAt,
+          })
+          .where(eq(scratchRuns.runId, run.id));
+        await closeOpenScratchPermissions(tx, run.id, occurredAt);
+        await abandonActiveScratchCapturesInTx(tx, run.id, reason, occurredAt);
+        await releaseAssignmentForRun(tx, run.id, reason);
+        if (run.projectId) {
+          await emitWebhookEvent({
+            db: tx,
+            type: "run.failed",
+            projectId: run.projectId,
+            runId: run.id,
+            data: { errorCode: "PRECONDITION" },
+          });
+          await emitDomainEvent({
+            db: tx,
+            kind: "run.failed",
+            ...runDomainEventScope(run),
+            runId: run.id,
+            taskId: run.taskId,
+            actor: { type: "system", id: null },
+            parentRunId: run.parentRunId,
+            cause: {
+              code: "PRECONDITION",
+              reason,
+              source: "reconcile",
+            },
+            payload: {
+              runId: run.id,
+              taskId: run.taskId,
+              flowId: run.flowId,
+              runKind: run.runKind,
+              reason: "PRECONDITION",
+            },
+          });
+        }
+      } else {
+        await tx
+          .update(scratchRuns)
+          .set({
+            preCreateNextAttemptAt: sql`clock_timestamp()`,
+            updatedAt: occurredAt,
+          })
+          .where(eq(scratchRuns.runId, run.id));
+      }
+    }
     return;
   }
   if (receipt.phase === "indeterminate") {
@@ -411,7 +615,12 @@ export async function applyWorkspaceEvidence(
     if (!workspace || target.handle !== assignment.executionWorkspaceId || result.generation !== target.generation ||
         result.checkpointId !== (receipt.operationId === "stageCCheckpoint" ? command.id : command.payload.checkpointId))
       throw inconsistent();
-    if (receipt.operationId === "stageCCheckpoint" && result.resultingTree !== undefined) throw inconsistent();
+    if (
+      receipt.operationId === "stageCCheckpoint" &&
+      result.resultingTree !== undefined &&
+      !dirtyRecoverySchema.safeParse(command.payload.recovery).success
+    )
+      throw inconsistent();
     if (receipt.operationId === "stageCRestore") {
       const [original] = await tx.select({ result: executionCommands.result }).from(executionCommands)
         .where(and(eq(executionCommands.id, result.checkpointId), eq(executionCommands.kind, "workspace.checkpoint"),
@@ -422,11 +631,15 @@ export async function applyWorkspaceEvidence(
       if (original?.result?.tree !== result.tree || original.result.generation !== target.generation ||
           original.result.baseTree !== result.baseTree ||
           (fresh !== (result.resultingTree !== undefined)) ||
-          (fresh && result.baseTree !== undefined && result.resultingTree !== result.baseTree))
+          (fresh && result.resultingTree !== result.baseTree))
         throw inconsistent();
     }
     const transition = await markSucceeded(tx, command.id, null, { ...result, eventId: event.id, outcomeSha256: receipt.outcomeSha256 });
     if (!transition.changed) throw inconsistent();
+    gitLog.debug({
+      runId: run.id, commandId: command.id, operation: receipt.operationId, generation: target.generation,
+      checkpointId: result.checkpointId, treeVerified: true,
+    }, "verified Git receipt against the workspace owner");
 
     return;
   }
@@ -458,6 +671,7 @@ export async function applyWorkspaceEvidence(
     });
     if (!transition.changed) throw inconsistent();
     if (
+      assignment.addressedStopRequestedAt === null &&
       receipt.operationId === "stageCRunWorkload" &&
       (command.payload.workload === "requirementProbe" || command.payload.workload === "setup") &&
       run.status === "Pending" &&
@@ -468,10 +682,42 @@ export async function applyWorkspaceEvidence(
       const reason = command.payload.workload === "setup"
         ? "workspace_setup_failed"
         : "workspace_requirement_failed";
+      const occurredAt = new Date(event.occurredAt);
+      if (
+        run.runKind === "scratch" &&
+        !(await canSettlePendingScratchInline(tx, run.id, assignment.id))
+      ) {
+        await tx
+          .update(scratchRuns)
+          .set({
+            preCreateNextAttemptAt: sql`clock_timestamp()`,
+            updatedAt: occurredAt,
+          })
+          .where(eq(scratchRuns.runId, run.id));
+        return;
+      }
       await tx
         .update(runs)
-        .set({ status: "Failed", endedAt: new Date(event.occurredAt) })
+        .set({ status: "Failed", endedAt: occurredAt })
         .where(eq(runs.id, run.id));
+      if (run.runKind === "scratch") {
+        await tx
+          .update(scratchRuns)
+          .set({
+            dialogStatus: "Crashed",
+            preCreateStage: "blocked",
+            preCreateLeaseToken: null,
+            preCreateLeaseExpiresAt: null,
+            preCreateNextAttemptAt: null,
+            errorCode: "PRECONDITION",
+            errorMessage: reason,
+            errorMetadata: { reason, stage: "pending_workspace" },
+            updatedAt: occurredAt,
+          })
+          .where(eq(scratchRuns.runId, run.id));
+        await closeOpenScratchPermissions(tx, run.id, occurredAt);
+        await abandonActiveScratchCapturesInTx(tx, run.id, reason, occurredAt);
+      }
       await releaseAssignmentForRun(tx, run.id, reason);
       await emitWebhookEvent({
         db: tx,
@@ -518,6 +764,21 @@ export async function applyWorkspaceEvidence(
       result.manifestDigest !== request.payload.manifestDigest
     )
       throw inconsistent();
+    if (cleanupOnly) {
+      const [owner] = await tx.select({ id: workspaces.id }).from(workspaces).where(and(
+        eq(workspaces.runId, run.id), eq(workspaces.executionHostId, assignment.executionHostId),
+        eq(workspaces.preparationAssignmentId, assignment.id), eq(workspaces.workspaceGeneration, result.generation),
+        isNull(workspaces.removedAt),
+      )).for("update");
+      if (!owner || receipt.target.generation !== result.generation || command.targetSessionId !== receipt.target.handle)
+        throw inconsistent();
+      await markSucceeded(tx, command.id, null, {
+        ...result, cleanupOnly: true, eventId: event.id, outcomeSha256: receipt.outcomeSha256,
+      });
+      gitLog.info({ runId: run.id, assignmentId: assignment.id, commandId: command.id, generation: result.generation },
+        "stopped-materialization-settled");
+      return;
+    }
     const [applied] = await tx
       .update(workspaces)
       .set({ workspaceMaterializationGeneration: result.inputGeneration })
@@ -540,6 +801,37 @@ export async function applyWorkspaceEvidence(
       outcomeSha256: receipt.outcomeSha256,
     });
     if (!transition.changed) throw inconsistent();
+    if (
+      assignment.addressedStopRequestedAt === null &&
+      run.runKind === "scratch" &&
+      run.status === "Pending"
+    ) {
+      const [pendingCapture] = await tx
+        .select({ id: scratchTurnInputCaptures.id })
+        .from(scratchTurnInputCaptures)
+        .where(
+          and(
+            eq(scratchTurnInputCaptures.runId, run.id),
+            eq(scratchTurnInputCaptures.turnScopeKey, "launch"),
+            inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
+          ),
+        )
+        .limit(1);
+      const nextStage = pendingCapture ? "pending_inputs" : "ready_for_create";
+      await tx
+        .update(scratchRuns)
+        .set({
+          preCreateStage: nextStage,
+          preCreateNextAttemptAt: sql`clock_timestamp()`,
+          updatedAt: sql`clock_timestamp()`,
+        })
+        .where(
+          and(
+            eq(scratchRuns.runId, run.id),
+            eq(scratchRuns.preCreateStage, "pending_workspace"),
+          ),
+        );
+    }
     return;
   }
 
@@ -576,14 +868,22 @@ export async function applyWorkspaceEvidence(
     (candidate.rootWorkspaceId !== null) !== (payload.mode === "sharedWorktree")
   )
     throw inconsistent();
-  if (candidate.rootWorkspaceId === null)
+  const originalOwner = run.executionAssignmentId === assignment.id && assignment.state !== "superseded";
+  if (cleanupOnly)
+    gitLog.info({
+      runId: run.id, assignmentId: assignment.id, commandId: command.id, generation: result.workspace.generation,
+      originalOwner, shared: candidate.rootWorkspaceId !== null,
+    }, "late-workspace-preparation-retained-for-cleanup");
+  if (originalOwner && candidate.rootWorkspaceId === null)
     await tx
       .update(workspaces)
       .set({ executionWorkspaceId: result.workspace.handle })
       .where(eq(workspaces.id, candidate.id));
+  if (assignment.executionWorkspaceId && assignment.executionWorkspaceId !== result.workspace.handle) throw inconsistent();
   await setAssignmentWorkspace(tx, assignment.id, result.workspace.handle);
   const transition = await markSucceeded(tx, command.id, null, {
     ...result,
+    ...(cleanupOnly ? { cleanupOnly: true } : {}),
     eventId: event.id,
     outcomeSha256: receipt.outcomeSha256,
   });

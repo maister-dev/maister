@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { TaskLaunchRequest } from "@/lib/tasks/launch-schema";
@@ -7,6 +8,7 @@ import type {
   ProjectAgentRetryRecipe,
   ProjectSpecialistReplacement,
   AgentRetryStrategy,
+  HostPreparationSource,
 } from "@/lib/agents/retry-types";
 import type { LoadedAgentContext } from "@/lib/agents/launch";
 import type { AgentTriggerSource } from "@/lib/agents/launch";
@@ -15,6 +17,12 @@ import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import pino from "pino";
 
+import {
+  interactiveProjectPlacementPolicy,
+  readyInteractiveProjectRunnerIds,
+} from "@/lib/execution-host/project-placement";
+import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
+import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
 import { prepareProjectSpecialistReplacement } from "./project-specialist-retry";
 import { buildOperationalContract } from "./launch-contract";
 import { retainedProjectAgentProfile } from "./project-instance-profile";
@@ -26,6 +34,7 @@ import {
   retryRefusal,
   retryDigest,
   retryStrategySafetyReason,
+  deliveryRetryEvidence,
   qualificationTaskRetryReason,
   assertQualificationRetryAuthority,
 } from "@/lib/agents/retry-guards";
@@ -100,6 +109,7 @@ export type RetryPreparation = {
   legacyContextDigest: string;
   qualificationSha: string | null;
   replacement?: ProjectSpecialistReplacement;
+  deliveryPreparation?: HostPreparationSource;
 };
 
 export async function prepareAgentRetry(
@@ -203,6 +213,11 @@ export async function prepareAgentRetry(
     reason = "retry_context_changed";
 
   if (context.effective.parsed.flow) reason = "retry_source_unsupported";
+  const evidence = reason ? {} : await deliveryRetryEvidence(db, source);
+  if (evidence.reason) reason = evidence.reason;
+  const delivery = evidence.preparation
+    ? { deliveryPreparation: evidence.preparation }
+    : {};
   const [task] = source.taskId
     ? await db
         .select()
@@ -234,7 +249,7 @@ export async function prepareAgentRetry(
     );
 
     qualificationSha = await resolveBaseCommit({
-      projectRepoPath: context.project.repoPath,
+      projectRepoPath: requireLocalProjectPath(context.project.repoPath, "agents/retry-preparation"),
       baseRef: qualificationInput.target,
     });
     const qualificationReason = await qualificationTaskRetryReason(db, {
@@ -264,6 +279,34 @@ export async function prepareAgentRetry(
     source.agentWorkspace
       ? source.agentWorkspace
       : context.effective.parsed.workspace;
+  const allowAutoPlacement =
+    !source.parentRunId &&
+    Boolean(context.project.executionHostAutoPlacement) &&
+    (Boolean(source.taskId) || source.triggerSource === "manual");
+  const placement =
+    source.agentKind === "code_delivery"
+      ? await interactiveProjectPlacementPolicy(db, {
+          ...context.project,
+          executionHostAutoPlacement: allowAutoPlacement,
+        })
+      : null;
+  const ready = placement
+    ? await readyInteractiveProjectRunnerIds(
+        db,
+        source.projectId,
+        await launchSourceHostIds(db, source.projectId, placement),
+        catalog.map((runner) => runner.id),
+        placement,
+      )
+    : source.agentKind === "code_delivery" &&
+        context.project.sourceKind === "remote"
+      ? new Set<string>()
+      : null;
+  const candidates = catalog
+    .map(runnerCatalogEntry)
+    .map((runner) =>
+      ready ? { ...runner, ready: ready.has(runner.id) } : runner,
+    );
   const resolutions = new Map<string, RunnerResolution>();
   const runners: RetryRunnerOption[] = catalog.map((runner) => {
     try {
@@ -276,7 +319,7 @@ export async function prepareAgentRetry(
         },
         project: {},
         platform: { defaultRunnerId: runner.id },
-        runners: catalog.map(runnerCatalogEntry),
+        runners: candidates,
       });
 
       if (
@@ -319,6 +362,7 @@ export async function prepareAgentRetry(
         context,
         undefined,
         previewWorkspace,
+        candidates,
       );
 
       selectedRunnerId = currentRunner.runnerId;
@@ -362,6 +406,10 @@ export async function prepareAgentRetry(
         retryDigest(resolveAgentContextExecutionPolicy(context)))
   )
     reason = "retry_context_changed";
+  // Specialist replacements are operational. Their local preparation cannot
+  // adopt an addressed checkout, even for projects with a local mirror.
+  if (replacement?.witness.readOnly?.preparation || replacement?.witness.worktree?.preparation)
+    reason = "retry_source_unsupported";
   if (replacement?.witness.readOnly && !reason) {
     const { repoPath } = context.project;
     const { commit, repositorySha256 } = replacement.witness.readOnly;
@@ -403,6 +451,7 @@ export async function prepareAgentRetry(
   const legacyContextDigest = retryDigest(contextValues);
   const contextDigest = retryDigest({
     ...contextValues,
+    ...delivery,
     ...(source.projectAgentProfile
       ? { projectAgentProfile: source.projectAgentProfile }
       : {}),
@@ -466,6 +515,7 @@ export async function prepareAgentRetry(
     legacyContextDigest,
     qualificationSha,
     ...(replacement ? { replacement: replacement.witness } : {}),
+    ...delivery,
     options: {
       eligible: reason === null,
       reason,
@@ -490,14 +540,30 @@ export async function retryRecipeFor(
   runnerId: string,
 ): Promise<ProjectAgentRetryRecipe> {
   const { source, context } = preparation;
+  const preview = preparation.resolutions.get(runnerId);
+  const allowAutoPlacement =
+    !source.parentRunId &&
+    Boolean(context.project.executionHostAutoPlacement) &&
+    (Boolean(source.taskId) || source.triggerSource === "manual");
+  const addressed =
+    source.agentKind === "code_delivery" &&
+    (await interactiveProjectPlacementPolicy(db, {
+      ...context.project,
+      executionHostAutoPlacement: allowAutoPlacement,
+    }));
   const resolution = await resolveRunnerForAgent(
     db,
     context,
     runnerId,
     context.effective.parsed.workspace,
+    addressed ? await loadAddressedRunnerCatalog(db) : undefined,
   );
 
-  if (!preparation.resolutions.has(runnerId))
+  if (
+    !preview ||
+    retryDigest(preview.runnerSnapshot) !==
+      retryDigest(resolution.runnerSnapshot)
+  )
     throw retryRefusal("retry_runner_unavailable");
 
   return {
@@ -516,6 +582,9 @@ export async function retryRecipeFor(
       : {}),
     strategy: preparation.options.strategy,
     qualificationSha: preparation.qualificationSha,
+    ...(preparation.deliveryPreparation
+      ? { deliveryPreparation: preparation.deliveryPreparation }
+      : {}),
     ...(preparation.replacement
       ? { replacement: preparation.replacement }
       : {}),

@@ -18,6 +18,29 @@ function asObject(value: unknown): Payload {
     : {};
 }
 
+function recoveryFields(payload: Record<string, unknown>) {
+  if (payload.recovery === undefined) return {};
+  return {
+    recovery: pickScalars(asObject(payload.recovery), [
+      "variant",
+      "action",
+      "actorId",
+      "claimId",
+      "fence",
+      "runId",
+      "assignmentId",
+      "assignmentEpoch",
+      "hostId",
+      "storeId",
+      "checkpointId",
+      "expectedTree",
+      "choice",
+      "expectedHead",
+      "indexDigest",
+    ]),
+  };
+}
+
 function pickScalars(payload: Payload, keys: readonly string[]): Payload {
   const out: Payload = {};
 
@@ -64,14 +87,31 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
     ...(payload.templateContext === undefined ? {} : {
       templateContext: pickScalars(asObject(payload.templateContext), ["objectId", "sha256"]),
     }),
+    ...(Array.isArray(payload.artifactKeys) ? {
+      artifactKeys: payload.artifactKeys.filter((key) => typeof key === "string" && /^[0-9a-f]{64}$/u.test(key)),
+    } : {}),
     ...(Array.isArray(payload.answerFiles) ? {
       answerFiles: payload.answerFiles.map((file) => pickScalars(asObject(file), ["alias", "objectId", "sha256"])),
     } : {}),
   }),
-  "workspace.cancel": (payload) => pickScalars(payload, ["generation", "targetCommandId"]),
-  "workspace.checkpoint": (payload) => pickScalars(payload, ["generation"]),
-  "workspace.restore": (payload) => pickScalars(payload, ["generation", "checkpointId", "policy"]),
-  "workspace.preserve": (payload) => pickScalars(payload, ["generation", "claimId", "fence", "disposition", "quiescenceId"]),
+  "workspace.cancel": (payload) =>
+    pickScalars(payload, ["generation", "targetCommandId"]),
+  "workspace.checkpoint": (payload) => ({
+    ...pickScalars(payload, ["generation"]),
+    ...recoveryFields(payload),
+  }),
+  "workspace.restore": (payload) => ({
+    ...pickScalars(payload, ["generation", "checkpointId", "policy"]),
+    ...recoveryFields(payload),
+  }),
+  "workspace.preserve": (payload) =>
+    pickScalars(payload, [
+      "generation",
+      "claimId",
+      "fence",
+      "disposition",
+      "quiescenceId",
+    ]),
   "workspace.sync": (payload) => ({
     ...pickScalars(payload, ["generation", "claimId", "fence", "strategy", "onConflict", "resolverProbeId"]),
     expected: pickScalars(asObject(payload.expected), ["head", "remoteId", "targetRef", "priorTarget"]),
@@ -89,7 +129,15 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
     const expected = asObject(payload.expected);
 
     return {
-      ...pickScalars(payload, ["generation", "claimId", "fence", "publication", "integration"]),
+      ...pickScalars(payload, [
+        "generation",
+        "claimId",
+        "fence",
+        "publication",
+        "integration",
+        "reviewDigest",
+        "grantRevision",
+      ]),
       expected: {
         ...pickScalars(expected, ["head", "remoteId", "targetRef", "priorTarget"]),
         ...(expected.priorTarget === null ? { priorTarget: null } : {}),
@@ -118,7 +166,7 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
     contextMountCount: countOf(p.contextMounts),
   }),
   "workspace.release": (payload) => typeof payload.claimId === "string"
-    ? pickScalars(payload, ["generation", "claimId", "fence", "dispositionId", "quiescenceId"])
+    ? pickScalars(payload, ["generation", "claimId", "fence", "dispositionId", "quiescenceId", "disposition", "proof"])
     : {},
   "workspace.publication": (payload) =>
     pickScalars(payload, [

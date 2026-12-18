@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type {
@@ -8,9 +9,11 @@ import type {
 import path from "node:path";
 import { lstat } from "node:fs/promises";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import pino from "pino";
 
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import { contextMountEnabled } from "@/lib/instance-config";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -57,6 +60,22 @@ export function contextMountPath(
   );
 }
 
+export async function assertLocalContextSources(
+  db: Pick<ExecutionDb, "select">,
+  declarations: readonly ContextRepoDecl[] | null | undefined,
+): Promise<void> {
+  if (!declarations?.length || !contextMountEnabled()) return;
+  const slugs = [...new Set(declarations.map(({ project }) => project))];
+  const siblings = await db
+    .select({ repoPath: schemaModule.projects.repoPath })
+    .from(schemaModule.projects)
+    .where(and(inArray(schemaModule.projects.slug, slugs), isNull(schemaModule.projects.archivedAt)));
+
+  for (const sibling of siblings) {
+    requireLocalProjectPath(sibling.repoPath, "context-mounts/admission");
+  }
+}
+
 // Resolve each declared slug to a live project + a concrete committish. Refuses
 // rather than degrading: a mount the agent silently did not get is worse than a
 // launch that says why. No auto-fetch (the ADR-090 v1 rule) — the ref must
@@ -86,7 +105,7 @@ export async function resolveContextMounts(input: {
       )) as Array<{
       id: string;
       slug: string;
-      repoPath: string;
+      repoPath: string | null;
       mainBranch: string | null;
     }>;
     const sibling = rows[0];
@@ -102,12 +121,13 @@ export async function resolveContextMounts(input: {
       );
     }
 
+    const repoPath = requireLocalProjectPath(sibling.repoPath, "context-mounts/service");
     const ref = decl.ref ?? sibling.mainBranch ?? "HEAD";
 
     let committish: string;
 
     try {
-      committish = await resolveRefSha(sibling.repoPath, ref);
+      committish = await resolveRefSha(repoPath, ref);
     } catch {
       log.warn(
         { runId: input.runId, siblingSlug: decl.project, ref },
@@ -122,7 +142,7 @@ export async function resolveContextMounts(input: {
     snapshot.push({
       projectId: sibling.id,
       slug: sibling.slug,
-      repoPath: sibling.repoPath,
+      repoPath,
       mountPath: contextMountPath(
         input.consumingProjectSlug,
         input.runId,

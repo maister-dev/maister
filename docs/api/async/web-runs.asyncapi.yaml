@@ -1,4 +1,6 @@
 asyncapi: 2.6.0
+x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
+x-remote-project-scope: "DeliveryState is replayed by the existing Run SSE cursor after projection. Recheck authorization on replay."
 info:
   title: MAIster Web — canonical per-run SSE
   version: "1.0.0"
@@ -13,7 +15,9 @@ info:
     payload. Host payloads, prompts, content, credentials, environment values,
     and filesystem paths are never forwarded to the browser. Transcript, cost,
     lifecycle, and artifact content are read from their manager-owned projections
-    or authorized runtime-object routes.
+    or authorized runtime-object routes. A workspace.run event can signal
+    sealed declared files. Read validity from the attempt's artifact projection.
+    Replay never exposes the declaration paths or sealed object bytes.
 
     `session.stream_ready` and `session.stream_timeout` are synthetic web-tier
     messages. They have no SSE `id` and never advance a durable replay cursor.
@@ -46,6 +50,35 @@ servers:
 x-adr-237-designed-media: An existing HITL wake will prompt a fresh authorized projection. The transcript and decision-history readers omit protected media IDs and labels. Staging changes stay in the authorized draft route.
 
 channels:
+  /api/scratch-runs:
+    bindings:
+      http:
+        type: response
+        method: POST
+    subscribe:
+      operationId: subscribeScratchLaunchStream
+      summary: Implemented (ADR-245) — staged Scratch Run launch SSE response
+      description: |
+        Emitted on `POST /api/scratch-runs` (`text/event-stream`, no SSE `id:`)
+        once request validation and pre-stream authorization pass.
+        Only failures before the stream opens return HTTP JSON errors. On the
+        addressed branch `precondition` emits after `reserveAddressedScratch()`
+        commits so addressed commit rejections return HTTP JSON status codes;
+        on the local branch it emits before `addWorktree`.
+        Later failures use an error frame even when the Run has not committed.
+        On an identical `requestId` or `launchKey` replay hit, emits a single
+        terminal `scratch.launch_result` frame with the authorized existing Run.
+        Once `persistScratchRun` commits durable ownership, `req.signal` is
+        detached so a browser disconnect cannot cancel or crash accepted work;
+        clients reconnect via `GET /api/runs/{runId}/stream`.
+        Error frames emit only sanitized allowlisted `reason` values (never raw
+        filenames, host paths, hashes, or raw `err.message`).
+      message:
+        oneOf:
+          - $ref: "#/components/messages/ScratchLaunchProgress"
+          - $ref: "#/components/messages/ScratchLaunchResult"
+          - $ref: "#/components/messages/ScratchLaunchError"
+
   /api/runs/{runId}/stream:
     parameters:
       runId:
@@ -237,6 +270,25 @@ components:
       contentType: application/json
       payload:
         $ref: "#/components/schemas/SessionStreamTimeoutEvent"
+    ScratchLaunchProgress:
+      name: scratch.launch_progress
+      title: Staged Scratch launch progress notification
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/ScratchLaunchProgressEvent"
+    ScratchLaunchResult:
+      name: scratch.launch_result
+      title: Terminal Scratch launch acceptance result
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/ScratchLaunchResultEvent"
+    ScratchLaunchError:
+      name: scratch.launch_error
+      title: Sanitized post-open Scratch launch error frame
+      summary: AsyncAPI message name is `scratch.launch_error`; the serialized JSON SSE frame sets `type` to `"error"`.
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/ScratchLaunchErrorEvent"
   schemas:
     ContextSnapshotEvent:
       type: object
@@ -466,6 +518,102 @@ components:
       example:
         type: session.stream_timeout
         reason: no canonical events within keepalive window
+    ScratchLaunchProgressEvent:
+      x-implementation-status: Implemented
+      type: object
+      additionalProperties: false
+      required: [type, stage]
+      properties:
+        type:
+          type: string
+          const: scratch.launch_progress
+        stage:
+          type: string
+          enum:
+            - precondition
+            - worktree_created
+            - materializing
+            - spawning
+            - session_ready
+            - workspace_preparing
+        runId:
+          type: string
+          format: uuid
+        dialogUrl:
+          type: string
+          pattern: '^/scratch-runs/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+        adapter:
+          type: string
+          enum: [claude, codex, gemini, opencode, mimo, agy]
+      description: |
+        On project Scratch launches the first committed frame includes the Run
+        and its dialog URL. Addressed launches emit workspace_preparing and
+        return Pending. Local launches emit spawning, followed by session_ready
+        only after the create acknowledgement. Later publication and scheduler
+        stages are durable Run state.
+      if:
+        properties:
+          stage:
+            enum: [workspace_preparing, spawning, session_ready]
+      then:
+        required: [runId, dialogUrl]
+      else:
+        not:
+          anyOf:
+            - required: [runId]
+            - required: [dialogUrl]
+    ScratchLaunchResultEvent:
+      x-implementation-status: Implemented
+      type: object
+      additionalProperties: false
+      required: [type, result]
+      properties:
+        type:
+          type: string
+          const: scratch.launch_result
+        result:
+          type: object
+          additionalProperties: true
+          description: Authorized ScratchRunResponse DTO (no raw host paths or secret fields).
+    ScratchLaunchErrorEvent:
+      x-implementation-status: Implemented
+      description: |
+        Wire payload for the `scratch.launch_error` AsyncAPI message. Note that
+        while the message `name` is `scratch.launch_error`, the serialized SSE
+        `data:` JSON object carries `type: "error"` (per
+        `formatScratchLaunchErrorFrame`).
+      type: object
+      additionalProperties: false
+      required: [type, code, message, retryable]
+      properties:
+        type:
+          type: string
+          const: error
+        code:
+          type: string
+          enum: [CONFIG, PRECONDITION, CONFLICT, UNAUTHORIZED, NOT_FOUND, EXECUTOR_UNAVAILABLE, INTERNAL]
+        message:
+          type: string
+          maxLength: 512
+          description: Sanitized message free of raw filenames, host paths, hashes, or stack text.
+        reason:
+          type: string
+          enum:
+            - request_id_conflict
+            - launch_key_conflict
+            - linked_task_requires_project_visibility
+            - private_scratch_managed_branch
+            - workspace_protocol_unsupported
+            - runner_unqualified
+            - file_limit_exceeded
+            - invalid_file_reference
+            - transfer_interrupted
+            - pending_recovery
+            - unsafe_to_retry
+            - capacity_exhausted
+            - host_unavailable
+        retryable:
+          type: boolean
     RuntimeOutputReferenceV2:
       x-implementation-status: Designed
       type: object

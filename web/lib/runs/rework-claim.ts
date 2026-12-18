@@ -122,6 +122,8 @@ export type ReworkClaimEligibilityWorkspace = {
   archivedAt?: Date | null;
   worktreePath?: string | null;
   ownershipKind?: string | null;
+  workspaceHandle?: string | null;
+  workspaceGeneration?: number | null;
   claimBusy?: boolean;
 };
 
@@ -235,20 +237,21 @@ export function assertReworkClaimEligible(
     );
   }
 
-  // Allow-list per ADR-228 REQ-FC1: only legacy_path workspaces (or omitted in
-  // legacy unit fixtures) support local worktree rework claims.
+  const addressed = workspace.ownershipKind === "host_owned";
   if (
     workspace.ownershipKind != null &&
-    workspace.ownershipKind !== "legacy_path"
+    workspace.ownershipKind !== "legacy_path" &&
+    !(addressed && workspace.workspaceHandle && workspace.workspaceGeneration)
   ) {
     throw new MaisterError(
       "PRECONDITION",
-      "a host-owned workspace cannot be taken for local rework claim",
+      "The workspace lacks a verified checkout owner and generation",
       { details: { reason: "workspace_host_owned" } },
     );
   }
 
   if (
+    !addressed &&
     workspace.worktreePath !== undefined &&
     (workspace.worktreePath === null ||
       workspace.worktreePath.trim().length === 0)

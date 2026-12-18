@@ -80,4 +80,36 @@ describe("ProjectGitSettingsControl", () => {
     // The "project default" (null) option is always present.
     expect(html).toContain("projects.git.syncRunnerDefault");
   });
+
+  it("renders abbreviated commit, Refresh button, and ManagedRemotesControl for a healthy remote project without a disabled local Add remote button", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const html = render({
+      isRemoteProject: true,
+      remotesUnavailable: false,
+      remotes: [],
+      remoteCommit: sha,
+      savedOrigin: "git@example.test:team/repo.git",
+    });
+
+    expect(html).toContain('data-testid="remote-project-revision"');
+    expect(html).toContain(`title="${sha}"`);
+    expect(html).toContain(sha.slice(0, 12));
+    expect(html).toContain("projects.git.refresh");
+    expect(html).not.toContain("projects.git.retry");
+    expect(html).toContain('data-testid="managed-remotes-control"');
+  });
+
+  it("renders Retry when a remote project is unavailable", () => {
+    const html = render({
+      isRemoteProject: true,
+      remotesUnavailable: true,
+      remotes: [],
+      remoteCommit: null,
+      savedOrigin: "git@example.test:team/repo.git",
+    });
+
+    expect(html).toContain("projects.git.unavailable");
+    expect(html).toContain("projects.git.retry");
+    expect(html).toContain('data-testid="managed-remotes-control"');
+  });
 });

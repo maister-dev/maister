@@ -1,4 +1,8 @@
 import "server-only";
+import { projectNeedsDependencySetup } from "./project-setup-demand";
+import { reserveDependencySetups } from "./project-setup-authority";
+
+import { recordCaptureRejection } from "./workspace-retained-capture";
 
 import type {
   WorkspacePrepareInput,
@@ -18,7 +22,7 @@ import type { Db, ExecutionDbTransaction } from "./db";
 import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
 import type { WorkspaceInputFile } from "./workspace-inputs";
-import type { ExecutionHostRead } from "../../../runtime/execution-host-reads";
+import type { RetainedWorkspaceRead, WorkspaceRead } from "./workspace-read-authority";
 
 import { randomUUID } from "node:crypto";
 
@@ -26,18 +30,20 @@ import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { COMMAND_POLICY } from "./deliverer";
+import { GIT_OBJECT_ID as revisionPattern } from "../../../runtime/wait-head";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";
 import { issueCommand } from "./ledger";
 import { configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { encodeWorkspaceInputCapture } from "./workspace-input-capture";
 import { hostForAssignment } from "./resolver";
 import { lockCurrentSessionAssignment } from "./session-binding";
-import { WorkspaceEvidenceObjectSchema, WorkspaceStatusSchema } from "./workspace-prepare-schema";
+import { MAX_LOGICAL_OBJECT_BYTES } from "../../../runtime/object-integrity";
+import { WORKSPACE_MEDIA_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
+import { readWorkspaceEvidence } from "./workspace-evidence-content";
+import { bindWorkspaceRead } from "./workspace-read-authority";
 
 import { executionAssignments, runs, workspaceInputCaptures, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { applicationLifecycle } from "@/lib/server-lifecycle";
-import { supervisorErrorToMaister } from "@/lib/supervisor-client";
 
 const log = pino({ name: "workspace-capture", level: process.env.LOG_LEVEL ?? "info" });
 
@@ -129,22 +135,28 @@ export async function resolveAddressedWorkspaceRevision(
     });
   const ref = branch.startsWith("refs/heads/") ? branch : `refs/heads/${branch}`;
 
-  return source.resolveWorkspaceRevision(repositoryId, ref, pinnedCommit);
+  const observed = await source.resolveWorkspaceRevision(
+    repositoryId,
+    ref,
+    pinnedCommit,
+  );
+  if (
+    observed.repositoryId !== repositoryId ||
+    observed.ref !== ref ||
+    !revisionPattern.test(observed.commit) ||
+    observed.pinnedCommit !== pinnedCommit ||
+    (pinnedCommit !== undefined && !revisionPattern.test(pinnedCommit))
+  )
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "The supervisor did not verify the requested Git revision",
+    );
+  return observed;
 }
-
-type RetainedWorkspaceRead = Pick<
-  typeof workspaces.$inferSelect,
-  | "ownershipKind"
-  | "executionHostId"
-  | "executionWorkspaceId"
-  | "workspaceGeneration"
-  | "preparationAssignmentId"
-  | "removedAt"
->;
 
 type WorkspaceCaptureSource = RetainedWorkspaceRead & Pick<
   typeof workspaces.$inferSelect,
-  "id" | "runId" | "baseCommit" | "worktreePath" | "parentRepoPath"
+  "worktreePath" | "parentRepoPath"
 >;
 
 /** Same-host re-entry inherits the prepared handle. The preparation assignment stays historical. */
@@ -215,35 +227,16 @@ type RetainedWorkspaceTransport = Pick<
   | "getWorkspaceLog"
 >;
 
-function outboundWorkspaceReader(hostId: string): RetainedWorkspaceTransport {
-  async function read(request: ExecutionHostRead): Promise<unknown> {
-    const dispatch = applicationLifecycle()?.readExecutionHost;
-    if (!dispatch)
-      throw new MaisterError("EXECUTOR_UNAVAILABLE", "The execution host gateway is unavailable", {
-        details: { reason: "host_channel_unavailable", hostId },
-      });
-    const result = await dispatch(hostId, request);
-    if (result.status !== 200)
-      throw supervisorErrorToMaister(result.status, result.body, "ACP_PROTOCOL");
-    return result.body;
-  }
-  return {
-    async getWorkspaceStatus(handle, generation) {
-      return WorkspaceStatusSchema.parse(await read({
-        operation: "getWorkspaceStatus", arguments: [handle, generation],
-      }));
-    },
-    async getWorkspaceDiff(handle, query) {
-      return WorkspaceEvidenceObjectSchema.parse(await read({
-        operation: "getWorkspaceDiff", arguments: [handle, query],
-      }));
-    },
-    async getWorkspaceLog(handle, query) {
-      return WorkspaceEvidenceObjectSchema.parse(await read({
-        operation: "getWorkspaceLog", arguments: [handle, query],
-      }));
-    },
-  };
+async function readScopedWorkspace<T>(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  request: WorkspaceRead,
+  send: () => Promise<T>,
+): Promise<{ result: T; recheck: () => Promise<void> }> {
+  const scope = await bindWorkspaceRead(db, workspace, request);
+  const result = await send();
+  await scope.validate(result);
+  return { result, recheck: scope.recheck };
 }
 
 async function resolveAddressedWorkspaceRead(
@@ -274,11 +267,6 @@ async function resolveAddressedWorkspaceRead(
     },
     { transport },
   );
-  if (host.kind === "outbound") return {
-    handle: workspace.executionWorkspaceId,
-    generation: workspace.workspaceGeneration,
-    transport: outboundWorkspaceReader(host.id),
-  };
   if (!usesHostWorkspacePreparation(host))
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
@@ -313,7 +301,9 @@ export async function readAddressedWorkspaceStatus(
       { details: { reason: "workspace_protocol_unsupported" } },
     );
 
-  return transport.getWorkspaceStatus(handle, generation);
+  const send = transport.getWorkspaceStatus;
+  return (await readScopedWorkspace(db, workspace, { operation: "getWorkspaceStatus", arguments: [handle, generation] },
+    () => send(handle, generation))).result;
 }
 
 /** The caller authorizes `readRepoFiles` for the Run before requesting its diff. */
@@ -323,6 +313,15 @@ export async function readAddressedWorkspaceDiff(
   range: Omit<WorkspaceDiffQuery, "generation">,
   defaultHostTransport = defaultTransport(),
 ): Promise<WorkspaceEvidenceObject> {
+  return (await openAddressedWorkspaceDiff(db, workspace, range, defaultHostTransport)).result;
+}
+
+export async function openAddressedWorkspaceDiff(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  range: Omit<WorkspaceDiffQuery, "generation">,
+  defaultHostTransport = defaultTransport(),
+) {
   const { handle, generation, transport } = await resolveAddressedWorkspaceRead(
     db,
     workspace,
@@ -335,12 +334,15 @@ export async function readAddressedWorkspaceDiff(
       { details: { reason: "workspace_protocol_unsupported" } },
     );
 
-  return transport.getWorkspaceDiff(handle, { ...range, generation });
+  const send = transport.getWorkspaceDiff;
+  const query = { ...range, generation };
+  return readScopedWorkspace(db, workspace, { operation: "getWorkspaceDiff", arguments: [handle, query] },
+    () => send(handle, query));
 }
 
 export async function readAddressedWorkspaceChangeSummary(
   db: Db,
-  workspace: RetainedWorkspaceRead & { runId: string },
+  workspace: RetainedWorkspaceRead,
   range: Omit<WorkspaceChangeSummaryQuery, "generation">,
   signal: AbortSignal,
 ): Promise<WorkspaceChangeSummary> {
@@ -358,16 +360,11 @@ export async function readAddressedWorkspaceChangeSummary(
         details: { reason: "workspace_protocol_unsupported" },
       },
     );
-  const summary = await transport.getWorkspaceChangeSummary(
-    handle,
-    { ...range, generation },
-    signal,
-  );
-  if (summary.runId !== workspace.runId)
-    throw new MaisterError(
-      "ACP_PROTOCOL",
-      "Selected host returned a different workspace owner",
-    );
+  const send = transport.getWorkspaceChangeSummary;
+  const query = { ...range, generation };
+  const { result: summary } = await readScopedWorkspace(db, workspace,
+    { operation: "getWorkspaceChangeSummary", arguments: [handle, query] }, () => send(handle, query, signal));
+  signal.throwIfAborted();
   return summary;
 }
 
@@ -383,7 +380,10 @@ export async function readAddressedWorkspaceReviewFingerprint(
       details: { reason: "workspace_protocol_unsupported" },
     });
 
-  return transport.getWorkspaceReviewFingerprint(handle, { generation, base });
+  const send = transport.getWorkspaceReviewFingerprint;
+  const query = { generation, base };
+  return (await readScopedWorkspace(db, workspace, { operation: "getWorkspaceReviewFingerprint", arguments: [handle, query] },
+    () => send(handle, query))).result;
 }
 
 export async function readAddressedWorkspaceRepositoryFiles(
@@ -403,7 +403,11 @@ export async function readAddressedWorkspaceRepositoryFiles(
       "Transport cannot read the workspace repository catalog",
     );
 
-  return transport.getWorkspaceRepositoryFiles(handle, { generation, base });
+  const query = { generation, base };
+  const scope = await bindWorkspaceRead(db, workspace, { operation: "getWorkspaceRepositoryFiles", arguments: [handle, query] });
+  const paths = await transport.getWorkspaceRepositoryFiles(handle, query);
+  await scope.validate({ generation, baseCommit: base, paths });
+  return paths;
 }
 
 export async function readAddressedWorkspaceChangePreview(
@@ -424,7 +428,10 @@ export async function readAddressedWorkspaceChangePreview(
       "Transport cannot read a bounded workspace preview",
     );
 
-  return transport.getWorkspaceChangePreview(handle, { ...query, generation });
+  const send = transport.getWorkspaceChangePreview;
+  const selection = { ...query, generation };
+  return (await readScopedWorkspace(db, workspace,
+    { operation: "getWorkspaceChangePreview", arguments: [handle, selection] }, () => send(handle, selection))).result;
 }
 
 export async function captureAddressedWorkspaceAttachment(
@@ -438,15 +445,61 @@ export async function captureAddressedWorkspaceAttachment(
   if (input.runId !== workspace.runId || generation !== input.payload.workspaceGeneration) staleCapture();
   if (!transport.captureWorkspaceAttachment)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Transport cannot capture workspace attachments");
-  await db.transaction(async (tx) => {
-    await authorize(tx);
-    await lockWorkspaceCaptureSource(tx, workspace, input);
-  });
+  await db.transaction(authorize);
   if (workspace.preparationAssignmentId !== input.assignmentId)
     log.debug({ runId: input.runId, workspaceId: workspace.id, assignmentEpoch: input.assignmentEpoch },
       "workspace-capture-reuses-prepared-handle");
 
-  return transport.captureWorkspaceAttachment(handle, input);
+  const seal = await transport.captureWorkspaceAttachment(handle, input).catch(async (error: unknown) => {
+    await recordCaptureRejection(db, handle, input, error);
+    throw error;
+  });
+  await db.transaction(authorize);
+  return seal;
+}
+
+export async function sealReworkFile(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  input: Omit<WorkspaceFileMediaQuery, "generation">,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<{ objectId: string; sha256: string; sizeBytes: number }> {
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(
+    db,
+    workspace,
+    defaultTransport(),
+  );
+  const send = transport.getWorkspaceFileMedia;
+  if (!send)
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Transport cannot seal a checkout file",
+    );
+  const query = { ...input, generation };
+  const { result, recheck } = await readScopedWorkspace(
+    db,
+    workspace,
+    { operation: "getWorkspaceFileMedia", arguments: [handle, query] },
+    () => send(handle, query, signal, "object"),
+  );
+  if (result instanceof Uint8Array)
+    throw new MaisterError(
+      "PRECONDITION",
+      "A retained checkout object is required for rework",
+    );
+  const bytes = await readWorkspaceEvidence(
+    { db, workspace, signal },
+    result.object,
+    recheck,
+    {
+      logicalName: WORKSPACE_MEDIA_OBJECT_NAME,
+      mimeType: "application/octet-stream",
+      maxBytes,
+      pendingReason: "workspace_media_pending",
+    },
+  );
+  return { ...result.object, sizeBytes: bytes.byteLength };
 }
 
 export async function readAddressedWorkspaceFileMedia(
@@ -454,12 +507,34 @@ export async function readAddressedWorkspaceFileMedia(
   workspace: RetainedWorkspaceRead,
   input: Omit<WorkspaceFileMediaQuery, "generation">,
   signal: AbortSignal,
+  authorize?: () => Promise<void>,
 ): Promise<Uint8Array> {
   const { handle, generation, transport } = await resolveAddressedWorkspaceRead(db, workspace, defaultTransport());
   if (!transport.getWorkspaceFileMedia)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Transport cannot read worktree media");
 
-  return transport.getWorkspaceFileMedia(handle, { ...input, generation }, signal);
+  const query = { ...input, generation };
+  const send = transport.getWorkspaceFileMedia;
+  const { result, recheck } = await readScopedWorkspace(db, workspace,
+    { operation: "getWorkspaceFileMedia", arguments: [handle, query] }, () => send(handle, query, signal));
+  if (result instanceof Uint8Array) {
+    // Direct peers return a single digest-verified response without an outbox round trip.
+    await authorize?.();
+    signal.throwIfAborted();
+    return result;
+  }
+  const bytes = await readWorkspaceEvidence({ db, workspace, signal }, result.object, async () => {
+    await recheck();
+    await authorize?.();
+  }, {
+    logicalName: WORKSPACE_MEDIA_OBJECT_NAME,
+    mimeType: "application/octet-stream",
+    maxBytes: MAX_LOGICAL_OBJECT_BYTES,
+    pendingReason: "workspace_media_pending",
+  });
+  log.debug({ runId: workspace.runId, generation, mediaClass: "workspace", byteSize: bytes.byteLength },
+    "verified workspace media");
+  return bytes;
 }
 
 export async function readAddressedWorkspacePublicationTarget(
@@ -474,7 +549,10 @@ export async function readAddressedWorkspacePublicationTarget(
       details: { reason: "workspace_protocol_unsupported" },
     });
 
-  return transport.getWorkspacePublicationTarget(handle, { ...input, generation });
+  const send = transport.getWorkspacePublicationTarget;
+  const query = { ...input, generation };
+  return (await readScopedWorkspace(db, workspace, { operation: "getWorkspacePublicationTarget", arguments: [handle, query] },
+    () => send(handle, query))).result;
 }
 
 export async function readAddressedWorkspacePullRequest(
@@ -489,7 +567,10 @@ export async function readAddressedWorkspacePullRequest(
       details: { reason: "workspace_protocol_unsupported" },
     });
 
-  return transport.getWorkspacePullRequest(handle, { ...input, generation });
+  const send = transport.getWorkspacePullRequest;
+  const query = { ...input, generation };
+  return (await readScopedWorkspace(db, workspace, { operation: "getWorkspacePullRequest", arguments: [handle, query] },
+    () => send(handle, query))).result;
 }
 
 /** The caller authorizes repository content access before requesting history. */
@@ -499,13 +580,25 @@ export async function readAddressedWorkspaceLog(
   page: Omit<WorkspaceLogQuery, "generation">,
   defaultHostTransport = defaultTransport(),
 ): Promise<WorkspaceEvidenceObject> {
+  return (await openAddressedWorkspaceLog(db, workspace, page, defaultHostTransport)).result;
+}
+
+export async function openAddressedWorkspaceLog(
+  db: Db,
+  workspace: RetainedWorkspaceRead,
+  page: Omit<WorkspaceLogQuery, "generation">,
+  defaultHostTransport = defaultTransport(),
+) {
   const { handle, generation, transport } = await resolveAddressedWorkspaceRead(db, workspace, defaultHostTransport);
   if (!transport.getWorkspaceLog)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Transport cannot capture workspace history", {
       details: { reason: "workspace_protocol_unsupported" },
     });
 
-  return transport.getWorkspaceLog(handle, { ...page, generation });
+  const send = transport.getWorkspaceLog;
+  const query = { ...page, generation };
+  return readScopedWorkspace(db, workspace, { operation: "getWorkspaceLog", arguments: [handle, query] },
+    () => send(handle, query));
 }
 
 /** Reserve the logical workspace and command in the transaction that places the Run. */
@@ -519,12 +612,12 @@ export async function reserveHostWorkspace(
     requirementProbeCount?: number;
     flowSetupRevisionId?: string;
   }> = {},
-): Promise<void> {
+): Promise<string> {
   const { host, assignment } = placement;
   const workspaceId = randomUUID();
   const capture = encodeWorkspaceInputCapture(files);
   const [run] = await tx
-    .select({ userId: runs.createdByUserId })
+    .select({ userId: runs.createdByUserId, projectId: runs.projectId })
     .from(runs)
     .where(eq(runs.id, assignment.runId));
   if (!run)
@@ -533,6 +626,25 @@ export async function reserveHostWorkspace(
       "Workspace reservation requires its admitted Run",
       {
         details: { reason: "workspace_preparation_changed" },
+      },
+    );
+
+  // Pinned direct launches can bypass automatic placement, but cannot
+  // consume a manager's proof in place of a confirmed supervisor setup.
+  if (
+    host.kind === "local_direct" &&
+    run.projectId &&
+    (await projectNeedsDependencySetup(tx, run.projectId))
+  )
+    throw new MaisterError(
+      "PRECONDITION",
+      "This supervisor cannot verify project dependency setup",
+      {
+        details: {
+          reason: "host_setup_unverified",
+          hostId: host.id,
+          runId: assignment.runId,
+        },
       },
     );
 
@@ -546,7 +658,17 @@ export async function reserveHostWorkspace(
     workspaceGeneration: 1,
     workspaceInputDigest: payload.inputDigest,
   });
+  const dependencySetupKeys =
+    host.kind === "outbound"
+      ? await reserveDependencySetups(
+          tx,
+          assignment.runId,
+          host.id,
+          workspaceId,
+        )
+      : [];
   await tx.insert(workspaceInputCaptures).values({
+    dependencySetupKeys,
     workspaceId,
     originUserId: run.userId,
     ...preflight,
@@ -561,6 +683,7 @@ export async function reserveHostWorkspace(
     payload,
     maxAttempts: COMMAND_POLICY["workspace.prepare"].maxAttempts,
   });
+  return workspaceId;
 }
 
 export function workspacePreparationReadySql(runId: SQL): SQL {
@@ -575,6 +698,7 @@ export function workspacePreparationReadySql(runId: SQL): SQL {
       AND preparation.ownership_kind = 'host_owned'
       AND preparation.removed_at IS NULL
       AND (preparation.workspace_materialization_generation IS NULL OR
+        workspace_dependency_setup_pending(preparation.id) OR
         ${workspaceSetupPendingSql(sql`preparation.preparation_assignment_id`, sql`capture.flow_setup_revision_id`)} OR
         ${nextWorkspaceRequirementProbeSql(sql`preparation.preparation_assignment_id`, sql`capture.requirement_probe_count`)} IS NOT NULL)
   )`;

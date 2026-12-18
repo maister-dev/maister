@@ -109,7 +109,12 @@ export function ProjectExecutionHostSettings({
               {t("save")}
             </Button>
           </div>
-          {repository ? (
+          {repository &&
+          !(
+            repository.reason === "portable_source_required" &&
+            snapshot.body.bindings.length === 0 &&
+            snapshot.body.directHosts.length === 0
+          ) ? (
             <div className="mt-4" id={sourceId}>
               {repository.reason ? (
                 <p className="text-sm text-mute">

@@ -178,6 +178,10 @@ vi.mock("@/lib/scratch-runs/prompt-intent", async (importOriginal) => {
       )) satisfies typeof actual.freezeScratchPromptIntent,
   };
 });
+vi.mock("@/lib/execution-host/host-capacity", () => ({
+  reserveRunHostCapacity: vi.fn(async () => null),
+}));
+
 vi.mock("@/lib/db/client", () => ({
   getDb: () => fakeDb,
 }));
@@ -359,9 +363,13 @@ vi.mock(import("@/lib/execution-host/resolver"), async (importOriginal) => {
 // cannot model; record the rows instead. Recover persists its own text (A4).
 vi.mock("@/lib/scratch-runs/question-facade", () => ({
   scratchQuestionFacade: async () => null,
+  prepareScratchQuestionFacade: async () => null,
+  issueScratchQuestionFacadeInTx: async () => null,
 }));
 vi.mock("@/lib/scratch-runs/knowledge-credential", () => ({
   issueScratchKnowledgeFacade: async () => null,
+  prepareScratchKnowledgeFacade: async () => null,
+  issueScratchKnowledgeFacadeInTx: async () => null,
 }));
 
 vi.mock("@/lib/scratch-runs/messages", () => ({
@@ -497,6 +505,7 @@ function seedScratchRun(
   dbState.tables.scratch_capability_profiles.push({
     id: "profile-1",
     runId,
+    selectedMcpIds: [],
     materializedPath: "/worktrees/demo/run-recover/.maister/profile.json",
     adapterLaunch: { postArgs: ["--profile"] },
   });
@@ -546,6 +555,12 @@ function seedAssistantRun(
   });
   // Present row ⇒ assertUserHoldsLock sees the live lock (the fake ignores the
   // predicate); loadScratchRecoveryRows reads working_dir + slug from it.
+  dbState.tables.users.push({
+    id: overrides.createdByUserId ?? "user-1",
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
   dbState.tables.local_packages.push({
     id: "lp1",
     slug: "my-package",
@@ -558,6 +573,7 @@ function seedAssistantRun(
   dbState.tables.scratch_capability_profiles.push({
     id: "profile-1",
     runId,
+    selectedMcpIds: [],
     materializedPath: "/home/.maister/local/my-package/.maister/profile.json",
     adapterLaunch: { postArgs: ["--profile"] },
   });
@@ -580,7 +596,10 @@ async function invokePost(runId: string, body: unknown) {
   const req = new NextRequest(
     new Request(`http://localhost/api/scratch-runs/${runId}/recover`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost",
+      },
       body: JSON.stringify(body),
     }),
   );
@@ -957,6 +976,50 @@ describe("POST /api/scratch-runs/[runId]/recover", () => {
 
     expect(res.status).toBe(403);
     expect(body.code).toBe("UNAUTHORIZED");
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects missing Origin with 403 launch_interactive_origin_required", async () => {
+    const runId = seedScratchRun();
+    const req = new NextRequest(
+      new Request(`http://localhost/api/scratch-runs/${runId}/recover`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prompt: "continue" }),
+      }),
+    );
+
+    const res = await routeModule.POST(req, {
+      params: Promise.resolve({ runId }),
+    });
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects oversized JSON body (>512 KiB) with 413 after authorization and rejects unauthorized oversized bodies with 403", async () => {
+    const { requireProjectAction } = await import("@/lib/authz");
+    const runId = seedScratchRun();
+    const oversized = { prompt: "x".repeat(520 * 1024) };
+
+    vi.mocked(requireProjectAction).mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "not a member"),
+    );
+    const unauthRes = await invokePost(runId, oversized);
+
+    expect(unauthRes.status).toBe(403);
+
+    const overRes = await invokePost(runId, oversized);
+
+    expect(overRes.status).toBe(413);
+    expect(await overRes.json()).toMatchObject({
+      code: "CONFIG",
+      details: { reason: "json_body_too_large" },
+    });
     expect(createSession).not.toHaveBeenCalled();
   });
 });

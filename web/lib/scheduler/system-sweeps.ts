@@ -39,6 +39,7 @@ import {
   executionHosts,
 } from "@/lib/execution-host";
 import { getDb } from "@/lib/db/client";
+import { isMaisterError } from "@/lib/errors";
 import { collectExecutionEventLag } from "@/lib/execution-host/events/lag-read-model";
 import { pinnedExecutionHostTransport } from "@/lib/execution-host/default-transport";
 import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
@@ -386,13 +387,21 @@ export async function runSystemSweep(
 
   try {
     const authorization = await sweepHostBrowserAuthorization(getDb());
+
     if (Object.values(authorization).some((count) => count > 0))
-      log.info(authorization, "system sweep retired browser authorization state");
+      log.info(
+        authorization,
+        "system sweep retired browser authorization state",
+      );
   } catch (error: unknown) {
     const message = "browser authorization cleanup failed";
+
     errors.push(message);
     bundleErrors.push(message);
-    log.error({ errorType: error instanceof Error ? error.name : typeof error }, message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
   }
 
   try {
@@ -646,9 +655,29 @@ export async function runSystemSweep(
   try {
     executionHost = await executionCommandReconcilePass();
     errors.push(...executionHost.commands.errors);
-    const { recoverAddressedFlowStop } = await import("@/lib/runs/stop");
+    const { recoverAddressedFlowStop, recoverAddressedScratchStop } =
+      await import("@/lib/runs/stop");
 
-    await recoverAddressedFlowStop(getDb());
+    try {
+      await recoverAddressedFlowStop(getDb());
+    } catch (err) {
+      errors.push("addressed flow stop recovery failed");
+      bundleErrors.push("addressed flow stop recovery failed");
+      log.error(
+        { code: isMaisterError(err) ? err.code : "service_failure" },
+        "system_sweep addressed flow stop recovery threw",
+      );
+    }
+    try {
+      await recoverAddressedScratchStop(getDb());
+    } catch (err) {
+      errors.push("addressed scratch stop recovery failed");
+      bundleErrors.push("addressed scratch stop recovery failed");
+      log.error(
+        { code: isMaisterError(err) ? err.code : "service_failure" },
+        "system_sweep addressed scratch stop recovery threw",
+      );
+    }
   } catch (err) {
     const message = errorMessage(err);
 

@@ -1024,7 +1024,7 @@ async function wireMembers(
   opts: {
     projectId: string;
     projectSlug: string;
-    workspaceRoot?: string;
+    workspaceRoot?: string | null;
     roleRefs?: readonly string[];
     install: any;
     readinessByRef?: ReadinessByRef;
@@ -1287,7 +1287,7 @@ type AttachPackageOptions = {
   projectId: string;
   projectSlug: string;
   packageInstallId: string;
-  workspaceRoot?: string;
+  workspaceRoot?: string | null;
   roleRefs?: readonly string[];
   // FIXME(any): dual drizzle-orm peer-dep variants.
   db?: any;
@@ -1572,7 +1572,8 @@ export async function workerAttachPackage(
     const wired = await wireMembers(tx, {
       projectId: opts.projectId,
       projectSlug: opts.projectSlug,
-      workspaceRoot: opts.workspaceRoot ?? repoPath,
+      workspaceRoot:
+        repoPath === null ? null : (opts.workspaceRoot ?? repoPath),
       roleRefs: opts.roleRefs,
       install,
       readinessByRef,
@@ -1584,7 +1585,7 @@ export async function workerAttachPackage(
       tx,
       opts.linkOperationId,
       opts.projectId,
-      opts.workspaceRoot ?? repoPath,
+      repoPath === null ? null : (opts.workspaceRoot ?? repoPath),
       flowIds,
     );
 
@@ -1712,7 +1713,7 @@ export async function detachPackage(opts: {
   actorUserId?: string;
   projectId: string;
   attachmentId: string;
-  workspaceRoot?: string;
+  workspaceRoot?: string | null;
   // FIXME(any): dual drizzle-orm peer-dep variants.
   db?: any;
 }): Promise<{ detached: boolean } | null> {
@@ -1786,6 +1787,7 @@ export async function detachPackage(opts: {
           eq(capabilityImports.packageInstallId, att.packageInstallId),
         ),
       );
+    await deleteMemberEnablements(tx, flowIds);
     await queueProjectFlowLinks(
       tx,
       operationId,
@@ -1793,7 +1795,6 @@ export async function detachPackage(opts: {
       repoPath,
       memberFlows.map((f: { flowRefId: string }) => f.flowRefId),
     );
-    await deleteMemberEnablements(tx, flowIds);
     await tx
       .delete(projectPackageAttachments)
       .where(eq(projectPackageAttachments.id, att.id));
@@ -1824,7 +1825,7 @@ type UpgradeAttachmentOptions = {
   projectSlug: string;
   attachmentId: string;
   packageInstallId: string;
-  workspaceRoot?: string;
+  workspaceRoot?: string | null;
   // FIXME(any): dual drizzle-orm peer-dep variants.
   db?: any;
   signal?: AbortSignal;
@@ -2003,7 +2004,8 @@ export async function workerUpgradeAttachment(
       {
         projectId: opts.projectId,
         projectSlug: opts.projectSlug,
-        workspaceRoot: opts.workspaceRoot ?? repoPath,
+        workspaceRoot:
+          repoPath === null ? null : (opts.workspaceRoot ?? repoPath),
         roleRefs: opts.roleRefs,
         install: next,
         readinessByRef,
@@ -2030,17 +2032,17 @@ export async function workerUpgradeAttachment(
       (flow: { id: string }) => flow.id,
     );
 
+    await deleteMemberEnablements(tx, removedFlowIds);
     await queueProjectFlowLinks(
       tx,
       opts.linkOperationId,
       opts.projectId,
-      opts.workspaceRoot ?? repoPath,
+      repoPath === null ? null : (opts.workspaceRoot ?? repoPath),
       [
         ...manifestOf(next).spec.flows.map((f) => f.id),
         ...removedFlows.map((f: { flowRefId: string }) => f.flowRefId),
       ],
     );
-    await deleteMemberEnablements(tx, removedFlowIds);
 
     const survivingMcpRefs = manifestOf(next).spec.mcps.map((mcp) => mcp.id);
 

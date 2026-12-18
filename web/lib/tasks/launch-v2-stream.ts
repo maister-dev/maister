@@ -4,6 +4,7 @@ import type { Db } from "@/lib/execution-host/db";
 
 import pino from "pino";
 
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { isMaisterError } from "@/lib/errors";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { SSE_STREAM_HEADERS, sseFrame } from "@/lib/sse/frame";
@@ -19,7 +20,7 @@ export function versionedTaskLaunchStream(
   initial: NonNullable<Awaited<ReturnType<typeof versionedTaskLaunchForUser>>>,
 ): Response {
   const stream = new AbortController();
-  const signal = AbortSignal.any([request.signal, stream.signal]);
+  const signal = streamAbortSignal(request.signal, stream.signal);
   const body = new ReadableStream<Uint8Array>({
     async start(controller) {
       const opened = Date.now();

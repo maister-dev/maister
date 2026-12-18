@@ -126,7 +126,15 @@ export async function readScratchTranscript(
   if (!request) {
     const [messages, attachments] = await Promise.all([
       db.select(messageColumns).from(scratchMessages).where(run),
-      db.select().from(scratchAttachments).where(attachmentRun),
+      db
+        .select()
+        .from(scratchAttachments)
+        .where(attachmentRun)
+        .orderBy(
+          sql`${scratchAttachments.ordinal} ASC NULLS LAST`,
+          asc(scratchAttachments.createdAt),
+          asc(scratchAttachments.id),
+        ),
     ]);
 
     return {
@@ -192,6 +200,11 @@ export async function readScratchTranscript(
               ),
             ),
           ),
+        )
+        .orderBy(
+          sql`${scratchAttachments.ordinal} ASC NULLS LAST`,
+          asc(scratchAttachments.createdAt),
+          asc(scratchAttachments.id),
         ),
       opposite
         ? db

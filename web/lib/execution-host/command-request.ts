@@ -47,6 +47,16 @@ export const PromptPayloadSchema = z
               ...contentMetadata,
             })
             .strict(),
+          z
+            .object({
+              type: z.literal("workspace_file_ref"),
+              relativePath: z.string().min(1).max(1024),
+              ordinal: z.number().int().min(0).max(29),
+              name: z.string().min(1).max(255).optional(),
+              mimeType: z.string().min(1).max(255).optional(),
+              description: z.string().max(4_000).optional(),
+            })
+            .strict(),
         ]),
       )
       .max(64)

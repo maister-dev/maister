@@ -28,8 +28,18 @@ import { promisify } from "node:util";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import pino from "pino";
+
+import { CAPABILITY_EVIDENCE_VERSION } from "../../../../runtime/structured-ask-capability";
 
 import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
 import * as schema from "@/lib/db/schema";
@@ -47,7 +57,10 @@ import {
 import { launchCheckpointBranchUntilReady } from "@/lib/scratch-runs/service";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import {
+  primeResolverForTests,
+  resetResolverForTests,
+} from "@/lib/execution-host/resolver";
 import * as lifecycle from "@/lib/server-lifecycle";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -87,7 +100,7 @@ vi.mock("@/lib/execution-host/prompt-incarnation", async (importOriginal) => {
   return { ...actual, waitForPromptIncarnation: admission.wait };
 });
 vi.mock("@/lib/authz", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/lib/authz")>(),
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => ({
     id: "scratch-placement-user",
     email: "scratch@test",
@@ -187,6 +200,11 @@ beforeAll(async () => {
     repoPath: repo,
     taskKey: "SCR",
   });
+  await db.insert(schema.projectMembers).values({
+    projectId,
+    userId: USER_ID,
+    role: "owner",
+  });
 }, 180_000);
 
 afterAll(async () => {
@@ -262,21 +280,61 @@ function userPromptOf(call: { envelope: { payload: unknown } | null }): string {
 
 it("branches the frozen pre-request workspace and conversation into one independent fresh session", async () => {
   const memberId = randomUUID();
-  await db.insert(schema.projectMembers).values({ id: memberId, projectId, userId: USER_ID, role: "owner" });
+
+  await db
+    .insert(schema.projectMembers)
+    .values({ id: memberId, projectId, userId: USER_ID, role: "owner" })
+    .onConflictDoNothing();
   const created = new Set<string>();
+
   onTestFinished(async () => {
     for (const runId of created) {
-      await markScratchCrashed({ db, runId, err: new Error("Branch fixture complete") });
+      await markScratchCrashed({
+        db,
+        runId,
+        err: new Error("Branch fixture complete"),
+      });
     }
-    await db.delete(schema.projectMembers).where(eq(schema.projectMembers.id, memberId));
+    await db
+      .delete(schema.projectMembers)
+      .where(eq(schema.projectMembers.id, memberId));
   });
   const launch = async (args: Parameters<typeof launchScratchRunStaged>[0]) => {
     const generator = launchScratchRunStaged(args, { executionHosts: hosts });
     let step = await generator.next();
+
     while (!step.done) step = await generator.next();
     created.add(step.value.runId);
+
     return step.value;
   };
+  const { host } = await fakeExecutionHosts(db, { fake });
+  const [qualified] = await db
+    .update(schema.executionHosts)
+    .set({
+      capabilities: {
+        ...host.capabilities,
+        workspaceFileRefV1: true,
+        capabilityEvidence: {
+          sourceMode: "direct",
+          evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
+          bootId: fake.identity.bootId,
+          storeId: null,
+          observedAt: new Date().toISOString(),
+        },
+      },
+    })
+    .where(eq(schema.executionHosts.id, host.id))
+    .returning();
+
+  primeResolverForTests(qualified);
+  onTestFinished(async () => {
+    await db
+      .update(schema.executionHosts)
+      .set({ capabilities: host.capabilities })
+      .where(eq(schema.executionHosts.id, host.id));
+    primeResolverForTests(host);
+  });
   const source = await launch({
     body: {
       ...launchBody(),
@@ -285,11 +343,26 @@ it("branches the frozen pre-request workspace and conversation into one independ
     },
     userId: USER_ID,
   });
+
+  expect(fake.callsOf("sendPrompt").at(-1)).toMatchObject({
+    envelope: {
+      payload: {
+        contentBlocks: expect.arrayContaining([
+          expect.objectContaining({
+            type: "workspace_file_ref",
+            relativePath: "base.txt",
+            ordinal: 0,
+          }),
+        ]),
+      },
+    },
+  });
   const cwd = join(
     process.env.MAISTER_WORKTREES_ROOT!,
     projectSlug,
     source.runId,
   );
+
   await writeFile(join(cwd, "work.txt"), "before the second request");
   await sendScratchUserMessage({
     runId: source.runId,
@@ -311,6 +384,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
         eq(schema.runMessages.content, "original second question"),
       ),
     );
+
   await writeFile(join(cwd, "work.txt"), "only in original after the request");
   await sendScratchUserMessage({
     runId: source.runId,
@@ -318,10 +392,12 @@ it("branches the frozen pre-request workspace and conversation into one independ
     executionHosts: hosts,
   });
 
-  const selected = await db.select().from(schema.scratchAttachments)
+  const selected = await db
+    .select()
+    .from(schema.scratchAttachments)
     .where(eq(schema.scratchAttachments.messageId, point.id));
-  const note = selected.find(row => row.kind === "text_note")!;
-  const missing = selected.find(row => row.kind === "file_path")!;
+  const note = selected.find((row) => row.kind === "text_note")!;
+  const missing = selected.find((row) => row.kind === "file_path")!;
   const branch = {
     userId: USER_ID,
     body: {
@@ -337,18 +413,45 @@ it("branches the frozen pre-request workspace and conversation into one independ
     },
   };
   const repo = join(tmpRoot, "repo");
-  const branchesBefore = (await git(repo, "branch", "--format=%(refname:short)")).trim().split("\n");
-  const treesBefore = (await git(repo, "worktree", "list", "--porcelain")).split("\n").filter(line => line.startsWith("worktree "));
-  await expect(launch({
-    ...branch,
-    body: { ...branch.body, launchKey: randomUUID(), attachments: [{ kind: "file_path", value: "later-only.txt" }] },
-    checkpointBranch: { ...branch.checkpointBranch, attachmentIds: [missing.id] },
-  })).rejects.toMatchObject({ details: { reason: "scratch_branch_attachment_unavailable" } });
+  const branchesBefore = (
+    await git(repo, "branch", "--format=%(refname:short)")
+  )
+    .trim()
+    .split("\n");
+  const treesBefore = (await git(repo, "worktree", "list", "--porcelain"))
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "));
+
+  await expect(
+    launch({
+      ...branch,
+      body: {
+        ...branch.body,
+        launchKey: randomUUID(),
+        attachments: [{ kind: "file_path", value: "later-only.txt" }],
+      },
+      checkpointBranch: {
+        ...branch.checkpointBranch,
+        attachmentIds: [missing.id],
+      },
+    }),
+  ).rejects.toMatchObject({
+    details: { reason: "scratch_branch_attachment_unavailable" },
+  });
   const [child, retry] = await Promise.all([launch(branch), launch(branch)]);
-  const branchesAfter = (await git(repo, "branch", "--format=%(refname:short)")).trim().split("\n");
-  const treesAfter = (await git(repo, "worktree", "list", "--porcelain")).split("\n").filter(line => line.startsWith("worktree "));
-  expect(branchesAfter.filter(branchName => !branchesBefore.includes(branchName))).toEqual([child.status.branchName]);
-  expect(treesAfter.filter(tree => !treesBefore.includes(tree))).toEqual([expect.stringContaining(child.runId)]);
+  const branchesAfter = (await git(repo, "branch", "--format=%(refname:short)"))
+    .trim()
+    .split("\n");
+  const treesAfter = (await git(repo, "worktree", "list", "--porcelain"))
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "));
+
+  expect(
+    branchesAfter.filter((branchName) => !branchesBefore.includes(branchName)),
+  ).toEqual([child.status.branchName]);
+  expect(treesAfter.filter((tree) => !treesBefore.includes(tree))).toEqual([
+    expect.stringContaining(child.runId),
+  ]);
   expect(child.runId).toBe(retry.runId);
   expect(
     child.status.dialogStatus === "WaitingForUser" ||
@@ -359,6 +462,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
     projectSlug,
     child.runId,
   );
+
   expect(await readFile(join(childCwd, "work.txt"), "utf8")).toBe(
     "before the second request",
   );
@@ -372,6 +476,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
   const prompts = fake
     .callsOf("sendPrompt")
     .filter((call) => call.envelope?.fence.runId === child.runId);
+
   expect(prompts).toHaveLength(1);
   expect(payloadOf(prompts[0]).prompt).toContain("first question");
   expect(payloadOf(prompts[0]).prompt).toContain("edited second question");
@@ -393,6 +498,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
       ),
     )
     .orderBy(asc(schema.runMessages.sequence));
+
   expect(childUsers.map((row) => row.content)).toEqual([
     "first question",
     "edited second question",
@@ -402,6 +508,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
     .select()
     .from(schema.scratchAttachments)
     .where(eq(schema.scratchAttachments.runId, child.runId));
+
   expect(childAttachments).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -423,8 +530,10 @@ it("branches the frozen pre-request workspace and conversation into one independ
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
+
   fake.setPromptBehavior(async () => {
     await held;
+
     return { stopReason: "end_turn", meta: null };
   });
   const nested = await launchCheckpointBranchUntilReady(
@@ -439,6 +548,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
     },
     { executionHosts: hosts },
   );
+
   created.add(nested.runId);
   try {
     await expect
@@ -468,6 +578,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
   const [nestedPrompt] = fake
     .callsOf("sendPrompt")
     .filter((call) => call.envelope?.fence.runId === nested.runId);
+
   expect(payloadOf(nestedPrompt).prompt).toContain("first question");
   expect(payloadOf(nestedPrompt).prompt).toContain("kept note");
   const [replayedNote] = await db
@@ -483,6 +594,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
         eq(schema.scratchAttachments.kind, "text_note"),
       ),
     );
+
   expect(replayedNote.run_messages.content).toBe("");
   expect(payloadOf(nestedPrompt).prompt).not.toContain(
     "edited second question",
@@ -874,7 +986,10 @@ it.each(["succeeded", "refused", "private_sql_failure"] as const)(
       const response = await recoverRoute(
         new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: {
+            origin: "http://localhost",
+            "content-type": "application/json",
+          },
           body: JSON.stringify({ prompt }),
         }),
         { params: Promise.resolve({ runId }) },
@@ -1219,7 +1334,10 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
     const response = await recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          origin: "http://localhost",
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ prompt: "continue" }),
       }),
       { params: Promise.resolve({ runId }) },
@@ -1275,11 +1393,19 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
       promptOrdinal: 0,
     });
     expect(recoverCommand?.applicationState).toBe("applied");
-    const checkpoints = await db.select({ content: schema.runMessages.content })
+    const checkpoints = await db
+      .select({ content: schema.runMessages.content })
       .from(schema.scratchTurnCheckpoints)
-      .innerJoin(schema.runMessages, eq(schema.scratchTurnCheckpoints.sourceMessageId, schema.runMessages.id))
+      .innerJoin(
+        schema.runMessages,
+        eq(
+          schema.scratchTurnCheckpoints.sourceMessageId,
+          schema.runMessages.id,
+        ),
+      )
       .where(eq(schema.scratchTurnCheckpoints.runId, runId))
       .orderBy(asc(schema.scratchTurnCheckpoints.ordinal));
+
     expect(checkpoints.at(-1)?.content).toBe("continue");
 
     expect(await assignmentRows(runId)).toEqual([
@@ -1304,7 +1430,10 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
     return recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          origin: "http://localhost",
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ prompt: "continue" }),
       }),
       { params: Promise.resolve({ runId }) },
@@ -1506,7 +1635,10 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
     const response = await recoverRoute(
       new NextRequest(`http://localhost/api/scratch-runs/${runId}/recover`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          origin: "http://localhost",
+          "content-type": "application/json",
+        },
         body: JSON.stringify({ prompt: "continue after the crash" }),
       }),
       { params: Promise.resolve({ runId }) },
@@ -1520,11 +1652,7 @@ describe("scratch run placement (ADR-166 Q1–Q3)", () => {
     });
     await expect
       .poll(
-        () =>
-          fake
-            .callsOf("sendPrompt")
-            .slice(sentBefore)
-            .map(userPromptOf),
+        () => fake.callsOf("sendPrompt").slice(sentBefore).map(userPromptOf),
         { timeout: 30_000, interval: 25 },
       )
       .toEqual(["queued before the crash", "continue after the crash"]);
@@ -1947,16 +2075,29 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
     }
   }, 90_000);
 
-  it("compensates published host runtime objects via deleteRuntimeObject when a subsequent upload fails in sendScratchUserMessage", async () => {
+  it("deletes the sealed upload and the unsealed reservation when the second Scratch upload fails", async () => {
     const gen = launchScratchRunStaged(
       { body: launchBody(), userId: USER_ID },
       { executionHosts: hosts },
     );
     let step = await gen.next();
+
     while (!step.done) {
       step = await gen.next();
     }
     const runId = step.value.runId;
+
+    const memberId = randomUUID();
+
+    await db
+      .insert(schema.projectMembers)
+      .values({ id: memberId, projectId, userId: USER_ID, role: "owner" })
+      .onConflictDoNothing();
+    onTestFinished(async () => {
+      await db
+        .delete(schema.projectMembers)
+        .where(eq(schema.projectMembers.id, memberId));
+    });
 
     const origPut = fake.transport.uploadRuntimeObject;
     let putCalls = 0;
@@ -1965,16 +2106,20 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
       .mockImplementation(async (...args) => {
         putCalls += 1;
         if (putCalls === 2) {
-          throw new MaisterError("EXECUTOR_UNAVAILABLE", "simulated upload failure");
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "simulated upload failure",
+          );
         }
+
         return origPut.apply(fake.transport, args);
       });
 
-    const deleteCallsBefore = fake.callsOf("deleteRuntimeObject").length;
     try {
       await expect(
         sendScratchUserMessage({
           runId,
+          operatorUserId: USER_ID,
           body: { content: "two files", attachments: [] },
           uploadedFiles: [
             {
@@ -1994,8 +2139,30 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
         }),
       ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
 
-      const deleteCallsAfter = fake.callsOf("deleteRuntimeObject").length;
-      expect(deleteCallsAfter).toBe(deleteCallsBefore + 1);
+      expect(putCalls).toBe(2);
+      const objects = schema.executionRuntimeObjects;
+      const attachments = await db
+        .select({
+          name: objects.logicalName,
+          state: objects.state,
+          sealedAt: objects.sealedAt,
+        })
+        .from(objects)
+        .where(and(eq(objects.runId, runId), eq(objects.kind, "attachment")))
+        .orderBy(asc(objects.sealedAt));
+
+      expect(attachments).toEqual([
+        {
+          name: expect.stringMatching(/-first\.png$/),
+          state: "deleted",
+          sealedAt: expect.any(Date),
+        },
+        {
+          name: expect.stringMatching(/-second\.png$/),
+          state: "deleted",
+          sealedAt: null,
+        },
+      ]);
     } finally {
       putSpy.mockRestore();
     }
@@ -2003,84 +2170,370 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
 });
 
 describe("Addressed Scratch preparation", () => {
+  it("scopes pinned Scratch options, refs and runner evidence to the authorized host", async () => {
+    const { GET } = await import("@/app/api/scratch-runs/launch-options/route");
+    const [platform] = await db.select().from(schema.platformRuntimeSettings);
+    const defaultRunnerId = platform?.defaultRunnerId;
+
+    if (!defaultRunnerId) throw new Error("Missing fixture default runner");
+    const secondRunnerId = randomUUID();
+    const optionsProject = randomUUID();
+    const foreignProject = randomUUID();
+
+    await db
+      .insert(schema.platformAcpRunners)
+      .values(
+        testPlatformRunnerRow(
+          secondRunnerId,
+          "codex",
+        ) as typeof schema.platformAcpRunners.$inferInsert,
+      );
+    await db.insert(schema.projects).values(
+      [optionsProject, foreignProject].map((id) => ({
+        id,
+        slug: `scratch-options-${id}`,
+        name: "Scratch options",
+        repoPath: join(tmpRoot, id),
+        repoUrl: `https://git.example.test/${id}.git`,
+        taskKey: id === optionsProject ? "OPT" : "EXT",
+      })),
+    );
+    await db.insert(schema.projectMembers).values({
+      id: randomUUID(),
+      projectId: optionsProject,
+      userId: USER_ID,
+      role: "owner",
+    });
+    const scope = {
+      projectId: optionsProject,
+      adminId: USER_ID,
+      runnerId: defaultRunnerId,
+      slots: 1,
+    };
+    const a = await seedReadyProjectSupervisor(db, scope);
+    const b = await seedReadyProjectSupervisor(db, {
+      ...scope,
+      runnerId: secondRunnerId,
+    });
+    const foreign = await seedReadyProjectSupervisor(db, {
+      ...scope,
+      projectId: foreignProject,
+    });
+    const probedHosts: string[] = [];
+    const transport = vi
+      .spyOn(lifecycle, "applicationLifecycle")
+      .mockReturnValue({
+        quiesce: () => {},
+        drain: async () => {},
+        outboundExecutionHostTransport: (hostId) => ({
+          ...fake.transport,
+          async listWorkspaceSourceRefs() {
+            probedHosts.push(hostId);
+
+            return {
+              refs: ["refs/heads/main", `refs/heads/${hostId}`],
+              defaultRef: "main",
+              nextCursor: null,
+            };
+          },
+        }),
+      });
+    const options = (hostId: string) =>
+      GET(
+        new NextRequest(
+          `http://localhost/api/scratch-runs/launch-options?projectId=${optionsProject}&placementKind=pinned&executionHostId=${hostId}`,
+        ),
+      );
+
+    try {
+      for (const { hostId, runnerId } of [
+        { hostId: a.hostId, runnerId: defaultRunnerId },
+        { hostId: b.hostId, runnerId: secondRunnerId },
+      ]) {
+        const response = await options(hostId);
+
+        expect(response.status, await response.clone().text()).toBe(200);
+        const body = await response.json();
+
+        expect(body.branches).toContain(hostId);
+        expect(
+          body.placementOptions.candidates
+            .map((host: { id: string }) => host.id)
+            .sort(),
+        ).toEqual([a.hostId, b.hostId].sort());
+        expect(
+          body.runners.filter((runner: { ready: boolean }) => runner.ready),
+        ).toEqual([expect.objectContaining({ id: runnerId })]);
+        expect(body.defaultRunnerId).toBe(
+          runnerId === defaultRunnerId ? runnerId : null,
+        );
+      }
+      const auto = await GET(
+        new NextRequest(
+          `http://localhost/api/scratch-runs/launch-options?projectId=${optionsProject}&placementKind=anyEligible`,
+        ),
+      );
+
+      expect(auto.status).toBe(200);
+      const autoBody = await auto.json();
+
+      expect(autoBody.machine.id).toBe("auto");
+      expect(
+        autoBody.runners.filter((runner: { ready: boolean }) => runner.ready),
+      ).toHaveLength(2);
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(schema.executionHostDelivery)
+          .set({ closedAt: new Date() })
+          .where(eq(schema.executionHostDelivery.hostId, b.hostId));
+      });
+      const offline = await options(b.hostId);
+
+      expect(offline.status).toBe(200);
+      const offlineBody = await offline.json();
+
+      expect(offlineBody.placementOptions.candidates).toContainEqual(
+        expect.objectContaining({ id: b.hostId, ready: false }),
+      );
+      expect(
+        offlineBody.runners.some((runner: { ready: boolean }) => runner.ready),
+      ).toBe(false);
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(schema.executionHostProjectGrants)
+          .set({ revokedAt: new Date() })
+          .where(eq(schema.executionHostProjectGrants.hostId, b.hostId));
+      });
+      const unknown = await options(randomUUID());
+
+      expect(unknown.status).toBe(409);
+      const refusal = await unknown.json();
+
+      for (const { hostId } of [foreign, b]) {
+        const response = await options(hostId);
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual(refusal);
+      }
+      expect(probedHosts).toEqual([
+        a.hostId,
+        b.hostId,
+        [a.hostId, b.hostId].sort()[0],
+      ]);
+    } finally {
+      transport.mockRestore();
+    }
+  });
+
   it("IT-EDGE-HPL-09 admits two concurrent Auto Scratch Runs on separate one-slot supervisors", async () => {
-    const [platform] = await db.select().from(schema.platformRuntimeSettings)
+    await db
+      .update(schema.runs)
+      .set({ status: "Done", endedAt: new Date() })
+      .where(inArray(schema.runs.status, ["Running", "Pending", "NeedsInput"]));
+    const [platform] = await db
+      .select()
+      .from(schema.platformRuntimeSettings)
       .where(eq(schema.platformRuntimeSettings.id, "singleton"));
-    if (!platform?.defaultRunnerId) throw new Error("Scratch test requires its configured runner");
-    await db.insert(schema.projectMembers).values({ projectId, userId: USER_ID, role: "admin" }).onConflictDoNothing();
-    await db.update(schema.projects).set({
-      executionHostAutoPlacement: true, repoUrl: "https://git.example.test/scratch.git",
-    }).where(eq(schema.projects.id, projectId));
-    const scope = { projectId, adminId: USER_ID, runnerId: platform.defaultRunnerId, slots: 1 };
+
+    if (!platform?.defaultRunnerId)
+      throw new Error("Scratch test requires its configured runner");
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "admin" })
+      .onConflictDoNothing();
+    await db
+      .update(schema.projects)
+      .set({
+        executionHostAutoPlacement: true,
+        repoUrl: "https://git.example.test/scratch.git",
+      })
+      .where(eq(schema.projects.id, projectId));
+    const scope = {
+      projectId,
+      adminId: USER_ID,
+      runnerId: platform.defaultRunnerId,
+      slots: 1,
+    };
     const first = await seedReadyProjectSupervisor(db, scope);
     const second = await seedReadyProjectSupervisor(db, scope);
+    const seededHostIds = [first.hostId, second.hostId];
     const heads: string[] = [];
-    const transport = vi.spyOn(lifecycle, "applicationLifecycle").mockReturnValue({
-      quiesce: () => {}, drain: async () => {},
-      outboundExecutionHostTransport: (hostId) => ({
-        ...fake.transport,
-        async observeWorkspaceRevision(repositoryId, ref) {
-          expect(repositoryId).toBe(projectId);
-          heads.push(hostId);
-          return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
-        },
-      }),
-    });
+    let onObserve: ((hostId: string) => void) | null = null;
+    let pauseObserve: Promise<void> | null = null;
+    const transport = vi
+      .spyOn(lifecycle, "applicationLifecycle")
+      .mockReturnValue({
+        quiesce: () => {},
+        drain: async () => {},
+        outboundExecutionHostTransport: (hostId) => ({
+          ...fake.transport,
+          async observeWorkspaceRevision(repositoryId, ref) {
+            expect(repositoryId).toBe(projectId);
+            heads.push(hostId);
+            const wait = pauseObserve;
+
+            onObserve?.(hostId);
+            if (wait) await wait;
+
+            return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
+          },
+        }),
+      });
+
     try {
-      const launch = () => launchScratchRunStaged({ body: { ...launchBody(), launchKey: randomUUID() }, userId: USER_ID });
+      const launch = () =>
+        launchScratchRunStaged({
+          body: { ...launchBody(), launchKey: randomUUID() },
+          userId: USER_ID,
+        });
       const starts = [launch(), launch()];
-      await expect(Promise.all(starts.map((staged) => staged.next()))).resolves.toMatchObject([
+      const bothObserved = Promise.withResolvers<void>();
+      const releaseBoth = Promise.withResolvers<void>();
+
+      pauseObserve = releaseBoth.promise;
+      onObserve = () => {
+        if (heads.length === 2) bothObserved.resolve();
+      };
+      const firstSteps = Promise.all(starts.map((staged) => staged.next()));
+
+      await bothObserved.promise;
+      expect(heads).toEqual(
+        Array(2).fill([first.hostId, second.hostId].sort()[0]),
+      );
+      pauseObserve = null;
+      onObserve = null;
+      releaseBoth.resolve();
+      await expect(firstSteps).resolves.toMatchObject([
         { done: false, value: { stage: "precondition" } },
         { done: false, value: { stage: "precondition" } },
       ]);
-      expect(heads).toEqual(Array(2).fill([first.hostId, second.hostId].sort()[0]));
-      const results = await Promise.all(starts.map((staged) => staged.next()));
-      const runIds = results.map((result) => {
-        if (!result.done) throw new Error("An addressed Scratch launch must return an allocated Run");
-        return result.value.runId;
-      });
-      const debits = await db.select({ hostId: schema.executionAssignments.executionHostId })
-        .from(schema.executionAssignments).innerJoin(schema.executionHostSlotReservations,
-          eq(schema.executionAssignments.id, schema.executionHostSlotReservations.assignmentId))
+      const finishStaged = async (
+        gen: ReturnType<typeof launchScratchRunStaged>,
+      ) => {
+        let step = await gen.next();
+
+        while (!step.done) {
+          step = await gen.next();
+        }
+
+        return step.value;
+      };
+      const results = await Promise.all(
+        starts.map((staged) => finishStaged(staged)),
+      );
+      const runIds = results.map((result) => result.runId);
+      const debits = await db
+        .select({ hostId: schema.executionAssignments.executionHostId })
+        .from(schema.executionAssignments)
+        .innerJoin(
+          schema.executionHostSlotReservations,
+          eq(
+            schema.executionAssignments.id,
+            schema.executionHostSlotReservations.assignmentId,
+          ),
+        )
         .where(inArray(schema.executionAssignments.runId, runIds));
-      expect(debits.map(({ hostId }) => hostId).sort()).toEqual([first.hostId, second.hostId].sort());
+
+      expect(debits.map(({ hostId }) => hostId).sort()).toEqual(
+        [first.hostId, second.hostId].sort(),
+      );
       expect(heads).toHaveLength(3);
       for (const runId of runIds)
         expect(await listCommandsForRun(db, runId)).toEqual([
-          expect.objectContaining({ kind: "workspace.prepare", state: "queued", attempts: 0 }),
+          expect.objectContaining({
+            kind: "workspace.prepare",
+            state: "queued",
+            attempts: 0,
+          }),
         ]);
-      await expect(launch().next()).rejects.toMatchObject({ details: { reason: "launch_execution_host_capacity" } });
+      await expect(launch().next()).rejects.toMatchObject({
+        details: { reason: "launch_execution_host_capacity" },
+      });
 
       // An Auto selection can lose runner evidence between its base observation and slot reservation.
       const stale = await seedReadyProjectSupervisor(db, scope);
+
+      seededHostIds.push(stale.hostId);
       const staged = launch();
-      expect(await staged.next()).toMatchObject({ done: false, value: { stage: "precondition" } });
+      const staleObserved = Promise.withResolvers<void>();
+      const releaseStale = Promise.withResolvers<void>();
+
+      pauseObserve = releaseStale.promise;
+      onObserve = () => staleObserved.resolve();
+      const stagedFirst = staged.next();
+
+      await staleObserved.promise;
       expect(heads.at(-1)).toBe(stale.hostId);
       await db.transaction(async (tx) => {
         await declareStageDHostRegistryWriter(tx);
-        await tx.update(schema.executionHostProjectReadiness).set({ reason: "runner_smoke_required" })
+        await tx
+          .update(schema.executionHostProjectReadiness)
+          .set({ reason: "runner_smoke_required" })
           .where(eq(schema.executionHostProjectReadiness.hostId, stale.hostId));
       });
       const replacement = await seedReadyProjectSupervisor(db, scope);
-      const result = await staged.next();
-      if (!result.done) throw new Error("Expected a revalidated Scratch placement");
+
+      seededHostIds.push(replacement.hostId);
+
+      pauseObserve = null;
+      onObserve = null;
+      releaseStale.resolve();
+      expect(await stagedFirst).toMatchObject({
+        done: false,
+        value: { stage: "precondition" },
+      });
+      const result = await finishStaged(staged);
+
       expect(heads.at(-1)).toBe(replacement.hostId);
-      expect(await db.select({ hostId: schema.executionAssignments.executionHostId })
-        .from(schema.executionAssignments).where(eq(schema.executionAssignments.runId, result.value.runId)))
-        .toEqual([{ hostId: replacement.hostId }]);
+      expect(
+        await db
+          .select({ hostId: schema.executionAssignments.executionHostId })
+          .from(schema.executionAssignments)
+          .where(eq(schema.executionAssignments.runId, result.runId)),
+      ).toEqual([{ hostId: replacement.hostId }]);
     } finally {
       transport.mockRestore();
-      await db.update(schema.projects).set({
-        executionHostAutoPlacement: false, repoUrl: null,
-      }).where(eq(schema.projects.id, projectId));
+      await db
+        .update(schema.runs)
+        .set({ status: "Abandoned", endedAt: new Date() })
+        .where(eq(schema.runs.status, "Pending"));
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(schema.executionHostProjectGrants)
+          .set({ revokedAt: new Date() })
+          .where(
+            inArray(schema.executionHostProjectGrants.hostId, seededHostIds),
+          );
+        await tx
+          .update(schema.executionHosts)
+          .set({ retiredAt: new Date(), updatedAt: new Date() })
+          .where(inArray(schema.executionHosts.id, seededHostIds));
+      });
+      await db
+        .update(schema.projects)
+        .set({
+          executionHostAutoPlacement: false,
+          repoUrl: null,
+        })
+        .where(eq(schema.projects.id, projectId));
     }
   });
 
   it("C-05 scratch: reserves preparation without adoption or a child", async () => {
-    const discovery = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
-      ...readyExecutionHostCapabilities(),
-      workspaceProtocol: [1],
-    });
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "admin" })
+      .onConflictDoNothing();
+    const discovery = vi
+      .spyOn(fake.transport, "capabilities")
+      .mockResolvedValue({
+        ...readyExecutionHostCapabilities(),
+        workspaceProtocol: [1],
+      });
+
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", fake.identity.hostKey);
     vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
     resetResolverForTests();
@@ -2092,6 +2545,7 @@ describe("Addressed Scratch preparation", () => {
           ...fake.transport,
           async observeWorkspaceRevision(repositoryId, ref) {
             expect(repositoryId).toBe(projectId);
+
             return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
           },
         },
@@ -2102,21 +2556,43 @@ describe("Addressed Scratch preparation", () => {
       );
       const stages: string[] = [];
       let step = await gen.next();
+
       while (!step.done) {
         stages.push(step.value.stage);
         step = await gen.next();
       }
       const id = step.value.runId;
-      const [workspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.runId, id));
+      const [workspace] = await db
+        .select()
+        .from(schema.workspaces)
+        .where(eq(schema.workspaces.runId, id));
+
       expect(step.value.status.runStatus).toBe("Pending");
-      expect(stages).toEqual(["precondition"]);
+      expect(stages).toEqual(["precondition", "workspace_preparing"]);
       // A host-owned reservation has no local Git worktree from which to retain a checkpoint.
-      const requested = await db.select({ id: schema.runMessages.id }).from(schema.runMessages)
-        .where(and(eq(schema.runMessages.runId, id), eq(schema.runMessages.role, "user")));
+      const requested = await db
+        .select({ id: schema.runMessages.id })
+        .from(schema.runMessages)
+        .where(
+          and(
+            eq(schema.runMessages.runId, id),
+            eq(schema.runMessages.role, "user"),
+          ),
+        );
+
       expect(requested).toHaveLength(1);
-      await db.transaction(tx => recordScratchTurnCheckpoint(tx, { runId: id, sourceMessageId: requested[0].id }));
-      expect(await db.select().from(schema.scratchTurnCheckpoints)
-        .where(eq(schema.scratchTurnCheckpoints.runId, id))).toEqual([]);
+      await db.transaction((tx) =>
+        recordScratchTurnCheckpoint(tx, {
+          runId: id,
+          sourceMessageId: requested[0].id,
+        }),
+      );
+      expect(
+        await db
+          .select()
+          .from(schema.scratchTurnCheckpoints)
+          .where(eq(schema.scratchTurnCheckpoints.runId, id)),
+      ).toEqual([]);
       expect(workspace).toMatchObject({
         ownershipKind: "host_owned",
         worktreePath: null,
@@ -2125,15 +2601,20 @@ describe("Addressed Scratch preparation", () => {
       expect(await listCommandsForRun(db, id)).toEqual([
         expect.objectContaining({ kind: "workspace.prepare", state: "queued" }),
       ]);
-      expect(fake.callsOf("createSession").filter((call) => call.envelope?.fence.runId === id)).toEqual([]);
+      expect(
+        fake
+          .callsOf("createSession")
+          .filter((call) => call.envelope?.fence.runId === id),
+      ).toEqual([]);
     } finally {
       discovery.mockRestore();
       vi.unstubAllEnvs();
       resetResolverForTests();
+      ({ hosts } = await fakeExecutionHosts(db, { fake }));
     }
   });
 
-  it("EDGE-CLIP-01 refuses empty prompt with uploadedFiles (CONFIG) and addressed-supervisor uploadedFiles (409 PRECONDITION workspace_protocol_unsupported) BEFORE first SSE yield", async () => {
+  it("EDGE-CLIP-01 refuses empty prompt with uploadedFiles (CONFIG), accepts supported addressed-supervisor uploadedFiles durably, and refuses genuinely unsupported addressed host (409 PRECONDITION workspace_protocol_unsupported) BEFORE first SSE yield", async () => {
     const sampleUpload = {
       fileName: "pasted-image-1.png",
       mimeType: "image/png",
@@ -2150,19 +2631,25 @@ describe("Addressed Scratch preparation", () => {
       },
       { executionHosts: hosts },
     );
+
     await expect(emptyPromptGen.next()).rejects.toMatchObject({
       code: "CONFIG",
     });
 
-    // 2. Addressed remote supervisor (hostPreparesWorkspace = true) with uploadedFiles
-    // rejects BEFORE yielding launchProgress("precondition") so POST /api/scratch-runs returns 409 JSON (never 200 SSE)
-    const discovery = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
-      ...readyExecutionHostCapabilities(),
-      workspaceProtocol: [1],
-    });
+    // 2. Genuine unsupported addressed host (lacks runtimeObjects data plane) rejects BEFORE first SSE yield
+    const unsupportedDiscovery = vi
+      .spyOn(fake.transport, "capabilities")
+      .mockResolvedValue({
+        ...readyExecutionHostCapabilities(),
+        runtimeObjects: false,
+        workspaceProtocol: [1],
+      });
+
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", fake.identity.hostKey);
     vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
     resetResolverForTests();
+
+    let acceptedRunId: string | null = null;
 
     try {
       const selectedHosts = createExecutionHosts({
@@ -2171,11 +2658,12 @@ describe("Addressed Scratch preparation", () => {
           ...fake.transport,
           async observeWorkspaceRevision(repositoryId, ref) {
             expect(repositoryId).toBe(projectId);
+
             return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
           },
         },
       });
-      const addressedGen = launchScratchRunStaged(
+      const unsupportedGen = launchScratchRunStaged(
         {
           body: launchBody(),
           uploadedFiles: [sampleUpload],
@@ -2183,14 +2671,334 @@ describe("Addressed Scratch preparation", () => {
         },
         { executionHosts: selectedHosts },
       );
-      await expect(addressedGen.next()).rejects.toMatchObject({
+
+      await expect(unsupportedGen.next()).rejects.toMatchObject({
         code: "PRECONDITION",
         details: { reason: "workspace_protocol_unsupported" },
       });
+
+      // 3. Supported addressed host (workspaceProtocol: [1] + runtimeObjects: true) accepts upload durably!
+      unsupportedDiscovery.mockResolvedValue({
+        ...readyExecutionHostCapabilities(),
+        workspaceProtocol: [1],
+      });
+      resetResolverForTests();
+
+      const supportedGen = launchScratchRunStaged(
+        {
+          body: launchBody(),
+          uploadedFiles: [sampleUpload],
+          userId: USER_ID,
+        },
+        { executionHosts: selectedHosts },
+      );
+      let step = await supportedGen.next();
+
+      while (!step.done) step = await supportedGen.next();
+      const accepted = step.value;
+
+      acceptedRunId = accepted.runId;
+
+      expect(accepted.status.runStatus).toBe("Pending");
+
+      const stagedBytes = await db
+        .select()
+        .from(schema.scratchTurnInputBytes)
+        .where(eq(schema.scratchTurnInputBytes.runId, accepted.runId));
+
+      expect(stagedBytes).toHaveLength(1);
+      expect(stagedBytes[0]?.bytes.byteLength).toBe(sampleUpload.byteSize);
+    } finally {
+      if (acceptedRunId) {
+        await db
+          .update(schema.runs)
+          .set({ status: "Abandoned", endedAt: new Date() })
+          .where(eq(schema.runs.id, acceptedRunId));
+      }
+      unsupportedDiscovery.mockRestore();
+      vi.unstubAllEnvs();
+      resetResolverForTests();
+      ({ hosts } = await fakeExecutionHosts(db, { fake }));
+    }
+  });
+
+  it("B4: addressed Scratch launch rejects managed private/archive and private-Run branches before probing supervisor, while allowing private owner on private Run", async () => {
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "admin" })
+      .onConflictDoNothing();
+    const otherUserId = `other-b4-${randomUUID().slice(0, 8)}`;
+
+    await db.insert(schema.users).values({
+      id: otherUserId,
+      email: `${otherUserId}@maister.local`,
+      role: "member",
+      accountStatus: "active",
+    });
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: otherUserId, role: "member" })
+      .onConflictDoNothing();
+
+    const privateBranch = `maister/private-scratch/secret-${randomUUID().slice(0, 8)}`;
+    const archiveBranch = `maister/archive/old-${randomUUID().slice(0, 8)}`;
+    const ownedPrivateBranch = `feature/owned-priv-${randomUUID().slice(0, 8)}`;
+    const privateOwnerRunId = randomUUID();
+    const repo = join(tmpRoot, "repo");
+    const mainCommit = (await git(repo, "rev-parse", "main")).trim();
+
+    await git(repo, "branch", privateBranch, "main");
+    await git(repo, "branch", archiveBranch, "main");
+    await git(repo, "branch", ownedPrivateBranch, "main");
+
+    const hostRecord = await db.query.executionHosts.findFirst({
+      where: eq(schema.executionHosts.hostKey, fake.identity.hostKey),
+    });
+
+    expect(hostRecord).toBeDefined();
+
+    // Seed an existing private Scratch Run owned by USER_ID on `ownedPrivateBranch`.
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.runs).values({
+        id: privateOwnerRunId,
+        projectId,
+        runKind: "scratch",
+        flowVersion: "scratch",
+        flowRevision: "manual",
+        status: "Done",
+        endedAt: new Date(),
+        createdByUserId: USER_ID,
+      });
+      await tx.insert(schema.scratchRuns).values({
+        runId: privateOwnerRunId,
+        projectId,
+        initialPrompt: "private owner seed",
+        baseBranch: "main",
+        baseCommit: mainCommit,
+        dialogStatus: "Done",
+        createdByUserId: USER_ID,
+        visibility: "private",
+      });
+      const privateAssignmentId = randomUUID();
+
+      await tx.insert(schema.executionAssignments).values({
+        id: privateAssignmentId,
+        runId: privateOwnerRunId,
+        executionHostId: hostRecord!.id,
+        epoch: 1,
+        state: "released",
+        placementReason: "launch",
+        endedAt: new Date(),
+        releasedReason: "completed",
+      });
+      await tx.insert(schema.workspaces).values({
+        id: randomUUID(),
+        runId: privateOwnerRunId,
+        projectId,
+        branch: ownedPrivateBranch,
+        baseBranch: "main",
+        baseCommit: mainCommit,
+        ownershipKind: "host_owned",
+        executionHostId: hostRecord!.id,
+        preparationAssignmentId: privateAssignmentId,
+        workspaceGeneration: 1,
+        workspaceInputDigest: "a".repeat(64),
+      });
+    });
+
+    const discovery = vi
+      .spyOn(fake.transport, "capabilities")
+      .mockResolvedValue({
+        ...readyExecutionHostCapabilities(),
+        workspaceProtocol: [1],
+      });
+
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", fake.identity.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+    resetResolverForTests();
+
+    let observeCalls = 0;
+
+    try {
+      const selectedHosts = createExecutionHosts({
+        db,
+        transport: {
+          ...fake.transport,
+          async observeWorkspaceRevision(repositoryId, ref) {
+            observeCalls += 1;
+            expect(repositoryId).toBe(projectId);
+
+            return (await git(repo, "rev-parse", ref)).trim();
+          },
+        },
+      });
+
+      // 1. Managed private and archive namespaces submitted directly -> rejected BEFORE supervisor probe
+      //    for BOTH project-visible and private launches.
+      for (const [branch, visibility] of [
+        [privateBranch, "project"],
+        [privateBranch, "private"],
+        [archiveBranch, "project"],
+        [archiveBranch, "private"],
+      ] as const) {
+        const managedGen = launchScratchRunStaged(
+          {
+            body: {
+              ...launchBody(),
+              baseBranch: branch,
+              visibility,
+            },
+            userId: USER_ID,
+          },
+          { executionHosts: selectedHosts },
+        );
+
+        await expect(managedGen.next()).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "project_git_source_unavailable" },
+        });
+      }
+      expect(observeCalls).toBe(0);
+
+      // 2. Private-Run-owned branch submitted directly for a project-visible launch -> rejected BEFORE probe (even by owner!).
+      const pubBypassGen = launchScratchRunStaged(
+        {
+          body: {
+            ...launchBody(),
+            baseBranch: ownedPrivateBranch,
+            visibility: "project",
+          },
+          userId: USER_ID,
+        },
+        { executionHosts: selectedHosts },
+      );
+
+      await expect(pubBypassGen.next()).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "project_git_source_unavailable" },
+      });
+      expect(observeCalls).toBe(0);
+
+      // 3. Another user trying to base a private Run on USER_ID's private branch -> rejected BEFORE probe.
+      const otherUserGen = launchScratchRunStaged(
+        {
+          body: {
+            ...launchBody(),
+            baseBranch: ownedPrivateBranch,
+            visibility: "private",
+          },
+          userId: otherUserId,
+        },
+        { executionHosts: selectedHosts },
+      );
+
+      await expect(otherUserGen.next()).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "project_git_source_unavailable" },
+      });
+      expect(observeCalls).toBe(0);
+
+      // 4. Private owner basing a private Scratch Run on their own private branch -> authorized and admitted!
+      const ownerPrivateGen = launchScratchRunStaged(
+        {
+          body: {
+            ...launchBody(),
+            baseBranch: ownedPrivateBranch,
+            visibility: "private",
+          },
+          userId: USER_ID,
+        },
+        { executionHosts: selectedHosts },
+      );
+      let step = await ownerPrivateGen.next();
+
+      while (!step.done) step = await ownerPrivateGen.next();
+      expect(step.value.status.runStatus).toBe("Pending");
+      expect(observeCalls).toBe(1);
+      await db
+        .update(schema.runs)
+        .set({ status: "Abandoned", endedAt: new Date() })
+        .where(eq(schema.runs.id, step.value.runId));
     } finally {
       discovery.mockRestore();
       vi.unstubAllEnvs();
       resetResolverForTests();
+      ({ hosts } = await fakeExecutionHosts(db, { fake }));
+      await db.delete(schema.runs).where(eq(schema.runs.id, privateOwnerRunId));
+      await db
+        .delete(schema.projectMembers)
+        .where(eq(schema.projectMembers.userId, otherUserId));
+      await db.delete(schema.users).where(eq(schema.users.id, otherUserId));
+    }
+  });
+
+  it("B5: direct-default addressed admission rejects when selected runner is disabled before durable commit / precondition yield", async () => {
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "admin" })
+      .onConflictDoNothing();
+    const [defaultRuntime] = await db
+      .select()
+      .from(schema.platformRuntimeSettings)
+      .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+    const runnerId = defaultRuntime!.defaultRunnerId!;
+
+    const discovery = vi
+      .spyOn(fake.transport, "capabilities")
+      .mockResolvedValue({
+        ...readyExecutionHostCapabilities(),
+        workspaceProtocol: [1],
+      });
+
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", fake.identity.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+    resetResolverForTests();
+
+    try {
+      const observed = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const selectedHosts = createExecutionHosts({
+        db,
+        transport: {
+          ...fake.transport,
+          async observeWorkspaceRevision(repositoryId, ref) {
+            expect(repositoryId).toBe(projectId);
+            observed.resolve();
+            await release.promise;
+
+            return (await git(join(tmpRoot, "repo"), "rev-parse", ref)).trim();
+          },
+        },
+      });
+      const gen = launchScratchRunStaged(
+        { body: launchBody(), userId: USER_ID },
+        { executionHosts: selectedHosts },
+      );
+
+      // Pause after base observation (before durable commit) and disable the runner.
+      const firstPromise = gen.next();
+
+      await observed.promise;
+
+      await db
+        .update(schema.platformAcpRunners)
+        .set({ enabled: false })
+        .where(eq(schema.platformAcpRunners.id, runnerId));
+
+      release.resolve();
+      await expect(firstPromise).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "launch_runner_readiness_required" },
+      });
+    } finally {
+      await db
+        .update(schema.platformAcpRunners)
+        .set({ enabled: true })
+        .where(eq(schema.platformAcpRunners.id, runnerId));
+      discovery.mockRestore();
+      vi.unstubAllEnvs();
+      resetResolverForTests();
+      ({ hosts } = await fakeExecutionHosts(db, { fake }));
     }
   });
 });
@@ -2425,5 +3233,46 @@ it("IT-KW-06 uses a project Scratch credential without letting personal context 
     visibility: "private",
     task: null,
     protection: expect.any(Date),
+  });
+});
+
+it("IT-EDGE-SID-07(a): post-commit AbortController.abort() after persistScratchRun commits does NOT crash the accepted Run", async () => {
+  await db
+    .update(schema.runs)
+    .set({ status: "Done", endedAt: new Date() })
+    .where(inArray(schema.runs.status, ["Running", "Pending", "NeedsInput"]));
+  const controller = new AbortController();
+  const gen = launchScratchRunStaged(
+    {
+      body: { ...launchBody(), prompt: "persist initial prompt after abort" },
+      userId: USER_ID,
+    },
+    { signal: controller.signal, executionHosts: hosts },
+  );
+
+  let step = await gen.next();
+
+  while (!step.done) {
+    if (step.value.stage === "spawning") {
+      // Post-commit: persistScratchRun has already committed durable ownership.
+      controller.abort();
+    }
+    step = await gen.next();
+  }
+
+  expect(controller.signal.aborted).toBe(true);
+  const { runId } = step.value;
+  const [row] = await db
+    .select({
+      runStatus: schema.runs.status,
+      dialogStatus: schema.scratchRuns.dialogStatus,
+    })
+    .from(schema.runs)
+    .innerJoin(schema.scratchRuns, eq(schema.scratchRuns.runId, schema.runs.id))
+    .where(eq(schema.runs.id, runId));
+
+  expect(row).toEqual({
+    runStatus: "Running",
+    dialogStatus: "WaitingForUser",
   });
 });

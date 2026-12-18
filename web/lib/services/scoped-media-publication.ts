@@ -261,6 +261,7 @@ async function publishBoundRunMedia(
     signal,
     authorize: publisher.recheck,
     producerScope,
+    producerAuthority: publisher.producerAuthority,
     selection: { path, side, witness, intentKey, displayName },
     ...(source.kind === "named_output"
       ? { producer: { attemptId: turnId, outputName: source.name,

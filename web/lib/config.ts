@@ -109,7 +109,7 @@ export function parseProjectConfig(
       .join("; ");
 
     log.warn(
-      { path: maisterYamlPath, issues },
+      { path: maisterYamlPath, issueCount: parsed.error.issues.length },
       "maister.yaml validation failed",
     );
     throw new MaisterError(
@@ -125,7 +125,7 @@ export function parseProjectConfig(
       path: maisterYamlPath,
       flows: cfg.flows.length,
       packages: cfg.packages.length,
-      defaultRunner: cfg.project.default_runner ?? null,
+      hasDefaultRunner: Boolean(cfg.project.default_runner),
     },
     "maister.yaml loaded",
   );

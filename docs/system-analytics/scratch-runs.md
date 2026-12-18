@@ -90,15 +90,9 @@ but no Recover, Files/Diff, branch export, or other worktree-backed action.
   JSON payloads such as `permission`, `hook_trip`, and the Studio assistant's
   sanitized `flow_action_result`; raw Flow assistant action JSON is not stored
   as assistant markdown.
-- **Scratch attachment** - Implemented. `scratch_attachments` stores metadata
-  attachments (`issue_url`, `file_path`, `text_note`) and uploaded files
-  (`uploaded_file`) attached to either launch context or a specific message.
-  Uploaded-file rows store display metadata, SHA-256, a rootless artifact
-  reference in `value`, and a server-only `storage_path`.
-- **Uploaded file artifact** - Implemented. Binary uploads are stored under the
-  run artifact tree at
-  `.maister/<projectSlug>/runs/<runId>/uploads/<launch-or-message>/<safeName>`,
-  never inside the git worktree.
+- **Scratch attachment** - Implemented ([ADR-245](../decisions/adr-245.md), [Scratch input delivery](scratch-input-delivery.md)). `scratch_attachments` stores metadata attachments (`issue_url`, `file_path`, `text_note`) and uploaded files (`uploaded_file`) attached to either launch context or a specific message. New writes populate deterministic `ordinal` (`ORDER BY ordinal ASC NULLS LAST, created_at ASC, id ASC`) and bind uploaded files to Run-scoped `attachment` runtime objects (`runtime_object_id → execution_runtime_objects`, `storage_path = null`); `ordinal` and `runtime_object_id` remain internal DB columns and are not emitted in the public `ScratchAttachment` API schema. Historical pre-0507 rows retain server-only `storage_path` and rootless `artifactRef` in `value`.
+- **Uploaded file artifact** - Implemented ([ADR-245](../decisions/adr-245.md)). Uploaded bytes stage transiently in `scratch_turn_input_bytes` under per-turn `scratch_turn_input_captures` / `scratch_turn_input_items` and are published as Run-scoped `attachment` runtime objects on the owning execution host (`execution_runtime_objects`), never inside the git worktree, with transient `bytea` rows deleted atomically once verified. Pre-0507 local rows remain readable from their legacy run artifact tree.
+- **Addressed Scratch pre-create lifecycle & `requestId`** - Implemented ([ADR-245](../decisions/adr-245.md)). `GET /api/scratch-runs/launch-options` requires project `launchRun` permission (`member+`, matching `GET /api/runs/launch-options`) and returns `Cache-Control: private, no-store`. Ordinary launch and follow-up retries carry optional `requestId` UUID (`scratch_runs.launch_request_id`, strictly separate from `launch_key` so ordinary retries never confer `product_scratch` capability). Addressed launches commit `Pending`/`Starting` ownership, host capacity debit, and `pre_create_stage` durably before workspace preparation, input publication, and explicit scheduler `scratch_create` dispatch; repository `file_path` references travel as host-confined `type: "workspace_file_ref"` blocks resolved strictly on the owning supervisor.
 - **Command-box launcher** - Implemented. Scratch intake is a prompt-first
   command box, not a constantly expanded setup form. Optional workspace/branch
   names sit above the prompt; machine, project, base branch, and submit sit in
@@ -232,7 +226,9 @@ without SQL text, parameters, prompt contents or runner environment values.
 
 ## Process flows
 
-### Start scratch run (Implemented)
+### Start scratch run — local-direct happy path (Implemented)
+
+The diagram shows the local-direct launch path. For addressed and multi-window upload launches (where Web commits `Pending` + `scratch_turn_input_bytes` first, yields `precondition`/`workspace_preparing` after commit, and publishes runtime objects through the supervisor), see [Scratch input delivery](scratch-input-delivery.md#process-flows).
 
 ```mermaid
 sequenceDiagram
@@ -261,9 +257,9 @@ sequenceDiagram
     W->>FS: git worktree add -b branch base
     W-->>UI: frame worktree_created
     W-->>UI: frame materializing(adapter)
-    W->>FS: Store launch uploads under run artifacts
     W->>FS: Materialize profile.json and instructions.md
-    W->>DB: Re-check cap and insert run, workspace, scratch rows, messages, attachments, profile
+    W->>DB: Re-check cap and commit run, workspace, scratch rows, staged turn_input_bytes, profile
+    W->>SV: Reserve & upload launch uploads as Run-scoped runtime objects, link attachments, delete staging bytes
     W-->>UI: frame spawning
     W->>SV: POST /sessions with executor profile and adapterLaunch.env
     SV-->>W: 201 session handles
@@ -277,7 +273,9 @@ A private launch uses an opaque managed branch. A Project team launch can
 provide `branchName` or let the server generate it. An explicit branch name on
 a private launch is refused before worktree creation.
 
-### Dialog turn with uploads (Implemented)
+### Dialog turn with uploads — local-direct happy path (Implemented)
+
+For outbound multi-window uploads and `workspace_file_ref` confinement, see [Scratch input delivery](scratch-input-delivery.md#process-flows).
 
 ```mermaid
 sequenceDiagram
@@ -285,15 +283,14 @@ sequenceDiagram
     participant UI as Scratch dialog
     participant W as Web tier
     participant DB as Postgres
-    participant FS as Filesystem
     participant SV as Supervisor
     participant A as ACP adapter
 
     U->>UI: Send prompt with metadata or binary attachments
     UI->>W: POST /api/scratch-runs/{runId}/messages
-    W->>DB: Lock run and verify input-ready dialog status
-    W->>FS: Store binary uploads under run artifacts
-    W->>DB: Insert user message and attachment rows
+    W->>DB: Lock run, verify input-ready dialog status, stage turn_input_captures/items/bytes
+    W->>SV: Reserve & upload binary uploads as Run-scoped runtime objects
+    W->>DB: Link ordered attachment rows, insert user message, delete transient staging bytes
     W->>SV: POST /sessions/{sessionId}/prompt
     SV->>A: ACP prompt with attachment references
     A-->>SV: session.update stream
@@ -793,14 +790,13 @@ stateDiagram-v2
   spawn** happens during entry (D1, D10). Native/global agent commands are not
   shown yet because no session exists.
 - **Submit (Implemented).** Materialization runs for the **final** chosen runner
-  (broad policy below) and the supervisor session is spawned. Launch progress
-  streams on the launch POST's OWN `text/event-stream` response (NOT the run
-  SSE — the run row and its stream do not exist until launch finishes; sub-plan
-  2026-06-17, Option 2) as staged frames `precondition → worktree_created →
-  materializing(<adapter>) → spawning → session_ready`, then a terminal
-  `scratch.launch_result` frame; the launcher renders a live loader instead of
-  freezing, and cancelling (client disconnect) GCs the worktree/session
-  pre-commit or marks the run Crashed post-commit (D9, FR-F1/FR-F2).
+  (broad policy below). The launch POST streams progress until the terminal
+  result or sanitized error. Local worktree creation and materialization run
+  before commit. The first committed frame supplies the Run ID and dialog URL
+  at `spawning` (local) or `workspace_preparing` (addressed). The launcher
+  opens the durable Run, which may still be `Pending` or `Starting`. Only
+  acknowledged sessions can emit `session_ready`. See the
+  [launch stream contract](../api/async/web-runs.asyncapi.yaml).
 - **Running (Designed).** Autocomplete keeps the static project-skill catalog as
   the floor, then adds the live ACP `available_commands_update` snapshot
   (latest-wins per session — the feature stops discarding this event) plus static
@@ -934,8 +930,8 @@ An accepted private lesson retains the exact personal revisions and project gran
 ## Expectations
 
 - Scratch launch MUST select an effective platform ACP runner without collapsing runners that share an adapter, keep the prompt as the primary command-box surface with compact expandable selectors, and resolve an omitted `branchName` from server state.
-- Scratch launch MUST validate project visibility, runner readiness, branch availability, shared live-session capacity, non-empty prompts, capability IDs, upload limits, and the `{ visibility: "private", linkedTaskId }` prohibition (`linked_task_requires_project_visibility`) before any filesystem, DB, or supervisor side effect.
-- Scratch uploads MUST be stored exclusively under the run artifact tree (`.maister/<projectSlug>/runs/<runId>/uploads/...`, never under `workspaces.worktree_path`), and API responses MUST expose only client-safe metadata and a rootless `artifactRef` (`storage_path` stays server-only).
+- Scratch launch MUST validate project visibility, runner readiness, branch availability, shared live-session capacity, prompt/file rules (empty prompt with uploaded files rejected `400 CONFIG` `validation_error`; empty prompt without uploads opens a waiting dialog), capability IDs, upload limits, and the `{ visibility: "private", linkedTaskId }` prohibition (`linked_task_requires_project_visibility`) before any filesystem, DB, or supervisor side effect.
+- Scratch uploads MUST NEVER be written under `workspaces.worktree_path`; new uploads MUST stage durably and publish as Run-scoped `attachment` runtime objects (`execution_runtime_objects`, `storage_path = null`, deterministic `ordinal`, Implemented — `ADR-245`), while historical pre-0507 rows remain server-only with rootless `artifactRef` and zero raw host paths exposed in API responses.
 - Scratch dialog message sends MUST be append-only with monotonic sequence per run and serialized under `lockScratchRunRows` (`runs FOR NO KEY UPDATE` then `scratch_runs FOR UPDATE`), allowing at most one owned prompt per run with steers/queued rows reconciled via `dispatchQueuedScratchMessages` (`ADR-182`).
 - Scratch capability selection MUST snapshot platform/project/Flow-package choices before supervisor session start and (in V1) pass profile/instructions handoff without claiming native adapter provisioning.
 - Newly launched project-scoped scratch runs MUST default `scratch_runs.visibility` to `'private'` (unless `visibility: "project"` is requested or `linkedTaskId` is set; pre-existing rows backfill to `'project'`), and `linked_task_id IS NULL OR visibility = 'project'` MUST hold atomically under `lockScratchRunRows` and `scratch_runs_linked_task_visibility_check` (`Implemented`, `ADR-233`).
@@ -950,7 +946,7 @@ An accepted private lesson retains the exact personal revisions and project gran
 | --- | --- |
 | Invisible project or project without membership | `409 PRECONDITION`; no filesystem or supervisor side effects. |
 | Missing/unready runner override or unsupported runner profile | `409 PRECONDITION` or `503 EXECUTOR_UNAVAILABLE` depending on validation vs runtime availability. |
-| Empty prompt (or empty `application/json` message without uploaded files) or malformed JSON/multipart payload | `400 CONFIG`; no launch/message side effects. Image-only follow-up messages are accepted over `multipart/form-data` with at least one `files` part ([`clipboard-image-paste.md`](clipboard-image-paste.md)). |
+| Empty input | A launch without a prompt or uploaded files opens a waiting dialog. A binary launch requires a prompt. A follow-up with empty content requires a `file_path` in either encoding or a binary `files` part, including a [pasted image](clipboard-image-paste.md). Notes and issue URLs alone are insufficient. Invalid requests return `400 CONFIG` without side effects. |
 | Invalid base branch or branch name | `409 PRECONDITION`; no worktree is created. |
 | Scratch branch already exists or worktree path is occupied | `409 PRECONDITION` or `409 CONFLICT`; no supervisor session is started. |
 | Shared live-session capacity is full | `409 CONFLICT` or `409 PRECONDITION`; launch capacity is not queued (the message queue is per dialog and server-side — ADR-182). |
@@ -973,7 +969,7 @@ An accepted private lesson retains the exact personal revisions and project gran
 | A stop or discard races another terminal writer | Re-read under the run's locks, stop writes nothing once the dialog is terminal and discard once it is `Done \| Abandoned`, so the loser emits nothing and `run.abandoned` is emitted once (2026-09-27 review fix). |
 | Promote merge conflict | `409 CONFLICT`; run remains `Review` and the worktree stays available. |
 | Shared lifecycle drop from scratch detail | Preserve first, remove only a MAIster-owned worktree, set `removed_at`, and mark non-`Done` runs/dialog metadata `Abandoned`. |
-| Composer launch canceled mid-stream (Implemented — FR-F2) | A client disconnect aborts at the next stage boundary: pre-commit (during `materializing`) it GCs the worktree+branch; post-commit it marks the run `Crashed` (a tracked row, not an orphan). No orphan worktree/session remains. |
+| Composer launch canceled mid-stream (Implemented — FR-F2) | Before commit the server cancels preparation and cleans up the temporary worktree and branch. After commit a disconnect leaves the Run with its durable owner. Retry the same `requestId` to recover a lost response. Use Stop when available to request quiescence. |
 | Recovering a `Crashed` scratch run under `<RunStreamProvider>` (`EDGE-PERF-05`, Implemented) | Opening a `Crashed` scratch run holds 0 `/api/runs/{runId}/stream` sockets; a successful `recover()` calls `router.refresh()` so `ScratchRunDetailLayout` re-renders with `Running` and re-activates `<RunStreamProvider>` without wiping error alerts or re-fetching the static capability catalog. |
 | `EDGE-VIS-01` *(Implemented)*: Non-author (including global admin) requests `private` scratch route (`/api/scratch-runs/{runId}*`, `/api/runs/{runId}/*`, `/api/v1/ext/runs/{runId}*`, HITL) | Browser routes use their unavailable Run `404` or RSC `notFound()`. External Run routes use generic `404 NOT_FOUND`. Both omit private content. |
 | `EDGE-VIS-02` *(Implemented)*: Author of a `private` scratch is removed from the project | Author receives `404 PRECONDITION { reason: "run_unavailable" }` on point routes and the run disappears from all lists and rails. |
@@ -1057,8 +1053,9 @@ localized feedback, not browser console diagnostics or raw server messages.
 ## Linked artifacts
 
 - Execution-host contract (ADR-166, Implemented): [`execution-hosts.md`](execution-hosts.md) — scratch launch mints the `launch` assignment and adopts the worktree, the recover route mints `scratch_recover`, interrupt is a `session.cancel` command, and `scratch_runs.supervisor_session_id` is mirrored into `run_sessions.host_session_id` until Stage B.
+- Input delivery, placement, and multi-window runtime objects (Implemented): [ADR-245](../decisions/adr-245.md), [`scratch-input-delivery.md`](scratch-input-delivery.md), and [`scratch-input-delivery-traceability.md`](scratch-input-delivery-traceability.md).
 - Visibility decision (Implemented): [ADR-233](../decisions/adr-233.md).
-- Clipboard image paste & inline attachment previews (Implemented): [`clipboard-image-paste.md`](clipboard-image-paste.md) (`GET /api/scratch-runs/{runId}/attachments/{attachmentId}/preview`, same-origin multipart CSRF guard, launch empty-prompt-with-files `400 CONFIG`, and addressed-supervisor `409 PRECONDITION workspace_protocol_unsupported`).
+- Clipboard image paste & inline attachment previews (Implemented): [`clipboard-image-paste.md`](clipboard-image-paste.md) (`GET /api/scratch-runs/{runId}/attachments/{attachmentId}/preview` returning `413 preview_too_large` for `> 8 MiB` passive previews, same-origin CSRF guard on cookie-backed JSON and multipart requests, launch empty-prompt-with-files `400 CONFIG`, and `ADR-245` upload support on capable addressed supervisors with `409 PRECONDITION` on genuinely unsupported hosts).
 - Product model: [`../PRODUCT_VIEW.md`](../PRODUCT_VIEW.md).
 - Run lifecycle: [`runs.md`](runs.md).
 - Workspace lifecycle: [`workspaces.md`](workspaces.md).

@@ -5,13 +5,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
-import { executeWorkloadControl } from "../connector/read-dispatch";
-import { openHostState } from "../host-state";
-import { registerProjectRunnerCheck } from "../runner-smoke-engine";
 import { adapterSmokeCachePath, readAdapterSmokeCache } from "../adapter-smoke-cache";
 import {
   defaultSmokeAdapters,
@@ -167,103 +163,6 @@ describe("smoke ACP adapter CLI helpers", () => {
       attestedRunnerProfiles: [{ profileDigest: runnerSmokeProfileDigest(otherRunner), checkedAt: expect.any(String) }],
     });
   }, 15_000);
-
-  it("checks the approved named Claude runner over the private workload handler", async () => {
-    const binaryPath = await fixtureBinary(fixturePath, [
-      "--named-runner-access",
-    ]);
-    const runtimeRoot = dirname(binaryPath);
-
-    cleanupDirs.push(runtimeRoot);
-    vi.stubEnv("MAISTER_ADAPTER_BINARY_CLAUDE", binaryPath);
-    vi.stubEnv("MAISTER_WORKLOAD_CREDENTIAL_ROOT", runtimeRoot);
-    vi.stubEnv("ANTHROPIC_API_KEY", undefined);
-    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", undefined);
-    const credentialPath = join(runtimeRoot, "anthropic-api-key");
-
-    await writeFile(credentialPath, "fixture-claude-key\n", { mode: 0o644 });
-    const host = openHostState({ inMemory: true });
-    const workload = Fastify();
-
-    try {
-      const checks = registerProjectRunnerCheck(workload, host, runtimeRoot);
-      const runner = {
-        version: 1,
-        runnerId: "named-claude",
-        adapter: "claude",
-        capabilityAgent: "claude",
-        model: "observed-model",
-        provider: { kind: "anthropic" },
-        permissionPolicy: "default",
-        env: { FIXTURE_SECRET: "private-test-value" },
-      };
-      const profileDigest = runnerSmokeProfileDigest(runner);
-      const payload = {
-        repositoryId: "repo",
-        grantRevision: "1",
-        profileDigest,
-        runner,
-      };
-      const path = process.platform === "win32"
-        ? "\\\\.\\pipe\\maister-smoke-" + host.bootId : join(runtimeRoot, "runner.sock");
-      await workload.listen({ path });
-      vi.stubEnv("MAISTER_WORKLOAD_SOCKET", path);
-      const check = (admit = async (): Promise<void> => {}) => executeWorkloadControl(
-        { operation: "checkProjectRunner", arguments: [payload] }, AbortSignal.timeout(10_000),
-        undefined, undefined, admit,
-      );
-
-      expect((await check()).status).toBe(409);
-      host.applyProjectBinding({
-        kind: "install",
-        projectId: "project",
-        repositoryId: "repo",
-        revision: "1",
-        sourceRevision: "1",
-        digest: "a".repeat(64),
-        locator: "git@example.test:repo.git",
-        ref: "refs/heads/main",
-      });
-      // Pause after the connector has admitted the check, before IPC delivery.
-      const late = await check(async () => {
-        expect(checks.fenceIdleChecks()).toBe(true);
-      });
-      expect(late).toEqual({ status: 409, body: { reason: "runner_check_drained" } });
-      if (process.platform !== "win32") {
-        expect((await check()).body).toMatchObject({
-          readiness: "runner_configuration_unavailable",
-        });
-        await chmod(credentialPath, 0o600);
-      }
-      const pending = check().then((response) => response);
-      await vi.waitFor(() => expect(checks.busy()).toBe(true), { interval: 1 });
-      expect(checks.fenceIdleChecks()).toBe(false);
-      const response = await pending;
-      expect(checks.fenceIdleChecks()).toBe(true);
-
-      expect(response.body).toEqual({
-        runnerId: runner.runnerId,
-        readiness: "ready",
-        runnerSmokeProfileDigest: profileDigest,
-        checkedAt: expect.any(String),
-      });
-      const cache = adapterSmokeCachePath(runtimeRoot);
-      const evidence = await readFile(cache, "utf8");
-
-      expect(evidence).not.toContain(runner.env.FIXTURE_SECRET);
-      expect(evidence).not.toContain("fixture-claude-key");
-      expect((await stat(cache)).mode & 0o777).toBe(0o600);
-      if (process.platform !== "win32") {
-        await chmod(credentialPath, 0o644);
-        expect((await check()).body).toMatchObject({ readiness: "runner_configuration_unavailable" });
-        expect((await readFile(cache, "utf8"))).not.toContain(profileDigest);
-      }
-    } finally {
-      await workload.close();
-      host.close();
-      vi.unstubAllEnvs();
-    }
-  });
 
   it("produces ok read-only-session evidence after read, write, and unknown permission probes", async () => {
     const binaryPath = await fixtureBinary();

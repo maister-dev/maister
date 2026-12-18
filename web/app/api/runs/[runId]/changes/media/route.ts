@@ -109,6 +109,13 @@ export async function GET(
         selectAuthorizedWorkspace(tx, { runId, userId: user.id, workspaceId }),
       );
     const { workspace, base, source } = await read();
+    const recheck = async () => {
+      const current = await read();
+      if (current.source !== source || workspaceWitness(current.workspace) !== workspaceWitness(workspace))
+        throw new MaisterError("CONFLICT", "Workspace witness is stale", {
+          details: { reason: "stale_source" },
+        });
+    };
     const body = await (async () => {
       if (!side || !witness) {
         const selection = { mode: "changes", path } as const;
@@ -137,7 +144,7 @@ export async function GET(
       const bytes = Buffer.from(source === "legacy_branch"
         ? await readWorkspaceBranchComparison(workspace, base, request.signal,
             (branch) => readWitnessedGitSide(branch, selection))
-        : await readWorkspaceFileMedia(db, workspace, { base, ...selection }, request.signal));
+        : await readWorkspaceFileMedia(db, workspace, { base, ...selection }, request.signal, recheck));
       if (isPdfReviewCandidate(path)) return pdfMediaPreviewResponse(bytes, request);
       const recording = recordingMediaTypeForPath(path);
       if (recording) {
@@ -164,15 +171,7 @@ export async function GET(
 
       return mediaPreviewResponse(await validatePassiveMedia(bytes, profile));
     })();
-    const current = await read();
-    if (current.source !== source || workspaceWitness(current.workspace) !== workspaceWitness(workspace))
-      return privateJson(
-        {
-          message: "Workspace witness is stale",
-          details: { reason: "stale_source" },
-        },
-        409,
-      );
+    await recheck();
 
     log.debug(
       { runId, workspaceId: workspace.id, owner: workspace.ownershipKind, source, side, status: body.status },
@@ -182,7 +181,7 @@ export async function GET(
   } catch (error) {
     if (isMaisterError(error)) {
       const reason = String(error.details?.reason ?? "");
-      if (reason === "resource_unavailable")
+      if (reason === "resource_unavailable" || reason === "source_access_revoked")
         return privateJson({ message: "not found" }, 404);
       if (reason.startsWith("stale_"))
         return privateJson(

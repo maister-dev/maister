@@ -23,6 +23,12 @@ import { ProjectExecutionHostSettings } from "@/components/board/panels/project-
 import { QueueSettingsControl } from "@/components/board/panels/queue-settings-control";
 import { AutoPromotionSettingsControl } from "@/components/board/panels/auto-promotion-settings-control";
 import { AutonomousCompletionSettings } from "@/components/board/panels/autonomous-completion-settings";
+import { isMaisterError } from "@/lib/errors";
+import { redactUrl } from "@/lib/repo-source";
+import {
+  remoteRepositorySelection,
+  repositoryUnavailable,
+} from "@/lib/execution-host/project-repository-view";
 import { getDb } from "@/lib/db/client";
 import { listProjectRemotes, reconcileOriginRepoUrl } from "@/lib/git-remotes";
 import { resolveEdgeDrain } from "@/lib/tasks/queue-settings";
@@ -54,10 +60,9 @@ export async function SettingsPanel({
     runners,
   } = data;
 
-  // ADR-093 Workstream 6: the Git section is admin-only (the route's
-  // editSettings is the real boundary). Remotes are read live from git for SSR;
-  // origin's repo_url/provider cache is healed best-effort on this read
-  // (invariant B). A non-git repo / git error degrades to an empty table.
+  let remoteCommit: string | null = null;
+  const isRemoteProject = project.repoPath === null;
+  let remotesUnavailable = false;
   let gitRemotes: RemoteItem[] = [];
   let brainAutonomyDefaults: BrainAutonomyPolicy = {};
   let brainHomeResolution: BrainHomeResolution = {};
@@ -65,20 +70,42 @@ export async function SettingsPanel({
   let brainIndexingProfile: BrainIndexingProfile = "docs";
 
   if (isAdmin) {
-    try {
-      const db = getDb();
-
-      await reconcileOriginRepoUrl({
-        db,
-        project: {
-          id: project.id,
-          repoPath: project.repoPath,
-          repoUrl: project.repoUrl ?? null,
-        },
-      });
-      gitRemotes = await listProjectRemotes(project.repoPath);
-    } catch {
-      gitRemotes = [];
+    if (project.repoPath !== null) {
+      try {
+        gitRemotes = await listProjectRemotes(project.repoPath);
+        await reconcileOriginRepoUrl({
+          db: getDb(),
+          project: {
+            id: project.id,
+            repoPath: project.repoPath,
+            repoUrl: project.repoUrl,
+            executionHostSourceRevision: project.executionHostSourceRevision,
+          },
+        });
+      } catch (error) {
+        if (
+          !isMaisterError(error) ||
+          !["EXECUTOR_UNAVAILABLE", "CONFLICT", "UNAUTHORIZED"].includes(
+            error.code,
+          )
+        )
+          throw error;
+        remotesUnavailable = true;
+        gitRemotes = [];
+      }
+    } else {
+      try {
+        const selection = await remoteRepositorySelection(getDb(), {
+          projectId: project.id,
+          actorId: actorUserId,
+          branch: project.mainBranch,
+          visibility: "shared",
+        });
+        remoteCommit = selection.commit;
+      } catch (error) {
+        if (!repositoryUnavailable(error)) throw error;
+        remotesUnavailable = true;
+      }
     }
 
     try {
@@ -195,9 +222,17 @@ export async function SettingsPanel({
         <ProjectGitSettingsControl
           actorUserId={actorUserId}
           exportRevision={project.configExportRevision.toString()}
+          isRemoteProject={isRemoteProject}
           mainBranch={project.mainBranch}
           projectSlug={project.slug}
+          remoteCommit={remoteCommit}
           remotes={gitRemotes}
+          remotesUnavailable={remotesUnavailable}
+          savedOrigin={
+            (isRemoteProject || remotesUnavailable) && project.repoUrl
+              ? redactUrl(project.repoUrl)
+              : null
+          }
           syncRunnerId={project.syncRunnerId ?? null}
           syncRunnerOptions={runners
             .filter(

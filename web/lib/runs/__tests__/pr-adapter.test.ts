@@ -661,6 +661,63 @@ describe("GiteaApiAdapter — createOrUpdatePr happy path (no existing PR)", () 
 // idempotency — an existing PR for the head branch is UPDATED, not duplicated
 // =============================================================================
 
+it("IT-RPW-06 IT-EDGE-RPW-04 reconciles a lost enrolled PR reply only for a unique matching provider receipt", async () => {
+  const { selectPrAdapter } = await loadAdapter();
+  const adapter = selectPrAdapter("github", {
+    remoteUrl: "https://github.com/org/repo.git",
+  });
+  const request = {
+    ...PR_ARGS,
+    providerRepository: "github.com/org/repo",
+    expectedHead: "a".repeat(40),
+    draft: true,
+  };
+  const receipt = {
+    url: "https://github.com/org/repo/pull/42",
+    number: 42,
+    headRefOid: request.expectedHead,
+    headRefName: request.sourceBranch,
+    baseRefName: request.targetBranch,
+    isDraft: true,
+    isCrossRepository: false,
+  };
+  let observed: unknown = [];
+  let writes = 0;
+  execImpls.gh = async (args) => {
+    if (args.includes("list"))
+      return { stdout: JSON.stringify(observed), stderr: "" };
+    if (!args.includes("create"))
+      throw new Error("Unexpected provider operation");
+    writes++;
+    observed = [receipt];
+    throw new Error("Reply lost after provider create");
+  };
+  await expect(adapter.createOrUpdatePr(request)).rejects.toMatchObject({
+    code: "EXECUTOR_UNAVAILABLE",
+  });
+  await expect(adapter.createOrUpdatePr(request)).resolves.toEqual({
+    number: 42,
+    url: receipt.url,
+    reused: true,
+  });
+  for (const conflict of [
+    [receipt, receipt],
+    [{ ...receipt, headRefOid: "b".repeat(40) }],
+    [{ ...receipt, isDraft: false }],
+    [{ ...receipt, isCrossRepository: true }],
+    [{ ...receipt, headRefName: "unrelated" }],
+    [{ ...receipt, baseRefName: "other" }],
+    [{ ...receipt, url: "https://github.com/other/repo/pull/42" }],
+    {},
+  ]) {
+    observed = conflict;
+    await expect(adapter.createOrUpdatePr(request)).rejects.toMatchObject({
+      code: expect.stringMatching(/^(CONFLICT|PRECONDITION|ACP_PROTOCOL)$/),
+    });
+  }
+  expect(writes).toBe(1);
+});
+
 describe("GhCliAdapter — idempotent (existing PR for the head branch)", () => {
   it("when `gh pr list --head` returns a PR, does NOT create a duplicate — returns the existing url/number", async () => {
     const { selectPrAdapter } = await loadAdapter();

@@ -2,6 +2,7 @@ import type {
   WorkspacePublishRequest,
   WorkspacePublishResult,
   WorkspacePublicationTarget,
+  WorkspacePublicationObservation,
   WorkspacePullRequestQuery,
   WorkspacePullRequestStatus,
 } from "../../runtime/workspace-prepare";
@@ -13,18 +14,20 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
-import { normalizePublicationOrigin } from "../../runtime/workspace-publication";
+import { matchesPublicationPullRequest, normalizePublicationOrigin } from "../../runtime/workspace-publication";
 import { selectPrAdapter } from "../../runtime/pull-request";
 import { getPrState } from "../../runtime/pull-request-state";
 import { detectProvider } from "../../runtime/repository-url";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 
 import { SupervisorError } from "./types";
+import { readWorkspaceReviewFingerprint } from "./workspace-diff";
 import { commitAt, makeSyncCandidate } from "./workspace-git-candidate";
 import { openWorkspacePullRequest } from "./workspace-publication";
 import { WorkspaceGitEffectUnconfirmed } from "./workspace-git-checkpoint";
 import {
   executeWorkspaceGit,
+  executeWorkspaceGitBytes,
   observeWorkspaceTarget,
 } from "./workspace-source";
 import {
@@ -34,6 +37,7 @@ import {
 } from "./workspace-status";
 
 type PublishInput = Readonly<{
+  verifyBinding: () => void;
   state: HostState;
   runtimeRoot: string;
   source: string;
@@ -114,6 +118,15 @@ export async function ownedWorkspaceSourceGit(
     );
   await observePreparedGitHead(workspace);
   const git = ["--no-replace-objects", "-C", workspace.realPath];
+  const raw = (await executeWorkspaceGitBytes([
+    ...git, "config", "--null", "--get-regexp", "^remote[.]origin[.](url|pushurl)$",
+  ])).toString("utf8").split("\0").filter(Boolean);
+  const urls = raw.filter((entry) => entry.startsWith("remote.origin.url\n"));
+  const pushes = raw.filter((entry) => entry.startsWith("remote.origin.pushurl\n"));
+  if (urls.length !== 1 || pushes.length > 1 || raw.length !== urls.length + pushes.length ||
+      urls[0] !== "remote.origin.url\n" + source ||
+      (pushes.length === 1 && pushes[0] !== "remote.origin.pushurl\n" + source))
+    throw publicationRefused("source_ref_unapproved", "The configured Git URLs differ from the approved destination");
   const approvedPush = await executeWorkspaceGit([
     ...git,
     "remote",
@@ -138,30 +151,46 @@ export async function ownedWorkspaceSourceGit(
   return { workspace, git };
 }
 
+async function readPublicationSource(input: PublicationTargetInput) {
+  const { state, handle, generation } = input;
+  const { workspace, git } = await ownedWorkspaceSourceGit(input);
+  const base = state.workspacePreparationBaseline(handle, generation);
+  if (!base) throw publicationRefused("workspace_rejected", "Missing original checkout revision");
+  const { commit: workspaceHead, ref } = await observePreparedGitHead(workspace);
+  const review = await readWorkspaceReviewFingerprint(state, { handle, generation, base });
+  if (!review) throw publicationRefused("workspace_rejected", "Review evidence is unavailable");
+  return { git, ref, workspaceHead, reviewDigest: review.sha256 };
+}
+
+async function confirmPublicationSource(
+  input: PublicationTargetInput,
+  before: Awaited<ReturnType<typeof readPublicationSource>>,
+  observed: WorkspacePublicationTarget | (WorkspacePullRequestQuery & Pick<WorkspacePullRequestStatus, "prHead" | "state">),
+) {
+  const { ref, workspaceHead, reviewDigest } = await readPublicationSource(input);
+  if (workspaceHead !== before.workspaceHead || ref !== before.ref || reviewDigest !== before.reviewDigest)
+    throw publicationRefused("head_changed", "The retained checkout changed during publication observation");
+  return {
+    workspaceHead, reviewDigest,
+    observationRevision: workspaceEvidenceDigest([
+      "workspace.publication-observation.v1", input.handle, input.source, ref, workspaceHead, reviewDigest, observed,
+    ]),
+  };
+}
+
 export async function readOwnedPublicationTarget(
   input: PublicationTargetInput,
-): Promise<WorkspacePublicationTarget> {
+): Promise<WorkspacePublicationObservation> {
   const { generation, remoteId, source, targetRef } = input;
-  const { git } = await ownedWorkspaceSourceGit(input);
-
-  return {
-    generation,
-    remoteId,
-    targetRef,
-    priorTarget: await observeWorkspaceTarget(source, targetRef, git),
-  };
+  const before = await readPublicationSource(input);
+  const priorTarget = await observeWorkspaceTarget(source, targetRef, before.git);
+  const observed = { generation, remoteId, targetRef, priorTarget };
+  return { ...observed, ...await confirmPublicationSource(input, before, observed) };
 }
 
 function matchesProviderPullRequest(source: string, url: string, number: number): boolean {
   const repoIdentity = normalizePublicationOrigin(source);
-  const repository = repoIdentity && URL.parse(`https://${repoIdentity}`);
-  const pr = URL.parse(url);
-  return !!repository && !!pr && pr.protocol === "https:" &&
-    !pr.username && !pr.password && !pr.search && !pr.hash &&
-    url.length <= 2048 && pr.host === repository.host &&
-    pr.pathname.startsWith(repository.pathname + "/") &&
-    Number.isSafeInteger(number) && number > 0 &&
-    pr.pathname.split("/").at(-1) === String(number);
+  return repoIdentity !== null && matchesPublicationPullRequest(repoIdentity, url, number);
 }
 
 export async function readOwnedWorkspacePullRequest(
@@ -173,8 +202,8 @@ export async function readOwnedWorkspacePullRequest(
   const { number, url, baseRef } = query;
   if (!matchesProviderPullRequest(source, url, number))
     throw publicationRefused("source_ref_unapproved", "The recorded PR is outside the approved repository");
-  const { workspace } = await ownedWorkspaceSourceGit({ ...input, targetRef: baseRef });
-  const before = await observePreparedGitHead(workspace);
+  const target = { ...input, targetRef: baseRef };
+  const before = await readPublicationSource(target);
   const read = await getPrState({
     provider: detectProvider(source), remoteUrl: source, prNumber: number, signal: AbortSignal.timeout(8_000),
   }, logger);
@@ -185,12 +214,29 @@ export async function readOwnedWorkspacePullRequest(
   if (read.kind === "skip" || !read.headSha || !GIT_OBJECT_ID.test(read.headSha) || !read.baseRef)
     throw new SupervisorError("EXECUTOR_UNAVAILABLE", "The provider could not confirm PR state and head");
   if (read.baseRef !== baseRef)
-    throw publicationRefused("target_ref_changed", "The recorded PR has a different base branch");
-  const after = await observePreparedGitHead(workspace);
-  if (after.commit !== before.commit || after.ref !== before.ref)
-    throw publicationRefused("head_changed", "The retained checkout changed during PR observation");
-
-  return { ...query, state: read.state, workspaceHead: after.commit, prHead: read.headSha };
+    throw publicationRefused(
+      "target_ref_changed",
+      "The recorded PR has a different base branch",
+    );
+  if (
+    read.state === "merged" &&
+    (!read.mergeCommitSha || !GIT_OBJECT_ID.test(read.mergeCommitSha))
+  )
+    throw publicationRefused(
+      "publication_refused",
+      "The provider could not verify the merged commit",
+    );
+  const observed = {
+    ...query,
+    state: read.state,
+    prHead: read.headSha,
+    hasConflicts: read.hasConflicts,
+    mergedAt: read.mergedAt,
+    mergeCommitSha: read.mergeCommitSha,
+  };
+  const evidence = await confirmPublicationSource(target, before, observed);
+  logger.debug({ generation: input.generation, provider: detectProvider(source), number }, "workspace PR identity verified");
+  return { ...observed, ...evidence };
 }
 
 /** Bind one fast-forward publication to a private checkout and a retained mutation fence. */
@@ -294,6 +340,24 @@ export async function publishOwnedWorkspace(
       );
     }
   }
+  if (request.payload.reviewDigest) {
+    const review = await readPublicationSource({
+      ...input,
+      handle,
+      generation,
+      remoteId: expected.remoteId,
+      targetRef: expected.targetRef,
+    });
+    if (
+      review.workspaceHead !== expected.head ||
+      review.reviewDigest !== request.payload.reviewDigest
+    )
+      throw publicationRefused(
+        "head_changed",
+        "The reviewed publication fingerprint changed",
+      );
+  }
+  input.verifyBinding();
   if (
     !state.claimWorkspaceGitOperation({
       commandId: command.id,
@@ -381,7 +445,27 @@ export async function openRetainedWorkspacePullRequest(
   const { workspace, git } = await ownedWorkspaceSourceGit({
     ...input, handle, generation, remoteId: expected.remoteId, targetRef: expected.targetRef,
   });
+  const verify = async (): Promise<void> => {
+    input.verifyBinding();
+    const review = await readPublicationSource({
+      ...input,
+      handle,
+      generation,
+      remoteId: expected.remoteId,
+      targetRef: expected.targetRef,
+    });
+    if (
+      review.workspaceHead !== expected.head ||
+      review.reviewDigest !== request.payload.reviewDigest
+    )
+      throw publicationRefused(
+        "head_changed",
+        "The reviewed PR fingerprint changed",
+      );
+    input.verifyBinding();
+  };
   const assertApprovedTarget = async (): Promise<void> => {
+    input.verifyBinding();
     if (await observeWorkspaceTarget(input.source, pullRequest.baseRef, git) !== pullRequest.baseCommit)
       throw publicationRefused("target_ref_changed", "The reviewed PR base advanced");
   };
@@ -399,14 +483,23 @@ export async function openRetainedWorkspacePullRequest(
   assertOwner();
   const published = await publishOwnedWorkspace(input, request);
   try {
-    const observed = await openWorkspacePullRequest(workspace, {
-      action: "open_pr",
-      remote: "origin",
-      headRef: expected.targetRef,
-      expectedHead: published.git.observedTarget,
-      repoIdentity,
-      ...pullRequest,
-    }, assertOwner, logger, assertApprovedTarget);
+    const approvedWorkspace = request.payload.grantRevision
+      ? { ...workspace, approved: { source: input.source, verify } }
+      : workspace;
+    const observed = await openWorkspacePullRequest(
+      approvedWorkspace,
+      {
+        action: "open_pr",
+        remote: "origin",
+        headRef: expected.targetRef,
+        expectedHead: published.git.observedTarget,
+        repoIdentity,
+        ...pullRequest,
+      },
+      assertOwner,
+      logger,
+      assertApprovedTarget,
+    );
     const pr = observed.pullRequest;
     if (!pr || !matchesProviderPullRequest(input.source, pr.url, pr.number))
       throw new WorkspaceGitEffectUnconfirmed("The provider did not confirm its PR");

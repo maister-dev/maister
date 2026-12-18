@@ -3,9 +3,10 @@ import "server-only";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { WorkspaceInputFile } from "@/lib/execution-host/workspace-inputs";
 import type { FlowGraph } from "./graph/compile";
-import type { WorkspaceWorkloadDeclaration } from "../../../runtime/workspace-prepare";
+import type { WorkspaceArtifact, WorkspaceWorkloadDeclaration } from "../../../runtime/workspace-prepare";
 
 import {
+  WORKSPACE_MAX_ARTIFACTS,
   WORKSPACE_FLOW_SETUP_COMMAND,
   WORKSPACE_FLOW_SETUP_ID,
   WORKSPACE_FLOW_SETUP_TIMEOUT_MS,
@@ -18,9 +19,25 @@ import {
   workspaceEvidenceDigest,
 } from "../../../runtime/workspace-prepare";
 
+import { isPublicChangePath } from "../../../runtime/workspace-change-preview";
+
 import { FLOW_REQUIREMENT_TIMEOUT_MS } from "./requirements-check";
 
 import { MaisterError } from "@/lib/errors";
+
+/** Freeze just the file selectors, leaving visibility and promotion policy with the graph. */
+export function declaredWorkloadArtifacts(
+  outputs: readonly { id: string; path?: string; visual_evidence?: unknown }[] = [],
+): readonly WorkspaceArtifact[] {
+  const files = outputs.flatMap(({ id, path, visual_evidence }) =>
+    path !== undefined && !visual_evidence ? [{ id, path }] : []);
+  if (files.length > WORKSPACE_MAX_ARTIFACTS || new Set(files.map(({ id }) => id)).size !== files.length ||
+      files.some(({ path }) => !isPublicChangePath(path)))
+    throw new MaisterError("CONFIG", "Invalid declared workload output paths, count or identities", {
+      details: { reason: "launch_input_limit" },
+    });
+  return files;
+}
 
 export function nodeWorkloadDeclarationId(nodeId: string): string {
   return `node:${workspaceEvidenceDigest(nodeId)}`;
@@ -71,7 +88,9 @@ export function captureAddressedFlowWorkloads(
   for (const node of graph.nodes.values()) {
     const definition = node.source.node;
     if (definition.type === "cli" || definition.type === "check") {
+      const artifacts = declaredWorkloadArtifacts(definition.output?.produces);
       declarations.push({
+        ...(artifacts.length ? { artifacts } : {}),
         id: nodeWorkloadDeclarationId(node.id),
         workload: definition.type,
         command: definition.action.command,

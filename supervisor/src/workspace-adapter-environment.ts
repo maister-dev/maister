@@ -31,6 +31,7 @@ const hostPlumbing = new Set([
   "SSH_AUTH_SOCK",
   "XDG_CONFIG_HOME",
   "XDG_CACHE_HOME",
+  "MAISTER_TEST_WORKTREE_INVOCATION_ID",
 ]);
 const adapterVariables: Readonly<
   Partial<Record<ExecutorAgent, readonly string[]>>

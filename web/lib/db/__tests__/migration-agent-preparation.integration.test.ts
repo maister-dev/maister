@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
+import {
+  postLaunchIntentRunDefaults,
+  upgradeMainTestDb,
+} from "@/test-support/migration-upgrade";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDbUpTo,
@@ -12,7 +15,7 @@ import {
 
 let database: StartedPostgresTestDb;
 let runId: string;
-let before: unknown;
+let before: Record<string, unknown>;
 
 beforeAll(async () => {
   database = await startMainPostgresTestDbUpTo(
@@ -66,28 +69,14 @@ it("DB01 populated upgrade and journal replay preserve historical run bytes with
   expect(
     (
       await database.pool.query(
-        "SELECT to_jsonb(r)-ARRAY['task_launch_intent_id','knowledge_access','company_id','company_execution_snapshot','company_cancellation_intent','agent_memory_hash_format','flow_publication_grant','autonomous_completion_grant','project_agent_profile'] AS value FROM runs r WHERE id=$1",
+        "SELECT to_jsonb(r) AS value FROM runs r WHERE id=$1",
         [runId],
       )
     ).rows[0].value,
-  ).toEqual(before);
-  expect(
-    (
-      await database.pool.query(
-        "SELECT task_launch_intent_id,knowledge_access,company_id,company_execution_snapshot,company_cancellation_intent,agent_memory_hash_format,flow_publication_grant,autonomous_completion_grant,project_agent_profile FROM runs WHERE id=$1",
-        [runId],
-      )
-    ).rows[0],
   ).toEqual({
+    ...before,
     task_launch_intent_id: null,
-    knowledge_access: null,
-    company_id: null,
-    company_execution_snapshot: null,
-    company_cancellation_intent: null,
-    agent_memory_hash_format: null,
-    flow_publication_grant: null,
-    autonomous_completion_grant: null,
-    project_agent_profile: null,
+    ...postLaunchIntentRunDefaults,
   });
   expect(
     (

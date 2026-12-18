@@ -137,6 +137,7 @@ async function loadPlainAgentDirectoryCandidates(): Promise<
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .where(
       and(
+        eq(projects.sourceKind, "local"),
         eq(runs.runKind, "agent"),
         sql`coalesce(${runs.agentKind}, 'code_delivery') <> 'operational'`,
         eq(runs.agentWorkspace, "none"),

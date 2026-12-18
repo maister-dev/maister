@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { eq } from "drizzle-orm";
@@ -18,7 +19,7 @@ import {
   reconcileOriginRepoUrl,
   removeProjectRemote,
   setProjectRemoteUrl,
-  type RemotesProject,
+  type ObservedRemotesProject,
 } from "@/lib/git-remotes";
 import { redactUrl } from "@/lib/repo-source";
 
@@ -96,7 +97,7 @@ function errorResponse(err: unknown, slug: string): NextResponse {
 // row), never the body — only the remote `name`/`url` are body-controlled.
 async function authorize(slug: string): Promise<{
   db: any;
-  project: RemotesProject & { repoUrl: string | null };
+  project: ObservedRemotesProject;
 }> {
   await requireActiveSession();
 
@@ -114,8 +115,9 @@ async function authorize(slug: string): Promise<{
     db,
     project: {
       id: project.id,
-      repoPath: project.repoPath,
+      repoPath: requireLocalProjectPath(project.repoPath, "projects/[slug]/remotes/route"),
       repoUrl: project.repoUrl ?? null,
+      executionHostSourceRevision: project.executionHostSourceRevision,
     },
   };
 }
@@ -129,10 +131,8 @@ export async function GET(
   try {
     const { db, project } = await authorize(slug);
 
-    // Heal-on-read (invariant B): re-derive the origin cache from git when the
-    // DB value drifted. Best-effort — never fails the list.
-    await reconcileOriginRepoUrl({ db, project });
     const remotes = await listProjectRemotes(project.repoPath);
+    await reconcileOriginRepoUrl({ db, project });
 
     return NextResponse.json({ remotes });
   } catch (err) {

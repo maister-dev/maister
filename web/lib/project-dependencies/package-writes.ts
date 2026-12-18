@@ -34,7 +34,7 @@ type InstalledPackage = {
 export async function lockDependencyProject(
   tx: Db,
   projectId: string,
-): Promise<string> {
+): Promise<string | null> {
   const [project] = await tx
     .select({ archivedAt: projects.archivedAt, repoPath: projects.repoPath })
     .from(projects)

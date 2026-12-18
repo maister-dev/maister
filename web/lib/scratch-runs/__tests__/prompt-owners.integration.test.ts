@@ -62,13 +62,15 @@ vi.mock("@/lib/db/client", () => ({
   getDb: () => db,
   closeDb: async () => {},
 }));
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => ({
     id: USER_ID,
     email: "scratch@test",
     role: "admin",
   })),
   requireProjectAction: vi.fn(async () => undefined),
+  requireProjectActionForUser: vi.fn(async () => undefined),
 }));
 
 let launchScratchRunStaged: typeof import("@/lib/scratch-runs/service").launchScratchRunStaged;
@@ -153,6 +155,11 @@ beforeAll(async () => {
     name: "Scratch owner",
     repoPath: repo,
     taskKey: "SCR",
+  });
+  await db.insert(schema.projectMembers).values({
+    projectId,
+    userId: USER_ID,
+    role: "owner",
   });
 }, 240_000);
 
@@ -332,6 +339,7 @@ describe("Scratch prompt owners through the production service", () => {
 
         expect(commands).toHaveLength(1);
         const [command] = commands;
+
         expect(command?.applicationState).toBe("applied");
         if ("contextFailure" in fixture)
           expect(command?.lastError).toMatchObject({

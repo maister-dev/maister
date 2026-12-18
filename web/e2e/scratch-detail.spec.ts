@@ -12,6 +12,8 @@ import path from "node:path";
 import { test, expect } from "@playwright/test";
 
 import { singleValue, withE2EDb } from "./_seed/db";
+import { loadFixtures } from "./_seed/fixtures";
+import { stopScratchFixture } from "./_seed/scratch";
 import {
   E2E_HOLD_TURN_MARKER,
   STUB_SESSIONS_DIR,
@@ -171,10 +173,12 @@ test("scratch history opens on the latest 100 messages and pages back to the beg
 });
 
 test("continue from a user request sends an edited turn from the recorded files and conversation", async ({
+  baseURL,
   page,
   request,
 }) => {
   test.setTimeout(120_000);
+  const origin = new URL(baseURL!).origin;
   const { projectSlug } = loadScratchDetailFixture();
   const projectId = await singleValue<string>(
     "SELECT id AS value FROM projects WHERE slug = $1",
@@ -186,6 +190,7 @@ test("continue from a user request sends an edited turn from the recorded files 
   const later = "Decision made only in the original Run.";
   const edited = "Try the alternative layout.";
   const launch = await request.post("/api/scratch-runs", {
+    headers: { origin },
     data: { projectId, launchKey, baseBranch: "main", prompt: first },
   });
   expect(await launch.text()).toContain('"type":"scratch.launch_result"');
@@ -206,6 +211,7 @@ test("continue from a user request sends an edited turn from the recorded files 
   const marker = "branch-design.txt";
   writeFileSync(path.join(sourcePath, marker), "before the request");
   const send = await request.post(`/api/scratch-runs/${source}/messages`, {
+    headers: { origin },
     data: {
       content: selected,
       attachments: [
@@ -218,6 +224,7 @@ test("continue from a user request sends an edited turn from the recorded files 
   const continuation = await request.post(
     `/api/scratch-runs/${source}/messages`,
     {
+      headers: { origin },
       data: { content: later },
     },
   );
@@ -479,6 +486,7 @@ test("sending while the agent is busy shows a Queued row and the composer stays 
   // The launch answers after its first turn, which the seed holds: fire it
   // and find the run in the database.
   const launching = page.request.post("/api/scratch-runs", {
+    headers: { origin: new URL(baseURL!).origin },
     data: {
       projectId,
       baseBranch: "main",
@@ -769,4 +777,290 @@ test("sending while the agent is busy shows a Queued row and the composer stays 
   await page.reload();
   await expect(page.getByText("Контекст сжат", { exact: true })).toBeVisible();
   await expect(promptLimit).toContainText("Ответ достиг лимита вывода агента.");
+});
+
+test("E2E-SID-12 T29 Pending startup stage, busy + Attachment parity, requestId retry deduplication, and EN/RU error copy", async ({
+  page,
+  baseURL,
+}) => {
+  const source = loadScratchDetailFixture().scratchRunId;
+  const pendingRunId = randomUUID();
+  const busyRunId = randomUUID();
+
+  try {
+    await withE2EDb(async (pool) => {
+      // 1. Seed a Pending host-owned Scratch Run at pre_create_stage = 'pending_inputs'
+      await pool.query(
+        `INSERT INTO runs(id, project_id, run_kind, status, flow_version, created_by_user_id)
+         SELECT $1, project_id, 'scratch', 'Pending', 'scratch', created_by_user_id
+           FROM scratch_runs WHERE run_id = $2`,
+        [pendingRunId, source],
+      );
+      await pool.query(
+        // The scheduler blocks pending_inputs without a launch capture.
+        // Publish the two rows atomically and keep delivery outside the UI test window.
+        `WITH pending AS (
+           INSERT INTO scratch_runs(run_id, project_id, name, initial_prompt, base_branch, base_commit, dialog_status, pre_create_stage, created_by_user_id)
+           SELECT $1, project_id, 'Pending Startup UX', initial_prompt, base_branch, base_commit, 'Starting', 'pending_inputs', created_by_user_id
+             FROM scratch_runs WHERE run_id = $2
+           RETURNING run_id, created_by_user_id
+         )
+         INSERT INTO scratch_turn_input_captures(id, run_id, turn_scope_key, actor_user_id, manifest_digest, next_attempt_at, deadline_at)
+         SELECT gen_random_uuid()::text, run_id, 'launch', created_by_user_id, repeat('a', 64),
+                now() + interval '5 minutes', now() + interval '10 minutes'
+           FROM pending`,
+        [pendingRunId, source],
+      );
+
+      // 2. Seed a Running Scratch Run to verify busy + Attachment parity & requestId retry
+      await pool.query(
+        `INSERT INTO runs(id, project_id, run_kind, status, flow_version, created_by_user_id)
+         SELECT $1, project_id, 'scratch', 'Running', 'scratch', created_by_user_id
+           FROM scratch_runs WHERE run_id = $2`,
+        [busyRunId, source],
+      );
+      await pool.query(
+        `INSERT INTO scratch_runs(run_id, project_id, name, initial_prompt, base_branch, base_commit, dialog_status, created_by_user_id)
+         SELECT $1, project_id, 'Busy Attachments UX', initial_prompt, base_branch, base_commit, 'Running', created_by_user_id
+           FROM scratch_runs WHERE run_id = $2`,
+        [busyRunId, source],
+      );
+    });
+
+    // Verify dedicated Pending startup stage (no agentBusy spinner, no broken Stop button)
+    await page.goto(`/scratch-runs/${pendingRunId}`);
+    const pendingConv = page
+      .getByTestId("scratch-conversation")
+      .filter({ visible: true });
+
+    await expect(pendingConv.getByTestId("scratch-startup-stage")).toContainText(
+      "Publishing attachments to execution host…",
+    );
+    await expect(pendingConv.getByTestId("scratch-agent-busy")).toHaveCount(0);
+    await expect(pendingConv.getByTestId("scratch-composer-stop")).toHaveCount(
+      0,
+    );
+
+    // RU locale check on Pending startup stage
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: baseURL! }]);
+    await page.reload();
+    await expect(pendingConv.getByTestId("scratch-startup-stage")).toContainText(
+      "Загружаем вложения на хост исполнения…",
+    );
+
+    // Switch back to EN for busy composer checks
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "en", url: baseURL! }]);
+
+    const sentBodies: Array<Record<string, unknown>> = [];
+
+    await page.route(`**/api/scratch-runs/${busyRunId}/messages`, async (route) => {
+      const parsed = JSON.parse(route.request().postData() ?? "{}") as Record<
+        string,
+        unknown
+      >;
+
+      sentBodies.push(parsed);
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({
+          code: "CONFLICT",
+          message: "transfer interrupted",
+          details: { reason: "transfer_interrupted" },
+        }),
+      });
+    });
+
+    await page.goto(`/scratch-runs/${busyRunId}`);
+    const busyConv = page
+      .getByTestId("scratch-conversation")
+      .filter({ visible: true });
+
+    // + Attachment metadata button MUST be available while busy (Running + sendsWhileBusy)
+    const addAttachmentBtn = busyConv.getByRole("button", {
+      name: /\+ Attachment/u,
+    });
+
+    await expect(addAttachmentBtn).toBeVisible();
+    await addAttachmentBtn.click();
+    await busyConv.getByLabel("URL, path, or note").fill("src/example.ts");
+
+    const editor = busyConv.locator(
+      '[data-testid="scratch-message-composer"] [data-testid="capability-composer-input"]',
+    );
+
+    await editor.click();
+    await expect(editor).toBeFocused();
+    await editor.fill("Check this file while busy");
+
+    const sendBtn = busyConv.getByTestId("scratch-composer-send");
+
+    await sendBtn.click();
+    await expect(busyConv.getByRole("alert")).toContainText(
+      "Attachment transfer was interrupted before completion. Retry sending — your draft and request ID are preserved.",
+    );
+
+    // Retry unchanged draft -> exact same requestId UUID
+    await sendBtn.click();
+    await expect
+      .poll(() => sentBodies.length)
+      .toBe(2);
+    expect(sentBodies[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(sentBodies[1]?.requestId).toBe(sentBodies[0]?.requestId);
+    expect(sentBodies[0]?.attachments).toEqual([
+      { kind: "text_note", value: "src/example.ts" },
+    ]);
+
+    // RU error copy check on transfer_interrupted
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: baseURL! }]);
+    await page.reload();
+    const ruEditor = busyConv.locator(
+      '[data-testid="scratch-message-composer"] [data-testid="capability-composer-input"]',
+    );
+
+    await ruEditor.click();
+    await expect(ruEditor).toBeFocused();
+    await ruEditor.fill("Проверка локализации ошибки");
+    await busyConv.getByTestId("scratch-composer-send").click();
+    await expect(busyConv.getByRole("alert")).toContainText(
+      "Передача вложений прервалась до завершения. Повторите отправку — черновик и идентификатор запроса сохранены.",
+    );
+  } finally {
+    await page.close();
+    await withE2EDb((pool) =>
+      pool.query("DELETE FROM runs WHERE id = ANY($1::text[])", [
+        [pendingRunId, busyRunId],
+      ]),
+    );
+  }
+});
+
+test("E2E-SID-17 enforces private scratch run 404 for another user and real-server message requestId deduplication", async ({
+  baseURL,
+  browser,
+  request,
+}) => {
+  const origin = new URL(baseURL!).origin;
+  const fixtures = loadFixtures();
+  const fx = fixtures.byKey.scratch;
+  const member = fixtures.users.member;
+  const secretPrompt = `Private scratch marker ${randomUUID()}`;
+  const launchRequestId = randomUUID();
+  let runId: string | undefined;
+  const otherContext = await browser.newContext({
+    storageState: { cookies: [], origins: [] },
+  });
+
+  try {
+    const launched = await request.post("/api/scratch-runs", {
+      headers: { origin },
+      data: {
+        projectId: fx.projectId,
+        runnerId: fx.runnerId,
+        requestId: launchRequestId,
+        baseBranch: "main",
+        visibility: "private",
+        name: `Private ${launchRequestId.slice(0, 8)}`,
+        prompt: secretPrompt,
+      },
+    });
+    const launchText = await launched.text();
+
+    expect(launched.status(), launchText).toBe(200);
+    runId = launchText
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map(
+        (line) =>
+          JSON.parse(line.slice(5)) as {
+            type?: string;
+            result?: { runId?: string };
+          },
+      )
+      .find((frame) => frame.type === "scratch.launch_result")?.result?.runId;
+    expect(runId).toBeTruthy();
+
+    // Real-server message requestId deduplication & conflict
+    const msgRequestId = randomUUID();
+    const content = `Idempotent follow-up ${msgRequestId.slice(0, 8)}`;
+    const firstMsg = await request.post(`/api/scratch-runs/${runId}/messages`, {
+      headers: { origin },
+      data: { requestId: msgRequestId, content },
+    });
+
+    expect(firstMsg.status(), await firstMsg.text()).toBe(202);
+    const firstBody = (await firstMsg.json()) as { messageId: string };
+
+    expect(firstBody.messageId).toBeTruthy();
+
+    const replayMsg = await request.post(
+      `/api/scratch-runs/${runId}/messages`,
+      {
+        headers: { origin },
+        data: { requestId: msgRequestId, content },
+      },
+    );
+
+    expect(replayMsg.status()).toBe(202);
+    expect((await replayMsg.json()).messageId).toBe(firstBody.messageId);
+    expect(
+      await singleValue<number>(
+        "SELECT count(*)::int AS value FROM run_messages WHERE run_id = $1 AND role = 'user' AND content = $2",
+        [runId, content],
+      ),
+    ).toBe(1);
+
+    const conflictMsg = await request.post(
+      `/api/scratch-runs/${runId}/messages`,
+      {
+        headers: { origin },
+        data: { requestId: msgRequestId, content: `${content} mutated` },
+      },
+    );
+
+    expect(conflictMsg.status()).toBe(409);
+    expect(await conflictMsg.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "request_id_conflict" },
+    });
+
+    // Private-run 404 isolation for another signed-in user
+    const otherPage = await otherContext.newPage();
+
+    await otherPage.goto("/login");
+    await otherPage.locator('input[name="email"]').fill(member.email);
+    await otherPage.locator('input[name="password"]').fill(member.password);
+    await otherPage.locator('form button[type="submit"]').click();
+    await otherPage.waitForURL((url) => !url.pathname.startsWith("/login"));
+
+    const getRes = await otherContext.request.get(`/api/scratch-runs/${runId}`);
+
+    expect(getRes.status()).toBe(404);
+    expect(await getRes.text()).not.toContain(secretPrompt);
+
+    const postRes = await otherContext.request.post(
+      `/api/scratch-runs/${runId}/messages`,
+      {
+        headers: { origin },
+        data: { content: "Unauthorized write" },
+      },
+    );
+
+    expect(postRes.status()).toBe(404);
+
+    await otherPage.goto(`/scratch-runs/${runId}`);
+    await expect(otherPage.getByRole("heading", { name: "404" })).toBeVisible();
+    await expect(otherPage.getByText(secretPrompt, { exact: true })).toHaveCount(
+      0,
+    );
+  } finally {
+    await otherContext.close();
+    if (runId) await stopScratchFixture(request, origin, runId);
+  }
 });

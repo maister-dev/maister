@@ -1,3 +1,4 @@
+import { recoverProjectOperations } from "./project-operation-recovery";
 import type { Db } from "./db";
 import type { ExecutionCommand, ExecutionHost } from "@/lib/db/schema";
 import type { CommandReceipt, ExecutionHostTransport } from "./contracts";
@@ -21,7 +22,7 @@ import {
   type OpenCommandsCursor,
   type TransitionResult,
 } from "./commands";
-import { applyCreateAck } from "./create-ack";
+import { applyCreateAck, settleOwnedCreateReceipt } from "./create-ack";
 import { deliverCommand, startAsyncPrompt } from "./deliverer";
 import {
   COMMAND_REQUEST_SCHEMA,
@@ -34,21 +35,30 @@ import { reconcilePromptCommand } from "./prompt-reconciliation";
 import { getHostById, STALE_ASSIGNMENT_RUN_STATUSES } from "./hosts";
 import { buildEnvelope } from "./ledger";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";
-import { isAddressedRetainedWorkspaceCommand, recoverWorkspacePreparation } from "./workspace-prepare-delivery";
+import { commandReceiptFamily } from "./command-authority";
+import { assertCommandReceipt } from "./command-receipt";
+import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
+import { recoverRetainedCaptures } from "./workspace-capture-recovery";
 import { recoverWorkspaceInputCaptures, recoverWorkspacePreflight } from "./workspace-input-recovery";
-import { configuredSelectedExecutionEndpoint } from "./selected-endpoint";
 import { reportLegacyActiveRuns } from "./legacy";
 import {
   reportUnreconciledCommands,
   retireEligibleCommands,
 } from "./retirement";
 import { reconcileStoredPromptEvidence } from "./prompt-evidence";
+import { MULTI_WINDOW_ATTEMPT_DEADLINE_MS } from "../../../runtime/execution-host-object-transfer";
 import { DELIVERING_IN_FLIGHT_GRACE_MS, EXECUTION_HOST_PERMANENTLY_LOST } from "./types";
 import {
   reduceRuntimeObjectEvidence,
   RuntimeObjectEvidenceError,
+  type RuntimeObjectBinding,
 } from "./runtime-object-evidence";
+import {
+  isRuntimeObjectMissingError,
+  settleLostReserveDelete,
+} from "./runtime-objects";
 import { runEventWakeBus } from "./events/run-wake";
+import { isAbandonedScratchAttachment } from "./runtime-object-holds";
 import {
   settleSteerCommand,
   type SteerOutcome,
@@ -56,7 +66,7 @@ import {
 } from "./steer-settlement";
 
 import { parseRuntimeObjectWireMetadata } from "@/lib/supervisor-client";
-import { executionAssignments, executionHosts, runs } from "@/lib/db/schema";
+import { executionAssignments, executionCommands, executionHosts, runs } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 
@@ -93,9 +103,114 @@ export type RecoveryOptions = {
 };
 
 function ageMs(row: ExecutionCommand, now: Date): number {
+  if (row.kind === "runtime_object.upload" && row.state === "delivering") {
+    // ADR-245 Decision B: preserve deliveringSince as attempt start for the fixed
+    // 120s attempt deadline, while reading updatedAt as the verified advancing
+    // window_ack progress timestamp so healthy >60s uploads stay delivering.
+    if (
+      row.deliveringSince &&
+      now.getTime() - row.deliveringSince.getTime() >= MULTI_WINDOW_ATTEMPT_DEADLINE_MS
+    ) {
+      return now.getTime() - row.deliveringSince.getTime();
+    }
+    const latestProgressMs = Math.max(
+      row.deliveringSince?.getTime() ?? 0,
+      row.updatedAt.getTime(),
+    );
+    return now.getTime() - latestProgressMs;
+  }
   const since = row.deliveringSince ?? row.updatedAt;
 
   return now.getTime() - since.getTime();
+}
+
+// Legacy WSS progress used PostgreSQL microseconds. Drizzle returns a Date,
+// so comparing that value to an untruncated timestamptz can never match.
+function observedUpload(row: ExecutionCommand) {
+  return and(
+    eq(executionCommands.id, row.id),
+    eq(executionCommands.state, row.state),
+    eq(executionCommands.attempts, row.attempts),
+    sql`date_trunc('milliseconds', ${executionCommands.updatedAt}) = ${row.updatedAt.toISOString()}::timestamptz`,
+  );
+}
+
+/** A stopped or abandoned Scratch publisher cannot resume. Only its original
+ * host's authoritative absence or explicit inactive V1 receipt proves that no
+ * writer remains. A V2 receipt carries no liveness information. */
+async function settleRetiredUpload(
+  db: Db,
+  row: ExecutionCommand,
+  receipt: CommandReceipt | null,
+  at: Date,
+  logger: Logger,
+): Promise<"folded" | "skippedInFlight" | null> {
+  return db.transaction(async (tx) => {
+    const [owner] = await tx
+      .select({
+        id: executionAssignments.id,
+        stop: executionAssignments.addressedStopRequestedAt,
+        state: executionAssignments.state,
+        current: runs.executionAssignmentId,
+      })
+      .from(executionAssignments)
+      .innerJoin(runs, eq(runs.id, executionAssignments.runId))
+      .where(
+        and(
+          eq(runs.id, row.runId),
+          eq(runs.runKind, "scratch"),
+          eq(executionAssignments.id, row.executionAssignmentId),
+          eq(executionAssignments.epoch, row.assignmentEpoch),
+          eq(executionAssignments.executionHostId, row.executionHostId),
+        ),
+      )
+      .for("share", { of: executionAssignments });
+    if (!owner) return null;
+    const stopped =
+      owner.stop && owner.state === "active" && owner.current === owner.id;
+    if (
+      !stopped &&
+      (!row.targetSessionId ||
+        !(await isAbandonedScratchAttachment(tx, row.targetSessionId)))
+    )
+      return null;
+    if (
+      (receipt && (receipt.evidenceV2 || receipt.inflight !== false)) ||
+      (row.state === "delivering" &&
+        (!row.deliveringSince ||
+          at.getTime() - row.deliveringSince.getTime() <
+            MULTI_WINDOW_ATTEMPT_DEADLINE_MS))
+    )
+      return "skippedInFlight";
+    const reason = stopped
+      ? "addressed_stop_after_object_interruption"
+      : "scratch_input_abandoned";
+    const [settled] = await tx
+      .update(executionCommands)
+      .set({
+        state: "failed",
+        transportState: receipt ? "acknowledged" : "not_sent",
+        completedAt: at,
+        updatedAt: at,
+        deliveringSince: null,
+        nextAttemptAt: null,
+        lastError: { reason },
+      })
+      .where(observedUpload(row))
+      .returning({ id: executionCommands.id });
+    if (settled)
+      logger.info(
+        {
+          commandId: row.id,
+          runId: row.runId,
+          assignmentId: owner.id,
+          reason,
+          receipt: receipt?.phase ?? "missing",
+        },
+        "scratch-upload-quiescent",
+      );
+    return settled ? "folded" : "skippedInFlight";
+  });
 }
 
 function envelopeFor(
@@ -147,6 +262,29 @@ function driverlessSend(
   }
 }
 
+function runtimeObjectBindingFromCommand(
+  row: ExecutionCommand,
+): RuntimeObjectBinding | null {
+  const generation = row.payload.generation;
+
+  if (
+    !row.targetSessionId ||
+    typeof generation !== "number" ||
+    !Number.isSafeInteger(generation) ||
+    generation < 1
+  )
+    return null;
+
+  return {
+    objectId: row.targetSessionId,
+    runId: row.runId,
+    executionHostId: row.executionHostId,
+    executionAssignmentId: row.executionAssignmentId,
+    assignmentEpoch: row.assignmentEpoch,
+    generation,
+  };
+}
+
 async function applyRuntimeObjectReceipt(
   tx: Db,
   row: ExecutionCommand,
@@ -159,23 +297,9 @@ async function applyRuntimeObjectReceipt(
     row.kind !== "runtime_object.delete"
   )
     return;
-  const generation = row.payload.generation;
+  const binding = runtimeObjectBindingFromCommand(row);
 
-  if (
-    !row.targetSessionId ||
-    typeof generation !== "number" ||
-    !Number.isSafeInteger(generation) ||
-    generation < 1
-  )
-    throw new RuntimeObjectEvidenceError("identity_conflict");
-  const binding = {
-    objectId: row.targetSessionId,
-    runId: row.runId,
-    executionHostId: row.executionHostId,
-    executionAssignmentId: row.executionAssignmentId,
-    assignmentEpoch: row.assignmentEpoch,
-    generation,
-  };
+  if (!binding) throw new RuntimeObjectEvidenceError("identity_conflict");
 
   if (row.kind === "runtime_object.delete") {
     await reduceRuntimeObjectEvidence(tx, binding, {
@@ -270,7 +394,7 @@ async function foldReceipt(
   logger: Logger,
 ): Promise<"folded" | "turnLost" | "skippedInFlight"> {
   if (receipt.phase === "completed") {
-    await db.transaction(async (tx) => {
+    const folded = await db.transaction(async (tx) => {
       const txDb = tx as unknown as Db;
 
       if (row.kind === "session.create" || row.kind === "session.steer")
@@ -279,12 +403,18 @@ async function foldReceipt(
           .from(runs)
           .where(eq(runs.id, row.runId))
           .for("update");
-      const succeeded = await markSucceeded(txDb, row.id, null, receipt.body, {
-        logger,
-        now,
-      });
+      if (row.createIntent) {
+        const completed = await settleOwnedCreateReceipt(txDb, row, receipt, { logger, now });
 
-      if (row.kind === "session.steer" && succeeded.changed)
+        if (!completed) return false;
+      } else {
+        const succeeded = await markSucceeded(txDb, row.id, null, receipt.body, { logger, now });
+
+        // Live deliverer ACK effects (`onAck`) commit in the same transaction as `markSucceeded`.
+        if (!succeeded.changed) return false;
+      }
+
+      if (row.kind === "session.steer")
         await settleSteerCommand(
           txDb,
           row,
@@ -355,7 +485,11 @@ async function foldReceipt(
         }
       }
       await applyRuntimeObjectReceipt(txDb, row, receipt.body, now);
+
+      return true;
     });
+
+    if (!folded) return "skippedInFlight";
     runEventWakeBus.wake(row.runId);
     logger.info(
       {
@@ -396,18 +530,61 @@ async function foldReceipt(
       ...(reason ? { reason } : {}),
     };
 
-    await settleInLedgerTx(
-      db,
-      row,
-      { kind: "refused", reason: reason ?? error.code },
-      logger,
-      now,
-      (tx) =>
-        (fenced ? markFenced : markFailed)(tx, row.id, null, error, {
-          logger,
-          now,
-        }),
-    );
+    if (row.kind === "runtime_object.delete") {
+      let settledLostDelete = false;
+
+      await db.transaction(async (tx) => {
+        const txDb = tx as unknown as Db;
+
+        await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.id, row.runId))
+          .for("update");
+        const written = await (fenced ? markFenced : markFailed)(
+          txDb,
+          row.id,
+          null,
+          error,
+          { logger, now, transportState: "acknowledged" },
+        );
+
+        if (!written.changed) return;
+        const binding = runtimeObjectBindingFromCommand(row);
+
+        if (
+          binding &&
+          error.code === "PRECONDITION" &&
+          reason === "runtime_object_missing"
+        ) {
+          settledLostDelete = await settleLostReserveDelete(
+            txDb,
+            binding,
+            new MaisterError(
+              "PRECONDITION",
+              "runtime object is missing on execution host",
+              { details: { reason } },
+            ),
+            now,
+          );
+        }
+      });
+      if (settledLostDelete) runEventWakeBus.wake(row.runId);
+    } else {
+      await settleInLedgerTx(
+        db,
+        row,
+        { kind: "refused", reason: reason ?? error.code },
+        logger,
+        now,
+        (tx) =>
+          (fenced ? markFenced : markFailed)(tx, row.id, null, error, {
+            logger,
+            now,
+            transportState: "acknowledged",
+          }),
+      );
+    }
     logger.warn(
       {
         commandId: row.id,
@@ -438,7 +615,7 @@ async function foldReceipt(
         row.id,
         null,
         { code: "ACP_PROTOCOL", reason: "turn_lost" },
-        { logger, now },
+        { logger, now, transportState: "acknowledged" },
       ),
   );
   logger.warn(
@@ -498,25 +675,27 @@ export async function recoverExecutionCommands(
     errors: [],
   };
   const hosts = new Map<string, ExecutionHost | null>();
-  if (configuredSelectedExecutionEndpoint() && defaultHostTransport.sendWorkspaceMaterialization) {
-    await recoverWorkspaceInputCaptures(db, defaultHostTransport, (runId, error) => {
-      const reason = error instanceof MaisterError ? error.details?.reason : undefined;
+  await recoverWorkspaceInputCaptures(db, defaultHostTransport, (runId, error) => {
+    const reason = error instanceof MaisterError ? error.details?.reason : undefined;
 
-      logger.warn(
-        { runId, reason, code: error instanceof MaisterError ? error.code : undefined },
-        "workspace-input-recovery-failed",
-      );
-      summary.errors.push(`workspace inputs ${runId}: ${reason ?? "unexpected_error"}`);
-    });
-  }
-  if (configuredSelectedExecutionEndpoint() && defaultHostTransport.sendWorkspaceWorkload) {
-    await recoverWorkspacePreflight(db, (runId, error) => {
-      const reason = error instanceof MaisterError ? error.details?.reason : undefined;
+    logger.warn(
+      { runId, reason, code: error instanceof MaisterError ? error.code : undefined },
+      "workspace-input-recovery-failed",
+    );
+    summary.errors.push(`workspace inputs ${runId}: ${reason ?? "unexpected_error"}`);
+  });
+  await recoverRetainedCaptures(db, defaultHostTransport, now(), (runId, error) => {
+    const reason = error instanceof MaisterError ? error.details?.reason : undefined;
+    logger.warn({ runId, reason, code: error instanceof MaisterError ? error.code : undefined },
+      "retained-capture-reconciliation-failed");
+    summary.errors.push(`retained capture ${runId}: ${reason ?? "unexpected_error"}`);
+  });
+  await recoverWorkspacePreflight(db, defaultHostTransport, (runId, error) => {
+    const reason = error instanceof MaisterError ? error.details?.reason : undefined;
 
-      logger.warn({ runId, reason }, "workspace-requirement-recovery-failed");
-      summary.errors.push(`workspace requirements ${runId}: ${reason ?? "unexpected_error"}`);
-    });
-  }
+    logger.warn({ runId, reason }, "workspace-requirement-recovery-failed");
+    summary.errors.push(`workspace requirements ${runId}: ${reason ?? "unexpected_error"}`);
+  });
   const hostFor = async (id: string) => {
     if (!hosts.has(id)) hosts.set(id, await getHostById(db, id));
 
@@ -540,11 +719,18 @@ export async function recoverExecutionCommands(
 
       return;
     }
-    const addressedWorkspaceCommand =
-      row.kind === "workspace.prepare" || row.kind === "workspace.materialize" ||
-      row.kind === "workspace.run" || row.kind === "workspace.cancel" ||
-      row.kind === "workspace.checkpoint" || row.kind === "workspace.restore" ||
-      isAddressedRetainedWorkspaceCommand(row);
+    const receiptFamily = commandReceiptFamily(row);
+    const addressedWorkspaceCommand = receiptFamily === "workspace";
+
+    logger.debug(
+      {
+        commandId: row.id,
+        ownerKind: row.ownerKind ?? "assignment",
+        receiptFamily,
+        disposition: wasProvenUnsent(row) ? "unsent" : "lookup",
+      },
+      "command-recovery-authority",
+    );
     const unattempted = row.state === "queued" && row.attempts === 0;
     if (ageMs(row, at) < graceMs && !(addressedWorkspaceCommand && unattempted)) {
       summary.skippedInFlight += 1;
@@ -599,18 +785,38 @@ export async function recoverExecutionCommands(
       }
       const runtimeObjectId =
         queued.kind === "runtime_object.delete" ? queued.targetSessionId : null;
+      const deleteBinding =
+        queued.kind === "runtime_object.delete"
+          ? runtimeObjectBindingFromCommand(queued)
+          : null;
+      let settledLostDelete = false;
 
-      await deliverCommand({
-        db,
-        command: queued,
-        envelope: envelopeFor(queued, host),
-        send,
-        onAck: runtimeObjectId
-          ? (tx, result) => applyRuntimeObjectReceipt(tx, queued, result, at)
-          : undefined,
-        logger,
-        now,
-      });
+      try {
+        await deliverCommand({
+          db,
+          command: queued,
+          envelope: envelopeFor(queued, host),
+          send,
+          onAck: runtimeObjectId
+            ? (tx, result) => applyRuntimeObjectReceipt(tx, queued, result, at)
+            : undefined,
+          onReject: deleteBinding
+            ? async (tx, err) => {
+                settledLostDelete = false;
+                settledLostDelete = await settleLostReserveDelete(
+                  tx,
+                  deleteBinding,
+                  err,
+                  at,
+                );
+              }
+            : undefined,
+          logger,
+          now,
+        });
+      } catch (err) {
+        if (!settledLostDelete || !isRuntimeObjectMissingError(err)) throw err;
+      }
       if (runtimeObjectId) runEventWakeBus.wake(queued.runId);
       summary.redelivered += 1;
     };
@@ -755,6 +961,8 @@ export async function recoverExecutionCommands(
       // or reconstruct its payload from the diagnostic projection.
       const receipt = await transport.getCommandReceipt(row.id);
 
+      if (receipt) assertCommandReceipt(row, host.hostKey, receipt);
+
       if (receipt)
         summary[await foldReceipt(db, row, receipt, at, logger)] += 1;
       else summary.skippedInFlight += 1;
@@ -766,26 +974,61 @@ export async function recoverExecutionCommands(
       // The manager ledger does not carry the immutable bytes. Only the
       // original publisher can resume the upload; the sweep can fold a receipt.
       const receipt = await transport.getCommandReceipt(row.id);
+
+      if (receipt) assertCommandReceipt(row, host.hostKey, receipt);
       if (receipt && receipt.phase !== "accepted") {
         if (row.state !== "queued") {
           summary[await foldReceipt(db, row, receipt, at, logger)] += 1;
           return;
         }
-        const claimed = await casTransition(db, row.id, ["queued"], row.attempts, {
-          state: "delivering", deliveringSince: at, nextAttemptAt: null,
-        }, { logger, now: at });
+        const claimed = await casTransition(
+          db,
+          row.id,
+          ["queued"],
+          row.attempts,
+          {
+            state: "delivering",
+            deliveringSince: at,
+            nextAttemptAt: null,
+          },
+          { logger, now: at },
+        );
         if (claimed.changed && claimed.row)
           summary[await foldReceipt(db, claimed.row, receipt, at, logger)] += 1;
         else summary.skippedInFlight += 1;
         return;
       }
-      if (row.state === "delivering" && !receipt?.inflight &&
-        (!row.nextAttemptAt || row.nextAttemptAt <= at)) {
-        await casTransition(db, row.id, ["delivering"], row.attempts, {
-          state: "queued", deliveringSince: null, nextAttemptAt: null,
-          maxAttempts: Math.max(row.maxAttempts, row.attempts + 1),
-          transportState: "reconciliation_required",
-        }, { logger, now: at });
+      const retired = await settleRetiredUpload(db, row, receipt, at, logger);
+      if (retired) {
+        summary[retired] += 1;
+        return;
+      }
+      if (
+        row.state === "delivering" &&
+        !receipt?.inflight &&
+        (!row.nextAttemptAt || row.nextAttemptAt <= at)
+      ) {
+        // ADR-245 Decision B: recheck verified progress timestamp (updated_at)
+        // inside the recovery CAS so a racing verified window_ack cannot be
+        // clobbered by a stale recovery sweep.
+        const [requeued] = await db
+          .update(executionCommands)
+          .set({
+            state: "queued",
+            deliveringSince: null,
+            nextAttemptAt: null,
+            maxAttempts: Math.max(row.maxAttempts, row.attempts + 1),
+            transportState: "reconciliation_required",
+            updatedAt: at,
+          })
+          .where(observedUpload(row))
+          .returning({ id: executionCommands.id });
+        if (requeued) {
+          logger.info(
+            { commandId: row.id, runId: row.runId, attempts: row.attempts },
+            "runtime-object-upload-requeued-after-expiry",
+          );
+        }
       }
       summary.skippedInFlight += 1;
       return;
@@ -825,6 +1068,8 @@ export async function recoverExecutionCommands(
     }
 
     const receipt = await transport.getCommandReceipt(open.id);
+
+    if (receipt) assertCommandReceipt(open, host.hostKey, receipt);
 
     if (!receipt) {
       if (host.kind === "outbound" && !wasProvenUnsent(open)) {
@@ -941,6 +1186,10 @@ export async function releaseStaleAssignments(
       and(
         eq(executionAssignments.state, "active"),
         lt(executionAssignments.createdAt, new Date(now.getTime() - graceMs)),
+        sql`(${executionAssignments.addressedStopRequestedAt} IS NULL OR EXISTS (
+          SELECT 1 FROM runs terminal WHERE terminal.id = ${executionAssignments.runId}
+            AND terminal.status IN ('Done', 'Failed', 'Abandoned')
+        ))`,
         inArray(executionAssignments.runId, staleRuns),
         sql`NOT EXISTS (SELECT 1 FROM ${executionHosts} h
           WHERE h.id=${executionAssignments.executionHostId}
@@ -983,6 +1232,18 @@ export async function executionCommandReconcilePass(
   opts: RecoveryOptions = {},
 ): Promise<ExecutionHostSweepSummary> {
   const commands = await recoverExecutionCommands(opts);
+  const logger = opts.logger ?? defaultLog;
+  try {
+    await recoverProjectOperations(opts.db ?? getDb());
+  } catch (error) {
+    logger.warn(
+      {
+        errorType: error instanceof Error ? error.name : "unknown",
+        message: error instanceof Error ? error.message : String(error),
+      },
+      "recover-project-operations-failed",
+    );
+  }
   const legacy = await reportLegacyActiveRuns({
     db: opts.db,
     logger: opts.logger,

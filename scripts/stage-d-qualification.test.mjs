@@ -1,14 +1,24 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   qualifyControlSamples, qualifyControlTranscripts, validateArchivedStageDQualification, validateArchivedStageDScenarioQualification,
   validateStageDQualification,
 } from "./stage-d-qualification.mjs";
+
+test("archived evidence cannot qualify the installed remote project probe", () => {
+  for (const archive of ["--archived-v1", "--archived-v2"]) {
+    assert.throws(() => execFileSync(process.execPath, [
+      fileURLToPath(new URL("./stage-d-qualification.mjs", import.meta.url)),
+      "historical.json", "a".repeat(40), "1", archive, "--require-remote-project-probe",
+    ], { stdio: "pipe" }), /Remote project probes require current evidence/u);
+  }
+});
 
 function measurements() {
   return ["wss", "httpsPoll"].flatMap((mode) =>
@@ -110,7 +120,7 @@ test("QL-HIN-03 requires every production and physical report with its candidate
   }
 });
 
-test("release evidence checks each outcome against signed builds and the scenario's own receipt and result", async (t) => {
+test("QL-RPW-12 QL-EDGE-RPW-08 release evidence checks each outcome against signed builds and the scenario's own receipt and result", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "maister-stage-d-release-"));
   const evidence = join(directory, "evidence.json");
   const verificationKey = join(directory, "verification.pem");
@@ -134,7 +144,7 @@ test("release evidence checks each outcome against signed builds and the scenari
     await writeFile(verificationKey, publicKey.export({ type: "spki", format: "pem" }));
     const archives = [];
     for (const [buildId, release] of [[build, "0.1.0"], ["stage-d-narrow", "0.1.0-qualification.without-checkpoint.fixture"],
-      ["stage-d-incompatible", "0.1.0-qualification.unsupported-wire.fixture"]]) {
+      ["stage-d-incompatible", "0.1.0-qualification.unsupported-wire.fixture"], ["stage-d-previous", "0.0.9"]]) {
       await write("supervisor/release-manifest.json", { schemaVersion: 1, revision, buildId, release,
         target: "linux-x64", backend: { id: "host-process", version: "1" } });
       const name = `maister-supervisor-${release}-linux-x64-${buildId}.tar.gz`;
@@ -201,8 +211,27 @@ test("release evidence checks each outcome against signed builds and the scenari
         fallbackRunId: "fallback", fallbackHostId: "host-2", mode: "httpsPoll", outstandingReceive: true, upgradeStatus: 403,
       }],
     ];
-    const envelope = { schemaVersion: 3, revision, attempt, topology, cleanup: "passed", webBuildId,
+    const installedBuilds = { current: build, previous: archives[3].buildId, narrow: archives[1].buildId,
+      incompatible: archives[2].buildId };
+    const envelope = { schemaVersion: 3, revision, attempt, topology, cleanup: "passed", webBuildId, installedBuilds,
       candidateBuildId: build, archives, source: { kind: "local" } };
+    const probe = {
+      evidence: "stage-d-production-web-two-replicas", webBuildId, artifactBuild: build,
+      controlledWorkloadSocket: false, tls: true, artifacts: artifacts.slice(0, 1),
+      verifiedRegistration: { mode: "wss", commit: revision, projectId: "reg-w", hostId: "host-1", binding: "applied" },
+      verifiedPollRegistration: { mode: "httpsPoll", commit: revision, projectId: "reg-h", hostId: "host-1", binding: "applied" },
+      lostGitReplies: [],
+    };
+    for (const [mode, key] of [["wss", "wssEntry"], ["httpsPoll", "polledEntry"]]) {
+      const checkpoint = makeRun("rewind-" + mode, "host-1");
+      const restore = structuredClone(checkpoint);
+      restore.commandId = restore.receipt.commandId = "restore-" + mode;
+      restore.receipt.terminalEventId = restore.result.terminalEventId = "restored-" + mode;
+      probe[key] = { mode, checkpoint, restore, skillReads: 2, tree: revision };
+      const loss = { mode, id: checkpoint.commandId, correlationId: "loss-" + mode };
+      probe.lostGitReplies.push(loss);
+      if (mode === "httpsPoll") probe.lostGitReplies.push(loss);
+    }
     async function publish(suppliedCases = cases, changes = {}) {
       const observedWebBuildId = changes.webBuildId ?? webBuildId;
       const qualification = {};
@@ -226,12 +255,171 @@ test("release evidence checks each outcome against signed builds and the scenari
       }
       const transcript = await write("production.log", { evidence: "stage-d-production-web-two-replicas", webBuildId: observedWebBuildId, qualification,
         artifacts: artifacts.map(({ hostId, storeId, buildId }) => ({ hostId, storeId, buildId })) });
+      machineTranscripts.push(await write("remote-project-probe.log", probe));
       const controlLogs = await writeControls(observedWebBuildId);
       await write("evidence.json", { ...envelope, ...changes, transcripts: [transcript, ...controlLogs, ...machineTranscripts], scenarios });
     }
     await publish();
     const expected = { topology, verificationKey };
     assert.equal((await validateStageDQualification(evidence, revision, attempt, expected)).source, "local");
+    const recordPath = join(directory, "remote-project.json");
+    const imageDigest = "sha256:" + sha("production");
+    const remote = { ...expected, remoteProjectRecord: recordPath, imageDigest };
+    const probeExpected = { ...expected, requireRemoteProjectProbe: true };
+    await publish(cases, { installedBuilds: { ...installedBuilds, previous: build } });
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, probeExpected), /four distinct/u);
+    probe.verifiedPollRegistration.projectId = probe.verifiedRegistration.projectId;
+    await publish();
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, probeExpected), /independent registrations/u);
+    probe.verifiedPollRegistration.projectId = "reg-h";
+    const originalArtifact = probe.artifacts[0];
+    probe.artifacts[0] = { ...originalArtifact, sha256: sha("different archive") };
+    await publish();
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, probeExpected), /probe artifact/u);
+    probe.artifacts[0] = originalArtifact;
+    probe.wssEntry.tree = "a".repeat(41);
+    await publish();
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, probeExpected), /tree ID/u);
+    probe.wssEntry.tree = "a".repeat(64);
+    await publish();
+    const checked = await validateStageDQualification(evidence, revision, attempt, probeExpected);
+    assert.equal(checked.remoteProjectProbe, "passed");
+    assert.equal(checked.remoteProject, undefined);
+    await t.test("rejects seeded Stage D evidence as remote project qualification", async () => {
+      await write("remote-project.json", { schemaVersion: 1, revision, attempt, seeded: true });
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, remote), /unseeded/u);
+    });
+    const roles = ["primary", "selected", "denied"];
+    const remoteMachines = Object.fromEntries(["wss", "httpsPoll"].map((mode) =>
+      [mode, Object.fromEntries(roles.map((role) => [role, {
+        hostId: mode + "-host-" + role, storeId: mode + "-store-" + role,
+        buildId: build, archiveSha256: archives[0].sha256, transport: mode,
+      }]))]));
+    const matrix = ["registration", "configuration", "taskAdmission", "checkpoint", "humanInput", "children",
+      "workload", "publication", "promotion", "agent", "mcp", "interrupt", "offline", "fence", "placement",
+      "cleanup", "coexistence", "scratch"];
+    function receiptFor({ observationId, effect, revision, attempt, archiveSha256 }) {
+      const { commandId, intentId, receiptId, effectId, projectId, hostId, storeId, executor,
+        operation, method, mode, applicationCount, runId, assignmentId, epoch, terminalEventId,
+        generation, resultValid, state } = effect;
+      return {
+        audit: { observationId, revision, attempt, archiveSha256, commandId, intentId, receiptId,
+          effectId, projectId, hostId, storeId, executor, operation, method, mode, applicationCount,
+          runId, assignmentId, epoch },
+        result: { commandId, receiptId, effectId, runId, terminalEventId, generation, resultValid, state },
+      };
+    }
+    const outcomes = ["wss", "httpsPoll"].flatMap((mode) => matrix.map((operation, index) => {
+      const key = mode + "-" + operation;
+      const effect = {
+        commandId: "command-" + key, receiptId: "receipt-" + key, effectId: "applied-" + key,
+        intentId: "intent-" + key, ...remoteMachines[mode].selected, executor: "workload", operation, mode,
+        projectId: "private-" + mode, state: "applied", applicationCount: 1, epoch: 1,
+        effectiveOperations: [operation], method: operation, runId: key, attemptId: "node-" + key,
+        assignmentId: "assignment-" + key, sessionId: "session-" + key, packageRevision: revision,
+        definitionRevision: revision, runnerId: "selected", adapter: "fixture", model: "fixture",
+        generation: 1, terminalEventId: "terminal-" + key, resultValid: true,
+      };
+      const facts = {
+        registration: { initialProjectCount: 0, uiRegistered: true, apiRegistered: true, initialCheckoutCount: 0,
+          registrationReceipt: "registered", appliedBinding: "binding", projectsPerIntent: 1 },
+        configuration: { readCommit: revision, publishedCommit: revision, setupReceipt: "setup", staleProjections: 0 },
+        taskAdmission: { checkoutCommit: revision, taskId: "task", graphSha256: sha("graph"), staleAdmissions: 0 },
+        checkpoint: { beforeTree: revision, restoredTree: revision, attempts: ["first", effect.attemptId], checkpointRef: "ref" },
+        humanInput: { answerOwner: "owner", feedbackSha256: sha("feedback"), continuations: 1 },
+        children: { parentRunId: key, childRunId: "child", writers: 1, orphans: 0 },
+        workload: { exitCode: 0, reportSha256: sha("report"), fetchedSha256: sha("report"), processId: "process" },
+        publication: { approvedCommit: revision, providerHead: revision, advances: 1, issuer: "approved" },
+        promotion: { reviewedSha256: sha("delivery"), appliedSha256: sha("delivery"), deliveryReceipt: "delivery" },
+        agent: { actor: "actor", successors: 1, unauthorizedWrites: 0 },
+        mcp: { skillRevision: revision, stdioReceipt: "stdio", networkReceipt: "network", untrustedSpawns: 0 },
+        interrupt: { recoveredCommandId: effect.commandId, recoveredAssignmentId: effect.assignmentId,
+          recoveredEpoch: 1, originalRequestSha256: sha(key), replayRequestSha256: sha(key) },
+        offline: { inventoryBefore: sha(key), inventoryOffline: sha(key), resumedHostId: effect.hostId },
+        fence: { deniedBytes: 0, deniedEffects: 0, refusalCode: "UNAUTHORIZED" },
+        placement: { pinnedHostId: effect.hostId, automaticHostId: effect.hostId, invalidPinsAccepted: 0 },
+        cleanup: { removed: true, holds: 0, disposalReceipt: "removed", registeredWorktrees: 0 },
+        coexistence: { local: "passed", direct: "passed", beforeSha256: sha(key), afterSha256: sha(key) },
+        scratch: { inputSha256: sha(key), deliveredSha256: sha(key), injections: 1, holds: 0, objectHostId: effect.hostId },
+      }[operation];
+      const receipt = receiptFor({ observationId: key, effect, revision, attempt, archiveSha256: archives[0].sha256 });
+      effect.resultSha256 = sha(JSON.stringify(receipt.result));
+      effect.auditSha256 = sha(JSON.stringify(receipt.audit));
+      return {
+        evidence: "remote-project-journey-v1", revision, attempt, topology, webBuildId, imageDigest,
+        platform: "linux-x64", buildId: build, archiveSha256: archives[0].sha256, observer: "test",
+        mode, journey: "J" + String(index + 1).padStart(2, "0"), operation, observationId: key,
+        sourceCommit: revision, sourceKind: "remote", repoPath: null, projectId: effect.projectId,
+        approvalRef: "approval", verifiedAt: new Date().toISOString(), verdict: "passed", effect, facts,
+        controls: Object.fromEntries(["webCheckout", "primaryExecution", "deniedHostExecution", "sharedStorage",
+          "supervisorDatabase", "deniedDisclosure", "earlyRelease", "duplicateEffect"].map((id) =>
+          [id, { count: 0, positiveControl: 1 }])),
+      };
+    }));
+    async function publishRemote(rows, extra = {}) {
+      const transcript = rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
+      const receipts = rows.map((row) => JSON.stringify(receiptFor(row))).join("\n") + "\n";
+      await writeFile(join(directory, "remote-project-receipts.log"), receipts);
+      await writeFile(join(directory, "remote-project-journeys.log"), transcript);
+      await write("remote-project.json", { schemaVersion: 1, seeded: false, revision, attempt, topology,
+        stageSha256: sha(await readFile(evidence)),
+        webBuildId, imageDigest, machines: remoteMachines, teardown: "passed", pendingEffects: 0, remainingResources: 0,
+        transcriptSha256: sha(transcript), receiptsSha256: sha(receipts), ...extra });
+    }
+    await publishRemote(outcomes);
+    const installed = await validateStageDQualification(evidence, revision, attempt, remote);
+    assert.equal(installed.remoteProject.journeys, 36);
+    assert.equal(installed.remoteProject.installed, "passed");
+    assert.equal(installed.remoteProject.physical, "pending");
+    assert.equal(installed.remoteProject.external, "pending");
+    const companion = await mkdtemp(join(tmpdir(), "maister-installed-evidence-"));
+    t.after(() => rm(companion, { recursive: true, force: true }));
+    await cp(directory, companion, { recursive: true });
+    await writeFile(join(directory, "remote-project-receipts.log"), "{}\n");
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, remote), /receipt log digest/u);
+    for (const operation of matrix) {
+      const rows = structuredClone(outcomes);
+      const row = rows.find((item) => item.operation === operation);
+      row.facts = {};
+      await publishRemote(rows);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, remote), undefined, operation);
+    }
+    for (const [mutate, reason] of [
+      [(rows) => { rows[2].effect.resultSha256 = sha("substituted"); }, /result digest/u],
+      [(rows) => { rows[3].effect.auditSha256 = sha("another"); }, /audit digest/u],
+      [(rows) => { rows[3].facts.restoredTree = "a".repeat(40); }, /restoredTree/u],
+      [(rows) => { rows[7].facts.providerHead = "a".repeat(40); }, /providerHead/u],
+      [(rows) => { rows[11].facts.recoveredEpoch = 2; }, /epoch/u],
+      [(rows) => { rows[17].facts.injections = 2; }, /injections/u],
+      [(rows) => rows.pop(), /Missing remote project journeys/u],
+      [(rows) => { rows[0].facts.initialProjectCount = 1; }, /unseeded/u],
+      [(rows) => { rows[7].attempt = "other"; }, /attempt/u],
+      [(rows) => { rows[1].archiveSha256 = sha("old"); }, /artifact/u],
+      [(rows) => { rows[3].effect.hostId = remoteMachines.wss.denied.hostId; }, /wrong host/u],
+      [(rows) => { rows[4].effect.state = "accepted"; }, /acceptance/u],
+      [(rows) => { rows[6].effect.executor = "connector"; }, /executor/u],
+      [(rows) => { rows[20].effect.receiptId = rows[2].effect.receiptId; }, /Reused effect/u],
+      [(rows) => { rows[18].projectId = rows[18].effect.projectId = rows[0].projectId; }, /disjoint/u],
+      [(rows) => { rows[5].effect.applicationCount = 2; }, /Duplicate effect/u],
+      [(rows) => { rows[8].controls.webCheckout.positiveControl = 0; }, /negative control/u],
+      [(rows) => { rows[15].facts.removed = false; }, /disposal/u],
+    ]) {
+      const changed = structuredClone(outcomes);
+      mutate(changed);
+      await publishRemote(changed);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, remote), reason);
+    }
+    await publishRemote(outcomes, { stageSha256: sha("wrong") });
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, remote), /Stage D digest/u);
+    await publishRemote(outcomes);
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, { ...remote, imageDigest: "sha256:" + sha("old") }),
+      /image digest/u);
+    const sharedStores = structuredClone(remoteMachines);
+    sharedStores.httpsPoll.denied.storeId = sharedStores.wss.selected.storeId;
+    await publishRemote(outcomes, { machines: sharedStores });
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, remote), /distinct storeId/u);
+    await publishRemote(outcomes, { revision: "c".repeat(40) });
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, remote), /revision/u);
     await publish(cases, { source: { kind: "hosted", repository: "stage-d/fixture", runId: "42" } });
     await assert.rejects(validateStageDQualification(evidence, revision, attempt, expected), /independently verified hosted repository/u);
     await assert.rejects(validateStageDQualification(evidence, revision, attempt, { ...expected, repository: "stage-d/fixture", runId: "41" }),
@@ -319,6 +507,55 @@ test("release evidence checks each outcome against signed builds and the scenari
     await publish(physical, attestation);
     await writeFile(evidence + ".sig", sign(null, await readFile(evidence), operator.privateKey));
     assert.equal((await validateStageDQualification(evidence, revision, attempt, physicalExpectation)).source, "operator");
+    const full = { ...physicalExpectation, imageDigest, remoteProjectRecord: recordPath,
+      installedEvidence: join(companion, "evidence.json"), installedRecord: join(companion, "remote-project.json") };
+    const physicalInstallations = structuredClone(remoteMachines);
+    for (const installation of Object.values(physicalInstallations)) {
+      for (const [i, role] of roles.entries()) {
+        Object.assign(installation[role], {
+          machineId: machines[i].machineId, networkId: machines[i].networkId,
+          storeId: "physical-" + installation[role].storeId,
+        });
+      }
+    }
+    const physicalRows = structuredClone(outcomes);
+    for (const row of physicalRows) {
+      row.topology = "physical";
+      row.effect.storeId = physicalInstallations[row.mode].selected.storeId;
+      row.effect.auditSha256 = sha(JSON.stringify(receiptFor(row).audit));
+      row.effect.adapter = "claude";
+      row.effect.model = "approved-model";
+      Object.assign(row.facts, { adapterExecuted: true, adapterReceipt: "adapter-" + row.observationId,
+        provider: "external", endpointRef: "approved", approvedEndpointRef: "approved",
+        providerReceipt: "provider-" + row.observationId, providerResultSha256: row.effect.resultSha256 });
+    }
+    async function attest(rows, overrides = {}) {
+      await publishRemote(rows, { topology: "physical", installedSha256: installed.remoteProject.digest,
+        machines: physicalInstallations, ...overrides });
+      await writeFile(recordPath + ".sig", sign(null, await readFile(recordPath), operator.privateKey));
+    }
+    await attest(physicalRows);
+    const final = await validateStageDQualification(evidence, revision, attempt, full);
+    assert.equal(final.remoteProject.physical, "passed");
+    assert.equal(final.remoteProject.external, "passed");
+    for (const [mutate, reason] of [
+      [(rows) => { rows[7].facts.endpointRef = "unapproved"; }, /Wrong provider endpoint/u],
+      [(rows) => { rows[10].facts.provider = "mock"; }, /Real provider/u],
+      [(rows) => { rows[6].effect.adapter = "mock"; }, /cannot be a fixture/u],
+    ]) {
+      const changed = structuredClone(physicalRows);
+      mutate(changed);
+      await attest(changed);
+      await assert.rejects(validateStageDQualification(evidence, revision, attempt, full), reason);
+    }
+    await attest(physicalRows, { installedSha256: sha("different") });
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, full), /Wrong installed companion/u);
+    const differentHosts = structuredClone(physicalInstallations);
+    differentHosts.wss.selected.machineId = "unrelated";
+    await attest(physicalRows, { machines: differentHosts });
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, full), /signed enrolled machine/u);
+    await publishRemote(outcomes);
+    await assert.rejects(validateStageDQualification(evidence, revision, attempt, full), /topology/u);
     machines[1].networkId = machines[0].networkId;
     await publish(physical, attestation);
     await assert.rejects(validateStageDQualification(evidence, revision, attempt, physicalExpectation), /signed by its authorized operator/u);

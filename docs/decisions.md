@@ -284,6 +284,8 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-242](#adr-242-review-task-and-scratch-learning-before-publication) | Review task and Scratch learning before publication | Implemented | 2026-12-10 |
 | [ADR-243](#adr-243-native-supervisor-onboarding-and-scoped-runner-checks) | Native supervisor onboarding and scoped runner checks | Implemented | 2026-12-11 |
 | [ADR-244](#adr-244-browser-authorization-for-personal-execution-hosts) | Browser authorization for personal execution hosts | Implemented | 2026-12-14 |
+| [ADR-245](#adr-245-authoritative-file-capabilities-multi-window-runtime-objects-and-durable-scratch-input-delivery) | Authoritative file capabilities, multi-window runtime objects, and durable Scratch input delivery | Implemented (qualification pending) | 2026-12-15 |
+| [ADR-246](#adr-246-remote-project-source-and-execution-authority) | Remote project source and execution authority | Partially implemented | 2026-12-15 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2761,3 +2763,21 @@ Full record: [`decisions/adr-243.md`](decisions/adr-243.md)
 **Date:** 2026-12-14
 
 Full record: [`decisions/adr-244.md`](decisions/adr-244.md)
+
+---
+
+### ADR-245: Authoritative file capabilities, multi-window runtime objects, and durable Scratch input delivery
+
+**Status:** Implemented (pending final-SHA Phase 2/3/5 independent re-review and T33–T36 qualification)
+**Date:** 2026-12-15
+
+Full record: [`decisions/adr-245.md`](decisions/adr-245.md)
+
+---
+
+### ADR-246: Remote project source and execution authority
+
+**Status:** Partially implemented (Designed — 10 of 60 traceability requirements remain `Planned` pending Gate 8)
+**Date:** 2026-12-15
+
+Full record: [`decisions/adr-246.md`](decisions/adr-246.md)

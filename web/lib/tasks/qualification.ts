@@ -1,5 +1,7 @@
 import "server-only";
 
+import { qualificationSource } from "./qualification-source";
+
 import type { Db } from "@/lib/execution-host/db";
 import type {
   TaskQualificationMode,
@@ -30,7 +32,6 @@ import { validateVerdictRefs } from "@/lib/services/triage";
 import { recordTaskActivity, actorForUserId } from "@/lib/social/activity";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { tokenHasScope } from "@/lib/tokens/scopes";
-import { resolveBaseCommit } from "@/lib/worktree";
 import {
   taskQualificationWriteSchema,
   type TaskQualificationWrite,
@@ -341,16 +342,24 @@ export async function prepareTaskQualification(
 
   if (!project)
     throw new MaisterError("PRECONDITION", "Qualification project is missing");
+  const proof =
+    !existing &&
+    !frozen?.sha &&
+    (request.qualification.decision === "ready" ||
+      input.humanAuthoring?.evidenceSha)
+      ? await qualificationSource(
+          db,
+          {
+            projectId: input.projectId,
+            repoPath: project.repoPath,
+            branch: before.target,
+          },
+          author.kind === "agent_run" ? null : author.userId,
+        )
+      : null;
   const evidenceSha = existing
     ? existing.evidenceSha
-    : (frozen?.sha ??
-      (request.qualification.decision === "ready" ||
-      input.humanAuthoring?.evidenceSha
-        ? await resolveBaseCommit({
-            projectRepoPath: project.repoPath,
-            baseRef: before.target,
-          })
-        : null));
+    : (frozen?.sha ?? proof?.commit ?? null);
 
   if (
     !existing &&
@@ -436,6 +445,7 @@ export async function prepareTaskQualification(
 
         return taskQualificationReceipt(replay);
       }
+      await proof?.verify?.(tx);
       const current = await loadTaskQualificationInput(
         tx,
         input.projectId,
@@ -745,7 +755,7 @@ export async function prepareQualificationPublication(
       publish: async () => {},
     });
   }
-  let currentSha: string | null = null;
+  let currentProof: Awaited<ReturnType<typeof qualificationSource>> | undefined;
 
   if (frozen?.role === "qualifier" && frozen.target) {
     const [project] = await db
@@ -755,9 +765,10 @@ export async function prepareQualificationPublication(
 
     if (project) {
       try {
-        currentSha = await resolveBaseCommit({
-          projectRepoPath: project.repoPath,
-          baseRef: frozen.target,
+        currentProof = await qualificationSource(db, {
+          projectId,
+          repoPath: project.repoPath,
+          branch: frozen.target,
         });
       } catch (error) {
         log.warn(
@@ -781,6 +792,8 @@ export async function prepareQualificationPublication(
         and(eq(tasks.id, frozen.taskId ?? ""), eq(tasks.projectId, projectId)),
       )
       .for("update");
+    await currentProof?.verify?.(tx);
+    const currentSha = currentProof?.commit ?? null;
     const candidates = await tx
       .select()
       .from(taskQualifications)

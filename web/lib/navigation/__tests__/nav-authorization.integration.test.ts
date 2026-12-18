@@ -49,7 +49,7 @@ const ADMIN_SECTIONS = [
   "mcps",
   "users",
   "scheduler",
-  "settings",
+  "executionHost",
 ] as const;
 
 beforeAll(async () => {
@@ -90,7 +90,9 @@ describe("IT-NAV-06 the rail hides, the server refuses", () => {
     const memberId = await seedUser("member");
     const rail = buildLeftRailSections((key) => key, "member");
 
-    // Premise: the rail genuinely hid every admin section from this reader.
+    expect(rail).toContainEqual(
+      expect.objectContaining({ id: "settings", href: "/settings" }),
+    );
     for (const section of ADMIN_SECTIONS) {
       expect(
         rail.some((entry) => entry.id === section),

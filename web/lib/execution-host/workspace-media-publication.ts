@@ -7,6 +7,7 @@ import type { MediaPublication } from "./media-publication-evidence";
 import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
 import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "../../../runtime/recording-media";
 
+import { sealRetainedCapture } from "./workspace-retained-capture";
 import { bindMediaPublicationSeal } from "./media-publication-evidence";
 import {
   retainedPassiveMediaType,
@@ -23,7 +24,7 @@ export async function settleWorkspaceMedia(
   input: Readonly<{
     db: Db;
     publication: MediaPublication;
-  authorize: (tx: ExecutionDbTransaction) => Promise<void>;
+    authorize: (tx: ExecutionDbTransaction) => Promise<void>;
     signal: AbortSignal;
     hostSeal?: WorkspaceAttachmentSeal;
   }>,
@@ -44,10 +45,15 @@ export async function settleWorkspaceMedia(
 
   const entry = await getRuntimeObjectForRun({ db, runId, objectId });
   const object = entry?.object;
-  if (object?.state !== "available" || !object.sourceEventId)
+  if (object?.state === "pending" && object.lastError?.reason === "capture_rejected")
+    throw new MaisterError("CONFLICT", "The owner rejected this workspace capture", {
+      details: { reason: "stale_witness" },
+    });
+  if (!entry || object?.state !== "available" || !object.sourceEventId)
     return publication;
   if (
     object.logicalName !== WORKSPACE_CAPTURE_OBJECT_NAME ||
+    object.retentionClass !== "run" || object.expiresAt !== null ||
     !object.sha256 ||
     object.sizeBytes === null ||
     object.executionHostId !== sourceWitness.executionHostId ||
@@ -70,6 +76,8 @@ export async function settleWorkspaceMedia(
     runId,
     objectId,
     signal,
+    expected: entry,
+    authorizeWindow: () => db.transaction(authorize),
   });
   const bytes = Buffer.from(content.bytes);
   let verifiedMediaType: string = await retainedPassiveMediaType(path, bytes);
@@ -97,11 +105,14 @@ export async function settleWorkspaceMedia(
   return db.transaction(async (tx) => {
     await authorize(tx);
 
-    return bindMediaPublicationSeal(tx, publication, {
+    const result = await bindMediaPublicationSeal(tx, publication, {
       generation,
       sha256,
       sizeBytes,
       verifiedMediaType,
     });
+    if (result.state === "available" && publication.sourceKind === "workspace_capture")
+      await sealRetainedCapture(tx, publication);
+    return result;
   });
 }

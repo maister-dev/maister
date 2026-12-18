@@ -7,8 +7,9 @@ import type { CommandReceipt } from "./contracts";
 import type { CommandEnvelope, CommandKind } from "./types";
 
 import pino, { type Logger } from "pino";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
+import { admitsCommandEffect, readCommandAssignment, requiresOrdinaryReceipt } from "./command-authority";
 import {
   claimDelivering,
   casTransition,
@@ -42,6 +43,7 @@ import {
   promptEvidenceConflict,
 } from "./prompt-evidence";
 import { commandStreamLost } from "./events/stream-health";
+import { isAbandonedScratchAttachment } from "./runtime-object-holds";
 import {
   hostPressuredError,
   isHostPressureRefusal,
@@ -50,7 +52,7 @@ import {
 } from "./host-pressure";
 
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { runs } from "@/lib/db/schema";
+import { executionAssignments, runs } from "@/lib/db/schema";
 import { assertProductScratchSourceAccess } from "@/lib/product-workspace/scratch-source";
 
 const defaultLog = pino({
@@ -330,13 +332,19 @@ async function terminalWithRejection<TResult>(
   err: unknown,
   transition: { logger: Logger; now: Date },
 ): Promise<void> {
+  const transportState =
+    attempts === 1 &&
+    isMaisterError(err) &&
+    err.details?.transport === "not_sent"
+      ? "not_sent"
+      : "acknowledged";
   const write = (db: Db) =>
     (state === "fenced" ? markFenced : markFailed)(
       db,
       opts.command.id,
       attempts,
       errorRecord(err),
-      transition,
+      { ...transition, transportState },
     );
 
   if (!opts.onReject) {
@@ -373,6 +381,73 @@ function summarize<T>(
   return null;
 }
 
+async function assertDeliveryAuthority(
+  db: Db,
+  command: ExecutionCommand,
+  envelope: CommandEnvelope<unknown>,
+): Promise<void> {
+  if (
+    command.id !== envelope.command.id ||
+    command.kind !== envelope.command.kind ||
+    command.executionAssignmentId !== envelope.fence.assignmentId ||
+    command.runId !== envelope.fence.runId ||
+    command.assignmentEpoch !== envelope.fence.assignmentEpoch ||
+    !(await admitsCommandEffect(
+      db,
+      command,
+      await readCommandAssignment(db, command),
+      envelope.payload,
+    ))
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The delivery no longer has its assignment authority",
+      {
+        details: {
+          reason: "assignment_fenced",
+          commandId: command.id,
+          transport: "not_sent",
+        },
+      },
+    );
+}
+
+// Stop locks the assignment before its command rows. A retry must observe that
+// fence too, even when its original publisher was already past admission.
+async function claimUpload(
+  db: Db,
+  command: ExecutionCommand,
+  attempts: number,
+  options: { logger: Logger; now: Date },
+) {
+  return db.transaction(async (tx) => {
+    const [owner] = await tx
+      .select({ stop: executionAssignments.addressedStopRequestedAt })
+      .from(executionAssignments)
+      .where(
+        and(
+          eq(executionAssignments.id, command.executionAssignmentId),
+          eq(executionAssignments.epoch, command.assignmentEpoch),
+        ),
+      )
+      .for("share");
+    if (
+      !owner ||
+      owner.stop ||
+      (command.targetSessionId &&
+        (await isAbandonedScratchAttachment(tx, command.targetSessionId)))
+    )
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "Upload blocked by assignment retirement",
+        {
+          details: { reason: "delivery_deferred", commandId: command.id },
+        },
+      );
+    return claimDelivering(tx, command.id, attempts, options);
+  });
+}
+
 // ADR-166 D4/D5 for IMMEDIATE kinds: claim → wire → ack. Unknown-outcome
 // failures retry the same id up to the kind's budget with exponential
 // backoff; FENCED is terminal (`fenced`); everything else is a definitive
@@ -388,10 +463,16 @@ export async function deliverCommand<TResult>(
   let attempts = opts.command.attempts;
 
   for (;;) {
-    const claimed = await claimDelivering(opts.db, opts.command.id, attempts, {
-      logger,
-      now: now(),
-    });
+    const claimOptions = { logger, now: now() };
+    const claimed =
+      kind === "runtime_object.upload"
+        ? await claimUpload(opts.db, opts.command, attempts, claimOptions)
+        : await claimDelivering(
+            opts.db,
+            opts.command.id,
+            attempts,
+            claimOptions,
+          );
 
     if (!claimed.changed) {
       throw new MaisterError(
@@ -412,11 +493,45 @@ export async function deliverCommand<TResult>(
     let result: TResult;
 
     try {
+      await assertDeliveryAuthority(
+        opts.db,
+        claimed.row ?? opts.command,
+        opts.envelope,
+      );
       result = await opts.send(opts.envelope);
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
 
-      if (claimed.row && isMaisterError(err) && err.details?.reason === OUTBOUND_RECEIPT_UNPROVEN) {
+      // Losing authority or hitting a pre-send/non-host refusal blocks a resend,
+      // but cannot disprove earlier acceptance when an ordinary receipt is required.
+      const isHostRefusal =
+        isMaisterError(err) && typeof err.details?.httpStatus === "number";
+      const isControlFlowDeferral =
+        err instanceof SessionInventoryPending ||
+        (kind === "session.steer" &&
+          isMaisterError(err) &&
+          err.details?.reason === "native_steer_reconciliation_required");
+      const isUploadInterruption =
+        kind === "runtime_object.upload" &&
+        isMaisterError(err) &&
+        (err.details?.reason === "runtime_object_upload_interrupted" ||
+          err.details?.reason === "command_in_progress");
+      if (
+        claimed.row &&
+        requiresOrdinaryReceipt(claimed.row) &&
+        !isHostRefusal &&
+        !isUnknownOutcome(err) &&
+        !isUploadInterruption &&
+        !isControlFlowDeferral
+      ) {
+        await holdOutboundCommandForReceipt(opts.db, claimed.row, now());
+        throw new MaisterError("EXECUTOR_UNAVAILABLE", "The previous command still needs its original receipt", {
+          cause: err,
+          details: { reason: "effect_unconfirmed", commandId: claimed.row.id, transport: UNKNOWN_OUTCOME_DETAIL },
+        });
+      }
+
+      if (claimed.row && isMaisterError(err) && (err.details?.reason === OUTBOUND_RECEIPT_UNPROVEN || err.details?.reason === "effect_unconfirmed")) {
         await holdOutboundCommandForReceipt(opts.db, claimed.row, now());
         throw err;
       }
@@ -590,12 +705,22 @@ export async function deliverCommand<TResult>(
         throw hostPressuredError(err as MaisterError, opts.command.id);
       }
 
-      if (isUnknownOutcome(err)) {
-        if (kind === "runtime_object.upload" && attempts >= opts.command.maxAttempts) {
+      const interruptedUpload =
+        kind === "runtime_object.upload" &&
+        isMaisterError(err) &&
+        (err.details?.reason === "runtime_object_upload_interrupted" ||
+          err.details?.reason === "command_in_progress");
+      if (isUnknownOutcome(err) || interruptedUpload) {
+        if (
+          kind === "runtime_object.upload" &&
+          (attempts >= opts.command.maxAttempts ||
+            (isMaisterError(err) && err.details?.sourceRevoked === true))
+        ) {
           const at = now();
           await casTransition(opts.db, opts.command.id, ["delivering"], attempts, {
             state: "queued", deliveringSince: null, transportState: "reconciliation_required",
-            maxAttempts: attempts + 1, nextAttemptAt: new Date(at.getTime() + 30_000),
+            maxAttempts: Math.max(opts.command.maxAttempts, attempts + 1),
+            nextAttemptAt: new Date(at.getTime() + 30_000),
             lastError: errorRecord(err),
           }, { logger, now: at });
           throw new MaisterError("EXECUTOR_UNAVAILABLE", "The immutable upload awaits its original receipt or bytes", {
@@ -631,6 +756,11 @@ export async function deliverCommand<TResult>(
               state: "queued",
               deliveringSince: null,
               lastError: errorRecord(err),
+              transportState:
+                claimed.row?.transportState === "reconciliation_required" ||
+                attempts >= opts.command.maxAttempts
+                  ? "reconciliation_required"
+                  : "unknown",
               nextAttemptAt: new Date(
                 now().getTime() +
                   Math.min(
@@ -896,6 +1026,7 @@ export async function startAsyncPrompt(
     let failure: ReturnType<typeof classifyPromptTransportFailure>;
 
     try {
+      await assertDeliveryAuthority(opts.db, claimed.row, envelope);
       if (claimed.row.ownerKind === "scratch_message") {
         try {
           await assertProductScratchSourceAccess(opts.db, claimed.row.runId);
@@ -929,19 +1060,25 @@ export async function startAsyncPrompt(
         current.attempts === 0 &&
         current.transportState === "not_sent"
       ) {
+        const record = errorRecord(error);
+        const existingDetails =
+          record.details &&
+          typeof record.details === "object" &&
+          !Array.isArray(record.details)
+            ? (record.details as Record<string, unknown>)
+            : {};
         await markFailed(
           opts.db,
           commandId,
           attempts,
           {
-            code: "PRECONDITION",
-            message: "prompt request was refused before dispatch",
+            ...record,
             details: {
+              ...existingDetails,
               transport: "not_sent",
-              reason: "transport_request_invalid",
             },
           },
-          { logger, now: now() },
+          { logger, now: now(), transportState: "not_sent" },
         );
         commandSignals.wake(commandId);
         throw error;
@@ -1020,6 +1157,10 @@ export async function startAsyncPrompt(
         await markFailed(opts.db, commandId, attempts, errorRecord(error), {
           logger,
           now: now(),
+          transportState:
+            attempts === 1 && current.transportState === "not_sent"
+              ? "not_sent"
+              : "acknowledged",
         });
         commandSignals.wake(commandId);
         logger.warn(
@@ -1038,7 +1179,7 @@ export async function startAsyncPrompt(
       }
       const exhausted =
         attempts >= current.maxAttempts || failure.disposition !== "retry" ||
-        (isMaisterError(error) && error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN);
+        (isMaisterError(error) && (error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN || error.details?.reason === "effect_unconfirmed"));
       const delayMs = exhausted
         ? 5_000
         : backoffMs(policy.backoffBaseMs, attempts);

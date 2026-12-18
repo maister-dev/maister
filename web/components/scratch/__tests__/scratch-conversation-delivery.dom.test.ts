@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ScratchConversation } from "@/components/scratch/scratch-conversation";
 import en from "@/messages/en.json";
+import ru from "@/messages/ru.json";
 
 // ADR-182: what the scratch dialog tells the operator about a message sent
 // while the agent was busy — the transcript badge and the composer notice —
@@ -26,7 +27,7 @@ const TestIntlProvider = NextIntlClientProvider as ComponentType<{
   children?: ReactNode;
 }>;
 
-const { router, stream } = vi.hoisted(() => ({
+const { router, stream, transcriptProps } = vi.hoisted(() => ({
   router: { refresh: vi.fn(), push: vi.fn() },
   stream: {
     eventCount: 0,
@@ -34,7 +35,25 @@ const { router, stream } = vi.hoisted(() => ({
       "connecting" | "live" | "reconnecting" | "disconnected" | "closed",
     reconnect: vi.fn(),
   },
+  transcriptProps: { running: undefined as boolean | undefined },
 }));
+
+vi.mock("@/components/run-transcript/transcript-canvas", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("@/components/run-transcript/transcript-canvas")
+  >();
+
+  return {
+    ...actual,
+    TranscriptCanvas: (
+      props: Parameters<typeof actual.TranscriptCanvas>[0],
+    ) => {
+      transcriptProps.running = props.running;
+
+      return actual.TranscriptCanvas(props);
+    },
+  };
+});
 
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
@@ -101,6 +120,9 @@ let runStatus: string;
 let recoverRefusal: string | null;
 let terminalCause: TerminalCause | null;
 let errorMetadata: ScratchDetail["scratch"]["errorMetadata"] = null;
+let preCreateStage: ScratchDetail["scratch"]["preCreateStage"] = null;
+let errorCode: string | null = null;
+let detailAttachments: ScratchDetail["attachments"] = [];
 const headerInfo = vi.fn();
 
 function detail(): ScratchDetail {
@@ -113,7 +135,7 @@ function detail(): ScratchDetail {
       createdByDisplayName: "Operator",
       status: runStatus,
     },
-    scratch: { dialogStatus, errorMetadata },
+    scratch: { dialogStatus, preCreateStage, errorCode, errorMetadata },
     messages: [
       {
         id: "m-1",
@@ -125,7 +147,7 @@ function detail(): ScratchDetail {
         delivery: "queued",
       },
     ],
-    attachments: [],
+    attachments: detailAttachments,
     workspace: null,
     capabilityProfile: null,
     pendingHitl: null,
@@ -189,6 +211,10 @@ beforeEach(() => {
   recoverRefusal = null;
   terminalCause = null;
   errorMetadata = null;
+  preCreateStage = null;
+  errorCode = null;
+  detailAttachments = [];
+  transcriptProps.running = undefined;
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal(
@@ -786,4 +812,212 @@ it("edits and retries a checkpointed user turn with its selected attachments bef
   expect(payloads[0].requestId).not.toBe(payloads[1].requestId);
   expect(router.push).toHaveBeenCalledWith("/scratch-runs/child-1");
   expect(container.textContent).toContain(message.content);
+});
+
+describe("T29 ScratchConversation localized error reasons (EN & RU)", () => {
+  it("maps allowlisted follow-up error reasons to localized EN and RU copy instead of errorGeneric", async () => {
+    const reasons = [
+      "transfer_interrupted",
+      "invalid_file_reference",
+      "request_id_conflict",
+      "unsafe_to_retry",
+      "workspace_protocol_unsupported",
+      "runner_unqualified",
+      "file_limit_exceeded",
+      "pending_recovery",
+    ] as const;
+
+    for (const [locale, messages] of [
+      ["en", en],
+      ["ru", ru],
+    ] as const) {
+      for (const reason of reasons) {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (url: string, init?: RequestInit) => {
+            if (init?.method === "POST" && url.endsWith("/messages")) {
+              return new Response(
+                JSON.stringify({
+                  code: "CONFLICT",
+                  message: "raw server text",
+                  details: { reason },
+                }),
+                { status: 409 },
+              );
+            }
+
+            return new Response(JSON.stringify(detail()), { status: 200 });
+          }),
+        );
+        await act(async () => {
+          root.render(
+            createElement(
+              TestIntlProvider,
+              { locale, messages },
+              createElement(ScratchConversation, {
+                runId: "run-1",
+                canAct: true,
+              }),
+            ),
+          );
+        });
+        const sendBtn = [...container.querySelectorAll("button")].find(
+          (btn) => btn.textContent === "send",
+        )!;
+
+        await act(async () => sendBtn.click());
+        const alertText =
+          container.querySelector('[role="alert"]')?.textContent ?? "";
+
+        expect(alertText).toBe(messages.scratch.errors[reason]);
+        expect(alertText).not.toBe(messages.scratch.errorGeneric);
+      }
+    }
+  });
+
+  it("renders scratch-startup-blocked banner and passes running={false} when startup is blocked", async () => {
+    dialogStatus = "Starting";
+    runStatus = "Pending";
+    preCreateStage = "pending_inputs";
+    errorCode = null;
+    await render();
+    await act(async () => {});
+
+    expect(
+      container.querySelector('[data-testid="scratch-startup-blocked"]'),
+    ).toBeNull();
+    expect(transcriptProps.running).toBe(true);
+
+    preCreateStage = "blocked";
+    errorCode = null;
+    await refresh("Starting", "Pending");
+
+    const banner = container.querySelector(
+      '[data-testid="scratch-startup-blocked"]',
+    );
+
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute("role")).toBe("alert");
+    expect(banner?.className).toContain("bg-danger-soft");
+    expect(banner?.textContent).toContain(en.scratch.startupBlockedNotice);
+    expect(transcriptProps.running).toBe(false);
+  });
+
+  it("propagates errorMetadata.reason on blocked startup for host_ineligible and pre_create_deadline_exceeded (X03-3 / T15-8)", async () => {
+    dialogStatus = "Starting";
+    runStatus = "Pending";
+    preCreateStage = "blocked";
+    errorCode = "PRECONDITION";
+    errorMetadata = { reason: "host_ineligible" };
+    await render();
+    await act(async () => {});
+
+    let banner = container.querySelector(
+      '[data-testid="scratch-startup-blocked"]',
+    );
+    expect(banner?.textContent).toContain(en.scratch.errors.host_ineligible);
+    expect(banner?.textContent).not.toContain(en.apiErrors.PRECONDITION);
+
+    errorCode = "EXECUTOR_UNAVAILABLE";
+    errorMetadata = { reason: "pre_create_deadline_exceeded" };
+    await refresh("Starting", "Pending");
+
+    banner = container.querySelector('[data-testid="scratch-startup-blocked"]');
+    expect(banner?.textContent).toContain(
+      en.scratch.errors.pre_create_deadline_exceeded,
+    );
+  });
+
+  it("falls back >8 MiB images to a ?view=original download link while keeping exact 8 MiB images inline", async () => {
+    const limit = 8 * 1024 * 1024;
+
+    detailAttachments = [
+      {
+        id: "a-exact",
+        runId: "run-1",
+        messageId: "m-1",
+        kind: "uploaded_file",
+        label: null,
+        value: "obj-exact",
+        fileName: "exact.png",
+        mimeType: "image/png",
+        byteSize: limit,
+        sha256: "a".repeat(64),
+        artifactRef: "obj-exact",
+      },
+      {
+        id: "a-over",
+        runId: "run-1",
+        messageId: "m-1",
+        kind: "uploaded_file",
+        label: null,
+        value: "obj-over",
+        fileName: "huge.png",
+        mimeType: "image/png",
+        byteSize: limit + 1,
+        sha256: "b".repeat(64),
+        artifactRef: "obj-over",
+      },
+    ];
+    dialogStatus = "WaitingForUser";
+    runStatus = "Running";
+    await render();
+    await act(async () => {});
+
+    const overLink = container.querySelector<HTMLAnchorElement>(
+      'a[href="/api/scratch-runs/run-1/attachments/a-over/preview?view=original"]',
+    );
+    const exactLink = container.querySelector<HTMLAnchorElement>(
+      'a[href="/api/scratch-runs/run-1/attachments/a-exact/preview?view=original"]',
+    );
+
+    expect(overLink).not.toBeNull();
+    expect(overLink?.getAttribute("download")).toBe("huge.png");
+    expect(
+      container.querySelector(
+        'img[src="/api/scratch-runs/run-1/attachments/a-over/preview"]',
+      ),
+    ).toBeNull();
+    expect(exactLink).toBeNull();
+    expect(
+      container.querySelector(
+        'img[src="/api/scratch-runs/run-1/attachments/a-exact/preview"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it("falls back to apiErrorText for unmapped error codes on send instead of raw server text or errorGeneric", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url.endsWith("/messages")) {
+          return new Response(
+            JSON.stringify({
+              code: "INTERNAL",
+              message: "secret internal traceback",
+              details: { reason: "unmapped_internal_reason" },
+            }),
+            { status: 500 },
+          );
+        }
+
+        return new Response(JSON.stringify(detail()), { status: 200 });
+      }),
+    );
+
+    await render();
+    await act(async () => {});
+    const sendBtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "send",
+    )!;
+
+    await act(async () => sendBtn.click());
+    await act(async () => {});
+
+    const alertText =
+      container.querySelector('[role="alert"]')?.textContent ?? "";
+
+    expect(alertText).toBe(en.apiErrors.CRASH);
+    expect(alertText).not.toContain("secret internal traceback");
+  });
 });

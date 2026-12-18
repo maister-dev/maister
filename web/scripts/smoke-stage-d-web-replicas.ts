@@ -13,7 +13,7 @@ import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { chromium, expect, type Browser, type Page, type Response as BrowserResponse } from "@playwright/test";
-import { Client } from "pg";
+import { Client, type Pool } from "pg";
 import { WebSocket, WebSocketServer } from "ws";
 
 import { verifyPosixBrowserPeer } from "../../deploy/supervisor-browser-parent.mjs";
@@ -29,14 +29,44 @@ import { startMockOidcIdp, type StartedMockOidcIdp } from "../e2e/_fixtures/mock
 import { seedAdmin, seedMember, WORKER_ADMIN, WORKER_MEMBER } from "../test-support/durable-workers-seed";
 import { startMainAndBrainPostgresTestDb } from "../test-support/pg-container";
 import {
-  activateWorkload, approveInstalledHost, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
+  activateWorkload, approveInstalledHost, observeEntryCheckpoint, observeMutationGates, bulkAssetTaskTitle, checkpointGateTaskTitle, pollingTaskTitle, prepareInstalledHost, prepareInstalledRun, questionTaskTitle, readInstalledHostArtifact, refuseInstalledRunnerAccess, restoreInstalledRunnerAccess, seedInstalledSkill, seedBusyHostTasks, seedCheckpointGateTask, seedControlQualificationTasks, seedQuestionTask, seedUngrantedProjectTask,
   startQueuedInstalledRun, submitInstalledRun, taskTitle, verifyInstalledRun, verifyInstalledRunDiff, waitForOccupiedSlot, waitingPinnedTitle,
   type InstalledRunFixture,
 } from "./stage-d-installed-run";
-import { createQualificationBulkGate, measureInstalledControl, type ControlSample } from "./stage-d-control-qualification";
-import { observeInstalledCheckpoint, observeInstalledRun, type StageDRunProof } from "./stage-d-run-proof";
-import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
+import {
+  registrationSource,
+  verifyRegistration,
+} from "./stage-d-project-registration";
+import {
+  createQualificationBulkGate,
+  measureInstalledControl,
+  type ControlSample,
+} from "./stage-d-control-qualification";
+import {
+  assertProjectEffect,
+  requireInvitationRedemption,
+} from "../test-support/retained-outbound-host";
+import {
+  observeInstalledCheckpoint,
+  observeInstalledRun,
+  type StageDRunProof,
+} from "./stage-d-run-proof";
+import {
+  TASK_LAUNCH_V2_MEDIA_TYPE,
+  taskLaunchV2ReceiptSchema,
+} from "@/lib/tasks/launch-v2-receipt";
+import { qualifyInstalledScratch } from "./stage-d-scratch";
 import { LOCALE_COOKIE } from "@/lib/i18n";
+import type { Db } from "@/lib/execution-host/db";
+import { createExecutionHosts } from "@/lib/execution-host/client";
+import { createOutboundExecutionHostTransport } from "@/lib/execution-host/transports/outbound";
+import { createExecutionHostWssGateway } from "@/lib/execution-host/transports/wss-gateway";
+import { openVerifiedMultiRangeStream } from "@/lib/execution-host/runtime-object-multi-range";
+import { applicationLifecycle, registerApplicationLifecycle } from "@/lib/server-lifecycle";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { executionAssignments, executionEvents, executionHosts, executionRuntimeObjects, projects, runs } from "@/lib/db/schema";
+import { MAX_LOGICAL_OBJECT_BYTES } from "../../runtime/execution-host-object-transfer";
+import { eq } from "drizzle-orm";
 
 const exec = promisify(execFile);
 const hostname = "maister-stage-d.example.test";
@@ -45,6 +75,8 @@ const hostKey = `eh_${randomUUID().replaceAll("-", "")}`;
 const bootId = randomUUID();
 const storeId = randomUUID();
 const { values } = parseArgs({ options: {
+  "rpe-rewind": { type: "boolean" },
+  "rpe-registration": { type: "boolean" },
   "release-dir": { type: "string" }, "third-host": { type: "boolean" }, "previous-release-dir": { type: "string" },
   "previous-web-directory": { type: "string" },
   "lose-https-acceptance": { type: "boolean" },
@@ -65,7 +97,14 @@ const { values } = parseArgs({ options: {
   "lost-question-reply": { type: "string" },
   "incompatible-release-dir": { type: "string" },
   "browser-authorization-only": { type: "boolean" },
+  "multi-window-transfers": { type: "boolean" },
+  "scratch-inputs": { type: "boolean" },
 } });
+if (values["scratch-inputs"]) {
+  assert(values["release-dir"] && Object.keys(values).length === 2,
+    "Run --scratch-inputs with --release-dir as a separate installed qualification");
+}
+const verifyMultiWindowTransfers = values["multi-window-transfers"] === true;
 const browserAuthorizationOnly = values["browser-authorization-only"] === true;
 const browserOutputLimit = 4 * 1024 * 1024;
 const browserDiagnostics: Buffer[] = [];
@@ -139,6 +178,8 @@ assert(!controlMode || samplesPerMode && (controlMode === "wss" || controlMode =
 assert(!values["control-samples"] || values["release-dir"] && !values["third-host"] &&
   Number.isSafeInteger(samplesPerMode) && samplesPerMode > 0 && samplesPerMode <= 50,
   "Control sampling requires an installed supervisor and 1 through 50 samples per mode");
+assert(!values["rpe-rewind"] || (values["release-dir"] && !values["third-host"] && !browserAuthorizationOnly && !values["blackhole-wss"]),
+  "The RPE entry checkpoint requires a single installed workload without --blackhole-wss");
 assert(!values["third-host"] || values["release-dir"], "The third-supervisor case requires an installed release");
 assert(!values["previous-release-dir"] || values["third-host"] || browserAuthorizationOnly, "An in-place upgrade requires the three-supervisor case");
 assert(!values["previous-web-directory"] || browserAuthorizationOnly, "The predecessor Web fixture requires browser authorization mode");
@@ -258,6 +299,24 @@ async function startWeb(port: number, env: NodeJS.ProcessEnv, cwd?: string): Pro
 }
 
 const root = await mkdtemp(join(tmpdir(), "stage-d-"));
+// A new delivery lease can be visible before the host acknowledges its project bindings.
+async function waitForAppliedProjectGrant(
+  db: Pool | Client,
+  hostId: string,
+  projectId: string,
+  generation: string,
+): Promise<void> {
+  await expect.poll(async () => (await db.query(
+    `SELECT g.binding_ack_generation::text AS generation
+       FROM execution_host_project_grants g
+       JOIN execution_host_delivery d ON d.host_id=g.host_id AND d.generation=g.binding_ack_generation
+      WHERE g.host_id=$1 AND g.project_id=$2 AND g.revoked_at IS NULL
+        AND g.binding_ack_action='install' AND g.applied_at IS NOT NULL
+        AND d.closed_at IS NULL AND d.expires_at > statement_timestamp()`,
+    [hostId, projectId],
+  )).rows, { timeout: 15_000 }).toEqual([{ generation }]);
+}
+
 const database = await startMainAndBrainPostgresTestDb({ databaseName: "stage_d_replicas" });
 let previousDatabase: typeof database | undefined;
 const servers: Server[] = [];
@@ -270,16 +329,53 @@ async function qualifyBetweenReplicas(): Promise<string> {
   const probeTasks = installed && samplesPerMode ? await seedControlQualificationTasks(database, root, installed.fixture, samplesPerMode) : [];
   const controlBulk = createQualificationBulkGate();
   const controlSamples: ControlSample[] = [];
-  const version = installed?.manifest.release ?? "stage-d-replica-fixture";
+  const supervisorPackageVersion = verifyMultiWindowTransfers && !installed
+    ? (JSON.parse(await readFile(join(process.cwd(), "../supervisor/package.json"), "utf8")) as { version: string }).version
+    : null;
+  const version = installed?.manifest.release ?? supervisorPackageVersion ?? "stage-d-replica-fixture";
   const cronToken = values["narrow-profile-release-dir"] ? randomBytes(32).toString("base64url") : undefined;
   const cert = join(root, "certificate.pem");
   const key = join(root, "key.pem");
   await exec("openssl", [
-    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-    "-subj", `/CN=${hostname}`, "-addext", `subjectAltName=DNS:${hostname}`,
-    "-keyout", key, "-out", cert,
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-days",
+    "1",
+    "-subj",
+    `/CN=${hostname}`,
+    "-addext",
+    `subjectAltName=DNS:${hostname},IP:127.0.0.1`,
+    "-keyout",
+    key,
+    "-out",
+    cert,
   ]);
-  const [firstPort, secondPort, unusedDirectPort] = await Promise.all([freePort(), freePort(), freePort()]);
+  const registration =
+    values["rpe-registration"] && installed && installed.env.HOME
+      ? await registrationSource(
+          root,
+          installed.fixture.repo,
+          installed.env.HOME,
+          cert,
+          key,
+          "wss",
+        )
+      : null;
+  if (values["rpe-registration"])
+    assert(registration, "Project registration needs an installed release");
+  if (registration) servers.push(registration.server);
+  const pollSource = registration && installed && installed.env.HOME
+    ? await registrationSource(root, installed.fixture.repo, installed.env.HOME, cert, key, "httpsPoll")
+    : null;
+  if (pollSource) servers.push(pollSource.server);
+  const [firstPort, secondPort, unusedDirectPort] = await Promise.all([
+    freePort(),
+    freePort(),
+    freePort(),
+  ]);
   const directOrigin = `http://127.0.0.1:${unusedDirectPort}`;
   const directTaskTitle = "Run on the retained direct supervisor";
   let directProject: { id: string; hostKey: string; buildId: string; artifact: InstalledHost; process: ChildProcess } | undefined;
@@ -352,6 +448,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   let dropBrowserRecovery = false;
   let completingConnector: ChildProcess | undefined;
   let denyUpgrade = false;
+  let interruptedScratchWindow = false;
   let denyFacadeProbe = Boolean(values["facade-probe-transition"]);
   let firstUpgradeRefusalAt: number | undefined;
   const controlTunnels = new Set<() => void>();
@@ -366,6 +463,20 @@ async function qualifyBetweenReplicas(): Promise<string> {
   const questionAcceptanceDropped = Promise.withResolvers<string>();
   let droppedQuestionCommandId: string | undefined;
   const sessionRefusals: number[] = [];
+  const lostGitReplies: { mode: string; id: string; correlationId: string }[] = [];
+  const dropGitAcceptance = (value: unknown, mode: "wss" | "httpsPoll"): boolean => {
+    if (!values["rpe-rewind"] || !value || typeof value !== "object" || !("payload" in value) ||
+      !value.payload || typeof value.payload !== "object" || !("operation" in value.payload) ||
+      value.payload.operation !== "sendWorkspaceGitCommand") return false;
+    const reply = readWssReply(value);
+    if (reply.payload.result.status !== 202) return false;
+    const body = reply.payload.result.body;
+    assert(body && typeof body === "object" && "commandId" in body && typeof body.commandId === "string");
+    const prior = lostGitReplies.find((item) => item.mode === mode);
+    if (prior && prior.correlationId !== reply.correlationId) return false;
+    lostGitReplies.push({ mode, id: body.commandId, correlationId: reply.correlationId });
+    return true;
+  };
   let relayQuestionConnection = false;
   const relay = new WebSocketServer({ noServer: true, maxPayload: HOST_CONTROL_MAX_BYTES, autoPong: false });
   const attachments = new WeakMap<IncomingMessage, string>();
@@ -449,7 +560,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       incoming.headers["content-length"] === String(MAX_OBJECT_RESPONSE_BYTES))
       controlBulk.observe(incoming);
     const target = loseAcceptanceSession;
-    if ((!target && !(questionRecovery === "httpsToWss" && questionAcceptanceTarget)) || incoming.url !== deliveryRequestPaths.send) {
+    if ((!target && !values["rpe-rewind"] && !(questionRecovery === "httpsToWss" && questionAcceptanceTarget)) || incoming.url !== deliveryRequestPaths.send) {
       forward(incoming, response);
       return;
     }
@@ -457,6 +568,10 @@ async function qualifyBetweenReplicas(): Promise<string> {
       const { frames, sessionId, generation } = JSON.parse(body.toString("utf8")) as {
         frames: unknown[]; sessionId: string; generation: string;
       };
+      if (frames.some((frame) => dropGitAcceptance(frame, "httpsPoll"))) {
+        response.destroy();
+        return;
+      }
       const questionCommand = questionRecovery === "httpsToWss" ? frames.map(questionAcceptance).find(Boolean) : undefined;
       if (questionCommand) {
         response.destroy();
@@ -492,7 +607,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
   tls.on("upgrade", (incoming, socket, head) => {
     requested.upgrade += 1;
     const control = incoming.headers["sec-websocket-protocol"] === EXECUTION_HOST_CONTROL_PROTOCOL;
-    if (denyUpgrade && (!questionRecovery || control)) {
+    // Only the new control connection needs a refusal when another enrolled
+    // peer is still opening WSS data sockets on this proxy.
+    if (denyUpgrade && (control || (!questionRecovery && !values["scratch-inputs"]))) {
       firstUpgradeRefusalAt ??= performance.now();
       if (halfOpenSince !== undefined) {
         blackholeUpgradeAttempts += 1;
@@ -531,7 +648,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
         device.on("pong", (data) => backend.pong(data));
         backend.on("message", (bytes, binary) => device.send(bytes, { binary }));
         device.on("message", (bytes, binary) => {
-          const commandId = !binary ? questionAcceptance(JSON.parse(bytes.toString())) : undefined;
+          const frame = !binary ? JSON.parse(bytes.toString()) : undefined;
+          if (dropGitAcceptance(frame, "wss")) return;
+          const commandId = questionAcceptance(frame);
           if (commandId) {
             denyUpgrade = true;
             device.terminate();
@@ -554,7 +673,19 @@ async function qualifyBetweenReplicas(): Promise<string> {
       ].join("\r\n"));
       backend.write(head);
       backend.pipe(socket);
-      if (incoming.headers["sec-websocket-protocol"] === OBJECT_DATA_PROTOCOL) controlBulk.observe(socket);
+      if (incoming.headers["sec-websocket-protocol"] === OBJECT_DATA_PROTOCOL) {
+        controlBulk.observe(socket);
+        // Interrupt the first large upload after the workload has received
+        // part of the window. Leave its control lease and the HTTPS peer up.
+        if (values["scratch-inputs"] && !interruptedScratchWindow) {
+          backend.on("data", () => {
+            if (interruptedScratchWindow || backend.bytesRead < 1024 * 1024) return;
+            interruptedScratchWindow = true;
+            backend.destroy();
+            socket.destroy();
+          });
+        }
+      }
       socket.pipe(backend);
     });
     const blackhole = (): void => {
@@ -615,17 +746,17 @@ async function qualifyBetweenReplicas(): Promise<string> {
     server: proxyUrl,
     ...(browserAuthorizationOnly ? { bypass: "127.0.0.1,localhost" } : {}),
   } });
-  async function signInAdmin(page: Page): Promise<void> {
+  async function signIn(page: Page, account = WORKER_ADMIN): Promise<void> {
     await page.goto("/login");
-    await page.locator('input[name="email"]').fill(WORKER_ADMIN.email);
-    await page.locator('input[name="password"]').fill(WORKER_ADMIN.password);
+    await page.locator('input[name="email"]').fill(account.email);
+    await page.locator('input[name="password"]').fill(account.password);
     await page.locator('form button[type="submit"]').click();
     await page.waitForURL((url) => url.pathname !== "/login");
   }
   const context = await browser.newContext({ ignoreHTTPSErrors: true, baseURL: origin });
   const page = await context.newPage();
   if (browserAuthorizationOnly) observeBrowserPage(page);
-  await signInAdmin(page);
+  await signIn(page);
   if (browserAuthorizationOnly) {
     browserCheckpoint = "policy and connector discovery";
     await page.goto("/connect-computer");
@@ -755,7 +886,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       const legacyContext = await browser.newContext({ ignoreHTTPSErrors: true, baseURL: origin });
       const legacyPage = await legacyContext.newPage();
       observeBrowserPage(legacyPage);
-      await signInAdmin(legacyPage);
+      await signIn(legacyPage);
       await enrollWithInvitation(legacyPage, previousDatabase, connectorArgs, "new-cli");
       await captureBrowserHistory(legacyPage);
       await legacyContext.close();
@@ -815,7 +946,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       const switchTab = await staleTab.context().newPage();
       observeBrowserPage(switchTab);
       await switchTab.goto("/api/auth/session-invalidated?reason=none");
-      await signInAdmin(switchTab);
+      await signIn(switchTab);
       await captureBrowserHistory(switchTab);
       await switchTab.close();
 
@@ -1135,6 +1266,38 @@ async function qualifyBetweenReplicas(): Promise<string> {
     let workloadProcess: ChildProcess | undefined;
     if (artifact) {
       workloadProcess = await startArchivedWorkload(artifact);
+    } else if (verifyMultiWindowTransfers) {
+      const workloadRoot = join(root, "local-workload");
+      const runtimeRoot = join(workloadRoot, "runtime");
+      await mkdir(runtimeRoot, { recursive: true, mode: 0o700 });
+      const supervisorEntry = join(process.cwd(), "../supervisor/src/main.ts");
+      const child = launch(
+        [activateWorkload, socketPath, process.execPath, "--import", "tsx", supervisorEntry, "--workload-socket"],
+        {
+          ...process.env,
+          NODE_ENV: "production",
+          HOME: workloadRoot,
+          MAISTER_RUNTIME_ROOT: runtimeRoot,
+          MAISTER_EXECUTION_HOST_KEY: hostKey,
+          NODE_EXTRA_CA_CERTS: cert,
+          HTTPS_PROXY: proxyUrl,
+          NO_PROXY: "",
+        },
+        "python3",
+      );
+      children.push(child);
+      const ready = Promise.withResolvers<void>();
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (chunk.toString().includes("supervisor-workload-listening")) ready.resolve();
+      });
+      child.once("exit", (code) => ready.reject(new Error(`Local supervisor workload exited (${code})`)));
+      const timer = setTimeout(() => ready.reject(new Error("Local supervisor workload did not become ready")), 15_000);
+      try {
+        await ready.promise;
+      } finally {
+        clearTimeout(timer);
+      }
+      workloadProcess = child;
     } else {
       const workload = httpServer((request, response) => {
         response.setHeader("content-type", "application/json");
@@ -1169,6 +1332,40 @@ async function qualifyBetweenReplicas(): Promise<string> {
        WHERE host.host_key=$1 AND lease.closed_at IS NULL AND lease.expires_at > statement_timestamp()`,
     [key],
   )).rows[0];
+
+  if (values["scratch-inputs"] && installed && projectId) {
+    const peer = await prepareInstalledHost(join(root, "peer"), resolve(values["release-dir"]!),
+      `eh_${randomUUID().replaceAll("-", "")}`, installed.fixture);
+    const connectScratchHost = async (host: InstalledHost, mode: "wss" | "httpsPoll") => {
+      const imageBarrier = join(host.root, "scratch-image-barrier");
+      await writeFile(imageBarrier, "hold", { mode: 0o600 });
+      await writeFile(host.fixtureNetwork, JSON.stringify({ MAISTER_FIXTURE_STAGE_D_IMAGE_BARRIER: imageBarrier }),
+        { mode: 0o600 });
+      denyUpgrade = mode === "httpsPoll";
+      await startEnrolledHost(`Scratch ${mode}`, host);
+      await expect.poll(() => readHostLease(host.hostKey), { timeout: 20_000 }).toMatchObject({ mode });
+      const lease = await readHostLease(host.hostKey);
+      assert(lease);
+      await approveInstalledHost(page, projectId, lease.host_id, origin);
+      return { hostId: lease.host_id, storeId: lease.store_id, bootId: lease.boot_id, mode, imageBarrier };
+    };
+    const hosts = [await connectScratchHost(installed, "wss"), await connectScratchHost(peer, "httpsPoll")];
+    for (const key of ["hostId", "storeId", "bootId"] as const)
+      assert.equal(new Set(hosts.map((h) => h[key])).size, 2, `Expected separate ${key} values`);
+    const memberId = await seedMember(database.db);
+    await database.pool.query(
+      "INSERT INTO project_members(id,project_id,user_id,role) VALUES ($1,$2,$3,'member')",
+      [randomUUID(), projectId, memberId],
+    );
+    const member = await browser.newPage({ ignoreHTTPSErrors: true, baseURL: origin });
+    await signIn(member, WORKER_MEMBER);
+    const results = await qualifyInstalledScratch(database, page, member, origin, installed.fixture, hosts);
+    assert(interruptedScratchWindow, "The Scratch WSS transfer never reached the interruption point");
+    return JSON.stringify({
+      evidence: "installed-scratch-inputs", topology: "same-machine", interruptedScratchWindow, artifactBuild: installed.manifest.buildId,
+      webBuildId: (await readFile(".next/BUILD_ID", "utf8")).trim(), results,
+    });
+  }
 
   const busyRuns: string[] = [];
   const peersByHost = new Map<string, InstalledHost>();
@@ -1347,7 +1544,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   const startsOverHttps = thirdHostHttps || questionRecovery === "httpsToWss";
   if (startsOverHttps) denyUpgrade = true;
-  relayQuestionConnection = questionRecovery === "wssToHttps";
+  relayQuestionConnection = questionRecovery === "wssToHttps" || !!values["rpe-rewind"];
   const connection = await startEnrolledHost("Replica-owned supervisor", installed);
   const { connectorEnvironment, connectorArgs } = connection;
   let { connector } = connection;
@@ -1379,6 +1576,220 @@ async function qualifyBetweenReplicas(): Promise<string> {
   assert.equal(result.status(), 200);
   assert.equal((await result.json()).version, version);
   assert.ok(requested.otherReplica > 0 && requested.upgrade > 0);
+
+  type MultiWindowTransferEvidence = Readonly<{
+    mode: "wss" | "httpsPoll";
+    deliveryGeneration: string;
+    sizesBytes: number[];
+    uploadMs: number[];
+    readbackMs: number;
+    controlResponsiveMs: number;
+    verifiedSha256Match: boolean;
+    activeRelaysAfter: number;
+    verdict: "pass";
+  }>;
+  const multiWindowTransfers: MultiWindowTransferEvidence[] = [];
+
+  async function runCrossReplicaMultiWindowCheck(expectedMode: "wss" | "httpsPoll"): Promise<void> {
+    const active = await readLease();
+    assert(active && active.mode === expectedMode, `Expected active ${expectedMode} lease for multi-window check`);
+    const db = database.db as unknown as Db;
+
+    // Wait for live-lease capability refresh to populate multiWindowUploadV2 on execution_hosts.capabilities
+    await expect.poll(async () => {
+      const [h] = await db.select({ capabilities: executionHosts.capabilities })
+        .from(executionHosts)
+        .where(eq(executionHosts.id, active.host_id));
+      const caps = (h?.capabilities ?? {}) as Record<string, unknown>;
+      return caps.multiWindowUploadV2 === true && caps.workspaceFileRefV1 === true;
+    }, { timeout: 20_000 }).toBe(true);
+
+    const nonOwnerGateway = createExecutionHostWssGateway(
+      db,
+      () => new Client({ connectionString: database.databaseUrl }),
+    );
+    const priorLifecycle = applicationLifecycle();
+    registerApplicationLifecycle({
+      quiesce: () => {},
+      drain: async () => {},
+      outboundExecutionHostTransport: (hostId) =>
+        createOutboundExecutionHostTransport(hostId, nonOwnerGateway),
+      openExecutionHostObject: (hostId, objectId, options) =>
+        nonOwnerGateway.openObject(hostId, objectId, options),
+    });
+    try {
+      const hosts = createExecutionHosts({ db });
+      const transferProjectId = projectId ?? randomUUID();
+      const transferRunId = randomUUID();
+      const transferAssignmentId = randomUUID();
+      const now = new Date();
+
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx as never);
+        if (!projectId) {
+          await tx.insert(projects).values({
+            id: transferProjectId,
+            slug: `stage-d-mw-${transferProjectId.slice(0, 8)}`,
+            name: "Stage D Multi-Window Project",
+            repoPath: join(root, `mw-repo-${expectedMode}`),
+            mainBranch: "main",
+            taskKey: expectedMode === "wss" ? "MWW" : "MWH",
+          }).onConflictDoNothing();
+        }
+        await tx.insert(runs).values({
+          id: transferRunId,
+          projectId: transferProjectId,
+          runKind: "scratch",
+          status: "Running",
+          flowVersion: "scratch",
+        });
+        await tx.insert(executionAssignments).values({
+          id: transferAssignmentId,
+          runId: transferRunId,
+          executionHostId: active.host_id,
+          epoch: 1,
+          state: "active",
+          placementReason: "launch",
+          createdAt: now,
+        });
+        await tx.update(runs).set({ executionAssignmentId: transferAssignmentId }).where(eq(runs.id, transferRunId));
+      });
+
+      const client = await hosts.forRun(transferRunId, { assignmentId: transferAssignmentId });
+      const sizes = [9 * 1024 * 1024, MAX_LOGICAL_OBJECT_BYTES]; // 9 MiB (>8 MiB) & 25 MiB exact cap
+      const uploadMs: number[] = [];
+      let largestObjectId = "";
+      let largestSha = "";
+      let controlResponsiveMs = 0;
+
+      for (const sizeBytes of sizes) {
+        const bytes = Buffer.alloc(sizeBytes);
+        // Deterministic synthetic pattern without sensitive content
+        for (let off = 0; off < sizeBytes; off += 4096) {
+          bytes.writeUInt32BE((off ^ sizeBytes) >>> 0, off);
+        }
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        const objectId = randomUUID();
+        const tStart = performance.now();
+
+        await client.reserveRuntimeObject({
+          objectId,
+          kind: "attachment",
+          logicalName: `mw-${expectedMode}-${sizeBytes}.bin`,
+          mimeType: "application/octet-stream",
+          sizeBytes,
+          sha256,
+          generation: 1,
+          retentionClass: "run",
+        });
+
+        let probed = false;
+        const sealed = await client.uploadRuntimeObject({
+          objectId,
+          generation: 1,
+          sha256,
+          sizeBytes,
+          readWindow: async (offset, length) => {
+            // The second window cannot start until the first ACK. Hold the
+            // producer here so the diagnostic must complete during transfer.
+            if (sizeBytes === MAX_LOGICAL_OBJECT_BYTES && offset > 0 && !probed) {
+              probed = true;
+              const ctrlStart = performance.now();
+              const diagResp = await diagnostics(active.host_id);
+              controlResponsiveMs = Math.round(performance.now() - ctrlStart);
+              assert.equal(diagResp.status(), 200, "Control diagnostics during multi-window upload");
+              assert(controlResponsiveMs < 20_000, "Diagnostics exceeded the producer window deadline");
+            }
+            return bytes.subarray(offset, offset + length);
+          },
+        });
+
+        if (sizeBytes === MAX_LOGICAL_OBJECT_BYTES) {
+          assert(probed, "The 25 MiB upload did not reach its second window");
+          largestObjectId = objectId;
+          largestSha = sha256;
+        }
+        uploadMs.push(Math.round(performance.now() - tStart));
+        assert.equal(sealed.sizeBytes, sizeBytes);
+        assert.equal(sealed.sha256, sha256);
+      }
+
+      // Verify the durable host event independently of the upload ACK.
+      await expect.poll(async () => {
+        const [row] = await db
+          .select({
+            event: executionEvents.eventType,
+            hostId: executionEvents.executionHostId,
+            state: executionRuntimeObjects.state,
+            sizeBytes: executionRuntimeObjects.sizeBytes,
+            sha256: executionRuntimeObjects.sha256,
+          })
+          .from(executionRuntimeObjects)
+          .innerJoin(executionEvents, eq(executionEvents.id, executionRuntimeObjects.sourceEventId))
+          .where(eq(executionRuntimeObjects.id, largestObjectId));
+        return row?.state === "available"
+          && row.event === "runtime_object.available"
+          && row.hostId === active.host_id
+          && Number(row.sizeBytes) === MAX_LOGICAL_OBJECT_BYTES
+          && row.sha256 === largestSha;
+      }, { timeout: 20_000 }).toBe(true);
+
+      // Verified streamed multi-window full readback of the 25 MiB object from the non-owner replica
+      const readStart = performance.now();
+      const verified = await openVerifiedMultiRangeStream({
+        runId: transferRunId,
+        totalSize: MAX_LOGICAL_OBJECT_BYTES,
+        generation: 1,
+        sha256: largestSha,
+        openWindow: (range) =>
+          nonOwnerGateway.openObject(active.host_id, largestObjectId, { range }),
+      });
+      const reader = verified.body.getReader();
+      const readHasher = createHash("sha256");
+      let totalRead = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        totalRead += value.byteLength;
+        readHasher.update(value);
+      }
+      const readbackMs = Math.round(performance.now() - readStart);
+      assert.equal(totalRead, MAX_LOGICAL_OBJECT_BYTES);
+      assert.equal(readHasher.digest("hex"), largestSha);
+
+      const { rows: [remainingRelays] } = await database.pool.query<{ count: string }>(
+        `SELECT count(*)::text AS count
+         FROM execution_host_read_relays
+         WHERE host_id=$1
+           AND (
+             (state IN ('queued','running') AND request->>'operation' IN ('uploadRuntimeObject','openRuntimeObjectContent'))
+             OR (request->>'operation' = 'uploadRuntimeObject' AND transfer_bytes IS NOT NULL)
+           )`,
+        [active.host_id],
+      );
+      const activeRelaysAfter = Number(remainingRelays?.count ?? "0");
+      assert.equal(activeRelaysAfter, 0, "Multi-window transfer must release all active transfer relays and clear staged bytes upon completion");
+
+      multiWindowTransfers.push({
+        mode: expectedMode,
+        deliveryGeneration: active.generation,
+        sizesBytes: sizes,
+        uploadMs,
+        readbackMs,
+        controlResponsiveMs,
+        verifiedSha256Match: true,
+        activeRelaysAfter,
+        verdict: "pass",
+      });
+    } finally {
+      if (priorLifecycle) registerApplicationLifecycle(priorLifecycle);
+      await nonOwnerGateway.shutdown();
+    }
+  }
+
+  if (verifyMultiWindowTransfers && !startsOverHttps) {
+    await runCrossReplicaMultiWindowCheck("wss");
+  }
   let runnerAccessRestored: boolean | undefined;
   if (installed && values["runner-access-transition"]) await refuseInstalledRunnerAccess(installed);
   if (projectId) await approveInstalledHost(page, projectId, lease.host_id, origin);
@@ -1407,6 +1818,37 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   const runId = pending ? await verifyInstalledRun(page, database, pending, lease.host_id) : null;
   const runDiff = runId ? await verifyInstalledRunDiff(page, runId) : null;
+  const projectEffects: { mode: string; generation: string; proof: StageDRunProof; effects: number }[] = [];
+  async function verifyProjectEffect(id: string, delivery: NonNullable<typeof lease>): Promise<void> {
+    assert(installed && projectId);
+    await requireInvitationRedemption(database.pool, delivery.host_id);
+    assert.equal(delivery.store_id, lease?.store_id, "Workload store changed across replicas");
+    const proof = await observeInstalledRun(database, installed, id);
+    const { rows } = await database.pool.query<{
+      hostId: string; sourceRevision: string; currentRevision: string;
+    }>(`SELECT g.host_id AS "hostId", g.source_revision AS "sourceRevision",
+               p.execution_host_source_revision::text AS "currentRevision"
+          FROM execution_host_project_grants g JOIN projects p ON p.id=g.project_id
+          JOIN execution_commands c ON c.execution_host_id=g.host_id
+          JOIN runs r ON r.id=c.run_id AND r.project_id=p.id
+         WHERE c.id=$1 AND r.id=$2 AND p.id=$3 AND g.revoked_at IS NULL
+           AND g.binding_ack_action='install' AND g.applied_at IS NOT NULL`, [proof.commandId, id, projectId]);
+    assert.equal(rows.length, 1, "No single live applied project grant for the command");
+    const [grant] = rows;
+    const commands = await runningCommand(id);
+    const effect = { ...grant, proof, effects: commands.length };
+    const verify = (candidate: Parameters<typeof assertProjectEffect>[2]) =>
+      assertProjectEffect(delivery.host_id, grant.currentRevision, candidate);
+    verify(effect);
+    assert.equal(commands[0].id, proof.commandId);
+    assert.throws(() => verify({ ...effect, hostId: randomUUID() }), /Wrong execution host/);
+    assert.throws(() => verify({ ...effect, proof: null }), /Missing workspace receipt/);
+    assert.throws(() => verify({ ...effect, sourceRevision: "stale" }), /Stale source revision/);
+    assert.throws(() => verify({ ...effect, effects: 2 }), /Expected one workspace effect/);
+    projectEffects.push({ mode: delivery.mode, generation: delivery.generation, proof, effects: effect.effects });
+  }
+  if (installed && runId && !busyRuns.length && !questionRecovery)
+    await verifyProjectEffect(runId, lease);
   if (questionRecovery) {
     assert(installed && projectId && questionPeer);
     await runInstalledQuestion(installed, projectId, lease.host_id);
@@ -1575,11 +2017,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     assert.equal(after.store_id, before.store_id);
     observeArtifact(after, { ...artifact, ...replacement });
     await expect(upgradedRow).toContainText(replacement.manifest.buildId);
-    await expect.poll(async () => (await database.pool.query(
-      `SELECT host_id FROM execution_host_project_grants
-       WHERE host_id=$1 AND project_id=$2 AND binding_ack_generation=$3
-         AND binding_ack_action='install' AND revoked_at IS NULL`, [after.host_id, projectId, after.generation],
-    )).rowCount, { timeout: 15_000 }).toBe(1);
+    await waitForAppliedProjectGrant(database.pool, after.host_id, projectId, after.generation);
     assert.equal(await verifyInstalledRunDiff(page, releasedSlotRunId), oldDiff);
     if (gatedRequest) {
       assert.equal(await readCheckpointSupport(), true, "The same supervisor must negotiate the upgraded profile");
@@ -1595,6 +2033,41 @@ async function qualifyBetweenReplicas(): Promise<string> {
       beforeBuild: artifact.manifest.buildId, afterBuild: replacement.manifest.buildId };
   }
 
+  const verifiedRegistration = registration
+    ? await verifyRegistration(
+        page,
+        database,
+        lease.host_id,
+        origin,
+        registration,
+      )
+    : null;
+  if (values["rpe-rewind"] && installed) await seedInstalledSkill(database, root, installed.fixture.projectId);
+  const wssEntry =
+    values["rpe-rewind"] && installed
+      ? await observeEntryCheckpoint(
+          page,
+          database,
+          installed,
+          lease.host_id,
+          "wss",
+        )
+      : undefined;
+  const wssGates =
+    wssEntry && installed
+      ? await observeMutationGates(
+          page,
+          database,
+          installed,
+          lease.host_id,
+          "wss",
+        )
+      : undefined;
+  if (wssEntry)
+    assert.deepEqual(
+      lostGitReplies.map(({ id }) => id),
+      [wssEntry.checkpoint.commandId],
+    );
   upgradePort = secondPort;
   await stop(first);
   await expect.poll(async () => (await readLease())?.generation, { timeout: 25_000 })
@@ -1624,6 +2097,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
   assert.equal((await polled.json()).version, version);
   const polledLease = await readLease();
   assert(polledLease);
+  if (verifyMultiWindowTransfers) {
+    await runCrossReplicaMultiWindowCheck("httpsPoll");
+  }
   assert(firstUpgradeRefusalAt !== undefined);
   const fallbackAvailabilityMs = performance.now() - firstUpgradeRefusalAt;
   const halfOpenRecovery = halfOpenSince === undefined ? undefined : {
@@ -1639,12 +2115,19 @@ async function qualifyBetweenReplicas(): Promise<string> {
   if (samplesPerMode) assert(fallbackAvailabilityMs <= 20_000, "HTTPS delivery must become available within 20 seconds of Upgrade refusal");
   const polledGeneration = polledLease.generation;
   await expect(row.getByText(/Active: HTTPS long polling/u)).toBeVisible({ timeout: 15_000 });
-  if (runId) assert.equal(await verifyInstalledRunDiff(page, runId), runDiff);
+  if (runId) {
+    assert(projectId);
+    await waitForAppliedProjectGrant(database.pool, polledLease.host_id, projectId, polledGeneration);
+    assert.equal(await verifyInstalledRunDiff(page, runId), runDiff);
+  }
   if (directCoexistence) {
     const retained = await verifyInstalledRunDiff(page, directCoexistence.runId);
     assert.equal(createHash("sha256").update(retained).digest("hex"), directCoexistence.diffSha256);
   }
   let polledRunId: string | undefined;
+  const verifiedPollRegistration = pollSource
+    ? await verifyRegistration(page, database, polledLease.host_id, origin, pollSource)
+    : null;
   let lostAcceptanceRecoveryMode: "httpsPoll" | "wss" | undefined;
   if (projectId && !values["incompatible-release-dir"]) {
     if (values["lose-https-acceptance"]) loseAcceptanceSession = polledLease;
@@ -1667,6 +2150,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     polledRunId = await verifyInstalledRun(page, database, receipt.requestId, lease.host_id);
     assert.notEqual(polledRunId, runId);
     await verifyInstalledRunDiff(page, polledRunId);
+    if (installed && !busyRuns.length) await verifyProjectEffect(polledRunId, polledLease);
     if (values["lose-https-acceptance"]) {
       assert.equal(lostAcceptances.length, 2, "Expected both reply attempts to be lost before Web receives acceptance");
       assert.deepEqual(lostAcceptances[0], lostAcceptances[1], "The retry must carry the same command correlation");
@@ -1896,7 +2380,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       );
       const { rows: owners } = await database.pool.query(
         `SELECT a.id,a.state,a.released_reason,host.readiness,host.readiness_reason,
-           slot.released_at IS NULL AND slot.assignment_id IS NOT NULL AS holds_slot,
+           slot.assignment_id IS NOT NULL AS has_reservation,
            lease.generation,lease.closed_at IS NULL AND lease.expires_at > statement_timestamp() AS lease_active,
            lease.effective_operations ?& ARRAY['createSession','startPrompt','checkpointSession'] AS can_resume
          FROM execution_assignments a JOIN execution_hosts host ON host.id=a.execution_host_id
@@ -1928,6 +2412,23 @@ async function qualifyBetweenReplicas(): Promise<string> {
     )).rows;
     await expect.poll(readAnswered, { timeout: 10_000 }).toEqual([{ delivered: true }]);
     const answered = await readAnswered();
+    const originalGrant = await database.pool.query(
+      `SELECT t.revoked_at IS NOT NULL AS revoked,t.scopes ? 'hitl:request' AS scoped
+       FROM hitl_requests h JOIN project_tokens t ON t.id=h.schema->>'tokenId'
+       WHERE h.run_id=$1 AND h.kind='agent_question'`,
+      [questionRunId],
+    );
+    assert.deepEqual(originalGrant.rows, [{ revoked: true, scoped: true }]);
+    console.log(
+      JSON.stringify({
+        event: "IT-RPW-05",
+        hostId,
+        runId: questionRunId,
+        allowed: "ask_human",
+        denied: "hitl_list",
+        revoked: true,
+      }),
+    );
     if (recovery && questionRecovery) {
       const recovered = await observeInstalledRun(database, installed, questionRunId, "workspace.prepare");
       assert.equal(recovery.commandId, recovered.commandId);
@@ -1959,6 +2460,14 @@ async function qualifyBetweenReplicas(): Promise<string> {
       host_id: lease.host_id, generation: capacityGeneration, mode: active.mode,
     });
     await expect(row.getByText("Slots: 0 / 2", { exact: true })).toBeVisible({ timeout: 10_000 });
+  }
+  const polledEntry = values["rpe-rewind"] && installed
+    ? await observeEntryCheckpoint(page, database, installed, lease.host_id, "httpsPoll") : undefined;
+  const polledGates = polledEntry && installed ? await observeMutationGates(page, database, installed, lease.host_id, "httpsPoll") : undefined;
+  if (polledEntry) {
+    const dropped = lostGitReplies.filter(({ mode }) => mode === "httpsPoll");
+    assert.deepEqual(dropped.map(({ id }) => id), [polledEntry.checkpoint.commandId, polledEntry.checkpoint.commandId]);
+    assert.equal(dropped[0].correlationId, dropped[1].correlationId);
   }
   let rewoundStore: { hostId: string; beforeBootId: string; afterBootId: string; generation: string } | undefined;
   if (storedState && installed) {
@@ -2088,13 +2597,10 @@ async function qualifyBetweenReplicas(): Promise<string> {
     denyUpgrade = false;
     startConnector(connectorArgs, connectorEnvironment);
     await expect.poll(() => readHostLease(converted.hostKey), { timeout: 15_000 }).toMatchObject({
-      host_id: retainedHostId, store_id: witness.storeId, mode: "wss",
+      host_id: retainedHostId, store_id: witness.storeId, mode: "wss", generation: "1",
     });
     await approveInstalledHost(page, directProject.id, retainedHostId, origin);
-    await expect.poll(async () => (await database.pool.query(
-      "SELECT 1 FROM execution_host_project_grants WHERE host_id=$1 AND project_id=$2 AND binding_ack_action='install'",
-      [retainedHostId, directProject!.id],
-    )).rowCount).toBe(1);
+    await waitForAppliedProjectGrant(database.pool, retainedHostId, directProject.id, "1");
     const retained = await verifyInstalledRunDiff(page, retainedRunId);
     assert.equal(createHash("sha256").update(retained).digest("hex"), diffSha256);
     await Promise.all(children.map(stop));
@@ -2149,6 +2655,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
         host_id: retainedHostId, store_id: witness.storeId, generation: "2",
         stream_id: witness.streamId, frontier_preserved: true,
       });
+      await waitForAppliedProjectGrant(maintenanceDb, retainedHostId, directProject.id, "2");
     } finally {
       await maintenanceDb.end();
     }
@@ -2161,13 +2668,31 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   return JSON.stringify({
     evidence: "stage-d-production-web-two-replicas", webPids: [first.pid, second.pid, replacement.pid],
+    ...(wssEntry && polledEntry ? { wssEntry, polledEntry, wssGates, polledGates, lostGitReplies } : {}),
     webBuildId: (await readFile(join(process.cwd(), ".next/BUILD_ID"), "utf8")).trim(),
     hostId: lease.host_id, previousGeneration: lease.generation, recoveredGeneration: successor?.generation,
     polledGeneration, capacityGeneration,
-    tls: true, crossReplicaDiagnostics: true, proxyRejectedUpgrade: true,
-    controlledWorkloadSocket: installed === null, artifactBuild: installed?.manifest.buildId, runId, polledRunId,
-    qualification: qualificationObservations, artifacts: artifactObservations,
-    ...(busyOwners.length ? { occupiedPeers: busyOwners, releasedSlotRunId } : {}),
+    ...(projectEffects.length ? { projectEffects } : {}),
+    ...(verifiedRegistration ? { verifiedRegistration, verifiedPollRegistration } : {}),
+    tls: true,
+    crossReplicaDiagnostics: true,
+    proxyRejectedUpgrade: true,
+    controlledWorkloadSocket: installed === null,
+    artifactBuild: installed?.manifest.buildId,
+    runId,
+    polledRunId,
+    qualification: qualificationObservations,
+    artifacts: values["rpe-rewind"] && values["rpe-registration"]
+      ? await Promise.all(artifactObservations.map(async (observation) => {
+          const host = peersByHost.get(observation.hostId);
+          assert(host && host.manifest.buildId === observation.buildId, "Missing remote project probe installation");
+          const sha256 = (await readFile(resolve(host.main, "../../../archive.sha256"), "utf8")).trim();
+          return { ...observation, sha256 };
+        }))
+      : artifactObservations,
+    ...(busyOwners.length
+      ? { occupiedPeers: busyOwners, releasedSlotRunId }
+      : {}),
     ...(httpsEnrollment ? { httpsEnrollment } : {}),
     ...(partitionedRun ? { partitionedRun, retainedCommandId: acceptedBeforePartition[0].id, partitionRecoveryMode } : {}),
     ...(retainedCancellation ? { retainedCancellation } : {}),
@@ -2181,6 +2706,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     ...(upgradedHost ? { upgradedHost } : {}),
     ...(directCoexistence ? { directCoexistence } : {}),
     ...(directConversion ? { directConversion } : {}),
+    ...(multiWindowTransfers.length ? { multiWindowTransfers } : {}),
     ...(runDiff ? { runDiffSha256: createHash("sha256").update(runDiff).digest("hex") } : {}),
   });
 }

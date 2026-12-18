@@ -664,6 +664,7 @@ describe("B03 installed remote CI reference package", () => {
                   id: generation,
                   name: "build",
                   head_sha: candidate.head,
+                  started_at: new Date().toISOString(),
                   status: "completed",
                   conclusion:
                     exhausted || generation === 1 ? "failure" : "success",
@@ -797,6 +798,7 @@ describe("B03 installed remote CI reference package", () => {
                   id: 2,
                   name: "build",
                   head_sha: candidate.head,
+                  started_at: new Date().toISOString(),
                   status: "completed",
                   conclusion: "success",
                   app: { slug: "github-actions" },

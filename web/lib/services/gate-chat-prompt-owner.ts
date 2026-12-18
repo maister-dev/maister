@@ -26,6 +26,10 @@ import {
   runSessionIncarnations,
   runSessions,
 } from "@/lib/db/schema";
+import {
+  releaseGateChatRollback,
+  rollbackHostGateChat,
+} from "@/lib/execution-host/gate-chat-workspace";
 import { applyPromptOwner } from "@/lib/execution-host/prompt-owner-application";
 import {
   createPromptOwnerRegistry,
@@ -227,6 +231,7 @@ export async function prepareGateChatPrompt(input: {
   const [workspace] = await db
     .select({
       worktreePath: workspaces.worktreePath,
+      ownershipKind: workspaces.ownershipKind,
       removedAt: workspaces.removedAt,
     })
     .from(workspaces)
@@ -238,14 +243,17 @@ export async function prepareGateChatPrompt(input: {
       "CHECKPOINT",
       `gate-chat owner cannot restore workspace for run ${ref.runId}`,
     );
-  const sensed = await senseAndRestore({
-    worktreePath: workspace.worktreePath,
-    baselineRef: checkpointRefName(
-      "chat-checkpoints",
-      ref.runId,
-      ref.hitlRequestId,
-    ),
-  });
+  const addressed = workspace.ownershipKind === "host_owned";
+  const sensed = addressed
+    ? await rollbackHostGateChat(db, ref)
+    : await senseAndRestore({
+        worktreePath: workspace.worktreePath,
+        baselineRef: checkpointRefName(
+          "chat-checkpoints",
+          ref.runId,
+          ref.hitlRequestId,
+        ),
+      });
 
   return {
     apply: async (tx) => {
@@ -281,6 +289,7 @@ export async function prepareGateChatPrompt(input: {
         turn.userMessageId !== ref.userMessageId
       )
         return "superseded";
+      if (addressed) await releaseGateChatRollback(tx, ref);
       if (failure !== null) {
         // Why the turn was cancelled is durable state, not stack knowledge: a
         // turn whose own lease has run out was cancelled BY the expiry, and any
@@ -383,18 +392,27 @@ export const gateChatPromptOwners: PromptOwnerRegistry =
     ),
   ]);
 
+export type GateChatReconcileDisposition =
+  | "applied"
+  | "deferred_terminal"
+  | "fallthrough";
+
 /** Evidence first: an expired lease is not evidence that the turn failed. If
  * this turn's own command already carries a durable outcome, apply it — the
  * reply and its L3 restore land through the same owner path a live caller uses
  * — instead of aborting the turn with LEASE_EXPIRED. A command still in flight
- * is not claimable and defers, so the caller falls through to cancellation. */
+ * is not claimable and defers, so the caller falls through to cancellation.
+ * A command that ALREADY reached a terminal outcome (`succeeded` or `failed`)
+ * whose owner application transiently deferred (e.g. awaiting workspace
+ * rollback projection) must remain pending for the next recovery pass instead
+ * of being aborted with LEASE_EXPIRED. */
 export async function reconcileOwnedGateChatTurn(
   db: Db,
   turnId: string,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<GateChatReconcileDisposition> {
   const [command] = await db
-    .select({ id: executionCommands.id })
+    .select({ id: executionCommands.id, state: executionCommands.state })
     .from(executionCommands)
     .where(
       and(
@@ -406,7 +424,7 @@ export async function reconcileOwnedGateChatTurn(
       ),
     );
 
-  if (!command) return false;
+  if (!command) return "fallthrough";
   const outcome = await applyPromptOwner({
     db,
     owners: gateChatPromptOwners,
@@ -415,11 +433,19 @@ export async function reconcileOwnedGateChatTurn(
   });
 
   log.info(
-    { turnId, commandId: command.id, outcome },
+    { turnId, commandId: command.id, commandState: command.state, outcome },
     "gate-chat-owner-reconciled",
   );
 
-  return outcome === "applied";
+  if (outcome === "applied") return "applied";
+  if (
+    outcome === "deferred" &&
+    (command.state === "succeeded" || command.state === "failed")
+  ) {
+    return "deferred_terminal";
+  }
+
+  return "fallthrough";
 }
 
 /** The reply the owner committed. Both the live caller and a later reader see

@@ -162,3 +162,15 @@ export async function transitionConfigOperation(
     throw error;
   }
 }
+
+export function localSnapshot(
+  operation: Pick<ConfigOperation, "snapshot"> &
+    Partial<Pick<ConfigOperation, "executionHostId">>,
+): ConfigPersistSnapshot {
+  if (operation.executionHostId || operation.snapshot.version === 3)
+    throw new MaisterError(
+      "CONFLICT",
+      "A managed review cannot access a local checkout.",
+    );
+  return operation.snapshot;
+}

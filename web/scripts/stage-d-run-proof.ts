@@ -7,12 +7,12 @@ import type { StartedPostgresTestDb } from "../test-support/pg-container";
 import type { prepareInstalledHost } from "./stage-d-installed-run";
 
 type NativeReceipt = {
-  run_id: string; assignment_id: string; epoch: number; received_at: string;
+  run_id: string; kind: string; assignment_id: string; epoch: number; received_at: string;
   terminal_stream_id: string; terminal_sequence: string;
 };
 
 type CommandFence = Readonly<{ runId: string; hostId: string; assignmentId: string; epoch: number; commandId: string }>;
-type WorkspaceCommand = "workspace.prepare" | "workspace.run";
+type WorkspaceCommand = "workspace.prepare" | "workspace.run" | "workspace.checkpoint" | "workspace.restore";
 type TerminalReceipt = Readonly<{
   commandId: string; assignmentId: string; epoch: number; acceptedAt: string; terminalSequence: string; terminalEventId: string;
 }>;
@@ -30,7 +30,7 @@ function openReceiptLedger(host: Awaited<ReturnType<typeof prepareInstalledHost>
 }
 
 function terminalReceiptQuery(native: DatabaseSync): StatementSync {
-  return native.prepare(`SELECT run_id,assignment_id,epoch,received_at,terminal_stream_id,terminal_sequence
+  return native.prepare(`SELECT run_id,kind,assignment_id,epoch,received_at,terminal_stream_id,terminal_sequence
     FROM command_receipts WHERE command_id=? AND phase='completed' AND terminal_sequence IS NOT NULL`);
 }
 
@@ -40,6 +40,7 @@ async function readTerminalReceipt(
 ): Promise<TerminalReceipt | null> {
   const receipt = receiptFor.get(command.commandId) as NativeReceipt | undefined;
   if (!receipt) return null;
+  assert.equal(receipt.kind, kind, "The installed workload receipt belongs to another command kind");
   assert.equal(receipt.run_id, command.runId);
   assert.equal(receipt.assignment_id, command.assignmentId);
   assert.equal(receipt.epoch, command.epoch);
@@ -96,7 +97,7 @@ export async function observeInstalledRun(
          FROM runs run JOIN execution_commands command ON command.run_id=run.id
          JOIN execution_hosts host ON host.id=command.execution_host_id
          WHERE run.id=$1 AND command.kind=$2 AND host.host_key=$3 AND command.state='succeeded'
-           AND run.status IN ('Review','Done','Failed','Crashed','Abandoned') ORDER BY command.assignment_epoch`,
+           AND run.status IN ('Review','Done','Failed','Crashed','Abandoned') ORDER BY command.assignment_epoch, command.created_at, command.id`,
       [runId, kind, host.hostKey]);
       const command = rows[0];
       if (!command) return null;

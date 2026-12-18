@@ -18,12 +18,12 @@ import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 
 import { and, eq, gt, inArray, isNull, notInArray } from "drizzle-orm";
-import { z } from "zod";
 import pino from "pino";
 
-import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
+import { WorkspacePreservationSchema, WorkspaceRemovalSchema } from "@/lib/execution-host/workspace-prepare-schema";
 
 import { deleteRunCheckpointRefs } from "@/lib/flows/graph/workspace-checkpoint";
+import { activeBudgetExport, budgetExportConflict, type BudgetExport } from "@/lib/execution-host/budget-park-authority";
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
 import {
   assertNativeProjectPublication,
@@ -307,7 +307,7 @@ export type WorkbenchLifecycleDeps = {
     runId: string;
     worktreePath: string;
   }) => Promise<void>;
-  stopScratchWorkbench: (runId: string) => Promise<{
+  stopScratchWorkbench: (runId: string, requestedBy?: string) => Promise<{
     runStatus: WorkbenchRunStatus;
     supervisorStopped: boolean;
   }>;
@@ -1033,11 +1033,12 @@ export async function archiveWorkbench(
   });
 }
 
-const RetainedArchiveResult = z.object({
-  generation: z.number().int().positive(),
-  dispositionId: z.string().uuid(),
-  retainedCommit: z.string().regex(GIT_OBJECT_ID),
-});
+function dispositionResult(command: ExecutionCommand) {
+  const { eventId, outcomeSha256, ...result } = command.result ?? {};
+  if (typeof eventId !== "string" || typeof outcomeSha256 !== "string")
+    throw new MaisterError("ACP_PROTOCOL", "Missing terminal workspace disposition event");
+  return result;
+}
 
 function addressedArchiveResult(
   runId: string,
@@ -1049,21 +1050,25 @@ function addressedArchiveResult(
     operation: "archive",
     ...receipt,
     workspaceRemoved: true,
-    preservationOutcome: "snapshot_created",
-    archived: true,
+    archived: receipt.preservationOutcome === "snapshot_created",
     archivedBranch: null,
-    snapshotted: true,
+    snapshotted: receipt.preservationOutcome === "snapshot_created",
   };
 }
 
 type AddressedDisposalReceipt = Pick<
   DropWorkbenchResult,
   "runStatus" | "idempotent"
->;
+> & { preservationOutcome: "snapshot_created" | "not_needed" };
 
 type AddressedDisposalOwner =
-  | { kind: "archive" | "drop" | "discard"; actorUserId: string | null }
+  | { kind: "archive"; actorUserId: string | null; budget?: BudgetExport }
+  | { kind: "drop" | "discard"; actorUserId: string | null }
   | { kind: "retention_gc"; now: Date };
+
+export async function disposeBudgetWorkbench(client: ExecutionDb, workspace: Workspace, budget: BudgetExport): Promise<void> {
+  await disposeAddressedWorkbench(client, workspace, { kind: "archive", actorUserId: budget.actorId, budget });
+}
 
 export async function archiveExpiredAddressedWorkbench(
   client: ExecutionDb,
@@ -1115,7 +1120,7 @@ async function lockAddressedDisposalRun(
     (run.runKind !== "flow" &&
       run.runKind !== "agent" &&
       run.runKind !== "scratch") ||
-    !WORKTREE_ACTION_STATUSES.has(run.status) ||
+    (!WORKTREE_ACTION_STATUSES.has(run.status) && !(owner.kind === "archive" && owner.budget)) ||
     run.workspaceMode === "shared"
   )
     throw gitActionRefusal(
@@ -1127,6 +1132,13 @@ async function lockAddressedDisposalRun(
     run,
     owner.kind === "retention_gc" ? "archive" : owner.kind,
   );
+  if (owner.kind === "archive" && owner.budget) {
+    const budget = await activeBudgetExport(tx, runId, owner.budget.actorId);
+    if (!budget || budget.claimId !== owner.budget.claimId ||
+      workspace.executionWorkspaceId !== budget.handle || workspace.executionHostId !== budget.hostId ||
+      workspace.workspaceGeneration !== budget.target.generation || workspace.handoffRemote !== "origin" ||
+      "refs/heads/" + workspace.handoffBranch !== budget.target.targetRef) budgetExportConflict();
+  }
   if (owner.kind === "retention_gc" && !workspace.removedAt) {
     const fallbackDeadline =
       run.endedAt && new Date(run.endedAt.getTime() + gcAgeDays() * 86_400_000);
@@ -1199,11 +1211,11 @@ async function disposeAddressedWorkbench(
     if (workspace.removedAt) {
       if (
         workspace.removalKind === owner.kind &&
-        workspace.preservationOutcome === "snapshot_created" &&
-        workspace.archivedCommit
+        ((workspace.preservationOutcome === "snapshot_created" && workspace.archivedCommit) ||
+          (workspace.preservationOutcome === "not_needed" && workspace.archivedCommit === null))
       )
         return {
-          completed: { runStatus: run.status, idempotent: true },
+          completed: { runStatus: run.status, idempotent: true, preservationOutcome: workspace.preservationOutcome },
         } as const;
       throw new MaisterError(
         "CONFLICT",
@@ -1229,6 +1241,14 @@ async function disposeAddressedWorkbench(
         "CONFLICT",
         "The workspace's original execution has not retired",
       );
+    const [capture] = await tx.select({ id: schema.retainedWorkspaceCaptures.commandId })
+      .from(schema.retainedWorkspaceCaptures)
+      .where(and(eq(schema.retainedWorkspaceCaptures.executionHostId, hostId),
+        eq(schema.retainedWorkspaceCaptures.workspaceHandle, handle),
+        isNull(schema.retainedWorkspaceCaptures.settledAt))).limit(1);
+    if (capture) throw new MaisterError("CONFLICT", "Workspace capture is awaiting settlement", {
+      details: { reason: "retained_workspace_capture_pending" },
+    });
     const rows = await tx
       .select()
       .from(schema.executionCommands)
@@ -1284,6 +1304,16 @@ async function disposeAddressedWorkbench(
     if (resumed && resumed.payload.claimId === claim.attemptId) {
       preserve = resumed;
     } else {
+      const [preparation] = await tx.select({ payload: schema.executionCommands.payload }).from(schema.executionCommands)
+        .where(and(eq(schema.executionCommands.kind, "workspace.prepare"), eq(schema.executionCommands.runId, runId),
+          eq(schema.executionCommands.targetSessionId, workspace.id),
+          eq(schema.executionCommands.executionAssignmentId, workspace.preparationAssignmentId ?? ""),
+          eq(schema.executionCommands.executionHostId, hostId), eq(schema.executionCommands.state, "succeeded")));
+      const mode = preparation?.payload.mode;
+      if (mode !== "ownWorktree" && mode !== "readOnlyCheckout" && mode !== "emptyDirectory")
+        throw new MaisterError("CONFLICT", "The original workspace allocation cannot be verified");
+      const disposition = mode === "ownWorktree" ? "archive"
+        : mode === "readOnlyCheckout" ? "clean_verified" : "empty_verified";
       preserve = await insertCommand(tx, {
         ...target,
         kind: "workspace.preserve",
@@ -1293,7 +1323,7 @@ async function disposeAddressedWorkbench(
           generation,
           claimId: claim.attemptId,
           fence: await nextRetainedWorkspaceFence(tx, hostId, handle),
-          disposition: "archive",
+          disposition,
           quiescenceId: claim.attemptId,
         },
       });
@@ -1326,11 +1356,15 @@ async function disposeAddressedWorkbench(
       "The supervisor could not preserve the addressed workspace",
     );
   }
-  const archive = RetainedArchiveResult.safeParse(preservation.result);
+  const archive = WorkspacePreservationSchema.safeParse(dispositionResult(preservation));
 
   if (
     !archive.success ||
     archive.data.dispositionId !== preservation.id ||
+    archive.data.handle !== reserved.target.targetSessionId || archive.data.claimId !== reserved.attemptId ||
+    archive.data.disposition !== preservation.payload.disposition || archive.data.fence !== preservation.payload.fence ||
+    archive.data.quiescenceId !== preservation.payload.quiescenceId ||
+    (archive.data.disposition === "clean_verified" && archive.data.baseline !== candidate.baseCommit) ||
     archive.data.generation !== reserved.generation
   )
     throw new MaisterError(
@@ -1384,6 +1418,8 @@ async function disposeAddressedWorkbench(
         claimId: reserved.attemptId,
         fence: preservation.payload.fence,
         dispositionId: preservation.id,
+        disposition: archive.data.disposition,
+        proof: archive.data.proof,
         quiescenceId: preservation.payload.quiescenceId,
       },
     });
@@ -1398,6 +1434,21 @@ async function disposeAddressedWorkbench(
         details: { reason: "retained_disposition_required" },
       },
     );
+  const parsedRemoval = WorkspaceRemovalSchema.safeParse(
+    dispositionResult(released),
+  );
+  if (!parsedRemoval.success)
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Workspace removal receipt is malformed",
+    );
+  const removal = parsedRemoval.data;
+  if (removal.handle !== archive.data.handle || removal.generation !== archive.data.generation ||
+      removal.dispositionId !== preservation.id || removal.proof !== archive.data.proof ||
+      removal.disposition !== archive.data.disposition || removal.fence !== archive.data.fence ||
+      removal.claimId !== archive.data.claimId || removal.quiescenceId !== archive.data.quiescenceId)
+    throw new MaisterError("ACP_PROTOCOL", "Workspace removal does not match the preservation receipt");
+  const preservationOutcome = archive.data.disposition === "archive" ? "snapshot_created" : "not_needed";
   const now = owner.kind === "retention_gc" ? owner.now : new Date();
   const nextRunStatus =
     (owner.kind === "drop" || owner.kind === "discard") &&
@@ -1415,13 +1466,15 @@ async function disposeAddressedWorkbench(
     nextRunStatus,
     archivedAt: now,
     archivedBranch: null,
-    archivedCommit: archive.data.retainedCommit,
-    preservationOutcome: "snapshot_created",
+    archivedCommit: archive.data.disposition === "archive" ? archive.data.retainedCommit : null,
+    preservationOutcome,
     removalKind: owner.kind,
     attemptId: reserved.attemptId,
   });
 
-  return { runStatus: nextRunStatus ?? reserved.run.status, idempotent: false };
+  log.info({ runId, disposition: removal.disposition, gitRegistration: removal.gitRegistration, preservationOutcome },
+    "verified workspace disposal");
+  return { runStatus: nextRunStatus ?? reserved.run.status, idempotent: false, preservationOutcome };
 }
 
 async function archiveWorkbenchForCtx(
@@ -2026,7 +2079,6 @@ async function removeAddressedWorkbench(
     operation,
     ...receipt,
     workspaceRemoved: true,
-    preservationOutcome: "snapshot_created",
     archivedBranch: null,
   };
 }
@@ -2611,7 +2663,7 @@ async function stopRunByKind(
       };
     }
     case "scratch": {
-      const result = await deps.stopScratchWorkbench(runId);
+      const result = await deps.stopScratchWorkbench(runId, ctx.viewerUserId ?? undefined);
 
       if (result.runStatus !== "Review" && result.runStatus !== "Abandoned")
         throw new MaisterError(
@@ -3023,11 +3075,11 @@ function defaultWorkbenchLifecycleDeps(): WorkbenchLifecycleDeps {
         db: db(),
       });
     },
-    stopScratchWorkbench: async (runId) => {
+    stopScratchWorkbench: async (runId, requestedBy) => {
       const { stopScratchWorkbench } =
         await import("@/lib/scratch-runs/service");
 
-      return stopScratchWorkbench(runId);
+      return stopScratchWorkbench(runId, { requestedBy });
     },
     assertWorkspaceRemovalAllowed,
     preserveWorktree,

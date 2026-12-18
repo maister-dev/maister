@@ -14,6 +14,7 @@ import pino from "pino";
 
 import {
   isPublicChangePath,
+  retainedArtifactTextType,
   screenedTextPreview,
   TEXT_PREVIEW_LOOKAHEAD_BYTES,
 } from "../../../../runtime/workspace-change-preview";
@@ -153,19 +154,6 @@ export async function readRetainedArtifactFile(
     if (code === "ELOOP" || code === "ENOTDIR") return { kind: "notfound" };
     throw error;
   }
-}
-
-export function retainedArtifactTextType(
-  filename: string | null,
-): string | null {
-  if (!filename || !isPublicChangePath(filename)) return null;
-  if (/\.json$/i.test(filename)) return "application/json";
-
-  return /\.(?:md|markdown|txt|log|csv|tsv|diff|patch|yaml|yml)$/i.test(
-    filename,
-  )
-    ? "text/plain"
-    : null;
 }
 
 export async function captureExternalArtifactText(input: {

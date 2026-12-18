@@ -21,7 +21,10 @@ import {
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
-import { openRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
+import {
+  getRuntimeObjectForRun,
+  openRuntimeObjectContent,
+} from "@/lib/execution-host/runtime-objects";
 import {
   boundArtifactText,
   resolveArtifactContent,
@@ -34,6 +37,8 @@ import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { CONSENSUS_AGENT_OUTPUT_ARTIFACT_DEFS } from "@/lib/flows/graph/consensus/artifact-defs";
 import { parseSingleByteRange } from "@/lib/http/single-byte-range";
 import { runtimeRoot } from "@/lib/instance-config";
+import { bindArtifactSource } from "@/lib/runs/artifact-source";
+import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
 import { getRunDetail } from "@/lib/queries/run";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -112,7 +117,11 @@ function httpStatusForAuthz(code: string): number | null {
   return null;
 }
 
-function errorResponse(err: unknown, runId: string): NextResponse {
+function errorResponse(
+  err: unknown,
+  runId: string,
+  authorizedSizeBytes: bigint | null = null,
+): NextResponse {
   const unavailable = runUnavailableTo404(err);
 
   if (unavailable) return unavailable;
@@ -122,6 +131,12 @@ function errorResponse(err: unknown, runId: string): NextResponse {
       { status: 409 },
     );
   if (isMaisterError(err)) {
+    const reason = err.details?.reason;
+    if (reason === "resource_unavailable" || reason === "source_access_revoked")
+      return NextResponse.json(
+        { message: "not found" },
+        { status: 404, headers: { "cache-control": "private, no-store" } },
+      );
     const status = httpStatusForAuthz(err.code);
 
     if (status !== null) {
@@ -131,12 +146,24 @@ function errorResponse(err: unknown, runId: string): NextResponse {
       );
     }
 
-    const reason = err.details?.reason;
-
     if (reason === "runtime_object_range_invalid") {
       return NextResponse.json(
-        { code: err.code, message: err.message },
-        { status: 416 },
+        {
+          code: err.code,
+          message: err.message,
+          details: { reason: "runtime_object_range_invalid" },
+        },
+        {
+          status: 416,
+          headers: {
+            "Cache-Control": "private, no-store",
+            ...(authorizedSizeBytes !== null
+              ? {
+                  "Content-Range": `bytes */${authorizedSizeBytes.toString()}`,
+                }
+              : {}),
+          },
+        },
       );
     }
     // Error taxonomy: missing host bytes 404, tombstone 410, failed
@@ -235,10 +262,10 @@ export async function GET(
 
     const locator = artifact.locator as ArtifactLocator;
 
-    // Execution objects and inline consensus output can quote private source.
-    // Both require the repository-content grant used by direct object reads.
+    // Repository files, Git evidence and agent output may contain private source.
     const requiresRepoFiles =
-      locator.kind === "execution-object" ||
+      locator.kind === "execution-object" || locator.kind === "file" ||
+      locator.kind === "git-range" || locator.kind === "git-log" ||
       (locator.kind === "inline" &&
         artifact.artifactDefId !== null &&
         CONSENSUS_AGENT_OUTPUT_ARTIFACT_DEFS.has(artifact.artifactDefId));
@@ -246,16 +273,15 @@ export async function GET(
     if (requiresRepoFiles)
       await requireProjectAction(detail.projectId, "readRepoFiles");
 
-    const authorizeContent = scratchRun
-      ? async (): Promise<void> => {
-          await authorizeProjectScratchRun(
-            getDb(),
-            runId,
-            sessionUser.id,
-            requiresRepoFiles ? "readRepoFiles" : "readBoard",
-          );
-        }
-      : undefined;
+    const authorizeContent = bindArtifactSource(getDb(), artifact, async () => {
+      if (locator.kind === "execution-object") {
+        await getDb().transaction(authorizeRunMediaReader(runId, sessionUser.id));
+        return;
+      }
+      const action = requiresRepoFiles ? "readRepoFiles" : "readBoard";
+      if (scratchRun) await authorizeProjectScratchRun(getDb(), runId, sessionUser.id, action);
+      else await requireProjectAction(detail.projectId, action);
+    });
     const views = new URL(req.url).searchParams.getAll("view");
     const preview = views.length === 1 && views[0] === "preview";
 
@@ -271,18 +297,38 @@ export async function GET(
     }
 
     if (locator.kind === "execution-object") {
-      const { object, content } = await openRuntimeObjectContent({
-        db: db as unknown as ExecutionHostDb,
-        runId,
-        objectId: locator.objectId,
-        signal: req.signal,
-        range: preview
-          ? { start: 0, end: ARTIFACT_PREVIEW_MAX_BYTES - 1 }
-          : parseSingleByteRange(req.headers.get("range"), {
-              syntax: "artifact payload Range must be one bounded byte range",
-              bounds: "artifact payload Range is invalid",
-            }),
-      });
+      let opened: Awaited<ReturnType<typeof openRuntimeObjectContent>>;
+
+      try {
+        opened = await openRuntimeObjectContent({
+          authorizeWindow: authorizeContent,
+          db: db as unknown as ExecutionHostDb,
+          runId,
+          objectId: locator.objectId,
+          signal: req.signal,
+          range: preview
+            ? { start: 0, end: ARTIFACT_PREVIEW_MAX_BYTES - 1 }
+            : parseSingleByteRange(req.headers.get("range"), {
+                syntax: "artifact payload Range must be one bounded byte range",
+                bounds: "artifact payload Range is invalid",
+              }),
+        });
+      } catch (err) {
+        if (
+          isMaisterError(err) &&
+          err.details?.reason === "runtime_object_range_invalid"
+        ) {
+          const loaded = await getRuntimeObjectForRun({
+            db: db as unknown as ExecutionHostDb,
+            runId,
+            objectId: locator.objectId,
+          }).catch(() => null);
+
+          return errorResponse(err, runId, loaded?.object.sizeBytes ?? null);
+        }
+        throw err;
+      }
+      const { object, content, recheck } = opened;
       const headers = new Headers({
         ...safeDownloadHeaders({
           fileName: locator.mediaName ?? object.logicalName,
@@ -318,7 +364,7 @@ export async function GET(
         recipient,
         runId,
         content.body,
-        authorizeContent,
+        recheck,
       );
 
       log.debug(
@@ -336,7 +382,7 @@ export async function GET(
     // resolution the runner uses for prompt injection, so the two never drift.
     // Downloads keep their full representation and passive content type.
     const resolved = await resolveArtifactContent(artifact, {
-      worktreePath: detail.worktreePath,
+      worktreePath: detail.worktreePath ?? undefined,
       projectSlug: detail.projectSlug,
       runId,
       runtimeRoot: runtimeRoot(),
@@ -345,7 +391,7 @@ export async function GET(
     });
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
-    await authorizeContent?.();
+    await authorizeContent();
     switch (resolved.kind) {
       case "text":
         if (preview)

@@ -10,6 +10,7 @@ import { redactEvidenceText } from "../../../../runtime/evidence-redaction";
 
 import { sealEvidenceSnapshot, findReusableSnapshot } from "./snapshots";
 
+import { localWorkspaceSource } from "@/lib/project-source";
 import { getDb } from "@/lib/db/client";
 import {
   evaluationExecutions,
@@ -99,7 +100,7 @@ export function defaultCaptureGitSource(db?: Db): CaptureGitSource {
           removedAt: workspaces.removedAt,
         })
         .from(workspaces)
-        .where(eq(workspaces.runId, runId));
+        .where(and(eq(workspaces.runId, runId), localWorkspaceSource(workspaces)));
 
       if (!ws || ws.removedAt || !ws.parentRepoPath || !ws.branch) return null;
 

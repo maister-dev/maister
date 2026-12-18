@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+import {
+  checkpointPayloadSchema,
+  restorePayloadSchema,
+} from "../../../runtime/workspace-recovery";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import {
   isLiteralRepositoryPath,
@@ -7,6 +11,7 @@ import {
   TEXT_PREVIEW_MAX_BYTES,
 } from "../../../runtime/workspace-change-preview";
 import {
+  workspaceEvidenceDigest,
   isWorkspaceAssignmentOwner,
   isWorkspaceGenerationTarget,
   isWorkspaceCancelTarget,
@@ -19,6 +24,7 @@ import {
   WORKSPACE_WORKLOAD_KINDS,
   WORKSPACE_ANSWER_ALIAS,
   WORKSPACE_MAX_ANSWER_FILES,
+  WORKSPACE_MAX_ARTIFACTS,
   type WorkspaceCancelTarget,
   type WorkspaceAssignmentOwner,
   type WorkspaceGenerationTarget,
@@ -88,20 +94,31 @@ export const WorkspacePublishedPullRequestSchema = z.strictObject({
   number: z.int().positive(),
   reused: z.boolean(),
 });
-export const WorkspacePublishPayloadSchema = z.object({
-  generation,
-  expected: z.object({
-    head: gitObject,
-    remoteId: opaqueId,
-    targetRef: z.string().refine(isWorkspaceSourceRef),
-    priorTarget: gitObject.nullable(),
-  }).strict(),
-  publication: z.enum(["push", "promote", "openPullRequest"]),
-  integration: z.enum(["merge", "rebase"]).optional(),
-  pullRequest: pullRequestPayload.optional(),
-}).strict();
-export const WorkspacePublicationTargetSchema = WorkspacePublishPayloadSchema.shape.expected
-  .omit({ head: true }).extend({ generation });
+export const WorkspacePublishPayloadSchema = z
+  .object({
+    generation,
+    expected: z
+      .object({
+        head: gitObject,
+        remoteId: opaqueId,
+        targetRef: z.string().refine(isWorkspaceSourceRef),
+        priorTarget: gitObject.nullable(),
+      })
+      .strict(),
+    publication: z.enum(["push", "promote", "openPullRequest"]),
+    integration: z.enum(["merge", "rebase"]).optional(),
+    pullRequest: pullRequestPayload.optional(),
+  })
+  .strict();
+const publicationEvidence = {
+  workspaceHead: gitObject,
+  reviewDigest: digest,
+  observationRevision: digest,
+};
+export const WorkspacePublicationTargetSchema =
+  WorkspacePublishPayloadSchema.shape.expected
+    .omit({ head: true })
+    .extend({ generation, ...publicationEvidence });
 export const WorkspacePullRequestStatusSchema = z.strictObject({
   generation,
   remoteId: opaqueId,
@@ -110,11 +127,19 @@ export const WorkspacePullRequestStatusSchema = z.strictObject({
   baseRef: z.string().refine(isWorkspaceSourceRef),
   state: z.enum(["open", "closed", "merged"]),
   prHead: gitObject,
-  workspaceHead: gitObject,
+  hasConflicts: z.boolean().nullable().optional(),
+  mergedAt: z.string().max(64).nullable().optional(),
+  mergeCommitSha: gitObject.nullable().optional(),
+  ...publicationEvidence,
 });
 const RetainedWorkspacePublishFields = WorkspacePublishPayloadSchema.extend({
   claimId: z.string().uuid(),
   fence: generation,
+  reviewDigest: digest.optional(),
+  grantRevision: z
+    .string()
+    .regex(/^[1-9][0-9]{0,18}$/)
+    .optional(),
 });
 export const RetainedWorkspacePublishSchema = RetainedWorkspacePublishFields.refine(
   ({ publication, expected, integration, pullRequest }) => publication === "openPullRequest"
@@ -122,6 +147,8 @@ export const RetainedWorkspacePublishSchema = RetainedWorkspacePublishFields.ref
     : !pullRequest && (!integration || (publication === "promote" && expected.priorTarget !== null)),
 );
 export const RetainedWorkspaceSyncSchema = RetainedWorkspacePublishFields.omit({
+  reviewDigest: true,
+  grantRevision: true,
   publication: true,
   integration: true,
   pullRequest: true,
@@ -158,15 +185,25 @@ export const WorkspaceSyncResultSchema = z.object({
   resolverSettlement: z.enum(["verified", "aborted"]).optional(),
   publication: WorkspaceSyncPublicationSchema.optional(),
 }).strict();
-export const WorkspacePreservePayloadSchema = z.object({
-  generation, disposition: z.literal("archive"), quiescenceId: opaqueId,
-}).strict();
-export const WorkspaceReleasePayloadSchema = z.object({
-  generation, dispositionId: z.string().uuid(), quiescenceId: opaqueId,
-}).strict();
+const disposition = z.enum(["archive", "clean_verified", "empty_verified"]);
+export const WorkspacePreservePayloadSchema = z.strictObject({ generation, disposition, quiescenceId: opaqueId });
+export const WorkspaceReleasePayloadSchema = WorkspacePreservePayloadSchema.extend({
+  dispositionId: z.string().uuid(), proof: digest,
+});
 const RetainedDispositionIdentity = { claimId: z.string().uuid(), fence: generation };
 export const RetainedWorkspacePreserveSchema = WorkspacePreservePayloadSchema.extend(RetainedDispositionIdentity);
 export const RetainedWorkspaceReleaseSchema = WorkspaceReleasePayloadSchema.extend(RetainedDispositionIdentity);
+const dispositionResult = RetainedWorkspaceReleaseSchema.extend({ handle });
+export const WorkspacePreservationSchema = z.discriminatedUnion("disposition", [
+  dispositionResult.extend({ disposition: z.literal("archive"), retainedCommit: gitObject, retainedRef: z.string() }),
+  dispositionResult.extend({ disposition: z.literal("clean_verified"), baseline: gitObject }),
+  dispositionResult.extend({ disposition: z.literal("empty_verified"), empty: z.literal(true) }),
+]).refine(({ proof, ...result }) => proof === workspaceEvidenceDigest(result) &&
+  (result.disposition !== "archive" ||
+    result.retainedRef === `refs/maister/retained-archives/${result.handle}/${result.generation}/${result.dispositionId}`));
+export const WorkspaceRemovalSchema = dispositionResult.extend({
+  removed: z.literal(true), gitRegistration: z.enum(["removed", "never_registered"]),
+}).refine((result) => (result.disposition === "empty_verified") === (result.gitRegistration === "never_registered"));
 export const WorkspaceEvidenceObjectSchema = z
   .object({
     generation,
@@ -175,6 +212,12 @@ export const WorkspaceEvidenceObjectSchema = z
     headCommit: z.string().regex(GIT_OBJECT_ID).optional(),
   })
   .strict();
+export const WorkspaceMediaEvidenceSchema = z.strictObject({
+  generation, object: WorkspaceEvidenceObjectSchema.shape.object, baseCommit: gitObject, sourceWitness: digest,
+});
+export const WorkspaceAttachmentSealSchema = z.strictObject({
+  objectId: z.uuid(), generation: z.literal(1), sha256: digest, byteSize: z.int().nonnegative(),
+});
 export const WorkspaceGitReviewFileSchema = z.strictObject({
   path: z.string().min(1),
   oldPath: z.string().min(1).optional(),
@@ -190,6 +233,14 @@ export const WorkspaceChangeSummarySchema = z.strictObject({
   baseCommit: gitObject,
   checkpointId: z.uuid().optional(),
   sha256: digest.optional(),
+  restart: z
+    .strictObject({
+      checkpointHead: gitObject,
+      head: gitObject,
+      tree: gitObject,
+      indexDigest: digest,
+    })
+    .optional(),
   files: z.array(WorkspaceGitReviewFileSchema),
 });
 export const WorkspaceReviewFingerprintSchema = z.object({ generation, baseCommit: gitObject, sha256: digest }).strict();
@@ -392,6 +443,7 @@ export const WorkspaceWorkloadPayloadSchema = z
     inputGeneration: generation,
     inputDigest: digest,
     templateContext: z.object({ objectId: z.string().uuid(), sha256: digest }).strict().optional(),
+    artifactKeys: z.array(digest).min(1).max(WORKSPACE_MAX_ARTIFACTS).optional(),
     answerFiles: z.array(z.strictObject({
       alias: z.string().regex(WORKSPACE_ANSWER_ALIAS),
       objectId: z.string().uuid(),
@@ -402,16 +454,17 @@ export const WorkspaceWorkloadPayloadSchema = z
 export const WorkspaceCancelWorkloadPayloadSchema = z
   .object({ generation })
   .strict();
-export const WorkspaceCheckpointPayloadSchema = z.object({ generation }).strict();
-const CheckpointIdentitySchema = WorkspaceCheckpointPayloadSchema.extend({ checkpointId: z.string().uuid() });
-export const WorkspaceRestorePayloadSchema = CheckpointIdentitySchema.extend({
-  policy: z.literal("fresh-attempt").optional(),
-});
-export const WorkspaceGitCheckpointResultSchema = CheckpointIdentitySchema.extend({
-  tree: gitObject,
-  baseTree: gitObject.optional(),
-  resultingTree: gitObject.optional(),
-});
+export const WorkspaceCheckpointPayloadSchema = checkpointPayloadSchema;
+export const WorkspaceRestorePayloadSchema = restorePayloadSchema;
+const CheckpointIdentitySchema = z
+  .object({ generation, checkpointId: z.string().uuid() })
+  .strict();
+export const WorkspaceGitCheckpointResultSchema =
+  CheckpointIdentitySchema.extend({
+    tree: gitObject,
+    baseTree: gitObject.optional(),
+    resultingTree: gitObject.optional(),
+  });
 const workloadObject = z
   .object({ objectId: z.string().uuid(), sha256: digest })
   .strict();
@@ -533,13 +586,13 @@ export const WorkspaceCommandReceiptSchema = z.union([
   commandResultReceipt(
     "stageCPreserve",
     workspaceTarget,
-    z.object({ generation, dispositionId: z.string().uuid(), retainedCommit: gitObject }).strict(),
+    WorkspacePreservationSchema,
     workspaceOperationOwner,
   ),
   commandResultReceipt(
     "stageCRelease",
     workspaceTarget,
-    z.object({ handle, generation, dispositionId: z.string().uuid() }).strict(),
+    WorkspaceRemovalSchema,
     workspaceOperationOwner,
   ),
 ]);

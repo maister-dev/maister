@@ -5,6 +5,7 @@ import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { lockCurrentNativeKnowledgeToken } from "@/lib/brain/knowledge-token-lock";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { MaisterError } from "@/lib/errors";
 import {
   structuredAskDeclaration,
@@ -52,6 +53,20 @@ export async function authorizePersonalHumanAnswerSource(
     );
 }
 
+/** Review packets contain repository excerpts and can be injected into the next attempt. */
+export async function authorizeReviewFeedback(
+  tx: SqlTransaction,
+  runId: string,
+  projectId: string,
+  actor: HumanAnswerAttribution | null,
+): Promise<void> {
+  if (!actor || !(await lockProjectWriteGrant(tx, projectId, actor.ownerUserId, ["answerHitl", "readRepoFiles"])))
+    throw new MaisterError("UNAUTHORIZED", "Review feedback requires current project and repository access");
+  await authorizeRunKnowledgeDisclosure(tx, actor.answeredVia === "personal_token"
+    ? { kind: "token", tokenId: actor.tokenId }
+    : { kind: "user", userId: actor.ownerUserId }, runId);
+}
+
 export function assertPersonalHumanAnswerAllowed(
   attribution: HumanAnswerAttribution | null,
 ): void {
@@ -76,6 +91,7 @@ export async function lockPersonalHumanAnswer(
     token.token_kind !== "user" ||
     token.project_id !== null ||
     token.company_id !== null ||
+    token.bound_run_id !== null ||
     token.owner_user_id === null ||
     !token.scopes?.includes(HUMAN_HITL_SCOPE)
   )

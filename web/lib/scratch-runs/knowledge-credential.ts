@@ -106,11 +106,16 @@ export async function lockScratchKnowledgeContext(
   };
 }
 
-export async function issueScratchKnowledgeFacade(
+export type PreparedScratchKnowledgeFacade = Readonly<{
+  credential: ReturnType<typeof generateToken>;
+  facade: AgentMcpServer;
+}>;
+
+export async function prepareScratchKnowledgeFacade(
   db: Db,
   client: BoundClient,
-): Promise<AgentMcpServer | null> {
-  const { runId, id: assignmentId, epoch } = client.assignment;
+): Promise<PreparedScratchKnowledgeFacade | null> {
+  const { runId } = client.assignment;
   const credential = generateToken();
   const { agentFacadeMcpServerForRun } = await import("@/lib/agents/launch");
   const facade = await agentFacadeMcpServerForRun(
@@ -124,63 +129,97 @@ export async function issueScratchKnowledgeFacade(
 
   // A live credential can enter prompt admission without taking a settings lock.
   await readMemoryAuthoringSettings(db);
-  const profile = await db.transaction(async (tx) => {
-    const assignment = await lockCurrentSessionAssignment(tx, {
-      runId,
-      assignmentId,
-    });
 
-    if (!assignment || assignment.epoch !== epoch) return null;
-    const [scratch] = (
-      await tx.execute(sql`
-      SELECT s.project_id,s.created_by_user_id AS owner_id,s.local_package_id,s.visibility,c.memory_enabled_next_segment
-      FROM scratch_runs s LEFT JOIN librarian_conversations c ON c.user_id=s.created_by_user_id
-      WHERE s.run_id=${runId} FOR SHARE OF s
-    `)
-    ).rows;
+  return { credential, facade };
+}
 
-    if (typeof scratch?.owner_id !== "string") return null;
-    const projectId =
-      typeof scratch.project_id === "string" ? scratch.project_id : null;
-    const personal =
-      scratch.visibility === "private" &&
-      scratch.memory_enabled_next_segment !== false;
-
-    if (
-      projectId === null &&
-      (!personal || typeof scratch.local_package_id !== "string")
-    )
-      return null;
-    const origin =
-      projectId === null ? "scratch_personal_memory" : "scratch_knowledge";
-    const scope =
-      projectId === null
-        ? SCRATCH_PERSONAL_MEMORY_SCOPE
-        : SCRATCH_KNOWLEDGE_SCOPE;
-    const tokenKind = projectId === null ? "user" : "project";
-    const tokenId = randomUUID();
-
-    await tx.execute(sql`
-      UPDATE project_tokens SET revoked_at=now(),revocation_reason='revoked'
-      WHERE bound_run_id=${runId} AND origin_kind=${origin} AND revoked_at IS NULL
-    `);
-    await tx.execute(sql`
-      INSERT INTO project_tokens(id,project_id,bound_run_id,origin_kind,owner_user_id,name,token_kind,prefix,token_hash,scopes,expires_at)
-      VALUES(${tokenId},${projectId},${runId},${origin},${scratch.owner_id},
-        ${scratchCredentialPrefix + runId + ":" + assignmentId + ":" + epoch},${tokenKind},
-        ${credential.prefix},${credential.hash},jsonb_build_array(${scope}::text),now()+interval '8 hours')
-    `);
-    if (projectId === null) return "scratch-personal-memory";
-    await stampRunHostGrant(tx, { tokenId, runId, projectId });
-
-    return personal ? "scratch-private-knowledge" : "scratch-knowledge";
+export async function issueScratchKnowledgeFacadeInTx(
+  tx: Db,
+  client: BoundClient,
+  prepared: PreparedScratchKnowledgeFacade,
+  fence?: Readonly<{ leaseToken: string }>,
+): Promise<AgentMcpServer | null> {
+  const { runId, id: assignmentId, epoch } = client.assignment;
+  const assignment = await lockCurrentSessionAssignment(tx, {
+    runId,
+    assignmentId,
   });
 
-  return profile
-    ? {
-        ...facade,
-        name: "maister-knowledge",
-        env: { ...facade.env, MAISTER_MCP_TOOLSET: profile },
-      }
-    : null;
+  if (!assignment || assignment.epoch !== epoch) return null;
+  const [scratch] = (
+    await tx.execute(sql`
+      SELECT s.project_id,s.created_by_user_id AS owner_id,s.local_package_id,s.visibility,
+        s.pre_create_stage,s.pre_create_lease_token,
+        (s.pre_create_lease_expires_at > clock_timestamp()) AS lease_valid,
+        (s.pre_create_deadline_at IS NULL OR s.pre_create_deadline_at > clock_timestamp()) AS deadline_valid,
+        c.memory_enabled_next_segment
+      FROM scratch_runs s LEFT JOIN librarian_conversations c ON c.user_id=s.created_by_user_id
+      WHERE s.run_id=${runId} FOR UPDATE OF s
+    `)
+  ).rows;
+
+  if (typeof scratch?.owner_id !== "string") return null;
+  if (
+    fence &&
+    (scratch.pre_create_stage !== "claimed_for_create" ||
+      scratch.pre_create_lease_token !== fence.leaseToken ||
+      scratch.lease_valid !== true ||
+      scratch.deadline_valid !== true)
+  ) {
+    return null;
+  }
+  const projectId =
+    typeof scratch.project_id === "string" ? scratch.project_id : null;
+  const personal =
+    scratch.visibility === "private" &&
+    scratch.memory_enabled_next_segment !== false;
+
+  if (
+    projectId === null &&
+    (!personal || typeof scratch.local_package_id !== "string")
+  )
+    return null;
+  const origin =
+    projectId === null ? "scratch_personal_memory" : "scratch_knowledge";
+  const scope =
+    projectId === null
+      ? SCRATCH_PERSONAL_MEMORY_SCOPE
+      : SCRATCH_KNOWLEDGE_SCOPE;
+  const tokenKind = projectId === null ? "user" : "project";
+  const tokenId = randomUUID();
+
+  await tx.execute(sql`
+    UPDATE project_tokens SET revoked_at=now(),revocation_reason='revoked'
+    WHERE bound_run_id=${runId} AND origin_kind=${origin} AND revoked_at IS NULL
+  `);
+  await tx.execute(sql`
+    INSERT INTO project_tokens(id,project_id,bound_run_id,origin_kind,owner_user_id,name,token_kind,prefix,token_hash,scopes,expires_at)
+    VALUES(${tokenId},${projectId},${runId},${origin},${scratch.owner_id},
+      ${scratchCredentialPrefix + runId + ":" + assignmentId + ":" + epoch},${tokenKind},
+      ${prepared.credential.prefix},${prepared.credential.hash},jsonb_build_array(${scope}::text),now()+interval '8 hours')
+  `);
+  const profile =
+    projectId === null
+      ? "scratch-personal-memory"
+      : (await stampRunHostGrant(tx, { tokenId, runId, projectId }),
+        personal ? "scratch-private-knowledge" : "scratch-knowledge");
+
+  return {
+    ...prepared.facade,
+    name: "maister-knowledge",
+    env: { ...prepared.facade.env, MAISTER_MCP_TOOLSET: profile },
+  };
+}
+
+export async function issueScratchKnowledgeFacade(
+  db: Db,
+  client: BoundClient,
+): Promise<AgentMcpServer | null> {
+  const prepared = await prepareScratchKnowledgeFacade(db, client);
+
+  if (!prepared) return null;
+
+  return db.transaction((tx) =>
+    issueScratchKnowledgeFacadeInTx(tx, client, prepared),
+  );
 }

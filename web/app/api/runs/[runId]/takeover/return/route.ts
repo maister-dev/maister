@@ -36,21 +36,12 @@ import {
   loadRunProjectId,
 } from "@/lib/flows/graph/runner-core";
 import { runFlow } from "@/lib/flows/runner";
-import { countOperatorCommits } from "@/lib/runs/claim-head";
 import {
-  loadProjectMainBranch,
+  readLocalTakeoverReturn,
   readAddressedTakeoverReturn,
-  type TakeoverReturnEvidence,
+  lockHandoffWorkspace,
 } from "@/lib/runs/takeover-context";
 import { markReturnedToRunning } from "@/lib/runs/state-transitions";
-import {
-  DIFF_TRUNCATED_MARKER,
-  diffRange,
-  logRange,
-  resolveBaseRef,
-  resolveRefSha,
-  statusPorcelain,
-} from "@/lib/worktree";
 import * as schemaModule from "@/lib/db/schema";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -116,80 +107,6 @@ function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
 }
 
 type RouteParams = { params: Promise<{ runId: string }> };
-
-async function readLocalTakeoverReturn(
-  input: Readonly<{
-    db: Db;
-    projectId: string;
-    runId: string;
-    nodeId: string;
-    branch: string;
-    worktreePath: string;
-    claimHeadSha: string | null;
-  }>,
-): Promise<TakeoverReturnEvidence> {
-  const { db, projectId, runId, nodeId, branch, worktreePath, claimHeadSha } =
-    input;
-  const porcelain = await statusPorcelain({ worktreePath });
-
-  if (porcelain.trim().length > 0) {
-    throw new MaisterError(
-      "CONFLICT",
-      `run ${runId} worktree has uncommitted changes — commit or discard before returning`,
-    );
-  }
-
-  const mainBranch = await loadProjectMainBranch(projectId, db);
-  const baseRef = await resolveBaseRef({ worktreePath, branch, mainBranch });
-  const returnedCommits = await logRange({ worktreePath, baseRef, branch });
-  const returnedRange = await diffRange({ worktreePath, baseRef, branch });
-  // An oversized returned diff keeps its in-band marker so the stored evidence
-  // text still flags the cut (this surface has no structured channel).
-  const returnedDiff = returnedRange.truncated
-    ? returnedRange.text + DIFF_TRUNCATED_MARKER
-    : returnedRange.text;
-
-  // F3: store the immutable head SHA in the git artifact locators so their
-  // payloads render the returned range, not the live branch tip. Branch-name
-  // fallback for parity with the runner (git is available here in practice).
-  let headRef = branch;
-
-  try {
-    headRef = await resolveRefSha(worktreePath, branch);
-  } catch (err) {
-    // keep the branch name when git cannot resolve the SHA
-    log.warn(
-      { runId, nodeId, branch, err: (err as Error).message },
-      "resolveRefSha failed — storing mutable branch headRef",
-    );
-  }
-
-  // The merge-base range stays the REVIEW evidence (the whole branch); whether
-  // the reviewer actually committed anything is answered from the claim-time
-  // HEAD, because a run's branch already carries every commit its flow made.
-  const branchCommitCount = returnedCommits
-    .split("\n")
-    .filter((l) => l.length > 0).length;
-  const operatorCommitCount = await countOperatorCommits({
-    worktreePath,
-    branch,
-    claimHeadSha,
-    runId,
-  });
-  const commitCountPre = operatorCommitCount ?? branchCommitCount;
-
-  return {
-    baseRef,
-    headRef,
-    returnedCommits,
-    returnedDiff,
-    operatorCommitCount: commitCountPre,
-    commitArtifact: { locator: { kind: "git-log", baseRef, headRef } },
-    diffArtifact: {
-      locator: { kind: "git-range", baseCommit: baseRef, headRef },
-    },
-  };
-}
 
 export async function POST(
   req: NextRequest,
@@ -289,6 +206,7 @@ export async function POST(
         nodeAttemptId: active.id,
         attempt: active.attempt,
         claimHeadSha: active.claimHeadSha ?? null,
+        preparationId: active.executionAssignmentId,
       };
     });
 
@@ -402,6 +320,12 @@ export async function POST(
 
       await db.transaction(async (tx: Db) => {
         if (addressed) {
+          await lockHandoffWorkspace(
+            tx,
+            workspace,
+            intent.preparationId,
+            user.id,
+          );
           const [current] = await tx
             .select({
               status: runs.status,

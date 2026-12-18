@@ -8,6 +8,8 @@ The [Stage D extension](execution-host-channel.md) defines the outbound executio
 
 ## Purpose
 
+See the [remote project contract](remote-project-channel-parity.md) for settlement across lease changes.
+
 Define the durable, transport-neutral event plane between an execution host and
 the manager so that event delivery, replay, and browser state no longer depend
 on a supervisor runtime filesystem. The manager owns canonical redacted event

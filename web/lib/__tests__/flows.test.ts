@@ -173,6 +173,10 @@ describe("installFlowPlugin — project role validation", () => {
     await rm(workDir, { recursive: true, force: true });
   });
 
+  const selectProject = () => ({
+    from: () => ({ where: async () => [{ repoPath: workDir }] }),
+  });
+
   it("rejects a package that references a role outside the project registry", async () => {
     const pluginDir = join(workDir, "plugin");
 
@@ -202,7 +206,7 @@ nodes:
         ...baseArgs,
         source: pluginDir,
         roleRefs: ["qa"],
-        db: {},
+        db: { select: selectProject },
       });
       throw new Error("expected installFlowPlugin to throw, but it resolved");
     } catch (err) {
@@ -241,6 +245,7 @@ nodes:
         ...baseArgs,
         source: pluginDir,
         db: {
+          select: selectProject,
           transaction: () => {
             throw new Error("db reached after manifest validation");
           },

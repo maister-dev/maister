@@ -1,4 +1,6 @@
 openapi: 3.0.3
+x-designed-remote-project-profile: remote-project-execution.schema.yaml
+x-remote-project-scope: "Both modes use the same proposed variants, closure rules and unknown outcome."
 info:
   title: MAIster outbound execution-host channel
   version: 1.0.0
@@ -833,7 +835,10 @@ paths:
       description: >
         Exactly one Sec-WebSocket-Protocol is required. Use maister.execution-host.v1
         on the control connection. For the separate data connection use
-        maister.execution-host.data.v1 with the transfer-specific signed eob1 bearer.
+        maister.execution-host.data.v1 with the transfer-specific signed eob1 bearer
+        (single-window v1) or eob2.<transferId>.<86-char-base64url-sig> bearer
+        when delivery.object-upload.multi-window.v2 is negotiated for sequential
+        multi-window uploads (HostWindowOffer / HostWindowAck).
         Supply the unexpired offer identifier as Authorization Bearer eho1.<offerId>.
         The gateway returns an attachment identifier. The connector signs activation
         of that attachment before this socket can carry execution commands.
@@ -1175,6 +1180,67 @@ paths:
           description: Stale delivery, duplicate proof, or missing negotiated capability
         "429":
           description: Delivery proof concurrency limit
+  /api/execution-host/v1/project-transfers/{ticketId}:
+    parameters:
+      - name: ticketId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: stageDProjectDownload
+      summary: Download a session-bound project window
+      security: [{ ProjectTransferProof: [] }]
+      responses:
+        "200":
+          description: A single immutable window of at most 8 MiB with no caching or redirects
+          headers:
+            Content-Length: { required: true, schema: { type: integer, minimum: 1, maximum: 8388608 } }
+            Content-Digest: { required: true, schema: { type: string } }
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "400":
+          description: Invalid ticket identifier or malformed transfer request (`invalid_transfer_id`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "401":
+          description: Missing or invalid project transfer proof signature (`invalid_project_transfer_proof`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: Expired, consumed, or authority-changed project transfer window (`project_transfer_expired`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+    put:
+      operationId: stageDProjectUpload
+      summary: Deliver an authorized project result from an enrolled workload
+      security: [{ ProjectTransferProof: [] }]
+      parameters:
+        - { name: Content-Length, in: header, required: true, schema: { type: integer, minimum: 1, maximum: 8388608 } }
+        - { name: Content-Digest, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: { schema: { type: string, format: binary } }
+      responses:
+        "204": { description: Stored and verified the exact signed bytes }
+        "400":
+          description: Invalid ticket identifier, missing headers, or length mismatch (`invalid_transfer_id`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "401":
+          description: Missing or invalid project transfer proof signature (`invalid_project_transfer_proof`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: Expired, consumed, authority-changed, or digest-mismatched project transfer window (`project_transfer_expired`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
   /api/execution-host/v1/transfers/{id}:
     parameters:
       - name: id
@@ -1186,11 +1252,25 @@ paths:
     get:
       operationId: stageDHostDownload
       summary: Download bounded authenticated input range
+      description: >
+        Downloads a single authenticated input window (at most 8 MiB) over HTTPS
+        using a single-use ticket expiring within 15 seconds (and never past its
+        20 s window or 120 s attempt deadline). Single-window v1 uses TransferProof
+        eot1.<signature>. When delivery.object-upload.multi-window.v2 is negotiated
+        (Implemented — ADR-245), each sequential HostWindowOffer uses
+        Bearer eot2.<86-char-base64url-sig> (canonical 86-character unpadded
+        base64url Ed25519 signature; syntax validated before querying the active
+        relay row). Content-Digest uses RFC 9530 structured-field syntax
+        (sha-256=:<base64>:) over the transferred window bytes, whereas Repr-Digest
+        (RFC 9530) and strong ETag ("<generation>-<objectSha256>") cover the full
+        object up to 25 MiB. For an empty object (sizeBytes === 0), omit the HTTP
+        Range header (signing JSON null in the proof's range slot); Web responds
+        HTTP 200 with Content-Range omitted and Content-Length 0.
       security:
         - TransferProof: []
       responses:
         "200":
-          description: A verified empty representation
+          description: A verified empty representation (sizeBytes === 0; HTTP Range and Content-Range headers omitted, Content-Length 0). Content-Digest and Repr-Digest (RFC 9530 sha-256=:<base64>:) both match the empty-object SHA-256 and ETag carries "<generation>-<objectSha256>".
           headers:
             ETag:
               required: true
@@ -1208,7 +1288,7 @@ paths:
                 type: string
                 maxLength: 128
         "206":
-          description: Verified range, at most 8 MiB. A streamed response may omit Content-Length. The connector verifies the actual byte count against the signed transfer ticket before sealing the input.
+          description: Verified range, at most 8 MiB. Content-Digest (RFC 9530 sha-256=:<base64>:) hashes the transferred window bytes (windowSha256), while Repr-Digest (RFC 9530) and ETag ("<generation>-<objectSha256>") identify the full object up to 25 MiB (delivery.object-upload.multi-window.v2, ADR-245). A streamed response may omit Content-Length. The connector verifies the actual byte count against the single-use signed transfer ticket (max 15s validity within 20s window / 120s attempt deadline) before sealing the input.
           content:
             application/octet-stream:
               schema:
@@ -1270,7 +1350,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "416":
-          description: Requested range outside ticket or representation
+          description: Requested range outside ticket or representation (e.g. reason range_outside_transfer)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "426":
           description: No common supported wire version or profile
           content:
@@ -1304,7 +1388,7 @@ paths:
       parameters:
         - name: Range
           in: header
-          description: Required for a nonempty representation. Omit for an empty representation.
+          description: 'Required for a nonempty representation (bytes=<start>-<end>). Omit this HTTP header for an empty representation (sizeBytes === 0); do not send "Range: null".'
           schema:
             type: string
             minLength: 1
@@ -1393,7 +1477,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "416":
-          description: Requested range outside ticket or representation
+          description: Requested range outside ticket or representation (e.g. reason range_outside_transfer)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "426":
           description: No common supported wire version or profile
           content:
@@ -1445,7 +1533,16 @@ components:
       type: http
       scheme: bearer
       bearerFormat: Signed single-use WSS object range
-      description: Send eob1.<transferId>.<signature> for the separate WSS data connection.
+      description: >
+        Send eob1.<transferId>.<signature> for a single-window v1 WSS data
+        connection, or eob2.<transferId>.<86-char-base64url-sig> when
+        delivery.object-upload.multi-window.v2 is negotiated. For eob2,
+        transferId is a UUID and the active delivery key produces a canonical
+        86-character unpadded base64url Ed25519 signature over the UTF-8 JSON
+        array ["maister.execution-host.data.v2","GET","/api/execution-host/v1/channel",
+        sessionId,generation,correlationId,attemptId,transferId,operation,direction,
+        windowIndex,offset,length,windowSha256,totalLength,objectSha256,expiresAt,nonce].
+        Each ticket is single-use and valid for at most 15 seconds.
     DeliveryProof:
       type: http
       scheme: bearer
@@ -1457,18 +1554,34 @@ components:
         generation,nonce,serverTimeMs,sha256BodyHex]. Use RFC 8785 canonical JSON
         for the body digest and a fresh UUID nonce for each attempt. Timestamp
         is a decimal Unix millisecond string within 30 seconds of Web time.
+    ProjectTransferProof:
+      type: http
+      scheme: bearer
+      bearerFormat: ept1
+      description: Ed25519 signature of the method, path and issued window as defined in remote-project-execution.schema.yaml x-project-transfer.
     TransferProof:
       type: http
       scheme: bearer
       bearerFormat: Signed single-use MAIster object range
       description: >
-        Send eot1.<signature>. The active HTTPS delivery key signs the UTF-8
-        JSON array ["maister.execution-host.https-data.v1",method,path,sessionId,
+        For single-window v1, send eot1.<signature> where the active HTTPS
+        delivery key signs the UTF-8 JSON array
+        ["maister.execution-host.https-data.v1",method,path,sessionId,
         generation,correlationId,direction,offset,length,sha256,expiresAt,...headers].
         For PUT the headers are [contentLength,contentRange,contentDigest,reprDigest,etag].
-        For GET they are [range,etag] with etag from If-Match. Use null for an absent
-        range header. A ticket expires after 15 seconds and covers a single
-        authenticated range with no redirect.
+        For GET they are [range,etag] with etag from If-Match; use JSON null in
+        the signed array when the HTTP Range header is omitted (sizeBytes === 0).
+        For negotiated delivery.object-upload.multi-window.v2 GET downloads
+        (Implemented — ADR-245), send eot2.<86-char-base64url-sig> with a
+        canonical 86-character unpadded base64url Ed25519 signature over the
+        UTF-8 JSON array ["maister.execution-host.https-window.v2","GET",
+        "/api/execution-host/v1/transfers/<transferId>",sessionId,generation,
+        correlationId,attemptId,operation,direction,windowIndex,offset,length,
+        windowSha256,totalLength,objectSha256,expiresAt,nonce,range,etag]
+        (where range is JSON null when HTTP Range is omitted for sizeBytes === 0,
+        and etag matches If-Match). Each ticket is single-use, expires after at
+        most 15 seconds (capped by the 20 s window and 120 s attempt deadlines),
+        and covers one authenticated range with no redirect.
     CurrentSessionProof:
       type: http
       scheme: bearer
@@ -1662,23 +1775,56 @@ components:
                 - getCommandReceipt
                 - getWorkspaceCommandReceipt
                 - getWorkspaceStatus
+                - getWorkspacePublicationTarget
+                - getWorkspacePullRequest
                 - getWorkspaceDiff
+                - getWorkspaceChangeSummary
+                - getWorkspaceReviewFingerprint
+                - getWorkspaceRepositoryFiles
+                - getWorkspaceChangePreview
+                - getWorkspaceFileMedia
+                - captureWorkspaceAttachment
                 - getWorkspaceLog
                 - listSessionsForRun
                 - streamRuntimeEvents
                 - resolveWorkspaceRevision
                 - listWorkspaceSourceRefs
+                - listRepositoryTree
+                - readRepositoryBlob
+                - readRepositoryHistory
+                - readRepositoryDiff
+                - probeProjectEnvRefs
+                - resolveProjectModels
                 - probeProjectFacade
                 - checkProjectRunner
+                - manageProjectRemotes
+                - disposeProjectCheckout
+                - probeProjectMcp
+                - observeProjectChecks
+                - runProjectSetup
+                - persistProjectConfig
+                - pushProjectConfig
+                - inspectRegistrationSource
+                - transferProjectWindow
+                - getProjectOperationReceipt
+                - settleProjectOperation
+                - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
+                - steer
+                - prepareMcp
+                - workspacePublication
+                - observeWaitWorkspaceHead
                 - createSession
                 - deleteSession
                 - deliverInput
                 - startPrompt
                 - sendWorkspacePreparation
+                - stopWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
+                - sendRetainedWorkspaceCommand
+                - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
                 - uploadRuntimeObject
@@ -1730,23 +1876,56 @@ components:
                 - getCommandReceipt
                 - getWorkspaceCommandReceipt
                 - getWorkspaceStatus
+                - getWorkspacePublicationTarget
+                - getWorkspacePullRequest
                 - getWorkspaceDiff
+                - getWorkspaceChangeSummary
+                - getWorkspaceReviewFingerprint
+                - getWorkspaceRepositoryFiles
+                - getWorkspaceChangePreview
+                - getWorkspaceFileMedia
+                - captureWorkspaceAttachment
                 - getWorkspaceLog
                 - listSessionsForRun
                 - streamRuntimeEvents
                 - resolveWorkspaceRevision
                 - listWorkspaceSourceRefs
+                - listRepositoryTree
+                - readRepositoryBlob
+                - readRepositoryHistory
+                - readRepositoryDiff
+                - probeProjectEnvRefs
+                - resolveProjectModels
                 - probeProjectFacade
                 - checkProjectRunner
+                - manageProjectRemotes
+                - disposeProjectCheckout
+                - probeProjectMcp
+                - observeProjectChecks
+                - runProjectSetup
+                - persistProjectConfig
+                - pushProjectConfig
+                - inspectRegistrationSource
+                - transferProjectWindow
+                - getProjectOperationReceipt
+                - settleProjectOperation
+                - retireProjectOperation
                 - cancelPrompt
                 - checkpointSession
+                - steer
+                - prepareMcp
+                - workspacePublication
+                - observeWaitWorkspaceHead
                 - createSession
                 - deleteSession
                 - deliverInput
                 - startPrompt
                 - sendWorkspacePreparation
+                - stopWorkspacePreparation
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
+                - sendRetainedWorkspaceCommand
+                - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
                 - uploadRuntimeObject
@@ -1844,12 +2023,160 @@ components:
                 direction:
                   enum:
                     - toHost
+    HostWindowOffer:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        generation:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        correlationId:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - window_offer
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - attemptId
+            - transferId
+            - operation
+            - direction
+            - windowIndex
+            - offset
+            - length
+            - windowSha256
+            - totalLength
+            - objectSha256
+            - expiresAt
+            - nonce
+          properties:
+            attemptId:
+              type: string
+              format: uuid
+            transferId:
+              type: string
+              format: uuid
+            operation:
+              type: string
+              enum:
+                - uploadRuntimeObject
+            direction:
+              type: string
+              enum:
+                - toHost
+            windowIndex:
+              type: integer
+              minimum: 0
+              maximum: 3
+            offset:
+              type: string
+              pattern: ^(0|[1-9][0-9]{0,18})$
+            length:
+              type: integer
+              minimum: 0
+              maximum: 8388608
+            windowSha256:
+              type: string
+              pattern: ^[a-f0-9]{64}$
+            totalLength:
+              type: integer
+              minimum: 0
+              maximum: 26214400
+            objectSha256:
+              type: string
+              pattern: ^[a-f0-9]{64}$
+            expiresAt:
+              type: string
+              format: date-time
+              maxLength: 35
+            nonce:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{16,128}$
+    HostWindowAck:
+      type: object
+      additionalProperties: false
+      required:
+        - sessionId
+        - generation
+        - correlationId
+        - kind
+        - payload
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        generation:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        correlationId:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+            - window_ack
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - attemptId
+            - transferId
+            - windowIndex
+            - offset
+            - length
+            - windowSha256
+            - status
+          properties:
+            attemptId:
+              type: string
+              format: uuid
+            transferId:
+              type: string
+              format: uuid
+            windowIndex:
+              type: integer
+              minimum: 0
+              maximum: 3
+            offset:
+              type: string
+              pattern: ^(0|[1-9][0-9]{0,18})$
+            length:
+              type: integer
+              minimum: 0
+              maximum: 8388608
+            windowSha256:
+              type: string
+              pattern: ^[a-f0-9]{64}$
+            status:
+              type: string
+              enum:
+                - accepted
+                - failed
+            reason:
+              type: string
+              maxLength: 128
     ToHostFrame:
       oneOf:
         - $ref: "#/components/schemas/HostCommand"
         - $ref: "#/components/schemas/HostTransferOffer"
+        - $ref: "#/components/schemas/HostWindowOffer"
     ToWebFrame:
-      $ref: "#/components/schemas/HostReply"
+      oneOf:
+        - $ref: "#/components/schemas/HostReply"
+        - $ref: "#/components/schemas/HostWindowAck"
     FacadeProbeRequest:
       type: object
       additionalProperties: false
@@ -1966,9 +2293,32 @@ components:
           uniqueItems: true
         capabilities:
           description: >-
-            The operation checkProjectRunner requires project.runner.smoke-check.v1.
-            Work requiring protected workspace inputs needs workspace.protected-inputs.v1.
-            Both are negotiated independently of OS and architecture.
+            Web intersects the workload and connector offer with the supported delivery mode.
+            checkProjectRunner requires project.runner.smoke-check.v1.
+            sendWorkspaceGitCommand requires workspace.git.v1.
+            sendRetainedWorkspaceCommand requires workspace.retained.v1.
+            stopWorkspacePreparation takes the original prepare request with a null
+            handle or the materialize request with its original handle. Only a Stop
+            committed against that assignment permits relay of this control.
+            sendWorkspaceWorkload with artifactKeys requires workspace.artifacts.v1.
+            The answerFiles field independently requires workspace.workload.answer-files.v1.
+            A request containing both fields requires both capabilities.
+            The optional
+            project.facade.https-proof.v1, workspace.protected-inputs.v1 and
+            delivery.object-upload.multi-window.v2 variants require probeProjectFacade,
+            sendWorkspaceMaterialization and uploadRuntimeObject respectively.
+            HTTPS polling also requires the corresponding transport subprofile.
+            The capabilities.profile.v2 marker in the offer and effective operations
+            gates the profile-2 fields in GET /capabilities: hostKey, bootId,
+            storeId, multiWindowUploadV2, and workspaceFileRefV1 (hostKey, bootId,
+            and storeId must be present together whenever any profile-2 identity
+            field or flag is included). A peer without the marker receives the
+            strict legacy response.
+            The delivery.object-upload.multi-window.v2 marker (offered when
+            uploadRuntimeObject is active for the session mode) enables sequential
+            multi-window uploads up to 25 MiB (up to 4 <=8 MiB windows) using
+            HostWindowOffer / HostWindowAck frames and eob2 (WSS) or eot2 (HTTPS)
+            single-use 15 s window tickets.
           type: array
           maxItems: 128
           items:
@@ -2990,7 +3340,9 @@ components:
           minimum: 1
           maximum: 65535
         effectiveOperations:
+          description: Available methods and their negotiated variants for this mode.
           type: array
+          uniqueItems: true
           maxItems: 128
           items:
             type: string
@@ -3035,7 +3387,9 @@ components:
           minimum: 1
           maximum: 65535
         effectiveOperations:
+          description: A subset of the offer at the same negotiated wire version.
           type: array
+          uniqueItems: true
           maxItems: 128
           items:
             type: string

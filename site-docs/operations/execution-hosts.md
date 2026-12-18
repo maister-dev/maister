@@ -196,7 +196,23 @@ identity stable across service restarts, and never clear supervisor state to fix
 a stalled stream. Use the reported recovery action and retain diagnostics as
 described in [Troubleshooting](/operations/troubleshooting).
 
+Include each supervisor's entire state directory with its write-ahead log and the connector identity in the coordinated backup. **Older supervisor binaries cannot reopen the upgraded state.**
+
+1. Drain active work and stop all older Web processes that write data.
+2. Apply all migrations from the new release with `pnpm --filter maister-web db:migrate`. Complete the [Web upgrade](/operations/deployment) on all replicas before accepting new work.
+3. Upgrade each host's workload and connector together. Check the connection and project readiness.
+
+Older workspaces without a recorded root identity still support text and runtime-object uploads. To send `file_path` references, finish active work, release the workspace and adopt a fresh one. Hosts limited to a single transfer window reject requests over 8 MiB and unsupported remote file references while existing Runs continue.
+
+## Run a project through an outbound connection
+
+[Register the repository](/guides/register-a-project) on a host with Git access. Web can manage the project without mounting its files. Check the project grant, the host's confirmation of the source and runner readiness. A connected host can still lack a required operation or tool.
+
+Choose an eligible host or use automatic placement. A pinned launch waits for its selected host when that host is unavailable. Keep the host's state and workspace intact during an interruption. Reconnect the original host and check the operation result before trying again. An existing Run keeps its owner across WebSocket and HTTPS polling reconnects.
+
 ## Route a Run to a remote supervisor
+
+The following settings apply to a supervisor reachable through a direct endpoint.
 
 1. Give each supervisor a stable `MAISTER_EXECUTION_HOST_KEY` and private
    persistent state. Confirm its key in `GET /health`. Set
@@ -274,6 +290,81 @@ example, one supervisor bound to a team's Claude/Codex account for internal
 repositories and a second supervisor with isolated API keys for another project
 perimeter. Ensure every runner profile you expect to launch on a host has its
 binary and credentials present on that host.
+
+## File transfers and Structured Ask capabilities
+
+Enrolled supervisors transfer runtime objects and Scratch attachments up to 25 MiB in sequential windows of at most 8 MiB over WSS and HTTPS long polling. Control commands, heartbeats and cancellation stay responsive during uploads.
+
+If you use nginx in front of Web, set both transfer routes to `8m` and disable buffering. The example from `deploy/maister-web.nginx.conf` reserves `101m` for the two multipart Scratch launch and message routes. Keep the default body limits for other `/api/scratch-runs/*` routes.
+
+```nginx
+location ^~ /api/execution-host/v1/transfers/ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 20s;
+    client_body_timeout 15s;
+    client_max_body_size 8m;
+}
+
+location ^~ /api/execution-host/v1/project-transfers/ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 20s;
+    client_body_timeout 15s;
+    client_max_body_size 8m;
+}
+
+location = /api/scratch-runs {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    client_max_body_size 101m;
+}
+
+location ~ ^/api/scratch-runs/[^/]+/messages$ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    client_max_body_size 101m;
+}
+```
+
+To enable AI Structured Ask file replies, set `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` on the workload service to a comma-separated list of 1–20 unique `adapter:model` pairs. Leave this variable unset on the connector.
+
+- On Linux and macOS, store the setting in `/etc/maister-supervisor/workload.env`.
+- On Windows, set the variable in the environment of the `MAIsterWorkload` service. An interactive PowerShell session does not configure the service.
+
+Run `maister-supervisor service stop`, then `maister-supervisor start --web https://maister.example.com` with your Web address. On macOS this refreshes the launchd configuration. A malformed list produces a warning and disables file replies. Plain Scratch uploads, artifact publication and CLI/check form bindings work on capable hosts without this setting.
 
 ## Prepare the selected MCP servers
 

@@ -64,16 +64,14 @@ export async function dispatchQueuedWorkspaceCommand(
     .limit(1);
 
   if (!command) return false;
-  await recoverWorkspacePreparation(db, command, defaultTransport(), at);
-
-  return true;
+  return recoverWorkspacePreparation(db, command, defaultTransport(), at);
 }
 
 /** A board Run stays pending while the canonical receipt opens each preparation phase. */
 export async function advanceAddressedWorkspaceAdmission(
   db: Db,
   runId: string,
-): Promise<void> {
+): Promise<boolean> {
   const [refused] = await db
     .select({ id: executionCommands.id })
     .from(executionCommands)
@@ -116,13 +114,15 @@ export async function advanceAddressedWorkspaceAdmission(
       kinds: ["workspace.prepare"],
     })
   )
-    return;
+    return true;
 
   const fail = (_runId: string, error: unknown): never => {
     throw error;
   };
 
-  await recoverWorkspaceInputCaptures(db, defaultTransport(), fail, runId);
-  await recoverWorkspacePreflight(db, fail, runId);
-  await dispatchQueuedWorkspaceCommand(db, { runId });
+  const transport = defaultTransport();
+
+  await recoverWorkspaceInputCaptures(db, transport, fail, runId);
+  await recoverWorkspacePreflight(db, transport, fail, runId);
+  return await dispatchQueuedWorkspaceCommand(db, { runId });
 }

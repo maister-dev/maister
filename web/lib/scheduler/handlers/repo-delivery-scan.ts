@@ -1,5 +1,7 @@
 import "server-only";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
+
 import type { DeliveryDiffStat, RepoDeliveryRef } from "@/lib/db/schema";
 import type { Provider } from "@/lib/repo-source";
 
@@ -205,7 +207,7 @@ async function loadProject(
     WHERE id = ${projectId}
     LIMIT 1
   `);
-  const project = rowsOf<ProjectRow>(result)[0];
+  const project = rowsOf<Omit<ProjectRow, "repo_path"> & { repo_path: string | null }>(result)[0];
 
   if (!project) {
     throw new MaisterError(
@@ -214,7 +216,7 @@ async function loadProject(
     );
   }
 
-  return project;
+  return { ...project, repo_path: requireLocalProjectPath(project.repo_path, "scheduler/handlers/repo-delivery-scan") };
 }
 
 async function resolvePullRequestAttribution(input: {

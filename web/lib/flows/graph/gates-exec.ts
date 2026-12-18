@@ -67,11 +67,9 @@ import {
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
 import * as schemaModule from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
-import {
-  addressedCheckpointId,
-  readAddressedWorkspaceReviewSnapshot,
-} from "@/lib/execution-host/workspace-review";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import { readAddressedWorkspaceReviewSnapshot } from "@/lib/execution-host/workspace-review";
+import { verifiedAttemptCheckpoint } from "@/lib/execution-host/workspace-checkpoint";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import { createExecutionHosts, isFencedError } from "@/lib/execution-host";
 import { gateResults } from "@/lib/db/schema";
@@ -887,11 +885,15 @@ async function addressedMutationEvidence(
 ): Promise<MutationEvidence> {
   const { workspace } = loaded;
   const { baseCommit } = workspace;
-  const checkpointId = addressedCheckpointId(ctx.workspaceCheckpointRef);
   const signal = ctx.signal ?? AbortSignal.timeout(12_000);
-  if (checkpointId && baseCommit) {
+  if (ctx.workspaceCheckpointRef && baseCommit) {
     try {
       const input = { db: ctx.rootDb ?? ctx.db, workspace, signal };
+      const { id: checkpointId, ref } = await verifiedAttemptCheckpoint(input.db, loaded.run.id, node.id);
+      if (ref !== ctx.workspaceCheckpointRef)
+        throw new MaisterError("PRECONDITION", "Mutation gate checkpoint does not belong to the node", {
+          details: { reason: "workspace_checkpoint_unknown" },
+        });
       const [snapshot, cumulative] = await Promise.all([
         readAddressedWorkspaceReviewSnapshot({
           ...input,

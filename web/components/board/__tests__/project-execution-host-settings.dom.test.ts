@@ -199,3 +199,154 @@ it("IT-ONB-08 scopes consent and feedback to one host and the displayed runner r
     vi.unstubAllGlobals();
   }
 });
+
+it("omits anyEligible and suppresses portable_source_required on single-host projects with zero hosts", async () => {
+  const container = document.createElement("div");
+
+  document.body.append(container);
+  const root = createRoot(container);
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      static CLOSED = 2;
+      readyState = 1;
+      close(): void {}
+    },
+  );
+  vi.stubGlobal("fetch", async () =>
+    Response.json(
+      {
+        placement: { kind: "inherit" },
+        directHosts: [],
+        bindings: [],
+        defaultRunnerId: null,
+        runnerChoices: [],
+        viewRevision: "initial",
+        source: {
+          locator: null,
+          branch: "main",
+          sourceRevision: "1",
+          reason: "portable_source_required",
+        },
+      },
+      { headers: { etag: '"single-host-1"' } },
+    ),
+  );
+
+  try {
+    const provider = {
+      locale: "en",
+      messages,
+      timeZone: "UTC",
+      children: createElement(ProjectExecutionHostSettings, {
+        slug: "local-only",
+      }),
+    };
+
+    await act(async () =>
+      root.render(createElement(NextIntlClientProvider, provider)),
+    );
+
+    expect(container.textContent).not.toContain(
+      messages.board.executionHostSettings.source.portable_source_required,
+    );
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    )!;
+
+    await act(async () => trigger.click());
+    const keys = [...document.querySelectorAll('[role="option"]')].map((el) =>
+      el.getAttribute("data-key"),
+    );
+
+    expect(keys).toEqual(["v:inherit", "v:anyEligible"]);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves a previously saved anyEligible option when zero hosts remain eligible", async () => {
+  const container = document.createElement("div");
+
+  document.body.append(container);
+  const root = createRoot(container);
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      static CLOSED = 2;
+      readyState = 1;
+      close(): void {}
+    },
+  );
+  vi.stubGlobal("fetch", async () =>
+    Response.json(
+      {
+        placement: { kind: "anyEligible" },
+        directHosts: [],
+        bindings: [
+          {
+            hostId: "offered-1",
+            displayName: "Offered Host",
+            state: "offered",
+            connectionState: "connected",
+            grantRevision: null,
+            repositoryId: "repo-1",
+            sourceRevision: "1",
+            selectedRunnerReadiness: null,
+          },
+        ],
+        defaultRunnerId: null,
+        runnerChoices: [],
+        viewRevision: "initial",
+        source: {
+          locator: null,
+          branch: "main",
+          sourceRevision: "1",
+          reason: "portable_source_required",
+        },
+      },
+      { headers: { etag: '"saved-auto-1"' } },
+    ),
+  );
+
+  try {
+    const provider = {
+      locale: "en",
+      messages,
+      timeZone: "UTC",
+      children: createElement(ProjectExecutionHostSettings, {
+        slug: "saved-auto",
+      }),
+    };
+
+    await act(async () =>
+      root.render(createElement(NextIntlClientProvider, provider)),
+    );
+
+    expect(container.textContent).toContain(
+      messages.board.executionHostSettings.source.portable_source_required,
+    );
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    )!;
+
+    await act(async () => trigger.click());
+    const keys = [...document.querySelectorAll('[role="option"]')].map((el) =>
+      el.getAttribute("data-key"),
+    );
+
+    expect(keys).toEqual(["v:inherit", "v:anyEligible"]);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});

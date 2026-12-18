@@ -5,11 +5,19 @@ import type { createExecutionHostWssGateway } from "./wss-gateway";
 import { readTransportCommandReceipt } from "../command-receipt";
 import { verifyRuntimeObjectResponse } from "../runtime-object-response";
 import {
+  WorkspaceAttachmentSealSchema,
+  WorkspaceChangePreviewSchema,
+  WorkspaceRepositoryFilesSchema,
+  WorkspaceMediaEvidenceSchema,
+  WorkspaceChangeSummarySchema,
   WorkspaceCommandReceiptSchema,
+  WorkspaceReviewFingerprintSchema,
   WorkspaceEvidenceObjectSchema,
   WorkspaceRevisionObservationSchema,
   WorkspaceSourceRefPageSchema,
   WorkspaceStatusSchema,
+  WorkspacePublicationTargetSchema,
+  WorkspacePullRequestStatusSchema,
 } from "../workspace-prepare-schema";
 
 import {
@@ -25,17 +33,26 @@ import { MaisterError } from "@/lib/errors";
 type OutboundGateway = Pick<
   ReturnType<typeof createExecutionHostWssGateway>,
   | "read"
+  | "projectOperation"
   | "checkProjectRunner"
+  | "captureWorkspaceAttachment"
   | "openObject"
   | "createSession"
   | "startPrompt"
   | "cancelPrompt"
+  | "observeWaitWorkspaceHead"
+  | "workspacePublication"
+  | "prepareMcp"
+  | "steer"
   | "checkpointSession"
   | "deliverInput"
   | "deleteSession"
   | "retireCommand"
+  | "stopWorkspacePreparation"
   | "sendWorkspacePreparation"
   | "sendWorkspaceMaterialization"
+  | "sendRetainedWorkspaceCommand"
+  | "sendWorkspaceGitCommand"
   | "sendWorkspaceWorkload"
   | "cancelWorkspaceWorkload"
   | "reserveRuntimeObject"
@@ -106,7 +123,27 @@ export function createOutboundExecutionHostTransport(
 
   return {
     platformStatus,
-    checkProjectRunner: (request) => gateway.checkProjectRunner(hostId, request),
+    probeProjectEnvRefs: (request) => gateway.read(hostId, request),
+    resolveProjectModels: (request) => gateway.read(hostId, request),
+    listRepositoryTree: (request) => gateway.read(hostId, request),
+    readRepositoryBlob: (request) => gateway.read(hostId, request),
+    readRepositoryHistory: (request) => gateway.read(hostId, request),
+    readRepositoryDiff: (request) => gateway.read(hostId, request),
+    transferProjectWindow: (request) => gateway.projectOperation(hostId, request),
+    inspectRegistrationSource: (request) => gateway.projectOperation(hostId, request),
+    manageProjectRemotes: (request) => gateway.projectOperation(hostId, request),
+    disposeProjectCheckout: (request) => gateway.projectOperation(hostId, request),
+    runProjectSetup: (request) => gateway.projectOperation(hostId, request),
+    observeProjectChecks: (request) =>
+      gateway.projectOperation(hostId, request),
+    probeProjectMcp: (request) => gateway.projectOperation(hostId, request),
+    persistProjectConfig: (request) => gateway.projectOperation(hostId, request),
+    pushProjectConfig: (request) => gateway.projectOperation(hostId, request),
+    getProjectOperationReceipt: (request) => gateway.projectOperation(hostId, request),
+    settleProjectOperation: (request) => gateway.projectOperation(hostId, request),
+    retireProjectOperation: (request) => gateway.projectOperation(hostId, request),
+    checkProjectRunner: (request) =>
+      gateway.checkProjectRunner(hostId, request),
     async health() {
       const status = await platformStatus();
 
@@ -183,6 +220,7 @@ export function createOutboundExecutionHostTransport(
           result.body,
           "ACP_PROTOCOL",
         );
+
       return readTransportCommandReceipt(result.body);
     },
     async getWorkspaceCommandReceipt(commandId, eventId) {
@@ -201,6 +239,16 @@ export function createOutboundExecutionHostTransport(
 
       return WorkspaceCommandReceiptSchema.parse(result.body);
     },
+    async getWorkspacePullRequest(handle, query) {
+      return WorkspacePullRequestStatusSchema.parse(await read({
+        operation: "getWorkspacePullRequest", arguments: [handle, query],
+      }));
+    },
+    async getWorkspacePublicationTarget(handle, query) {
+      return WorkspacePublicationTargetSchema.parse(await read({
+        operation: "getWorkspacePublicationTarget", arguments: [handle, query],
+      }));
+    },
     async getWorkspaceStatus(handle, generation) {
       return WorkspaceStatusSchema.parse(
         await read({
@@ -217,6 +265,65 @@ export function createOutboundExecutionHostTransport(
         }),
       );
     },
+    async getWorkspaceChangeSummary(handle, query, signal) {
+      signal.throwIfAborted();
+      const result = await read({ operation: "getWorkspaceChangeSummary", arguments: [handle, query] });
+      signal.throwIfAborted();
+      return WorkspaceChangeSummarySchema.parse(result);
+    },
+    async getWorkspaceReviewFingerprint(handle, query) {
+      return WorkspaceReviewFingerprintSchema.parse(
+        await read({ operation: "getWorkspaceReviewFingerprint", arguments: [handle, query] }),
+      );
+    },
+    async getWorkspaceRepositoryFiles(handle, query) {
+      return WorkspaceRepositoryFilesSchema.parse(
+        await read({ operation: "getWorkspaceRepositoryFiles", arguments: [handle, query] }),
+      ).paths;
+    },
+    async getWorkspaceChangePreview(handle, query) {
+      return WorkspaceChangePreviewSchema.parse(
+        await read({ operation: "getWorkspaceChangePreview", arguments: [handle, query] }),
+      );
+    },
+    async getWorkspaceFileMedia(handle, query, signal) {
+      signal?.throwIfAborted();
+      const result = await read({ operation: "getWorkspaceFileMedia", arguments: [handle, query] });
+      signal?.throwIfAborted();
+      return WorkspaceMediaEvidenceSchema.parse(result);
+    },
+    async captureWorkspaceAttachment(handle, input) {
+      const result = await gateway.captureWorkspaceAttachment(hostId, {
+        operation: "captureWorkspaceAttachment", arguments: [handle, input],
+      });
+      if (
+        result.status === 503 &&
+        result.body &&
+        typeof result.body === "object" &&
+        "outcome" in result.body &&
+        (result.body.outcome === "unknown" || result.body.outcome === "not_sent") &&
+        "reason" in result.body &&
+        typeof result.body.reason === "string"
+      )
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Workspace capture could not be confirmed by the connector",
+          {
+            details: {
+              reason: result.body.reason,
+              operation: "captureWorkspaceAttachment",
+              ...(result.body.outcome === "not_sent"
+                ? { transport: "not_sent" }
+                : {}),
+            },
+          },
+        );
+      if (result.status !== 200) throw supervisorErrorToMaister(result.status, result.body, "ACP_PROTOCOL");
+      const seal = WorkspaceAttachmentSealSchema.safeParse(result.body);
+      if (!seal.success || seal.data.objectId !== input.commandId)
+        throw new MaisterError("ACP_PROTOCOL", "Workspace capture returned a different object");
+      return seal.data;
+    },
     async getWorkspaceLog(handle, query) {
       return WorkspaceEvidenceObjectSchema.parse(
         await read({
@@ -226,23 +333,34 @@ export function createOutboundExecutionHostTransport(
       );
     },
     async resolveWorkspaceRevision(repositoryId, ref, pinnedCommit) {
-      return WorkspaceRevisionObservationSchema.parse(await read({
-        operation: "resolveWorkspaceRevision",
-        arguments: pinnedCommit === undefined ? [repositoryId, ref] : [repositoryId, ref, pinnedCommit],
-      }));
+      return WorkspaceRevisionObservationSchema.parse(
+        await read({
+          operation: "resolveWorkspaceRevision",
+          arguments:
+            pinnedCommit === undefined
+              ? [repositoryId, ref]
+              : [repositoryId, ref, pinnedCommit],
+        }),
+      );
     },
     async observeWorkspaceRevision(repositoryId, ref) {
-      const observation = WorkspaceRevisionObservationSchema.parse(await read({
-        operation: "resolveWorkspaceRevision",
-        arguments: [repositoryId, ref],
-      }));
+      const observation = WorkspaceRevisionObservationSchema.parse(
+        await read({
+          operation: "resolveWorkspaceRevision",
+          arguments: [repositoryId, ref],
+        }),
+      );
+
       return observation.commit;
     },
     async listWorkspaceSourceRefs(repositoryId, cursor) {
-      return WorkspaceSourceRefPageSchema.parse(await read({
-        operation: "listWorkspaceSourceRefs",
-        arguments: cursor === undefined ? [repositoryId] : [repositoryId, cursor],
-      }));
+      return WorkspaceSourceRefPageSchema.parse(
+        await read({
+          operation: "listWorkspaceSourceRefs",
+          arguments:
+            cursor === undefined ? [repositoryId] : [repositoryId, cursor],
+        }),
+      );
     },
     openRuntimeObjectContent,
     async getRuntimeObjectContent(id, opts) {
@@ -265,6 +383,7 @@ export function createOutboundExecutionHostTransport(
       gateway.startPrompt(hostId, envelope.command.id),
     cancelPrompt: (_sessionId, envelope) =>
       gateway.cancelPrompt(hostId, envelope.command.id),
+    prepareMcp: (envelope) => gateway.prepareMcp(hostId, envelope.command.id),
     checkpointSession: (_sessionId, envelope) =>
       gateway.checkpointSession(hostId, envelope.command.id),
     deliverInput: (_sessionId, envelope) =>
@@ -272,18 +391,29 @@ export function createOutboundExecutionHostTransport(
     deleteSession: (_sessionId, envelope) =>
       gateway.deleteSession(hostId, envelope.command.id),
     retireCommand: (id, proof) => gateway.retireCommand(hostId, id, proof),
+    stopWorkspacePreparation: (_handle, request) =>
+      gateway.stopWorkspacePreparation(hostId, request.command.id),
     sendWorkspacePreparation: (request) =>
       gateway.sendWorkspacePreparation(hostId, request.command.id),
     sendWorkspaceMaterialization: (_handle, request) =>
       gateway.sendWorkspaceMaterialization(hostId, request.command.id),
+    sendRetainedWorkspaceCommand: (request) =>
+      gateway.sendRetainedWorkspaceCommand(hostId, request.command.id),
+    sendWorkspaceGitCommand: (_handle, request) =>
+      gateway.sendWorkspaceGitCommand(hostId, request.command.id),
     sendWorkspaceWorkload: (_handle, request) =>
       gateway.sendWorkspaceWorkload(hostId, request.command.id),
     cancelWorkspaceWorkload: (_handle, _target, request) =>
       gateway.cancelWorkspaceWorkload(hostId, request.command.id),
     reserveRuntimeObject: (envelope) =>
       gateway.reserveRuntimeObject(hostId, envelope.command.id),
-    uploadRuntimeObject: ({ envelope, bytes }) =>
-      gateway.uploadRuntimeObject(hostId, envelope.command.id, bytes),
+    uploadRuntimeObject: ({ envelope, bytes, readWindow }) =>
+      gateway.uploadRuntimeObject(
+        hostId,
+        envelope.command.id,
+        bytes,
+        readWindow,
+      ),
     deleteRuntimeObject: (_id, envelope) =>
       gateway.deleteRuntimeObject(hostId, envelope.command.id),
     checkEnvRefs: unsupported("checkEnvRefs"),
@@ -306,8 +436,10 @@ export function createOutboundExecutionHostTransport(
     verifyStandOperation: unsupported("verifyStandOperation"),
     readStandLogs: unsupported("readStandLogs"),
     releaseWorkspace: unsupported("releaseWorkspace"),
-    observeWaitWorkspaceHead: unsupported("observeWaitWorkspaceHead"),
-    workspacePublication: unsupported("workspacePublication"),
-    steer: unsupported("steer"),
+    observeWaitWorkspaceHead: (_handle, envelope) =>
+      gateway.observeWaitWorkspaceHead(hostId, envelope.command.id),
+    workspacePublication: (_handle, envelope) =>
+      gateway.workspacePublication(hostId, envelope.command.id),
+    steer: (_sessionId, envelope) => gateway.steer(hostId, envelope.command.id),
   };
 }

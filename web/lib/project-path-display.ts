@@ -4,10 +4,11 @@ export const MAISTER_REPOS_DISPLAY_ROOT = "<maister_repos>";
 export const MAISTER_WORKTREES_DISPLAY_ROOT = "<maister_worktrees>";
 
 function formatPathInsideRoot(
-  targetPath: string,
+  targetPath: string | null,
   rootPath: string,
   displayRoot: string,
 ): string {
+  if (targetPath === null) return "—";
   const normalizedTargetPath = path.resolve(targetPath);
   const normalizedRootPath = path.resolve(rootPath);
   const relativePath = path.relative(normalizedRootPath, normalizedTargetPath);
@@ -22,7 +23,7 @@ function formatPathInsideRoot(
 }
 
 export function formatProjectRepoPath(
-  repoPath: string,
+  repoPath: string | null,
   reposRootPath: string,
 ): string {
   return formatPathInsideRoot(
@@ -33,7 +34,7 @@ export function formatProjectRepoPath(
 }
 
 export function formatRunWorktreePath(
-  worktreePath: string,
+  worktreePath: string | null,
   worktreesRootPath: string,
 ): string {
   return formatPathInsideRoot(

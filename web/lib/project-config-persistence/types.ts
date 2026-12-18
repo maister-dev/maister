@@ -100,3 +100,41 @@ export type ConfigPushSnapshot = {
   gateDigest: string;
   gateFiles: Record<"gate.cjs" | "pre-push", string>;
 };
+
+/** Repository bytes are sealed only for the elected store. Web owns the reviewed projection. */
+export type ManagedConfigScope = Readonly<{
+  hostId: string;
+  storeId: string;
+  sourceRevision: string;
+  grantRevision: string;
+  checkoutGeneration: number;
+  locatorDigest: string;
+}>;
+export type ManagedConfigSnapshot = ManagedConfigScope &
+  Readonly<{
+    version: 3;
+    projectId: string;
+    actorUserId: string;
+    exportRevision: string;
+    projection: ExportProjection;
+    repository: {
+      branch: string;
+      head: string;
+      indexDigest: string | null;
+      manifestDigest: string | null;
+    };
+    proposed: string;
+    proposedDigest: string;
+    diffDigest: string;
+    message: string;
+  }>;
+export type ManagedPushSnapshot = ManagedConfigScope &
+  Readonly<{
+    version: 2;
+    operationId: string;
+    commitSha: string;
+    destination: string;
+    destinationFingerprint: string;
+    remoteBase: string | null;
+    outgoingShas: string[];
+  }>;

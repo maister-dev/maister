@@ -470,14 +470,18 @@ becomes answerable while the decision stays with the owner. `waitForPromptComple
 reads the same signal and yields typed rather than spinning forever on evidence
 that cannot arrive.
 
-`BoundClient` captures its assignment once and a detached traversal holds that
-closure for its lifetime, so a command can be issued against an assignment the
-database released long before. Admission still decides from that SNAPSHOT
-deliberately: minting a successor marks the previous assignment `superseded`,
-and `isAdmissible` refuses every kind in that state, yet its original owner may
-still delete its own immutable runtime objects. The host stays the authority —
-it rejects a stale epoch on the wire — and the divergence is now logged instead
-of surfacing only as a stale id in `command-fenced-locally`.
+`BoundClient` captures an assignment. Issuance, delivery and relay reconstruction
+check its live Run, host, epoch and operation-specific authority again.
+A superseded assignment can delete only its own immutable runtime object under
+a matching deletion claim. A released assignment can perform teardown and
+specifically authorized retained operations. A stale command already in flight
+still encounters the supervisor epoch fence.
+
+Receipt discovery remains available under the original identity after the
+assignment ends. Publication, wait HEAD observation and bare release use
+`/commands/{id}`. Claimed release and the other Stage C commands use
+`/v1/commands/{id}` and stay protected from ordinary retirement. A receipt
+authorizes reconciliation of that command only. A retry needs current authority.
 
 ```mermaid
 sequenceDiagram
@@ -626,17 +630,14 @@ receipt decides (Implemented — ADR-182).
 
 | Assignment state | Admitted kinds                                                                                                                 | Otherwise                    |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
-| `active`         | all twelve                                                                                                                     | —                            |
-| `released`       | teardown only: `session.checkpoint`, `session.delete`, `session.cancel`, `session.input{action:"cancel"}`, `workspace.release` | local `fenced`, no wire call |
-| `superseded`     | none                                                                                                                           | local `fenced`, no wire call |
+| `active`         | commands satisfying their operation-specific authority                                                                                                                     | —                            |
+| `released`       | teardown, including `runtime_object.delete` and input cancellation, or a validated retained operation | local `fenced`, no wire call |
+| `superseded`     | scoped deletion of the original immutable runtime object only                                                                                                                           | local `fenced`, no wire call |
 
 `session.create`, `session.prompt`, `session.steer`, `session.input{select}`,
-and `workspace.adopt` require `active`. The orchestrator park checkpoint is the
-reason teardown kinds stay admissible under `released` — so a stale teardown
-command issued under a `released` assignment GOES TO THE WIRE and is fenced
-by the host (409 `FENCED`) once a newer epoch has landed; local admission
-fencing happens only for a `superseded` row or a non-teardown kind under
-`released`.
+and `workspace.adopt` require `active`. A parked orchestrator may checkpoint under
+a released assignment. The supervisor independently fences any in-flight
+teardown that arrives after a newer epoch.
 
 ## Host refusal table (reason tokens)
 
@@ -1560,7 +1561,7 @@ exposing private scratch contents to global administrators:
 | X-EH-17 | Supervisor restart during delivery                                                                                                           | same key, new bootId, fences + receipts survive; empty registry does not prove adapter exit; unproven create retains its original command                                                                                                                                                                                               | V3, G2                                                             |
 | X-EH-18 | Never-placed legacy run (NULL assignment, no assignment history) reaches `forRun`                                                            | lazy mint `legacy_backfill` with WARN `legacy-run-assigned-lazily`; a PLACED run with no active assignment is refused `MaisterError("PRECONDITION")` `{details.reason:"assignment_missing"}` — its re-entry must mint inside its own claim                                         | Y5                                                                 |
 | X-EH-19 | Evicted session's pending prompt                                                                                                             | 409 `FENCED` to the old driver → driver yields                                                                                                                                                                                                                                     | F6, P3                                                             |
-| X-EH-20 | Teardown command on a `released` assignment / any command on `superseded`                                                                    | sent / locally `fenced`                                                                                                                                                                                                                                                            | A5, L6                                                             |
+| X-EH-20 | Teardown command on a `released` assignment / ordinary session command on `superseded`                                                                    | sent / locally `fenced`                                                                                                                                                                                                                                                            | A5, L6                                                             |
 | X-EH-21 | Host receipt write fails after executing                                                                                                     | 500 `ACP_PROTOCOL`; the effect may exist; reconcile catches an orphan session (accepted residual)                                                                                                                                                                                  | R5                                                                 |
 | X-EH-22 | Host unreachable at Web boot                                                                                                                 | readiness unavailable; legacy runs still reported (`legacy-runs-unplaced`, once per run); the resolver retries on the next command / sweep (accepted residual)                                                                                                                     | G5, Y4                                                             |
 | X-EH-23 | Upgrade to ADR-166 with live pre-ADR-166 sessions                                                                                            | the sessions die with the old supervisor — restart the supervisor first (drain recommended); in-flight runs follow the supervisor-restart semantics, no backfill                                                                                                                   | — (operational; [`../deployment.md`](../deployment.md#11-updates)) |
@@ -1582,7 +1583,8 @@ See [the governing contract](waits.md).
 
 - Decision: [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces);
   amended topology: [ADR-023](../decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres);
-  anonymized private-scratch Active Slots & stop (Implemented): [ADR-238](../decisions/adr-238.md).
+  anonymized private-scratch Active Slots & stop (Implemented): [ADR-238](../decisions/adr-238.md);
+  file capabilities, multi-window uploads, and Scratch input delivery (Implemented): [ADR-245](../decisions/adr-245.md) and [`scratch-input-delivery.md`](scratch-input-delivery.md).
 - ERD: [`../db/execution-hosts-domain.md`](../db/execution-hosts-domain.md);
   column reference: [`../database-schema.md`](../database-schema.md#execution-host-tables-implemented--adr-166-migration-0130).
 - Wire: [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml)

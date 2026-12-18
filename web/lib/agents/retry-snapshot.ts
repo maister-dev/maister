@@ -30,6 +30,27 @@ const identity = postgresTextSchema.min(1).max(128);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const revision = z.number().int().positive().max(2147483647);
 const commit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+export const preparationSource = z
+  .strictObject({
+    version: z.literal(1),
+    projectId: identity,
+    sourceRevision: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+    sourceDigest: digest,
+    commit,
+    hostId: identity,
+    generation: revision,
+    storeId: identity,
+    grantRevision: z
+      .string()
+      .regex(/^[1-9][0-9]{0,18}$/)
+      .nullable(),
+    bindingDigest: digest.nullable(),
+  })
+  .refine(
+    (value) =>
+      (value.grantRevision === null) === (value.bindingDigest === null),
+  );
+
 const replacementWitness = z.object({
   sourceRunId: identity,
   assignmentRevision: revision,
@@ -51,6 +72,7 @@ export const projectSpecialistReplacementSchema = replacementWitness
     worktree: z
       .object({
         workspaceId: identity,
+        preparation: preparationSource.optional(),
         baseCommit: commit,
         baseBranch: postgresTextSchema.min(1).max(1024),
         repositorySha256: digest,
@@ -58,7 +80,7 @@ export const projectSpecialistReplacementSchema = replacementWitness
       .strict()
       .optional(),
     readOnly: z
-      .object({ commit, repositorySha256: digest })
+      .object({ commit, repositorySha256: digest, preparation: preparationSource.optional() })
       .strict()
       .optional(),
   })
@@ -66,7 +88,9 @@ export const projectSpecialistReplacementSchema = replacementWitness
   .refine(
     ({ cron, event, comment, webhook, worktree, readOnly }) =>
       [cron, event, comment, webhook].filter(Boolean).length <= 1 &&
-      !(worktree && readOnly),
+      !(worktree && readOnly) &&
+      (!worktree?.preparation || worktree.baseCommit === worktree.preparation.commit) &&
+      (!readOnly?.preparation || readOnly.commit === readOnly.preparation.commit),
   );
 const common = z.object({
   scheduledRequestSnapshot: scheduledRequestSnapshotSchema.optional(),
@@ -133,6 +157,7 @@ const recipeSchema = z.union([
       strategy: z.enum(["pre_work_retry", "fresh_qualification"]),
       qualificationSha: z.string().nullable(),
       replacement: projectSpecialistReplacementSchema.optional(),
+      deliveryPreparation: preparationSource.optional(),
     })
     .strict(),
   common

@@ -7,6 +7,9 @@ import type { WorkspaceGitReviewFile } from "../../../runtime/workspace-prepare"
 
 import { createHash } from "node:crypto";
 
+import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+
+import { hitlRequests, nodeAttempts } from "@/lib/db/schema";
 import { filterDiffByPath } from "@/lib/diff/sections";
 import { MaisterError } from "@/lib/errors";
 import { readAddressedWorkspaceReviewSnapshot } from "@/lib/execution-host/workspace-review";
@@ -31,6 +34,53 @@ export interface ReviewSource {
   nameStatus: DiffFileEntry[];
   truncated: boolean;
   fingerprint: string;
+}
+
+// Prior review visit = the most recent RESPONDED human HITL carrying a
+// review_tip_sha. The currently-open visit has responded_at NULL, so it is
+// excluded by construction.
+export async function loadPriorReviewTipSha(
+  db: Pick<Db, "select">,
+  runId: string,
+): Promise<string | null> {
+  const rows = await db
+    .select({ reviewTipSha: hitlRequests.reviewTipSha })
+    .from(hitlRequests)
+    .where(
+      and(
+        eq(hitlRequests.runId, runId),
+        eq(hitlRequests.kind, "human"),
+        isNotNull(hitlRequests.respondedAt),
+        isNotNull(hitlRequests.reviewTipSha),
+      ),
+    )
+    .orderBy(desc(hitlRequests.createdAt))
+    .limit(1);
+
+  return rows[0]?.reviewTipSha ?? null;
+}
+
+// Latest completed agent attempt carrying a checkpoint ref — the `last-node`
+// base (exact even with zero/many agent commits, ADR-079/082).
+export async function loadLastNodeCheckpointRef(
+  db: Pick<Db, "select">,
+  runId: string,
+): Promise<string | null> {
+  const rows = await db
+    .select({ checkpointRef: nodeAttempts.checkpointRef })
+    .from(nodeAttempts)
+    .where(
+      and(
+        eq(nodeAttempts.runId, runId),
+        inArray(nodeAttempts.nodeType, ["ai_coding", "cli"]),
+        inArray(nodeAttempts.status, ["Succeeded", "Reworked", "Failed"]),
+        isNotNull(nodeAttempts.checkpointRef),
+      ),
+    )
+    .orderBy(desc(nodeAttempts.startedAt), desc(nodeAttempts.attempt), desc(nodeAttempts.id))
+    .limit(1);
+
+  return rows[0]?.checkpointRef ?? null;
 }
 
 function requireReviewBase(workspace: typeof workspaces.$inferSelect): string {

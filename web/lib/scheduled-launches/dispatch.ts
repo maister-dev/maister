@@ -53,7 +53,7 @@ type StaleDispatch = {
   claimId: string;
   launchRequest: { baseCommit?: string };
   projectId: string;
-  projectRepoPath: string;
+  projectRepoPath: string | null;
   projectSlug: string;
   reservation: ScheduledLaunchReservation;
   scheduledForAt: Date;
@@ -133,7 +133,7 @@ async function reclaimOneStaleDispatch(input: {
       launchRequest: { baseCommit?: string };
       projectId: string;
       requestHash: string;
-      projectRepoPath: string;
+      projectRepoPath: string | null;
       projectSlug: string;
       scheduledForAt: Date | string;
     }>(sql`
@@ -410,6 +410,10 @@ async function cleanVerifiedReservationWorktree(input: {
   );
 
   if (reservation.worktreePath !== expectedPath) return "unsafe";
+  // Remote-only projects (`repo_path IS NULL`, enforced immutable by DB trigger)
+  // never materialize a local web-owned worktree, so recovery without a launch
+  // operation has no local worktree to clean.
+  if (projectRepoPath === null) return "absent";
 
   const worktrees = await listWorktrees(projectRepoPath);
   const worktree = worktrees.find(

@@ -7,6 +7,7 @@ import type { Db as WaitScanDb } from "@/lib/execution-host/db";
 import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
+import { observeTrackedPr } from "@/lib/execution-host/project-checks";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { detectProvider, readRemoteOrigin } from "@/lib/repo-source";
@@ -81,10 +82,18 @@ type GetPrStateFn = typeof defaultGetPrState;
 type ProjectRow = {
   id: string;
   repo_url: string | null;
-  repo_path: string;
+  repo_path: string | null;
+  source_kind: string;
+  bound: boolean;
 };
 
 type CandidateRow = {
+  publication_id: string | null;
+  host_kind: string | null;
+  host_id: string | null;
+  promotion_attempt_id: string | null;
+  promoted_head_sha: string | null;
+  target_branch: string | null;
   id: string;
   pr_number: number;
   pr_url: string | null;
@@ -135,7 +144,8 @@ export async function runPrStateScanJob(input: {
   const project = await loadProject(db, projectId);
 
   const remoteUrl =
-    project.repo_url ?? (await readRemoteOrigin(project.repo_path));
+    project.repo_url ??
+    (project.repo_path ? await readRemoteOrigin(project.repo_path) : null);
 
   // A missing remote is a project-scoped scanner failure (Failed → consumes the
   // bounded retry budget), NOT a harmless skip — the tick catch is wired to
@@ -233,6 +243,7 @@ export async function runPrStateScanJob(input: {
           provider,
           remoteUrl,
           projectId,
+          isRemote: project.source_kind === "remote" || project.repo_path === null,
           candidate,
         });
 
@@ -306,7 +317,11 @@ async function loadProject(
 ): Promise<ProjectRow> {
   const project = rowsOf<ProjectRow>(
     await db.execute(sql`
-      SELECT id, repo_url, repo_path
+      SELECT id, repo_url, repo_path, source_kind, EXISTS (
+        SELECT 1 FROM execution_host_project_grants g
+        WHERE g.project_id = projects.id AND g.revoked_at IS NULL
+          AND g.binding_ack_action = 'install' AND g.source_revision = projects.execution_host_source_revision::text
+      ) AS bound
       FROM projects
       WHERE id = ${projectId}
       LIMIT 1
@@ -320,6 +335,14 @@ async function loadProject(
     );
   }
 
+  if (!project.repo_path && !project.bound)
+    throw new MaisterError(
+      "PRECONDITION",
+      "PR scans require an approved project source",
+      {
+        details: { reason: "project_binding_required" },
+      },
+    );
   return project;
 }
 
@@ -333,6 +356,13 @@ async function loadCandidates(
     await db.execute(sql`
       SELECT
         w.id AS id,
+        (SELECT p.id FROM run_publications p WHERE p.workspace_id=w.id AND p.phase='observed'
+          ORDER BY p.generation DESC LIMIT 1) AS publication_id,
+        w.target_branch AS target_branch,
+        h.kind AS host_kind,
+        w.execution_host_id AS host_id,
+        w.promotion_attempt_id,
+        r.promoted_head_sha,
         w.pr_number AS pr_number,
         w.pr_url AS pr_url,
         r.id AS run_id,
@@ -341,6 +371,7 @@ async function loadCandidates(
         r.parent_run_id AS parent_run_id
       FROM workspaces w
       INNER JOIN runs r ON r.id = w.run_id
+      LEFT JOIN execution_hosts h ON h.id = w.execution_host_id
       WHERE w.project_id = ${projectId}
         AND w.pr_url IS NOT NULL
         AND (w.pr_state IS NULL OR w.pr_state = 'open')
@@ -358,14 +389,33 @@ async function processCandidate(args: {
   provider: Provider;
   remoteUrl: string;
   projectId: string;
+  isRemote: boolean;
   candidate: CandidateRow;
 }): Promise<CandidateOutcome> {
-  const { db, getPrState, provider, remoteUrl, projectId, candidate } = args;
-  const result = await getPrState({
-    provider,
-    remoteUrl,
-    prNumber: candidate.pr_number,
-  });
+  const { db, getPrState, provider, remoteUrl, projectId, isRemote, candidate } =
+    args;
+  const outboundHostId =
+    candidate.host_kind === "outbound" ? candidate.host_id : null;
+  // Outbound workspaces and remote projects observe PRs through the bound host
+  // so Web-global provider credentials are never sent to host-scoped origins.
+  const result = outboundHostId
+    ? await observeTrackedPr(
+        db as unknown as WaitScanDb,
+        outboundHostId,
+        candidate.id,
+      )
+    : isRemote
+      ? ({
+          kind: "skip",
+          transient: false,
+          rateLimited: false,
+          reason: "project_binding_required",
+        } as const)
+      : await getPrState({
+          provider,
+          remoteUrl,
+          prNumber: candidate.pr_number,
+        });
 
   if (result.kind === "skip") {
     // A FAILED READ NEVER WRITES `pr_state`. Providers answer permission-denied
@@ -461,14 +511,29 @@ async function applyStateEdges(args: {
 }
 
 function currentPrObservation(candidate: CandidateRow, state: PrState): SQL {
+  const promoted = sql`workspaces.promotion_state='done'
+    AND workspaces.promoted_at IS NOT NULL
+    AND ${candidate.promoted_head_sha}::text = ${state.headSha ?? null}
+    AND 'refs/heads/' || workspaces.target_branch = ${state.baseRef ?? null}
+    AND EXISTS (SELECT 1 FROM runs r WHERE r.id=workspaces.run_id AND r.promoted_head_sha=${candidate.promoted_head_sha})`;
   return sql`workspaces.id = ${candidate.id}
+    AND workspaces.run_id=${candidate.run_id}
+    AND workspaces.execution_host_id IS NOT DISTINCT FROM ${candidate.host_id}
+    AND workspaces.promotion_attempt_id IS NOT DISTINCT FROM ${candidate.promotion_attempt_id}
     AND workspaces.pr_number = ${candidate.pr_number}
     AND workspaces.pr_url IS NOT DISTINCT FROM ${candidate.pr_url}
-    AND COALESCE((SELECT p.source_head IS NOT DISTINCT FROM ${state.headSha ?? null}
-        AND p.base_ref IS NOT DISTINCT FROM ${state.baseRef ?? null}
+    AND workspaces.target_branch IS NOT DISTINCT FROM ${candidate.target_branch}
+    AND COALESCE((SELECT p.id IS NOT DISTINCT FROM ${candidate.publication_id}
+        AND ((p.pr_number = workspaces.pr_number
+        AND p.pr_url = workspaces.pr_url
+        AND p.source_head = ${state.headSha ?? null}
+        AND p.base_ref = ${state.baseRef ?? null})
+        OR (p.pr_mode='none' AND p.pr_number IS NULL AND p.pr_url IS NULL
+          AND p.observed_at <= workspaces.promoted_at AND ${promoted})) IS TRUE
       FROM run_publications p
-      WHERE p.workspace_id = workspaces.id AND p.phase = 'observed' AND p.pr_number = workspaces.pr_number AND p.pr_url = workspaces.pr_url
-      ORDER BY p.generation DESC LIMIT 1), true)`;
+      WHERE p.workspace_id = workspaces.id AND p.phase = 'observed'
+      ORDER BY p.generation DESC LIMIT 1), ${candidate.publication_id}::text IS NULL AND
+        (${candidate.host_kind !== "outbound"} OR ${promoted}))`;
 }
 
 async function conflictsEdge(args: {

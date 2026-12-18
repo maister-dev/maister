@@ -1083,7 +1083,9 @@ it.each(["head movement", "host outage"] as const)(
         `UPDATE run_waits SET deadline_at=opened_at,next_due_at=opened_at WHERE id=$1`,
         [wait.id],
       );
+      const offlineReads = reads.length;
       expect(await resolveObservedWait(database.db, address, hosts)).toBe(true);
+      expect(reads).toHaveLength(offlineReads);
       expect(await resolveObservedWait(database.db, address, hosts)).toBe(
         false,
       );

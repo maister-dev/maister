@@ -24,12 +24,6 @@ vi.mock("@/lib/runtime-root", () => ({
   runtimeRoot: () => runtimeRootMock.value,
 }));
 
-vi.mock("@/lib/tokens/verify", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/tokens/verify")>();
-
-  return { ...actual, verifyToken: routeMocks.verifyToken };
-});
-
 vi.mock("@/lib/tokens/audit", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/tokens/audit")>();
 
@@ -51,11 +45,16 @@ import {
 } from "@/lib/agents/tokens";
 import { stageProjectFlowMemory } from "@/lib/agent-memory-vault/injection";
 import * as schemaModule from "@/lib/db/schema";
+import * as tokenVerification from "@/lib/tokens/verify";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import { seedRun } from "@/test-support/execution-host-seed";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const schema = schemaModule as unknown as Record<string, any>;
+
+// Keep the real verifier for issued credentials. Install the actor fixture only
+// after admission and the route handler have finished loading each other.
+const verifyToken = tokenVerification.verifyToken;
 
 const AGENT_ID = "mem-pkg:keeper";
 const SLUG = "ext-mem";
@@ -71,6 +70,9 @@ beforeAll(async () => {
     databaseName: "ext_agent_memory_test",
   });
 
+  vi.spyOn(tokenVerification, "verifyToken").mockImplementation(
+    routeMocks.verifyToken,
+  );
   const mod = await import("@/app/api/v1/ext/agent/memory/route");
 
   GET = mod.GET;
@@ -78,6 +80,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await testDatabase?.stop();
   await rm(root, { force: true, recursive: true });
@@ -177,9 +180,6 @@ async function write(body: unknown) {
 
 it("AV-04/15 binds commands to the credential's current run and holds external writes for review", async () => {
   const commands = await import("../commands/route");
-  const { verifyToken } = await vi.importActual<
-    typeof import("@/lib/tokens/verify")
-  >("@/lib/tokens/verify");
 
   await attach(true);
   await testDatabase.pool.query(
@@ -318,9 +318,6 @@ it("AV-04/15 binds commands to the credential's current run and holds external w
 
 it("AV-01 scopes sibling Flow credentials per acting persona and fences superseded attempts", async () => {
   const commands = await import("../commands/route");
-  const { verifyToken } = await vi.importActual<
-    typeof import("@/lib/tokens/verify")
-  >("@/lib/tokens/verify");
   const flowRunId = await seedRun(testDatabase.db, {
     projectId,
     runKind: "flow",

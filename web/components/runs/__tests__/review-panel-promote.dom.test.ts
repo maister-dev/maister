@@ -247,6 +247,30 @@ describe("ReviewPanel — a refused Promote", () => {
       expect(byTestId("review-publication-diverged")).toBeNull();
     },
   );
+
+  it("renders the conflict recovery card with the update link for addressed sync_conflict refusals without local repo commands", async () => {
+    refuseWith({ code: "CONFLICT", details: { reason: "sync_conflict" } });
+    render("merge", {
+      parentRepoPath: null,
+      displayParentRepoPath: null,
+    });
+
+    await promote();
+
+    const conflict = byTestId("review-conflict");
+
+    expect(conflict).not.toBeNull();
+    expect(conflict?.textContent).toContain("workbenchGit.errors.sync_conflict");
+    expect(conflict?.textContent).toContain("main");
+    expect(conflict?.textContent).toContain("maister/feature-x");
+    expect(conflict?.textContent).not.toContain("run.conflictRepo");
+    expect(conflict?.textContent).not.toContain("run.conflictCommand");
+    expect(conflict?.textContent).not.toContain("git merge");
+    expect(conflict?.textContent).not.toContain("git rebase");
+    expect(
+      byTestId("review-conflict-resolve-agent")?.getAttribute("href"),
+    ).toBe(UPDATE_HREF);
+  });
 });
 
 // ADR-207: partial work is recorded on the Run before the promotion opens the PR.

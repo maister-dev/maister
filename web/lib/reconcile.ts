@@ -104,6 +104,7 @@ const {
   runMessages,
   runs,
   runSyncAttempts,
+  scratchRuns,
   spaceDiscussionTurns,
   tasks,
   workspaces,
@@ -169,6 +170,9 @@ export type ReconcileReason =
   | "live-session"
   | "live-session-by-step"
   | "live-scratch-session"
+  // Local input publication and the owned session-create lease have their
+  // own deadlines. Neither has a host session yet.
+  | "scratch-pre-create-leased"
   // A live agent session with / without an in-process observer.
   | "agent-observer-live"
   | "agent-observer-gone"
@@ -259,6 +263,8 @@ export interface ReconcileInput {
   // has taken yet (`resume_started_at` set with `current_step_id` parked).
   // Resolved by the caller from the run row; the classifier stays pure.
   crashRecoverPending?: boolean;
+  // Local upload recovery or a claimed session create (120 s > 90 s grace).
+  scratchPreCreateLeased?: boolean;
   resumeStartedAt: Date | null;
   latestAttemptStartedAt: Date | null;
   nowMs: number;
@@ -629,6 +635,10 @@ function classifyInner(input: ReconcileInput): ReconcileDecision {
     // dispatch may still be in flight. Reaching here means no live session.
     if (input.crashRecoverPending)
       return crashRecoverClassification(input, false);
+
+    if (input.runKind === "scratch" && input.scratchPreCreateLeased) {
+      return { action: "skip", reason: "scratch-pre-create-leased" };
+    }
 
     // ADR-177: evidence BEFORE the grace anchor. The grace window is a timer
     // standing in for evidence; where evidence exists it answers directly, and
@@ -1503,7 +1513,7 @@ async function loadCandidates(
         sql`, `,
       )})
   ))`;
-  const projectRows: Array<{ id: string; repoPath: string }> = await db
+  const projectRows: Array<{ id: string; repoPath: string | null }> = await db
     .select({ id: projects.id, repoPath: projects.repoPath })
     .from(projects);
 
@@ -1625,6 +1635,13 @@ async function loadCandidates(
       // Exclude the takeover-return sweep's candidate set (disjoint sweeps).
       if (await isTakeoverReturnCandidate(db, row.runId)) continue;
 
+      if (project.repoPath === null && row.workspaceOwnership === "legacy_path") {
+        log.warn(
+          { projectId: project.id, runId: row.runId, reason: "project_binding_required" },
+          "reconcile refused a local workspace for a remote project",
+        );
+        continue;
+      }
       all.push({
         ...row,
         acpSessionId: activeByRun.get(row.runId)?.acpSessionId ?? null,
@@ -1843,7 +1860,7 @@ export async function recoverOrphanSharedTrees(
 
   const projectRows: Array<{
     id: string;
-    repoPath: string;
+    repoPath: string | null;
     slug: string;
     branchPrefix: string;
     mainBranch: string;
@@ -1860,6 +1877,7 @@ export async function recoverOrphanSharedTrees(
   let recovered = 0;
 
   for (const project of projectRows) {
+    if (project.repoPath === null) continue;
     // The distinct tree roots with shared writable children in this project.
     const rootRows: Array<{ rootRunId: string }> = await db
       .selectDistinct({ rootRunId: runs.rootRunId })
@@ -1998,6 +2016,49 @@ export async function runReconcileSweep(
     log.warn(
       { code: isMaisterError(error) ? error.code : "INTERNAL" },
       "Flow node question recovery unavailable",
+    );
+  }
+  const scratchSweepNow = now();
+
+  try {
+    const { reconcileLegacyPendingScratchRuns } =
+      await import("@/lib/scratch-runs/pending-recovery");
+
+    await reconcileLegacyPendingScratchRuns(db as unknown as ExecutionDb, {
+      now: scratchSweepNow,
+    });
+  } catch (error) {
+    log.warn(
+      { code: isMaisterError(error) ? error.code : "INTERNAL" },
+      "Legacy pending scratch recovery unavailable",
+    );
+  }
+  try {
+    const { reconcileExpiredPendingScratchDeadlines } =
+      await import("@/lib/scratch-runs/pending-recovery");
+
+    await reconcileExpiredPendingScratchDeadlines(
+      db as unknown as ExecutionDb,
+      { now: scratchSweepNow },
+    );
+  } catch (error) {
+    log.warn(
+      { code: isMaisterError(error) ? error.code : "INTERNAL" },
+      "Expired pending scratch deadline recovery unavailable",
+    );
+  }
+  try {
+    const { recoverExpiredScratchPreCreateClaims } =
+      await import("@/lib/scratch-runs/owned-create-dispatch");
+
+    await recoverExpiredScratchPreCreateClaims(db as unknown as ExecutionDb, {
+      executionHosts: hosts,
+      now: scratchSweepNow,
+    });
+  } catch (error) {
+    log.warn(
+      { code: isMaisterError(error) ? error.code : "INTERNAL" },
+      "Expired scratch pre-create recovery unavailable",
     );
   }
   await closeTerminalRunAssignments(db);
@@ -2355,6 +2416,28 @@ export async function runReconcileSweep(
     const cliDriver =
       currentNodeKind === "cli" ? await observeCliDriver(db, cand.runId) : null;
 
+    let scratchPreCreateLeased = false;
+    if (cand.runKind === "scratch" && !live && !liveRunStep) {
+      const [preCreateRow]: Array<{
+        preCreateStage: string | null;
+        preCreateLeaseExpiresAt: Date | null;
+      }> = await db
+        .select({
+          preCreateStage: scratchRuns.preCreateStage,
+          preCreateLeaseExpiresAt: scratchRuns.preCreateLeaseExpiresAt,
+        })
+        .from(scratchRuns)
+        .where(eq(scratchRuns.runId, cand.runId))
+        .limit(1);
+      // The dedicated recovery pass is bounded, and a lease can expire after
+      // it selects work. Leave expired claims for that pass's next tick.
+      scratchPreCreateLeased =
+        preCreateRow?.preCreateStage === "pending_inputs" ||
+        preCreateRow?.preCreateStage === "ready_for_create" ||
+        (preCreateRow?.preCreateStage === "claimed_for_create" &&
+          preCreateRow.preCreateLeaseExpiresAt != null);
+    }
+
     const { action, reason } = classifyRunReconcile(
       {
         runStatus: cand.status,
@@ -2368,6 +2451,7 @@ export async function runReconcileSweep(
         liveRunStepSession: Boolean(liveRunStep),
         cliDriverActive: cliDriver?.active ?? false,
         addressedCliWorkloadOwned: cliDriver?.addressedWorkloadOwned ?? false,
+        scratchPreCreateLeased,
         // ADR-175 recovery predicate, named exactly: a flow run left `Running`
         // with the recover claim's marker still set and its target node parked.
         // A non-null marker means no driver has taken the re-entry — enforced by

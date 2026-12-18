@@ -5,6 +5,8 @@ import type { ClaimedScratchIdleResume } from "@/lib/scratch-runs/idle-resume";
 import type { RunKind } from "@/lib/db/schema";
 import type { SQL } from "drizzle-orm";
 
+import { randomUUID } from "node:crypto";
+
 import {
   and,
   asc,
@@ -92,6 +94,7 @@ import {
   resolveMaxInFlightAuto,
   type TaskQueueSettings,
 } from "@/lib/tasks/queue-settings";
+import { SCRATCH_PRE_CREATE_LEASE_MS } from "@/lib/scratch-runs/launch-commit";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { admitConditionWaitResume } from "@/lib/waits/lifecycle";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
@@ -126,10 +129,8 @@ const queuedWaitHostIsReady = (db: HostDb) => sql`(
 const queuedRunFifo = sql`coalesce(${pendingWaitColumn("queued_at")}, ${schemaModule.runs.startedAt})`;
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
-const { projects, runs, tasks } = schemaModule as unknown as Record<
-  string,
-  any
->;
+const { executionAssignments, projects, runs, scratchRuns, tasks } =
+  schemaModule as unknown as Record<string, any>;
 
 // ADR-121 (T13): the gate evaluates at most this many highest-criticality fresh
 // Backlog tasks per slot-free call before falling back to the poll backstop —
@@ -395,10 +396,20 @@ function queuedRunHasAvailableSlots(): SQL<boolean> {
   ) AND (${assignmentBudgetAllowsDispatchSql(sql`runs.id`)})`;
 }
 
+export function scratchPreCreateReadySql(runId: SQL): SQL {
+  return sql`(${runs.runKind} <> 'scratch' OR EXISTS (
+    SELECT 1 FROM scratch_runs sr
+    WHERE sr.run_id = ${runId}
+      AND sr.pre_create_stage = 'ready_for_create'
+      AND (sr.pre_create_deadline_at IS NULL OR sr.pre_create_deadline_at > clock_timestamp())
+  ))`;
+}
+
 function pendingContinuationAvailable(db: HostDb, pool: SchedulerPool) {
   return and(
     eq(runs.status, "Pending"),
     workspacePreparationReadySql(sql`runs.id`),
+    scratchPreCreateReadySql(sql`runs.id`),
     sql`(${runs.taskLaunchIntentId} IS NULL OR EXISTS (SELECT 1 FROM task_launch_intents continuation WHERE continuation.id=${runs.taskLaunchIntentId} AND continuation.dispatch_committed_at IS NOT NULL))`,
     inArray(runs.runKind, POOL_RUN_KINDS[pool]),
     queuedRunHasAvailableSlots(),
@@ -465,11 +476,21 @@ export async function assertScratchCapacityAvailableInTransaction(
     .from(runs)
     .where(
       and(
-        inArray(runs.status, ["Running", "NeedsInput"]),
-        inArray(runs.runKind, POOL_RUN_KINDS.flow),
         // Assistant runs are on their own budget — keep them out of the
         // flow/scratch capacity so they cannot exhaust delivery slots.
         isNull(runs.localPackageId),
+        sql`(
+          (${inArray(runs.status, ["Running", "NeedsInput"])} AND ${inArray(runs.runKind, POOL_RUN_KINDS.flow)})
+          OR (
+            ${eq(runs.runKind, "scratch")}
+            AND ${eq(runs.status, "Pending")}
+            AND NOT EXISTS (
+              SELECT 1 FROM scratch_runs sr
+              WHERE sr.run_id = ${runs.id}
+                AND sr.pre_create_stage = 'blocked'
+            )
+          )
+        )`,
       ),
     );
 
@@ -569,6 +590,7 @@ export async function tryStartRun(
       parentRunId: string | null;
       assignmentBudgetAvailable: boolean;
       workspacePreparationReady: boolean;
+      scratchPreCreateReady: boolean;
       projectId: string | null;
       waitId: string | null;
       waitQueuedAt: Date | null;
@@ -586,9 +608,18 @@ export async function tryStartRun(
           sql`runs.id`,
         ),
         workspacePreparationReady: workspacePreparationReadySql(sql`runs.id`),
+        scratchPreCreateReady: scratchPreCreateReadySql(sql`runs.id`),
       })
       .from(runs)
       .where(eq(runs.id, runId));
+
+    if (targetRows[0]?.runKind === "scratch") {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Scratch runs must start through scratch admission or C1 promotion",
+        { details: { reason: "unsupported_run_kind", runId } },
+      );
+    }
     const pool = poolForRunKind(targetRows[0]?.runKind ?? "flow");
     // D9 step 2: a fenced installation admits nothing new — the run keeps its
     // real queue position and starts once the operator lifts the fence.
@@ -699,6 +730,7 @@ export async function tryStartRun(
       !activeChildrenBlocked &&
       !assignmentBudgetBlocked &&
       targetRows[0]?.workspacePreparationReady !== false &&
+      targetRows[0]?.scratchPreCreateReady !== false &&
       liveCount - (acceptedDispatch?.ownsCapacity ? 1 : 0) < cap
     ) {
       if (pendingWait) {
@@ -728,7 +760,9 @@ export async function tryStartRun(
             and(
               eq(runs.id, runId),
               eq(runs.status, "Pending"),
+              ne(runs.runKind, "scratch"),
               workspacePreparationReadySql(sql`runs.id`),
+              scratchPreCreateReadySql(sql`runs.id`),
               assignmentBudgetAllowsDispatchSql(sql`runs.id`),
             ),
           )
@@ -818,6 +852,13 @@ export type PromoteNextPendingOptions = {
   resumeScratchRun?: (
     runId: string,
     claim: ClaimedScratchIdleResume,
+  ) => void | Promise<void>;
+  // Initial owned session create for a prepared host-owned Scratch Run promoted
+  // from Pending -> Running by C1. Injectable for tests; defaults to
+  // `dispatchOwnedScratchCreate` (never `runFlow`).
+  createScratchRun?: (
+    runId: string,
+    leaseToken: string,
   ) => void | Promise<void>;
   // ADR-121 (T13, C2): the heavy fresh-Backlog-task launcher, dispatched OUTSIDE
   // the scheduler lock (worktree-first). Injectable for tests; defaults to the
@@ -1026,6 +1067,13 @@ export async function promoteNextPending(
         assignmentId: claim.assignmentId,
         observed: claim.observed,
       });
+    });
+  const createScratchFn =
+    opts.createScratchRun ??
+    (async (id: string, leaseToken: string) => {
+      const m = await import("@/lib/scratch-runs/owned-create-dispatch");
+
+      await m.dispatchOwnedScratchCreate(id, { db, leaseToken });
     });
   // ADR-121 (T13, C2): the heavy fresh-Backlog-task launcher, dispatched OUTSIDE
   // the lock. Default uses the real launchRun via dynamic import (services/runs
@@ -1482,6 +1530,117 @@ export async function promoteNextPending(
         const isAgent = runKind === "agent";
 
         if (cand.cls === "C1") {
+          if (runKind === "scratch") {
+            // `runs` is already locked `FOR UPDATE SKIP LOCKED` by the candidate
+            // query above. Lock `execution_assignments` (FOR SHARE) then
+            // `scratch_runs` (FOR UPDATE) in canonical `runs -> execution_assignments -> scratch_runs`
+            // order so stop and deadline checks are atomic before updating either table.
+            const [lockedScratchRun] = await tx
+              .select({
+                id: runs.id,
+                executionAssignmentId: runs.executionAssignmentId,
+              })
+              .from(runs)
+              .where(and(eq(runs.id, runId), eq(runs.status, "Pending")));
+
+            if (!lockedScratchRun) continue;
+            if (lockedScratchRun.executionAssignmentId) {
+              const [assignment] = await tx
+                .select({
+                  state: executionAssignments.state,
+                  addressedStopRequestedAt:
+                    executionAssignments.addressedStopRequestedAt,
+                })
+                .from(executionAssignments)
+                .where(
+                  eq(
+                    executionAssignments.id,
+                    lockedScratchRun.executionAssignmentId,
+                  ),
+                )
+                .for("share");
+
+              if (
+                assignment?.state === "active" &&
+                assignment.addressedStopRequestedAt !== null
+              ) {
+                continue;
+              }
+            }
+
+            const [lockedScratch] = await tx
+              .select({
+                runId: scratchRuns.runId,
+                preCreateStage: scratchRuns.preCreateStage,
+                expired: sql<boolean>`(${scratchRuns.preCreateDeadlineAt} IS NOT NULL AND ${scratchRuns.preCreateDeadlineAt} <= clock_timestamp())`,
+              })
+              .from(scratchRuns)
+              .where(eq(scratchRuns.runId, runId))
+              .for("update");
+
+            if (
+              !lockedScratch ||
+              lockedScratch.preCreateStage !== "ready_for_create" ||
+              lockedScratch.expired
+            ) {
+              continue;
+            }
+
+            const leaseToken = randomUUID();
+            const flipped: Array<{ projectId: string | null }> = await tx
+              .update(runs)
+              .set({
+                status: "Running",
+                startedAt: now,
+                resumeStartedAt: now,
+                // ADR-176 D4: every resumeStartedAt stamp in scheduler.ts must
+                // reset the per-intent crash-recover budget in the same write.
+                ...CRASH_RECOVER_BUDGET_RESET,
+              })
+              .where(
+                and(
+                  eq(runs.id, runId),
+                  eq(runs.status, "Pending"),
+                  workspacePreparationReadySql(sql`runs.id`),
+                ),
+              )
+              .returning({ projectId: runs.projectId });
+
+            if (flipped.length === 0) continue;
+
+            await tx
+              .update(scratchRuns)
+              .set({
+                preCreateStage: "claimed_for_create",
+                preCreateLeaseToken: leaseToken,
+                preCreateLeaseExpiresAt: sql`clock_timestamp() + ${SCRATCH_PRE_CREATE_LEASE_MS} * interval '1 millisecond'`,
+                preCreateAttempts: sql`${scratchRuns.preCreateAttempts} + 1`,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(scratchRuns.runId, runId),
+                  eq(scratchRuns.preCreateStage, "ready_for_create"),
+                ),
+              );
+            await assertPromotedHostCapacity(tx, runId);
+
+            if (flipped[0].projectId !== null)
+              await emitWebhookEvent({
+                db: tx,
+                type: "run.started",
+                projectId: flipped[0].projectId,
+                runId,
+                data: { trigger: "queue_promote" },
+              });
+
+            return {
+              kind: "scratch_create" as const,
+              id: runId,
+              leaseToken,
+            };
+          }
+
           if (ref.waitId && ref.projectId) {
             const admitted = await admitConditionWaitResume(tx, {
               runId,
@@ -1934,6 +2093,24 @@ export async function promoteNextPending(
       }
     });
   };
+
+  // decision.kind === "scratch_create" (C1 prepared host-owned Scratch): dispatch
+  // exclusively to the Scratch create owner — never to runFlow.
+  if (decision.kind === "scratch_create") {
+    log.info(
+      { runId: decision.id },
+      "[scheduler] promoting ready scratch run to owned session create",
+    );
+    const { leaseToken } = decision;
+
+    dispatch(
+      (id) => createScratchFn(id, leaseToken),
+      decision.id,
+      "promoteNextPending createScratchRun dispatch failed",
+    );
+
+    return { promotedRunId: decision.id };
+  }
 
   // decision.kind === "run" (C1 or C3): dispatch outside the lock.
   if (decision.isScratchResume) {

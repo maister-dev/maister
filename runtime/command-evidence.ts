@@ -1,5 +1,5 @@
-import { canonicalCommandJson, CommandJsonError } from "./command-json";
-import { COMMAND_KINDS, type CommandKind } from "./command-kinds";
+import { canonicalCommandJson, CommandJsonError } from "./command-json.ts";
+import { COMMAND_KINDS, type CommandKind } from "./command-kinds.ts";
 
 export type ImmutableObjectReference = Readonly<{
   objectId: string;

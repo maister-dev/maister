@@ -1,40 +1,52 @@
 import "server-only";
 
-import type { SqlTransaction } from "@/lib/db/sql-types";
+import type { NextRequest, NextResponse } from "next/server";
+import type { CapabilityCatalogRecord } from "@/lib/capabilities/types";
+import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
 
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
-import {
-  resolveRunner,
-  type RunnerCatalogEntry,
-} from "@/lib/acp-runners/resolve";
+import type { RunnerCatalogEntry } from "@/lib/acp-runners/resolve";
+import { privateJson } from "@/lib/api/private-json";
+import { projectRolesForActions, requireActiveSession } from "@/lib/authz";
 import { loadScratchCapabilityCatalog } from "@/lib/capabilities/scratch-catalog";
-import { requireActiveSession } from "@/lib/authz";
+import { launchBranches } from "@/lib/execution-host/project-repository-view";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
-import { deriveScratchBranchName } from "@/lib/scratch-runs/launch";
-import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
-
-const {
-  platformAcpRunners,
+import {
   platformRuntimeSettings,
   projectMembers,
   projects,
-} = schemaModule as unknown as Record<string, any>;
+} from "@/lib/db/schema";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  loadAddressedRunnerCatalog,
+  loadRunnerCatalog,
+} from "@/lib/acp-runners/catalog";
+import { readyInteractiveProjectRunnerIds } from "@/lib/execution-host/project-placement";
+
+import { deriveScratchBranchName } from "@/lib/scratch-runs/launch";
+import {
+  resolveScratchLaunchPlacementOptions,
+} from "@/lib/scratch-runs/placement";
+import {
+  taskLaunchPlacementSchema,
+  type TaskLaunchPlacementPolicy,
+} from "@/lib/tasks/launch-schema";
 
 const log = pino({
   name: "api-scratch-launch-options",
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-type Db = SqlTransaction & {
-  select: any;
-};
+type ProjectRow = typeof projects.$inferSelect;
+
+const FORWARDED_LAUNCH_OPTION_REASONS = new Set([
+  "invalid_placement",
+  "host_ineligible",
+]);
 
 function httpStatusForCode(code: string): number {
   switch (code) {
@@ -58,33 +70,49 @@ function httpStatusForCode(code: string): number {
 
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
-    return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
+    const reason =
+      typeof err.details?.reason === "string" &&
+      FORWARDED_LAUNCH_OPTION_REASONS.has(err.details.reason)
+        ? err.details.reason
+        : undefined;
+
+    return privateJson(
+      {
+        code: err.code,
+        message: err.message,
+        ...(reason ? { details: { reason } } : {}),
+      },
+      httpStatusForCode(err.code),
     );
   }
-  const message = err instanceof Error ? err.message : String(err);
+  const errorType = err instanceof Error ? err.name : typeof err;
 
-  log.error({ err: message }, "GET /api/scratch-runs/launch-options error");
+  log.error({ errorType }, "GET /api/scratch-runs/launch-options error");
 
-  return NextResponse.json(
-    { code: "CRASH", message: "internal error" },
-    { status: 500 },
-  );
+  return privateJson({ code: "CRASH", message: "internal error" }, 500);
 }
 
-async function visibleProjects(db: Db, user: { id: string; role: string }) {
+async function visibleProjects(
+  db: Db,
+  user: { id: string; role: string },
+): Promise<ProjectRow[]> {
   if (user.role === "admin") {
     return db.select().from(projects).where(isNull(projects.archivedAt));
   }
 
+  const allowedRoles = projectRolesForActions(["launchRun"]);
   const membershipRows = await db
     .select({ projectId: projectMembers.projectId, role: projectMembers.role })
     .from(projectMembers)
-    .where(eq(projectMembers.userId, user.id));
-  const projectIds = membershipRows.map(
-    (row: { projectId: string }) => row.projectId,
-  );
+    .where(
+      and(
+        eq(projectMembers.userId, user.id),
+        inArray(projectMembers.role, allowedRoles),
+      ),
+    );
+  const projectIds = membershipRows
+    .filter((row) => allowedRoles.includes(row.role))
+    .map((row) => row.projectId);
 
   if (projectIds.length === 0) return [];
 
@@ -95,25 +123,24 @@ async function visibleProjects(db: Db, user: { id: string; role: string }) {
 }
 
 function selectedProject(
-  projectRows: readonly any[],
+  projectRows: readonly ProjectRow[],
   requestedProjectId: string | null,
-) {
-  if (projectRows.length === 0) return null;
-  if (!requestedProjectId) return projectRows[0];
+): ProjectRow | null {
+  if (requestedProjectId) {
+    const project = projectRows.find((row) => row.id === requestedProjectId);
 
-  const project = projectRows.find((row) => row.id === requestedProjectId);
+    if (!project) {
+      throw new MaisterError("PRECONDITION", "Project is not available");
+    }
 
-  if (!project) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `project not visible: ${requestedProjectId}`,
-    );
+    return project;
   }
+  if (projectRows.length === 0) return null;
 
-  return project;
+  return projectRows[0];
 }
 
-function capabilityOption(record: any) {
+function capabilityOption(record: CapabilityCatalogRecord) {
   return {
     id: record.capabilityRefId,
     recordId: record.id,
@@ -126,36 +153,6 @@ function capabilityOption(record: any) {
   };
 }
 
-function runnerProviderKind(provider: unknown): string {
-  if (
-    provider &&
-    typeof provider === "object" &&
-    "kind" in provider &&
-    typeof provider.kind === "string"
-  ) {
-    return provider.kind;
-  }
-
-  throw new MaisterError(
-    "CONFIG",
-    `platform ACP runner has invalid provider payload: ${JSON.stringify(provider)}`,
-  );
-}
-
-function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
-  return {
-    id: row.id,
-    adapter: row.adapter,
-    capabilityAgent: row.capabilityAgent,
-    model: row.model,
-    env: row.env,
-    providerKind: runnerProviderKind(row.provider),
-    permissionPolicy: row.permissionPolicy,
-    enabled: row.enabled,
-    ready: row.readinessStatus === "Ready",
-  };
-}
-
 function runnerLabel(row: RunnerCatalogEntry): string {
   return `${row.id} · ${row.model}`;
 }
@@ -163,15 +160,39 @@ function runnerLabel(row: RunnerCatalogEntry): string {
 export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
-    const client = getDb();
-    const db = client as unknown as Db;
+    const db = getDb();
     const url = new URL(req.url);
     const requestedProjectId = url.searchParams.get("projectId");
+    const placementKindParam = url.searchParams.get("placementKind");
+    const executionHostIdParam = url.searchParams.get("executionHostId");
+    let requestedPlacement: TaskLaunchPlacementPolicy | undefined;
+
+    if (placementKindParam || executionHostIdParam) {
+      const candidatePlacement =
+        !placementKindParam && executionHostIdParam
+          ? { kind: "pinned", executionHostId: executionHostIdParam }
+          : placementKindParam === "pinned"
+            ? { kind: "pinned", executionHostId: executionHostIdParam ?? "" }
+            : placementKindParam === "anyEligible" && !executionHostIdParam
+              ? { kind: "anyEligible" }
+              : {
+                  kind: placementKindParam,
+                  executionHostId: executionHostIdParam,
+                };
+      const parsed = taskLaunchPlacementSchema.safeParse(candidatePlacement);
+
+      if (!parsed.success) {
+        throw new MaisterError("CONFIG", "Invalid Scratch placement selector", {
+          details: { reason: "invalid_placement" },
+        });
+      }
+      requestedPlacement = parsed.data;
+    }
     const projectRows = await visibleProjects(db, user);
     const project = selectedProject(projectRows, requestedProjectId);
 
     if (!project) {
-      return NextResponse.json({
+      return privateJson({
         machine: {
           id: "local",
           label: "Local machine",
@@ -210,15 +231,62 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       });
     }
 
-    const [branchRows, runnerRows, runtimeRows, { catalog: capabilities }] =
+    const placementOptions = await resolveScratchLaunchPlacementOptions(
+      db,
+      project,
+      user.id,
+      requestedPlacement,
+    );
+
+    if (
+      requestedPlacement?.kind === "pinned" &&
+      !placementOptions.choices.some(
+        ({ id }) => id === requestedPlacement.executionHostId,
+      )
+    ) {
+      log.warn(
+        { projectId: project.id },
+        "Scratch launch options refused an ineligible host",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        "The selected execution host is not eligible for this project",
+        { details: { reason: "host_ineligible" } },
+      );
+    }
+
+    const loadRunners = async (): Promise<RunnerCatalogEntry[]> => {
+      const catalog = placementOptions.usesAddressedCatalog
+        ? await loadAddressedRunnerCatalog(db)
+        : await loadRunnerCatalog(db);
+
+      if (!placementOptions.usesAddressedCatalog) return catalog;
+      const enabled = catalog.filter((runner) => runner.enabled);
+      const ready = await readyInteractiveProjectRunnerIds(
+        db,
+        project.id,
+        placementOptions.runnerHostIds,
+        enabled.map(({ id }) => id),
+        placementOptions.effectivePolicy,
+      );
+
+      return enabled.map((runner) => ({
+        ...runner,
+        ready: ready.has(runner.id),
+      }));
+    };
+
+
+    const [branchRows, runnerCatalog, runtimeRows, { catalog: capabilities }] =
       await Promise.all([
-        listVisibleProjectBranches({
-          db: client,
+        launchBranches(db, {
           projectId: project.id,
+          actorId: user.id,
           repoPath: project.repoPath,
-          viewerUserId: null,
+          hostId: placementOptions.branchHostId ?? undefined,
+          addressed: placementOptions.usesAddressedCatalog,
         }),
-        db.select().from(platformAcpRunners),
+        loadRunners(),
         db
           .select()
           .from(platformRuntimeSettings)
@@ -241,24 +309,56 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const runnerCatalog = runnerRows.map(runnerCatalogEntry);
-    const defaultRunnerId = resolveRunner({
-      launchOverrideRunnerId: null,
-      step: { runnerId: null },
-      projectFlow: { defaultRunnerId: null },
-      platformFlow: { defaultRunnerId: null },
-      project: { defaultRunnerId: project.defaultRunnerId },
-      platform: { defaultRunnerId: platformRuntime.defaultRunnerId },
-      runners: runnerCatalog,
-    }).runnerId;
+    const configuredDefault =
+      project.defaultRunnerId ?? platformRuntime.defaultRunnerId;
+    const defaultRunnerId = runnerCatalog.find(
+      (runner) =>
+        runner.id === configuredDefault && runner.enabled && runner.ready,
+    )?.id ?? null;
 
-    return NextResponse.json({
-      machine: {
-        id: "local",
-        label: "Local machine",
-        readOnly: true,
+    const pinnedHostId =
+      placementOptions.effectivePolicy?.kind === "pinned"
+        ? placementOptions.effectivePolicy.executionHostId
+        : placementOptions.effectivePolicy === null
+          ? placementOptions.branchHostId
+          : null;
+    const selectedHostChoice = pinnedHostId
+      ? placementOptions.choices.find((c) => c.id === pinnedHostId)
+      : undefined;
+
+    return privateJson({
+      machine: selectedHostChoice
+        ? {
+            id: selectedHostChoice.id,
+            label: selectedHostChoice.displayName,
+            readOnly: false,
+          }
+        : {
+            id:
+              placementOptions.effectivePolicy?.kind === "anyEligible"
+                ? "auto"
+                : "local",
+            label:
+              placementOptions.effectivePolicy?.kind === "anyEligible"
+                ? "Auto"
+                : "Local machine",
+            readOnly:
+              placementOptions.choices.length === 0 &&
+              !project.executionHostAutoPlacement,
+          },
+      placementOptions: {
+        projectDefault: placementOptions.projectDefault,
+        defaultExecutionHostId: project.defaultExecutionHostId ?? null,
+        candidates: placementOptions.candidates,
       },
-      projects: projectRows.map((row: any) => ({
+      placement: {
+        policy: placementOptions.effectivePolicy,
+        inherited: placementOptions.inherited,
+        autoPlacementEnabled: Boolean(project.executionHostAutoPlacement),
+        defaultExecutionHostId: project.defaultExecutionHostId ?? null,
+        choices: placementOptions.choices,
+      },
+      projects: projectRows.map((row) => ({
         id: row.id,
         slug: row.slug,
         name: row.name,
@@ -267,10 +367,12 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         defaultRunnerId: row.defaultRunnerId ?? null,
       })),
       selectedProjectId: project.id,
-      defaultBaseBranch: project.mainBranch,
+      defaultBaseBranch: branchRows.branches.includes(project.mainBranch)
+        ? project.mainBranch
+        : null,
       defaultScratchBranch,
       defaultRunnerId,
-      branches: branchRows,
+      ...branchRows,
       runners: runnerCatalog.map((row: RunnerCatalogEntry) => ({
         id: row.id,
         displayLabel: runnerLabel(row),

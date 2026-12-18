@@ -26,6 +26,9 @@ import { migrateTestDatabase } from "./migrate-test-database";
 
 import {
   declareWriterCapability,
+  REMOTE_PROJECT_WRITER_SQL,
+  SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY,
+  SCRATCH_INPUT_DELIVERY_WRITER_SETTING,
   AGENT_PREPARATION_WRITER_CAPABILITY,
   TASK_QUALIFICATION_WRITER_SETTING,
   TASK_QUALIFICATION_WRITER_CAPABILITY,
@@ -643,7 +646,7 @@ export async function startMainPostgresTestDb(
 
 async function declareFixtureWriter(client: ClientBase): Promise<void> {
   await client.query(
-    `SET ${TASK_QUALIFICATION_WRITER_SETTING}='${TASK_QUALIFICATION_WRITER_CAPABILITY}'; SET maister.agent_preparation_writer='${AGENT_PREPARATION_WRITER_CAPABILITY}'; SET maister.task_launch_writer='v3'`,
+    `SET ${TASK_QUALIFICATION_WRITER_SETTING}='${TASK_QUALIFICATION_WRITER_CAPABILITY}'; SET maister.agent_preparation_writer='${AGENT_PREPARATION_WRITER_CAPABILITY}'; SET maister.task_launch_writer='v3'; SET ${SCRATCH_INPUT_DELIVERY_WRITER_SETTING}='${SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY}'; ${REMOTE_PROJECT_WRITER_SQL}`,
   );
 }
 

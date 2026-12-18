@@ -104,6 +104,7 @@ export function promotionClaimIsLive(workspace: {
 }
 
 type WorkbenchClaimSlots = {
+  gitRecoveryClaim?: { commandId: string } | null;
   lifecycleOperationState?: string | null;
   lifecycleOperationName?: string | null;
   lifecycleOperationClaimedAt?: Date | null;
@@ -121,6 +122,8 @@ type WorkbenchClaimSlots = {
 export function workbenchClaimHolder(
   workspace: WorkbenchClaimSlots,
 ): { name: string; claimedAt: Date | null } | null {
+  if (workspace.gitRecoveryClaim)
+    return { name: "git_recovery", claimedAt: null };
   if (
     (workspace.lifecycleOperationState ?? "none") === "claiming" &&
     !canReclaimLifecycle(workspace)

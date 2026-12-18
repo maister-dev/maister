@@ -8,6 +8,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 
+import { isSafeWorkspaceRelativeFilePath } from "../../../runtime/repository-path";
 import { assertSafeAgentMaterializationPath } from "@/lib/agents/materialization-manifest";
 import { atomicWriteBuffer, atomicWriteText } from "@/lib/atomic";
 import {
@@ -81,7 +82,11 @@ export async function loadScratchBranchHistory(
     })
     .from(scratchAttachments)
     .where(eq(scratchAttachments.runId, branch.sourceRunId))
-    .orderBy(asc(scratchAttachments.createdAt), asc(scratchAttachments.id));
+    .orderBy(
+      sql`${scratchAttachments.ordinal} ASC NULLS LAST`,
+      asc(scratchAttachments.createdAt),
+      asc(scratchAttachments.id),
+    );
   const byMessage = new Map<string, string[]>();
   for (const attachment of ids) {
     if (!attachment.messageId) continue;
@@ -113,13 +118,15 @@ export async function assertScratchBranchFiles(
   const root = await realpath(worktreePath);
   for (const file of files) {
     try {
-      const target = await realpath(file.value);
+      const target = await realpath(path.resolve(root, file.value));
       const relative = path.relative(root, target);
+      const posixRelative = relative.split(path.sep).join("/");
       if (
         relative &&
         relative !== ".." &&
         !relative.startsWith(".." + path.sep) &&
         !path.isAbsolute(relative) &&
+        isSafeWorkspaceRelativeFilePath(posixRelative) &&
         (await stat(target)).isFile()
       )
         continue;

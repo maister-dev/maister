@@ -4,6 +4,7 @@ import type { CapabilityAgent } from "@/lib/config.schema";
 import type {
   Assignment,
   AssignmentEvent,
+  Workspace,
   CapabilityImport,
   EnforcementSnapshotEntry,
   GateResult,
@@ -315,7 +316,7 @@ export interface RunDetail {
   endedAt: Date | null;
   currentStepId: string | null;
   branch: string;
-  worktreePath: string;
+  worktreePath: string | null;
   addressedCheckout?: Readonly<{ hostName: string; handle: string }>;
   agent: CapabilityAgent | null;
   // Run kind drives the Review surface: flow and worktree-agent runs use the
@@ -324,9 +325,9 @@ export interface RunDetail {
   runKind: "flow" | "scratch" | "agent";
   // M18: the parent repo path + workspace branch/promotion ledger (nullable on
   // pre-M18 rows; the run-detail page derives safe fallbacks, see §3.6).
-  parentRepoPath: string;
+  parentRepoPath: string | null;
   projectMainBranch: string;
-  projectRepoPath: string;
+  projectRepoPath: string | null;
   baseBranch: string | null;
   baseCommit: string | null;
   targetBranch: string | null;
@@ -413,6 +414,9 @@ async function deriveRunContinuation(args: {
     removedAt?: Date | null;
     workspaceArchivedAt?: Date | null;
     workspaceOwnership?: string | null;
+    workspaceHandle?: string | null;
+    workspaceGeneration?: number | null;
+    gitRecoveryClaim?: Workspace["gitRecoveryClaim"];
     worktreePath?: string | null;
     projectId?: string | null;
     projectArchivedAt?: Date | null;
@@ -562,6 +566,8 @@ async function deriveRunContinuation(args: {
             archivedAt: row.workspaceArchivedAt ?? null,
             worktreePath: row.worktreePath ?? null,
             ownershipKind: row.workspaceOwnership ?? null,
+            workspaceHandle: row.workspaceHandle,
+            workspaceGeneration: row.workspaceGeneration,
             claimBusy: claim === null ? claimBusy : false,
           }
         : null,
@@ -845,6 +851,8 @@ export const getRunDetail = cache(async function getRunDetail(
       workspaceId: workspaces.id,
       workspaceOwnership: workspaces.ownershipKind,
       workspaceHandle: workspaces.executionWorkspaceId,
+      workspaceGeneration: workspaces.workspaceGeneration,
+      gitRecoveryClaim: workspaces.gitRecoveryClaim,
       workspaceHostName: executionHosts.displayName,
       branch: workspaces.branch,
       worktreePath: workspaces.worktreePath,
@@ -906,8 +914,13 @@ export const getRunDetail = cache(async function getRunDetail(
   const row = withProjectRunKind(rows[0]);
 
   const branch = row.branch ?? row.agentId ?? row.projectMainBranch;
-  const worktreePath = row.worktreePath ?? row.projectRepoPath;
-  const parentRepoPath = row.parentRepoPath ?? row.projectRepoPath;
+  const addressedWorkspace = row.workspaceOwnership === "host_owned";
+  const worktreePath = addressedWorkspace
+    ? null
+    : (row.worktreePath ?? row.projectRepoPath);
+  const parentRepoPath = addressedWorkspace
+    ? null
+    : (row.parentRepoPath ?? row.projectRepoPath);
 
   // Recoverability classifies the RECOVER TARGET node: the retained
   // resume_target_step_id (set at crash time), falling back to current_step_id
@@ -1200,7 +1213,6 @@ export const getRunDetail = cache(async function getRunDetail(
     );
   }
 
-  const addressedWorkspace = row.workspaceOwnership === "host_owned";
   const gitFacts = await loadWorkbenchGitFacts({
     db: client,
     run: {

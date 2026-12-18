@@ -218,6 +218,7 @@ test("PW-02 explains when Product has no accessible projects @product-browser", 
 });
 
 test("PW-03 a keyed first send opens one native scratch Run after repeated delivery", async ({
+  baseURL,
   page,
   request,
 }) => {
@@ -242,7 +243,11 @@ test("PW-03 a keyed first send opens one native scratch Run after repeated deliv
     baseBranch: "main",
     prompt: "Summarize the project.",
   };
-  const first = await request.post("/api/scratch-runs", { data });
+  const origin = new URL(baseURL!).origin;
+  const first = await request.post("/api/scratch-runs", {
+    headers: { origin },
+    data,
+  });
 
   expect(first.status()).toBe(200);
   const body = await first.text();
@@ -253,7 +258,10 @@ test("PW-03 a keyed first send opens one native scratch Run after repeated deliv
     .find((frame) => frame.type === "scratch.launch_result");
 
   expect(result?.result?.runId).toBeTruthy();
-  const replay = await request.post("/api/scratch-runs", { data });
+  const replay = await request.post("/api/scratch-runs", {
+    headers: { origin },
+    data,
+  });
 
   expect(replay.status()).toBe(200);
   expect(await replay.text()).toContain(result.result.runId);
@@ -261,6 +269,7 @@ test("PW-03 a keyed first send opens one native scratch Run after repeated deliv
     1,
   );
   const changed = await request.post("/api/scratch-runs", {
+    headers: { origin },
     data: { ...data, prompt: "Different request" },
   });
 
@@ -852,7 +861,9 @@ test.describe.serial("Working Spaces browser & board-deferral checks", () => {
 
       // Engineering project board header Space chooser/chip.
       await page.goto(`/projects/${projAlpha.slug}`);
-      const boardHeader = page.getByTestId("project-board-header");
+      const boardHeader = page
+        .getByTestId("project-board-header")
+        .filter({ visible: true });
 
       await boardHeader.getByTestId("space-origin-chooser").click();
       await expect(

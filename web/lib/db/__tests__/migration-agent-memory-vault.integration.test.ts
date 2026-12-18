@@ -343,7 +343,16 @@ it("AV-10 upgrades the optional cache over a seeded pre-vault Brain ledger", asy
           [itemId],
         )
       ).rows,
-    ).toEqual(before.rows);
+    ).toEqual([
+      {
+        retained: {
+          ...before.rows[0]!.retained,
+          path: null,
+          path_key: null,
+          active_path_key: null,
+        },
+      },
+    ]);
     expect(
       (
         await fixture.pool.query(

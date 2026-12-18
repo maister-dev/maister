@@ -1,4 +1,5 @@
-export const TASK_KEY_REGEX = /^[A-Z][A-Z0-9]{1,9}$/;
+export const TASK_KEY_MAX_LENGTH = 10;
+export const TASK_KEY_REGEX = new RegExp(`^[A-Z][A-Z0-9]{1,${TASK_KEY_MAX_LENGTH - 1}}$`);
 
 export function validateTaskKey(value: string): boolean {
   return TASK_KEY_REGEX.test(value);

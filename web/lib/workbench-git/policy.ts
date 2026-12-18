@@ -1,5 +1,5 @@
 import type { AgentKind } from "@/lib/agents/kind";
-import type { RunKind, ScratchDialogStatus } from "@/lib/db/schema";
+import type { RunKind, ScratchDialogStatus, ScratchRun } from "@/lib/db/schema";
 import type { RunStatusValue } from "@/lib/runs/run-status-values";
 
 import { MaisterError } from "@/lib/errors-core";
@@ -68,6 +68,8 @@ export type WorkbenchGitPolicyInput = {
   // An unknown runtime string admits nothing (allow-list, never a deny-list).
   runStatus: RunStatusValue | (string & {});
   scratchDialogStatus: ScratchDialogStatus | null;
+  scratchPreCreateStage?: ScratchRun["preCreateStage"];
+  scratchCreateInFlight?: boolean;
   scratchMemoryProtected?: boolean;
   hasWorkspace: boolean;
   workspaceRemoved: boolean;
@@ -164,9 +166,27 @@ export function isStoppableRunStatus(status: string): boolean {
   return FLOW_STOP_STATUSES.has(status);
 }
 
+function isUnresolvedScratchCreateHandoff(
+  input: WorkbenchGitPolicyInput,
+): boolean {
+  if (input.runKind !== "scratch") return false;
+  // `pre_create_stage` remains `create_issued` after the session binds; once
+  // the dialog leaves `Starting`, the create handoff is settled and Stop works.
+  if (input.scratchDialogStatus !== "Starting") return false;
+  if (input.scratchPreCreateStage === "create_issued") return true;
+
+  return (
+    input.scratchPreCreateStage === "claimed_for_create" &&
+    input.scratchCreateInFlight === true
+  );
+}
+
 function isStopAllowed(input: WorkbenchGitPolicyInput): boolean {
-  if (input.runKind === "scratch" && input.scratchDialogStatus) {
-    return SCRATCH_STOP_DIALOG_STATUSES.has(input.scratchDialogStatus);
+  if (input.runKind === "scratch") {
+    if (isUnresolvedScratchCreateHandoff(input)) return false;
+    if (input.scratchDialogStatus) {
+      return SCRATCH_STOP_DIALOG_STATUSES.has(input.scratchDialogStatus);
+    }
   }
 
   return (
@@ -262,7 +282,8 @@ export function deriveWorkbenchGitActions(
     return allOrdered((id) => (id === "stop" ? null : "live-workbench"));
   }
 
-  if (cls === "live") return allOrdered(() => "unsupported-status");
+  if (cls === "live" || isUnresolvedScratchCreateHandoff(input))
+    return allOrdered(() => "unsupported-status");
 
   const usable = !input.workspaceRemoved && input.worktreePresent !== false;
 

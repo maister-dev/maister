@@ -20,7 +20,7 @@ import {
 
 import { tasks, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { loadRunnerCatalog } from "@/lib/acp-runners/catalog";
+import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import {
   bindTaskLaunchPlacementToken,
   resolveTaskLaunchPlacement,
@@ -194,7 +194,9 @@ export async function taskLaunchOptionsSnapshot(
   })();
   const [state, runners] = await Promise.all([
     taskLaunchPreviewState(db, row.task.id),
-    loadRunnerCatalog(db),
+    loadProjectRunnerCatalog(db, row.project, {
+      executionHostId: selection.executionHostId,
+    }),
   ]);
 
   return {

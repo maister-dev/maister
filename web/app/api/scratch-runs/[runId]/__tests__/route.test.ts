@@ -69,6 +69,10 @@ const dbOperations = {
 
         return Object.assign(Promise.resolve(rows), {
           limit: (count: number) => Promise.resolve(rows.slice(0, count)),
+          orderBy: () =>
+            Object.assign(Promise.resolve(rows), {
+              limit: (count: number) => Promise.resolve(rows.slice(0, count)),
+            }),
         });
       },
     }),
@@ -431,17 +435,21 @@ describe("GET /api/scratch-runs/[runId]", () => {
 
     dbState.tables.users[0]!.name = "   ";
     dbState.tables.users[0]!.email = "  bob.smith@example.test  ";
+    dbState.tables.scratch_runs[0]!.errorMessage =
+      "raw internal stack /etc/passwd";
 
     const res = await routeMod.GET(new Request(`http://localhost/${runId}`), {
       params: Promise.resolve({ runId }),
     });
     const body = (await res.json()) as {
       run: { authorName: string | null; authorInitials: string | null };
+      scratch: { errorMessage: string | null };
     };
 
     expect(res.status).toBe(200);
     expect(body.run.authorName).toBe("bob.smith@example.test");
     expect(body.run.authorInitials).toBe("BS");
+    expect(body.scratch.errorMessage).toBeNull();
   });
 });
 
@@ -505,6 +513,10 @@ describe("PATCH /api/scratch-runs/[runId]", () => {
     const res = await routeMod.PATCH(
       new Request(`http://localhost/${runId}`, {
         method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost",
+        },
         body: JSON.stringify(body),
       }),
       { params: Promise.resolve({ runId }) },
@@ -617,5 +629,38 @@ describe("PATCH /api/scratch-runs/[runId]", () => {
 
     expect(res.status).toBe(401);
     expect(res.json.code).toBe("UNAUTHENTICATED");
+  });
+
+  it("rejects missing Origin with 403 launch_interactive_origin_required", async () => {
+    const runId = seedScratchForRename("Old");
+
+    const res = await routeMod.PATCH(
+      new Request(`http://localhost/${runId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "New" }),
+      }),
+      { params: Promise.resolve({ runId }) },
+    );
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      code: "UNAUTHORIZED",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+    expect(dbState.tables.scratch_runs[0].name).toBe("Old");
+  });
+
+  it("rejects oversized PATCH bodies (>16 KiB) with 413 json_body_too_large", async () => {
+    const runId = seedScratchForRename("Old");
+
+    const res = await patch(runId, { name: "a".repeat(17_000) });
+
+    expect(res.status).toBe(413);
+    expect(res.json).toMatchObject({
+      code: "CONFIG",
+      details: { reason: "json_body_too_large" },
+    });
+    expect(dbState.tables.scratch_runs[0].name).toBe("Old");
   });
 });

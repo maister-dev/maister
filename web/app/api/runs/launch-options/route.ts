@@ -1,7 +1,6 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
 import type { TaskLaunchRequest } from "@/lib/tasks/launch-schema";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 import type { CapabilityRefIdSets } from "@/lib/config";
@@ -12,7 +11,6 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 import { bindTaskLaunchPlacementToken, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
-import { listAddressedWorkspaceRefs } from "@/lib/execution-host/workspace-preparation";
 
 import {
   declaredFlowRunnerUnavailable,
@@ -52,6 +50,7 @@ import {
   type RunnerResolutionTier,
   type RunnerResolutionWarning,
 } from "@/lib/acp-runners/resolve";
+import { launchBranches } from "@/lib/execution-host/project-repository-view";
 import { getDb } from "@/lib/db/client";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
@@ -77,7 +76,6 @@ import {
 } from "@/lib/runs/execution-policy";
 import { detectAvailablePackageVersions } from "@/lib/local-packages/versions";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
-import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
 import {
   taskLaunchPreview,
   taskLaunchPreviewState,
@@ -88,7 +86,7 @@ import {
   taskLaunchPlacementSchema,
 } from "@/lib/tasks/launch-schema";
 import { requiresVersionedTaskLaunchPlacement } from "@/lib/tasks/launch-intent";
-import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
+import { enrolledLaunchRunnerPreview, flowPlacement } from "@/lib/execution-host/project-placement";
 import { activeVersionedTaskLaunch, projectEnrolledLaunchChoices, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
@@ -940,6 +938,7 @@ async function readLaunchOptions(
 
   return {
     options,
+    placementFlow: versioned && revision ? flowPlacement(revision.id, [...sessionResolutions,...consensusRunnerSlots.map(slot=>({sessionName:slot.slotKey,runnerId:slot.runnerId}))]) : undefined,
     previewFence,
     placement,
     versioned: versioned ? { selection, mainBranch: project.mainBranch as string } : null,
@@ -954,6 +953,7 @@ async function finalizeLaunchOptions(
   db: Db,
   {
     options,
+    placementFlow,
     previewFence,
     placement,
     versioned,
@@ -969,30 +969,25 @@ async function finalizeLaunchOptions(
   const versionedPreview = versioned
     ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
   const selectedHostRunner = options.selectedFlowId && versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerIds.length > 0
-    ? await enrolledLaunchRunnerPreview(db, projectId, versionedPreview.placement.executionHostId,
-      options.selectedProjectRunnerIds, options.selectedFlowRevisionId ?? undefined)
+    ? await enrolledLaunchRunnerPreview(
+        db,
+        projectId,
+        versionedPreview.placement.executionHostId,
+        options.selectedProjectRunnerIds,
+        placementFlow,
+      )
     : null;
   const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement))[0];
   const branchHostId = verifiedSource || placement?.selection.effectiveExecutionHostId;
   const [branchPage, availablePackageVersions, assets] = await Promise.all([
-    branchHostId
-      ? transportForSelectedHostId(db, branchHostId)
-        .then((transport) => listAddressedWorkspaceRefs(projectId, branchCursor, transport))
-        .then((page) => ({
-          branches: page.refs.map((ref) => ref.slice("refs/heads/".length)),
-          branchesNextCursor: page.nextCursor,
-        })).catch((error: unknown) => {
-          if (
-            !versioned ||
-            branchCursor ||
-            !isMaisterError(error) ||
-            !["EXECUTOR_UNAVAILABLE", "UNAUTHORIZED", "NOT_FOUND", "ACP_PROTOCOL"].includes(error.code)
-          )
-            throw error;
-          return { branches: [versioned.mainBranch] };
-        })
-      : versioned ? Promise.resolve({ branches: [versioned.mainBranch] })
-        : listVisibleProjectBranches({ db, projectId, repoPath, viewerUserId: null }).then((branches) => ({ branches })),
+    launchBranches(db, {
+      projectId,
+      actorId: viewer.userId,
+      repoPath,
+      hostId: branchHostId ?? undefined,
+      addressed: !!versioned,
+      cursor: branchCursor,
+    }),
     detectAvailablePackageVersions({ projectId, db: db as never }),
     previewFence?.revision
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)

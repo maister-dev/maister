@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import type { EnforcementSnapshotEntry } from "@/lib/db/schema";
 import type { FlowResultDegradationCode } from "@/lib/runs/flow-result-dto";
 import type { ResultStatus } from "@/lib/run-results/types";
@@ -147,6 +148,7 @@ import {
   getSessionUser,
   projectRolesForActions,
 } from "@/lib/authz";
+import { lockProjectReadGrant, lockProjectRepositoryReadGrant } from "@/lib/project-action-authority";
 import { RunKnowledgeNavigation } from "@/components/brain/run-knowledge-navigation";
 import { LessonExtraction } from "@/components/brain/lesson-extraction";
 import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
@@ -227,6 +229,7 @@ import {
   buildRunSyncPanelData,
   loadLatestRunSyncAttempt,
 } from "@/lib/runs/sync-panel-data";
+import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { gitPanelHref } from "@/lib/workbench-git/panel-link";
 import {
   deliveryPolicyFromLegacyPromotionMode,
@@ -373,6 +376,7 @@ async function buildReviewPanelData(
     });
   const promotionMode = deliveryPolicy.strategy;
 
+  const worktreePath = requireLocalProjectPath(detail.worktreePath, "app/(app)/runs/[runId]/layout");
   // The diff base: the EXACT commit the run forked from (a stable point — the
   // target branch may have advanced since), else the recorded base branch, else
   // the merge-base of the run branch against the project main branch (M11b).
@@ -385,7 +389,7 @@ async function buildReviewPanelData(
   } else {
     try {
       diffBaseRef = await resolveBaseRef({
-        worktreePath: detail.worktreePath,
+        worktreePath,
         branch: detail.branch,
         mainBranch: detail.projectMainBranch,
       });
@@ -408,8 +412,8 @@ async function buildReviewPanelData(
   const [baseSha, headSha] = await Promise.all([
     detail.baseCommit
       ? Promise.resolve(detail.baseCommit)
-      : resolveRefSha(detail.worktreePath, diffBaseRef).catch(() => null),
-    resolveRefSha(detail.worktreePath, detail.branch).catch(() => null),
+      : resolveRefSha(worktreePath, diffBaseRef).catch(() => null),
+    resolveRefSha(worktreePath, detail.branch).catch(() => null),
   ]);
   const cacheKey =
     baseSha && headSha
@@ -425,13 +429,13 @@ async function buildReviewPanelData(
     const effectiveHead = headSha ?? detail.branch;
     const [{ text: rawDiff, truncated }, nameStatus] = await Promise.all([
       diffRange({
-        worktreePath: detail.worktreePath,
+        worktreePath,
         baseRef: effectiveBase,
         branch: effectiveHead,
       }),
       baseSha && headSha
         ? diffNameStatus({
-            worktreePath: detail.worktreePath,
+            worktreePath,
             baseRef: baseSha,
             branch: headSha,
           }).catch(() => null)
@@ -478,7 +482,7 @@ async function buildReviewPanelData(
   if (promotionMode !== "publish_branch") {
     try {
       reviewedTargetCommit = await resolveBaseCommit({
-        projectRepoPath: detail.projectRepoPath,
+        projectRepoPath: requireLocalProjectPath(detail.projectRepoPath, "app/(app)/runs/[runId]/layout"),
         baseRef: targetBranch,
       });
     } catch {
@@ -681,9 +685,9 @@ export default async function RunDetailLayout({
   const settings = await getRunSettings(runId);
   const capabilityProfiles = await getRunCapabilityProfiles(runId);
   const resolvedSet = await getRunResolvedCapabilitySet(runId);
-  const evidence = await readOptionalRunEvidence(runId, detail.projectId);
+  const evidence = canReadRepoFiles ? await readOptionalRunEvidence(runId, detail.projectId) : null;
   const verification =
-    detail.runKind === "flow"
+    canReadRepoFiles && detail.runKind === "flow"
       ? await getFlowRunVerification(runId, detail.projectId)
       : null;
   // M39 Stream B (ADR-107): provenance for a flow that came from a centralized
@@ -768,6 +772,7 @@ export default async function RunDetailLayout({
   const tReadiness = await getTranslations("readiness");
   const tWorkbench = await getTranslations("workbench");
   const tLifecycle = await getTranslations("workbenchLifecycle");
+  const tCommon = await getTranslations("common");
 
   const evidenceLabels: EvidenceGraphLabels = {
     title: tEvidence("title"),
@@ -804,6 +809,7 @@ export default async function RunDetailLayout({
     empty: tWorkbench("files.empty"),
     loadError: tWorkbench("files.loadError"),
     treeLabel: tWorkbench("files.treeLabel"),
+    retry: tCommon("retry"),
   };
   const workbenchDiffLabels: RunDiffLabels = {
     title: tWorkbench("diff.title"),
@@ -1078,16 +1084,48 @@ export default async function RunDetailLayout({
     hasReviewGate &&
     (detail.status === "NeedsInput" || detail.status === "NeedsInputIdle")
   ) {
-    try {
-      const porcelain = await statusPorcelain({
-        worktreePath: detail.worktreePath,
-      });
-      const summary = computeDirtySummary(porcelain);
+    if (detail.worktreePath !== null && !detail.addressedCheckout) {
+      try {
+        const porcelain = await statusPorcelain({
+          worktreePath: detail.worktreePath,
+        });
+        const summary = computeDirtySummary(porcelain);
 
-      dirtySummary = summary.total > 0 ? summary : null;
-    } catch {
-      dirtySummary = null;
-      flowResultDegradations.push("dirty-summary-unavailable");
+        dirtySummary = summary.total > 0 ? summary : null;
+      } catch {
+        dirtySummary = null;
+        flowResultDegradations.push("dirty-summary-unavailable");
+      }
+    } else if (detail.addressedCheckout && canReadRepoFiles) {
+      try {
+        const uncommitted = await getRunChangeSummary({
+          runId: detail.runId,
+          scope: "uncommitted",
+        });
+
+        if (uncommitted && uncommitted.files.length > 0) {
+          const files = uncommitted.files.map((entry) => ({
+            path: entry.path,
+            states: [
+              entry.status === "added" ? "untracked" : "unstaged",
+            ] as DirtySummary["files"][number]["states"],
+          }));
+          const untracked = files.filter((file) =>
+            file.states.includes("untracked"),
+          ).length;
+
+          dirtySummary = {
+            files,
+            staged: 0,
+            unstaged: files.length - untracked,
+            untracked,
+            total: files.length,
+          };
+        }
+      } catch {
+        dirtySummary = null;
+        flowResultDegradations.push("dirty-summary-unavailable");
+      }
     }
   }
 
@@ -1183,21 +1221,40 @@ export default async function RunDetailLayout({
     // real target + worktree are known (never for the legacy-relaunch fallback).
     if (
       reviewData &&
-      !detail.addressedCheckout &&
       reviewData.promotionMode !== "publish_branch" &&
       !reviewData.legacyNeedsRelaunch &&
       reviewData.targetBranch
     ) {
-      syncPanel = await buildRunSyncPanelData({
-        parentRepoPath: detail.parentRepoPath,
-        branch: detail.branch,
-        targetBranch: reviewData.targetBranch,
-        syncRunnerId: detail.syncRunnerId,
-        inProgress:
-          syncAttempt && !syncAttempt.settled
-            ? { phase: syncAttempt.phase }
-            : null,
-      });
+      const inProgress =
+        syncAttempt && !syncAttempt.settled
+          ? { phase: syncAttempt.phase }
+          : null;
+
+      if (!detail.addressedCheckout && detail.parentRepoPath !== null) {
+        syncPanel = await buildRunSyncPanelData({
+          parentRepoPath: detail.parentRepoPath,
+          branch: detail.branch,
+          targetBranch: reviewData.targetBranch,
+          syncRunnerId: detail.syncRunnerId,
+          inProgress,
+        });
+      } else if (detail.addressedCheckout) {
+        const catalog = await loadAddressedRunnerCatalog(getDb()).catch(
+          () => [],
+        );
+
+        syncPanel = {
+          aheadBehind: null,
+          sync: {
+            runnerOptions: catalog.map((entry) => ({
+              id: entry.id,
+              label: `${entry.adapter} · ${entry.model}`,
+            })),
+            defaultRunnerId: detail.syncRunnerId,
+            inProgress,
+          },
+        };
+      }
     }
   }
 
@@ -1665,6 +1722,9 @@ export default async function RunDetailLayout({
     hasWorkspace: detail.lifecycleFacts.hasWorkspace,
     workspaceRemoved: detail.pruned,
     workspaceArchived: detail.archived,
+    addressedWorkspace: Boolean(
+      detail.addressedCheckout || detail.lifecycleFacts.addressedWorkspace,
+    ),
     recoverable: detail.recoverable,
     canPromote: canAct && showReview,
     reviewReady: reviewReadiness?.readiness === "ready",
@@ -2165,6 +2225,9 @@ export default async function RunDetailLayout({
     if (isRunKnowledgeUnavailable(error)) return RunSourceUnavailable();
     throw error;
   }
+
+  const grant = canReadRepoFiles ? lockProjectRepositoryReadGrant : lockProjectReadGrant;
+  if (!(await getDb().transaction((tx) => grant(tx, detail.projectId, user.id)))) notFound();
 
   let initialMemoryContext: Awaited<
     ReturnType<typeof loadRunInjectedMemoryForViewer>
@@ -3098,7 +3161,7 @@ export default async function RunDetailLayout({
                 worktreePath={
                   canAct &&
                   canReadRepoFiles &&
-                  detail.continuation.claim?.ownerUserId === user.id
+                  detail.continuation.claim?.ownerUserId === user.id && detail.worktreePath !== null
                     ? detail.worktreePath
                     : ""
                 }
@@ -3132,10 +3195,20 @@ export default async function RunDetailLayout({
                 }
                 filesPane={children}
                 filesTree={
-                  <FileTree
-                    filesApiBase={`/api/runs/${detail.runId}/files`}
-                    labels={flowGraphData?.filesLabels ?? workbenchFilesLabels}
-                  />
+                  !detail.addressedCheckout && detail.worktreePath !== null ? (
+                    <FileTree
+                      filesApiBase={`/api/runs/${detail.runId}/files`}
+                      labels={flowGraphData?.filesLabels ?? workbenchFilesLabels}
+                    />
+                  ) : (
+                    <p
+                      className="rounded-[10px] border border-line bg-paper p-4 text-center font-mono text-[11px] text-mute"
+                      data-testid="file-tree-unavailable"
+                      role="status"
+                    >
+                      {tWorkbench("files.remoteUnavailable")}
+                    </p>
+                  )
                 }
                 runId={detail.runId}
                 tabLabels={flowGraphData?.tabLabels ?? workbenchTabLabels}

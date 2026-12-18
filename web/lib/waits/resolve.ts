@@ -3,7 +3,7 @@ import "server-only";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { WaitAddress, WaitDb, WaitTx } from "@/lib/waits/store";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { runs, runWaits } from "@/lib/db/schema";
@@ -26,6 +26,7 @@ export async function resolveObservedWait(
       assignmentId: runs.executionAssignmentId,
       head: runWaits.bindingHeadSha,
       kind: runWaits.conditionKind,
+      expired: sql<boolean>`${runWaits.deadlineAt} <= clock_timestamp()`,
     })
     .from(runWaits)
     .innerJoin(runs, eq(runs.id, runWaits.runId))
@@ -41,7 +42,12 @@ export async function resolveObservedWait(
   if (!candidate) return false;
   let observedHeadSha: string | undefined;
 
-  if (candidate.kind === "signal" && candidate.head && candidate.assignmentId) {
+  if (
+    !candidate.expired &&
+    candidate.kind === "signal" &&
+    candidate.head &&
+    candidate.assignmentId
+  ) {
     try {
       const client = await hosts.forAssignment({ id: candidate.assignmentId });
 

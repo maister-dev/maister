@@ -523,9 +523,16 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
       status: "NeedsInput",
       runKind: "flow",
     });
+    const allocator = await seedRun(database.db, {
+      projectId,
+      runKind: "agent",
+      agentWorkspace: "worktree",
+      workspaceMode: "shared",
+      rootRunId: runId,
+    });
     const workspaceId = await seedWorkspace(database.db, {
       projectId,
-      runId,
+      runId: allocator,
       worktreePath,
       parentRepoPath: repoPath,
       branch,
@@ -534,13 +541,6 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
       .update(workspaces)
       .set({ baseCommit })
       .where(eq(workspaces.id, workspaceId));
-    const allocator = await seedRun(database.db, {
-      projectId,
-      runKind: "agent",
-      agentWorkspace: "worktree",
-      workspaceMode: "shared",
-      rootRunId: runId,
-    });
     const receiver = await seedRun(database.db, {
       projectId,
       runKind: "agent",
@@ -550,10 +550,6 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
       status: "NeedsInput",
     });
 
-    await db
-      .update(workspaces)
-      .set({ runId: allocator })
-      .where(eq(workspaces.id, workspaceId));
     const runnerId = randomUUID();
     await db
       .insert(platformAcpRunners)
@@ -775,6 +771,18 @@ it("R1-03 applies each catalog grant to live scoped results in one project", asy
         expect(page.items).not.toContainEqual(
           expect.objectContaining({ id: ".env.example" }),
         );
+    }
+
+    await db
+      .update(projectMembers)
+      .set({ role: "viewer" })
+      .where(eq(projectMembers.userId, userId));
+    for (const catalog of ["branches", "repo_files"] as const) {
+      const denied = await read(full.secret, catalog);
+      expect(denied.status, catalog).toBe(403);
+      expect(await denied.text()).not.toContain(
+        catalogIds[catalog],
+      );
     }
   } finally {
     await rm(root, { recursive: true, force: true });

@@ -19,6 +19,7 @@ const AUTH_SECRET =
   process.env.AUTH_SECRET ?? "e2e-insecure-test-secret-change-me";
 const databaseUrl = resolvePostgresDbUrl();
 const qualifyR3Media = process.env.E2E_R3_MEDIA_QUALIFICATION === "1";
+const qualifyVisual = qualifyR3Media && process.env.E2E_R3_VISUAL_QUALIFICATION === "1";
 const worktreesRoot = resolveTestWorktreesRoot("e2e-live", process.env);
 const webRuntimeRoot = path.join(worktreesRoot, "runtime", "web");
 
@@ -38,7 +39,7 @@ export default defineConfig({
   globalSetup: "./e2e/live-global-setup.ts",
   use: {
     baseURL: BASE_URL,
-    trace: "retain-on-failure",
+    trace: qualifyR3Media ? "off" : "retain-on-failure",
   },
   projects: [
     { name: "setup", testMatch: /.*\.setup\.ts$/ },
@@ -54,14 +55,18 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command:
-        "exec node --import tsx --env-file-if-exists=../supervisor/.env ../supervisor/src/main.ts",
+      command: [
+        "exec node --import tsx",
+        ...(qualifyVisual ? ["--import ./e2e/_fixtures/live-acp-proof.mjs"] : []),
+        "--env-file-if-exists=../supervisor/.env ../supervisor/src/main.ts",
+      ].join(" "),
       url: `${SUPERVISOR_URL}/health`,
       timeout: 180_000,
       reuseExistingServer: false,
       gracefulShutdown: { signal: "SIGTERM", timeout: 35_000 },
       env: {
         MAISTER_SUPERVISOR_PORT: String(SUPERVISOR_PORT),
+        ...(qualifyVisual ? { LOG_LEVEL: "info" } : {}),
         NODE_ENV: "production",
         MAISTER_RUNTIME_ROOT: path.join(worktreesRoot, "runtime", "supervisor"),
         // ADR-166: the lane owns its execution-host state dir and pins the

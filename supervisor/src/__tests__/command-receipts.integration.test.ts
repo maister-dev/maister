@@ -238,7 +238,7 @@ it("B01 publishes the exact observed HEAD under a remote ref lease to a local Gi
   }
 });
 
-it("W07 retains the exact read-only wait witness across a supervisor restart", async () => {
+it("IT-RPW-07 IT-EDGE-RPW-04 W07 retains the exact read-only wait witness across a supervisor restart", async () => {
   const root = await tempRoot();
   const repoPath = join(root, "source");
   const workspacePath = join(root, "checkout");
@@ -291,7 +291,11 @@ it("W07 retains the exact read-only wait witness across a supervisor restart", a
       envelope("workspace.observe_head", f, witness),
     );
 
-  expect((await observe(fence, payload)).status).toBe(409);
+  const fenced = {
+    status: 409,
+    body: { code: "FENCED", details: { reason: "assignment_fenced", runId } },
+  };
+  expect(await observe(fence, payload)).toMatchObject(fenced);
   expect(await observe(fence, { ...payload, register: true })).toMatchObject({
     status: 200,
     body: { headSha: git(["-C", workspacePath, "rev-parse", "HEAD"]) },
@@ -317,18 +321,31 @@ it("W07 retains the exact read-only wait witness across a supervisor restart", a
     status: 200,
     body: { headSha: git(["-C", workspacePath, "rev-parse", "HEAD"]) },
   });
-  expect(
-    (await observe(fence, { ...payload, waitId: "b".repeat(64) })).status,
-  ).toBe(409);
-  expect(
-    (
-      await observe(fenceFor(host, runId, 2), {
-        ...payload,
-        workspaceGeneration: 2,
-      })
-    ).status,
-  ).toBe(409);
+  expect(await observe(fence, { ...payload, waitId: "b".repeat(64) })).toMatchObject(fenced);
+  expect(await observe(fenceFor(host, runId, 2), {
+    ...payload,
+    workspaceGeneration: 2,
+  })).toMatchObject(fenced);
   expect(host.hostState.getFence(runId)?.epoch).toBe(1);
+  const resumed = { ...fenceFor(host, runId, 2), assignmentId: randomUUID() };
+  const next = {
+    waitId: "c".repeat(64),
+    workspaceGeneration: 1,
+    register: true,
+  };
+  expect(await observe(resumed, { ...next, workspaceGeneration: 2 })).toMatchObject(fenced);
+  expect(await observe(resumed, payload)).toMatchObject(fenced);
+  expect(await observe(resumed, { ...payload, register: true })).toMatchObject(fenced);
+  expect(host.hostState.getFence(runId)?.epoch).toBe(1);
+  expect(await observe(resumed, next)).toMatchObject({
+    status: 200,
+    body: { headSha: git(["-C", workspacePath, "rev-parse", "HEAD"]) },
+  });
+  expect(await observe(resumed, { waitId: next.waitId, workspaceGeneration: 1 })).toMatchObject({
+    status: 200,
+    body: { headSha: git(["-C", workspacePath, "rev-parse", "HEAD"]) },
+  });
+  expect(await observe(fence, payload)).toMatchObject(fenced);
 });
 
 it("IT-CBO-02 fences and retains exactly one stand dispatch on the existing command receipt path", async () => {

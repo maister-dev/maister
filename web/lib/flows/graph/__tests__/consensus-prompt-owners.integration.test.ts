@@ -633,6 +633,32 @@ async function settleDraftsAndResume(
   nodeAttemptId?: string,
   round = 1,
 ): Promise<void> {
+  const events = await settledDraftEvents(
+    parentRunId,
+    status,
+    nodeAttemptId,
+    round,
+  );
+  const consumer = buildOrchestratorResumeConsumer({
+    db: database.db,
+    resumeFlow: (runId, options) =>
+      runFlow(runId, {
+        ...options,
+        runtimeRoot: supervisor.runtimeRoot,
+        executionHosts: createExecutionHosts({
+          db: database.db as unknown as Db,
+        }),
+      }),
+  });
+  await consumer.handle(events);
+}
+
+async function settledDraftEvents(
+  parentRunId: string,
+  status: "Done" | "Failed",
+  nodeAttemptId: string | undefined,
+  round: number,
+) {
   const matchingChildren = async () =>
     (
       await database.db
@@ -688,29 +714,20 @@ async function settleDraftsAndResume(
         inArray(domainEvents.runId, childIds),
       ),
     );
-  const consumer = buildOrchestratorResumeConsumer({
-    db: database.db,
-    resumeFlow: (runId, options) =>
-      runFlow(runId, {
-        ...options,
-        runtimeRoot: supervisor.runtimeRoot,
-        executionHosts: createExecutionHosts({
-          db: database.db as unknown as Db,
-        }),
-      }),
-  });
-
-  await consumer.handle(events);
+  return events;
 }
 
-function startFixtureProcess(targetId: string): {
+function startFixtureProcess(
+  targetId: string,
+  resumeStep?: string,
+): {
   child: ChildProcess;
   exited: Promise<number | null>;
   output: () => string;
 } {
   const child = fork(
     path.resolve("test-support", "consensus-draft-process.ts"),
-    [targetId, supervisor.runtimeRoot],
+    [targetId, supervisor.runtimeRoot, ...(resumeStep ? [resumeStep] : [])],
     {
       execArgv: [
         "--import",
@@ -747,6 +764,7 @@ async function killAtDatabaseWrite(input: {
   event: string;
   predicate: string;
   runId: string;
+  resumeStep?: string;
 }): Promise<void> {
   const trigger = `draft_pause_${randomUUID().replaceAll("-", "")}`;
   const lockKey = Math.floor(Math.random() * 2_000_000_000) + 1;
@@ -761,7 +779,7 @@ async function killAtDatabaseWrite(input: {
     await database.pool.query(
       `CREATE TRIGGER ${trigger} BEFORE ${input.event} ON ${input.table} FOR EACH ROW EXECUTE FUNCTION ${trigger}()`,
     );
-    driver = startFixtureProcess(input.runId);
+    driver = startFixtureProcess(input.runId, input.resumeStep);
     await expect
       .poll(
         async () => {
@@ -776,7 +794,10 @@ async function killAtDatabaseWrite(input: {
         },
         { timeout: 60_000, interval: 25 },
       )
-      .toBeGreaterThan(0);
+      .toBeGreaterThan(0)
+      .catch((cause: unknown) => {
+        throw new Error(driver?.output(), { cause });
+      });
     driver.child.kill("SIGKILL");
     await driver.exited;
   } finally {
@@ -1458,6 +1479,80 @@ describe("Consensus prompt owners through the production graph driver", () => {
       ),
     ).toHaveLength(2);
   }, 180_000);
+  it("IT-RPW-11 IT-EDGE-RPW-07 a crash after verification preserves the first round before the next draft", async () => {
+    const { runId } = await seedConsensusFlow(consensusPrompt("disagree"), {
+      mode: "iterate",
+      max: 2,
+    });
+    await drive(runId);
+    const events = await settledDraftEvents(runId, "Done", undefined, 1);
+    const resumed: string[] = [];
+    const consumer = buildOrchestratorResumeConsumer({
+      db: database.db,
+      resumeFlow: (id, options) => {
+        if (id === runId && options.consensusResume)
+          resumed.push(options.consensusResume.targetStepId);
+      },
+    });
+    await consumer.handle(events);
+    expect(resumed).toEqual(["decide"]);
+
+    // Stop the real driver after both verdicts commit but before any round-two Run can commit.
+    await killAtDatabaseWrite({
+      table: "runs",
+      event: "INSERT",
+      resumeStep: resumed[0],
+      predicate: `NEW.parent_run_id = '${runId}' AND NEW.trigger_payload->>'round' = '2'`,
+      runId,
+    });
+    const firstVerdicts = async () =>
+      database.db
+        .select()
+        .from(consensusRoundVerdicts)
+        .where(
+          and(
+            eq(consensusRoundVerdicts.runId, runId),
+            eq(consensusRoundVerdicts.round, 1),
+          ),
+        )
+        .orderBy(consensusRoundVerdicts.id);
+    const verifierPrompts = async () =>
+      database.db
+        .select({
+          id: executionCommands.id,
+          assignment: executionCommands.executionAssignmentId,
+          state: executionCommands.applicationState,
+        })
+        .from(executionCommands)
+        .where(
+          and(
+            eq(executionCommands.runId, runId),
+            eq(executionCommands.kind, "session.prompt"),
+            sql`${executionCommands.ownerRef}->>'variant' = 'consensus_verifier'`,
+          ),
+        )
+        .orderBy(executionCommands.id);
+    const before = await firstVerdicts();
+    const prompts = await verifierPrompts();
+    expect(before).toHaveLength(2);
+    expect(prompts.map(({ state }) => state)).toEqual(["applied", "applied"]);
+    expect(await childRuns(runId)).toHaveLength(2);
+    await database.pool.query(
+      "UPDATE runs SET flow_driver_lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1",
+      [runId],
+    );
+    await drive(runId);
+    await settledDraftEvents(runId, "Done", before[0].nodeAttemptId, 2);
+    expect(await childRuns(runId)).toHaveLength(4);
+    expect(await firstVerdicts()).toEqual(before);
+    expect(await verifierPrompts()).toEqual(prompts);
+    await settleDraftsAndResume(runId, "Done", before[0].nodeAttemptId, 2);
+    await awaitConsensusOutcome(runId, "NeedsInput");
+    expect(await verifierPrompts()).toHaveLength(4);
+    expect(await firstVerdicts()).toEqual(before);
+    expect(await childRuns(runId)).toHaveLength(4);
+  }, 240_000);
+
   it("P0-5: delayed verifier application keeps the node live until owner recovery", async () => {
     const seeded = await seedConsensusFlow(consensusPrompt("agree"));
 

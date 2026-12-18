@@ -82,6 +82,7 @@ import {
   recordRunMemoryAuthoringDelivery,
 } from "@/lib/memory-authoring/run-context";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import {
   assertMemorySessionSources,
@@ -2065,6 +2066,10 @@ async function runNewSession(
 > {
   const startedAt = Date.now();
   const { client } = execution;
+  const recipientRunner = {
+    adapter: ctx.runner?.adapter ?? ctx.executor.agent,
+    model: ctx.runner?.model ?? ctx.executor.model,
+  };
   let session: (CreateSessionResult & { hostSessionId: HostSessionId }) | null =
     null;
   let consumer: EventConsumer | null = null;
@@ -2072,6 +2077,8 @@ async function runNewSession(
   let fenced = false;
   let continuationPending = false;
   let nodeCompletion: StepResult | null = null;
+  let appliedCommandId: string | null = null;
+  let returningNodeCompletion = false;
 
   try {
     const prepareCreatePayload = async (): Promise<
@@ -2155,9 +2162,12 @@ async function runNewSession(
         }
         const questionVersion = nodeQuestion
           ? await (await import("@/lib/services/structured-ask-media"))
-              .readMediaQuestionVersion(ctx.db ?? getDb(), client.assignment.id, {
-                adapter: ctx.runner?.adapter ?? ctx.executor.agent, model: ctx.executor.model,
-              })
+              .readMediaQuestionVersion(
+                ctx.db ?? getDb(),
+                client.assignment.id,
+                recipientRunner,
+                { domain: "flow" },
+              )
           : undefined;
         sessionCapabilities.mcpServers = [
           ...(sessionCapabilities.mcpServers ?? []),
@@ -2262,10 +2272,10 @@ async function runNewSession(
         ctx.signal,
       );
       const mediaRecipient = promptOwner.variant === "node" && promptOwner.promptOrdinal > 0 && ctx.nodeAttemptId
-        ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, promptOrdinal: promptOwner.promptOrdinal }
+        ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, runner: recipientRunner, promptOrdinal: promptOwner.promptOrdinal }
         : null;
       const packageRecipient = ctx.formAnswerBindings?.length && ctx.nodeAttemptId
-        ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, bindings: ctx.formAnswerBindings }
+        ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, runner: recipientRunner, bindings: ctx.formAnswerBindings }
         : null;
       const mediaDelivery = mediaRecipient || packageRecipient ? await import("@/lib/services/flow-question-media-delivery") : null;
       const answerMedia = mediaRecipient && mediaDelivery
@@ -2385,6 +2395,7 @@ async function runNewSession(
               ...(ctx.signal ? [ctx.signal] : []),
             ]),
           );
+          appliedCommandId = handle.commandId;
           if (consumer.failureSignal.aborted)
             throw new FlowPromptContinuationPending(
               handle.commandId,
@@ -2623,6 +2634,8 @@ async function runNewSession(
       );
     }
 
+    returningNodeCompletion = nodeCompletion !== null;
+
     return {
       ...nodeCompletion,
       ok,
@@ -2717,14 +2730,40 @@ async function runNewSession(
     throw err;
   } finally {
     if (session && !fenced && !continuationPending) {
-      await client
-        .deleteSession(session.hostSessionId)
-        .catch((err) =>
+      const isHostOwnedWorkspace =
+        !ctx.worktreePath ||
+        client.host?.kind === "outbound" ||
+        (client.host?.capabilities != null &&
+          usesHostWorkspacePreparation(client.host));
+      const requireConfirmedTeardown =
+        returningNodeCompletion && isHostOwnedWorkspace;
+
+      try {
+        await client.deleteSession(session.hostSessionId);
+      } catch (err) {
+        if (
+          requireConfirmedTeardown &&
+          !isFencedError(err) &&
+          !isFlowDriverClaimLost(err)
+        ) {
           log.warn(
-            { err: (err as Error).message, sessionId: session?.sessionId },
-            "deleteSession failed (non-fatal)",
-          ),
+            {
+              err: err instanceof Error ? err.message : String(err),
+              sessionId: session.sessionId,
+              commandId: appliedCommandId,
+            },
+            "deleteSession failed after applied host-owned prompt — yielding to continuation",
+          );
+          throw new FlowPromptContinuationPending(appliedCommandId, err);
+        }
+        log.warn(
+          {
+            err: err instanceof Error ? err.message : String(err),
+            sessionId: session.sessionId,
+          },
+          "deleteSession failed (non-fatal)",
         );
+      }
     }
   }
 }

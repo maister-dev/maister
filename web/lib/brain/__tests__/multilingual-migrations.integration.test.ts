@@ -591,8 +591,8 @@ describe("populated multilingual and ambient migration upgrade", () => {
       );
       await client.query(
         `INSERT INTO brain_record_revisions
-         (record_id, revision, assertion, title, kind, basis, content_sha256, attribution, freshness, provenance)
-         VALUES ($1, 1, $2, 'Direct Procedure', 'procedure', 'observed', $3, $4::jsonb, $5::jsonb, 'human_direct')`,
+         (record_id, revision, assertion, title, kind, basis, content_sha256, attribution, freshness, provenance, tags)
+         VALUES ($1, 1, $2, 'Direct Procedure', 'procedure', 'observed', $3, $4::jsonb, $5::jsonb, 'human_direct', '[]'::jsonb)`,
         [
           recordId,
           content,
@@ -649,8 +649,8 @@ describe("populated multilingual and ambient migration upgrade", () => {
       );
       await client.query(
         `INSERT INTO brain_record_revisions
-         (record_id, revision, assertion, title, kind, basis, content_sha256, attribution, freshness, provenance)
-         VALUES ($1, 1, $2, 'Cascade Record', 'state_fact', 'observed', $3, '{}'::jsonb, '{}'::jsonb, 'human_direct')`,
+         (record_id, revision, assertion, title, kind, basis, content_sha256, attribution, freshness, provenance, tags)
+         VALUES ($1, 1, $2, 'Cascade Record', 'state_fact', 'observed', $3, '{}'::jsonb, '{}'::jsonb, 'human_direct', '[]'::jsonb)`,
         [projRecordId, content, sha256Hex(content)],
       );
       await client.query("COMMIT");

@@ -16,6 +16,7 @@ import {
   connectorDirectory,
   browserPresentationShape,
   readConnectorLeaseStatus,
+  localClaimsCount,
   readLocalSlotClaims,
   readConnectorState,
   saveConnectorState,
@@ -89,7 +90,7 @@ export async function runConnectorCommand(args: string[]): Promise<void> {
   if (command === "stop-evidence" && options.length === 0) {
     const state = await readConnectorState(directory);
     const hostId = state.enrollment?.credential?.hostId;
-    const held = hostId ? (await readLocalSlotClaims(directory, hostId)).held.length : 0;
+    const held = hostId ? localClaimsCount(await readLocalSlotClaims(directory, hostId)) : 0;
     const quiescence = state.paused && held === 0 ? await confirmWorkloadQuiescence() : null;
     output({
       paused: state.paused,

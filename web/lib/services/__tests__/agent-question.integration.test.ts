@@ -13,6 +13,7 @@ import { buildCompiledMcp, connectCompiledMcp } from "../../../../mcp/test-suppo
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { operationalContractFixture } from "@/test-support/operational-agent";
+import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { finalizeAgentRun } from "@/lib/agents/launch";
 import {
   cancelOpenAgentQuestionsForTask,
@@ -131,6 +132,7 @@ async function seed(options: { agentId?: string } = {}): Promise<Seed> {
     runId,
     sessionName: "default",
     acpSessionId,
+    runnerSnapshot: testRunnerSnapshot("claude-code", "claude"),
   });
 
   return { projectId, taskId, runId, agentId, acpSessionId };
@@ -216,6 +218,7 @@ async function createSiblingQuestion(seed: Seed, question: string) {
     runId,
     sessionName: "default",
     acpSessionId,
+    runnerSnapshot: testRunnerSnapshot("claude-code", "claude"),
   });
 
   return await activateQuestion({ ...seed, runId, acpSessionId }, question);
@@ -1198,7 +1201,17 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     const { hosts, hostId } = await fakeExecutionHosts(db, { fake, runId: seeded.runId });
     const [host] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
     await db.update(schema.executionHosts).set({
-      capabilities: { ...host.capabilities, structuredAskMediaVersion: 2 },
+      capabilities: {
+        ...host.capabilities,
+        structuredAskMediaVersion: 2,
+        structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+        capabilityEvidence: {
+          evidenceVersion: 1,
+          sourceMode: "direct",
+          bootId: host.lastBootId ?? "fake-boot",
+          observedAt: new Date().toISOString(),
+        },
+      },
     }).where(eq(schema.executionHosts.id, hostId));
     vi.stubEnv("MAISTER_R3_TASK_FILE_QUESTIONS", "1");
     try {

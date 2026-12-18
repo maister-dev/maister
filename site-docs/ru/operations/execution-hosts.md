@@ -27,7 +27,7 @@ description: "Настройте назначенный супервизор, е
 - повторную доставку сохранённых событий после разрыва связи или перезапуска;
 - доступ к рабочим данным исполнения через непрозрачные ссылки на объекты.
 
-## Подключение хоста выполнения
+## Подключение хоста исполнения
 
 1. [Проверьте и установите CLI](#установка-проверенного-cli) для своей ОС и архитектуры. Для авторизации в браузере нужны совместимые версии Web и CLI. Администратор инстанса включает **Регистрация личных хостов** в разделе **Настройки → Хосты выполнения**. После этого активные участники и администраторы могут подключать личные компьютеры без отдельных приглашений.
 2. Откройте терминал на компьютере и выполните команду с HTTPS-адресом вашего инстанса MAIster.
@@ -205,7 +205,23 @@ Get-Content -LiteralPath $invitationFile -Raw |
 восстановления и соберите диагностику по руководству
 [Диагностика проблем](/ru/operations/troubleshooting).
 
+До начала обновления сохраните каталог состояния каждого супервизора целиком, включая журнал записи, а также данные для подключения коннектора. Сделайте это вместе с общей резервной копией. **После обновления состояния прежние версии супервизора не смогут его открыть.**
+
+1. Дождитесь завершения активной работы и остановите все прежние процессы Web, которые записывают данные.
+2. Примените все миграции из нового выпуска командой `pnpm --filter maister-web db:migrate`. Завершите [обновление Web](/ru/operations/deployment) на всех репликах до приёма новой работы.
+3. Обновляйте службу выполнения и коннектор каждого хоста вместе. Проверьте подключение и готовность проекта.
+
+Старые рабочие копии без сохранённого идентификатора корневого каталога поддерживают текст и загруженные объекты исполнения. Для ссылок `file_path` завершите работу, освободите прежнюю рабочую копию и создайте новую. Хосты без поддержки передачи по частям отклоняют запросы свыше 8 МиБ и неподдерживаемые удалённые ссылки на файлы. Текущие запуски продолжают выполняться.
+
+## Проект с исходящим подключением хоста
+
+[Подключите репозиторий](/ru/guides/register-a-project) на хосте с доступом к Git. Веб-службе не нужно монтировать его файлы. Проверьте разрешение проекта, подтверждение источника на хосте и готовность исполнителя. Даже подключённому хосту может не хватать нужной операции или инструмента.
+
+Выберите подходящий хост или автоматическое назначение. Если выбранный хост недоступен, закреплённый запуск ожидает его. При обрыве связи сохраните состояние хоста и рабочую копию. Восстановите подключение исходного хоста и проверьте результат операции перед повтором. При переключении между WebSocket и опросом по HTTPS хост текущего запуска сохраняется.
+
 ## Назначение запуска удалённому супервизору
+
+Следующие настройки относятся к супервизору с прямым подключением.
 
 1. Задайте каждому супервизору постоянный `MAISTER_EXECUTION_HOST_KEY` и
    отдельный каталог постоянного состояния. Сверьте ключ через `GET /health`.
@@ -285,6 +301,81 @@ Antigravity CLI (`agy`) пока не поддерживает изоляцию 
 а второй использует выделенные ключи API для отдельного проектного контура.
 Убедитесь, что для каждого профиля раннера, который запускается на хосте, там
 установлен нужный бинарный файл и настроена авторизация.
+
+## Передача файлов и возможности Structured Ask
+
+Подключённые супервизоры передают объекты исполнения и вложения Черновых запусков до 25 МиБ частями до 8 МиБ через WSS и HTTPS long polling. Команды управления, проверка связи и отмена доступны во время загрузки.
+
+Если перед веб-службой работает nginx, настройте оба маршрута передачи с лимитом `8m` и отключённой буферизацией. В конфигурации `deploy/maister-web.nginx.conf` лимит `101m` действует только для запуска Чернового запуска и отправки сообщения с вложениями. Сохраните стандартные ограничения для остальных маршрутов `/api/scratch-runs/*`.
+
+```nginx
+location ^~ /api/execution-host/v1/transfers/ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 20s;
+    client_body_timeout 15s;
+    client_max_body_size 8m;
+}
+
+location ^~ /api/execution-host/v1/project-transfers/ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 20s;
+    client_body_timeout 15s;
+    client_max_body_size 8m;
+}
+
+location = /api/scratch-runs {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    client_max_body_size 101m;
+}
+
+location ~ ^/api/scratch-runs/[^/]+/messages$ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    client_max_body_size 101m;
+}
+```
+
+Чтобы разрешить ответы с файлами в AI Structured Ask, задайте в службе выполнения (workload) переменную `MAISTER_STRUCTURED_ASK_FILE_RUNNERS`. Перечислите через запятую от 1 до 20 уникальных пар `adapter:model`. Оставьте коннектор без этой переменной.
+
+- В Linux и macOS запишите значение в `/etc/maister-supervisor/workload.env`.
+- В Windows задайте переменную в окружении службы `MAIsterWorkload`. Настройки интерактивного сеанса PowerShell на службу не влияют.
+
+Выполните `maister-supervisor service stop`, затем `maister-supervisor start --web https://maister.example.com` со своим адресом Web. В macOS при запуске обновляется конфигурация launchd. При ошибке в списке супервизор записывает предупреждение и отключает ответы с файлами. На совместимых хостах обычные загрузки в Черновых запусках, публикация артефактов и привязки ответов форм для CLI/check доступны и без этой настройки.
 
 ## Подготовка выбранных серверов MCP
 

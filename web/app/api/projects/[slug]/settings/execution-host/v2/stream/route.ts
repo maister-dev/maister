@@ -3,6 +3,7 @@ import type { ProjectBindingRouteContext } from "../authority";
 import { setTimeout as delay } from "node:timers/promises";
 import pino from "pino";
 
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { privateErrorResponse } from "@/lib/api/private-json";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
@@ -21,7 +22,7 @@ export async function GET(request: Request, { params }: ProjectBindingRouteConte
     const readRevision = async () => (await getProjectBindingSettings(db, scope, request.url)).body.viewRevision;
     const initial = await readRevision();
     const close = new AbortController();
-    const signal = AbortSignal.any([request.signal, close.signal]);
+    const signal = streamAbortSignal(request.signal, close.signal);
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         const emit = (data: object) => controller.enqueue(encoder.encode(sseFrame({ data })));

@@ -5,7 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -23,6 +23,7 @@ import { createExecutionHosts } from "@/lib/execution-host/client";
 import { ensureAdditionalExecutionDataPlane } from "@/lib/execution-host/event-plane";
 import { assertCurrentSessionBinding } from "@/lib/execution-host/session-binding";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
+import { buildEnvelope } from "@/lib/execution-host/ledger";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { listCommandsForRun } from "@/lib/execution-host/commands";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
@@ -66,7 +67,6 @@ let sup: RealSupervisor;
 let restoreUrl: () => void = () => {};
 let hosts: ExecutionHosts;
 let project: { id: string; slug: string; repoPath: string };
-let hostId: string;
 
 vi.mock("@/lib/db/client", async (load) => ({
   ...(await load<typeof import("@/lib/db/client")>()),
@@ -300,7 +300,7 @@ describe("bound client over the real wire", () => {
     const runId = await seedFlowRun("d1");
     const client = await hosts.forRun(runId, { reason: "launch" });
 
-    hostId = client.host.id;
+    const hostId = client.host.id;
 
     const created = await client.createSession(CREATE_PAYLOAD);
     const sessions = await hosts.local().listSessions();
@@ -407,12 +407,11 @@ describe("bound client over the real wire", () => {
     expect(rows.every((r) => r.executionHostId === hostId)).toBe(true);
   }, 120_000);
 
-  it("D2: a second epoch fences the first assignment's command on the wire → row fenced + CONFLICT", async () => {
+  it("D2 IT-EDGE-RPC-02 fences the first assignment locally and rejects an already dispatched command on the wire", async () => {
     const runId = await seedFlowRun("d2");
-    const first = await db.transaction((tx) =>
-      mintAssignment(tx as unknown as Db, { runId, hostId, reason: "launch" }),
-    );
-    const clientOne = await hosts.forAssignment(first);
+    const clientOne = await hosts.forRun(runId, { reason: "launch" });
+    const first = clientOne.assignment;
+    const hostId = clientOne.host.id;
     const createdOne = await clientOne.createSession(CREATE_PAYLOAD);
 
     const second = await db.transaction((tx) =>
@@ -425,10 +424,27 @@ describe("bound client over the real wire", () => {
     // Any epoch-2 command advances the host's fence for the run.
     await clientTwo.createSession({ ...CREATE_PAYLOAD, sessionName: "epoch2" });
 
-    // clientOne still holds its `active` snapshot → passes local admission →
-    // the HOST refuses the stale epoch.
     await expect(
       clientOne.checkpoint(createdOne.hostSessionId),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "assignment_fenced", local: true },
+    });
+
+    // Independently exercise the supervisor's fence for an in-flight command.
+    await expect(
+      defaultTransport().checkpointSession(
+        createdOne.hostSessionId,
+        buildEnvelope({
+          commandId: randomUUID(),
+          kind: "session.checkpoint",
+          hostKey: clientOne.host.hostKey,
+          assignmentId: first.id,
+          assignmentEpoch: first.epoch,
+          runId,
+          payload: {},
+        }),
+      ),
     ).rejects.toSatisfy(
       (err: unknown) =>
         isMaisterError(err) &&
@@ -442,7 +458,8 @@ describe("bound client over the real wire", () => {
     );
 
     expect(fenced).toHaveLength(1);
-    expect(fenced[0].state).toBe("fenced");
+    expect(fenced[0]).toMatchObject({ state: "fenced", attempts: 0 });
+    expect(await defaultTransport().getCommandReceipt(fenced[0].id)).toBeNull();
     expect(fenced[0].assignmentEpoch).toBe(first.epoch);
   }, 120_000);
 
@@ -822,14 +839,19 @@ describe("bound client over the real wire", () => {
     const client = await hosts.forRun(runId, { reason: "launch" });
     const objectId = randomUUID();
     const bytes = new TextEncoder().encode("host-owned object");
+    const reservedName = scratchUploadLogicalName({
+      scope: `message:${randomUUID()}`,
+      fileName: "result with spaces.txt",
+    });
+    await expect(publishRuntimeObject({
+      client, objectId, kind: "generated_artifact", logicalName: reservedName,
+      mimeType: "text/plain", retentionClass: "run", bytes,
+    })).rejects.toMatchObject({ details: { reason: "runtime_object_logical_name_reserved" } });
     const published = await publishRuntimeObject({
       client,
       objectId,
       kind: "generated_artifact",
-      logicalName: scratchUploadLogicalName({
-        scope: `message:${randomUUID()}`,
-        fileName: "result with spaces.txt",
-      }),
+      logicalName: "flow-upload-fixture.bin",
       mimeType: "text/plain",
       retentionClass: "run",
       bytes,
@@ -918,4 +940,59 @@ describe("bound client over the real wire", () => {
       sha256: published.metadata.sha256,
     });
   }, 120_000);
+
+  it("C9: flow runs cannot reserve or publish the scratch-upload- prefix even with allowScratchUploadPrefix", async () => {
+    const runId = await seedRun(testDatabase.db, {
+      projectId: project.id,
+      runKind: "flow",
+      status: "Running",
+    });
+    const client = await hosts.forRun(runId, { reason: "launch" });
+    const bytes = new TextEncoder().encode("denied-scratch-prefix");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const logicalName = scratchUploadLogicalName({
+      scope: `message:${randomUUID()}`,
+      fileName: "spoofed.txt",
+    });
+    const refusal = {
+      code: "PRECONDITION",
+      details: { reason: "runtime_object_logical_name_reserved" },
+    };
+
+    await expect(
+      client.reserveRuntimeObject(
+        {
+          objectId: randomUUID(),
+          kind: "attachment",
+          logicalName,
+          mimeType: "text/plain",
+          sizeBytes: bytes.byteLength,
+          sha256,
+          generation: 1,
+          retentionClass: "run",
+        },
+        { allowScratchUploadPrefix: true },
+      ),
+    ).rejects.toMatchObject(refusal);
+
+    await expect(
+      publishRuntimeObject({
+        client,
+        objectId: randomUUID(),
+        kind: "generated_artifact",
+        logicalName,
+        mimeType: "text/plain",
+        retentionClass: "run",
+        bytes,
+        allowScratchUploadPrefix: true,
+      }),
+    ).rejects.toMatchObject(refusal);
+
+    const rows = await testDatabase.pool.query(
+      "select id from execution_runtime_objects where run_id = $1",
+      [runId],
+    );
+
+    expect(rows.rows).toEqual([]);
+  }, 60_000);
 });

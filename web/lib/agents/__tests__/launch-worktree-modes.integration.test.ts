@@ -926,13 +926,24 @@ describe("Addressed agent preparation", () => {
     resetResolverForTests();
 
     try {
-      const result = await launchAgentRun({
+      const launch = () => launchAgentRun({
         agentId: ids.worker,
         projectId,
         launchMode: "manual",
         trigger: { source: "manual" },
         db,
       });
+      await expect(launch()).rejects.toMatchObject({
+        details: { reason: "host_setup_unverified" },
+      });
+      // These two Markdown-only skill bundles have no setup command. A previous
+      // "done" on another store must never be accepted as proof on this host.
+      await pool.query(
+        `UPDATE capability_imports SET setup_status = 'not_required'
+         WHERE project_id = $1 AND capability_ref_id IN ('own-bundle', 'other-bundle')`,
+        [projectId],
+      );
+      const result = await launch();
       if ("deduped" in result) throw new Error("unexpected dedup");
       const ownership = await pool.query(
         `SELECT workspace.ownership_kind, workspace.worktree_path, command.state,

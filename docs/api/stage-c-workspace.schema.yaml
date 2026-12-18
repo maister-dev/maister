@@ -43,6 +43,20 @@ x-operations:
     status: 202
     result: MaterializedInputs
     replay: sameCommand
+  stageCStopPreparation:
+    method: POST
+    path: /v1/workspaces/prepare/stop
+    request: StageCPrepareRequest
+    response: CommandAccepted
+    status: 202
+    replay: sameCommand
+  stageCStopMaterialization:
+    method: POST
+    path: /v1/workspaces/{id}/materialization/stop
+    request: StageCMaterializeRequest
+    response: CommandAccepted
+    status: 202
+    replay: sameCommand
   stageCRunWorkload:
     method: POST
     path: /v1/workspaces/{id}/commands
@@ -69,6 +83,7 @@ x-operations:
       status: 200
     }
   stageCGetWorkspaceRepositoryFiles: { method: GET, path: "/v1/workspaces/{id}/repository-files", request: ReviewFingerprintQuery, response: WorkspaceRepositoryFiles, status: 200 }
+  stageCGetWorkspaceMediaObject: { method: GET, path: "/v1/workspaces/{id}/media-object", request: WorkspaceMediaQuery, response: WorkspaceMediaEvidence, status: 200 }
   stageCGetWorkspaceChangePreview: { method: GET, path: "/v1/workspaces/{id}/change-preview", request: ChangePreviewQuery, response: ChangePreview, status: 200 }
   stageCGetWorkspaceDiff: { method: GET, path: "/v1/workspaces/{id}/diff", request: DiffQuery, response: ObjectReference, status: 200 }
   stageCGetWorkspaceChangeSummary: { method: GET, path: "/v1/workspaces/{id}/change-summary", request: WorkspaceChangeSummaryQuery, response: WorkspaceChangeSummary, status: 200 }
@@ -347,6 +362,7 @@ definitions:
           enum: [ 1 ]
         minItems: 1
         maxItems: 1
+      workspaceGitRecovery: { type: integer, enum: [1], description: "Supports claim-bound workspace.git.recovery.v1 on the addressed host." }
       workspaceSyncResolver:
         type: integer
         enum: [1]
@@ -365,10 +381,15 @@ definitions:
       generation: *a1
       base: { $ref: "#/definitions/GitObjectId" }
       checkpointId: { type: string, format: uuid }
-      fingerprint: { const: review }
+      fingerprint: { enum: [review, restart, current] }
     not: { required: [base, checkpointId] }
-    dependencies:
-      fingerprint: [base]
+    allOf:
+      - if: { required: [fingerprint], properties: { fingerprint: {const: review} } }
+        then: { required: [base] }
+      - if: { required: [fingerprint], properties: { fingerprint: {const: restart} } }
+        then: { required: [checkpointId] }
+      - if: { required: [fingerprint], properties: { fingerprint: {const: current} } }
+        then: { not: { anyOf: [{required: [base]}, {required: [checkpointId]}] } }
   WorkspaceChangeSummary:
     type: object
     additionalProperties: false
@@ -381,6 +402,15 @@ definitions:
       checkpointId: { type: string, format: uuid }
       sha256: { $ref: "#/definitions/Digest" }
       files: { $ref: "#/definitions/WorkspaceGitReview/properties/files" }
+      restart:
+        type: object
+        additionalProperties: false
+        required: [checkpointHead, head, tree, indexDigest]
+        properties:
+          checkpointHead: { $ref: "#/definitions/GitObjectId" }
+          head: { $ref: "#/definitions/GitObjectId" }
+          tree: { $ref: "#/definitions/GitObjectId" }
+          indexDigest: { $ref: "#/definitions/Digest" }
   ReviewFingerprintQuery:
     type: object
     additionalProperties: false
@@ -407,6 +437,25 @@ definitions:
         type: array
         maxItems: 100000
         items: { type: string, minLength: 1, maxLength: 4096 }
+  WorkspaceMediaQuery:
+    type: object
+    additionalProperties: false
+    required: [generation, base, sourceWitness, path, side]
+    properties:
+      generation: { $ref: "#/definitions/Positive" }
+      base: { $ref: "#/definitions/GitObjectId" }
+      sourceWitness: { $ref: "#/definitions/Digest" }
+      path: { type: string, minLength: 1, maxLength: 4096 }
+      side: { enum: [base, worktree] }
+  WorkspaceMediaEvidence:
+    type: object
+    additionalProperties: false
+    required: [generation, baseCommit, sourceWitness, object]
+    properties:
+      generation: { $ref: "#/definitions/Positive" }
+      baseCommit: { $ref: "#/definitions/GitObjectId" }
+      sourceWitness: { $ref: "#/definitions/Digest" }
+      object: { $ref: "#/definitions/InputObject" }
   ChangePreviewQuery:
     type: object
     additionalProperties: false
@@ -414,13 +463,17 @@ definitions:
     properties:
       generation: { $ref: "#/definitions/Positive" }
       base: { $ref: "#/definitions/GitObjectId" }
-      mode: { enum: [changes, diff, file] }
+      mode: { enum: [changes, diff, file, literal] }
+      includeIndexWitness: { type: boolean }
       path: { type: string, minLength: 1, maxLength: 4096 }
       sourceWitness: { $ref: "#/definitions/Digest" }
       cursor: { type: string, minLength: 1, maxLength: 2048 }
       limit: { type: integer, minimum: 1, maximum: 50 }
-    if: { properties: { mode: { const: file } } }
-    then: { required: [path, sourceWitness] }
+    allOf:
+      - if: { properties: { mode: { enum: [file, literal] } } }
+        then: { required: [path, sourceWitness] }
+      - if: { anyOf: [{ properties: { mode: { enum: [diff, file, literal] } } }, { required: [path] }] }
+        then: { properties: { cursor: false, limit: false, includeIndexWitness: { const: false } } }
   ChangePreview:
     type: object
     additionalProperties: false
@@ -428,6 +481,7 @@ definitions:
     properties:
       workspaceId: { type: string, pattern: "^ws_[a-f0-9]{32}$" }
       sourceWitness: { $ref: "#/definitions/Digest" }
+      indexWitness: { $ref: "#/definitions/Digest" }
       nextCursor: { type: [string, "null"] }
       items: { type: array, maxItems: 50, items: { $ref: "#/definitions/ExternalChangeEntry" } }
       entry: { $ref: "#/definitions/ExternalChangeEntry" }
@@ -444,7 +498,7 @@ definitions:
       - required: [items, nextCursor]
         not: { anyOf: [{ required: [preview] }, { required: [entry] }] }
       - required: [preview]
-        not: { anyOf: [{ required: [items] }, { required: [nextCursor] }] }
+        not: { anyOf: [{ required: [items] }, { required: [nextCursor] }, { required: [indexWitness] }] }
   ExternalChangeEntry:
     type: object
     additionalProperties: false
@@ -656,13 +710,20 @@ definitions:
       declarationId: *a3
       inputGeneration: *a1
       inputDigest: *a6
+      artifactKeys:
+        description: Ordered SHA-256 digests of the canonical JSON pair [id, path] from the sealed CLI or check declaration. Requires workspace.artifacts.v1.
+        type: array
+        uniqueItems: true
+        minItems: 1
+        maxItems: 13
+        items: *a6
       templateContext:
         description: Optional assignment-bound context for a templated CLI or check. Its sealed JSON records version 1, declarationId and values without env. The host resolves the template from its retained declaration using its own permitted environment.
         allOf:
           - { $ref: "#/definitions/InputObject" }
           - properties: { objectId: { format: uuid } }
       answerFiles:
-        description: Verified same-assignment attachments for aliases declared by the selected CLI or check. The host exports read-only paths under MAISTER_ANSWER_<alias>.
+        description: Verified same-assignment attachments for distinct aliases declared by the selected CLI or check. Outbound delivery requires workspace.workload.answer-files.v1. The host exports read-only paths under MAISTER_ANSWER_<alias>.
         type: array
         minItems: 1
         maxItems: 8
@@ -693,6 +754,18 @@ definitions:
         flowAssets:
           const: true
           description: For CLI and check actions, verify the sealed flow/ files and export the path to their command-local copy as MAISTER_FLOW_DIR.
+        artifacts:
+          description: Private attempt files relative to the directory of MAISTER_OUTPUT_FILE. Use distinct IDs, literal public paths and no links. Each file is limited to 25 MiB.
+          type: array
+          minItems: 1
+          maxItems: 13
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, path]
+            properties:
+              id: { type: string, minLength: 1 }
+              path: { type: string, minLength: 1, maxLength: 4096 }
         answerAliases:
           type: array
           minItems: 1
@@ -705,13 +778,59 @@ definitions:
     required: [ generation ]
     properties:
       generation: *a1
+  Recovery:
+    type: object
+    additionalProperties: false
+    required: [variant, action, actorId, claimId, fence, runId, assignmentId, assignmentEpoch, hostId, storeId, checkpointId, expectedTree]
+    properties:
+      variant: {"const":"workspace.git.recovery.v1"}
+      action: {"enum":["restart","gate_chat_rollback","gate_chat_baseline","dirty_resolution"]}
+      actorId: {"$ref":"#/definitions/OpaqueId"}
+      claimId: {"$ref":"#/definitions/OpaqueId"}
+      fence: {"$ref":"#/definitions/Positive"}
+      runId: {"$ref":"#/definitions/OpaqueId"}
+      assignmentId: {"$ref":"#/definitions/Uuid"}
+      assignmentEpoch: {"$ref":"#/definitions/Positive"}
+      hostId: {"$ref":"#/definitions/OpaqueId"}
+      storeId: {"$ref":"#/definitions/OpaqueId"}
+      checkpointId: {"$ref":"#/definitions/Uuid"}
+      expectedTree: {"$ref":"#/definitions/GitObjectId"}
+      choice: { enum: [commit, discard, proceed] }
+      expectedHead: { $ref: "#/definitions/GitObjectId" }
+      indexDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+    if: { required: [action], properties: { action: { const: dirty_resolution } } }
+    then: { required: [choice, expectedHead, indexDigest] }
+    else:
+      not: { required: [choice] }
+      if: { properties: { action: { const: gate_chat_baseline } } }
+      then: { required: [expectedHead, indexDigest] }
+      else:
+        not:
+          anyOf:
+            - { required: [expectedHead] }
+            - { required: [indexDigest] }
+  CheckpointPayload:
+    type: object
+    additionalProperties: false
+    required: [ generation ]
+    properties:
+      generation: *a1
+      recovery:
+        allOf:
+          - { $ref: "#/definitions/Recovery" }
+          - properties: { action: { enum: [gate_chat_baseline, dirty_resolution] } }
   RestorePayload:
+    not: { required: [ policy, recovery ] }
     type: object
     additionalProperties: false
     required: [ generation, checkpointId ]
     properties:
       generation: *a1
       checkpointId: *a2
+      recovery:
+        allOf:
+          - { $ref: "#/definitions/Recovery" }
+          - properties: { action: { enum: [ restart, gate_chat_rollback ] } }
       policy: { const: fresh-attempt, description: Reset to the checkpoint parent and clean unignored work. Omit to rewind to the captured tree. }
   CheckoutExpectation:
     type: object
@@ -736,12 +855,15 @@ definitions:
   PublicationTarget:
     type: object
     additionalProperties: false
-    required: [generation, remoteId, targetRef, priorTarget]
+    required: [generation, remoteId, targetRef, priorTarget, workspaceHead, reviewDigest, observationRevision]
     properties:
       generation: *a1
       remoteId: *a3
       targetRef: { $ref: "#/definitions/GitRef" }
       priorTarget: *a7
+      workspaceHead: *a4
+      reviewDigest: &reviewObservationDigest { type: string, pattern: "^[a-f0-9]{64}$" }
+      observationRevision: *reviewObservationDigest
   WorkspacePullRequestQuery:
     type: object
     additionalProperties: false
@@ -755,7 +877,7 @@ definitions:
   WorkspacePullRequestStatus:
     type: object
     additionalProperties: false
-    required: [generation, remoteId, number, url, baseRef, state, prHead, workspaceHead]
+    required: [generation, remoteId, number, url, baseRef, state, prHead, workspaceHead, reviewDigest, observationRevision]
     properties:
       generation: *a1
       remoteId: *a3
@@ -764,7 +886,12 @@ definitions:
       baseRef: { $ref: "#/definitions/GitRef" }
       state: { enum: [open, closed, merged] }
       prHead: *a4
+      hasConflicts: { type: [boolean, "null"] }
+      mergedAt: { type: [string, "null"], maxLength: 64 }
+      mergeCommitSha: { anyOf: [*a4, { type: "null" }] }
       workspaceHead: *a4
+      reviewDigest: *reviewObservationDigest
+      observationRevision: *reviewObservationDigest
   SyncPayload:
     type: object
     additionalProperties: false
@@ -813,6 +940,8 @@ definitions:
     properties:
       generation: *a1
       expected: { $ref: "#/definitions/CheckoutExpectation" }
+      reviewDigest: *reviewObservationDigest
+      grantRevision: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
       publication:
         enum: [ push, openPullRequest, promote ]
       integration:
@@ -849,16 +978,19 @@ definitions:
     properties:
       generation: *a1
       disposition:
-        enum: [ retain, archive ]
+        enum: [ archive, clean_verified, empty_verified ]
       quiescenceId: *a3
   ReleasePayload:
     type: object
     additionalProperties: false
-    required: [ generation, dispositionId, quiescenceId ]
+    required: [ generation, dispositionId, quiescenceId, disposition, proof ]
     properties:
       generation: *a1
-      dispositionId: *a3
+      dispositionId: *a2
       quiescenceId: *a3
+      disposition:
+        enum: [ archive, clean_verified, empty_verified ]
+      proof: { $ref: "#/definitions/Digest" }
   CommandAccepted:
     type: object
     additionalProperties: false
@@ -929,6 +1061,7 @@ definitions:
       outputState:
         enum: [ sealed, truncated, unavailable ]
       objects:
+        description: Receipt slots for stdout, stderr, optional structured JSON and up to thirteen sealed files. A file logical name is workload-artifact- followed by the SHA-256 digest of the canonical JSON pair [commandId, artifactKey].
         type: array
         maxItems: 16
         items: { $ref: "#/definitions/InputObject" }
@@ -1050,22 +1183,60 @@ definitions:
   Preserved:
     type: object
     additionalProperties: false
-    required: [ generation, dispositionId, retainedCommit ]
-    properties:
-      generation: *a1
-      dispositionId: *a3
-      retainedCommit:
-        anyOf:
-          - *a4
-          - { type: "null" }
-  Released:
-    type: object
-    additionalProperties: false
-    required: [ handle, generation, dispositionId ]
+    required: [ handle, generation, claimId, fence, quiescenceId, dispositionId, disposition, proof ]
     properties:
       handle: *a5
       generation: *a1
-      dispositionId: *a3
+      claimId: *a2
+      fence: *a1
+      quiescenceId: *a3
+      dispositionId: *a2
+      disposition:
+        enum: [ archive, clean_verified, empty_verified ]
+      proof: { $ref: "#/definitions/Digest" }
+      retainedCommit: *a4
+      retainedRef:
+        type: string
+        minLength: 1
+        maxLength: 512
+        pattern: '^refs/maister/archive/[^\s\x00-\x1f]+$'
+      baseline: *a4
+      empty: { const: true }
+    oneOf:
+      - properties:
+          disposition: { const: archive }
+          baseline: false
+          empty: false
+        required: [ retainedCommit, retainedRef ]
+      - properties:
+          disposition: { const: clean_verified }
+          retainedCommit: false
+          retainedRef: false
+          empty: false
+        required: [ baseline ]
+      - properties:
+          disposition: { const: empty_verified }
+          retainedCommit: false
+          retainedRef: false
+          baseline: false
+        required: [ empty ]
+  Released:
+    type: object
+    additionalProperties: false
+    required: [ handle, generation, claimId, fence, quiescenceId, dispositionId, disposition, proof, removed, gitRegistration ]
+    properties:
+      handle: *a5
+      generation: *a1
+      claimId: *a2
+      fence: *a1
+      quiescenceId: *a3
+      dispositionId: *a2
+      disposition:
+        enum: [ archive, clean_verified, empty_verified ]
+      proof: { $ref: "#/definitions/Digest" }
+      removed: { const: true }
+      gitRegistration:
+        enum: [ removed, never_registered ]
   RefusalDetails:
     type: object
     additionalProperties: false
@@ -1085,6 +1256,8 @@ definitions:
             source_commit_unavailable,
             source_ref_unapproved,
             workspace_rejected,
+            addressed_stop_before_workspace_delivery,
+            restart_checkpoint_ignored_files,
             tool_not_declared,
             command_digest_mismatch,
             retained_disposition_required,
@@ -1294,7 +1467,7 @@ definitions:
             enum: [ workspace.checkpoint ]
           issuedAt: { type: string, minLength: 1, maxLength: 35, format: date-time }
       owner: { $ref: "#/definitions/AssignmentOwner" }
-      payload: { $ref: "#/definitions/ActiveGeneration" }
+      payload: { $ref: "#/definitions/CheckpointPayload" }
   StageCRestoreRequest:
     type: object
     additionalProperties: false

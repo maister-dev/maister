@@ -16,6 +16,7 @@ import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { useWorkbenchStream } from "@/components/runs/run-workbench-stream-provider";
 import { WaitCountdown } from "@/components/runs/wait-countdown";
+import { requestUuid } from "@/lib/scratch-runs/dialog";
 
 type Action = "deliver_signal" | "resolve_now" | "extend" | "cancel";
 type ActionRequest = { body: string; key: string; action: Action };
@@ -72,11 +73,17 @@ export function RunWaitCard({
   waitId: string;
 }) {
   const t = useTranslations("flowWait");
+  const common = useTranslations("common");
   const feedback = useFeedback();
   const stream = useWorkbenchStream();
   const [view, setView] = useState<Inspection | null>(null);
   const [revision, refresh] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [loadedRevision, setLoadedRevision] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [fetchState, setFetchState] = useState<{
+    key: string;
+    failed: boolean;
+  } | null>(null);
   const [loadingDeliveries, setLoadingDeliveries] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcomeError, setOutcomeError] = useState(false);
@@ -88,6 +95,14 @@ export function RunWaitCard({
   const pending = useRef<ActionRequest | null>(null);
   const sending = useRef(false);
   const url = `/api/runs/${encodeURIComponent(runId)}/waits/${encodeURIComponent(waitId)}`;
+  const snapshotKey = `${url}:${revision}:${stream?.mainSummaryTick ?? 0}:${stream?.main.liveness ?? ""}`;
+  const loadingSnapshot = fetchState?.key !== snapshotKey;
+  const refreshFailed = fetchState?.key === snapshotKey && fetchState.failed;
+  const busy =
+    submitting ||
+    loadingSnapshot ||
+    loadedRevision !== revision ||
+    refreshFailed;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -97,14 +112,20 @@ export function RunWaitCard({
         if (!response.ok) throw new Error(t("unavailable"));
         const next: Inspection = await response.json();
 
-        if (!controller.signal.aborted) setView(next);
+        if (!controller.signal.aborted) {
+          setView(next);
+          setLoadedRevision(revision);
+          setFetchState({ key: snapshotKey, failed: false });
+        }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setError(t("unavailable"));
+        if (!controller.signal.aborted) {
+          setFetchState({ key: snapshotKey, failed: true });
+        }
       });
 
     return () => controller.abort();
-  }, [url, revision, stream?.mainSummaryTick, stream?.main.liveness, t]);
+  }, [url, revision, snapshotKey, t]);
 
   const currentAction =
     view?.allowedActions.find((value) => value === action) ?? "";
@@ -139,7 +160,8 @@ export function RunWaitCard({
 
   async function operate(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!view || !currentAction || sending.current || cancelRequest) return;
+    if (!view || !currentAction || busy || sending.current || cancelRequest)
+      return;
 
     const fields = new FormData(event.currentTarget);
     const reason = String(fields.get("reason") ?? "").trim();
@@ -194,7 +216,7 @@ export function RunWaitCard({
     const request =
       pending.current?.body === body
         ? pending.current
-        : { body, key: crypto.randomUUID(), action: currentAction };
+        : { body, key: requestUuid(), action: currentAction };
 
     pending.current = request;
     if (currentAction === "cancel") {
@@ -209,7 +231,7 @@ export function RunWaitCard({
   async function sendAction(request: ActionRequest): Promise<void> {
     if (sending.current) return;
     sending.current = true;
-    setBusy(true);
+    setSubmitting(true);
     setError(null);
 
     function reportError(message: string): void {
@@ -246,13 +268,13 @@ export function RunWaitCard({
       reportError(t("actionFailed"));
     } finally {
       sending.current = false;
-      setBusy(false);
+      setSubmitting(false);
       setCancelRequest(null);
       refresh((value) => value + 1);
     }
   }
 
-  if (!view && !error) return null;
+  if (!view && !error && !refreshFailed && revision === 0) return null;
   const deadline = view?.deadline ? new Date(view.deadline) : null;
   const options =
     (currentAction === "deliver_signal"
@@ -406,6 +428,23 @@ export function RunWaitCard({
         </form>
       ) : null}
       {error && <p role="alert">{error}</p>}
+      {(refreshFailed || (!view && revision > 0 && loadingSnapshot)) && (
+        <div aria-busy={loadingSnapshot} role="alert">
+          {t("unavailable")}{" "}
+          <Button
+            disabled={loadingSnapshot}
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              if (loadingSnapshot) return;
+              refresh((value) => value + 1);
+            }}
+          >
+            {common("retry")}
+          </Button>
+        </div>
+      )}
       {cancelRequest ? (
         <ConfirmDialog
           body={t("cancelBody")}

@@ -2,21 +2,32 @@ import { and, eq } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { objectDigest } from "../../../../../../../../runtime/object-integrity";
-import { safeDownloadHeaders } from "@/lib/http/safe-download";
+import {
+  MAX_OBJECT_RESPONSE_BYTES,
+  objectDigest,
+} from "../../../../../../../../runtime/object-integrity";
 
+import { safeDownloadHeaders } from "@/lib/http/safe-download";
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { sniffRasterMediaType } from "@/lib/attachments/dialogue-attachments";
-import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  hasActiveGlobalRole,
+  requireActiveSession,
+  requireActiveUserById,
+} from "@/lib/authz";
+import { protectRunKnowledgeStream } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { runs, scratchAttachments } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   mediaPreviewResponse,
   validatePassiveMediaQueued,
 } from "@/lib/execution-host/media-representation";
-import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
+import {
+  getRuntimeObjectForRun,
+  openRuntimeObjectContent,
+  readRuntimeObjectContent,
+} from "@/lib/execution-host/runtime-objects";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import {
   authorizeProjectScratchRun,
@@ -58,10 +69,17 @@ export async function GET(request: Request, { params }: Context) {
         ? "original"
         : "preview";
 
-    log.debug({ runId, attachmentId, view }, "scratch attachment preview entry");
+    log.debug(
+      { runId, attachmentId, view },
+      "scratch attachment preview entry",
+    );
 
     const db = getDb();
-    const authorizeForRun = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
+    // Stream pulls can run outside Next's request context. Bind the session
+    // once, then load current account and project grants by that user's ID.
+    const authorizeForRun = async (
+      tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    ) => {
       const [run] = await tx
         .select({
           id: runs.id,
@@ -77,16 +95,13 @@ export async function GET(request: Request, { params }: Context) {
 
       if (run.projectId) {
         await authorizeProjectScratchRun(tx, runId, user.id, "readScratchRun", {
-          authMode: "session",
+          authMode: "user",
         });
         await authorizeRunMediaReader(runId, user.id)(tx);
-        await assertRunKnowledgeDisclosure(
-          tx,
-          { kind: "user", userId: user.id },
-          runId,
-        );
       } else if (run.localPackageId) {
-        if (!hasActiveGlobalRole(user, "member")) return null;
+        const current = await requireActiveUserById(user.id);
+
+        if (!hasActiveGlobalRole(current, "member")) return null;
         await assertLocalPackageAssistantActor(
           run,
           user.id,
@@ -100,7 +115,7 @@ export async function GET(request: Request, { params }: Context) {
       return run;
     };
 
-    const attachment = await db.transaction(async (tx) => {
+    const loadAttachment = () => db.transaction(async (tx) => {
       const run = await authorizeForRun(tx);
 
       if (!run) return null;
@@ -117,6 +132,7 @@ export async function GET(request: Request, { params }: Context) {
       return row ?? null;
     });
 
+    const attachment = await loadAttachment();
     if (!attachment || attachment.kind !== "uploaded_file") {
       log.warn(
         { runId, attachmentId, reason: "attachment_not_found" },
@@ -126,7 +142,114 @@ export async function GET(request: Request, { params }: Context) {
       return unavailable();
     }
 
+    const authorizeWindow = async (): Promise<void> => {
+      const current = await loadAttachment();
+      if (!current || current.kind !== attachment.kind || current.value !== attachment.value ||
+          current.sha256 !== attachment.sha256 || current.byteSize !== attachment.byteSize ||
+          current.fileName !== attachment.fileName)
+        throw new MaisterError("UNAUTHORIZED", "The attachment changed during transfer", {
+          details: { reason: "source_access_revoked" },
+        });
+    };
+
+    // ADR-245: Check passive-preview 8 MiB ceiling from metadata BEFORE fetching
+    // any bytes from the execution host.
+    if (view === "preview") {
+      let knownByteSize: number | null = attachment.byteSize;
+
+      if (knownByteSize === null) {
+        const meta = await getRuntimeObjectForRun({
+          db,
+          runId,
+          objectId: attachment.value,
+        });
+
+        knownByteSize =
+          meta?.object.sizeBytes !== null &&
+          meta?.object.sizeBytes !== undefined
+            ? Number(meta.object.sizeBytes)
+            : null;
+      }
+      if (knownByteSize !== null && knownByteSize > MAX_OBJECT_RESPONSE_BYTES) {
+        log.warn(
+          { runId, attachmentId, reason: "preview_too_large" },
+          "scratch attachment exceeds passive preview size limit",
+        );
+
+        return privateJson(
+          {
+            code: "PRECONDITION",
+            message:
+              "Attachment exceeds inline preview size limit; use view=original",
+            details: { reason: "preview_too_large" },
+          },
+          413,
+        );
+      }
+    }
+
+    if (view === "original") {
+      // Stream verified original bytes directly without readRuntimeObjectContent + new Uint8Array double-buffering.
+      const { object, content, recheck } = await openRuntimeObjectContent({
+        authorizeWindow,
+        db,
+        runId,
+        objectId: attachment.value,
+        signal: request.signal,
+      });
+
+      if (
+        (attachment.sha256 && object.sha256 !== attachment.sha256) ||
+        (attachment.byteSize !== null &&
+          content.contentLength !== null &&
+          content.contentLength !== attachment.byteSize)
+      ) {
+        await content.body.cancel().catch(() => undefined);
+        log.warn(
+          { runId, attachmentId, reason: "integrity_mismatch" },
+          "scratch attachment integrity mismatch",
+        );
+
+        return unavailable();
+      }
+
+      const body = await protectRunKnowledgeStream(
+        db,
+        { kind: "user", userId: user.id },
+        runId,
+        content.body,
+        recheck,
+      );
+      const headers = new Headers(
+        safeDownloadHeaders({
+          fileName: attachment.fileName ?? "attachment",
+          mediaClass: "opaque",
+        }),
+      );
+
+      if (attachment.sha256) {
+        headers.set("Repr-Digest", objectDigest(attachment.sha256));
+      }
+      if (content.contentLength !== null) {
+        headers.set("Content-Length", String(content.contentLength));
+      }
+      headers.set("Vary", "Cookie, Authorization");
+      headers.set("Referrer-Policy", "no-referrer");
+      log.info(
+        {
+          runId,
+          attachmentId,
+          view,
+          byteSize: content.contentLength,
+        },
+        "guarded Scratch attachment download",
+      );
+
+      return new Response(body, { headers });
+    }
+
     const { object, content } = await readRuntimeObjectContent({
+      authorizeWindow,
       db,
       runId,
       objectId: attachment.value,
@@ -144,37 +267,6 @@ export async function GET(request: Request, { params }: Context) {
       );
 
       return unavailable();
-    }
-
-    if (view === "original") {
-      // Re-check current authorization immediately before emitting original bytes.
-      const stillAuthorized = await db.transaction((tx) => authorizeForRun(tx));
-
-      if (!stillAuthorized) return unavailable();
-      const headers = new Headers(
-        safeDownloadHeaders({
-          fileName: attachment.fileName ?? "attachment",
-          mediaClass: "opaque",
-        }),
-      );
-
-      if (attachment.sha256) {
-        headers.set("Repr-Digest", objectDigest(attachment.sha256));
-      }
-      headers.set("Content-Length", String(content.bytes.byteLength));
-      headers.set("Vary", "Cookie, Authorization");
-      headers.set("Referrer-Policy", "no-referrer");
-      log.info(
-        {
-          runId,
-          attachmentId,
-          view,
-          byteSize: content.bytes.byteLength,
-        },
-        "served scratch attachment download",
-      );
-
-      return new Response(new Uint8Array(content.bytes), { headers });
     }
 
     const rawBytes = Buffer.from(content.bytes);
@@ -220,6 +312,7 @@ export async function GET(request: Request, { params }: Context) {
     return mediaPreviewResponse(representation);
   } catch (error) {
     const reason = isMaisterError(error) ? error.details?.reason : undefined;
+
     if (
       isRunUnavailableError(error) ||
       (isMaisterError(error) &&
@@ -230,7 +323,12 @@ export async function GET(request: Request, { params }: Context) {
           reason === "runtime_object_deleted"))
     ) {
       log.warn(
-        { runId, attachmentId, reason: reason ?? (isMaisterError(error) ? error.code : "unavailable") },
+        {
+          runId,
+          attachmentId,
+          reason:
+            reason ?? (isMaisterError(error) ? error.code : "unavailable"),
+        },
         "scratch attachment preview unavailable",
       );
 

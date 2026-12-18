@@ -159,7 +159,9 @@ export async function readRunRepositoryFiles(
   const paths =
     workspace.ownershipKind === "host_owned"
       ? await readAddressedWorkspaceRepositoryFiles(db, workspace, base)
-      : await listRegularRepositoryFiles(workspace.parentRepoPath ?? "", base);
+      : workspace.parentRepoPath
+        ? await listRegularRepositoryFiles(workspace.parentRepoPath, base)
+        : evidenceUnavailable("resource_unavailable");
   const current = await selectWorkspace(db, run, workspace.id);
 
   if (workspaceWitness(current.workspace) !== workspaceWitness(workspace))
@@ -218,9 +220,10 @@ export async function readWorkspaceFileMedia(
   workspace: typeof workspaces.$inferSelect,
   query: Omit<WorkspaceFileMediaQuery, "generation">,
   signal: AbortSignal,
+  authorize?: () => Promise<void>,
 ): Promise<Uint8Array> {
   return workspace.ownershipKind === "host_owned"
-    ? readAddressedWorkspaceFileMedia(db, workspace, query, signal)
+    ? readAddressedWorkspaceFileMedia(db, workspace, query, signal, authorize)
     : readLocalWorktreeMedia({
         ...localWorktreeSnapshot(workspace, query.base, signal),
         selection: query,

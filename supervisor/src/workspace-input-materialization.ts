@@ -565,44 +565,6 @@ export async function materializeWorkspaceInputs(args: {
       "a different input manifest already owns the workspace generation",
     );
 
-  const [manifestReference, ...fileReferences] = references;
-  if (!manifestReference || manifestReference.sha256 !== manifestDigest)
-    throw rejectInput(
-      "workspace materialization requires its exact manifest digest",
-    );
-  const { bytes: manifestBytes, manifest } = await readManifest(
-    objects,
-    checkedObject(state, request, manifestReference),
-  );
-  if (manifest.workspaceInputDigest !== retained.inputDigest)
-    throw rejectInput(
-      "workspace input manifest does not match the prepared input identity",
-    );
-
-  const allowed = new Map(
-    fileReferences.map((reference) => [
-      reference.objectId,
-      checkedObject(state, request, reference),
-    ]),
-  );
-  const contentIds = new Set(manifest.files.map(({ objectId }) => objectId));
-  if (
-    allowed.size !== fileReferences.length ||
-    allowed.has(manifestReference.objectId) ||
-    allowed.size !== contentIds.size ||
-    manifest.files.some(
-      (file) => allowed.get(file.objectId)?.sha256 !== file.sha256,
-    )
-  )
-    throw rejectInput(
-      "workspace input manifest and sealed object set disagree",
-    );
-  if (
-    [...allowed.values()].reduce((sum, object) => sum + object.sizeBytes, 0) >
-    WORKSPACE_INPUT_MAX_BYTES
-  )
-    throw rejectInput("workspace input generation exceeds its byte budget");
-
   const canonicalRoot = await realpath(runtimeRoot);
   const runDir = join(
     canonicalRoot,
@@ -616,7 +578,58 @@ export async function materializeWorkspaceInputs(args: {
   await canonicalDirectory(inputs);
   const destination = join(inputs, manifestDigest);
   return withSqliteFileLock(join(inputs, "generation"), async () => {
+    // The host chose this private name at durable admission. Never sweep sibling attempts.
+    const receipt = state.getReceipt(request.command.id);
+    const stage = (receipt?.body as { inputStagingId?: unknown } | undefined)?.inputStagingId;
+    if (stage !== undefined && !z.string().uuid().safeParse(stage).success)
+      throw rejectInput("Invalid workspace staging owner");
+    const ownedStaging = typeof stage === "string" ? join(inputs, ".staging-" + stage) : null;
+    if (ownedStaging) {
+      try {
+        await canonicalDirectory(ownedStaging);
+        await rm(ownedStaging, { recursive: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
     assertOwner();
+    const [manifestReference, ...fileReferences] = references;
+    if (!manifestReference || manifestReference.sha256 !== manifestDigest)
+      throw rejectInput(
+        "workspace materialization requires its exact manifest digest",
+      );
+    const { bytes: manifestBytes, manifest } = await readManifest(
+      objects,
+      checkedObject(state, request, manifestReference),
+    );
+    if (manifest.workspaceInputDigest !== retained.inputDigest)
+      throw rejectInput(
+        "workspace input manifest does not match the prepared input identity",
+      );
+
+    const allowed = new Map(
+      fileReferences.map((reference) => [
+        reference.objectId,
+        checkedObject(state, request, reference),
+      ]),
+    );
+    const contentIds = new Set(manifest.files.map(({ objectId }) => objectId));
+    if (
+      allowed.size !== fileReferences.length ||
+      allowed.has(manifestReference.objectId) ||
+      allowed.size !== contentIds.size ||
+      manifest.files.some(
+        (file) => allowed.get(file.objectId)?.sha256 !== file.sha256,
+      )
+    )
+      throw rejectInput(
+        "workspace input manifest and sealed object set disagree",
+      );
+    if (
+      [...allowed.values()].reduce((sum, object) => sum + object.sizeBytes, 0) >
+      WORKSPACE_INPUT_MAX_BYTES
+    )
+      throw rejectInput("workspace input generation exceeds its byte budget");
     const current = state.getWorkspaceExecutionState(handle);
     if (
       current?.materializationDigest &&
@@ -638,7 +651,10 @@ export async function materializeWorkspaceInputs(args: {
       published = false;
     }
     if (!published) {
-      const staging = await mkdtemp(join(inputs, ".staging-"));
+      assertOwner();
+      // Older accepted receipts used a non-recoverable random staging directory.
+      const staging = ownedStaging ?? await mkdtemp(join(inputs, ".staging-"));
+      if (ownedStaging) await mkdir(staging, { mode: 0o700 });
       try {
         await writeFile(
           join(staging, WORKSPACE_INPUT_MANIFEST_NAME),
@@ -646,6 +662,7 @@ export async function materializeWorkspaceInputs(args: {
           { flag: "wx", mode: 0o444 },
         );
         for (const file of manifest.files) {
+          assertOwner();
           const target = join(staging, file.path);
           await mkdir(dirname(target), { recursive: true, mode: 0o700 });
           const verified = await objects.read(file.objectId);
@@ -663,6 +680,7 @@ export async function materializeWorkspaceInputs(args: {
       }
       await verifyPublishedInputs(destination, manifest);
     }
+    assertOwner();
     await materializeWorkspaceContextInputs({
       runDir,
       runtimeRoot: canonicalRoot,

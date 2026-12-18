@@ -12,7 +12,6 @@ import pino from "pino";
 
 import { configuredPrCredential } from "../../../runtime/pull-request";
 import { detectProvider } from "../../../runtime/repository-url";
-import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 
 import { assertNativeProjectPublication } from "@/lib/brain/knowledge-project-publication";
 import {
@@ -37,7 +36,7 @@ import {
 } from "@/lib/workbench-git/publication";
 import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
 import { reserveCiCallbacks } from "@/lib/waits/reservations";
-import { flowPublicationGrantSchema } from "@/lib/workbench-git/flow-publication-grant";
+import { authorizedFlowPublication } from "@/lib/workbench-git/flow-publication-grant";
 import {
   claimLifecycleOperation,
   finalizeLifecycleOperation,
@@ -89,23 +88,13 @@ function authorizePublication(
   >,
   project: typeof projects.$inferSelect,
 ): string {
-  const grant = flowPublicationGrantSchema.safeParse(run.flowPublicationGrant);
-  const target = input.loaded.workspace.targetBranch ?? project.mainBranch;
-
-  if (
-    !grant.success ||
-    project.archivedAt ||
-    input.remote !== "origin" ||
-    grant.data.flowRevisionId !== run.flowRevisionId ||
-    target !== grant.data.targetBranch ||
-    grant.data.branchTemplate !== project.publicBranchTemplate ||
-    !project.repoUrl ||
-    normalizePublicationOrigin(project.repoUrl) !== grant.data.repoIdentity
-  ) {
-    throw forbidden();
-  }
-
-  return grant.data.repoIdentity;
+  const grant = authorizedFlowPublication(
+    run,
+    project,
+    input.loaded.workspace.targetBranch,
+  );
+  if (!grant || input.remote !== "origin") throw forbidden();
+  return grant.repoIdentity;
 }
 
 async function lockPublishAttempt(tx: Db, input: PublishInput): Promise<void> {
@@ -335,7 +324,10 @@ async function applyPublication(
     });
 
     if (!project.repoUrl) throw forbidden();
-    const credential = configuredPrCredential(detectProvider(project.repoUrl));
+    const credential =
+      client.host.kind === "outbound"
+        ? undefined
+        : configuredPrCredential(detectProvider(project.repoUrl));
     const observed = await client.workspacePublication({
       action: "open_pr",
       remote: receipt.remoteName,

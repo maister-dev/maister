@@ -21,9 +21,17 @@ async function loadTaskInputOwner(
   db: Db,
   projectId: string,
   taskId: string,
-): Promise<{ task: typeof tasks.$inferSelect; defaultTarget: string }> {
+): Promise<{
+  task: typeof tasks.$inferSelect;
+  defaultTarget: string;
+  repositoryRevision?: string;
+}> {
   const [row] = await db
-    .select({ task: tasks, defaultTarget: projects.mainBranch })
+    .select({
+      task: tasks,
+      defaultTarget: projects.mainBranch,
+      repoPath: projects.repoPath,
+    })
     .from(tasks)
     .innerJoin(projects, eq(projects.id, tasks.projectId))
     .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId)));
@@ -33,7 +41,15 @@ async function loadTaskInputOwner(
       details: { reason: "qualification_task_missing", projectId, taskId },
     });
 
-  return row;
+  const { repoPath, ...owner } = row;
+  if (repoPath !== null) return owner;
+  const [source] = await db
+    .select({ revision: projects.executionHostSourceRevision })
+    .from(projects)
+    .where(eq(projects.id, projectId));
+  if (!source)
+    throw new MaisterError("PRECONDITION", "Task repository no longer exists");
+  return { ...owner, repositoryRevision: source.revision.toString() };
 }
 
 /** Caller holds the task lock when freezing this input for acceptance or dispatch. */
@@ -90,6 +106,9 @@ export async function loadTaskQualificationMaterial(
       prompt: row.task.prompt,
       statementRevision: row.task.statementRevision,
       sourceVersion: row.task.qualificationSourceVersion,
+      ...(row.repositoryRevision !== undefined
+        ? { repositoryRevision: row.repositoryRevision }
+        : {}),
       target: row.task.baseBranch ?? row.defaultTarget,
       deliveryTarget: row.task.targetBranch ?? row.defaultTarget,
       clarifications: clarifications.map((item) => ({
@@ -169,6 +188,9 @@ export async function loadTaskSemanticInput(
       prompt: row.task.prompt,
       statementRevision: row.task.statementRevision,
       sourceVersion: row.task.qualificationSourceVersion,
+      ...(row.repositoryRevision !== undefined
+        ? { repositoryRevision: row.repositoryRevision }
+        : {}),
       target: row.task.baseBranch ?? row.defaultTarget,
       deliveryTarget: row.task.targetBranch ?? row.defaultTarget,
       clarifications,

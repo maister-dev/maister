@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
@@ -102,8 +103,17 @@ export async function GET(
       throw new MaisterError("CONFIG", "invalid path");
     }
 
+    if (detail.addressedCheckout || detail.worktreePath === null)
+      return NextResponse.json(
+        {
+          code: "PRECONDITION",
+          message: "File browsing requires a local worktree",
+          details: { reason: "workspace_protocol_unsupported" },
+        },
+        { status: 409, headers: { "cache-control": "private, no-store" } },
+      );
     const tree = await listTree({
-      repo: detail.worktreePath,
+      repo: requireLocalProjectPath(detail.worktreePath, "runs/[runId]/files/route"),
       ref: detail.branch,
       dir: path,
     });

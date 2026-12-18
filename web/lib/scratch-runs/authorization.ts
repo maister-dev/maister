@@ -1,5 +1,9 @@
 import "server-only";
 
+import { eq } from "drizzle-orm";
+
+import { getDb } from "@/lib/db/client";
+import { users } from "@/lib/db/schema";
 import { assertUserHoldsLock } from "@/lib/local-packages/lock";
 import { MaisterError } from "@/lib/errors";
 
@@ -22,7 +26,41 @@ export async function assertLocalPackageAssistantActor(
       "assistant run has no local package to lock",
     );
   }
-  await assertUserHoldsLock(run.localPackageId, userId, db);
+  const resolvedDb = db ?? getDb();
+  const [actor] = await resolvedDb
+    .select({
+      role: users.role,
+      accountStatus: users.accountStatus,
+      mustChangePassword: users.mustChangePassword,
+    })
+    .from(users)
+    .where(eq(users.id, userId));
+
+  if (!actor) {
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Current assistant actor is unavailable",
+      { details: { reason: "launch_authority_revoked" } },
+    );
+  }
+  if (actor.accountStatus !== "active") {
+    throw new MaisterError(
+      "ACCOUNT_INACTIVE",
+      "Account is not active. Ask an admin to approve or re-enable it.",
+    );
+  }
+  if (actor.mustChangePassword) {
+    throw new MaisterError(
+      "PASSWORD_CHANGE_REQUIRED",
+      "Password change required before any action",
+    );
+  }
+  if (actor.role !== "member" && actor.role !== "admin") {
+    throw new MaisterError("UNAUTHORIZED", "Requires global role: member", {
+      details: { reason: "launch_authority_revoked" },
+    });
+  }
+  await assertUserHoldsLock(run.localPackageId, userId, resolvedDb);
 }
 
 /** Answering a PARKED assistant permission respawns its session into the

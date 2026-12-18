@@ -35,7 +35,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-async function readHandoff(db: Db, runId: string, waitId: string) {
+async function readFlowConflictHandoff(db: Db, runId: string, waitId: string) {
   const [row] = await db
     .select({
       run: runs,
@@ -122,11 +122,21 @@ export async function authorizeFlowConflictHandoff(
   waitId: string,
   now: Date,
 ) {
-  const owned = await readHandoff(db, runId, waitId);
+  const owned = await authorizeFlowConflictResolver(db, runId, waitId, now);
+  return owned?.run.status === "Review" ? owned : null;
+}
+
+/** An admitted resolver can resume only against the very same wait and lifecycle claim. */
+export async function authorizeFlowConflictResolver(db: Db, runId: string, waitId: string, now: Date) {
+  const owned = await readFlowConflictHandoff(db, runId, waitId);
 
   if (
     !owned?.run.projectId ||
-    owned.run.status !== "Review" ||
+    (owned.run.status !== "Review" && !(
+      (owned.run.status === "Running" || owned.run.status === "NeedsInput" || owned.run.status === "NeedsInputIdle") &&
+      owned.workspace.lifecycleOperationName === "sync" && owned.workspace.lifecycleOperationState === "claiming" &&
+      owned.workspace.lifecycleOperationAttemptId === waitId
+    )) ||
     owned.run.runKind !== "flow" ||
     owned.run.parentRunId ||
     owned.run.workspaceMode === "shared" ||

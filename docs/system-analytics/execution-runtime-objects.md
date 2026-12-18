@@ -7,6 +7,8 @@ The [Stage D extension](execution-host-channel.md) defines the outbound executio
 
 ## Purpose
 
+See the [remote project contract](remote-project-channel-parity.md) for sealed outputs and retained capture.
+
 Define opaque, fenced access to ACP runtime files without exposing a host path
 to the web tier, browser, or manager database. The host owns private bytes and
 object registry paths; the manager owns catalog metadata, authorization, and
@@ -50,6 +52,7 @@ See the [WSS frames contract](../api/async/execution-host-channel.asyncapi.yaml)
 stateDiagram-v2
   [*] --> pending: reserve command
   pending --> available: matching canonical availability
+  pending --> deleting: abandoned Scratch reservation with no open writer or reference
   available --> deleting: fenced delete command
   deleting --> deleted: durable host tombstone then unlink
   available --> missing: verified absent
@@ -62,10 +65,11 @@ manager's 60-second sweep walks due objects in `(created_at, id)` keyset order
 from a durable marker (`execution_runtime_object_retention_progress`), so
 protected rows at the front never starve later eligible ones; a held object
 keeps its reason in `retention_hold`, and a sweep that examines fewer rows than
-its page wraps to the start. Due means: an expired `ephemeral` object; a `run`
-or `delivery` object of a `Done`/`Abandoned` run past the workspace GC deadline
-(`scheduled_removal_at`, else `ended_at + MAISTER_GC_AGE_DAYS`); or a `deleting`
-row whose claim has no open command. Holds are evaluated inside the deletion
+its page wraps to the start. The sweep considers expired `ephemeral` objects,
+`run` or `delivery` objects of a `Done`/`Abandoned` run past the workspace GC
+deadline (`scheduled_removal_at`, else `ended_at + MAISTER_GC_AGE_DAYS`),
+`deleting` rows with no open command and [abandoned Scratch inputs](#fair-retention-implemented--s36).
+Holds are evaluated inside the deletion
 claim under the object row lock: required verifier evidence and artifact or
 attachment references, a live/checkpointed session, an open command naming the
 object, and — for `delivery` objects — unconfirmed delivery (local merge commit,
@@ -153,7 +157,7 @@ A segmented log/history is exposed as **one ordinary catalog object and existing
 
 On ENOENT return a typed missing outcome; on nonregular/symlink/identity/digest mismatch return corrupt. Persist host state/outbox evidence before claiming that transition; if host persistence fails, return storage-unavailable and record service degradation, not a falsely durable missing/corrupt state. DB application follows canonical evidence without blocking the HTTP error response on projection. Manager validates representation identity and hashes actual response bytes in its bounded spool before forwarding success; a corrupt peer stream is never labeled verified solely because its headers agree.
 
-**Download policy (Implemented — AB-12, S3.4):** untrusted arbitrary object content is `application/octet-stream`, `Content-Disposition: attachment` with sanitized ASCII filename and RFC 8187 encoded filename, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Cache-Control: private, no-store`. One shared policy module (`runtime/safe-download.ts`) is applied to 200/206 on the host content route (`GET /runtime-objects/{id}/content`), the manager proxy (`GET /api/runs/{runId}/runtime-objects/{objectId}/content`) and the artifact payload route for `execution-object` locators; server-derived text/JSON artifact payloads keep their passive type but travel under the same disposition, nosniff, CSP and cache headers. The catalogued MIME (caller-supplied at upload) is metadata only and is never reflected into a response type; the attachment filename is the manager's `logicalName`, sanitized. Both routes that expose an execution object's bytes require the same `readRepoFiles` grant (the payload route previously served them under `readBoard`); diff/log/git/inline artifact payloads stay board evidence at `readBoard`. Never inline HTML, SVG, XML, script, PDF or supplied MIME. The evidence-graph payload preview fetches and renders escaped text, so it is unaffected. Proven by AT-12: `web/e2e/execution-ab-content.spec.ts` (real Chromium against a real supervisor — an uploaded HTML/SVG document with an authenticated side effect is downloaded, never executed; anonymous/non-member/foreign access refused) plus the route unit tests and the host integration case. Fixing this exposed a seam defect: the host's prompt path resolved uploaded attachments without `expectedKind`, so every prompt carrying an upload had been refused since the Stage B lifecycle commit; `resolvePromptRuntimeObjects` now names the prompt-reference kind (`attachment`) explicitly.
+**Download policy (Implemented — AB-12, S3.4):** untrusted arbitrary object content is `application/octet-stream`, `Content-Disposition: attachment` with sanitized ASCII filename and RFC 8187 encoded filename, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Cache-Control: private, no-store`. One shared policy module (`runtime/safe-download.ts`) is applied to 200/206 on the host content route (`GET /runtime-objects/{id}/content`), the manager proxy (`GET /api/runs/{runId}/runtime-objects/{objectId}/content`) and the artifact payload route for `execution-object` locators; server-derived text/JSON artifact payloads keep their passive type but travel under the same disposition, nosniff, CSP and cache headers. The catalogued MIME (caller-supplied at upload) is metadata only and is never reflected into a response type; the attachment filename is the manager's `logicalName`, sanitized. Both routes that expose an execution object's bytes, repository files, Git ranges and logs, and inline consensus agent outputs require `readRepoFiles`. Other inline artifact payloads require `readBoard`. Never inline HTML, SVG, XML, script, PDF or supplied MIME. The evidence-graph payload preview fetches and renders escaped text, so it is unaffected. Proven by AT-12: `web/e2e/execution-ab-content.spec.ts` (real Chromium against a real supervisor — an uploaded HTML/SVG document with an authenticated side effect is downloaded, never executed; anonymous/non-member/foreign access refused) plus the route unit tests and the host integration case. Fixing this exposed a seam defect: the host's prompt path resolved uploaded attachments without `expectedKind`, so every prompt carrying an upload had been refused since the Stage B lifecycle commit; `resolvePromptRuntimeObjects` now names the prompt-reference kind (`attachment`) explicitly.
 
 **Digest contract (Implemented — AB-15, S3.3):** for 200 the body digest and representation digest agree when bytes are identical; for 206 Content-Digest covers the transferred slice, Repr-Digest the full verified object; a strong ETag binds generation/hash. No compression/transcoding on this route. Invalid/multiple/out-of-range requests return 416 with typed range error, without full-body fallback. See [RFC 9530 §2–3 and Appendix B.3](https://www.rfc-editor.org/rfc/rfc9530.html#appendix-B.3). Tests hash returned bytes independently; header equality is only a metadata check.
 
@@ -257,6 +261,21 @@ reference to a claimed object, `Done` with an open PR versus a merged PR and
 required evidence, and a lost delete retrying through recovery without a second
 claim.
 
+Scratch records the provisional attachment ID and generation in the same
+transaction as the reservation intent. An `abandoned` or `blocked` capture can
+release an unpublished run-scoped attachment even while the Run continues.
+The deletion claim checks the Run, assignment, epoch, object ID, generation,
+declared size and hash under the object lock. Other references, media holds
+and open object commands still prevent deletion. A missed cleanup is picked
+up by the same sweep, including pending attachments indexed by
+[`0520_scratch_provisional_tombstones`](../db/execution-hosts-domain.md).
+An ACK-only seal survives deletion, and `abandonedScratchAttachment()` bypasses
+`evaluateRuntimeObjectHold` during retention sweeps while keeping
+`deleteRuntimeObject` reference and media-hold checks under `FOR UPDATE` (and
+settling lost-reserve `runtime_object_missing` deletes cleanly when no active
+reserve/upload command remains). A reservation that never sealed keeps
+null seal fields as it moves through `deleting` to `deleted`.
+
 ## Crash-gap recovery (Implemented — S3.5)
 
 A host crash between a durable object effect and its receipt/event write, or
@@ -301,6 +320,53 @@ owned records. Recheck the current content grant even for a previously
 authorized object ID. Keep existing range caps, integrity checks and
 attachment policy. C-09 proves the returned-byte digest and both the
 authorized and revoked read paths against the selected host.
+
+## Multi-window uploads, streamed range reads and Scratch holds (Implemented — ADR-245)
+
+Objects up to 25 MiB traverse outbound WSS and HTTPS-only channels over
+sequential ≤8 MiB windows (`multiWindowUploadV2`, migration `0506`) into one
+supervisor `PUT /runtime-objects/{id}/content` stream under one
+`runtime_object.upload` command ID. A mid-stream transport abort unlinks
+`.partial`, destroys the local socket with error, and keeps the supervisor
+command receipt in `phase = "accepted"` so restart-from-zero under the same
+`commandId` succeeds. A complete-length SHA-256 mismatch is terminal.
+The manager keeps the original command across interrupted responses. Once
+Stop or abandonment prevents further publication, only a matching terminal
+receipt, an explicit inactive legacy upload receipt or confirmed absence on
+the original host can settle an attempted upload. Unknown liveness keeps
+the hold. A live delivery retains the full attempt deadline before recovery
+can retire it on inactivity or absence.
+
+Same-gateway WSS, relayed WSS and HTTPS-only transfers share two slots per
+host and eight per installation. Each multi-window upload holds one slot
+from first byte production through the final reply. A window has 20 seconds
+from source read through verified acknowledgement, within a fixed 120-second
+attempt. Only advancing acknowledgements for the matching ticket and attempt
+refresh the command's progress timestamp.
+
+Whole-object reads (>8 MiB, up to 25 MiB) and open-ended or
+multi-window `Range` requests assemble sequential verified ≤8 MiB windows
+pinned to `(generation, ETag, Repr-Digest)` into a private anonymous spool
+(bounded per Web process to 4 concurrent slots and 128 MiB total spool bytes,
+raising `EXECUTOR_UNAVAILABLE` `runtime_object_read_pressure` /
+`runtime_object_spool_failed` mapped to HTTP `503`) without full-object double
+buffering or S3 amplification; invalid ranges unify on
+`details: { reason: "runtime_object_range_invalid" }` (HTTP `416` with
+`Cache-Control: private, no-store` and `Content-Range: bytes */<sizeBytes>`
+after authorization across direct and outbound gateways on both
+`getRunRuntimeObjectContent` and `getRunArtifactPayload`); passive previews
+(`view=preview`) reject `byteSize > 8 MiB` with `413 PRECONDITION`
+(`preview_too_large`) from metadata before fetching bytes. Provisional unlinked
+Scratch attachment concealment checks run **after** actor authorization using
+`object.kind === "attachment"`, and Web restricts the `scratch-upload-`
+`logicalName` prefix to `runs.runKind === "scratch"` with
+`allowScratchUploadPrefix: true` (`dialogue-attachments.ts` uses
+`dialogue-attachment-<id>.<ext>`). `evaluateRuntimeObjectHold` additionally
+protects `scratch_turn_input_items` references, and
+`assertRuntimeObjectsReferenceable` sorts deduplicated IDs (`ORDER BY id`)
+before `FOR UPDATE` to prevent lock-order deadlocks. See
+[Scratch input delivery](scratch-input-delivery.md) and
+[ADR-245](../decisions/adr-245.md).
 
 ## Expectations
 

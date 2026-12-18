@@ -7,6 +7,7 @@ import type {
 } from "@/lib/db/schema";
 import type { ReworkClaimOriginStatus } from "@/lib/flows/graph/attempt-decisions";
 import type { CompiledNode } from "@/lib/flows/graph/compile";
+import type { TakeoverReturnEvidence } from "@/lib/runs/takeover-context";
 import type { CaptureReworkProducesResult } from "@/lib/runs/rework-claim-produces";
 import type {
   ReworkIngestSourceKind,
@@ -14,6 +15,7 @@ import type {
 } from "@/lib/runs/rework-claim-ingest";
 import type { TaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
 
+import { retainedArtifactTextType } from "../../../runtime/workspace-change-preview";
 import { and, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
@@ -55,7 +57,7 @@ import {
   recordTakeoverReturn,
 } from "@/lib/flows/graph/ledger";
 import { runDirPath } from "@/lib/flows/graph/mutation-check";
-import { type loadProjectRun } from "@/lib/flows/graph/runner-core";
+import { type loadRepositoryRun } from "@/lib/flows/graph/runner-core";
 import { downstreamOf } from "@/lib/flows/graph/runner-graph";
 import { runFlow } from "@/lib/flows/runner";
 import {
@@ -64,7 +66,7 @@ import {
 } from "@/lib/instance-config";
 import { projectRunEvents } from "@/lib/projector/artifact-projector";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
-import { captureClaimHead, countOperatorCommits } from "@/lib/runs/claim-head";
+import { captureClaimHead } from "@/lib/runs/claim-head";
 import { CRASH_RECOVER_BUDGET_RESET } from "@/lib/runs/crash-recover";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
@@ -78,7 +80,11 @@ import {
   type FailedReworkReturnMode,
 } from "@/lib/runs/rework-claim";
 import { ingestForReworkReturn } from "@/lib/runs/rework-claim-ingest";
-import { captureReworkProducedFiles } from "@/lib/runs/rework-claim-produces";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import {
+  captureAddressedReworkOutputs,
+  captureReworkProducedFiles,
+} from "@/lib/runs/rework-claim-produces";
 import {
   markReturnedToRunning,
   markReviewFromReworkClaim,
@@ -86,7 +92,12 @@ import {
   markReworkClaim,
   markStatusFromReworkClaim,
 } from "@/lib/runs/state-transitions";
-import { loadProjectMainBranch } from "@/lib/runs/takeover-context";
+import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
+import {
+  lockHandoffWorkspace,
+  readLocalTakeoverReturn,
+  readAddressedTakeoverReturn,
+} from "@/lib/runs/takeover-context";
 import {
   countLiveRuns,
   promoteNextPending,
@@ -94,14 +105,6 @@ import {
 } from "@/lib/scheduler";
 import { prepareTaskLaunchRecovery } from "@/lib/tasks/launch-continuation";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
-import {
-  DIFF_TRUNCATED_MARKER,
-  diffRange,
-  logRange,
-  resolveBaseRef,
-  resolveRefSha,
-  statusPorcelain,
-} from "@/lib/worktree";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { nodeAttempts, projects, runs, specialistRunLinks, workspaces } =
@@ -109,7 +112,7 @@ const { nodeAttempts, projects, runs, specialistRunLinks, workspaces } =
 
 // FIXME(any): dual drizzle-orm peer-dep variants — Db handle.
 type Db = any;
-type LoadedProjectFlowRun = Awaited<ReturnType<typeof loadProjectRun>>;
+type LoadedProjectFlowRun = Awaited<ReturnType<typeof loadRepositoryRun>>;
 type PlacementHost = Awaited<ReturnType<typeof localHost>>;
 
 const log = pino({
@@ -124,7 +127,10 @@ export type ReworkClaimUser = Readonly<{
 }>;
 
 export type ClaimRunForReworkResult = Readonly<{
-  worktreePath: string;
+  worktreePath: string | null;
+  executionHostId?: string;
+  workspaceHandle?: string;
+  workspaceGeneration?: number;
   branch: string;
   ownerUserId: string;
   originStatus: ReworkClaimOriginStatus;
@@ -211,6 +217,9 @@ export async function assertReworkRouteRunAndWorkspace(
       archivedAt: workspaces.archivedAt,
       worktreePath: workspaces.worktreePath,
       ownershipKind: workspaces.ownershipKind,
+      workspaceHandle: workspaces.executionWorkspaceId,
+      workspaceGeneration: workspaces.workspaceGeneration,
+      gitRecoveryClaim: workspaces.gitRecoveryClaim,
       lifecycleOperationState: workspaces.lifecycleOperationState,
       lifecycleOperationLeaseExpiresAt:
         workspaces.lifecycleOperationLeaseExpiresAt,
@@ -246,6 +255,8 @@ export async function assertReworkRouteRunAndWorkspace(
             archivedAt: wsRow.archivedAt ?? null,
             worktreePath: wsRow.worktreePath,
             ownershipKind: wsRow.ownershipKind ?? null,
+            workspaceHandle: wsRow.workspaceHandle,
+            workspaceGeneration: wsRow.workspaceGeneration,
             claimBusy: workbenchClaimHoldsTree(wsRow),
           }
         : null,
@@ -264,7 +275,15 @@ export async function assertReworkRouteRunAndWorkspace(
         { details: { reason: "workspace_removed" } },
       );
     }
-    if (wsRow.ownershipKind != null && wsRow.ownershipKind !== "legacy_path") {
+    if (
+      wsRow.ownershipKind != null &&
+      wsRow.ownershipKind !== "legacy_path" &&
+      !(
+        wsRow.ownershipKind === "host_owned" &&
+        wsRow.workspaceHandle &&
+        wsRow.workspaceGeneration
+      )
+    ) {
       throw new MaisterError(
         "PRECONDITION",
         "a host-owned workspace cannot be returned through local rework claim",
@@ -334,6 +353,8 @@ export async function claimRunForRework(args: {
       archivedAt: loaded.workspace.archivedAt ?? null,
       worktreePath: loaded.workspace.worktreePath,
       ownershipKind: loaded.workspace.ownershipKind ?? null,
+      workspaceHandle: loaded.workspace.executionWorkspaceId,
+      workspaceGeneration: loaded.workspace.workspaceGeneration,
       claimBusy: preClaimBusy,
     },
   );
@@ -346,7 +367,7 @@ export async function claimRunForRework(args: {
     let inventory;
 
     try {
-      await localHost({ db, transport: hosts.transport });
+      await resolveRunPlacementHost(db, runId, { transport: hosts.transport });
       inventory = await hosts.inventoryForRun(runId);
     } catch (err) {
       log.warn(
@@ -434,17 +455,26 @@ export async function claimRunForRework(args: {
   // Dirty worktrees are explicitly allowed at Claim time; capture current HEAD.
   const worktreePath = loaded.workspace.worktreePath;
 
-  if (!worktreePath) {
+  const addressed = loaded.workspace.ownershipKind === "host_owned";
+  if (!addressed && !worktreePath) {
     throw new MaisterError(
       "PRECONDITION",
       `run ${runId} has no local worktree path to claim`,
     );
   }
-  const claimHeadSha = await captureClaimHead({
-    worktreePath,
-    branch: loaded.workspace.branch,
-    runId,
-  });
+  const claimHeadSha = addressed
+    ? (await readAddressedWorkspaceStatus(db, loaded.workspace)).workspace
+        .observedCommit
+    : await captureClaimHead({
+        worktreePath: worktreePath!,
+        branch: loaded.workspace.branch,
+        runId,
+      });
+  if (addressed && !claimHeadSha)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Rework requires a verified checkout HEAD",
+    );
 
   log.debug(
     { runId, originStatus, claimHeadSha },
@@ -569,6 +599,8 @@ export async function claimRunForRework(args: {
             archivedAt: freshWorkspace.archivedAt ?? null,
             worktreePath: freshWorkspace.worktreePath,
             ownershipKind: freshWorkspace.ownershipKind ?? null,
+            workspaceHandle: freshWorkspace.executionWorkspaceId,
+            workspaceGeneration: freshWorkspace.workspaceGeneration,
             claimBusy: workbenchClaimHoldsTree(freshWorkspace),
           }
         : null,
@@ -585,6 +617,11 @@ export async function claimRunForRework(args: {
       anchorNodeType = freshAnchor.nodeType;
     }
 
+    const preparationId = addressed
+      ? loaded.workspace.preparationAssignmentId
+      : null;
+    if (addressed)
+      await lockHandoffWorkspace(tx, loaded.workspace, preparationId, user.id);
     let takeover: { id: string; attempt: number };
 
     try {
@@ -605,6 +642,7 @@ export async function claimRunForRework(args: {
           nodeType: anchorNodeType,
           decision: REVIEW_REWORK_CLAIM_DECISION,
           claimHeadSha,
+          executionAssignmentId: preparationId,
           db: tx,
         });
       } else {
@@ -619,6 +657,7 @@ export async function claimRunForRework(args: {
           nodeType: anchorNodeType,
           decision: reworkClaimDecisionForStatus(originStatus),
           claimHeadSha,
+          executionAssignmentId: preparationId,
           db: tx,
         });
 
@@ -725,7 +764,7 @@ export async function claimRunForRework(args: {
       nodeAttemptId: takeover.id,
       anchorNodeId,
       anchorNodeType,
-      worktreePath: freshWorkspace.worktreePath as string,
+      worktreePath: freshWorkspace.worktreePath as string | null,
       branch: freshWorkspace.branch as string,
     };
   });
@@ -746,6 +785,13 @@ export async function claimRunForRework(args: {
 
   return {
     worktreePath: claimed.worktreePath,
+    ...(addressed
+      ? {
+          executionHostId: loaded.workspace.executionHostId!,
+          workspaceHandle: loaded.workspace.executionWorkspaceId!,
+          workspaceGeneration: loaded.workspace.workspaceGeneration!,
+        }
+      : {}),
     branch: claimed.branch,
     ownerUserId: user.id,
     originStatus,
@@ -946,6 +992,7 @@ async function applyCompleteNodeWithGatesReturn(
     runId: string;
     anchorNode: CompiledNode;
     summary: string | null;
+    capturedProduces: CaptureReworkProducesResult | null;
     placementHost: PlacementHost;
   },
 ): Promise<{ runStatus: "Running"; reentryNodeId: string }> {
@@ -967,6 +1014,18 @@ async function applyCompleteNodeWithGatesReturn(
     nodeType: args.anchorNode.nodeType,
     executionAssignmentId: flipped.assignment.id,
     summary: args.summary,
+    sealedArtifacts: args.capturedProduces?.files.flatMap((file) =>
+      file.objectId
+        ? [
+            {
+              id: file.artifactDefId,
+              objectId: file.objectId,
+              sha256: file.sha256,
+              sizeBytes: file.sizeBytes,
+            },
+          ]
+        : [],
+    ),
     db: tx,
   });
 
@@ -992,8 +1051,7 @@ async function applyCompleteNodeWithoutGatesReturn(
     claimAttemptId: string;
     claimAttemptNumber: number;
     nextNodeId: string | null;
-    baseRef: string;
-    headRef: string;
+    evidence: TakeoverReturnEvidence;
     capturedProduces: CaptureReworkProducesResult | null;
     placementHost: PlacementHost | null;
   },
@@ -1010,7 +1068,16 @@ async function applyCompleteNodeWithoutGatesReturn(
           artifactDefId: fileArt.artifactDefId,
           kind: fileArt.kind as ArtifactInstanceInsert["kind"],
           producer: "takeover",
-          locator: { kind: "file", path: fileArt.path },
+          locator: fileArt.objectId
+            ? {
+                kind: "execution-object",
+                objectId: fileArt.objectId,
+                ...(retainedArtifactTextType(fileArt.path)
+                  ? { mediaName: fileArt.path }
+                  : {}),
+              }
+            : { kind: "file", path: fileArt.path },
+          hash: fileArt.sha256,
           sizeBytes: fileArt.sizeBytes,
           validity: "current",
           requiredFor: fileArt.requiredFor,
@@ -1048,18 +1115,10 @@ async function applyCompleteNodeWithoutGatesReturn(
       spec.path === undefined &&
       (spec.kind === "diff" || spec.kind === "commit_set")
     ) {
-      const locator =
+      const gitOutput =
         spec.kind === "diff"
-          ? {
-              kind: "git-range" as const,
-              baseCommit: args.baseRef,
-              headRef: args.headRef,
-            }
-          : {
-              kind: "git-log" as const,
-              baseRef: args.baseRef,
-              headRef: args.headRef,
-            };
+          ? args.evidence.diffArtifact
+          : args.evidence.commitArtifact;
 
       await recordCurrentArtifact(
         {
@@ -1071,7 +1130,7 @@ async function applyCompleteNodeWithoutGatesReturn(
           artifactDefId: spec.id,
           kind: spec.kind as ArtifactInstanceInsert["kind"],
           producer: "takeover",
-          locator,
+          ...gitOutput,
           validity: "current",
           requiredFor: spec.requiredFor,
           visibility: spec.visibility ?? "internal",
@@ -1329,63 +1388,55 @@ export async function returnRunFromReworkClaim(args: {
   // ---- Phase 2a: git + produces preflight (ZERO DB mutations) --------------
   const { worktreePath, branch, parentRepoPath } = loaded.workspace;
 
-  if (!worktreePath || !parentRepoPath) {
+  const addressed = loaded.workspace.ownershipKind === "host_owned";
+  if (!addressed && (!worktreePath || !parentRepoPath))
     throw new MaisterError(
       "PRECONDITION",
-      `run ${runId} workspace has no local worktree path for rework return`,
+      "Rework requires a retained checkout",
     );
-  }
-
-  const ingest = await ingestForReworkReturn({
-    runId,
-    worktreePath,
-    parentRepoPath,
-    branch,
-    remote: input.remote ?? null,
-    source: input.source ?? null,
-    published: intent.published,
-    handoff: intent.handoff,
-  });
-
-  const porcelain = await statusPorcelain({ worktreePath });
-
-  if (porcelain.trim().length > 0) {
+  if (addressed && (input.remote || input.source))
     throw new MaisterError(
-      "CONFLICT",
-      `run ${runId} worktree has uncommitted changes — commit or discard before returning`,
-      { details: { reason: "dirty_worktree" } },
+      "PRECONDITION",
+      "Commit changes on the selected supervisor before returning rework",
+      {
+        details: { reason: "workspace_ingest_unsupported" },
+      },
     );
-  }
-
-  const mainBranch = await loadProjectMainBranch(run.projectId, db);
-  const baseRef = await resolveBaseRef({ worktreePath, branch, mainBranch });
-  const returnedCommits = await logRange({ worktreePath, baseRef, branch });
-  const returnedRange = await diffRange({ worktreePath, baseRef, branch });
-  const returnedDiff = returnedRange.truncated
-    ? returnedRange.text + DIFF_TRUNCATED_MARKER
-    : returnedRange.text;
-
-  let headRef = branch;
-
-  try {
-    headRef = await resolveRefSha(worktreePath, branch);
-  } catch (err) {
-    log.warn(
-      { runId, nodeId, branch, err: (err as Error).message },
-      "[rework-claim.return] resolveRefSha failed — storing mutable branch headRef",
-    );
-  }
-
-  const branchCommitCount = returnedCommits
-    .split("\n")
-    .filter((l) => l.length > 0).length;
-  const operatorCommitCount = await countOperatorCommits({
-    worktreePath,
-    branch,
-    claimHeadSha: intent.claimHeadSha,
-    runId,
-  });
-  const commitCount = operatorCommitCount ?? branchCommitCount;
+  const ingest = addressed
+    ? { source: "local" as const, remote: null, fastForwarded: false }
+    : await ingestForReworkReturn({
+        runId,
+        worktreePath: worktreePath!,
+        parentRepoPath: parentRepoPath!,
+        branch,
+        remote: input.remote ?? null,
+        source: input.source ?? null,
+        published: intent.published,
+        handoff: intent.handoff,
+      });
+  const evidence = addressed
+    ? await readAddressedTakeoverReturn({
+        db,
+        workspace: loaded.workspace,
+        claimHeadSha: intent.claimHeadSha,
+        signal: AbortSignal.timeout(60_000),
+      })
+    : await readLocalTakeoverReturn({
+        db,
+        runId,
+        nodeId,
+        projectId: run.projectId,
+        branch,
+        worktreePath: worktreePath!,
+        claimHeadSha: intent.claimHeadSha,
+      });
+  const {
+    baseRef,
+    headRef,
+    returnedCommits,
+    returnedDiff,
+    operatorCommitCount: commitCount,
+  } = evidence;
 
   if (originStatus === "Review") {
     if (commitCount === 0) {
@@ -1415,17 +1466,28 @@ export async function returnRunFromReworkClaim(args: {
     anchorNode &&
     (anchorNode.output?.produces?.length ?? 0) > 0
   ) {
-    const root = args.runtimeRoot ?? configuredRuntimeRoot();
-    const nodeRunDir = runDirPath(root, loaded.projectSlug, runId);
-
-    capturedProduces = await captureReworkProducedFiles({
+    const capture = {
       runId,
       nodeId: anchorNode.id,
-      worktreePath,
-      runDir: nodeRunDir,
       summary: trimmedSummary,
       produces: anchorNode.output!.produces!,
-    });
+    };
+    capturedProduces = addressed
+      ? await captureAddressedReworkOutputs(
+          db,
+          loaded.workspace,
+          headRef,
+          capture,
+        )
+      : await captureReworkProducedFiles({
+          ...capture,
+          worktreePath: worktreePath!,
+          runDir: runDirPath(
+            args.runtimeRoot ?? configuredRuntimeRoot(),
+            loaded.projectSlug,
+            runId,
+          ),
+        });
   }
 
   log.debug(
@@ -1460,8 +1522,11 @@ export async function returnRunFromReworkClaim(args: {
 
     if (needsRunningPlacement) {
       placementHost =
-        originStatus === "Review" && !args.executionHosts?.transport
-          ? await resolveRunPlacementHost(db, runId)
+        addressed ||
+        (originStatus === "Review" && !args.executionHosts?.transport)
+          ? await resolveRunPlacementHost(db, runId, {
+              transport: args.executionHosts?.transport,
+            })
           : await localHost({ db, transport: args.executionHosts?.transport });
     }
 
@@ -1538,6 +1603,24 @@ export async function returnRunFromReworkClaim(args: {
         );
       }
 
+      if (addressed) {
+        await lockHandoffWorkspace(
+          tx,
+          loaded.workspace,
+          active.executionAssignmentId,
+          user.id,
+        );
+        await assertRuntimeObjectsReferenceable(tx, [
+          ...[evidence.commitArtifact, evidence.diffArtifact].flatMap(
+            ({ locator }) =>
+              locator.kind === "execution-object" ? [locator.objectId] : [],
+          ),
+          ...(capturedProduces?.files.flatMap((file) =>
+            file.objectId ? [file.objectId] : [],
+          ) ?? []),
+        ]);
+      }
+
       // Close any open crashed non-human attempt before committing return.
       const closedCrashed = await tx
         .update(nodeAttempts)
@@ -1584,7 +1667,7 @@ export async function returnRunFromReworkClaim(args: {
           artifactDefId: `rework:${nodeId}:commit_set`,
           kind: "commit_set",
           producer: "takeover",
-          locator: { kind: "git-log", baseRef, headRef },
+          ...evidence.commitArtifact,
         },
         tx,
       );
@@ -1599,7 +1682,7 @@ export async function returnRunFromReworkClaim(args: {
           artifactDefId: `rework:${nodeId}:diff`,
           kind: "diff",
           producer: "takeover",
-          locator: { kind: "git-range", baseCommit: baseRef, headRef },
+          ...evidence.diffArtifact,
         },
         tx,
       );
@@ -1607,10 +1690,10 @@ export async function returnRunFromReworkClaim(args: {
       const toRefresh = await getCurrentRequiredForGitArtifacts(runId, tx);
 
       for (const art of toRefresh) {
-        const refreshedLocator =
+        const refreshed =
           art.kind === "commit_set"
-            ? { kind: "git-log" as const, baseRef, headRef }
-            : { kind: "git-range" as const, baseCommit: baseRef, headRef };
+            ? evidence.commitArtifact
+            : evidence.diffArtifact;
 
         const { id: refreshedId } = await recordArtifact(
           {
@@ -1622,7 +1705,7 @@ export async function returnRunFromReworkClaim(args: {
             artifactDefId: art.artifactDefId,
             kind: art.kind,
             producer: "takeover",
-            locator: refreshedLocator,
+            ...refreshed,
             validity: "current",
             requiredFor: art.requiredFor,
             visibility: art.visibility,
@@ -1662,6 +1745,7 @@ export async function returnRunFromReworkClaim(args: {
           runId,
           anchorNode: anchorNode!,
           summary: trimmedSummary,
+          capturedProduces,
           placementHost: placementHost!,
         });
       } else {
@@ -1672,8 +1756,7 @@ export async function returnRunFromReworkClaim(args: {
           claimAttemptId: nodeAttemptId,
           claimAttemptNumber: attempt,
           nextNodeId: plannedNextNodeId,
-          baseRef,
-          headRef,
+          evidence,
           capturedProduces,
           placementHost,
         });

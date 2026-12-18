@@ -2,7 +2,10 @@ import type { StoredScratchAttachment } from "@/lib/scratch-runs/types";
 
 import { describe, expect, it } from "vitest";
 
-import { scratchPromptContentBlocks } from "@/lib/scratch-runs/attachments";
+import {
+  metadataAttachmentRow,
+  scratchPromptContentBlocks,
+} from "@/lib/scratch-runs/attachments";
 
 function stored(
   over: Partial<StoredScratchAttachment> &
@@ -93,6 +96,53 @@ describe("scratchPromptContentBlocks — attachments → path-free prompt blocks
     expect(blocks?.[1]).toMatchObject({
       type: "runtime_object",
       name: "a.txt",
+    });
+  });
+
+  it("normalizes blank labels and clamps prompt block names to 1..255 characters", () => {
+    expect(
+      metadataAttachmentRow({
+        kind: "file_path",
+        label: "   ",
+        value: "src/index.ts",
+      }).label,
+    ).toBeNull();
+
+    const longBaseName = `${"a".repeat(260)}.ts`;
+    const blocks = scratchPromptContentBlocks(
+      "check",
+      [
+        stored({
+          kind: "file_path",
+          label: "",
+          value: "src/readme.md",
+        }),
+        stored({
+          kind: "file_path",
+          label: "   ",
+          value: `/repos/demo-wt/${longBaseName}`,
+        }),
+        stored({
+          kind: "file_path",
+          label: null,
+          value: `dir/${longBaseName}`,
+        }),
+      ],
+      { useWorkspaceFileRef: false },
+    );
+
+    expect(blocks?.[1]).toMatchObject({
+      type: "workspace_file_ref",
+      relativePath: "src/readme.md",
+      name: "readme.md",
+    });
+    expect(blocks?.[2]).toMatchObject({
+      type: "resource_link",
+      name: longBaseName.slice(0, 255),
+    });
+    expect(blocks?.[3]).toMatchObject({
+      type: "workspace_file_ref",
+      name: longBaseName.slice(0, 255),
     });
   });
 });

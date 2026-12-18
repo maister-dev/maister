@@ -186,4 +186,27 @@ describe("deriveInspectorActions", () => {
     expect(owner.update.enabled).toBe(true);
     expect(owner.archive.enabled).toBe(false);
   });
+
+  it("disables local-only git actions on addressed workspaces while keeping update, delivery, and cleanup", () => {
+    const actions = byId(
+      deriveInspectorActions(input({ addressedWorkspace: true })),
+    );
+
+    expect(actions.snapshotCommit.enabled).toBe(false);
+    expect(actions.snapshotCommit.disabledReason).toBe("unsupported-run");
+    expect(actions.discardChanges.enabled).toBe(false);
+    expect(actions.discardChanges.disabledReason).toBe("unsupported-run");
+    expect(actions.exportBranch.enabled).toBe(false);
+    expect(actions.exportBranch.disabledReason).toBe("unsupported-run");
+    expect(actions.handoffBranch.enabled).toBe(false);
+    expect(actions.handoffBranch.disabledReason).toBe("unsupported-run");
+    expect(actions.openPr.enabled).toBe(false);
+    expect(actions.openPr.disabledReason).toBe("unsupported-run");
+    expect(actions.reattach.enabled).toBe(false);
+    expect(actions.reattach.disabledReason).toBe("unsupported-run");
+    expect(actions.update.enabled).toBe(true);
+    expect(actions.promote.enabled).toBe(true);
+    expect(actions.archive.enabled).toBe(true);
+    expect(actions.drop.enabled).toBe(true);
+  });
 });

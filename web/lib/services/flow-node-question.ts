@@ -369,7 +369,7 @@ function writeFlowNodeQuestion(
         .from(runSessions)
         .innerJoin(runSessionIncarnations, eq(runSessionIncarnations.runSessionId, runSessions.id))
         .where(eq(runSessionIncarnations.id, source.flowQuestion.incarnationId));
-      await assertMediaQuestionAssignment(tx, run.executionAssignmentId, session?.runner ?? null);
+      await assertMediaQuestionAssignment(tx, run.executionAssignmentId, session?.runner ?? null, { domain: "flow" });
     }
     signal?.throwIfAborted();
     const questionId = randomUUID();

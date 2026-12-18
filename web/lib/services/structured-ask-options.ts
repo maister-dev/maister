@@ -1,5 +1,7 @@
 import "server-only";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
+
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
 import type { Db } from "@/lib/execution-host/db";
 import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
@@ -62,6 +64,10 @@ import {
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { postgresTextSchema } from "@/lib/text-schema";
 import { tokenHasScope } from "@/lib/tokens/scopes";
+import {
+  visibleRemoteBranches,
+  repositoryUnavailable,
+} from "@/lib/execution-host/project-repository-view";
 import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
 
 const log = pino({
@@ -902,17 +908,28 @@ async function readCatalog(
       if (!projectId) unavailable();
       await requireProjectActionForUser(responder, projectId, "readRepoFiles");
       const [project] = await db
-        .select({ repo: projects.repoPath })
+        .select({ repo: projects.repoPath, sourceKind: projects.sourceKind })
         .from(projects)
         .where(eq(projects.id, projectId));
 
       if (!project) unavailable();
 
+      if (project.sourceKind === "remote") {
+        const { branches } = await visibleRemoteBranches(db, {
+          projectId,
+          actorId: responder,
+          viewerUserId: null,
+        }).catch((error: unknown) => {
+          if (repositoryUnavailable(error)) unavailable();
+          throw error;
+        });
+        return branches.map((name) => ({ id: name, label: name }));
+      }
       return (
         await listVisibleProjectBranches({
           db,
           projectId,
-          repoPath: project.repo,
+          repoPath: requireLocalProjectPath(project.repo, "services/structured-ask-options"),
           viewerUserId: null,
         })
       ).map((name) => ({ id: name, label: name }));

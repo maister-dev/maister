@@ -23,7 +23,7 @@ import {
 import os from "node:os";
 import { join, resolve, sep } from "node:path";
 
-import { eq, sql, getTableColumns } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { stringify } from "yaml";
 import { NextRequest } from "next/server";
@@ -893,16 +893,18 @@ async function seedRetainedStandalone(): Promise<void> {
   await database.pool.query("UPDATE runs SET status='Running' WHERE id=$1", [
     retainedRunId,
   ]);
-  const {
-    projectAgentProfile: _newProjectAgentProfile,
-    companyCancellationIntent: _newCancellationColumn,
-    agentMemoryHashFormat: _newMemoryHashFormat,
-    flowPublicationGrant: _newPublicationColumn,
-    autonomousCompletionGrant: _newCompletionColumn,
-    ...legacyRunColumns
-  } = getTableColumns(runs);
+  // Only read the workspace inputs that exist at this pre-upgrade checkpoint.
   const [retainedRun] = await database.db
-    .select(legacyRunColumns)
+    .select({
+      id: runs.id,
+      projectId: runs.projectId,
+      agentWorkspace: runs.agentWorkspace,
+      resultContract: runs.resultContract,
+      operationalIntegrityBaseline: runs.operationalIntegrityBaseline,
+      companyId: runs.companyId,
+      companyExecutionSnapshot: runs.companyExecutionSnapshot,
+      runKind: runs.runKind,
+    })
     .from(runs)
     .where(eq(runs.id, retainedRunId));
 

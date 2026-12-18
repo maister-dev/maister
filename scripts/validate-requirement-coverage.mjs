@@ -15,7 +15,8 @@
 // A row whose Status is `Implemented` must also cite primary tests that resolve
 // to real test titles in the suite. A `Planned` row names the test the owning
 // phase will write; resolving it before that phase lands would make the gate red
-// by construction during the specification phase.
+// by construction during the specification phase. Release qualification can
+// require every citation before promoting its final evidence-gated rows.
 //
 // Usage: node scripts/validate-requirement-coverage.mjs --group m51|librarian
 // Exit 2 on failure so a Stop hook can block.
@@ -30,6 +31,20 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "remote-project-execution": {
+    label: "Remote project execution",
+    planPath: ".ai-factory/plans/feature-remote-project-execution.md",
+    documents: [
+      "remote-project-channel-parity.md",
+      "remote-project-source.md",
+      "remote-project-workloads.md",
+    ],
+    prefixes: ["RPC", "RPS", "RPW"],
+    matrixPath: "docs/system-analytics/remote-project-execution-traceability.md",
+    requireAllTitles: true,
+    implementationPhases: /^T(?:0[5-9]|06b|1[0-9]|20b|[2-4][0-9]|5[0-3])$/,
+    testRoots: ["runtime", "web", "supervisor", "mcp", "scripts"],
+  },
   "knowledge-workspace": {
     label: "Shared Knowledge workspace",
     planPath: ".ai-factory/plans/feature-shared-knowledge-workspace.md",
@@ -88,6 +103,15 @@ export const COVERAGE_GROUPS = {
     matrixPath: "docs/system-analytics/execution-host-browser-authorization-traceability.md",
     implementationPhases: /^T(?:0[1-9]|1\d|2[0-4])$/,
     testRoots: ["web", "supervisor", "scripts"],
+  },
+  "scratch-input-delivery": {
+    label: "Scratch input delivery",
+    planPath: ".ai-factory/plans/feature-scratch-run-input-delivery.md",
+    documents: ["scratch-input-delivery.md"],
+    prefixes: ["SID"],
+    matrixPath: "docs/system-analytics/scratch-input-delivery-traceability.md",
+    implementationPhases: /^T(?:0[6-9]|[12]\d|3[0-2])$/,
+    testRoots: ["web", "supervisor", "runtime", "scripts"],
   },
   "oidc-federation": {
     label: "OIDC and OAuth2 federation",
@@ -303,6 +327,8 @@ function suiteTestIds(roots, prefixes) {
       if (
         entry.name === "node_modules" ||
         entry.name === ".next" ||
+        entry.name === "test-results" ||
+        entry.name === "playwright-report" ||
         entry.name === "dist"
       ) {
         continue;
@@ -339,6 +365,7 @@ export function evaluateCoverage({
   suiteIds,
   prefixes,
   implementationPhases,
+  requireAllTitles = false,
 }) {
   const failures = [];
   const idRe = testIdPattern(prefixes);
@@ -373,7 +400,7 @@ export function evaluateCoverage({
     if (!["Planned", "Implemented", "Implemented for Claude; Codex ineligible"].includes(row.status)) {
       failures.push(`${id}: unsupported status ${row.status}`);
     }
-    if (row.status === "Implemented") {
+    if (requireAllTitles || row.status === "Implemented") {
       for (const cited of row.primaryTest.match(idRe) ?? []) {
         if (!suiteIds.has(cited)) {
           failures.push(
@@ -407,6 +434,33 @@ export function evaluateCoverage({
     }
   }
 
+  return failures;
+}
+
+// The generic forward/backward check cannot see an ID removed from both sources.
+export function evaluateRemoteProjectCoverage(ids, rows) {
+  const expected = new Set();
+  const failures = [];
+  for (const prefix of COVERAGE_GROUPS["remote-project-execution"].prefixes) {
+    for (const [kind, count] of [["", 12], ["EDGE-", 8]]) {
+      for (let n = 1; n <= count; n++) {
+        const id = kind + prefix + "-" + String(n).padStart(2, "0");
+        expected.add(id);
+        if (!ids.includes(id)) failures.push(id + ": missing declaration");
+      }
+    }
+  }
+  for (const id of ids) {
+    if (!expected.has(id)) failures.push(id + ": unexpected declaration");
+    const row = rows.get(id);
+    if (!row) continue;
+    for (const title of row.primaryTest.split(/[,\s]+/)) {
+      if (!new RegExp("^(UT|IT|CT|E2E|QL)-" + id + "$").test(title)) {
+        failures.push(id + ": wrong primary test " + title);
+      }
+    }
+    if (!/\bJ(?:0[1-9]|1[0-8])\b/.test(row.contract)) failures.push(id + ": no journey");
+  }
   return failures;
 }
 
@@ -574,6 +628,9 @@ export function checkGroupCoverage(group) {
   }
   const tasks = planTaskIds(readFileSync(planFile, "utf8"));
   const suiteIds = suiteTestIds(group.testRoots, group.prefixes);
+  if (group === COVERAGE_GROUPS["remote-project-execution"]) {
+    failures.push(...evaluateRemoteProjectCoverage(ids, rows));
+  }
 
   failures.push(
     ...evaluateCoverage({
@@ -583,6 +640,7 @@ export function checkGroupCoverage(group) {
       suiteIds,
       prefixes: group.prefixes,
       implementationPhases: group.implementationPhases,
+      requireAllTitles: group.requireAllTitles,
     }),
   );
   return { failures, ids, rows, tasks, suiteIds };

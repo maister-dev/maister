@@ -2,15 +2,15 @@ import type {
   WorkspaceChangePreview,
   WorkspaceChangeQuery,
   WorkspaceChangeSource,
+  WorkspaceFileMediaQuery,
   WorkspacePreviewReason,
 } from "../../runtime/workspace-change-preview";
 import type { HostState } from "./host-state";
 
-import { constants } from "node:fs";
-import { open, realpath, stat } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 
-import { MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
+import { MAX_LOGICAL_OBJECT_BYTES, MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
 
 import {
   disableGitPreviewFilters,
@@ -24,9 +24,12 @@ import {
   repositoryTreeArgs,
   REPOSITORY_TREE_MAX_BYTES,
   workspaceSourceWitness,
+  WORKSPACE_MEDIA_OBJECT_NAME,
 } from "../../runtime/workspace-change-preview";
 
+import { readStableRegularFile } from "./prompt-confinement";
 import { isSupervisorError, SupervisorError } from "./types";
+import { sealWorkspaceOutput } from "./workspace-output-object";
 import { withPreparedGitIndex } from "./workspace-git-index";
 import {
   executeWorkspaceGit,
@@ -65,6 +68,7 @@ export async function readOwnedWorkspaceFileBytes(
     side: "base" | "index" | "worktree";
     declaredOutput?: true;
   },
+  maximum: number = MAX_OBJECT_RESPONSE_BYTES,
 ): Promise<Buffer | null> {
   return readOwnedWorkspaceSnapshot(
     state,
@@ -80,9 +84,9 @@ export async function readOwnedWorkspaceFileBytes(
         // Only a pinned Flow declaration can select an ignored file.
         return readStableWorktreeFile(join(realPath, query.path), source.fail);
       }
-      const bytes = await readWitnessedGitSide(source, query);
+      const bytes = await readWitnessedGitSide(source, query, maximum);
       if (query.side === "worktree") {
-        const actual = await readStableWorktreeFile(join(realPath, query.path), source.fail);
+        const actual = await readStableWorktreeFile(join(realPath, query.path), source.fail, maximum);
         if (!actual.equals(bytes)) return source.fail("stale_source");
       }
 
@@ -91,48 +95,44 @@ export async function readOwnedWorkspaceFileBytes(
   );
 }
 
+/** One immutable representation backs all windows from this worktree selection. */
+export async function sealWorkspaceFilePreview(
+  services: Parameters<typeof sealWorkspaceOutput>[0],
+  handle: string,
+  query: WorkspaceFileMediaQuery,
+) {
+  const { state } = services;
+  const { generation, sourceWitness, base } = query;
+  const owned = loadPreparedWorkspace(state, handle, generation);
+  if (!owned) return null;
+  const { runId } = owned.workspace;
+  const fence = state.getFence(runId);
+  if (!fence) return null;
+  const bytes = await readOwnedWorkspaceFileBytes(state, handle, query, MAX_LOGICAL_OBJECT_BYTES);
+  const current = state.getFence(runId);
+  if (!bytes || current?.assignmentId !== fence.assignmentId || current.epoch !== fence.epoch) return null;
+  const object = await sealWorkspaceOutput(services, {
+    runId, assignmentId: fence.assignmentId, assignmentEpoch: fence.epoch,
+  }, {
+    logicalName: WORKSPACE_MEDIA_OBJECT_NAME, mimeType: "application/octet-stream", bytes,
+    source: { workspaceGitMedia: { handle, generation, base, sourceWitness } },
+  });
+  return { generation, object, baseCommit: base, sourceWitness };
+}
+
 async function readStableWorktreeFile(
-  path: string,
+  filePath: string,
   fail: WorkspaceChangeSource["fail"],
+  maximum: number = MAX_OBJECT_RESPONSE_BYTES,
 ): Promise<Buffer> {
-  let descriptor;
-  try {
-    if ((await realpath(path)) !== path) return fail("resource_unavailable");
-    descriptor = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fail("resource_unavailable");
-    throw error;
-  }
-
-  try {
-    const before = await descriptor.stat({ bigint: true });
-    if (!before.isFile()) return fail("resource_unavailable");
-    if (before.size > BigInt(MAX_OBJECT_RESPONSE_BYTES)) return fail("unsupported_representation");
-
-    const bytes = Buffer.alloc(Number(before.size));
-    let offset = 0;
-    while (offset < bytes.length) {
-      const { bytesRead } = await descriptor.read(bytes, offset, bytes.length - offset, offset);
-      if (bytesRead === 0) return fail("stale_source");
-      offset += bytesRead;
-    }
-    const after = await descriptor.stat({ bigint: true });
-    const current = await stat(path, { bigint: true });
-    if (
-      before.ctimeNs !== after.ctimeNs ||
-      before.mtimeNs !== after.mtimeNs ||
-      before.size !== after.size ||
-      after.ino !== current.ino ||
-      after.dev !== current.dev ||
-      after.mtimeNs !== current.mtimeNs ||
-      after.ctimeNs !== current.ctimeNs ||
-      (await realpath(path)) !== path
-    ) return fail("stale_source");
-
-    return bytes;
-  } finally {
-    await descriptor.close();
-  }
+  const result = await readStableRegularFile({
+    filePath,
+    maxBytes: maximum,
+    requireSingleLink: true,
+    computeSha256: false,
+    onFailure: (reason) => fail(reason),
+  });
+  return result.bytes;
 }
 
 async function readOwnedWorkspaceSnapshot<T>(

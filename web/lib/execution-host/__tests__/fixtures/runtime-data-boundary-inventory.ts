@@ -1328,6 +1328,15 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
+      "lib/execution-host/runtime-object-multi-range.ts",
+      "manager-response-spool",
+      "ADR-245 bounded multi-window whole/range verification in manager-owned anonymous temporary files; no host locator or caller-selected path",
+      [
+        ["tryUnlinkSpool", "node:fs/promises.unlink", "remove"],
+        ["createVerifiedSpoolStream", "node:fs/promises.open", "open"],
+      ],
+    ),
+    ...classified(
       "app/(app)/projects/[slug]/packages/[flowRefId]/page.tsx",
       "manager-flow-state",
       "pages rendering installed package content through the confined package-content readers",
@@ -1907,6 +1916,14 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
+      "lib/execution-host/project-setup-authority.ts",
+      "manager-flow-state",
+      "Verify and seal the reviewed capability in the manager package cache for execution by its assigned host.",
+      [
+        ["setupCandidate", "lib/execution-host/workspace-input-capture.ts#captureWorkspaceFlowAssets", "wrapper"],
+      ],
+    ),
+    ...classified(
       "lib/services/runs.ts",
       "manager-flow-state",
       "Read the retained revision installation resolved by admission for bounded workspace input capture.",
@@ -2151,7 +2168,6 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["removeRevision", "node:fs/promises.rm", "remove"],
         ["scanRevisionAgents", "node:fs/promises.readdir", "list"],
         ["scanRevisionAgents", "node:fs/promises.readFile", "read"],
-        ["repointSymlink", "lib/flows.ts#ensureSymlink", "wrapper"],
       ],
     ),
     ...classified(
@@ -2898,7 +2914,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "A checkpoint branch launches in a new local Git worktree and consumes verified files staged in that worktree.",
       [
         ["launchScratchRunStaged", "lib/scratch-runs/branch-history.ts#assertScratchBranchFiles", "wrapper"],
-        ["launchScratchRunStaged", "lib/scratch-runs/branch-history.ts#readStagedBranchUploads", "wrapper"],
+        ["publishScratchBranchHistory", "lib/scratch-runs/branch-history.ts#readStagedBranchUploads", "wrapper"],
       ],
     ),
     ...classified(
@@ -2934,7 +2950,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "lib/services/gate-chat.ts",
       "repository-worktree",
       "gate-chat L3 sense-and-restore of the run worktree — Stage C repository cut",
-      [["sendGateChatTurn", "node:child_process.execFile", "spawn", "git"]],
+      [["ensureLocalGateChatBaseline", "node:child_process.execFile", "spawn", "git"]],
     ),
     ...classified(
       "lib/services/hitl.ts",
@@ -3175,6 +3191,24 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
           "lib/atomic.ts#atomicWriteText",
           "wrapper",
         ],
+      ],
+    ),
+    ...classified(
+      "lib/brain/indexer.ts",
+      "repository-worktree",
+      "Resolve the local project source revision for a Brain indexing job.",
+      [
+        ["processGlobSourceIndexJob", "lib/worktree.ts#inspectSourceCommit", "wrapper"],
+        ["processSourceIndexJob", "lib/worktree.ts#inspectSourceCommit", "wrapper"],
+      ],
+    ),
+    ...classified(
+      "lib/brain/sources.ts",
+      "repository-worktree",
+      "Check whether a tracked local Brain file or directory exists at the reviewed commit.",
+      [
+        ["visit", "lib/worktree.ts#verifyTrackedPathAbsent", "wrapper"],
+        ["readBrainSourceContent", "lib/worktree.ts#verifyTrackedPathAbsent", "wrapper"],
       ],
     ),
     ...classified(
@@ -3477,6 +3511,10 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["qualifyBetweenReplicas", "node:fs/promises.mkdir", "write"],
         ["qualifyBetweenReplicas", "node:fs/promises.rename", "write"],
         ["<module>", "node:fs/promises.rm", "remove"],
+        ["verifyProjectEffect", "scripts/stage-d-run-proof.ts#observeInstalledRun", "wrapper"],
+        ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#seedInstalledSkill", "wrapper"],
+        ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#observeEntryCheckpoint", "wrapper"],
+        ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#observeMutationGates", "wrapper"],
         ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#prepareInstalledRun", "wrapper"],
         ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#seedControlQualificationTasks", "wrapper"],
         ["qualifyBetweenReplicas", "scripts/stage-d-installed-run.ts#prepareInstalledHost", "wrapper"],
@@ -3487,6 +3525,8 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["sampleControl", "scripts/stage-d-control-qualification.ts#measureInstalledControl", "wrapper"],
         ["runInstalledQuestion", "scripts/stage-d-run-proof.ts#observeInstalledCheckpoint", "wrapper"],
         ["runInstalledQuestion", "scripts/stage-d-run-proof.ts#observeInstalledRun", "wrapper"],
+        ["connectScratchHost", "node:fs/promises.writeFile", "write"],
+        ["qualifyBetweenReplicas", "scripts/stage-d-scratch.ts#qualifyInstalledScratch", "wrapper"],
       ],
     ),
     ...classified(
@@ -3513,8 +3553,18 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "build-tooling",
       "Create disposable fixture repositories and run the supplied installed supervisor and its package smoke command from the qualification CLI.",
       [
+        ["captureDuringEdit", "node:sqlite.DatabaseSync", "sqlite"],
+        ["source", "node:fs/promises.readFile", "read"],
+        ["captureDuringEdit", "node:fs/promises.writeFile", "write"],
+        ["observeMutationGates", "scripts/stage-d-run-proof.ts#observeInstalledRun", "wrapper"],
+        ["verifyWorkspaceMedia", "node:fs/promises.writeFile", "write"],
+        ["verifyWorkspaceMedia", "node:fs/promises.rm", "remove"],
+        ["observeEntryCheckpoint", "scripts/stage-d-run-proof.ts#observeInstalledRun", "wrapper"],
+        ["observeEntryCheckpoint", "node:sqlite.DatabaseSync", "sqlite"],
+        ["observeEntryCheckpoint", "node:fs/promises.readFile", "read"],
         ["prepareInstalledRun", "node:fs/promises.mkdir", "write"],
         ["prepareInstalledRun", "node:fs/promises.writeFile", "write"],
+        ["readInstalledHostArtifact", "node:fs/promises.readFile", "read"],
         ["readInstalledHostArtifact", "node:child_process.execFile", "spawn", "process.execPath"],
         ["prepareInstalledHost", "node:fs/promises.mkdir", "write"],
         ["prepareInstalledHost", "node:child_process.execFile", "spawn", "git"],
@@ -3525,6 +3575,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["refuseInstalledRunnerAccess", "node:child_process.execFile", "spawn", "process.execPath"],
         ["restoreInstalledRunnerAccess", "node:fs/promises.rm", "remove"],
         ["restoreInstalledRunnerAccess", "node:child_process.execFile", "spawn", "process.execPath"],
+        ["seedInstalledSkill", "node:fs/promises.mkdir", "write"],
+        ["seedInstalledSkill", "node:fs/promises.writeFile", "write"],
+        ["seedInstalledSkill", "lib/packages/attach.ts#attachPackage", "wrapper"],
         ["seedControlQualificationTasks", "node:fs/promises.mkdir", "write"],
         ["seedControlQualificationTasks", "node:fs/promises.writeFile", "write"],
       ],
@@ -3535,6 +3588,15 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "Read the signed supervisor's native receipt from the disposable production proxy fixture; the Web server only projects events received through authenticated transport.",
       [
         ["openReceiptLedger", "node:sqlite.DatabaseSync", "sqlite"],
+      ],
+    ),
+    ...classified(
+      "scripts/stage-d-scratch.ts",
+      "build-tooling",
+      "Exercise installed Scratch input flows against disposable qualification fixtures by reading the fixture repository file and releasing the image barrier file.",
+      [
+        ["queueWhileBusy", "node:fs/promises.writeFile", "write"],
+        ["checkScratchPeer", "node:fs/promises.readFile", "read"],
       ],
     ),
     ...classified(
@@ -3592,20 +3654,34 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["measureInstalledControl", true],
   ]),
   ...wrappers("scripts/stage-d-installed-run.ts", "build-tooling", [
+    ["observeEntryCheckpoint", true],
+    ["observeMutationGates", true],
     ["prepareInstalledHost", true],
     ["prepareInstalledRun", true],
     ["readInstalledHostArtifact", true],
     ["refuseInstalledRunnerAccess", true],
     ["restoreInstalledRunnerAccess", true],
     ["seedControlQualificationTasks", true],
+    ["seedInstalledSkill", true],
   ]),
   ...wrappers("scripts/stage-d-run-proof.ts", "build-tooling", [
     ["observeInstalledCheckpoint", true],
     ["observeInstalledRun", true],
   ]),
+  ...wrappers("scripts/stage-d-scratch.ts", "build-tooling", [
+    ["qualifyInstalledScratch", true],
+  ]),
   ...wrappers("lib/media-review/pdf-page.ts", "manager-response-spool", [
     ["renderPdfPage", false],
   ]),
+  ...wrappers(
+    "lib/execution-host/runtime-object-multi-range.ts",
+    "manager-response-spool",
+    [
+      ["createVerifiedSpoolStream", false],
+      ["openVerifiedMultiRangeStream", false],
+    ],
+  ),
   ...wrappers("../runtime/package-skill-tree.ts", "repository-worktree", [
     ["confinedPackageSkillPath", true],
     ["packageSkillSourceDigest", true],
@@ -4352,7 +4428,8 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["readBlob", false],
     ["remoteBranchExists", false],
     ["remoteBranchHead", false],
-    ["inspectDeliveryBase", false],
+    ["inspectSourceCommit", true],
+    ["verifyTrackedPathAbsent", true],
     ["resolveBaseRef", false],
     ["resolveRefSha", false],
     ["restoreWorktreeToCommit", false],

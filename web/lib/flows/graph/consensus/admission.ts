@@ -6,7 +6,11 @@ import type { Run } from "@/lib/db/schema";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { resolveConsensusRunnerForParent } from "./roles";
+import { assertParentRunnerSlot } from "./agent-slots";
+import { loadParentRunnerCatalog } from "@/lib/acp-runners/catalog";
+import {
+  resolveConsensusRunnerForParent,
+} from "./roles";
 import { resolveConsensusHumanRequest } from "./human-decision";
 
 import {
@@ -369,16 +373,19 @@ async function participantRunner(
   if (kind === "agent") {
     if (!agentId || participant.agent !== agentId)
       throw refusal("consensus_participant_changed");
-    const runtime = await resolveAgentLaunchRuntime({
-      agentId,
-      projectId: facts.parent.projectId!,
-      taskId: facts.parent.taskId,
-      workspace: "repo_read",
-      parentRunId: facts.parent.id,
-      rootRunId: facts.parent.rootRunId ?? facts.parent.id,
-      trigger: { source: "flow" },
-      db,
-    });
+    const runtime = await resolveAgentLaunchRuntime(
+      {
+        agentId,
+        projectId: facts.parent.projectId!,
+        taskId: facts.parent.taskId,
+        workspace: "repo_read",
+        parentRunId: facts.parent.id,
+        rootRunId: facts.parent.rootRunId ?? facts.parent.id,
+        trigger: { source: "flow" },
+        db,
+      },
+      await loadParentRunnerCatalog(db, facts.parent.id),
+    );
 
     if (
       runtime.effective.parsed.kind !== "code_delivery" ||
@@ -386,6 +393,12 @@ async function participantRunner(
     )
       throw refusal("consensus_participant_target_unsupported");
 
+    await assertParentRunnerSlot(
+      db,
+      facts.parent.id,
+      `consensus:${facts.attempt.nodeId}:${participantId}`,
+      runtime.resolution.runnerSnapshot,
+    );
     return runtime.resolution.runnerId;
   }
   if (!participant.runner || agentId !== null)

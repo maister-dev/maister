@@ -9,6 +9,10 @@ import { git } from "../test-support/git-fixture";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
 
+// Inventory and approval share the host registry. Revoking the inventory
+// fixture concurrently invalidates the approval page's eligibility ETag.
+test.describe.configure({ mode: "default" });
+
 const EMPTY_STORAGE = { cookies: [], origins: [] };
 
 async function withStageDHostFixtureTransaction(
@@ -192,7 +196,7 @@ test("admin sees event-plane diagnostics, repair evidence, and both rail links",
     ]);
     await page.reload();
     await expect(
-      page.getByRole("heading", { name: "Хост исполнения", level: 1 }),
+      page.getByRole("heading", { name: "Хост выполнения", level: 1 }),
     ).toBeVisible();
     await expect(stream.getByText("паузы: недоступно")).toBeVisible();
     await expect(stream.getByText("закрытия: недоступно")).toBeVisible();
@@ -439,6 +443,11 @@ test("a personal host owner offers and withdraws offline project access through 
       await client.query("UPDATE projects SET repo_url=$1, main_branch='supervisor-approved' WHERE id=$2", [renamedSource, project.projectId]);
     });
     await expect(row.getByText("The repository changed and needs a new approval")).toBeVisible();
+    const activeGrants = await withE2EDb(async (pool) => pool.query(
+      "SELECT revision FROM execution_host_project_grants WHERE host_id=$1 AND project_id=$2 AND revoked_at IS NULL",
+      [hostId, project.projectId],
+    ));
+    expect(activeGrants.rows).toEqual([]);
     await expect(hostSettings.getByText(renamedSource, { exact: true })).toBeVisible();
     await expect(hostSettings.getByText("refs/heads/supervisor-approved", { exact: true })).toBeVisible();
     await page.context().addCookies([{ name: "NEXT_LOCALE", value: "ru", url: page.url() }]);
@@ -452,6 +461,9 @@ test("a personal host owner offers and withdraws offline project access through 
     await expect(row.getByText("Доступ разрешён · ожидается подтверждение супервизора", { exact: true })).toBeVisible();
 
     await ownerPage.getByRole("button", { name: "Withdraw offer" }).click();
+    const confirmation = ownerPage.getByRole("dialog", { name: "Withdraw offer" });
+    await expect(confirmation).toContainText(label);
+    await confirmation.getByRole("button", { name: "Withdraw offer" }).click();
     await expect(ownerPage.getByText("The offer and its project access were withdrawn.")).toBeVisible();
     await expect(row).toHaveCount(0);
   } finally {
@@ -463,6 +475,70 @@ test("a personal host owner offers and withdraws offline project access through 
         [original.repo_url, original.main_branch, project.projectId]);
       await client.query("DELETE FROM execution_host_project_grants WHERE host_id=$1", [hostId]);
       await client.query("DELETE FROM execution_host_project_offers WHERE host_id=$1", [hostId]);
+      await client.query("DELETE FROM execution_host_enrollments WHERE host_id=$1", [hostId]);
+      await client.query("DELETE FROM execution_hosts WHERE id=$1", [hostId]);
+    });
+  }
+});
+
+test("E2E-RPW-12 a personal owner can refuse inspection, while only the creator sees registration status after reload", async ({ page, browser }) => {
+  const hostId = randomUUID();
+  const label = "Registration host " + hostId.slice(0, 8);
+  const storeId = randomUUID();
+  const owner = loadFixtures().users.member;
+  const locator = "git@example.test:team/private.git";
+  await withStageDHostFixtureTransaction(async (client) => {
+    await client.query(`INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
+      VALUES ($1,$2,$3,'outbound','{"kind":"outbound"}')`, [hostId, `eh_${hostId}`, label]);
+    await client.query(`INSERT INTO execution_host_enrollments (host_id,instance_id,store_id,owner_user_id)
+      VALUES ($1,'fixture-instance',$2,$3)`, [hostId, storeId, owner.id]);
+  });
+  const ownerPage = await loginAs(browser, owner);
+  try {
+    await page.goto("/projects/new");
+    await page.getByRole("radio", { name: "Remote host" }).click();
+    await page.getByRole("button", { name: /Execution host\*$/u }).click();
+    await page.getByRole("option", { name: new RegExp(label) }).click();
+    await page.getByRole("textbox", { name: "Git address on the host" }).fill(locator);
+    await expect(page.locator("input[name=token],input[name=target]")).toHaveCount(0);
+    const request = page.waitForRequest(req => req.url().endsWith("/api/projects/registrations") && req.method() === "POST");
+    const watch = page.waitForResponse(res => /\/registrations\/[^/]+\/stream\?/.test(res.url()));
+    await page.getByRole("button", { name: "Inspect repository" }).press("Enter");
+    expect((await watch).status()).toBe(200);
+    expect((await request).postDataJSON()).toEqual({ hostId, locator, idempotencyKey: expect.any(String) });
+    await expect(page).toHaveURL(/\/projects\/new\?registration=/);
+    const id = new URL(page.url()).searchParams.get("registration");
+    const path = "/projects/new/consent/" + id;
+    await expect(page.getByRole("link", { name: path })).toHaveAttribute("href", path);
+    expect((await page.request.get(`/api/projects/registrations/${id}/consent`)).status()).toBe(404);
+    expect((await ownerPage.request.get(`/api/projects/registrations/${id}/stream`)).status()).toBe(403);
+    await ownerPage.goto(path);
+    const review = ownerPage.locator("section").filter({ hasText: locator });
+    await expect(review).toContainText(loadFixtures().users.admin.email);
+    await expect(review).toContainText(label);
+    await expect(review).toContainText(storeId);
+    await expect(review).not.toContainText(loadFixtures().users.admin.id);
+    await expect(review.locator("time")).toHaveAttribute("datetime", /Z$/);
+    await expect(review.locator("time")).not.toHaveText(/T\d\d:\d\d:.*Z/);
+    await expect(ownerPage.getByRole("button", { name: "Revoke permission" })).toHaveCount(0);
+    await expect(ownerPage.getByText(locator, { exact: true })).toBeVisible();
+    await expect(ownerPage.getByRole("button", { name: "Allow inspection" })).toBeVisible();
+    const decline = ownerPage.waitForRequest(req => req.method() === "POST" && req.url().endsWith(`/${id}/consent`));
+    await ownerPage.getByRole("button", { name: "Decline" }).click();
+    expect((await decline).postDataJSON()).toMatchObject({ intentId: id, decision: "revoke", previewRevision: 1 });
+    await expect(ownerPage.getByText("Inspection declined.")).toBeVisible();
+    await expect(ownerPage.getByText(locator, { exact: true })).toHaveCount(0);
+    const cancelled = page.getByRole("status").filter({ hasText: "Registration cancelled." });
+    await expect(cancelled).toBeVisible();
+    await expect(cancelled).toBeFocused();
+    await page.context().addCookies([{ name: "NEXT_LOCALE", value: "ru", url: page.url() }]);
+    await page.reload();
+    await expect(page.getByRole("status").filter({ hasText: "Регистрация отменена." })).toBeVisible();
+  } finally {
+    await ownerPage.context().close();
+    await withStageDHostFixtureTransaction(async (client) => {
+      await client.query("SELECT set_config('maister.remote_project_ops_writer','v1',true)");
+      await client.query("DELETE FROM project_registration_intents WHERE execution_host_id=$1", [hostId]);
       await client.query("DELETE FROM execution_host_enrollments WHERE host_id=$1", [hostId]);
       await client.query("DELETE FROM execution_hosts WHERE id=$1", [hostId]);
     });
@@ -498,6 +574,10 @@ test("a live-demoted admin session loses access before diagnostic reads", async 
 
   try {
     const streamPath = "**/api/admin/execution-hosts/stream";
+    // Let the failed stream's authorization probe finish before changing the role.
+    const initialProbe = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/admin/execution-hosts" && response.status() === 200,
+    );
     await page.route(streamPath, (route) => route.abort("failed"));
     const allowed = await page.goto("/admin/execution-host");
 
@@ -507,18 +587,20 @@ test("a live-demoted admin session loses access before diagnostic reads", async 
     ).toBeVisible();
     await expect(page.getByText("Live updates are disconnected. The last observed host information is shown.")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Hosts" })).toBeVisible();
+    await initialProbe;
 
     await withE2EDb(async (pool) => {
       await pool.query("UPDATE users SET role = 'member' WHERE id = $1", [
         user.id,
       ]);
     });
-    const denied = page.waitForResponse((response) => new URL(response.url()).pathname ===
-      "/api/admin/execution-hosts/stream" && response.status() === 403, { timeout: 15_000 });
+    // EventSource can close before Playwright emits a response on rejected streams.
+    const reconnect = page.waitForRequest(streamPath);
     await page.unroute(streamPath);
     await page.getByRole("button", { name: "Reconnect inventory" }).click();
-    await denied;
+    const request = await reconnect;
     await expect(page.getByRole("heading", { name: "Hosts" })).toHaveCount(0);
+    expect((await page.request.get(request.url(), { timeout: 5_000 })).status()).toBe(403);
     expect((await page.request.get("/api/admin/execution-hosts?limit=1")).status()).toBe(403);
   } finally {
     await page.context().close();

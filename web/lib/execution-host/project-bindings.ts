@@ -1,4 +1,5 @@
 import "server-only";
+import { refreshBoundFlowProjections } from "@/lib/project-dependencies/host-flow-projections";
 
 import type { Db } from "./db";
 import type { ProjectDefaultRunnerReadiness } from "../../../runtime/execution-host-project-binding";
@@ -7,10 +8,9 @@ import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
-import { approvedGitLocator, PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
+import { bindingDigest, projectSource } from "./project-binding-authority";
+import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
 import {
-  isWorkspaceSourceRef,
   workspaceEvidenceDigest,
 } from "../../../runtime/workspace-prepare";
 import {
@@ -27,12 +27,14 @@ import { takeSchedulerLock } from "@/lib/scheduler";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
-import { matchesProjectRunnerEvidence, runnerTransportRefusal, supportsRunnerCheck } from "./project-readiness-predicate";
+import { projectRunnerSmokeDigest, matchesProjectRunnerEvidence, runnerTransportRefusal, supportsRunnerCheck } from "./project-readiness-predicate";
 import { executionProfileDigest, noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { databaseNow } from "./enrollment/invitations";
 import { hasActiveDeliveryLease } from "./enrollment/session-lease";
 import { eligibleDirectHostIds } from "./project-preference";
 import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } from "./project-host-cursor";
+
+export { bindingDigest, projectSource };
 
 const log = pino({ name: "project-execution-host-bindings" });
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
@@ -70,6 +72,10 @@ type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Project = Pick<
   typeof projects.$inferSelect,
   | "id"
+  | "sourceKind"
+  | "sourceLocatorDigest"
+  | "repoPath"
+  | "maisterYamlPath"
   | "repoUrl"
   | "mainBranch"
   | "executionHostSourceRevision"
@@ -86,6 +92,7 @@ type HostBinding = {
   personal: boolean;
   offer_id: string | null;
   grant_revision: string | null;
+  previous_source_changed: boolean | null;
   binding_digest: string | null;
   applied_at: string | null;
   connected: boolean;
@@ -120,6 +127,10 @@ function projectSourceQuery(db: Db, projectId: string) {
   return db
     .select({
       id: projects.id,
+      sourceKind: projects.sourceKind,
+      sourceLocatorDigest: projects.sourceLocatorDigest,
+      repoPath: projects.repoPath,
+      maisterYamlPath: projects.maisterYamlPath,
       repoUrl: projects.repoUrl,
       mainBranch: projects.mainBranch,
       executionHostSourceRevision: projects.executionHostSourceRevision,
@@ -174,6 +185,16 @@ function readProjectBindings(
     SELECT host.id AS host_id, host.display_name, (enrollment.owner_user_id IS NOT NULL) AS personal,
       offer.revision::text AS offer_id, grant_row.revision::text AS grant_revision,
       grant_row.binding_digest, grant_row.applied_at::text AS applied_at,
+      -- Revoked rows explain a stale approval only. They cannot contribute
+      -- grant identity, readiness or ACK evidence to the active binding.
+      CASE WHEN grant_row.revision IS NULL THEN (
+        SELECT prior.source_revision <> project.execution_host_source_revision::text
+        FROM execution_host_project_grants prior
+        WHERE prior.project_id = project.id AND prior.host_id = host.id
+          AND prior.offer_revision IS NOT DISTINCT FROM offer.revision
+          AND prior.revoked_at IS NOT NULL
+        ORDER BY prior.revision DESC LIMIT 1
+      ) END AS previous_source_changed,
       ${hasActiveDeliveryLease(db, sql`host.id`)} AS connected,
       coalesce(grant_row.binding_ack_generation = delivery.generation
         AND grant_row.binding_ack_action = 'install', false) AS acknowledged,
@@ -232,35 +253,9 @@ function runnerReadiness(row: HostBinding, runner: Runner): {
     generation: BigInt(row.delivery_generation), mode: row.delivery_mode, effectiveOperations: row.operations,
   });
   const probe = row.probes[runner.id] ?? null;
-  if (!probe || !matchesProjectRunnerEvidence(probe, runnerRevision, profile)) return result("probe_pending");
+  if (!probe || !matchesProjectRunnerEvidence({ ...probe, runnerSmokeProfileDigest: probe.profileDigest }, runnerRevision, profile, projectRunnerSmokeDigest(runner))) return result("probe_pending");
   const readiness = defaultRunnerReadiness.safeParse(probe.reason ?? "ready");
   return readiness.success ? result(readiness.data, probe) : result("probe_pending");
-}
-
-export function projectSource(
-  project: Pick<Project, "id" | "repoUrl" | "mainBranch" | "executionHostSourceRevision">,
-) {
-  const locator = approvedGitLocator(project.repoUrl);
-  const branch = `refs/heads/${project.mainBranch}`;
-  return {
-    repositoryId: project.id,
-    sourceRevision: project.executionHostSourceRevision.toString(),
-    locator,
-    origin: locator === null ? null : normalizePublicationOrigin(locator),
-    branch: isWorkspaceSourceRef(branch) ? branch : null,
-  };
-}
-
-export function bindingDigest(
-  project: Parameters<typeof projectSource>[0],
-  hostId: string,
-  offerId: string | null,
-): string {
-  return workspaceEvidenceDigest({
-    hostId,
-    offerId,
-    source: projectSource(project),
-  });
 }
 
 function projectBindingSettings(
@@ -294,7 +289,7 @@ function projectBindingSettings(
   });
   const bindings = displayRows.map((row) => {
     const state = row.grant_revision === null
-        ? "offered"
+        ? row.previous_source_changed ? "sourceChanged" : "offered"
         : row.binding_digest !==
             bindingDigest(project, row.host_id, row.offer_id)
           ? "sourceChanged"
@@ -510,6 +505,8 @@ export async function changeProjectBinding(
             isNull(executionHostProjectGrants.revokedAt),
           ),
         );
+      if (project.sourceKind === "remote")
+        await refreshBoundFlowProjections(tx, projectId);
       return previous.revision;
     }
 
@@ -560,6 +557,8 @@ export async function changeProjectBinding(
       sourceRevision: source.sourceRevision,
       bindingDigest: digest,
     });
+    if (project.sourceKind === "remote")
+      await refreshBoundFlowProjections(tx, projectId);
     return newRevision;
   });
   log.info(

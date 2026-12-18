@@ -3,6 +3,7 @@ import type { RuntimeLimits } from "../../runtime-limits";
 // execution-host state store (temp dir) with a fake ACP adapter fixture.
 import type { FastifyInstance } from "fastify";
 import type { HostState } from "../../host-state";
+import { registerProjectRunnerCheck } from "../../runner-smoke-engine";
 import { registerWorkloadProjectBindings } from "../../workload-project-bindings";
 import type { CommandEnvelope, CommandKind } from "../../types";
 import type { RuntimeEventSubscribers } from "../../runtime-event-subscribers";
@@ -146,7 +147,12 @@ export async function bootHost(
     spawnOverrides,
     hostState,
     workspaceSources: opts.enrolledWorkload
-      ? registerWorkloadProjectBindings(app, hostState)
+      ? registerWorkloadProjectBindings(
+          app,
+          hostState,
+          registerProjectRunnerCheck(app, hostState, runtimeRoot).approved,
+          runtimeRoot,
+        )
       : undefined,
     workspaceRoots,
     runtimeEventSubscribers: opts.runtimeEventSubscribers,

@@ -163,6 +163,7 @@ export function computeDirtySummary(porcelain: string): DirtySummary {
 }
 
 export interface ResolveDirtyArgs {
+  actorId?: string;
   runId: string;
   hitlRequestId: string;
   choice: DirtyChoice;
@@ -238,6 +239,12 @@ export async function resolveDirtyWorktree(
       `hitl request ${args.hitlRequestId} already responded`,
     );
   }
+  if (hitl.supersededAt !== null) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `hitl request ${args.hitlRequestId} was superseded`,
+    );
+  }
   if (hitl.dirtyResolution !== null) {
     throw new MaisterError(
       "CONFLICT",
@@ -257,6 +264,33 @@ export async function resolveDirtyWorktree(
     );
   }
 
+  if (workspace.ownershipKind === "host_owned") {
+    if (!args.actorId)
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "A review decision requires an operator",
+      );
+    const { reserveDirtyDecision } =
+      await import("@/lib/execution-host/workspace-recovery");
+    const { settleAddressedGitOperation } =
+      await import("@/lib/flows/addressed-workload");
+    const command = await reserveDirtyDecision(d, {
+      runId: args.runId,
+      hitlRequestId: args.hitlRequestId,
+      actorId: args.actorId,
+      choice: args.choice,
+    });
+    const result = await settleAddressedGitOperation(
+      d,
+      command,
+      AbortSignal.timeout(20_000),
+    );
+    return {
+      choice: args.choice,
+      committed: args.choice === "commit" && result.tree !== result.baseTree,
+    };
+  }
+
   // Write-once CAS claim — the loser gets CONFLICT before any git side-effect
   // runs. The guards are re-checked atomically inside the UPDATE because the
   // prechecks above are unserialized reads.
@@ -267,6 +301,7 @@ export async function resolveDirtyWorktree(
       sql`${hitlRequests.id} = ${args.hitlRequestId}
         and ${hitlRequests.dirtyResolution} is null
         and ${hitlRequests.respondedAt} is null
+        and ${hitlRequests.supersededAt} is null
         and exists (
           select 1 from ${runs}
           where ${runs.id} = ${args.runId}

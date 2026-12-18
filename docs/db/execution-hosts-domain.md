@@ -57,6 +57,36 @@ Migration `0161_runtime_object_retention` adds the singleton
 retention sweep advances past protected objects and records why each was kept.
 See the [fair retention contract](../system-analytics/execution-runtime-objects.md#fair-retention-implemented--s36).
 
+Migration `0520_scratch_provisional_tombstones` indexes pending attachments in the same
+keyset order (`execution_runtime_objects_pending_attachments_idx`) and extends
+`execution_runtime_objects_metadata_state_check` for unsealed provisional
+tombstones. Migration `0509` adds composite ownership. Migration `0523` applies the remaining parent immutability, null-FK and writer guards. An abandoned or blocked Scratch capture can surrender a
+run-scoped reservation once its exact assignment, epoch, object, generation and
+declared size/hash match and no command or reference still holds it. Deleting
+and deleted rows preserve the original declaration and any ACK seal. An
+unsealed reservation retains null size, hash and seal time throughout cleanup.
+For multi-window relay constraints (columns and base CHECK from
+`0506_stage_d_multi_window_relay`; `execution_host_read_relays_mw_transfer_uq`
+and the tightened `execution_host_read_relays_transfer_ck` from
+`0523_scratch_input_writer_guards`),
+see the [multi-window relay and Scratch persistence table](../database-schema.md#multi-window-relay-and-scratch-input-delivery-persistence-implemented--adr-245).
+
+Migration `0523_scratch_input_writer_guards` requires the Scratch delivery
+writer capability for protected mutations. Ownership checks cover parent
+updates, and foreign-key cleanup clears paired generation or epoch values.
+A transfer ID belongs to at most one queued or running multi-window relay.
+
+The [workspace Git command guard](../../web/lib/db/canonical/guard_workspace_git_command.sql)
+binds recovery to the current assignment, host store, workspace generation and
+fence. Migration `0524_workspace_gate_chat_recovery` also binds a chat checkpoint
+and its rollback to the open review pause and pending turn. A pending chat turn excludes ordinary
+driver writes. The turn retains its claim until the host verifies the restored
+tree and Web records the outcome. Migration `0525_remote_project_guard_parity`
+adds `require_remote_project_writer` triggers on flow-link and dependency-setup
+tables, narrows `project_operation_due` to unretired due operations, adds
+mutual-exclusion and overlap checks, and aligns `retained_workspace_captures`
+cascades and FK indexes. See [Gate Chat recovery](../system-analytics/remote-project-workloads.md).
+
 ```mermaid
 erDiagram
     EXECUTION_HOSTS ||--o{ EXECUTION_ASSIGNMENTS : "placed on (RESTRICT)"
@@ -292,6 +322,10 @@ admission and application fenced by the workspace operation claim,
 generation and operation number. An exclusive owner discriminator prevents
 accepting a workspace operation under a session-only command kind. Use
 restrictive owner references and apply result CAS before releasing the claim.
+
+[Retained recovery](../database-schema.md#rpe-m4-recovery-and-takeover) uses
+the workspace fence even after the original assignment is released. A failed
+Run alone cannot authorize a restore.
 
 Migration `0380_stage_c_prepare_command` adds the pending
 `workspace.prepare` command to the existing execution ledger. Its target is

@@ -16,7 +16,6 @@ import type { Logger } from "pino";
 import { randomUUID } from "node:crypto";
 
 import { and, eq, isNull } from "drizzle-orm";
-import { z } from "zod";
 
 import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quiescence";
 
@@ -35,11 +34,15 @@ import {
   isFencedError,
   isUnknownOutcome,
 } from "./deliverer";
-import { applyCreateAck } from "./create-ack";
+import { applyCreateAck, OwnedCreateResultSchema, settleOwnedCreateReceipt } from "./create-ack";
 import { hostPressuredError, isHostPressureRefusal } from "./host-pressure";
 import { buildEnvelope, issueCommand } from "./ledger";
 import { lockConsensusDraftCommandAdmission } from "./consensus-command-admission";
-import { casTransition, markFailed, requeueDelivering } from "./commands";
+import {
+  markFailed,
+  requeueDelivering,
+  type CommandTransportState,
+} from "./commands";
 import { ensureSessionOutputIntents } from "./session-output-intents";
 import { isReadoptableWorkspaceError } from "./adoption";
 import {
@@ -61,6 +64,8 @@ import { assertReadOnlySessionCreateEvidence } from "@/lib/agents/runner-readonl
 
 export type OwnedSessionOptions = Readonly<{
   assertCommit?: (tx: Db) => Promise<void>;
+  /** Transactional hook invoked inside the admission transaction after `issueCommand` persists a new command and before COMMIT. */
+  afterIssueCommand?: (tx: Db, command: ExecutionCommand) => Promise<void>;
   /** Release preparation ownership once the original create is durable and replayable. */
   onAdmitted?: () => Promise<void>;
   prepareContinuation?: () => Promise<OwnedCreateContinuation>;
@@ -129,13 +134,6 @@ export class SessionCreatePending extends MaisterError {
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
-
-const ResultSchema = z.object({
-  sessionId: z.string().min(1),
-  acpSessionId: z.string().min(1),
-  pid: z.number().int(),
-  steeringSupported: z.boolean().optional(),
-});
 
 function storedFailure(command: ExecutionCommand): MaisterError {
   const code = command.lastError?.code;
@@ -372,10 +370,14 @@ async function createOwnedSessionFromIntent(
     commandId: string,
     attempts: number,
     error: Record<string, unknown>,
+    transportState?: CommandTransportState,
   ): Promise<ExecutionCommand> => {
     await db.transaction(async (tx) => {
       await assertOwner(tx);
-      await markFailed(tx, commandId, attempts, error, { logger });
+      await markFailed(tx, commandId, attempts, error, {
+        logger,
+        ...(transportState ? { transportState } : {}),
+      });
     });
     const [reloaded] = await db
       .select()
@@ -577,6 +579,9 @@ async function createOwnedSessionFromIntent(
           });
 
           await input.options?.assertCommit?.(tx);
+          if (!predecessor) {
+            await input.options?.afterIssueCommand?.(tx, issued.row);
+          }
           admission.returnedCandidate = issued.row;
 
           return issued.row;
@@ -623,7 +628,7 @@ async function createOwnedSessionFromIntent(
     });
 
     if (current.state === "succeeded") {
-      const result = ResultSchema.safeParse(current.result);
+      const result = OwnedCreateResultSchema.safeParse(current.result);
 
       if (!result.success) throw createIntentError("create_result_shape");
       await db.transaction(async (tx) => {
@@ -669,34 +674,20 @@ async function createOwnedSessionFromIntent(
             current.id,
             current.attempts,
             receipt.body,
+            "acknowledged",
           );
           await persistCreateRejection(original);
           continue;
         }
-        const result = ResultSchema.safeParse(receipt.body);
-
-        if (receipt.httpStatus !== 201 || !result.success)
-          throw createIntentError("create_receipt_result");
-        const bindingDisposition = await db.transaction(async (tx) => {
+        const { bindingDisposition, result } = await db.transaction(async (tx) => {
           await assertOwner(tx);
-          const settled = await casTransition(
-            tx,
-            current.id,
-            ["queued", "delivering"],
-            current.attempts,
-            {
-              state: "succeeded",
-              result: result.data,
-              completedAt: new Date(),
-              deliveringSince: null,
-              nextAttemptAt: null,
-            },
-            { logger },
-          );
+          const completed = await settleOwnedCreateReceipt(tx, current, receipt, {
+            logger, now: new Date(),
+          });
 
-          if (!settled.changed) throw new SessionCreatePending(current.id);
+          if (!completed) throw new SessionCreatePending(current.id);
 
-          return apply(tx, result.data);
+          return { bindingDisposition: await apply(tx, completed), result: completed };
         });
 
         logger.info(
@@ -718,7 +709,7 @@ async function createOwnedSessionFromIntent(
             current.executionAssignmentId,
           );
 
-        return resultValue(result.data);
+        return resultValue(result);
       }
     }
     if (current.state === "delivering") {
@@ -782,7 +773,9 @@ async function createOwnedSessionFromIntent(
         isMaisterError(error) &&
         !isUnknownOutcome(error)
       ) {
-        await persistCreateRejection(settled);
+        if (settled.attempts > 0) {
+          await persistCreateRejection(settled);
+        }
         original = settled;
         continue;
       }

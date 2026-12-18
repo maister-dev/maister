@@ -141,7 +141,7 @@ export type AdoptTargetProject = {
   projectId: string;
   slug: string;
   name: string;
-  repoPath: string;
+  repoPath: string | null;
   attachmentId: string;
 };
 
@@ -397,7 +397,7 @@ const NO_CHOICES: PackageVersionChoicesResult = {
 export async function applyPackageVersionChoices(opts: {
   projectId: string;
   projectSlug: string;
-  workspaceRoot: string;
+  workspaceRoot: string | null;
   choices?: Record<string, VersionAdoptOption>;
   db?: Db;
   signal?: AbortSignal;
@@ -577,7 +577,7 @@ export async function revertPackageVersionChoices(
   opts: {
     projectId: string;
     projectSlug: string;
-    workspaceRoot: string;
+    workspaceRoot: string | null;
     db?: Db;
   },
 ): Promise<void> {

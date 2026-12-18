@@ -51,6 +51,12 @@ vi.mock("@/lib/authz", () => ({
   requireProjectAction: vi.fn(async (projectId: string) => {
     if (!projectId) throw new Error("project authorization requires a project");
   }),
+  requireProjectActionForUser: vi.fn(
+    async (_userId: string, projectId: string) => {
+      if (!projectId)
+        throw new Error("project authorization requires a project");
+    },
+  ),
 }));
 
 beforeAll(async () => {
@@ -181,16 +187,22 @@ async function assertClosed(runId: string): Promise<void> {
 }
 
 async function invoke(action: typeof stop, runId: string): Promise<Response> {
-  return action(new Request("http://localhost/scratch", { method: "POST" }), {
-    params: Promise.resolve({ runId }),
-  });
+  return action(
+    new Request("http://localhost/scratch", {
+      method: "POST",
+      headers: { origin: "http://localhost" },
+    }),
+    {
+      params: Promise.resolve({ runId }),
+    },
+  );
 }
 
 async function retryAnswer(runId: string, answeredId: string): Promise<void> {
   const response = await respond(
     new NextRequest("http://localhost/hitl", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: "http://localhost" },
       body: JSON.stringify({ optionId: "allow" }),
     }),
     { params: Promise.resolve({ runId, hitlRequestId: answeredId }) },
@@ -339,7 +351,8 @@ describe("S2 terminal scratch permission ownership", () => {
   it.each([
     {
       writer: "a live permission",
-      prepare: async (runId: string) => (await permissionConsumer(runId)).consume,
+      prepare: async (runId: string) =>
+        (await permissionConsumer(runId)).consume,
       expectedStatus: "NeedsInput",
       expectedOpen: 1,
       expectedRole: "system",

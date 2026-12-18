@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 
-import { redactEvidenceText } from "./evidence-redaction";
-import { isLiteralRepositoryPath } from "./repository-path";
-import { GIT_OBJECT_ID } from "./wait-head";
-import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity";
+import { redactEvidenceText } from "./evidence-redaction.ts";
+import { isLiteralRepositoryPath } from "./repository-path.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
+import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity.ts";
 
-export { isLiteralRepositoryPath } from "./repository-path";
+export { isLiteralRepositoryPath } from "./repository-path.ts";
 
 export const TEXT_PREVIEW_MAX_BYTES = 65_536;
+export const WORKSPACE_PREVIEW_TTL_MS = 5 * 60_000;
+export const WORKSPACE_MEDIA_OBJECT_NAME = "workspace-media-preview";
 export const WORKSPACE_CAPTURE_OBJECT_NAME = "workspace-attachment";
 export const TEXT_PREVIEW_LOOKAHEAD_BYTES = TEXT_PREVIEW_MAX_BYTES + 4096;
 const INVENTORY_MAX_BYTES = 256 * 1024;
@@ -40,7 +42,22 @@ export type WorkspaceFileMediaQuery = Readonly<{
   side: "base" | "worktree";
 }>;
 
+export type RetainedCaptureClaim = Readonly<{
+  claimId: string;
+  fence: number;
+  storeId: string;
+  expiresAt: string;
+}>;
+
+/** Receipt lookup cannot read workspace bytes or change the original capture identity. */
+export function workspaceCaptureIdentity(input: WorkspaceAttachmentCapture) {
+  const { receiptOnly: _receiptOnly, ...original } = input;
+  return original;
+}
+
 export type WorkspaceAttachmentCapture = Readonly<{
+  receiptOnly?: true;
+  retained?: RetainedCaptureClaim;
   commandId: string;
   runId: string;
   assignmentId: string;
@@ -125,6 +142,19 @@ export function isPublicChangePath(path: string): boolean {
     || /^id_(?:rsa|dsa|ecdsa|ed25519)$/.test(name)
   )) return false;
   return !/^\.claude\/(?:agents\/|skills\/|settings\.local\.json(?:\.maister-owned)?$)/i.test(path);
+}
+
+export function retainedArtifactTextType(
+  filename: string | null,
+): string | null {
+  if (!filename || !isPublicChangePath(filename)) return null;
+  if (/\.json$/i.test(filename)) return "application/json";
+
+  return /\.(?:md|markdown|txt|log|csv|tsv|diff|patch|yaml|yml)$/i.test(
+    filename,
+  )
+    ? "text/plain"
+    : null;
 }
 
 export const REPOSITORY_TREE_MAX_BYTES = 2 * 1024 * 1024;
@@ -260,13 +290,14 @@ function workspaceIndexWitness(source: WorkspaceChangeSource): string {
 export async function readWitnessedGitSide(
   source: WorkspaceChangeSource,
   input: { path: string; sourceWitness: string; side: "base" | "index" | "worktree" },
+  maximum: number = MAX_OBJECT_RESPONSE_BYTES,
 ): Promise<Buffer> {
   const indexed = input.side === "index";
   const witness = indexed ? workspaceIndexWitness(source) : workspaceSourceWitness(source);
   if (witness !== input.sourceWitness) return source.fail("stale_source");
   const tree = indexed ? source.indexTree : input.side === "base" ? source.base : source.tree;
   if (!tree || !GIT_OBJECT_ID.test(tree)) return source.fail("stale_source");
-  const result = await readRegularTreeBlob(source, tree, input.path, MAX_OBJECT_RESPONSE_BYTES);
+  const result = await readRegularTreeBlob(source, tree, input.path, maximum);
   if (result.truncated) return source.fail("unsupported_representation");
 
   return result.bytes;

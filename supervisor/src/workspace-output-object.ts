@@ -8,6 +8,8 @@ import type { RuntimeObjectPublicMetadata, RuntimeObjectRegistry } from "./runti
 
 import { createHash, randomUUID } from "node:crypto";
 
+import { WORKSPACE_MEDIA_OBJECT_NAME, WORKSPACE_PREVIEW_TTL_MS } from "../../runtime/workspace-change-preview";
+
 /** Seal bounded bytes under their workspace assignment and announce catalogue evidence. */
 export async function sealWorkspaceOutput(
   services: Readonly<{
@@ -25,6 +27,7 @@ export async function sealWorkspaceOutput(
     bytes: Buffer;
     source:
       | { workspaceWorkloadCommandId: string }
+      | { workspaceGitMedia: { handle: string; generation: number; base: string; sourceWitness: string } }
       | {
           workspaceGitDiff: {
             handle: string;
@@ -73,7 +76,9 @@ export async function sealWorkspaceOutputBytes(
       kind: "diagnostic",
       logicalName,
       mimeType,
-      retentionClass: "run",
+      ...(logicalName === WORKSPACE_MEDIA_OBJECT_NAME
+        ? { retentionClass: "ephemeral" as const, expiresAt: new Date(Date.now() + WORKSPACE_PREVIEW_TTL_MS).toISOString() }
+        : { retentionClass: "run" as const }),
       generation,
       sizeBytes: bytes.byteLength,
       sha256,

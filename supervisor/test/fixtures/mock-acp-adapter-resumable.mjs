@@ -250,7 +250,11 @@ class MockAgent {
   // recorded pending-permission for replay on the next prompt. MUST NOT replay
   // conversation history, per the ACP spec.
   async resumeSession(params) {
-    this.sessions.set(params.sessionId, { prompts: 0, resumed: true });
+    this.sessions.set(params.sessionId, {
+      prompts: 0,
+      resumed: true,
+      cwd: params.cwd,
+    });
     const journal = readJournal(params.sessionId);
 
     // Integration tests can revoke this exact persisted resume handle.
@@ -311,6 +315,18 @@ class MockAgent {
     let permissionSelected = HOLD_AFTER_PERMISSION && session?.resumed === true;
 
     if (session) session.prompts += 1;
+    if (session?.resumed && process.argv.includes("--gate-chat-edit")) {
+      writeFileSync(join(session.cwd, "README.md"), "gate chat edit\n");
+      writeFileSync(join(session.cwd, "gate-chat.tmp"), "new file\n");
+      await this.connection.sessionUpdate({
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Reviewer reply" },
+        },
+      });
+      return { stopReason: STOP_REASON };
+    }
     if (REMEMBER) {
       const journal = readJournal(params.sessionId) ?? {};
 

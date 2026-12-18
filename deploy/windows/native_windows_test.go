@@ -80,15 +80,22 @@ func TestPinnedServiceRuntime(t *testing.T) {
 	t.Setenv("NoDe_OpTions", "bad")
 	t.Setenv("Node_Path", "bad")
 	t.Setenv("Path", "system-tools")
+	t.Setenv("MAISTER_STRUCTURED_ASK_FILE_RUNNERS", "claude:claude-sonnet-4-6")
 	dir := t.TempDir()
 	node := filepath.Join(dir, "runtime", "node.exe")
 	command := childCommand(node, dir, dir, "--service-gate", "--workload-pipe")
 	found := false
+	foundRunners := false
 	for _, value := range command.Env {
 		name, data, _ := strings.Cut(value, "=")
 		switch strings.ToUpper(name) {
 		case "NODE_PATH", "NODE_OPTIONS":
 			t.Fatalf("inherited %s", name)
+		case "MAISTER_STRUCTURED_ASK_FILE_RUNNERS":
+			if data != "claude:claude-sonnet-4-6" {
+				t.Fatalf("unexpected runners env %q", data)
+			}
+			foundRunners = true
 		case "PATH":
 			if found || data != filepath.Dir(node)+";"+filepath.Join(dir, "supervisor", "node_modules", ".bin")+";system-tools" {
 				t.Fatal("service tool search path was not pinned")
@@ -98,6 +105,16 @@ func TestPinnedServiceRuntime(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("missing search path")
+	}
+	if !foundRunners {
+		t.Fatal("workload did not inherit MAISTER_STRUCTURED_ASK_FILE_RUNNERS")
+	}
+	connectorCmd := childCommand(node, dir, dir, "--service-gate", "--connector")
+	for _, value := range connectorCmd.Env {
+		name, _, _ := strings.Cut(value, "=")
+		if strings.EqualFold(name, "MAISTER_STRUCTURED_ASK_FILE_RUNNERS") {
+			t.Fatal("connector unexpectedly inherited MAISTER_STRUCTURED_ASK_FILE_RUNNERS")
+		}
 	}
 }
 

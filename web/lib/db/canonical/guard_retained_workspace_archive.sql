@@ -28,6 +28,7 @@ BEGIN
     WHERE w.run_id=NEW.run_id AND w.execution_host_id=NEW.execution_host_id AND w.execution_workspace_id=NEW.target_session_id
       AND w.ownership_kind='host_owned' AND w.removed_at IS NULL AND to_jsonb(w.workspace_generation)=NEW.payload->'generation'
       AND r.execution_assignment_id=a.id AND r.status=w.lifecycle_operation_expected_run_status
+      AND w.promotion_state<>'claiming' AND w.git_recovery_claim IS NULL
       AND w.lifecycle_operation_state='claiming' AND w.lifecycle_operation_name IN ('archive','drop','discard','retention_gc')
       AND w.lifecycle_operation_attempt_id=NEW.payload->>'claimId'
       AND NEW.payload->>'fence' ~ '^[1-9][0-9]{0,15}$'
@@ -38,12 +39,25 @@ BEGIN
       MESSAGE = 'Archive requires the held operation and its released owner';
   END IF;
   IF NEW.kind='workspace.preserve' AND (
-    NEW.payload->>'disposition' IS DISTINCT FROM 'archive' OR EXISTS (
+    (NEW.payload->>'disposition' IN ('archive','clean_verified','empty_verified')) IS NOT TRUE OR
+    NOT EXISTS (
+      SELECT 1 FROM workspaces w JOIN execution_commands prep
+        ON prep.run_id=w.run_id AND prep.execution_assignment_id=w.preparation_assignment_id
+        AND prep.execution_host_id=w.execution_host_id AND prep.kind='workspace.prepare' AND prep.state='succeeded'
+        AND prep.target_session_id=w.id AND prep.result->'workspace' @> jsonb_build_object(
+          'handle', w.execution_workspace_id, 'generation', w.workspace_generation, 'mode', prep.payload->>'mode')
+      WHERE w.run_id=NEW.run_id AND w.execution_workspace_id=NEW.target_session_id
+        AND prep.payload->>'mode'=CASE NEW.payload->>'disposition' WHEN 'archive' THEN 'ownWorktree'
+          WHEN 'clean_verified' THEN 'readOnlyCheckout' WHEN 'empty_verified' THEN 'emptyDirectory' END
+    ) OR EXISTS (
       SELECT 1 FROM execution_commands c
-      WHERE c.run_id=NEW.run_id AND c.execution_host_id=NEW.execution_host_id AND c.target_session_id=NEW.target_session_id
-        AND c.kind IN ('workspace.publish', 'workspace.preserve')
-        AND (c.state NOT IN ('succeeded','failed') OR c.payload->>'claimId'=NEW.payload->>'claimId'
-          OR (c.payload->>'fence')::numeric >= (NEW.payload->>'fence')::numeric)
+      WHERE c.execution_host_id=NEW.execution_host_id AND c.target_session_id=NEW.target_session_id
+        AND c.kind IN ('workspace.publish', 'workspace.preserve', 'workspace.sync')
+        AND (c.state NOT IN ('succeeded','failed')
+          OR (c.kind='workspace.preserve' AND c.state='succeeded')
+          OR c.payload->>'claimId'=NEW.payload->>'claimId'
+          OR (CASE WHEN c.payload->>'fence' ~ '^[1-9][0-9]{0,15}$' THEN (c.payload->>'fence')::numeric END)
+             >= (CASE WHEN NEW.payload->>'fence' ~ '^[1-9][0-9]{0,15}$' THEN (NEW.payload->>'fence')::numeric END))
     )
   ) THEN
     RAISE EXCEPTION USING ERRCODE = '23514', CONSTRAINT = 'retained_workspace_archive_owner',
@@ -58,7 +72,21 @@ BEGIN
         AND c.target_session_id=NEW.target_session_id
         AND c.payload->'generation'=NEW.payload->'generation' AND c.payload->'fence'=NEW.payload->'fence'
         AND c.payload->'claimId'=NEW.payload->'claimId' AND c.payload->'quiescenceId'=NEW.payload->'quiescenceId'
-        AND c.result->>'dispositionId'=c.id
+        AND c.payload->'disposition'=NEW.payload->'disposition'
+        AND jsonb_typeof(NEW.payload->'proof')='string'
+        AND NEW.payload->>'proof' ~ '^[0-9a-f]{64}$'
+        AND NEW.payload->>'dispositionId' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+        AND c.result @> (NEW.payload || jsonb_build_object('handle',NEW.target_session_id))
+        AND CASE NEW.payload->>'disposition'
+          WHEN 'archive' THEN c.result->>'retainedCommit' ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
+            AND c.result->>'retainedRef'='refs/maister/retained-archives/'||NEW.target_session_id||'/'||(NEW.payload->>'generation')||'/'||c.id
+            AND NOT (c.result ?| ARRAY['baseline','empty'])
+          WHEN 'clean_verified' THEN NOT (c.result ?| ARRAY['retainedCommit','retainedRef','empty'])
+            AND EXISTS (SELECT 1 FROM workspaces w WHERE w.run_id=c.run_id AND w.execution_workspace_id=c.target_session_id
+              AND w.base_commit=c.result->>'baseline' AND w.base_commit ~ '^([0-9a-f]{40}|[0-9a-f]{64})$')
+          WHEN 'empty_verified' THEN c.result->'empty'='true'::jsonb
+            AND NOT (c.result ?| ARRAY['retainedCommit','retainedRef','baseline'])
+          ELSE false END
     ) OR EXISTS (
       SELECT 1 FROM execution_commands c
       WHERE c.run_id=NEW.run_id AND c.kind='workspace.release' AND c.state<>'failed'

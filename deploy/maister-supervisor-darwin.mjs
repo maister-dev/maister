@@ -13,7 +13,8 @@ const workloadUser = "_maisterworkload";
 const workload = "dev.imaister.supervisor.workload";
 const connector = "dev.imaister.supervisor.connector";
 const jobs = [connector, workload];
-const plistPath = (job) => `/Library/LaunchDaemons/${job}.plist`;
+const launchDaemonsDirectory = "/Library/LaunchDaemons";
+const plistPath = (job, directory = launchDaemonsDirectory) => join(directory, `${job}.plist`);
 const logDirectory = "/var/log/maister-supervisor";
 const connectorTLSPath = (current) => join(dirname(current), "connector-tls.env");
 
@@ -52,15 +53,74 @@ export function macWorkloadRunning() {
   return /\bstate = running\b/u.test(service(workload) ?? "");
 }
 
-export function macStartWorkload() {
-  enable(workload);
+export function lookupServiceIdentity(name, directory = directoryService, exec = run) {
+  const uid = Number(exec("/usr/bin/id", ["-u", name]).trim());
+  const gid = Number(exec("/usr/bin/id", ["-g", name]).trim());
+  if (
+    !Number.isInteger(uid) || uid < 300 || uid > 499 ||
+    !Number.isInteger(gid) || gid < 300 || gid > 499 ||
+    uid !== gid
+  )
+    throw new Error(`The service ${name} requires its dedicated service identity`);
+  const users = listIds(directory, "/Users", "UniqueID");
+  const groups = listIds(directory, "/Groups", "PrimaryGroupID");
+  if (
+    users.get(name) !== uid ||
+    groups.get(name) !== gid ||
+    [...users, ...groups].some(([account, value]) => account !== name && value === uid)
+  )
+    throw new Error(`The service ${name} requires its dedicated service identity`);
+  return { uid, gid };
+}
+
+export async function writeLaunchdDefinition(job, definition, options = {}) {
+  const {
+    launchDaemonsDir = launchDaemonsDirectory,
+    getService = service,
+    publish = publishSystemFile,
+    verify = (staged) => run("/usr/bin/plutil", ["-lint", staged]),
+    expectedUid = 0,
+  } = options;
+  const directory = await lstat(launchDaemonsDir);
+  if (!directory.isDirectory() || directory.uid !== expectedUid || (directory.mode & 0o022))
+    throw new Error("LaunchDaemons require a protected root-owned directory");
+  const path = plistPath(job, launchDaemonsDir);
+  let installed;
+  try {
+    installed = await lstat(path);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  if (installed) {
+    if (!installed.isFile() || installed.uid !== expectedUid || (installed.mode & 0o022))
+      throw new Error("Existing LaunchDaemon definition is not protected");
+    if (await readFile(path, "utf8") === definition) return false;
+    if (getService(job) !== null)
+      throw new Error("Stop the installed LaunchDaemon before updating its definition");
+  }
+  await publish(path, definition, verify);
+  return true;
+}
+
+export async function macStartWorkload(current, node, workloadSettings = {}, options = {}) {
+  if (typeof current !== "string" || !current || typeof node !== "string" || !node)
+    throw new Error("Starting the macOS workload requires the installed release and Node paths");
+  const {
+    lookupIdentity = lookupServiceIdentity,
+    writeDefinition = writeLaunchdDefinition,
+    enableJob = enable,
+  } = options;
+  const workloadIdentity = lookupIdentity(workloadUser);
+  const connectorIdentity = lookupIdentity(connectorUser);
+  const definition = darwinLaunchdDefinitions(
+    current, node, workloadIdentity, connectorIdentity, workloadSettings,
+  )[workload];
+  await writeDefinition(workload, definition);
+  enableJob(workload);
 }
 
 export async function macStartConnector(current, settings) {
-  const gid = Number(run("/usr/bin/id", ["-g", connectorUser]).trim());
-  if (!Number.isInteger(gid) || gid < 300 || gid > 499 ||
-      listIds(directoryService, "/Groups", "PrimaryGroupID").get(connectorUser) !== gid)
-    throw new Error("The connector requires its dedicated service group");
+  const { gid } = lookupServiceIdentity(connectorUser);
   await installConnectorTLS(current, gid, settings);
   enable(connector);
 }
@@ -190,12 +250,34 @@ function plistValue(value) {
     `<key>${escape(key)}</key>${plistValue(item)}`).join("")}</dict>`;
 }
 
-export function darwinLaunchdDefinitions(current, node, workloadIdentity, connectorIdentity) {
+export function darwinLaunchdDefinitions(
+  current,
+  node,
+  workloadIdentity,
+  connectorIdentity,
+  workloadSettings = {},
+) {
   const { connectorState, workloadState, socket } = darwinPaths;
   const entry = current + "/supervisor/dist/main.js";
+  const rawStructuredAskRunners =
+    workloadSettings && typeof workloadSettings === "object" &&
+    Object.hasOwn(workloadSettings, "MAISTER_STRUCTURED_ASK_FILE_RUNNERS") &&
+    typeof workloadSettings.MAISTER_STRUCTURED_ASK_FILE_RUNNERS === "string"
+      ? workloadSettings.MAISTER_STRUCTURED_ASK_FILE_RUNNERS
+      : "";
+  if (
+    /[\u0000-\u001F\u007F-\u009F\uFFFE\uFFFF]/u.test(rawStructuredAskRunners) ||
+    !rawStructuredAskRunners.isWellFormed()
+  ) {
+    throw new Error("Invalid control character in MAISTER_STRUCTURED_ASK_FILE_RUNNERS");
+  }
+  const structuredAskRunners = rawStructuredAskRunners.trim();
   const workloadEnv = {
     NODE_ENV: "production", HOME: workloadState, MAISTER_RUNTIME_ROOT: workloadState,
     MAISTER_WORKLOAD_CREDENTIAL_ROOT: workloadState,
+    ...(structuredAskRunners
+      ? { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: structuredAskRunners }
+      : {}),
     PATH: `${dirname(node)}:${current}/supervisor/node_modules/.bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin`,
   };
   const connectorEnv = {
@@ -245,8 +327,8 @@ async function installConnectorTLS(current, gid, settings) {
   }
 }
 
-export async function installDarwinLaunchers(current, node, scratchPath, settings) {
-  const jobs = await lstat("/Library/LaunchDaemons");
+export async function installDarwinLaunchers(current, node, scratchPath, settings, workloadSettings = {}) {
+  const jobs = await lstat(launchDaemonsDirectory);
   if (!jobs.isDirectory() || jobs.uid !== 0 || (jobs.mode & 0o022))
     throw new Error("LaunchDaemons require a protected root-owned directory");
   await mkdir(logDirectory, { recursive: true, mode: 0o750 });
@@ -256,21 +338,7 @@ export async function installDarwinLaunchers(current, node, scratchPath, setting
   const connectorIdentity = await provisionAccount(connectorUser, darwinPaths.connectorState, current, scratchPath);
   const workloadIdentity = await provisionAccount(workloadUser, darwinPaths.workloadState, current, scratchPath);
   await installConnectorTLS(current, connectorIdentity.gid, settings);
-  for (const [job, definition] of Object.entries(darwinLaunchdDefinitions(current, node, workloadIdentity, connectorIdentity))) {
-    const path = plistPath(job);
-    let installed;
-    try {
-      installed = await lstat(path);
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-    if (installed) {
-      if (!installed.isFile() || installed.uid !== 0 || (installed.mode & 0o022))
-        throw new Error("Existing LaunchDaemon definition is not protected");
-      if (await readFile(path, "utf8") === definition) continue;
-      if (service(job) !== null)
-        throw new Error("Stop the installed LaunchDaemon before updating its definition");
-    }
-    await publishSystemFile(path, definition, (staged) => run("/usr/bin/plutil", ["-lint", staged]));
+  for (const [job, definition] of Object.entries(darwinLaunchdDefinitions(current, node, workloadIdentity, connectorIdentity, workloadSettings))) {
+    await writeLaunchdDefinition(job, definition);
   }
 }

@@ -2,6 +2,9 @@ import "server-only";
 
 import type {
   WorkspaceAssignmentOwner,
+  WorkspaceCommandBinding,
+  WorkspaceRetainedBinding,
+  WorkspaceCommandReceipt,
   WorkspaceMaterializeRequest,
   WorkspacePrepareRequest,
   WorkspaceWorkloadRequest,
@@ -21,12 +24,27 @@ import { reserveRunHostCapacity } from "./host-capacity";
 import { assertProjectLaunchFirstEffect } from "./project-placement";
 import type { ExecutionHostTransport } from "./contracts";
 
-import { and, eq, isNull, lte, or } from "drizzle-orm";
-import { canReconcileWorkspaceCommand } from "../../../runtime/workspace-prepare";
+import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { canReconcileWorkspaceCommand, workspaceCommandRequestDigest, workspacePrepareRequestDigest, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
-import { getAssignmentById } from "./assignments";
-import { casTransition, claimDelivering, markAccepted } from "./commands";
-import { holdOutboundCommandForReceipt, wasProvenUnsent } from "./outbound-command-continuity";
+import {
+  admitsCommandEffect,
+  admitsPreparationStop,
+  commandReceiptFamily,
+  isAddressedRetainedWorkspaceCommand,
+  readCommandAssignment,
+} from "./command-authority";
+import {
+  casTransition,
+  claimDelivering,
+  markAccepted,
+  markFailed,
+  markFenced,
+} from "./commands";
+import {
+  holdOutboundCommandForReceipt,
+  wasProvenUnsent,
+} from "./outbound-command-continuity";
 import { hostForAssignment } from "./resolver";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { usesHostWorkspacePreparation } from "./workspace-preparation";
@@ -44,7 +62,7 @@ import {
 } from "./workspace-prepare-schema";
 import { z } from "zod";
 
-import { executionCommands } from "@/lib/db/schema";
+import { executionCommands, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { takeSchedulerLock } from "@/lib/scheduler";
 
@@ -77,9 +95,109 @@ export function retainedWorkspaceGitRequest(command: ExecutionCommand, hostKey: 
   throw new MaisterError("ACP_PROTOCOL", "Stored workspace Git operation is invalid");
 }
 
-export function isAddressedRetainedWorkspaceCommand(command: ExecutionCommand): boolean {
-  return command.kind === "workspace.publish" || command.kind === "workspace.preserve" || command.kind === "workspace.sync" ||
-    (command.kind === "workspace.release" && typeof command.payload.claimId === "string");
+export const matchingCommandKind = {
+  stageCPrepare: "workspace.prepare",
+  stageCMaterialize: "workspace.materialize",
+  stageCRunWorkload: "workspace.run",
+  stageCCancelWorkload: "workspace.cancel",
+  stageCCheckpoint: "workspace.checkpoint",
+  stageCRestore: "workspace.restore",
+  stageCPublish: "workspace.publish",
+  stageCSync: "workspace.sync",
+  stageCPreserve: "workspace.preserve",
+  stageCRelease: "workspace.release",
+} as const satisfies Record<
+  (WorkspaceCommandBinding | WorkspaceRetainedBinding)["operationId"],
+  string
+>;
+
+function workspaceRequestDigest(
+  command: ExecutionCommand,
+  hostKey: string,
+  operationId: keyof typeof matchingCommandKind,
+): string {
+  let expectedDigest: string;
+
+  if (operationId === "stageCPrepare") {
+    expectedDigest = workspacePrepareRequestDigest(
+      retainedWorkspacePrepareRequest(command, hostKey),
+    );
+  } else if (
+    operationId === "stageCPublish" ||
+    operationId === "stageCSync" ||
+    operationId === "stageCPreserve" ||
+    operationId === "stageCRelease"
+  ) {
+    const request = retainedWorkspaceOperationRequest(command, hostKey);
+
+    expectedDigest = workspaceCommandRequestDigest(request, {
+      operationId: operationId,
+      target: {
+        kind: "workspace",
+        handle: request.owner.workspaceHandle,
+        generation: request.owner.workspaceGeneration,
+      },
+    });
+  } else {
+    if (!command.targetSessionId)
+      throw new MaisterError("ACP_PROTOCOL", "Invalid workspace receipt owner");
+    if (operationId === "stageCCancelWorkload") {
+      const { request, targetCommandId } = retainedWorkspaceCancellation(
+        command,
+        hostKey,
+      );
+
+      expectedDigest = workspaceCommandRequestDigest(request, {
+        operationId: operationId,
+        target: {
+          kind: "cancelWorkload",
+          handle: command.targetSessionId,
+          generation: request.payload.generation,
+          commandId: targetCommandId,
+        },
+      });
+    } else {
+      const request =
+        operationId === "stageCMaterialize"
+          ? retainedWorkspaceMaterializeRequest(command, hostKey)
+          : operationId === "stageCRunWorkload"
+            ? retainedWorkspaceWorkloadRequest(command, hostKey)
+            : retainedWorkspaceGitRequest(command, hostKey);
+
+      expectedDigest = workspaceCommandRequestDigest(request, {
+        operationId: operationId,
+        target: {
+          kind: "workspace",
+          handle: command.targetSessionId,
+          generation: request.payload.generation,
+        },
+      });
+    }
+  }
+
+  return expectedDigest;
+}
+
+export function assertWorkspaceReceipt(
+  command: ExecutionCommand,
+  hostKey: string,
+  receipt: WorkspaceCommandReceipt,
+): void {
+  const owner = isAddressedRetainedWorkspaceCommand(command)
+    ? retainedWorkspaceOperationRequest(command, hostKey).owner
+    : retainedOwner(command, hostKey);
+
+  if (
+    receipt.commandId !== command.id ||
+    matchingCommandKind[receipt.operationId] !== command.kind ||
+    workspaceEvidenceDigest(owner) !== workspaceEvidenceDigest(receipt.owner) ||
+    receipt.requestSha256 !==
+      workspaceRequestDigest(command, hostKey, receipt.operationId)
+  )
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Workspace receipt does not match the original command or owner",
+    );
 }
 
 function retainedWorkspaceEnvelope(
@@ -177,49 +295,21 @@ export function retainedWorkspaceMaterializeRequest(
   };
 }
 
-export async function resolveWorkspacePreparationPeer(
-  db: Db,
-  command: ExecutionCommand,
-  transport: ExecutionHostTransport,
-): Promise<{ host: ExecutionHost; assignment: ExecutionAssignment; transport: ExecutionHostTransport }> {
-  const peer = await readWorkspaceCommandPeer(db, command, transport);
-  if (!isAddressedRetainedWorkspaceCommand(command) && peer.assignment.state !== "active")
-    throw workspaceAssignmentFenced(command.id);
-  return peer;
-}
-
 function workspaceAssignmentFenced(commandId: string): MaisterError {
   return new MaisterError("CONFLICT", "Workspace preparation assignment changed", {
     details: { reason: "assignment_fenced", commandId },
   });
 }
 
-/** A released workload can still return its terminal proof to the original owner. */
+/** Receipt discovery remains bound to the original owner after authority changes. */
 export async function resolveWorkspaceReceiptPeer(
   db: Db,
   command: ExecutionCommand,
   transport: ExecutionHostTransport,
 ): Promise<{ host: ExecutionHost; assignment: ExecutionAssignment; transport: ExecutionHostTransport }> {
-  const peer = await readWorkspaceCommandPeer(db, command, transport);
-  if (peer.assignment.state === "superseded" ||
-    (peer.assignment.state === "released" && command.kind !== "workspace.run" &&
-      command.kind !== "workspace.cancel" && !isAddressedRetainedWorkspaceCommand(command)))
-    throw workspaceAssignmentFenced(command.id);
-  return peer;
-}
+  const assignment = await readCommandAssignment(db, command);
 
-async function readWorkspaceCommandPeer(
-  db: Db,
-  command: ExecutionCommand,
-  transport: ExecutionHostTransport,
-): Promise<{ host: ExecutionHost; assignment: ExecutionAssignment; transport: ExecutionHostTransport }> {
-  const assignment = await getAssignmentById(db, command.executionAssignmentId);
-  if (
-    !assignment ||
-    assignment.runId !== command.runId ||
-    assignment.epoch !== command.assignmentEpoch ||
-    assignment.executionHostId !== command.executionHostId
-  )
+  if (!assignment || commandReceiptFamily(command) !== "workspace")
     throw workspaceAssignmentFenced(command.id);
   const host = await hostForAssignment(db, assignment, { transport });
   if (host.kind !== "outbound" && !usesHostWorkspacePreparation(host))
@@ -293,14 +383,51 @@ export async function recoverWorkspacePreparation(
   defaultHostTransport: ExecutionHostTransport,
   at: Date,
 ): Promise<boolean> {
-  const { host, assignment, transport } = await resolveWorkspacePreparationPeer(
+  const { host, assignment, transport } = await resolveWorkspaceReceiptPeer(
     db,
     command,
     defaultHostTransport,
   );
-  if (command.kind === "workspace.prepare" && command.state === "queued" && command.attempts === 0) {
+  if (
+    command.kind === "workspace.prepare" &&
+    command.state === "queued" &&
+    command.attempts === 0
+  ) {
+    if (host.kind === "outbound") {
+      // Project setup owns a connector slot until receipt settlement. Starting
+      // the workspace first would strand a single-slot supervisor.
+      const {
+        rows: [setup],
+      } =
+        await db.execute(sql`SELECT workspace_dependency_setup_pending(${command.targetSessionId}) AS pending,
+          bool_or(proof.status='running') AS running,
+          bool_or(proof.status IS NULL OR proof.status NOT IN ('succeeded','running')) AS failed
+          FROM workspace_input_captures c CROSS JOIN LATERAL unnest(c.dependency_setup_keys) k
+          LEFT JOIN project_dependency_setup_receipts proof ON proof.material_key=k
+          WHERE c.workspace_id=${command.targetSessionId}`);
+      if (setup?.pending) {
+        if (setup.failed || !setup.running) {
+          // A terminal receipt can be stale after detach. Fence only the
+          // never-dispatched command and let normal admission observe failure.
+          await markFailed(db, command.id, 0, {
+            reason: "host_setup_unverified",
+            runId: command.runId,
+            hostId: host.id,
+          });
+        }
+        return false;
+      }
+    }
     const reason = await db.transaction(async (tx) => {
       await takeSchedulerLock(tx);
+      if (
+        !(await admitsCommandEffect(
+          tx,
+          command,
+          await readCommandAssignment(tx, command),
+        ))
+      )
+        throw workspaceAssignmentFenced(command.id);
       await assertProjectLaunchFirstEffect(tx, command.runId, host.id);
       return reserveRunHostCapacity(tx, command.runId);
     });
@@ -320,7 +447,50 @@ export async function recoverWorkspacePreparation(
         details: { reason: "workspace_protocol_unsupported" },
       },
     );
-  const deliver = (): Promise<void> => {
+  const deliver = async (
+    current: ExecutionCommand,
+    unsentBeforeClaim: boolean,
+  ): Promise<void> => {
+    if (
+      !(await admitsCommandEffect(
+        db,
+        current,
+        await readCommandAssignment(db, current),
+      ))
+    ) {
+      const fenced = workspaceAssignmentFenced(current.id);
+      if (unsentBeforeClaim) {
+        await db.transaction(async (tx) => {
+          const transitioned = await markFenced(
+            tx,
+            current.id,
+            current.attempts,
+            {
+              code: fenced.code,
+              message: fenced.message,
+              details: { ...fenced.details, transport: "not_sent" },
+            },
+            { now: at, transportState: "not_sent" },
+          );
+          if (
+            transitioned.changed &&
+            (current.kind === "workspace.checkpoint" ||
+              current.kind === "workspace.restore")
+          ) {
+            await tx
+              .update(workspaces)
+              .set({ gitRecoveryClaim: null })
+              .where(
+                and(
+                  eq(workspaces.runId, current.runId),
+                  sql`${workspaces.gitRecoveryClaim}->>'commandId' = ${current.id}`,
+                ),
+              );
+          }
+        });
+      }
+      throw fenced;
+    }
     if (command.kind === "workspace.prepare")
       return transport.sendWorkspacePreparation!(
         retainedWorkspacePrepareRequest(command, host.hostKey),
@@ -375,6 +545,20 @@ export async function recoverWorkspacePreparation(
     command.state === "queued" && (host.kind !== "outbound" || wasProvenUnsent(command))
       ? null
       : await transport.getWorkspaceCommandReceipt(command.id);
+
+  if (retained) assertWorkspaceReceipt(command, host.hostKey, retained);
+  if (assignment.addressedStopRequestedAt &&
+      (command.kind === "workspace.prepare" || command.kind === "workspace.materialize")) {
+    if (retained?.phase === "completed" || retained?.phase === "rejected") return false;
+    if (!transport.stopWorkspacePreparation || !(await admitsPreparationStop(db, command, assignment)))
+      throw workspaceAssignmentFenced(command.id);
+    // This method cannot execute a fresh prepare, even if delivery of the original is uncertain.
+    if (command.kind === "workspace.prepare")
+      await transport.stopWorkspacePreparation(null, retainedWorkspacePrepareRequest(command, host.hostKey));
+    else
+      await transport.stopWorkspacePreparation(command.targetSessionId, retainedWorkspaceMaterializeRequest(command, host.hostKey));
+    return true;
+  }
   if (!retained && host.kind === "outbound" && !wasProvenUnsent(command)) {
     await holdOutboundCommandForReceipt(db, command, at);
     return false;
@@ -407,9 +591,13 @@ export async function recoverWorkspacePreparation(
       )
       .returning({ id: executionCommands.id });
     if (!retry) return false;
-    if (command.kind === "workspace.checkpoint" || command.kind === "workspace.restore")
+    if (
+      (command.kind === "workspace.checkpoint" ||
+        command.kind === "workspace.restore") &&
+      command.payload.recovery === undefined
+    )
       await assertWorkspaceRunAuthority(db, command.runId);
-    await deliver();
+    await deliver(command, false);
     if (command.state === "delivering")
       await markAccepted(db, command.id, command.attempts, { now: at });
 
@@ -419,8 +607,9 @@ export async function recoverWorkspacePreparation(
   if (
     command.kind === "workspace.materialize" ||
     command.kind === "workspace.run" ||
-    command.kind === "workspace.checkpoint" ||
-    command.kind === "workspace.restore"
+    ((command.kind === "workspace.checkpoint" ||
+      command.kind === "workspace.restore") &&
+      command.payload.recovery === undefined)
   )
     await assertWorkspaceRunAuthority(db, command.runId);
   if (command.attempts >= command.maxAttempts) {
@@ -438,10 +627,14 @@ export async function recoverWorkspacePreparation(
       );
     return false;
   }
+  const unsentBeforeClaim = wasProvenUnsent(command);
   let delivery = command;
   if (command.state === "queued") {
     const claim = await claimDelivering(db, command.id, command.attempts, {
       now: at,
+      ...(host.kind === "outbound"
+        ? { transportState: "dispatching" as const }
+        : {}),
     });
     if (!claim.changed || !claim.row) return false;
     delivery = claim.row;
@@ -452,13 +645,28 @@ export async function recoverWorkspacePreparation(
       command.id,
       [command.state],
       command.attempts,
-      { attempts: command.attempts + 1, nextAttemptAt: retryAt },
+      {
+        attempts: command.attempts + 1,
+        nextAttemptAt: retryAt,
+        // The previous refusal proves nothing about this new attempt after a worker crash.
+        ...(host.kind === "outbound" && unsentBeforeClaim
+          ? { transportState: "dispatching" as const, lastError: null, deliveringSince: at }
+          : {}),
+      },
       { now: at },
     );
     if (!retry.changed || !retry.row) return false;
     delivery = retry.row;
   }
-  await deliver();
+  try {
+    await deliver(delivery, unsentBeforeClaim);
+  } catch (error) {
+    if (error instanceof MaisterError && error.details?.reason === "effect_unconfirmed") {
+      await holdOutboundCommandForReceipt(db, delivery, at);
+      return false;
+    }
+    throw error;
+  }
   if (delivery.state === "delivering")
     await markAccepted(db, command.id, delivery.attempts, { now: at });
 

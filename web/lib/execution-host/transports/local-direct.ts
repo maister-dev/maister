@@ -120,23 +120,33 @@ function toRuntimeObjectMetadata(
 }
 
 export function createLocalDirectTransport(
-  options: Readonly<{ lagAgeMs?: number; logger?: Logger; endpoint?: SelectedExecutionEndpoint }> = {},
+  options: Readonly<{
+    lagAgeMs?: number;
+    logger?: Logger;
+    endpoint?: SelectedExecutionEndpoint;
+  }> = {},
 ): ExecutionHostTransport {
   const log = options.logger ?? defaultLog;
 
   const call = <Args extends unknown[], Result>(
-    request: (...args: Args) => Result, ...args: Args
-  ): Result => options.endpoint
-    ? wire.withPinnedSupervisorEndpoint(options.endpoint, () => request(...args))
-    : request(...args);
+    request: (...args: Args) => Result,
+    ...args: Args
+  ): Result =>
+    options.endpoint
+      ? wire.withPinnedSupervisorEndpoint(options.endpoint, () =>
+          request(...args),
+        )
+      : request(...args);
 
   // Async generators perform their HTTP requests when advanced.
   async function* stream<T>(events: AsyncIterable<T>): AsyncGenerator<T> {
     const iterator = events[Symbol.asyncIterator]();
     const close = iterator.return?.bind(iterator);
+
     try {
       for (;;) {
         const item = await call(() => iterator.next());
+
         if (item.done) return;
         yield item.value;
       }
@@ -175,7 +185,11 @@ export function createLocalDirectTransport(
       for (let i = 0; i < distinct.length; i += wire.ENV_REFS_MAX_PER_CALL) {
         const chunk = distinct.slice(i, i + wire.ENV_REFS_MAX_PER_CALL);
 
-        for (const ref of await call(wire.checkSupervisorEnvRefs, chunk, opts)) {
+        for (const ref of await call(
+          wire.checkSupervisorEnvRefs,
+          chunk,
+          opts,
+        )) {
           presence.set(ref.name, ref.present);
         }
       }
@@ -261,7 +275,9 @@ export function createLocalDirectTransport(
 
       try {
         const health = toHostHealth(
-          await call(wire.checkSupervisorHealth, { lagAgeMs: options.lagAgeMs }),
+          await call(wire.checkSupervisorHealth, {
+            lagAgeMs: options.lagAgeMs,
+          }),
         );
 
         if (health.kind !== "ready" || !health.identity)
@@ -294,6 +310,9 @@ export function createLocalDirectTransport(
       const receipt = await call(wire.getCommandReceipt, commandId);
 
       return receipt ? toReceipt(receipt) : null;
+    },
+    stopWorkspacePreparation(...args) {
+      return call(wire.stopWorkspacePreparation, ...args);
     },
     sendWorkspacePreparation(...args) {
       return call(wire.sendWorkspacePreparation, ...args);
@@ -337,8 +356,10 @@ export function createLocalDirectTransport(
     getWorkspaceChangePreview(...args) {
       return call(wire.getWorkspaceChangePreview, ...args);
     },
-    getWorkspaceFileMedia(...args) {
-      return call(wire.getWorkspaceFileMedia, ...args);
+    getWorkspaceFileMedia(handle, query, signal, representation) {
+      return representation === "object"
+        ? call(wire.getWorkspaceFileObject, handle, query, signal)
+        : call(wire.getWorkspaceFileMedia, handle, query, signal);
     },
     captureWorkspaceAttachment(...args) {
       return call(wire.captureWorkspaceAttachment, ...args);
@@ -389,7 +410,23 @@ export function createLocalDirectTransport(
       );
     },
     async uploadRuntimeObject(input) {
-      return toRuntimeObjectMetadata(await call(wire.uploadRuntimeObject, input));
+      const bytes =
+        input.bytes ??
+        (input.readWindow
+          ? await input.readWindow(0, input.envelope.payload.sizeBytes)
+          : undefined);
+
+      if (!bytes) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Direct upload requires bytes or a readable window source",
+          { details: { reason: "runtime_object_integrity_mismatch" } },
+        );
+      }
+
+      return toRuntimeObjectMetadata(
+        await call(wire.uploadRuntimeObject, { ...input, bytes }),
+      );
     },
     deleteRuntimeObject(objectId, envelope, opts) {
       return call(wire.deleteRuntimeObject, objectId, envelope, opts);
@@ -435,7 +472,12 @@ export function createLocalDirectTransport(
       );
     },
     workspacePublication(executionWorkspaceId, envelope, opts) {
-      return call(wire.workspacePublication, executionWorkspaceId, envelope, opts);
+      return call(
+        wire.workspacePublication,
+        executionWorkspaceId,
+        envelope,
+        opts,
+      );
     },
     async createSession(envelope: CommandEnvelope<CreateSessionPayload>, opts) {
       try {

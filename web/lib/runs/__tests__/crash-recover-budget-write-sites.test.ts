@@ -86,7 +86,7 @@ describe("crash-recover budget reset at every claim-marker write site", () => {
 
   it.each([
     ["lib/runs/recover.ts", 1],
-    ["lib/scheduler.ts", 1],
+    ["lib/scheduler.ts", 2],
   ] as const)(
     "%s stamps the marker only alongside the reset",
     async (file, expectedCount) => {

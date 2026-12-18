@@ -66,6 +66,7 @@ export async function assertScratchCreateContinuation(
   client: BoundClient,
   owner: ScratchCreateOwner,
   continuation: ScratchCreateContinuation,
+  options?: Readonly<{ expectedRawPrompt?: string }>,
 ): Promise<void> {
   if (owner.scratchRunId !== client.assignment.runId)
     throw new MaisterError(
@@ -79,7 +80,7 @@ export async function assertScratchCreateContinuation(
   await lockScratchRunRows(tx, owner.scratchRunId);
   if (continuation.sourceMessageId) {
     const [message] = await tx
-      .select({ id: runMessages.id })
+      .select({ id: runMessages.id, content: runMessages.content })
       .from(runMessages)
       .where(
         and(
@@ -96,6 +97,16 @@ export async function assertScratchCreateContinuation(
         "Scratch create source message is no longer available",
         { details: { reason: "scratch_create_source_missing" } },
       );
+    if (
+      options?.expectedRawPrompt !== undefined &&
+      message.content !== options.expectedRawPrompt
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Scratch create source message content diverged from admitted intent",
+        { details: { reason: "unsafe_to_retry", mismatch: "source_message_mismatch" } },
+      );
+    }
   }
   const objectIds =
     continuation.payload?.contentBlocks?.flatMap((block) =>
@@ -259,6 +270,13 @@ async function completeScratchCreateHandoff(
         errorMessage: null,
         errorMetadata: null,
         activePromptIntent: null,
+        ...(scratch.preCreateStage === "claimed_for_create"
+          ? {
+              preCreateStage: "create_issued" as const,
+              preCreateLeaseToken: null,
+              preCreateLeaseExpiresAt: null,
+            }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(scratchRuns.runId, run.id));

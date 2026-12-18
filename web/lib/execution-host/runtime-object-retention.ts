@@ -11,6 +11,7 @@ import pino, { type Logger } from "pino";
 import { executionHosts as defaultExecutionHosts } from "./client";
 import { getAssignmentById } from "./assignments";
 import {
+  abandonedScratchAttachment,
   evaluateRuntimeObjectHold,
   hasOpenRuntimeObjectCommand,
   RuntimeObjectHeldError,
@@ -145,6 +146,10 @@ async function dueCandidates(
     .where(
       and(
         or(
+          and(
+            inArray(executionRuntimeObjects.state, ["pending", "available"]),
+            abandonedScratchAttachment(),
+          ),
           and(eq(executionRuntimeObjects.state, "available"), expiredUpload(now)),
           and(
             eq(executionRuntimeObjects.state, "available"),
@@ -308,10 +313,18 @@ export async function sweepExpiredRuntimeObjects(
         { objectId: candidate.id, generation: candidate.generation },
         {
           guard: async (tx, object) => {
-            const [expired] = await tx.select({ id: executionRuntimeObjects.id }).from(executionRuntimeObjects)
-              .where(and(eq(executionRuntimeObjects.id, object.id), expiredUpload(now)));
-            if (expired) {
-              if (await hasOpenRuntimeObjectCommand(tx, object.id)) throw new RuntimeObjectHeldError("open_command");
+            const [bypassed] = await tx
+              .select({ id: executionRuntimeObjects.id })
+              .from(executionRuntimeObjects)
+              .where(
+                and(
+                  eq(executionRuntimeObjects.id, object.id),
+                  or(expiredUpload(now), abandonedScratchAttachment()),
+                ),
+              );
+            if (bypassed) {
+              if (await hasOpenRuntimeObjectCommand(tx, object.id))
+                throw new RuntimeObjectHeldError("open_command");
 
               return;
             }
@@ -322,6 +335,10 @@ export async function sweepExpiredRuntimeObjects(
           },
         },
       );
+      logger.debug({
+        runId: candidate.runId, objectId: candidate.id, generation: candidate.generation,
+        retentionClass: candidate.retentionClass, decision: "released",
+      }, "runtime-object-retention-released");
       summary.deleted += 1;
     } catch (error) {
       if (error instanceof RuntimeObjectHeldError) {

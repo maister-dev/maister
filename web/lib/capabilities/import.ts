@@ -39,6 +39,7 @@ import {
   enqueueTrustedSetup,
   finishTrustedSetup,
 } from "@/lib/project-dependencies/post-trust-store";
+import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-owner";
 import { runMaterialSetup } from "@/lib/project-dependencies/setup";
 import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
 import { upsertCapabilitiesFromConfig } from "@/lib/capabilities/catalog";
@@ -673,6 +674,7 @@ export async function runCapabilityRevisionSetup(opts: {
     trustStatus: string;
     packageInstallId: string | null;
     setupStatus: string;
+    packageStatus: string;
     projectId: string;
     installedPath: string;
     resolvedRevision: string;
@@ -683,6 +685,7 @@ export async function runCapabilityRevisionSetup(opts: {
       packageInstallId: capabilityImports.packageInstallId,
       projectId: capabilityImports.projectId,
       setupStatus: capabilityImports.setupStatus,
+      packageStatus: capabilityImports.packageStatus,
       installedPath: capabilityImports.installedPath,
       resolvedRevision: capabilityImports.resolvedRevision,
       manifest: capabilityImports.manifest,
@@ -731,6 +734,36 @@ export async function runCapabilityRevisionSetup(opts: {
     return { setupStatus: "pending" };
   }
 
+  if (
+    (await readProjectFlowSetupOwner(db, row.projectId)) === "selectedHost"
+  ) {
+    await requireParentPackageTrust(db, row.packageInstallId);
+    if (setupStatus === "failed" || row.packageStatus === "Failed") {
+      await db.transaction(async (tx: Db) => {
+        await tx
+          .update(capabilityImports)
+          .set({
+            setupStatus: "pending",
+            packageStatus: "Installed",
+            updatedAt: new Date(),
+          })
+          .where(eq(capabilityImports.id, importRowId));
+        if (row.packageInstallId)
+          await refreshProjectPackageSkills(tx, row.projectId);
+      });
+    }
+    log.info(
+      {
+        importRowId,
+        projectId: row.projectId,
+        trustStatus,
+        owner: "selectedHost",
+      },
+      "deferred capability setup to the selected host",
+    );
+    return { setupStatus: "pending" };
+  }
+
   log.info(
     { importRowId, installedPath },
     "running capability setup.sh (trust confirmed)",
@@ -738,6 +771,7 @@ export async function runCapabilityRevisionSetup(opts: {
 
   await requireParentPackageTrust(db, row.packageInstallId);
   const newSetupStatus = await runMaterialSetup({
+    projectId: row.projectId,
     kind: "capability",
     db,
     revision: row.resolvedRevision,

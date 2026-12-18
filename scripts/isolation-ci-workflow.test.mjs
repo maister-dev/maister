@@ -102,7 +102,7 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
       `\${{ runner.temp }}/maister-isolation-combined/part-${part}`,
     ]));
   assert(gate.steps.some((step) => step.run?.includes("isolation-ci-evidence.mjs")));
-  assert.deepEqual(workflow.jobs["execution-data-plane"].strategy.matrix, { node: ["24.22.3"], shard: [1, 2] });
+  assert.deepEqual(workflow.jobs["execution-data-plane"].strategy.matrix, { node: ["24.22.3"], shard: [1, 2, 3] });
   assert.deepEqual(workflow.jobs["execution-runtime-supervisor"].strategy.matrix, { node: ["24.22.3", "26.13.1"] });
 });
 

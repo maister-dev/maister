@@ -1,5 +1,7 @@
 import "server-only";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
+
 import { effectiveTaskLaunchHostId } from "@/lib/execution-host/project-placement";
 
 import type { FlowDeliverySnapshot } from "@/lib/capabilities/package-delivery";
@@ -70,7 +72,7 @@ import {
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
 import { assertFlowLaunchable } from "@/lib/flows/launchability-gate";
-import { loadRunnerCatalog } from "@/lib/acp-runners/catalog";
+import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
@@ -230,9 +232,15 @@ export async function assertFrozenTaskLaunchCurrent(
     throw launchRefusal("clarification_pending", "PRECONDITION");
   if ((await getOpenRelationBlockers([task.id], db)).get(task.id)?.length)
     throw launchRefusal("blocked", "PRECONDITION");
-  const [flow] = await db
-    .select()
+  const [flowRecord] = await db
+    .select({
+      flow: flows,
+      sourceKind: projects.sourceKind,
+      defaultExecutionHostId: projects.defaultExecutionHostId,
+      executionHostAutoPlacement: projects.executionHostAutoPlacement,
+    })
     .from(flows)
+    .innerJoin(projects, eq(projects.id, flows.projectId))
     .where(
       and(eq(flows.id, settings.flowId), eq(flows.projectId, intent.projectId)),
     );
@@ -241,6 +249,7 @@ export async function assertFrozenTaskLaunchCurrent(
     .from(flowRevisions)
     .where(eq(flowRevisions.id, settings.flowRevisionId));
 
+  const flow = flowRecord?.flow;
   if (!flow || !revision || revision.flowRefId !== settings.flowRefId)
     throw launchRefusal("flow_unavailable", "PRECONDITION");
   assertFlowLaunchable(
@@ -260,7 +269,9 @@ export async function assertFrozenTaskLaunchCurrent(
   await assertProjectFlowCapabilities(db, intent.projectId, manifest);
   await requireReadyDeclaredFlowRunner(db, flow.id);
 
-  const catalog = await loadRunnerCatalog(db);
+  const catalog = await loadProjectRunnerCatalog(db, flowRecord, {
+    executionHostId: effectiveTaskLaunchHostId(intent),
+  });
 
   for (const slot of settings.sessions) {
     const runner = catalog.find((candidate) => candidate.id === slot.runnerId);
@@ -370,12 +381,12 @@ export async function assertFrozenTaskLaunchRepository(
   if (!addressed) {
     if (
       intent.preparationIdentity &&
-      (await realpath(project.repoPath)) !==
+      (await realpath(requireLocalProjectPath(project.repoPath, "tasks/launch-execution"))) !==
         intent.preparationIdentity.parentRepoPath
     )
       throw launchRefusal("launch_workspace_changed", "PRECONDITION");
     await assertBaseCommitReachable({
-      projectRepoPath: project.repoPath,
+      projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-execution"),
       baseRef: settings.baseBranch,
       baseCommit: settings.baseCommit,
       preferRemote: "origin",
@@ -408,7 +419,7 @@ export async function assertFrozenTaskLaunchRepository(
             transport,
           )
         : await resolveBaseCommit({
-            projectRepoPath: project.repoPath,
+            projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-execution"),
             baseRef: settings.baseBranch,
             preferRemote: "origin",
           }));

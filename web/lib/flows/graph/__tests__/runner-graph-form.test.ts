@@ -159,6 +159,13 @@ const makeLoaded = (runId = "run-1"): any => ({
 const baseCtx = {
   runtimeRoot: "/tmp/root",
   db: mockDb,
+  graph: {
+    nodes: new Map([["intake", makeFormNode()]]),
+    sessions: new Map(),
+    order: ["intake"],
+    entry: "intake",
+    reentry: null,
+  },
 };
 
 describe("runFormCollect (graph) — T4 form-collect node", () => {

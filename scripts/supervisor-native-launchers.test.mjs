@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
-import { darwinLaunchdDefinitions, ensureDarwinIdentity } from "../deploy/maister-supervisor-darwin.mjs";
+import {
+  darwinLaunchdDefinitions,
+  ensureDarwinIdentity,
+  lookupServiceIdentity,
+  macStartWorkload,
+  writeLaunchdDefinition,
+} from "../deploy/maister-supervisor-darwin.mjs";
 import { browserControlFrames, createDesktopControl, desktopBrowserEnrollment, safeDesktopConnectorRefusal } from "../deploy/supervisor-browser-parent.mjs";
 import { assertConnectorStateReader } from "../deploy/supervisor-install-lock.mjs";
 import { startSupervisor } from "../runtime/supervisor-start-controller.mjs";
@@ -186,4 +192,242 @@ test("IT-EDGE-HBA-07 replacement requires explicit support for protected browser
   assert.throws(() => assertConnectorStateReader({ schemaVersion: 1 }), /cannot read browser enrollment/);
   assert.throws(() => assertConnectorStateReader({ connectorStateReader: 1 }), /cannot read browser enrollment/);
   assert.doesNotThrow(() => assertConnectorStateReader({ connectorStateReader: 2 }));
+});
+
+test("IT-SID-01 deployment launchers forward MAISTER_STRUCTURED_ASK_FILE_RUNNERS strictly to workload", () => {
+  const withRunners = darwinLaunchdDefinitions(
+    "/opt/maister-supervisor/current",
+    "/opt/node/bin/node",
+    { uid: 311, gid: 311 },
+    { uid: 312, gid: 312 },
+    { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6,codex:gpt-5.4" },
+  );
+  assert.match(
+    withRunners["dev.imaister.supervisor.workload"],
+    /<key>MAISTER_STRUCTURED_ASK_FILE_RUNNERS<\/key><string>claude:claude-sonnet-4-6,codex:gpt-5\.4<\/string>/u,
+  );
+  assert.doesNotMatch(
+    withRunners["dev.imaister.supervisor.connector"],
+    /MAISTER_STRUCTURED_ASK_FILE_RUNNERS/u,
+  );
+
+  // Clearing removes it from workload plist; re-setting restores it.
+  const cleared = darwinLaunchdDefinitions(
+    "/opt/maister-supervisor/current",
+    "/opt/node/bin/node",
+    { uid: 311, gid: 311 },
+    { uid: 312, gid: 312 },
+    { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "" },
+  );
+  assert.doesNotMatch(
+    cleared["dev.imaister.supervisor.workload"],
+    /MAISTER_STRUCTURED_ASK_FILE_RUNNERS/u,
+  );
+  const reset = darwinLaunchdDefinitions(
+    "/opt/maister-supervisor/current",
+    "/opt/node/bin/node",
+    { uid: 311, gid: 311 },
+    { uid: 312, gid: 312 },
+    { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "gemini:gemini-2.5-pro" },
+  );
+  assert.match(
+    reset["dev.imaister.supervisor.workload"],
+    /<key>MAISTER_STRUCTURED_ASK_FILE_RUNNERS<\/key><string>gemini:gemini-2\.5-pro<\/string>/u,
+  );
+  if (process.platform === "darwin") {
+    for (const body of Object.values(withRunners)) {
+      execFileSync("/usr/bin/plutil", ["-lint", "--", "-"], { input: body });
+    }
+  }
+
+  const read = (file) => readFileSync(new URL(`../deploy/${file}`, import.meta.url), "utf8");
+  const compose = read("compose.enrolled-supervisor.yml");
+  const [workloadSection, connectorSection] = compose.split(/\n\s*connector:/u);
+  assert.match(workloadSection, /MAISTER_STRUCTURED_ASK_FILE_RUNNERS:/u);
+  assert.doesNotMatch(connectorSection, /MAISTER_STRUCTURED_ASK_FILE_RUNNERS/u);
+  assert.match(read("maister-supervisor-workload.service"), /^EnvironmentFile=-\/etc\/maister-supervisor\/workload\.env$/mu);
+  assert.doesNotMatch(read("maister-supervisor-connector.service"), /workload\.env|MAISTER_STRUCTURED_ASK_FILE_RUNNERS/u);
+});
+
+test("IT-SID-01 darwinLaunchdDefinitions rejects XML 1.0 disallowed control characters fail-closed without echoing values", () => {
+  const secret = "sentinel-runner-value";
+  const invalidValues = [
+    `\u0000${secret}`,
+    `claude:a\u0007${secret}`,
+    `claude:a\u0008${secret}`,
+    `claude:a\t${secret}`,
+    `\n${secret}`,
+    `\u000b${secret}`,
+    `${secret}\u000c`,
+    `claude:a\r${secret}`,
+    `claude:a\u001b${secret}`,
+    `claude:a\u001f${secret}`,
+    `claude:a\u007f${secret}`,
+    `claude:a\u0085${secret}`,
+    `claude:a\u009f${secret}`,
+    `claude:a\ufffe${secret}`,
+    `claude:a\uffff${secret}`,
+    `claude:a\ud800${secret}`,
+  ];
+  for (const value of invalidValues) {
+    assert.throws(
+      () =>
+        darwinLaunchdDefinitions(
+          "/opt/maister-supervisor/current",
+          "/opt/node/bin/node",
+          { uid: 311, gid: 311 },
+          { uid: 312, gid: 312 },
+          { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: value },
+        ),
+      (error) => {
+        assert.match(error.message, /Invalid control character in MAISTER_STRUCTURED_ASK_FILE_RUNNERS/u);
+        assert.doesNotMatch(error.message, new RegExp(secret, "u"));
+        return true;
+      },
+    );
+  }
+  const withSpaces = darwinLaunchdDefinitions(
+    "/opt/maister-supervisor/current",
+    "/opt/node/bin/node",
+    { uid: 311, gid: 311 },
+    { uid: 312, gid: 312 },
+    Object.assign(Object.create(null), {
+      MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "  claude:claude-sonnet-4-6  ",
+    }),
+  );
+  assert.match(
+    withSpaces["dev.imaister.supervisor.workload"],
+    /<key>MAISTER_STRUCTURED_ASK_FILE_RUNNERS<\/key><string>claude:claude-sonnet-4-6<\/string>/u,
+  );
+});
+
+test("IT-SID-01 macStartWorkload refreshes the workload plist before enabling and blocks live drift", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "maister-launchd-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const current = "/opt/maister-supervisor/current";
+  const node = "/opt/node/bin/node";
+  const workloadJob = "dev.imaister.supervisor.workload";
+  const plist = join(dir, `${workloadJob}.plist`);
+  const uid = process.getuid();
+  const identities = {
+    _maisterworkload: { uid: 311, gid: 311 },
+    _maisterconnector: { uid: 312, gid: 312 },
+  };
+  let loaded = false;
+  const events = [];
+  const options = {
+    lookupIdentity: (name) => identities[name],
+    writeDefinition: async (job, definition) => {
+      const updated = await writeLaunchdDefinition(job, definition, {
+        launchDaemonsDir: dir,
+        expectedUid: uid,
+        getService: () => (loaded ? "state = running" : null),
+        verify: process.platform === "darwin" ? undefined : () => {},
+      });
+      events.push(updated ? `write:${job}` : `unchanged:${job}`);
+    },
+    enableJob: (job) => {
+      events.push(`enable:${job}`);
+      loaded = true;
+    },
+  };
+
+  await assert.rejects(
+    macStartWorkload(undefined, node, {}, options),
+    /installed release and Node paths/u,
+  );
+  await assert.rejects(
+    macStartWorkload(current, undefined, {}, options),
+    /installed release and Node paths/u,
+  );
+  assert.deepEqual(events, []);
+
+  // Initial start publishes workload.env setting before enabling launchd.
+  await macStartWorkload(current, node, { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6" }, options);
+  assert.deepEqual(events, [`write:${workloadJob}`, `enable:${workloadJob}`]);
+  assert.match(readFileSync(plist, "utf8"), /<string>claude:claude-sonnet-4-6<\/string>/u);
+
+  // Idempotent start while already loaded with unchanged settings does not rewrite or fail.
+  events.length = 0;
+  await macStartWorkload(current, node, { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6" }, options);
+  assert.deepEqual(events, [`unchanged:${workloadJob}`, `enable:${workloadJob}`]);
+
+  // Changing workload.env while loaded fails closed without overwriting plist or enabling.
+  events.length = 0;
+  await assert.rejects(
+    macStartWorkload(current, node, { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "codex:gpt-5.4" }, options),
+    /Stop the installed LaunchDaemon before updating its definition/u,
+  );
+  assert.deepEqual(events, []);
+  assert.match(readFileSync(plist, "utf8"), /<string>claude:claude-sonnet-4-6<\/string>/u);
+
+  // Invalid control char fails closed before touching disk or enabling.
+  loaded = false;
+  await assert.rejects(
+    macStartWorkload(current, node, { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "codex:\u000bsecret-value" }, options),
+    (error) => {
+      assert.match(error.message, /Invalid control character/u);
+      assert.doesNotMatch(error.message, /secret-value/u);
+      return true;
+    },
+  );
+  assert.deepEqual(events, []);
+  assert.match(readFileSync(plist, "utf8"), /<string>claude:claude-sonnet-4-6<\/string>/u);
+
+  // Restart after stop refreshes updated value, then clearing removes it.
+  await macStartWorkload(current, node, { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "codex:gpt-5.4" }, options);
+  assert.deepEqual(events, [`write:${workloadJob}`, `enable:${workloadJob}`]);
+  assert.match(readFileSync(plist, "utf8"), /<string>codex:gpt-5\.4<\/string>/u);
+
+  loaded = false;
+  events.length = 0;
+  await macStartWorkload(current, node, {}, options);
+  assert.deepEqual(events, [`write:${workloadJob}`, `enable:${workloadJob}`]);
+  assert.doesNotMatch(readFileSync(plist, "utf8"), /MAISTER_STRUCTURED_ASK_FILE_RUNNERS/u);
+});
+
+test("IT-ONB-05 lookupServiceIdentity enforces dedicated 300-499 UID/GID matching directory service", () => {
+  const exec = (ids) => (_program, args) => String(ids[args[0]] ?? "");
+  const directory = (users, groups) => (op, record) => {
+    assert.equal(op, "-list");
+    return (record === "/Users" ? users : groups).map(([n, id]) => `${n} ${id}`).join("\n");
+  };
+  assert.deepEqual(
+    lookupServiceIdentity(
+      "_maisterworkload",
+      directory([["_maisterworkload", 311]], [["_maisterworkload", 311]]),
+      exec({ "-u": 311, "-g": 311 }),
+    ),
+    { uid: 311, gid: 311 },
+  );
+  assert.throws(() =>
+    lookupServiceIdentity(
+      "_maisterworkload",
+      directory([["_maisterworkload", 311]], [["_maisterworkload", 312]]),
+      exec({ "-u": 311, "-g": 312 }),
+    ),
+  );
+  assert.throws(() =>
+    lookupServiceIdentity(
+      "_maisterworkload",
+      directory([["_maisterworkload", 501]], [["_maisterworkload", 501]]),
+      exec({ "-u": 501, "-g": 501 }),
+    ),
+  );
+  assert.throws(() =>
+    lookupServiceIdentity(
+      "_maisterworkload",
+      directory([["_maisterworkload", 311], ["_other", 311]], [["_maisterworkload", 311]]),
+      exec({ "-u": 311, "-g": 311 }),
+    ),
+  );
+  assert.throws(() =>
+    lookupServiceIdentity(
+      "_maisterworkload",
+      directory([["_maisterworkload", 315]], [["_maisterworkload", 311]]),
+      exec({ "-u": 311, "-g": 311 }),
+    ),
+  );
 });

@@ -8,6 +8,11 @@ import path from "node:path";
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
+import {
+  remoteFilePreview,
+  remoteRepositorySelection,
+  repositoryUnavailable,
+} from "@/lib/execution-host/project-repository-view";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import {
@@ -26,7 +31,40 @@ const log = pino({
 // A README excerpt is a hint about what a project is for, not a document: the
 // first paragraph, bounded at read time so a huge file never reaches memory.
 export const README_READ_BYTES = 4096;
+const REMOTE_README_MAX_BYTES = 65536;
 export const PURPOSE_MAX_CHARS = 600;
+
+async function remoteReadmePurpose(
+  db: NodePgDatabase<typeof schema>,
+  projectId: string,
+  actorId: string,
+  branch: string,
+): Promise<string | null> {
+  try {
+    const pin = await remoteRepositorySelection(db, {
+      projectId,
+      actorId,
+      branch,
+      visibility: "shared",
+    });
+    const blob = await remoteFilePreview(
+      db,
+      pin,
+      "README.md",
+      REMOTE_README_MAX_BYTES,
+    );
+    return blob.kind === "text"
+      ? firstParagraph(blob.content.slice(0, README_READ_BYTES))
+      : null;
+  } catch (error) {
+    if (!repositoryUnavailable(error)) throw error;
+    log.warn(
+      { projectId, view: "purpose", available: false },
+      "project README unavailable",
+    );
+    return null;
+  }
+}
 
 export interface ProjectDirectory {
   project: { id: string; slug: string; name: string };
@@ -103,7 +141,7 @@ async function readReadmePurpose(repoPath: string): Promise<string | null> {
  */
 export async function getProjectDirectory(
   projectId: string,
-  opts: { includePurpose: boolean },
+  opts: { includePurpose: boolean; actorId?: string | null },
   client: NodePgDatabase<typeof schema> = getDb() as NodePgDatabase<
     typeof schema
   >,
@@ -114,6 +152,7 @@ export async function getProjectDirectory(
       slug: projects.slug,
       name: projects.name,
       repoPath: projects.repoPath,
+      mainBranch: projects.mainBranch,
       defaultRunnerId: projects.defaultRunnerId,
       brainEnabled: projects.brainEnabled,
     })
@@ -154,7 +193,13 @@ export async function getProjectDirectory(
         ),
       )
       .limit(1),
-    opts.includePurpose ? readReadmePurpose(row.repoPath) : null,
+    !opts.includePurpose
+      ? null
+      : row.repoPath !== null
+        ? readReadmePurpose(row.repoPath)
+        : opts.actorId
+          ? remoteReadmePurpose(client, projectId, opts.actorId, row.mainBranch)
+          : null,
   ]);
 
   const directory: ProjectDirectory = {

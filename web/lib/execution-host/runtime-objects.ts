@@ -13,24 +13,39 @@ import type { ExecutionHost, ExecutionRuntimeObject } from "@/lib/db/schema";
 
 import { randomUUID, createHash } from "node:crypto";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import {
+  MAX_OBJECT_RESPONSE_BYTES,
   objectDigest,
   objectEtag,
   parseObjectContentRange,
 } from "../../../runtime/object-integrity";
+import { SCRATCH_UPLOAD_PREFIX } from "../../../runtime/passive-media-profile";
 
 import { transportForExecutionHost } from "./default-transport";
 import { retryBusyRuntimeObjectRead } from "./runtime-object-content";
+import {
+  reduceRuntimeObjectEvidence,
+  runtimeObjectBindingMatches,
+  type RuntimeObjectBinding,
+} from "./runtime-object-evidence";
+import { isAbandonedScratchAttachment } from "./runtime-object-holds";
+import { openVerifiedMultiRangeStream } from "./runtime-object-multi-range";
 import {
   openQueuedRuntimeObjectResponse,
   openVerifiedRuntimeObjectResponse,
 } from "./runtime-object-response";
 import { openSharedMediaContent } from "./shared-media-locations";
 
-import { executionHosts, executionRuntimeObjects, mediaPublications, runs } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import {
+  executionCommands,
+  executionHosts,
+  executionRuntimeObjects,
+  mediaPublications,
+  runs,
+} from "@/lib/db/schema";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { applicationLifecycle } from "@/lib/server-lifecycle";
 
 export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
@@ -125,6 +140,7 @@ function clampRangeToCatalogue(
 
   if (!range || range.end === undefined || !Number.isSafeInteger(total))
     return range;
+  if (range.end < range.start) return range;
   if (range.end < total) return range;
   if (range.start === 0) return undefined;
 
@@ -184,7 +200,19 @@ export async function publishRuntimeObject(input: {
   retentionClass: RuntimeObjectRetentionClass;
   expiresAt?: string | null;
   bytes: Uint8Array;
+  /** Internal-only opt-in for Scratch upload reservations; never serialized to the wire. */
+  allowScratchUploadPrefix?: boolean;
 }): Promise<{ objectId: string; metadata: RuntimeObjectMetadata }> {
+  if (
+    input.logicalName.startsWith(SCRATCH_UPLOAD_PREFIX) &&
+    input.allowScratchUploadPrefix !== true
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "runtime object logical name uses a reserved scratch upload prefix",
+      { details: { reason: "runtime_object_logical_name_reserved" } },
+    );
+  }
   if (input.bytes.byteLength > MAX_RUNTIME_OBJECT_BYTES) {
     throw new MaisterError(
       "PRECONDITION",
@@ -195,7 +223,7 @@ export async function publishRuntimeObject(input: {
   const objectId = input.objectId ?? randomUUID();
   const generation = input.generation ?? 1;
   const sha256 = createHash("sha256").update(input.bytes).digest("hex");
-  const reserved = await input.client.reserveRuntimeObject({
+  const reservePayload = {
     objectId,
     kind: input.kind,
     logicalName: input.logicalName,
@@ -205,7 +233,12 @@ export async function publishRuntimeObject(input: {
     generation,
     retentionClass: input.retentionClass,
     expiresAt: input.expiresAt,
-  });
+  };
+  const reserved = input.allowScratchUploadPrefix
+    ? await input.client.reserveRuntimeObject(reservePayload, {
+        allowScratchUploadPrefix: true,
+      })
+    : await input.client.reserveRuntimeObject(reservePayload);
 
   if (reserved.state === "available") {
     if (
@@ -230,6 +263,87 @@ export async function publishRuntimeObject(input: {
   });
 
   return { objectId, metadata };
+}
+
+export function isRuntimeObjectMissingError(error: unknown): boolean {
+  return (
+    isMaisterError(error) &&
+    error.code === "PRECONDITION" &&
+    error.details?.reason === "runtime_object_missing"
+  );
+}
+
+/**
+ * Settle an unsealed `deleting` abandoned Scratch attachment whose reserve was
+ * never materialized on the host (host rejected delete with `runtime_object_missing`).
+ * Caller runs inside the same transaction that terminalizes `runtime_object.delete`.
+ */
+export async function settleLostReserveDelete(
+  tx: Db,
+  binding: RuntimeObjectBinding,
+  error: unknown,
+  now: Date,
+): Promise<boolean> {
+  if (!isRuntimeObjectMissingError(error)) return false;
+
+  const [object] = await tx
+    .select()
+    .from(executionRuntimeObjects)
+    .where(eq(executionRuntimeObjects.id, binding.objectId))
+    .for("update")
+    .limit(1);
+
+  if (
+    !object ||
+    !runtimeObjectBindingMatches(object, binding) ||
+    object.state !== "deleting" ||
+    object.sealedAt !== null
+  ) {
+    return false;
+  }
+
+  if (!(await isAbandonedScratchAttachment(tx, object.id))) {
+    return false;
+  }
+
+  const [blockingCommand] = await tx
+    .select({ id: executionCommands.id })
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.runId, binding.runId),
+        eq(
+          executionCommands.executionAssignmentId,
+          binding.executionAssignmentId,
+        ),
+        eq(executionCommands.executionHostId, binding.executionHostId),
+        eq(executionCommands.assignmentEpoch, binding.assignmentEpoch),
+        eq(executionCommands.targetSessionId, binding.objectId),
+        sql`${executionCommands.payload}->'generation' = to_jsonb(${binding.generation}::integer)`,
+        inArray(executionCommands.kind, [
+          "runtime_object.reserve",
+          "runtime_object.upload",
+        ]),
+        inArray(executionCommands.state, [
+          "queued",
+          "delivering",
+          "accepted",
+          "succeeded",
+        ]),
+      ),
+    )
+    .limit(1);
+
+  if (blockingCommand) return false;
+
+  await reduceRuntimeObjectEvidence(tx, binding, {
+    kind: "state",
+    source: "abandoned_scratch_input",
+    state: "deleted",
+    deletedAt: now,
+  });
+
+  return true;
 }
 
 // Object and project identity are loaded together from manager-owned state.
@@ -274,7 +388,34 @@ export async function getRuntimeObjectForRun(input: {
   return rows[0] ?? null;
 }
 
+function revoked(cause?: unknown): MaisterError {
+  return new MaisterError("UNAUTHORIZED", "The evidence source changed before disclosure", {
+    cause, details: { reason: "source_access_revoked" },
+  });
+}
+
+export function assertSameSource(expected: RuntimeObjectWithRun, current: RuntimeObjectWithRun | null): void {
+  const pinned = expected.object;
+  const object = current?.object;
+  if (!current || !object || expected.projectId !== current.projectId ||
+      expected.companyId !== current.companyId || expected.localPackageId !== current.localPackageId ||
+      expected.createdByUserId !== current.createdByUserId || expected.runKind !== current.runKind ||
+      expected.sharedPrimary !== current.sharedPrimary ||
+      expected.executionHost.hostKey !== current.executionHost.hostKey ||
+      expected.executionHost.kind !== current.executionHost.kind ||
+      pinned.runId !== object.runId || pinned.id !== object.id ||
+      pinned.executionHostId !== object.executionHostId || pinned.executionAssignmentId !== object.executionAssignmentId ||
+      pinned.assignmentEpoch !== object.assignmentEpoch || pinned.runSessionIncarnationId !== object.runSessionIncarnationId ||
+      pinned.generation !== object.generation || pinned.sha256 !== object.sha256 ||
+      pinned.sizeBytes !== object.sizeBytes || pinned.kind !== object.kind || pinned.mimeType !== object.mimeType ||
+      pinned.retentionClass !== object.retentionClass || pinned.expiresAt?.getTime() !== object.expiresAt?.getTime() ||
+      pinned.logicalName !== object.logicalName || pinned.state !== object.state)
+    throw revoked();
+}
+
 type ObjectRead = {
+  expected?: RuntimeObjectWithRun;
+  authorizeWindow?: () => Promise<void>;
   db: Db;
   runId: string;
   objectId: string;
@@ -297,17 +438,17 @@ export async function readQueuedRuntimeObjectContent(input: ObjectRead): Promise
   return readVerifiedRuntimeObject(await openCatalogueObject(input, openQueuedRuntimeObjectResponse));
 }
 
-async function readVerifiedRuntimeObject(opened: {
+async function readVerifiedRuntimeObject(opened: CatalogueRead): Promise<{
   object: ExecutionRuntimeObject;
-  content: RuntimeObjectContentStream;
-}): Promise<{ object: ExecutionRuntimeObject; content: RuntimeObjectContent }> {
+  content: RuntimeObjectContent;
+}> {
+  const bytes = new Uint8Array(await new Response(opened.content.body).arrayBuffer());
+  await opened.recheck();
 
   return {
     object: opened.object,
     content: {
-      bytes: new Uint8Array(
-        await new Response(opened.content.body).arrayBuffer(),
-      ),
+      bytes,
       contentRange: opened.content.contentRange,
       contentDigest: opened.content.contentDigest,
       reprDigest: opened.content.reprDigest,
@@ -316,22 +457,23 @@ async function readVerifiedRuntimeObject(opened: {
   };
 }
 
-export async function openRuntimeObjectContent(input: ObjectRead): Promise<{
+type CatalogueRead = {
   object: ExecutionRuntimeObject;
   content: RuntimeObjectContentStream;
-}> {
+  recheck: () => Promise<void>;
+};
+
+export async function openRuntimeObjectContent(input: ObjectRead): Promise<CatalogueRead> {
   return openCatalogueObject(input, openVerifiedRuntimeObjectResponse);
 }
 
 async function openCatalogueObject(
   input: ObjectRead,
   verify: typeof openVerifiedRuntimeObjectResponse,
-): Promise<{
-  object: ExecutionRuntimeObject;
-  content: RuntimeObjectContentStream;
-}> {
+): Promise<CatalogueRead> {
   const loaded = await getRuntimeObjectForRun(input);
 
+  if (input.expected) assertSameSource(input.expected, loaded);
   if (!loaded) {
     throw new MaisterError(
       "PRECONDITION",
@@ -369,78 +511,166 @@ async function openCatalogueObject(
       "available runtime object has no manager catalogue size",
     );
 
-  try {
-    const verifyContent = () => verify(async () => {
-      async function openHostContent(): Promise<RuntimeObjectContentStream> {
-        const options = { range, signal: input.signal };
-        if (input.transportForHost) {
-          const transport = await input.transportForHost(executionHost);
-          return transport.openRuntimeObjectContent(input.objectId, options);
-        }
-        if (executionHost.kind === "outbound") {
-          const open = applicationLifecycle()?.openExecutionHostObject;
-          if (!open)
-            throw new MaisterError("EXECUTOR_UNAVAILABLE", "The execution host object gateway is unavailable", {
-              details: { reason: "host_channel_unavailable" },
-            });
-          return open(executionHost.id, input.objectId, options);
-        }
-        return transportForExecutionHost(executionHost).openRuntimeObjectContent(input.objectId, options);
-      }
-      const content = loaded.sharedPrimary
-        ? await openSharedMediaContent(input.db, loaded.object, range, input.signal)
-        : await openHostContent();
-      try {
-        if (
-          content.reprDigest !== objectDigest(sha256) ||
-          content.etag !== objectEtag(generation, sha256)
-        )
-          throw integrityError(
-            input.runId,
-            "runtime object representation differs from its manager catalogue",
-          );
-        assertRuntimeObjectContentHeaders({
-          runId: input.runId,
-          sizeBytes,
-          range,
-          contentLength: content.contentLength,
-          contentRange: content.contentRange,
-        });
-      } catch (error) {
-        await content.body.cancel();
-        throw error;
-      }
-      return content;
-    }, {
-      range,
-      signal: input.signal,
-    });
-    const verified = outbound && !input.transportForHost && !loaded.sharedPrimary
-      ? await retryBusyRuntimeObjectRead(verifyContent, { objectId: input.objectId, runId: input.runId }, input.signal)
-      : await verifyContent();
+  const total = Number(sizeBytes);
+  const reqStart = range?.start ?? 0;
+  const reqEnd = range ? (range.end ?? total - 1) : total - 1;
+  const reqLength = total === 0 && !range ? 0 : reqEnd - reqStart + 1;
 
-    if (outbound) {
-      try {
-        const current = await getRuntimeObjectForRun(input);
-        if (
-          !current ||
-          current.object.state !== "available" ||
-          current.object.executionHostId !== loaded.object.executionHostId ||
-          current.object.generation !== loaded.object.generation ||
-          current.object.sizeBytes !== loaded.object.sizeBytes ||
-          current.object.sha256 !== loaded.object.sha256
-        )
-          throw new MaisterError(
-            "CONFLICT",
-            "The runtime object catalogue changed during transfer",
-            { details: { reason: "runtime_object_changed", runId: input.runId } },
-          );
-      } catch (error) {
-        await verified.body.cancel();
-        throw error;
-      }
+  if (reqLength < 0 || (range && reqEnd < reqStart)) {
+    throw new MaisterError("PRECONDITION", "Runtime object range is invalid", {
+      details: { reason: "runtime_object_range_invalid", runId: input.runId },
+    });
+  }
+
+  const recheck = async (): Promise<void> => {
+    try {
+      await input.authorizeWindow?.();
+    } catch (error) {
+      if (error instanceof MaisterError && (error.code === "UNAUTHORIZED" ||
+          error.details?.reason === "resource_unavailable" || error.details?.reason === "run_unavailable" ||
+          error.details?.reason === "runtime_object_not_found"))
+        throw revoked(error);
+      throw error;
     }
-    return { object: loaded.object, content: verified };
+    assertSameSource(loaded, await getRuntimeObjectForRun(input));
+  };
+
+  const release = async (content: RuntimeObjectContentStream): Promise<CatalogueRead> => {
+    try {
+      await recheck();
+      return { object: loaded.object, content, recheck };
+    } catch (error) {
+      await content.body.cancel();
+      throw error;
+    }
+  };
+
+  const openSingleWindow = async (
+    windowRange: { start: number; end?: number } | undefined,
+  ): Promise<RuntimeObjectContentStream> => {
+    const verifyContent = () =>
+      verify(
+        async () => {
+          await recheck();
+          async function openHostContent(): Promise<RuntimeObjectContentStream> {
+            const options = { range: windowRange, signal: input.signal };
+            if (input.transportForHost) {
+              const transport = await input.transportForHost(executionHost);
+              return transport.openRuntimeObjectContent(input.objectId, options);
+            }
+            if (executionHost.kind === "outbound") {
+              const open = applicationLifecycle()?.openExecutionHostObject;
+              if (!open)
+                throw new MaisterError(
+                  "EXECUTOR_UNAVAILABLE",
+                  "The execution host object gateway is unavailable",
+                  {
+                    details: { reason: "host_channel_unavailable" },
+                  },
+                );
+              return open(executionHost.id, input.objectId, options);
+            }
+            return transportForExecutionHost(executionHost).openRuntimeObjectContent(
+              input.objectId,
+              options,
+            );
+          }
+          const content = await openHostContent();
+
+          try {
+            if (
+              content.reprDigest !== objectDigest(sha256) ||
+              content.etag !== objectEtag(generation, sha256)
+            )
+              throw integrityError(
+                input.runId,
+                "runtime object representation differs from its manager catalogue",
+              );
+            assertRuntimeObjectContentHeaders({
+              runId: input.runId,
+              sizeBytes,
+              range: windowRange,
+              contentLength: content.contentLength,
+              contentRange: content.contentRange,
+            });
+          } catch (error) {
+            await content.body.cancel();
+            throw error;
+          }
+          return content;
+        },
+        {
+          range: windowRange,
+          signal: input.signal,
+        },
+      );
+    return outbound && !input.transportForHost && !loaded.sharedPrimary
+      ? await retryBusyRuntimeObjectRead(
+          verifyContent,
+          { objectId: input.objectId, runId: input.runId },
+          input.signal,
+        )
+      : await verifyContent();
+  };
+
+
+  try {
+    if (loaded.sharedPrimary) {
+      await recheck();
+      // Single-pass verified S3 stream (no 4x25 MiB amplification).
+      const queued = verify === openQueuedRuntimeObjectResponse;
+      const openShared = async (): Promise<RuntimeObjectContentStream> => {
+        const opened = await openSharedMediaContent(
+          input.db,
+          loaded.object,
+          range,
+          input.signal,
+          { queued },
+        );
+
+        try {
+          if (
+            opened.reprDigest !== objectDigest(sha256) ||
+            opened.etag !== objectEtag(generation, sha256)
+          )
+            throw integrityError(
+              input.runId,
+              "runtime object representation differs from its manager catalogue",
+            );
+          assertRuntimeObjectContentHeaders({
+            runId: input.runId,
+            sizeBytes,
+            range,
+            contentLength: opened.contentLength,
+            contentRange: opened.contentRange,
+          });
+        } catch (error) {
+          await opened.body.cancel().catch(() => undefined);
+          throw error;
+        }
+
+        return opened;
+      };
+      const content = await openShared();
+
+      return await release(content);
+    }
+    if (reqLength > MAX_OBJECT_RESPONSE_BYTES) {
+      // Assemble >8 MiB whole/range reads across sequential verified <=8 MiB windows.
+      const assembled = await openVerifiedMultiRangeStream({
+        runId: input.runId,
+        totalSize: total,
+        generation,
+        sha256,
+        requestedRange: range,
+        openWindow: (winRange) => openSingleWindow(winRange),
+        recheckAfter: recheck,
+        signal: input.signal,
+      });
+      return { object: loaded.object, content: assembled, recheck };
+    }
+
+    return await release(await openSingleWindow(range));
   } catch (error) {
     if (
       error instanceof MaisterError &&

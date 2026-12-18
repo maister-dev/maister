@@ -2,11 +2,16 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { Run } from "@/lib/db/schema";
-import type { AgentRetryStrategy } from "@/lib/agents/retry-types";
+import type {
+  AgentRetryStrategy,
+  HostPreparationSource,
+} from "@/lib/agents/retry-types";
 
 import { createHash } from "node:crypto";
 
 import { sql } from "drizzle-orm";
+
+import { preparationSource } from "./retry-snapshot";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
@@ -158,6 +163,38 @@ export async function concurrentQualificationReason(
       AND (${input.excludeIntentId ?? null}::text IS NULL OR intent.id<>${input.excludeIntentId ?? null}))`);
 
   return active.rows.length ? "retry_task_busy" : null;
+}
+
+/** A delivery retry gets a fresh allocation. Only the sealed predecessor
+ * establishes the repository identity on which the preview was based. */
+export async function deliveryRetryEvidence(
+  db: Db,
+  source: Pick<Run, "id" | "agentKind" | "agentWorkspace" | "projectId">,
+): Promise<{
+  preparation?: HostPreparationSource;
+  reason?: "retry_context_changed";
+}> {
+  if (
+    source.agentKind !== "code_delivery" ||
+    (source.agentWorkspace !== "worktree" &&
+      source.agentWorkspace !== "repo_read")
+  )
+    return {};
+  const query =
+    source.agentWorkspace === "worktree"
+      ? sql`project_worktree_retry_source(${source.id})`
+      : sql`project_readonly_retry_source(${source.id})`;
+  const result = await db.execute<{ preparation: unknown }>(sql`
+    SELECT ${query}->'preparation' AS preparation
+    FROM projects p WHERE p.id = ${source.projectId} AND
+      (p.source_kind = 'remote' OR EXISTS (
+        SELECT FROM workspaces w WHERE w.run_id = ${source.id} AND w.ownership_kind = 'host_owned'
+      ))`);
+  if (!result.rows.length) return {};
+  const checked = preparationSource.safeParse(result.rows[0].preparation);
+  if (!checked.success || checked.data.projectId !== source.projectId)
+    return { reason: "retry_context_changed" };
+  return { preparation: checked.data };
 }
 
 export async function retryStrategySafetyReason(

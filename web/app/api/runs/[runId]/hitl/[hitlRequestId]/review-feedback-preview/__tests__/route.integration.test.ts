@@ -10,6 +10,7 @@ import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { seedMember } from "@/test-support/durable-workers-seed";
 import * as schema from "@/lib/db/schema";
 import {
   startMainPostgresTestDb,
@@ -23,8 +24,10 @@ let db: NodePgDatabase;
 const pathsToRemove: string[] = [];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: vi.fn(async () => ({ user: { id: "reviewer-1" } })),
+let reviewer: string;
+vi.mock("@/lib/authz", async (original) => ({
+  ...await original<typeof import("@/lib/authz")>(),
+  requireActiveSession: vi.fn(async () => ({ id: reviewer })),
   requireProjectAction: vi.fn(async () => {}),
 }));
 
@@ -69,6 +72,7 @@ async function seedReviewGate(): Promise<{
     repoPath: repo,
     maisterYamlPath: join(repo, "maister.yaml"),
   });
+  await db.insert(schema.projectMembers).values({ userId: reviewer, projectId, role: "member" });
   await db.insert(schema.runs).values({
     id: runId,
     projectId,
@@ -133,6 +137,7 @@ beforeAll(async () => {
     databaseName: "review_feedback_preview_route_test",
   });
   db = testDatabase.db;
+  reviewer = await seedMember(db);
   ({ POST } =
     await import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/review-feedback-preview/route"));
 }, 180_000);
@@ -186,6 +191,15 @@ describe("POST review-feedback-preview", () => {
       .where(eq(schema.hitlRequests.id, hitlRequestId));
 
     expect(rows[0]).toEqual({ response: null, respondedAt: null });
+
+    // The request passed session admission. Revocation still fences the packet itself.
+    await db.delete(schema.projectMembers).where(eq(schema.projectMembers.userId, reviewer));
+    const denied = await POST(
+      previewRequest({ response: { decision: "rework", comments: "Do not disclose", workspacePolicy: "keep" } }),
+      { params: Promise.resolve({ runId, hitlRequestId }) },
+    );
+    expect(denied.status).toBe(403);
+    expect(await denied.text()).not.toContain(threadId);
   });
 
   it("rejects a pending gate-chat turn without claiming or mutating it", async () => {

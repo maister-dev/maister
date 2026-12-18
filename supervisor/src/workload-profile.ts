@@ -1,13 +1,12 @@
-import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../runtime/execution-host-runner-check";
 import { z } from "zod";
 
 import { PROTECTED_WORKSPACE_INPUTS } from "../../runtime/execution-host-control";
+import { intersectOperations, MAX_HOST_OPERATIONS, WORKSPACE_ANSWER_FILES } from "../../runtime/execution-host-profile";
 import { supportsProtectedWorkspaceInputs, workspaceShell } from "./workspace-platform";
 import { isRuntimeEventWatermark } from "../../runtime/execution-host-reads";
-import { facadeHttpsProbeCapability } from "../../runtime/execution-host-facade-probe";
 import type { SupervisorRelease } from "./release-manifest";
 import type { ExecutionHostOutboxContinuity } from "../../runtime/execution-host-hello";
-import { artifactExecutionOperations, artifactWireVersions } from "./artifact-execution-profile";
+import { artifactExecutionProfile } from "./artifact-execution-profile";
 
 export const RUNNER_EPOCH_PATH = "/_workload/runner-checks/epoch";
 export const RUNNER_EPOCH_HEADER = "x-maister-runner-epoch";
@@ -26,8 +25,10 @@ export const workloadProfileShape = z.strictObject({
     buildId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u),
     revision: z.string().regex(/^[a-f0-9]{40}$/u),
   }).optional(),
-  supportedWireVersions: z.array(z.number().int().positive()).min(1).max(16),
-  operations: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/u)).max(128),
+  supportedWireVersions: z.array(z.number().int().min(1).max(65_535)).min(1).max(16)
+    .refine((values) => new Set(values).size === values.length),
+  operations: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/u)).max(MAX_HOST_OPERATIONS)
+    .refine((values) => new Set(values).size === values.length),
   outboxContinuity: z.strictObject({
     streamId: z.uuid(),
     nextSequence: z.string().refine(isRuntimeEventWatermark),
@@ -44,7 +45,11 @@ export function describeHostProcessWorkload(
   outboxContinuity: ExecutionHostOutboxContinuity,
 ): WorkloadProfile {
   const shell = workspaceShell();
-  return {
+  const protectedInputs = supportsProtectedWorkspaceInputs();
+  const methods = artifactExecutionProfile.operations.filter((name) =>
+    (shell || name !== "sendWorkspaceWorkload") &&
+    (protectedInputs || (name !== PROTECTED_WORKSPACE_INPUTS && name !== WORKSPACE_ANSWER_FILES)));
+  return workloadProfileShape.parse({
     profileVersion: 1,
     ...identity,
     backend: release?.backend ?? { id: "host-process", version: "1" },
@@ -53,12 +58,8 @@ export function describeHostProcessWorkload(
       buildId: release.buildId,
       revision: release.revision,
     } } : {}),
-    supportedWireVersions: [...artifactWireVersions],
-    operations: [
-      ...artifactExecutionOperations.filter((name) => shell || name !== "sendWorkspaceWorkload"),
-      facadeHttpsProbeCapability, PROJECT_RUNNER_CHECK_CAPABILITY,
-      ...(supportsProtectedWorkspaceInputs() ? [PROTECTED_WORKSPACE_INPUTS] : []),
-    ],
+    supportedWireVersions: artifactExecutionProfile.supportedWireVersions,
+    operations: intersectOperations(artifactExecutionProfile.operations, methods),
     outboxContinuity,
-  };
+  });
 }

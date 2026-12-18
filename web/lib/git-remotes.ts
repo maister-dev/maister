@@ -1,9 +1,10 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import * as schemaModule from "@/lib/db/schema";
+import { SourceInspectionError } from "@/lib/source-availability";
 import { MaisterError } from "@/lib/errors";
 import { detectProvider, redactUrl, validateUrl } from "@/lib/repo-source";
 import {
@@ -37,32 +38,43 @@ export type RemotesProject = {
 
 export type RemoteActionResult = { ok: true; warning?: string };
 
-// `origin` is a denormalized cache in projects.repo_url/provider; the remotes
-// list reads `git remote -v` (live truth). Adding/setting `origin` writes the
-// cache, removing it nulls the cache (SET/CLEAR symmetry).
-async function syncOriginToDb(
-  db: any,
-  projectId: string,
-  url: string,
-): Promise<void> {
-  const redacted = redactUrl(url);
+export type ObservedRemotesProject = RemotesProject & {
+  repoUrl: string | null;
+  executionHostSourceRevision: bigint;
+};
 
-  await db
-    .update(projects)
-    .set({ repoUrl: redacted, provider: detectProvider(url) })
-    .where(eq(projects.id, projectId));
-  log.info(
-    { projectId, repoUrl: redacted, provider: detectProvider(url) },
-    "origin synced to projects.repo_url/provider",
+function localProject(project: RemotesProject) {
+  return and(
+    eq(projects.id, project.id),
+    eq(projects.sourceKind, "local"),
+    eq(projects.repoPath, project.repoPath),
+    isNull(projects.archivedAt),
   );
 }
 
-async function clearOriginInDb(db: any, projectId: string): Promise<void> {
-  await db
+function originCache(url: string | null) {
+  return url === null
+    ? { repoUrl: null, provider: null }
+    : { repoUrl: redactUrl(url), provider: detectProvider(url) };
+}
+
+async function writeLocalOrigin(
+  db: any,
+  project: RemotesProject,
+  url: string | null,
+): Promise<void> {
+  const changed = await db
     .update(projects)
-    .set({ repoUrl: null, provider: null })
-    .where(eq(projects.id, projectId));
-  log.info({ projectId }, "origin removed — projects.repo_url/provider nulled");
+    .set(originCache(url))
+    .where(localProject(project))
+    .returning({ id: projects.id });
+
+  if (!changed.length)
+    throw new MaisterError("CONFLICT", "Local project source changed");
+  log.info(
+    { projectId: project.id, originPresent: url !== null },
+    "local origin updated",
+  );
 }
 
 // List with every URL credential-redacted (live from git).
@@ -88,7 +100,7 @@ export async function addProjectRemote(opts: {
   });
 
   if (opts.name === ORIGIN) {
-    await syncOriginToDb(opts.db, opts.project.id, opts.url);
+    await writeLocalOrigin(opts.db, opts.project, opts.url);
   }
 }
 
@@ -106,7 +118,7 @@ export async function setProjectRemoteUrl(opts: {
   });
 
   if (opts.name === ORIGIN) {
-    await syncOriginToDb(opts.db, opts.project.id, opts.url);
+    await writeLocalOrigin(opts.db, opts.project, opts.url);
   }
 }
 
@@ -121,7 +133,7 @@ export async function removeProjectRemote(opts: {
   });
 
   if (opts.name === ORIGIN) {
-    await clearOriginInDb(opts.db, opts.project.id);
+    await writeLocalOrigin(opts.db, opts.project, null);
   }
 }
 
@@ -224,41 +236,74 @@ export async function pullProjectRemote(opts: {
   return { ok: true };
 }
 
-// Self-heal the origin cache (invariant B): if git has an origin whose
-// (redacted) URL differs from projects.repo_url, re-derive the cache from git;
-// if git has no origin but the column is non-null, clear it. Best-effort —
-// a DB error here never fails the caller. Returns the effective redacted URL.
+// An inspection may only repair the exact local source it observed.
 export async function reconcileOriginRepoUrl(opts: {
   db: any;
-  project: RemotesProject & { repoUrl?: string | null };
+  project: ObservedRemotesProject;
 }): Promise<string | null> {
-  const raw = await getRemoteUrl({
-    projectRepoPath: opts.project.repoPath,
-    name: ORIGIN,
-  });
+  const { project, db } = opts;
+  const fields = {
+    projectId: project.id,
+    revision: project.executionHostSourceRevision.toString(),
+  };
+  let raw: string | null;
 
   try {
-    if (raw !== null) {
-      const redacted = redactUrl(raw);
-
-      if (opts.project.repoUrl !== redacted) {
-        await syncOriginToDb(opts.db, opts.project.id, raw);
-      }
-
-      return redacted;
-    }
-
-    if (opts.project.repoUrl != null) {
-      await clearOriginInDb(opts.db, opts.project.id);
-    }
-
-    return null;
-  } catch (err) {
+    raw = await getRemoteUrl({
+      projectRepoPath: project.repoPath,
+      name: ORIGIN,
+    });
+  } catch (error) {
     log.warn(
-      { projectId: opts.project.id, err: (err as Error).message },
-      "origin reconcile failed (best-effort)",
+      {
+        ...fields,
+        category:
+          error instanceof SourceInspectionError
+            ? error.category
+            : "unavailable",
+        complete: false,
+        cleared: false,
+      },
+      "origin inspection failed",
     );
-
-    return raw === null ? null : redactUrl(raw);
+    throw error;
   }
+
+  const cache = originCache(raw);
+  if (cache.repoUrl === project.repoUrl) return cache.repoUrl;
+
+  const changed = await db
+    .update(projects)
+    .set(cache)
+    .where(
+      and(
+        localProject(project),
+        eq(
+          projects.executionHostSourceRevision,
+          project.executionHostSourceRevision,
+        ),
+        project.repoUrl === null
+          ? isNull(projects.repoUrl)
+          : eq(projects.repoUrl, project.repoUrl),
+      ),
+    )
+    .returning({ id: projects.id });
+
+  if (!changed.length) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Source changed during origin inspection",
+    );
+  }
+  log.info(
+    {
+      ...fields,
+      category: raw === null ? "verified_absent" : "available",
+      complete: true,
+      cleared: raw === null,
+    },
+    "origin cache reconciled",
+  );
+
+  return cache.repoUrl;
 }

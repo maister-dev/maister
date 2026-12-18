@@ -461,23 +461,52 @@ async function isBoundHistoricalEvent(
   }
   if (input.eventType === "workspace.command.terminal" && isWorkspaceTerminalPayload(input.payload) &&
     input.payload.owner.kind === "assignment" &&
-    (input.payload.operationId === "stageCRunWorkload" || input.payload.operationId === "stageCCancelWorkload") &&
-    "handle" in input.payload.target
+    (input.payload.operationId === "stageCPrepare" ||
+      input.payload.operationId === "stageCMaterialize" ||
+      input.payload.operationId === "stageCRunWorkload" ||
+      input.payload.operationId === "stageCCancelWorkload" ||
+      input.payload.operationId === "stageCCheckpoint" ||
+      input.payload.operationId === "stageCRestore")
   ) {
     const { owner, target, commandId, operationId } = input.payload;
     if (owner.runId !== input.runId || owner.assignmentId !== input.assignmentId ||
       owner.assignmentEpoch !== input.assignmentEpoch) return false;
     const [command] = await tx.select({ id: executionCommands.id })
       .from(executionCommands)
-      .innerJoin(executionHosts, eq(executionHosts.id, executionCommands.executionHostId))
-      .where(and(
-        eq(executionCommands.id, commandId),
-        eq(executionCommands.kind, operationId === "stageCRunWorkload" ? "workspace.run" : "workspace.cancel"),
-        eq(executionCommands.runId, input.runId),
-        eq(executionCommands.executionHostId, input.executionHostId),
-        eq(executionCommands.executionAssignmentId, input.assignmentId),
-        eq(executionCommands.assignmentEpoch, input.assignmentEpoch),
-        eq(executionCommands.targetSessionId, target.handle),
+      .innerJoin(
+        executionHosts,
+        eq(executionHosts.id, executionCommands.executionHostId),
+      )
+      .where(
+        and(
+          eq(executionCommands.id, commandId),
+          eq(
+            executionCommands.kind,
+            operationId === "stageCPrepare"
+              ? "workspace.prepare"
+              : operationId === "stageCMaterialize"
+                ? "workspace.materialize"
+                : operationId === "stageCCheckpoint"
+                  ? "workspace.checkpoint"
+                  : operationId === "stageCRestore"
+                    ? "workspace.restore"
+                    : operationId === "stageCRunWorkload"
+                      ? "workspace.run"
+                      : "workspace.cancel",
+          ),
+          operationId === "stageCCheckpoint" || operationId === "stageCRestore"
+            ? sql`${executionCommands.payload}->'recovery'->>'variant'='workspace.git.recovery.v1' AND ${executionCommands.attempts}>0`
+            : undefined,
+          eq(executionCommands.runId, input.runId),
+          eq(executionCommands.executionHostId, input.executionHostId),
+          eq(executionCommands.executionAssignmentId, input.assignmentId),
+          eq(executionCommands.assignmentEpoch, input.assignmentEpoch),
+          "handle" in target
+            ? eq(executionCommands.targetSessionId, target.handle)
+            : sql`EXISTS (SELECT 1 FROM workspaces w
+              WHERE w.id = ${executionCommands.targetSessionId} AND w.run_id = ${input.runId}
+                AND w.execution_host_id = ${input.executionHostId}
+                AND w.preparation_assignment_id = ${input.assignmentId})`,
         eq(executionHosts.hostKey, owner.hostKey),
       ));
     return !!command;

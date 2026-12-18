@@ -27,6 +27,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RepoFilesPanel } from "@/components/board/panels/repo-files-panel";
 import { requireProjectAction } from "@/lib/authz";
 import { MaisterError } from "@/lib/errors";
+import {
+  remoteFilePreview,
+  remoteRepositorySelection,
+} from "@/lib/execution-host/project-repository-view";
 import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
 import { readBlob } from "@/lib/worktree";
 
@@ -44,15 +48,28 @@ const labels = {
   fetchOrigin: "Fetch origin",
   fetching: "Fetching…",
   fetchFailed: "Fetch failed.",
+  retry: "Retry",
 };
 
 // FileTree ("use client") reads next/navigation router hooks at render; under
 // renderToStaticMarkup there is no mounted app router, so stub the three hooks.
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
   usePathname: () => "/projects/acme",
   useSearchParams: () => new URLSearchParams(),
 }));
+
+vi.mock("@/lib/execution-host/project-repository-view", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/execution-host/project-repository-view")
+    >();
+  return {
+    ...actual,
+    remoteRepositorySelection: vi.fn(),
+    remoteFilePreview: vi.fn(),
+  };
+});
 
 vi.mock("@/lib/authz", () => ({
   requireProjectAction: vi.fn(),
@@ -74,7 +91,8 @@ vi.mock("@/lib/worktree", async () => {
   };
 });
 
-vi.mock("@/lib/instance-config", () => ({
+vi.mock("@/lib/instance-config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/instance-config")>()),
   workbenchMaxFileBytes: vi.fn(() => 524288),
 }));
 
@@ -96,11 +114,12 @@ async function render(args: {
   canReadRepoFiles: boolean;
   file: string | null;
   currentRef?: string;
+  repoPath?: string | null;
 }): Promise<string> {
   const el = await RepoFilesPanel({
     slug: "acme",
     projectId: "project-1",
-    repoPath: "/repos/acme",
+    repoPath: args.repoPath === undefined ? "/repos/acme" : args.repoPath,
     mainBranch: "main",
     currentRef: args.currentRef ?? "main",
     branches: ["main"],
@@ -210,5 +229,83 @@ describe("RepoFilesPanel — member access (canReadRepoFiles=true)", () => {
       }),
       "feature-x",
     );
+  });
+});
+
+describe("RepoFilesPanel — remote project (repoPath=null, T14-9)", () => {
+  it("gates remote reads on readRepoFiles before calling remoteRepositorySelection", async () => {
+    const html = await render({
+      canReadRepoFiles: false,
+      file: "src/app.ts",
+      repoPath: null,
+    });
+
+    expect(html).toContain('data-testid="repo-files-forbidden"');
+    expect(remoteRepositorySelection).not.toHaveBeenCalled();
+    expect(remoteFilePreview).not.toHaveBeenCalled();
+  });
+
+  it("renders remote file preview via remoteRepositorySelection and remoteFilePreview", async () => {
+    const pin = {
+      hostId: "host-1",
+      projectId: "project-1",
+      branch: "main",
+      commit: "b".repeat(40),
+      sourceRevision: "1",
+      grantRevision: "1",
+    };
+    vi.mocked(remoteRepositorySelection).mockResolvedValueOnce(pin as never);
+    vi.mocked(remoteFilePreview).mockResolvedValueOnce({
+      kind: "text",
+      content: "export const remote = true;\n",
+    });
+
+    const html = await render({
+      canReadRepoFiles: true,
+      file: "src/remote.ts",
+      repoPath: null,
+    });
+
+    expect(requireProjectAction).toHaveBeenCalledWith(
+      "project-1",
+      "readRepoFiles",
+    );
+    expect(remoteRepositorySelection).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        projectId: "project-1",
+        actorId: "user-1",
+        branch: "main",
+      }),
+    );
+    expect(remoteFilePreview).toHaveBeenCalledWith(
+      undefined,
+      pin,
+      "src/remote.ts",
+      524288,
+    );
+    expect(html).toContain('data-testid="file-tree"');
+    expect(html).toContain('data-testid="code-view"');
+    expect(readBlob).not.toHaveBeenCalled();
+  });
+
+  it("renders a single full-width unavailable error with RepositoryRetry when remote host is offline", async () => {
+    vi.mocked(remoteRepositorySelection).mockRejectedValueOnce(
+      new MaisterError("EXECUTOR_UNAVAILABLE", "Host offline", {
+        details: { reason: "source_unavailable" },
+      }),
+    );
+
+    const html = await render({
+      canReadRepoFiles: true,
+      file: null,
+      repoPath: null,
+    });
+
+    expect(html).toContain('data-testid="repo-files-unavailable"');
+    expect(html).toContain(labels.loadError);
+    expect(html).toContain(labels.retry);
+    expect(html).not.toContain('data-testid="file-select-prompt"');
+    expect(html).not.toContain('data-testid="file-tree"');
   });
 });

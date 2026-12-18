@@ -23,6 +23,8 @@ export async function connectCompiledMcp(input: {
   baseUrl: string;
   token: string;
   toolset?: string;
+  askHumanOrigin?: string;
+  askHumanVersion?: string;
   installationScopes?: readonly string[];
 }): Promise<{ client: Client; close: () => Promise<void> }> {
   const mcpRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -42,6 +44,12 @@ export async function connectCompiledMcp(input: {
       ...(input.toolset === undefined
         ? {}
         : { MAISTER_MCP_TOOLSET: input.toolset }),
+      ...(input.askHumanOrigin === undefined
+        ? {}
+        : { MAISTER_ASK_HUMAN_ORIGIN: input.askHumanOrigin }),
+      ...(input.askHumanVersion === undefined
+        ? {}
+        : { MAISTER_SCOPED_ASK_VERSION: input.askHumanVersion }),
       ...(input.installationScopes === undefined
         ? {}
         : { MAISTER_INSTALLATION_SCOPES: input.installationScopes.join(",") }),

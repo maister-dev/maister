@@ -87,6 +87,10 @@ EXPOSE 3000 7777 9229
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["pnpm", "--filter", "maister-web", "dev"]
 
+FROM base AS confined-reader
+COPY deploy/maister-confined-read.c /tmp/
+RUN cc -std=c11 -Wall -Wextra -Werror -O2 -static /tmp/maister-confined-read.c -o /maister-confined-read
+
 # ---------- production: minimal runtime, non-root ----------
 FROM base AS production
 ARG PYTHON_VERSION
@@ -99,6 +103,8 @@ RUN groupadd --system --gid 1001 app \
  && chown -R app:app /app
 
 COPY --from=builder --chown=app:app /app /app
+COPY --from=confined-reader --chmod=0555 /maister-confined-read /usr/local/bin/maister-confined-read
+ENV MAISTER_CONFINED_READ_BIN=/usr/local/bin/maister-confined-read
 
 USER app
 WORKDIR /app/web

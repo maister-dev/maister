@@ -24,6 +24,7 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/lib/db/schema";
+import { advancePendingScratchWorkPass } from "@/lib/scratch-runs/pending-recovery";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import {
   createFakeExecutionHost,
@@ -43,13 +44,8 @@ const USER_ID = "scratch-mcp-gate-user";
 const LITERAL_SENTINEL = "lit-9f3a";
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: vi.fn(async () => ({
-    id: USER_ID,
-    email: "scratch@test",
-    role: "admin",
-  })),
-  requireProjectAction: vi.fn(async () => undefined),
+vi.mock("@/auth", () => ({
+  auth: async () => ({ user: { id: USER_ID } }),
 }));
 
 let launchScratchRunStaged: typeof import("@/lib/scratch-runs/service").launchScratchRunStaged;
@@ -169,6 +165,11 @@ beforeAll(async () => {
     repoPath: repo,
     taskKey: "SMG",
   });
+  await db.insert(schema.projectMembers).values({
+    projectId,
+    userId: USER_ID,
+    role: "owner",
+  });
 
   await seedPlatformMcp({
     id: "trusted-stdio",
@@ -221,16 +222,26 @@ async function launch(mcpIds: string[]): Promise<string> {
   return step.value.runId;
 }
 
-function mcpServersOfLastCreate(): Array<{
+function mcpServersOfCreate(runId?: string): Array<{
   name: string;
   env?: Record<string, string>;
 }> {
   const creates = fake.callsOf("createSession");
-  const payload = creates.at(-1)?.envelope?.payload as {
+  const matched = runId
+    ? creates.filter((call) => call.envelope?.fence.runId === runId)
+    : creates;
+  const payload = matched.at(-1)?.envelope?.payload as {
     mcpServers?: Array<{ name: string; env?: Record<string, string> }>;
   };
 
   return payload?.mcpServers ?? [];
+}
+
+function sendPromptForRun(runId: string) {
+  return fake
+    .callsOf("sendPrompt")
+    .filter((call) => call.envelope?.fence.runId === runId)
+    .at(-1)?.envelope;
 }
 
 async function withheldOf(runId: string) {
@@ -246,11 +257,11 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
   it("keeps a trusted server and carries its env VALUE map to the create payload", async () => {
     const runId = await launch(["trusted-stdio"]);
 
-    expect(mcpServersOfLastCreate().map((s) => s.name)).toContain(
+    expect(mcpServersOfCreate(runId).map((s) => s.name)).toContain(
       "trusted-stdio",
     );
     expect(
-      mcpServersOfLastCreate().find(({ name }) => name === "maister-knowledge")
+      mcpServersOfCreate(runId).find(({ name }) => name === "maister-knowledge")
         ?.env,
     ).toMatchObject({ MAISTER_MCP_TOOLSET: "scratch-private-knowledge" });
     const grants = await db
@@ -274,7 +285,7 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
       })
       .from(schema.runs)
       .where(eq(schema.runs.id, runId));
-    const prompt = fake.callsOf("sendPrompt").at(-1)?.envelope;
+    const prompt = sendPromptForRun(runId);
 
     expect(run?.guide).toMatch(/^builtin:/);
     expect(run?.delivery).toBe(prompt?.command.id);
@@ -291,7 +302,7 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
     // trust gate at all.
     const runId = await launch(["untrusted-stdio"]);
 
-    expect(mcpServersOfLastCreate().map((s) => s.name)).not.toContain(
+    expect(mcpServersOfCreate(runId).map((s) => s.name)).not.toContain(
       "untrusted-stdio",
     );
     const withheld = await withheldOf(runId);
@@ -309,7 +320,7 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
   it("keeps an sse server for a claude runner — claude accepts sse", async () => {
     const runId = await launch(["legacy-sse"]);
 
-    expect(mcpServersOfLastCreate().map((s) => s.name)).toContain("legacy-sse");
+    expect(mcpServersOfCreate(runId).map((s) => s.name)).toContain("legacy-sse");
     expect(await withheldOf(runId)).toEqual([]);
   });
 
@@ -333,8 +344,9 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
   });
 
   it("applies a project overlay to a scratch launch", async () => {
+    const bindingId = randomUUID();
     await db.insert(schema.projectMcpBindings).values({
-      id: randomUUID(),
+      id: bindingId,
       projectId,
       refId: "trusted-stdio",
       targetKind: "platform",
@@ -344,12 +356,120 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
       configOverlay: { envRemap: { GH_HOST: "ghe.internal" } },
     });
 
-    await launch(["trusted-stdio"]);
+    try {
+      const runId = await launch(["trusted-stdio"]);
 
-    const server = mcpServersOfLastCreate().find(
-      (s) => s.name === "trusted-stdio",
-    ) as { env?: Record<string, string> } | undefined;
+      const server = mcpServersOfCreate(runId).find(
+        (s) => s.name === "trusted-stdio",
+      ) as { env?: Record<string, string> } | undefined;
 
-    expect(server?.env).toEqual({ GH_HOST: "ghe.internal" });
+      expect(server?.env).toEqual({ GH_HOST: "ghe.internal" });
+    } finally {
+      await db
+        .delete(schema.projectMcpBindings)
+        .where(eq(schema.projectMcpBindings.id, bindingId));
+    }
+  });
+
+  it("replays the selected MCPs through the live gate and preserves memory authoring after local upload recovery", async () => {
+    const bytes = new TextEncoder().encode("retained notes");
+    const generator = launchScratchRunStaged(
+      {
+        body: launchBody(["trusted-stdio", "untrusted-stdio"]),
+        userId: USER_ID,
+        uploadedFiles: [
+          {
+            fileName: "notes.txt",
+            mimeType: "text/plain",
+            bytes,
+            byteSize: bytes.byteLength,
+          },
+        ],
+      },
+      { executionHosts: hosts },
+    );
+    try {
+      let step = await generator.next();
+
+      while (!step.done && step.value.stage !== "spawning")
+        step = await generator.next();
+      if (step.done || !step.value.runId)
+        throw new Error("Launch was never committed");
+      const runId = step.value.runId;
+
+      await db
+        .update(schema.scratchRuns)
+        .set({ preCreateLeaseExpiresAt: new Date(0) })
+        .where(eq(schema.scratchRuns.runId, runId));
+      await advancePendingScratchWorkPass(db, { executionHosts: hosts });
+      await vi.waitFor(
+        async () => {
+          const [row] = await db
+            .select()
+            .from(schema.scratchRuns)
+            .where(eq(schema.scratchRuns.runId, runId));
+
+          expect(row?.dialogStatus).toBe("WaitingForUser");
+        },
+        { timeout: 5000 },
+      );
+
+      const createdServers = mcpServersOfCreate(runId);
+      const servers = createdServers.map(({ name }) => name);
+
+      expect(servers).toContain("trusted-stdio");
+      expect(servers).not.toContain("untrusted-stdio");
+      expect(servers).not.toContain("legacy-sse");
+      expect(
+        createdServers.find(({ name }) => name === "maister-knowledge")?.env,
+      ).toMatchObject({ MAISTER_MCP_TOOLSET: "scratch-private-knowledge" });
+
+      const grants = await db
+        .select({
+          origin: schema.projectTokens.origin_kind,
+          scopes: schema.projectTokens.scopes,
+          userId: schema.projectTokens.owner_user_id,
+        })
+        .from(schema.projectTokens)
+        .where(eq(schema.projectTokens.bound_run_id, runId));
+
+      expect(grants).toContainEqual({
+        origin: "scratch_knowledge",
+        scopes: ["scratch:knowledge:read"],
+        userId: USER_ID,
+      });
+
+      const withheld = await withheldOf(runId);
+
+      expect(withheld).toContainEqual(
+        expect.objectContaining({
+          refId: "untrusted-stdio",
+          reason: "platform-untrusted",
+        }),
+      );
+      expect(JSON.stringify(withheld)).not.toContain(LITERAL_SENTINEL);
+
+      const [run] = await db
+        .select({
+          guide: schema.runs.memoryAuthoringRevisionId,
+          delivery: schema.runs.memoryAuthoringCommandId,
+        })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, runId));
+      const prompt = sendPromptForRun(runId);
+
+      expect(run?.guide).toMatch(/^builtin:/);
+      expect(run?.delivery).toBe(prompt?.command.id);
+      expect(prompt?.payload).toMatchObject({
+        prompt: expect.stringContaining(
+          `## MAIster memory-authoring (${run?.guide})`,
+        ),
+        contentBlocks: expect.arrayContaining([
+          expect.objectContaining({ type: "runtime_object" }),
+        ]),
+      });
+    } finally {
+      await generator.return(undefined as never).catch(() => undefined);
+    }
   });
 });

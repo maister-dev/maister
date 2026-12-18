@@ -20,9 +20,7 @@ This browser is read-only. Each Run writes inside its own isolated working
 copy, and reviewers inspect changes in the Run's Diff view. Untracked files and
 files matching `.gitignore` do not appear here.
 
-If the tab cannot read the repository, verify the repository path and make sure
-the project member has the `readRepoFiles` permission. The page URL never
-accepts a filesystem path.
+Repository access requires `readRepoFiles`. For a [remote project](/guides/register-a-project), the approved execution host reads Git. Check its connection and repository binding if a file, commit or diff is unavailable. Previously saved Run results can remain visible while a fresh Git read is unavailable. For a local project, check the repository path on the server.
 
 ## Update the local repository from origin
 

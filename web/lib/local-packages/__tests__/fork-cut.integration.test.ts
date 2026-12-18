@@ -746,6 +746,7 @@ describe("cut version (integration)", () => {
     expect(cut2.installId).not.toBe(cut1.installId);
 
     for (const target of eligible) {
+      if (!target.repoPath) throw new Error("Expected a local attachment fixture");
       const result = await upgradeAttachment({
         projectId: target.projectId,
         projectSlug: target.slug,

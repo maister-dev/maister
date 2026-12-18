@@ -29,6 +29,11 @@ import { executionHosts, platformAcpRunners } from "@/lib/db/schema";
 import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { isUniqueViolation } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
+import {
+  CAPABILITY_EVIDENCE_VERSION,
+  parseCapabilityEvidenceEnvelope,
+  parseStructuredAskTuple,
+} from "../../../runtime/structured-ask-capability";
 
 const defaultLog = pino({
   name: "execution-host",
@@ -257,6 +262,44 @@ async function registerExecutionHost(
         : "supervisor capability discovery failed",
     );
   }
+  const requiresCapabilitiesIdentity =
+    dataPlane !== null &&
+    dataPlane !== undefined &&
+    (dataPlane.multiWindowUploadV2 !== undefined ||
+      dataPlane.workspaceFileRefV1 !== undefined);
+  if (
+    dataPlane &&
+    ((requiresCapabilitiesIdentity &&
+      (dataPlane.hostKey === undefined ||
+        dataPlane.bootId === undefined ||
+        dataPlane.storeId === undefined)) ||
+      (dataPlane.hostKey !== undefined &&
+        dataPlane.hostKey !== health.identity.hostKey) ||
+      (dataPlane.bootId !== undefined &&
+        dataPlane.bootId !== health.identity.bootId))
+  ) {
+    logger.warn(
+      {
+        hostKey: health.identity.hostKey,
+        identityRequired: requiresCapabilitiesIdentity,
+        hostKeyMatched:
+          dataPlane.hostKey !== undefined
+            ? dataPlane.hostKey === health.identity.hostKey
+            : !requiresCapabilitiesIdentity,
+        bootIdMatched:
+          dataPlane.bootId !== undefined
+            ? dataPlane.bootId === health.identity.bootId
+            : !requiresCapabilitiesIdentity,
+        storeIdPresent: dataPlane.storeId !== undefined,
+      },
+      "execution-host-capabilities-identity-mismatch",
+    );
+
+    return unavailable(
+      HOST_IDENTITY_MISMATCH_REASON,
+      "supervisor /capabilities identity does not match /health",
+    );
+  }
   if (
     selected &&
     (!dataPlane?.eventStream ||
@@ -270,8 +313,13 @@ async function registerExecutionHost(
     );
   }
 
+  const observedAt = now();
   const directProjectRunners = selected
-    ? await observeDirectProjectRunners(db, transport, now(), opts.healthTimeoutMs) : undefined;
+    ? await observeDirectProjectRunners(db, transport, observedAt, opts.healthTimeoutMs) : undefined;
+  const structuredAsk = parseStructuredAskTuple(
+    dataPlane?.structuredAskMediaVersion,
+    dataPlane?.structuredAskFileRunners,
+  );
   const observed: ObservedHost = {
     hostKey: health.identity.hostKey,
     bootId: health.identity.bootId,
@@ -280,14 +328,37 @@ async function registerExecutionHost(
       supervisorVersion: health.version,
       adapters: [],
       ...(directProjectRunners ? { directProjectRunners } : {}),
-      ...(dataPlane?.structuredAskMediaVersion === 2 && dataPlane.structuredAskFileRunners?.length
-        ? { structuredAskMediaVersion: 2 as const, structuredAskFileRunners: dataPlane.structuredAskFileRunners }
+      ...(structuredAsk.ok &&
+      structuredAsk.structuredAskMediaVersion === 2 &&
+      structuredAsk.structuredAskFileRunners?.length
+        ? {
+            structuredAskMediaVersion: 2 as const,
+            structuredAskFileRunners: structuredAsk.structuredAskFileRunners,
+          }
+        : {}),
+      ...(dataPlane?.multiWindowUploadV2 ? { multiWindowUploadV2: true } : {}),
+      ...(dataPlane?.workspaceFileRefV1 ? { workspaceFileRefV1: true } : {}),
+      ...(dataPlane
+        ? {
+            capabilityEvidence: {
+              evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
+              sourceMode: "direct",
+              bootId: health.identity.bootId,
+              storeId: dataPlane.storeId ?? null,
+              observedAt: observedAt.toISOString(),
+            },
+          }
         : {}),
       ...(selected && dataPlane?.workspaceProtocol
         ? {
-          workspaceProtocol: dataPlane.workspaceProtocol,
-          ...(dataPlane.workspaceSyncResolver ? { workspaceSyncResolver: dataPlane.workspaceSyncResolver } : {}),
-        }
+            workspaceProtocol: dataPlane.workspaceProtocol,
+            ...(dataPlane.workspaceGitRecovery
+              ? { workspaceGitRecovery: dataPlane.workspaceGitRecovery }
+              : {}),
+            ...(dataPlane.workspaceSyncResolver
+              ? { workspaceSyncResolver: dataPlane.workspaceSyncResolver }
+              : {}),
+          }
         : {}),
       dataPlane: dataPlane
         ? {
@@ -318,6 +389,54 @@ async function registerExecutionHost(
           status: "unavailable", reason: EXECUTION_HOST_PERMANENTLY_LOST,
           host: observedRow, message: "This supervisor identity was permanently isolated",
         };
+      const priorStoreId = observedRow
+        ? (parseCapabilityEvidenceEnvelope(
+            observedRow.capabilities.capabilityEvidence,
+          )?.storeId ?? null)
+        : null;
+      if (
+        observedRow &&
+        !observedRow.retiredAt &&
+        priorStoreId !== null &&
+        dataPlane?.storeId !== priorStoreId
+      ) {
+        const at = now();
+        if (
+          observedRow.readiness !== "unavailable" ||
+          observedRow.readinessReason !== HOST_IDENTITY_MISMATCH_REASON ||
+          !withinMarkWindow(observedRow.id, at)
+        ) {
+          await markHostReadiness(
+            txDb,
+            observedRow.id,
+            "unavailable",
+            HOST_IDENTITY_MISMATCH_REASON,
+            at,
+          );
+          state.unavailableMarkedAt.set(observedRow.id, at.getTime());
+        }
+        logger.warn(
+          {
+            hostId: observedRow.id,
+            hostKey: observed.hostKey,
+            storeIdMatched: false,
+            storeIdPresent: dataPlane?.storeId !== undefined,
+          },
+          "execution-host-capabilities-store-mismatch",
+        );
+
+        return {
+          status: "unavailable",
+          reason: HOST_IDENTITY_MISMATCH_REASON,
+          host: {
+            ...observedRow,
+            readiness: "unavailable",
+            readinessReason: HOST_IDENTITY_MISMATCH_REASON,
+          },
+          message:
+            "supervisor /capabilities store identity does not match prior evidence",
+        };
+      }
       if (!peer && !activeRow && selected && observedRow?.transport.role === "secondary" && !observedRow.retiredAt) {
         // An operator can nominate an existing peer once no default is active.
         // Keep the peer's ID and all its retained assignments and workspaces.

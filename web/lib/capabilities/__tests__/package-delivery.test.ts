@@ -9,6 +9,9 @@ import {
   type FlowDeliverySnapshot,
 } from "../package-delivery";
 
+import { flowYamlV1Schema } from "@/lib/config.schema";
+import { compileManifest } from "@/lib/flows/graph/compile";
+import { flowFormConsumerKinds } from "@/lib/flows/graph/form-consumers";
 import { packageMcpMaterial } from "@/lib/packages/mcp-material";
 
 const core = {
@@ -57,6 +60,37 @@ const run: FlowDeliverySnapshot = {
 };
 
 describe("IT-CAP-03/04 package delivery", () => {
+  it("qualifies a solo form recipient and opens the form against its isolated package session", () => {
+    const manifest = flowYamlV1Schema.parse({
+      schemaVersion: 1,
+      name: "design-review",
+      compat: { engine_min: "3.17.0" },
+      nodes: [
+        {
+          id: "intake",
+          type: "form",
+          settings: { form_schema: "./layout.json" },
+          transitions: { success: "sketch" },
+        },
+        {
+          id: "sketch",
+          type: "ai_coding",
+          action: { prompt: "Inspect the supplied layout" },
+          settings: { runner: { capability_agent: "claude" } },
+          input: { form_answers: [{ form: "intake", field: "layout", as: "LAYOUT" }] },
+          transitions: { success: "done" },
+        },
+      ],
+    });
+    const { nodes } = compileManifest(manifest);
+
+    expect(flowFormConsumerKinds(nodes.values()).aiFormConsumerSessions).toEqual(["sketch"]);
+    expect(flowFormConsumerKinds(nodes.values(), { formId: "intake", delivery: run }).aiFormConsumerSessions)
+      .toEqual([sessionNameForPackageNode(run, "sketch", "sketch")]);
+    expect(flowFormConsumerKinds(nodes.values(), { formId: "other", delivery: run }).aiFormConsumerSessions)
+      .toEqual([]);
+  });
+
   it("resolves Flow, agent and explicit empty contributions independently", () => {
     expect(
       resolvePackageSession(run, "build").skills.map((s) => s.slug),

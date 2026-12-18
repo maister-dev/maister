@@ -13,6 +13,7 @@ import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import { SupervisorError } from "./types";
+import { verifyWorkspaceFileRoot } from "./workspace-file-root";
 import { nativeGitPath, executeWorkspaceGit } from "./workspace-source";
 import { isUnderRoot } from "./workspace-roots";
 
@@ -22,7 +23,7 @@ function workspaceRefused(message: string): SupervisorError {
   });
 }
 
-async function realDirectory(path: string): Promise<string | null> {
+export async function realDirectory(path: string): Promise<string | null> {
   try {
     const info = await lstat(path);
     if (!info.isDirectory() || (await realpath(path)) !== path)
@@ -37,16 +38,18 @@ async function realDirectory(path: string): Promise<string | null> {
   }
 }
 
-async function privateDirectory(parent: string, name: string): Promise<string> {
+export async function privateDirectory(parent: string, name: string): Promise<string> {
   const path = join(parent, name);
+  if (!isUnderRoot(parent, path))
+    throw workspaceRefused("workspace directory escaped its private root");
   await mkdir(path, { recursive: true, mode: 0o700 });
-  if (!isUnderRoot(parent, path) || !(await realDirectory(path)))
+  if (!(await realDirectory(path)))
     throw workspaceRefused("workspace directory escaped its private root");
 
   return path;
 }
 
-async function withRepositoryCache<T>(
+export async function withRepositoryCache<T>(
   source: string,
   managedRoot: string,
   use: (repositoryPath: string) => Promise<T>,
@@ -167,12 +170,14 @@ export async function prepareGitWorktree(args: {
   workspacePath: string;
   commit: string;
   assertOwner: () => void;
+  assertMayCreate?: () => void;
 }): Promise<{ path: string; repositoryPath: string; observedCommit: string }> {
   const { source, managedRoot, workspacePath, commit, assertOwner } = args;
 
   return withRepositoryCache(source, managedRoot, async (repositoryPath) => {
     assertOwner();
     if (!(await realDirectory(workspacePath))) {
+      args.assertMayCreate?.();
       await fetchWorkspaceCommit(repositoryPath, commit);
       const kind = await executeWorkspaceGit([
         "-C",
@@ -184,6 +189,7 @@ export async function prepareGitWorktree(args: {
       if (kind !== "commit")
         throw workspaceRefused("the pinned Git object is not a commit");
       assertOwner();
+      args.assertMayCreate?.();
       await executeWorkspaceGit([
         "-C",
         repositoryPath,
@@ -242,6 +248,20 @@ async function reuseSharedRoot(
     throw workspaceRefused(
       "the shared root no longer matches its retained generation",
     );
+  if (!workspace.fileRoots)
+    throw workspaceRefused(
+      "the shared root lacks a retained file identity witness",
+    );
+  try {
+    await verifyWorkspaceFileRoot(workspace.fileRoots.workspace);
+    if (workspace.fileRoots.repo) {
+      await verifyWorkspaceFileRoot(workspace.fileRoots.repo);
+    }
+  } catch {
+    throw workspaceRefused(
+      "the shared root no longer matches its retained file identity",
+    );
+  }
 
   return workspace;
 }
@@ -253,6 +273,7 @@ export async function prepareOwnedWorkspace(args: {
   registry: WorkspaceRegistry;
   runtimeRoot: string;
   assertOwner: () => void;
+  assertMayCreate: () => void;
 }): Promise<PreparedWorkspace> {
   const { request, source, state, registry, runtimeRoot, assertOwner } = args;
   const { payload, owner } = request;
@@ -282,6 +303,10 @@ export async function prepareOwnedWorkspace(args: {
   let projectSlug = "addressed";
 
   assertOwner();
+  // Once the physical checkout exists, registration must finish even during Stop.
+  // A replay can only recover this command's own private path.
+  if (payload.mode === "sharedWorktree" || payload.mode === "directory" || !(await realDirectory(workspacePath)))
+    args.assertMayCreate();
   if (payload.mode === "ownWorktree" || payload.mode === "readOnlyCheckout") {
     if (!source)
       throw workspaceRefused(
@@ -293,6 +318,7 @@ export async function prepareOwnedWorkspace(args: {
       workspacePath,
       commit: payload.commit,
       assertOwner,
+      assertMayCreate: args.assertMayCreate,
     });
     repositoryPath = prepared.repositoryPath;
     observedCommit = prepared.observedCommit;

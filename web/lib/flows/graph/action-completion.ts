@@ -31,6 +31,7 @@ export type FlowActionCompletion = Readonly<{
       | "errorReason"
       | "exitCode"
       | "acpSessionId"
+      | "sealedArtifacts"
       | "reason"
     >
   >;
@@ -39,6 +40,7 @@ export type FlowActionCompletion = Readonly<{
 
 export function buildHumanReworkActionCompletion(
   summary: string | null,
+  sealedArtifacts?: StepResult["sealedArtifacts"],
 ): FlowActionCompletion {
   return {
     version: 1,
@@ -48,6 +50,7 @@ export function buildHumanReworkActionCompletion(
     result: {
       ok: true,
       stdout: summary ?? "",
+      ...(sealedArtifacts?.length ? { sealedArtifacts } : {}),
       vars: {},
     },
     originalOutput: { kind: "absent" },

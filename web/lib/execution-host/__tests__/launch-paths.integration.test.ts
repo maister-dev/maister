@@ -38,6 +38,7 @@ import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { runFlow } from "@/lib/flows/runner";
 import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-worker";
+import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
 import { runSweepTick } from "@/lib/runs/keepalive-sweeper";
 import {
   launchQualifiedEngineRun as launchRun,
@@ -93,7 +94,7 @@ vi.mock("@/lib/supervisor-client", async (importOriginal) => {
         return actual.resolveWorkspaceRevision(repositoryId, ref, pinnedCommit);
       const [repository] = await testDatabase.db.select({ path: schemaModule.projects.repoPath })
         .from(schemaModule.projects).where(eq(schemaModule.projects.id, repositoryId));
-      if (!repository) throw new Error("Unexpected repository in addressed launch fixture");
+      if (!repository?.path) throw new Error("Unexpected repository in addressed launch fixture");
       const commit = execFileSync("git", ["-C", repository.path, "rev-parse", "--verify", ref], { encoding: "utf8" }).trim();
       return { repositoryId, ref, commit, ...(pinnedCommit ? { pinnedCommit } : {}) };
     },
@@ -750,6 +751,74 @@ describe("ADR-183 amendment — the fence follows the host's new-work signal", (
 });
 
 describe("flow launch + graph driver (ADR-166 T4.1)", () => {
+  it("IT-RPW-09 IT-RPW-11 admits a pinned consensus and prepares its original owner only once", async () => {
+    const { taskId } = await seedLaunchableTask({
+      schemaVersion: 1,
+      name: "selected-consensus",
+      compat: { engine_min: "3.17.0" },
+      nodes: [{
+        id: "decide",
+        type: "consensus",
+        prompt: "Pick a plan.",
+        participants: [{ id: "architect", runner: "claude-default" }, { id: "qa", runner: "claude-default" }],
+        workspace: { mode: "repo_read" },
+        material_axes: ["scope"],
+        rounds: { mode: "single_pass", max: 1 },
+        on_no_consensus: "escalate",
+        synthesizer: { runner: "claude-default" },
+        transitions: { success: "done", agreement: "done" },
+      }],
+    });
+    workspacePreparation.advertised = true;
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", readySupervisorHealth().health.host.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+    try {
+      const selected = await localHost({ db: testDatabase.db, force: true });
+      expect(selected.capabilities.workspaceProtocol).toContain(1);
+      const { receipt } = await acceptQualifiedEngineFixture(
+        { taskId }, { authorize: async () => {} }, testDatabase.db,
+      );
+      const prepared = await prepareTaskLaunchIntent(
+        testDatabase.db,
+        receipt.intentId,
+      );
+      if (!prepared.runId)
+        throw new Error("Consensus admission refused: " + prepared.reason);
+      const replay = await prepareTaskLaunchIntent(
+        testDatabase.db,
+        receipt.intentId,
+      );
+      expect(replay.runId).toBe(prepared.runId);
+      expect(await runsForTask(taskId)).toMatchObject([
+        { id: prepared.runId, status: "Pending" },
+      ]);
+      const sessions = await testDatabase.db
+        .select({ name: schemaModule.runSessions.sessionName })
+        .from(schemaModule.runSessions)
+        .where(eq(schemaModule.runSessions.runId, prepared.runId));
+      expect(sessions.map(({ name }) => name).sort()).toEqual([
+        "consensus:decide:architect",
+        "consensus:decide:qa",
+        "consensus:decide:synthesizer",
+        "default",
+      ]);
+      expect(
+        (await listCommandsForRun(testDatabase.db, prepared.runId)).filter(
+          (command) => command.kind === "workspace.prepare",
+        ),
+      ).toMatchObject([{ executionHostId: selected.id }]);
+    } finally {
+      workspacePreparation.advertised = false;
+      vi.unstubAllEnvs();
+      resetResolverForTests();
+      // This case intentionally stops before dispatch. Release its pending
+      // reservation so the next transaction can reach its injected fault.
+      for (const { id } of await runsForTask(taskId)) {
+        await testDatabase.db.transaction((tx) => abandonRunInTransaction(tx, id));
+      }
+    }
+  }, 60_000);
+
   it("C-05 flow: commits the placed Run and a pathless preparation command before workspace effects", async () => {
     const { taskId } = await seedLaunchableTask({
       ...instructManifest,
@@ -804,6 +873,10 @@ describe("flow launch + graph driver (ADR-166 T4.1)", () => {
         workspaceInputDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
         workspaceGeneration: 1,
       });
+      expect(await getRunDetail(result.runId)).toMatchObject({
+        worktreePath: null,
+        parentRepoPath: null,
+      });
       expect(commands).toEqual([
         expect.objectContaining({
           kind: "workspace.prepare",
@@ -830,6 +903,7 @@ describe("flow launch + graph driver (ADR-166 T4.1)", () => {
       expect(await runStatus(run.id)).toBe("Pending");
       const [project] = await testDatabase.db.select({ repoPath: schemaModule.projects.repoPath })
         .from(schemaModule.projects).where(eq(schemaModule.projects.id, workspace.projectId));
+      if (!project.repoPath) throw new Error("Expected a movable local test checkout");
       const parkedRepository = `${project.repoPath}.host-only`;
       await rename(project.repoPath, parkedRepository);
       try {

@@ -7,6 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 
 import { readDirectHostConversion, type DirectHostConversion } from "../../../runtime/execution-host-conversion";
+import { readProjectSettlement, type ProjectSettlement } from "../../../runtime/execution-host-project-operation";
 import { LOCAL_SLOT_PROOF_MAX_BYTES, MAX_LOCAL_SLOT_CLAIMS } from "../../../runtime/execution-host-slot-claims";
 
 export const slotCount = z.number().int().min(1).max(1024);
@@ -153,10 +154,20 @@ export async function readConnectorLeaseStatus(directory: string): Promise<Conne
 export async function saveConnectorLeaseStatus(directory: string, status: ConnectorLeaseStatus): Promise<void> {
   await writeConnectorRecord(directory, "lease-status.json", leaseStatusShape.parse(status));
 }
+const projectSettlementShape = z.custom<ProjectSettlement>((value) => {
+  try {
+    readProjectSettlement(value);
+    return true;
+  } catch {
+    return false;
+  }
+});
 const localSlotShape = z.strictObject({
   version: z.literal(1),
   hostId: z.string().min(1).max(128),
   held: z.array(z.uuid()).max(MAX_LOCAL_SLOT_CLAIMS),
+  projects: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).max(MAX_LOCAL_SLOT_CLAIMS).optional(),
+  projectSettlements: z.record(z.string().regex(/^[a-f0-9]{64}$/u), projectSettlementShape).optional(),
 });
 type LocalSlotClaims = z.infer<typeof localSlotShape>;
 
@@ -278,11 +289,15 @@ export async function saveConnectorState(
   await writeConnectorRecord(directory, "state.json", checked.data);
 }
 
+export function localClaimsCount(claims: LocalSlotClaims): number {
+  return claims.held.length + (claims.projects?.length ?? 0);
+}
+
 export async function readLocalSlotClaims(directory: string, hostId: string): Promise<LocalSlotClaims> {
   const record = await readConnectorRecord(directory, "slots.json");
   if (record === undefined) return { version: 1, hostId, held: [] };
   const claims = localSlotShape.parse(record);
-  if (claims.hostId !== hostId && claims.held.length > 0)
+  if (claims.hostId !== hostId && localClaimsCount(claims) > 0)
     throw new Error("This supervisor retains slot claims from a different enrolled host. Reconcile that owner before reuse.");
   return { ...claims, hostId };
 }

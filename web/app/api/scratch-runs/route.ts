@@ -7,10 +7,12 @@ import { scratchRouteErrorResponse } from "@/app/api/scratch-runs/scratch-route-
 import { requireActiveSession } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import {
-  formatLaunchErrorFrame,
   formatLaunchProgressFrame,
   formatLaunchResultFrame,
+  formatScratchLaunchErrorFrame,
+  sanitizeScratchLaunchError,
   type LaunchProgressEvent,
+  type SanitizedScratchLaunchError,
 } from "@/lib/runs/launch-progress";
 import { parseScratchRequest } from "@/lib/scratch-runs/request";
 import { launchScratchRunStaged } from "@/lib/scratch-runs/service";
@@ -21,10 +23,20 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-function frameErrorFor(err: unknown): { code: string; message: string } {
-  if (isMaisterError(err)) return { code: err.code, message: err.message };
+function frameErrorFor(err: unknown): SanitizedScratchLaunchError {
+  if (isMaisterError(err)) {
+    const isCapacityConflict =
+      err.code === "CONFLICT" &&
+      err.message.toLowerCase().includes("capacity");
 
-  return { code: "CRASH", message: "internal error" };
+    return sanitizeScratchLaunchError({
+      code: err.code,
+      details: err.details,
+      isCapacityConflict,
+    });
+  }
+
+  return sanitizeScratchLaunchError({ code: "INTERNAL" });
 }
 
 // Phase 6 (FR-F1/F2, sub-plan 2026-06-17): the launch streams its staged
@@ -104,10 +116,17 @@ export async function POST(req: NextRequest): Promise<Response> {
         }
         enqueue(formatLaunchResultFrame(step.value));
       } catch (err) {
-        const { code, message } = frameErrorFor(err);
+        const safeError = frameErrorFor(err);
 
-        log.warn({ code, message }, "scratch launch stream failed");
-        enqueue(formatLaunchErrorFrame(code, message));
+        log.warn(
+          {
+            code: safeError.code,
+            reason: safeError.reason ?? null,
+            retryable: safeError.retryable,
+          },
+          "scratch launch stream failed",
+        );
+        enqueue(formatScratchLaunchErrorFrame(safeError));
       } finally {
         try {
           controller.close();

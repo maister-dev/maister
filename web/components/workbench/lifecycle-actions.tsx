@@ -114,6 +114,7 @@ type LifecycleErrorBody = {
   message?: string;
   retryHint?: string;
   reason?: string;
+  details?: { reason?: string };
   pushRejected?: "non_fast_forward";
   canForce?: boolean;
 };
@@ -399,7 +400,7 @@ function errorStateFromBody(
     code: body?.code ?? "UNKNOWN",
     message: body?.message ?? null,
     retryHint: body?.retryHint ?? null,
-    reason: body?.reason ?? null,
+    reason: body?.details?.reason ?? body?.reason ?? null,
     pushRejected: body?.pushRejected ?? null,
     canForce: body?.canForce === true,
   };
@@ -422,6 +423,8 @@ function compactErrorText(
 ): string | null {
   if (!error) return null;
 
+  if (error.reason === "addressed_stop_pending")
+    return t("errors.addressed_stop_pending");
   if (error.reason === "workspace_git_identity_invalid")
     return t("errors.workspace_git_identity_invalid");
   if (error.reason === "workspace_preservation_failed")

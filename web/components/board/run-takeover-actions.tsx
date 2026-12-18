@@ -16,7 +16,7 @@ export interface RunTakeoverActionsProps {
   // "claimable" → NeedsInput review node offering the takeover decision.
   // "working" → run is HumanWorking; show checkout context + Return.
   mode: "claimable" | "working";
-  worktreePath: string;
+  worktreePath: string | null;
   displayWorktreePath?: string;
   addressedCheckout?: Readonly<{ hostName: string; handle: string }>;
   branch: string;
@@ -107,13 +107,13 @@ export function RunTakeoverActions({
           />
           <p className="text-xs text-mute">{t("takeoverCommitOnSupervisor")}</p>
         </div>
-      ) : (
+      ) : worktreePath ? (
         <CheckoutContext
           branch={branch}
           displayWorktreePath={displayWorktreePath}
           worktreePath={worktreePath}
         />
-      )}
+      ) : null}
 
       {isOwner ? (
         <Button

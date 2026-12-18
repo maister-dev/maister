@@ -1,3 +1,4 @@
+import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import { stat } from "node:fs/promises";
@@ -499,7 +500,7 @@ export async function loadAgentWorkspaceContext(
 
   return {
     workspace: agentRows[0].workspace as string,
-    repoPath: projectRows[0].repoPath as string,
+    repoPath: requireLocalProjectPath(projectRows[0].repoPath, "agents/dirty-watchdog"),
     slug: projectRows[0].slug as string,
   };
 }

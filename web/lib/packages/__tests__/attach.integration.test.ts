@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -19,6 +20,13 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
+import type { Db as ProjectDb } from "@/lib/execution-host/db";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { bindingDigest, projectSource } from "@/lib/execution-host/project-bindings";
+import { sourceLocatorDigest } from "@/lib/project-source";
+import { disableFlow } from "@/lib/flows/lifecycle";
+import { queueHostFlowProjections } from "@/lib/project-dependencies/host-flow-projections";
+import { finishFlowLinkPublication } from "@/lib/project-dependencies/flow-links";
 import { assertProjectFlowCapabilities } from "@/lib/flows/project-capability-refs";
 import { resolveAgentProfileMcpServers } from "@/lib/agents/launch";
 import {
@@ -314,6 +322,114 @@ nodes:
 
     installV2 = second.id;
     expect(installV2).not.toBe(installV1);
+  });
+
+  it("IT-RPW-01 / IT-EDGE-RPW-01 keeps offline projections pathless and fences an old retry after detach", async () => {
+    const id = randomUUID();
+    const slug = "remote-attach";
+    const actor = randomUUID();
+    const repoUrl = "https://example.org/repository.git";
+    const targets = [randomUUID(), randomUUID()];
+    const {
+      projects,
+      users,
+      executionHosts,
+      executionHostEnrollments,
+      executionHostProjectGrants,
+      projectFlowLinkPublications: links,
+    } = schemaModule;
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      const [project] = await tx
+        .insert(projects)
+        .values({
+          id,
+          slug,
+          taskKey: "RAT",
+          name: slug,
+          sourceKind: "remote",
+          repoPath: null,
+          repoUrl,
+          sourceLocatorDigest: sourceLocatorDigest(repoUrl),
+          taskQualificationBaseline: "required",
+        })
+        .returning();
+      await tx.insert(users).values({ id: actor, email: "offline@example.org", role: "admin" });
+      for (const hostId of targets) {
+        await tx
+          .insert(executionHosts)
+          .values({
+            id: hostId,
+            hostKey: "eh_" + hostId.replaceAll("-", ""),
+            displayName: hostId,
+            kind: "outbound",
+            transport: { kind: "outbound" },
+          });
+        await tx
+          .insert(executionHostEnrollments)
+          .values({ hostId, instanceId: randomUUID(), storeId: randomUUID() });
+        await tx
+          .insert(executionHostProjectGrants)
+          .values({
+            hostId,
+            projectId: id,
+            revision: 1n,
+            approvedByUserId: actor,
+            ...projectSource(project),
+            bindingDigest: bindingDigest(project, hostId, null),
+          });
+      }
+    });
+    const target = { db, projectId: id, projectSlug: slug, workspaceRoot };
+    const attached = await attachPackage({ ...target, packageInstallId: installV1 });
+    if (!attached) throw new Error("Expected remote attachment");
+    const read = () =>
+      db.select().from(links).where(eq(links.projectId, id)).orderBy(links.projectionRevision);
+    const first = await read();
+    expect(first).toHaveLength(4);
+    expect(new Set(first.map((job) => job.operationId)).size).toBe(4);
+    for (const job of first) {
+      expect(job).toMatchObject({
+        targetKind: "host_managed",
+        workspaceRoot: null,
+        checkoutGeneration: null,
+        hostOperationId: null,
+        projectionRevision: 1n,
+      });
+      expect(targets).toContain(job.executionHostId);
+    }
+    const change = { ...target, attachmentId: attached.attachmentId };
+    await upgradeAttachment({ ...change, packageInstallId: installV2 });
+    await disableFlow({ projectId: id, flowRefId: "flow-a", db });
+    await upgradeAttachment({ ...change, packageInstallId: installV1 });
+    const interrupted = randomUUID();
+    const typedDb: ProjectDb = testDatabase.db;
+    await typedDb.transaction((tx) => queueHostFlowProjections(tx, interrupted, id, ["flow-a"]));
+    await expect(
+      db.delete(projects).where(eq(projects.id, id)),
+    ).rejects.toSatisfy((err: unknown) => {
+      const cause = (err as { code?: string; message?: string; cause?: { code?: string; message?: string } });
+      const code = cause?.code ?? cause?.cause?.code;
+      const msg = cause?.cause?.message ?? cause?.message ?? "";
+      return code === "23514" && msg.includes("Unsettled Flow projection");
+    });
+    await detachPackage(change);
+    await finishFlowLinkPublication(testDatabase.db, interrupted);
+    const interruptedRows = (await read()).filter((job) => job.parentOperationId === interrupted);
+    expect(interruptedRows.map((row) => row.reason)).toEqual(["superseded", "superseded"]);
+    await finishFlowLinkPublication(testDatabase.db, first[0].parentOperationId!);
+    const rows = await read();
+    for (const host of targets)
+      for (const ref of ["flow-a", "flow-b"]) {
+        const history = rows.filter((job) => job.executionHostId === host && job.flowRefId === ref);
+        expect(history.at(-1)?.action).toBe("detach");
+        expect(history.at(-1)?.projectionRevision).toBe(ref === "flow-a" ? 6n : 4n);
+        expect(history.slice(0, -1).every((job) => job.settledAt !== null)).toBe(true);
+      }
+    for (const root of [process.cwd(), workspaceRoot])
+      await expect(lstat(join(root, ".maister", slug, "flows", "flow-a"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
   });
 
   it("requires a downstream binding for every file in the installed package form document", async () => {
@@ -986,9 +1102,24 @@ nodes:
         flowVersion: "shared-sibling",
       });
     }
+    const workspaceOwnerId = change === "shared_reuser" ? randomUUID() : runId;
+
+    if (change === "shared_reuser") {
+      await db.insert(schema.runs).values({
+        id: workspaceOwnerId,
+        projectId: historicalProjectId,
+        runKind: "agent",
+        rootRunId: runId,
+        workspaceMode: "shared",
+        agentWorkspace: "worktree",
+        status: "Done",
+        endedAt: archivedAt,
+        flowVersion: "allocator",
+      });
+    }
     await db.insert(schema.workspaces).values({
       id: workspaceId,
-      runId,
+      runId: workspaceOwnerId,
       projectId: historicalProjectId,
       branch: "run/history",
       worktreePath: join(root, "archived-worktree"),
@@ -1019,25 +1150,6 @@ nodes:
           }
         : {}),
     });
-    if (change === "shared_reuser") {
-      const allocatorId = randomUUID();
-
-      await db.insert(schema.runs).values({
-        id: allocatorId,
-        projectId: historicalProjectId,
-        runKind: "agent",
-        rootRunId: runId,
-        workspaceMode: "shared",
-        agentWorkspace: "worktree",
-        status: "Done",
-        endedAt: archivedAt,
-        flowVersion: "allocator",
-      });
-      await db
-        .update(schema.workspaces)
-        .set({ runId: allocatorId })
-        .where(eq(schema.workspaces.id, workspaceId));
-    }
     if (change === "old_revision") {
       const replacement = await installPackageRevision({
         source: pkgV2,

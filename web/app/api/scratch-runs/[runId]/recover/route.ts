@@ -20,6 +20,9 @@ import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { SCRATCH_MAX_JSON_BODY_BYTES } from "@/lib/scratch-runs/canonical-input";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
@@ -30,6 +33,7 @@ import {
 } from "@/lib/scratch-runs/recovery";
 import { normalizeScratchPrompt } from "@/lib/scratch-runs/events";
 import { scratchStepId } from "@/lib/scratch-runs/launch";
+import { verifyCurrentScratchSetup } from "@/lib/scratch-runs/launch-commit";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
 import {
   isYieldedScratchTurn,
@@ -49,10 +53,8 @@ import {
   wakeQueuedScratchDispatch,
 } from "@/lib/scratch-runs/service";
 import { readScratchDialogStatus } from "@/lib/scratch-runs/turn-completion";
-import {
-  createExecutionHosts,
-  mintPlacement,
-} from "@/lib/execution-host";
+import { createExecutionHosts, mintPlacement } from "@/lib/execution-host";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 
 const { runs, scratchRuns, workspaces } = schemaModule as unknown as Record<
@@ -112,6 +114,8 @@ export async function POST(
     // unauthenticated caller learns neither the body schema nor the run.
     const user = await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
+
     log.debug(
       {
         route: "POST /api/scratch-runs/[runId]/recover",
@@ -120,17 +124,6 @@ export async function POST(
       },
       "scratch recover request",
     );
-
-    let body: RecoverBody;
-
-    try {
-      body = recoverBodySchema.parse(await req.json());
-    } catch (err) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid POST body: ${(err as Error).message}`,
-      );
-    }
 
     const db = getDb() as unknown as Db;
     // Authorized on the one lookup that names the run's owner, before the
@@ -176,14 +169,28 @@ export async function POST(
     };
 
     await authorizeRecovery(db as unknown as ExecutionDb);
+
+    const rawBody = await readBoundedJson(req, SCRATCH_MAX_JSON_BODY_BYTES);
+    const parsedBody = recoverBodySchema.safeParse(rawBody);
+
+    if (!parsedBody.success) {
+      throw new MaisterError("CONFIG", "Invalid recovery request body", {
+        details: { reason: "invalid_request_body" },
+      });
+    }
+    const body: RecoverBody = parsedBody.data;
     const rows = await loadScratchRecoveryRows(db, runId);
     const { run, scratch, workspaceRemoved, acpSessionId, hostSessionId } =
       rows;
 
     const hosts = createExecutionHosts({ db: db as unknown as ExecutionDb });
-    const placementHost = await resolveRunPlacementHost(db as unknown as ExecutionDb, runId, {
-      transport: hosts.transport,
-    });
+    const placementHost = await resolveRunPlacementHost(
+      db as unknown as ExecutionDb,
+      runId,
+      {
+        transport: hosts.transport,
+      },
+    );
 
     // The logical run session is the association authority. A targeted host
     // listing only diagnoses whether that already-associated host session is
@@ -325,6 +332,17 @@ export async function POST(
         reason: "scratch_recover",
         host: placementHost,
       });
+      if (rows.workspaceOwnershipKind === "host_owned")
+        await verifyCurrentScratchSetup(tx, runId, assignment.id);
+      const capacityWaitReason = await reserveRunHostCapacity(tx, runId);
+
+      if (capacityWaitReason) {
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "The pinned execution host does not have available capacity for recovery",
+          { details: { reason: capacityWaitReason } },
+        );
+      }
       const queued = await queueScratchRecoverMessageBehind(
         tx,
         runId,
@@ -467,8 +485,8 @@ export async function POST(
           log.error(
             {
               runId,
-              markErr:
-                markErr instanceof Error ? markErr.message : String(markErr),
+              errorType:
+                markErr instanceof Error ? markErr.name : typeof markErr,
             },
             "failed to mark scratch recovery prompt retryable",
           );
@@ -496,8 +514,7 @@ export async function POST(
         log.error(
           {
             runId,
-            markErr:
-              markErr instanceof Error ? markErr.message : String(markErr),
+            errorType: markErr instanceof Error ? markErr.name : typeof markErr,
           },
           "failed to mark scratch recovery prompt failure",
         ),

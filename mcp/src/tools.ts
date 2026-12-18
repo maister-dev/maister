@@ -1831,6 +1831,11 @@ export async function dispatchTool(opts: {
   if (!authHeader) {
     return { isError: true, status: 401, message: "Missing bearer token" };
   }
+  const origin = questionOrigin(opts.toolset, opts.askHumanOrigin);
+
+  if (name === "ask_human" && origin === null) {
+    return { isError: true, status: 403, message: "Invalid question origin for this toolset" };
+  }
 
   if (name === "memory" && !agentMemoryInput.safeParse(args).success)
     return {
@@ -1964,8 +1969,7 @@ export async function dispatchTool(opts: {
     librarian && name === "knowledge_propose"
       ? normalizedArgs.idempotencyKey
       : operationKey;
-  const origin = questionOrigin(opts.toolset, opts.askHumanOrigin);
-  const scopedQuestion = name === "ask_human" && origin;
+  const scopedQuestion = name === "ask_human" && origin !== "task" && origin;
   const { method, path, body } = scopedQuestion
     ? {
         method: "POST" as const,
@@ -3288,7 +3292,9 @@ export function toolNamesForToolset(
 ): string[] {
   const publicationTools = new Set(["run_attachment_publish", "run_attachment_sources", "run_attachment_status"]);
   const mediaEnabled = mediaPublisher === "1" && (toolset === "product-flow" || toolset === "product-artifact");
+  const origin = questionOrigin(toolset, askHumanOrigin);
   const names = Object.keys(TOOL_SPECS).filter((name) =>
+    (name !== "ask_human" || origin !== null) &&
     (toolset === "space-librarian" || !isSpaceRepositoryTool(name)) &&
     (mediaEnabled || !publicationTools.has(name)));
 
@@ -3314,21 +3320,25 @@ export function toolNamesForToolset(
   if (toolset === "product-artifact" && mediaEnabled)
     for (const name of publicationTools) allowed.add(name);
 
-  if (toolset === "vault" && askHumanOrigin === "flow-node")
+  if (toolset === "vault" && origin === "flow-node")
     allowed.add("ask_human");
 
   return names.filter((name) => allowed.has(name));
 }
 
+/** An invalid explicit origin must never select the ordinary task route. */
 function questionOrigin(
   toolset?: string,
   origin?: string,
-): "librarian" | "flow-node" | "scratch" | null {
-  if (toolset === "librarian") return "librarian";
+): "librarian" | "flow-node" | "scratch" | "task" | null {
+  if (origin !== undefined)
+    return origin === "flow-node" && (toolset === "flow-node" || toolset === "vault")
+      ? "flow-node"
+      : null;
+  if (toolset === "librarian" || toolset === "flow-node") return toolset;
   if (toolset === "scratch-ask") return "scratch";
-  if (toolset === "flow-node" || origin === "flow-node") return "flow-node";
 
-  return null;
+  return "task";
 }
 
 export function toolSpecForToolset(
@@ -3343,13 +3353,13 @@ export function toolSpecForToolset(
 
   if (name === "assignment_question_ask" && nativeAskOwner === "specialist")
     return specialistMediaToolSpec;
-  if (name === "ask_human" && !origin && nativeAskOwner === "task")
+  if (name === "ask_human" && origin === "task" && nativeAskOwner === "task")
     return {
       ...standard,
       description: "Ask an independent task clarification from this Run. Structured Ask v2 supports per-question sources, published attachments and file or image answers. Preserve the current task and end the turn after opening the question.",
       inputSchema: { ...versionedTaskAskHumanInputSchema, type: "object" },
     };
-  if (name === "ask_human" && origin) {
+  if (name === "ask_human" && origin && origin !== "task") {
     const media = askHumanVersion === "2";
     const mediaSchema = origin === "librarian" ? versionedPrivateAskHumanInputSchema : versionedScopedAskHumanInputSchema;
 

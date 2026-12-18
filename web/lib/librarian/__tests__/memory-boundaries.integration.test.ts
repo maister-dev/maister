@@ -85,10 +85,22 @@ describe("IT-LMM-04 IT-LMM-05 IT-LMM-07 IT-LMM-08: personal history boundaries",
       db,
     );
 
+    const retrieve = () =>
+      retrieveLibrarianContext(db, {
+        ownerId,
+        segmentId: segment.id,
+        beforeSeq: 2n,
+        forgetGeneration: 0,
+        historyGeneration: 0,
+        useMemory: false,
+      });
+
+    expect((await retrieve()).guardedHistory).toBe(false);
     await db.execute(sql`
       INSERT INTO librarian_memory_read_receipts(user_id,consumer_kind,consumer_id,turn_id,item_id,revision,forget_generation)
       VALUES(${ownerId},'librarian',${turnId},${turnId},${privateItem},1,0)
     `);
+    expect((await retrieve()).guardedHistory).toBe(true);
 
     await db.insert(librarianMessages).values({
       id: messageId,
@@ -146,16 +158,6 @@ describe("IT-LMM-04 IT-LMM-05 IT-LMM-07 IT-LMM-08: personal history boundaries",
     );
 
     expect(summaries.rows).toHaveLength(1);
-    const retrieve = () =>
-      retrieveLibrarianContext(db as never, {
-        ownerId,
-        segmentId: segment.id,
-        beforeSeq: 2n,
-        forgetGeneration: 0,
-        historyGeneration: 0,
-        useMemory: false,
-      });
-
     expect((await retrieve()).summaries).toHaveLength(1);
     await db.execute(
       sql`DELETE FROM librarian_memory_items WHERE id=${privateItem}`,

@@ -12,7 +12,11 @@ import type {
   TaskLaunchSettingsSnapshot,
   TaskLaunchSettingsV2Snapshot,
 } from "./launch-types";
-import type { TaskLaunchRequest } from "./launch-schema";
+import type {
+  TaskLaunchPlacementPolicy,
+  TaskLaunchRequest,
+  TaskLaunchV2Request,
+} from "./launch-schema";
 import type { TokenTaskLaunchPrincipal } from "./launch-token";
 import type { TaskLaunchPlacement } from "@/lib/execution-host/project-preference";
 import type { LaunchSourceHost } from "./launch-source-authority";
@@ -53,6 +57,7 @@ import {
   resolveTaskLaunchAutomaticEvidenceCommit,
 } from "./launch-agent-resolution";
 import { taskExecutionChildAdmissionProof } from "./qualification-admission";
+import { assertAddressedScratchBaseVisible } from "@/lib/scratch-runs/project-git-visibility";
 import { captureTaskLaunchFlowAssets } from "./launch-flow-assets";
 import { composeTaskLaunchSettingsToken } from "./launch-resolution";
 import { resolvePreparedAgentTaskLaunchSettings } from "./launch-agent-resolution";
@@ -250,6 +255,7 @@ export type VerifiedTaskLaunchSource = Readonly<{
   sourceRevision: string;
   metadataToken: string;
   sourceHost: LaunchSourceHost;
+  placement?: TaskLaunchPlacementPolicy;
 }>;
 export type TaskLaunchPreparationOutcome =
   | PreparedTaskLaunch
@@ -275,9 +281,9 @@ function bindTaskLaunchSettingsBase(
 }
 
 function sourceFlowSelection(
-  request: TaskLaunchRequest,
+  request: Partial<TaskLaunchV2Request>,
   source: TaskLaunchServerSource,
-): Partial<TaskLaunchRequest> {
+): Partial<TaskLaunchV2Request> {
   if (!request.agentId) return request;
   const flowId = source.snapshot.execution.flowId;
 
@@ -294,11 +300,29 @@ function sourceFlowSelection(
   };
 }
 
+function selectionWithVerifiedPlacement(
+  request: TaskLaunchRequest,
+  verifiedSource?: VerifiedTaskLaunchSource,
+): Partial<TaskLaunchV2Request> {
+  if (!verifiedSource) return request;
+  if (verifiedSource.placement) {
+    return { ...request, placement: verifiedSource.placement };
+  }
+
+  return {
+    ...request,
+    placement: {
+      kind: "pinned",
+      executionHostId: verifiedSource.sourceHost.hostId,
+    },
+  };
+}
+
 async function resolveSettingsForAuthority(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  request: TaskLaunchRequest,
+  request: Partial<TaskLaunchV2Request>,
   authority: LaunchAcceptanceAuthority,
   captureDelivery?: PackageDeliveryCapture,
 ): Promise<ResolvedTaskLaunchSettings> {
@@ -339,7 +363,7 @@ async function resolveSourceTaskLaunchSettings(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  request: TaskLaunchRequest,
+  request: Partial<TaskLaunchV2Request>,
   source: TaskLaunchServerSource,
   captureDelivery?: PackageDeliveryCapture,
 ): Promise<ResolvedTaskLaunchSettings> {
@@ -392,7 +416,7 @@ async function resolvePreparedSettingsForAuthority(
         db,
         task,
         project,
-        request,
+        selectionWithVerifiedPlacement(request, prepared.verifiedSource),
         prepared.authority,
         prepared.recheckPackageDelivery,
       );
@@ -633,7 +657,7 @@ export async function prepareTaskLaunchRequest(
     db,
     initial.task,
     initial.project,
-    request,
+    selectionWithVerifiedPlacement(request, verifiedSource),
     acceptanceAuthority,
     packageDelivery.prepare,
   );
@@ -887,8 +911,29 @@ export async function applyPreparedTaskLaunch(
   if (prepared.verifiedSource &&
     prepared.verifiedSource.sourceRevision !== beforeConfiguration.project.executionHostSourceRevision.toString())
     throw launchRefusal("launch_workspace_changed", "PRECONDITION");
-  if (prepared.verifiedSource)
-    await assertLaunchSourceHostCurrent(tx, projectId, prepared.verifiedSource.sourceHost);
+  if (prepared.verifiedSource) {
+    await assertLaunchSourceHostCurrent(
+      tx,
+      projectId,
+      prepared.verifiedSource.sourceHost,
+    );
+    if (
+      resolved.workspace !== "none" &&
+      !resolved.agentSnapshot?.sharedRoot?.address
+    ) {
+      for (const baseBranch of new Set([
+        resolved.baseBranch,
+        resolved.targetBranch,
+      ])) {
+        await assertAddressedScratchBaseVisible({
+          db: tx,
+          projectId,
+          viewerUserId: null,
+          baseBranch,
+        });
+      }
+    }
+  }
   const currentResolution = await resolvePreparedSettingsForAuthority(
     tx,
     locked,
@@ -1406,14 +1451,26 @@ export async function promoteStoredTaskLaunch(
     decision = serverTaskLaunchAuthority(scheduledSource, request);
   else decision = tokenTaskLaunchAuthority(await storedTaskLaunchTokenPrincipal(db, row.id));
   const authority = { ...decision, operation: row.operation, reservationLane: row.reservationLane };
-  const prepared = await prepareTaskLaunchRequest(db, authority, request, row.requestKey, witness);
+  const verifiedWitness: VerifiedTaskLaunchSource = witness.placement
+    ? witness
+    : {
+        ...witness,
+        placement:
+          row.policyKind === "pinned" && row.policyHostId
+            ? { kind: "pinned", executionHostId: row.policyHostId }
+            : { kind: "anyEligible" },
+      };
+  const prepared = await prepareTaskLaunchRequest(db, authority, request, row.requestKey, verifiedWitness);
   return prepared.kind === "prepared" ? commitPreparedTaskLaunch(db, prepared) : prepared.receipt;
 }
 
 /** Replays resolve before this guard so retained v1 operation receipts stay readable. */
 export async function assertLegacyTaskLaunchPlacement(
   db: Db,
-  project: Pick<typeof projects.$inferSelect, "executionHostAutoPlacement" | "defaultExecutionHostId">,
+  project: Pick<
+    typeof projects.$inferSelect,
+    "executionHostAutoPlacement" | "defaultExecutionHostId"
+  > & { sourceKind?: "local" | "remote" },
   requestedHostId?: string,
 ): Promise<void> {
   if (await requiresVersionedTaskLaunchPlacement(db, project, requestedHostId))
@@ -1422,9 +1479,13 @@ export async function assertLegacyTaskLaunchPlacement(
 
 export async function requiresVersionedTaskLaunchPlacement(
   db: Db,
-  project: Pick<typeof projects.$inferSelect, "executionHostAutoPlacement" | "defaultExecutionHostId">,
+  project: Pick<
+    typeof projects.$inferSelect,
+    "executionHostAutoPlacement" | "defaultExecutionHostId"
+  > & { sourceKind?: "local" | "remote" },
   requestedHostId?: string,
 ): Promise<boolean> {
+  if (project.sourceKind === "remote") return true;
   const hostId = requestedHostId ?? project.defaultExecutionHostId;
   if (!hostId) return project.executionHostAutoPlacement;
   const [host] = await db.select({ transport: executionHosts.transport }).from(executionHosts)

@@ -8,6 +8,7 @@ import { PlusIcon, TrashIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { ManagedRemotesControl } from "@/components/board/panels/managed-remotes-control";
 import { ModalSurface } from "@/components/ui/modal";
 import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
@@ -29,6 +30,10 @@ export interface ProjectGitSettingsControlProps {
   projectSlug: string;
   mainBranch: string;
   remotes: RemoteItem[];
+  isRemoteProject?: boolean;
+  remotesUnavailable?: boolean;
+  remoteCommit?: string | null;
+  savedOrigin?: string | null;
   exportRevision: string;
   actorUserId?: string;
   // ADR-141: branch-sync defaults + resolver-runner picker options.
@@ -45,7 +50,7 @@ export function ProjectGitSettingsControl(
   const t = useTranslations("projects");
   const tErr = useTranslations("apiErrors");
   const router = useRouter();
-  const [, startTransition] = useTransition();
+  const [isRefreshing, startTransition] = useTransition();
   const refresh = (): void => startTransition(() => router.refresh());
 
   const [modal, setModal] = useState<Modal>(null);
@@ -274,10 +279,18 @@ export function ProjectGitSettingsControl(
               {t("git.remotesDesc")}
             </p>
           </div>
-          <Button size="sm" type="button" variant="primary" onClick={openAdd}>
-            <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-            {t("git.addRemote")}
-          </Button>
+          {!props.isRemoteProject ? (
+            <Button
+              disabled={props.remotesUnavailable}
+              size="sm"
+              type="button"
+              variant="primary"
+              onClick={openAdd}
+            >
+              <PlusIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              {t("git.addRemote")}
+            </Button>
+          ) : null}
         </div>
 
         <ConfigPersistControl
@@ -286,7 +299,44 @@ export function ProjectGitSettingsControl(
           slug={props.projectSlug}
         />
 
-        {props.remotes.length === 0 ? (
+        {props.isRemoteProject || props.remotesUnavailable ? (
+          <div className="space-y-2 text-sm text-ink-2">
+            <div role="status" className="space-y-2">
+              {props.remoteCommit ? (
+                <p
+                  className="break-all font-mono"
+                  data-testid="remote-project-revision"
+                  title={props.remoteCommit}
+                >
+                  {t("git.remoteCommit", {
+                    branch: props.mainBranch,
+                    commit: props.remoteCommit.slice(0, 12),
+                  })}
+                </p>
+              ) : (
+                <p>{t("git.unavailable")}</p>
+              )}
+              {props.savedOrigin ? (
+                <p className="break-all font-mono">
+                  {t("git.savedOrigin", { url: props.savedOrigin })}
+                </p>
+              ) : null}
+              <Button
+                aria-busy={isRefreshing}
+                disabled={isRefreshing}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={refresh}
+              >
+                {props.remoteCommit ? t("git.refresh") : t("git.retry")}
+              </Button>
+            </div>
+            {props.isRemoteProject ? (
+              <ManagedRemotesControl projectSlug={props.projectSlug} />
+            ) : null}
+          </div>
+        ) : props.remotes.length === 0 ? (
           <p className="font-mono text-[11.5px] text-mute">{t("git.empty")}</p>
         ) : (
           <div className="overflow-hidden rounded-lg border border-line">
@@ -326,7 +376,7 @@ export function ProjectGitSettingsControl(
           </div>
         )}
 
-        {modal !== null ? (
+        {!props.isRemoteProject && !props.remotesUnavailable && modal !== null ? (
           <ModalSurface
             isOpen
             bodyClassName="space-y-3"

@@ -13,7 +13,10 @@ import type { HitlErrorMessage } from "@/lib/ui-error-message";
 import type { ScratchFlowActionResultPayload } from "@/lib/scratch-runs/transcript";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUturnLeftIcon } from "@heroicons/react/24/outline";
+import {
+  ArrowUturnLeftIcon,
+  ExclamationTriangleIcon,
+} from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import clsx from "clsx";
@@ -48,6 +51,7 @@ import {
   canCompose,
   canSendWhileBusy,
   errorText,
+  pendingStartupStage,
   recoverErrorText,
   hitlErrorText,
   queuedMessageUnsendable,
@@ -73,6 +77,9 @@ import {
 } from "@/lib/hitl-response-contract";
 
 const DETAIL_REFRESH_COALESCE_MS = 250;
+// Matches runtime/object-integrity.ts MAX_OBJECT_RESPONSE_BYTES without pulling
+// Buffer-using helpers into the client bundle.
+const MAX_INLINE_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024;
 
 const shell =
   "rounded-lg border border-line-soft bg-[color-mix(in_oklab,var(--ivory)_35%,var(--paper))]";
@@ -464,7 +471,9 @@ function ScratchConversationView({
           attachment.kind === "uploaded_file" &&
           !attachment.livePreviewCapture &&
           (attachment.mimeType === "image/png" ||
-            attachment.mimeType === "image/jpeg")
+            attachment.mimeType === "image/jpeg") &&
+          (attachment.byteSize === null ||
+            attachment.byteSize <= MAX_INLINE_IMAGE_PREVIEW_BYTES)
         ) {
           imageAttachments.push({
             id: attachment.id,
@@ -530,6 +539,7 @@ function ScratchConversationView({
       content: string;
       attachments: ComposerAttachment[];
       files: File[];
+      requestId?: string;
     }): Promise<boolean> => {
       if (onBeforeSend && !(await onBeforeSend())) return false;
       setPendingAction("send");
@@ -547,6 +557,9 @@ function ScratchConversationView({
         const body = {
           content: payload.content,
           ...(attachments.length > 0 ? { attachments } : {}),
+          ...(messageEndpoint === undefined && payload.requestId
+            ? { requestId: payload.requestId }
+            : {}),
           ...(messageBodyExtras ?? {}),
         };
         const requestInit: RequestInit =
@@ -558,7 +571,9 @@ function ScratchConversationView({
                 for (const [index, file] of payload.files.entries()) {
                   formData.append("files", file);
                   const receipt = livePreviewDraftReceipt(file);
-                  if (receipt) formData.set(`livePreviewCapture.${index}`, receipt);
+
+                  if (receipt)
+                    formData.set(`livePreviewCapture.${index}`, receipt);
                 }
 
                 return { method: "POST", body: formData };
@@ -572,27 +587,22 @@ function ScratchConversationView({
 
         if (!response.ok) {
           const errBody = await readApiErrorBody(response);
-          const errReason = errBody?.details?.reason;
+          const scratchKey = errorText(errBody);
 
-          if (
-            response.status === 413 ||
-            errReason === "invalid_media" ||
-            errReason === "payload_too_large" ||
-            errReason === "json_body_too_large" ||
-            errReason === "workspace_protocol_unsupported" ||
-            errReason === "decoder_busy"
-          ) {
+          if (scratchKey !== "errorGeneric") {
+            setError(t(scratchKey));
+          } else if (response.status === 413) {
             setError(
               apiErrorText(
-                errBody ??
-                  (response.status === 413
-                    ? { code: "CONFIG", details: { reason: "payload_too_large" } }
-                    : null),
+                errBody ?? {
+                  code: "CONFIG",
+                  details: { reason: "payload_too_large" },
+                },
                 tApiErrors,
               ),
             );
           } else {
-            setError(t(errorText(errBody)));
+            setError(apiErrorText(errBody, tApiErrors));
           }
 
           return false;
@@ -621,9 +631,12 @@ function ScratchConversationView({
     [
       navigate,
       messageBodyExtras,
+      messageEndpoint,
       onBeforeSend,
       onMessageSettled,
       resolvedMessageEndpoint,
+      t,
+      tApiErrors,
     ],
   );
 
@@ -642,8 +655,13 @@ function ScratchConversationView({
         });
 
         if (!response.ok) {
+          const errBody = await readApiErrorBody(response);
+          const recoverKey = recoverErrorText(errBody);
+
           setError(
-            t(recoverErrorText(await response.json().catch(() => null))),
+            recoverKey !== "errorGeneric"
+              ? t(recoverKey)
+              : apiErrorText(errBody, tApiErrors),
           );
 
           return false;
@@ -662,7 +680,14 @@ function ScratchConversationView({
         setPendingAction(null);
       }
     },
-    [navigate, onMessageSettled, resolvedRecoverEndpoint, router],
+    [
+      navigate,
+      onMessageSettled,
+      resolvedRecoverEndpoint,
+      router,
+      t,
+      tApiErrors,
+    ],
   );
 
   const interrupt = useCallback(async (): Promise<boolean> => {
@@ -679,7 +704,14 @@ function ScratchConversationView({
       });
 
       if (!response.ok) {
-        setError(t(errorText(await response.json().catch(() => null))));
+        const errBody = await readApiErrorBody(response);
+        const interruptKey = errorText(errBody);
+
+        setError(
+          interruptKey !== "errorGeneric"
+            ? t(interruptKey)
+            : apiErrorText(errBody, tApiErrors),
+        );
 
         return false;
       }
@@ -692,7 +724,7 @@ function ScratchConversationView({
 
       return false;
     }
-  }, [messageBodyExtras, resolvedInterruptEndpoint]);
+  }, [messageBodyExtras, resolvedInterruptEndpoint, t, tApiErrors]);
 
   const pendingHitl = detail?.pendingHitl;
 
@@ -848,6 +880,35 @@ function ScratchConversationView({
     );
   }
 
+  const startupStage = pendingStartupStage({
+    runStatus: detail.run.status,
+    dialogStatus: status,
+    preCreateStage: detail.scratch.preCreateStage ?? null,
+    errorCode: detail.scratch.errorCode,
+  });
+  const startupBlocked = startupStage === "blocked";
+  const blockedMetadataReason = detail.scratch.errorMetadata?.reason;
+  const blockedReasonKey =
+    blockedMetadataReason === "pre_create_deadline_exceeded"
+      ? "errors.pre_create_deadline_exceeded"
+      : blockedMetadataReason || detail.scratch.errorCode
+        ? errorText({
+            code: detail.scratch.errorCode ?? undefined,
+            reason: blockedMetadataReason ?? detail.scratch.errorCode ?? undefined,
+          })
+        : "errorGeneric";
+  const blockedDetail =
+    blockedReasonKey !== "errorGeneric"
+      ? t(blockedReasonKey)
+      : blockedMetadataReason || detail.scratch.errorCode
+        ? apiErrorText(
+            {
+              code: detail.scratch.errorCode ?? undefined,
+              reason: blockedMetadataReason,
+            },
+            tApiErrors,
+          )
+        : null;
   const showStreamLiveness =
     (detail.run.status === undefined || isLiveRunStatus(detail.run.status)) &&
     liveness !== undefined &&
@@ -993,6 +1054,7 @@ function ScratchConversationView({
           labels={transcriptLabels}
           messages={messages}
           renderAttachments={renderMessageAttachments}
+          renderFlowActionResult={renderFlowActionResult}
           renderMessageActions={
             lessonAudience && canAct
               ? (message) =>
@@ -1008,7 +1070,6 @@ function ScratchConversationView({
                   ) : null
               : undefined
           }
-          renderFlowActionResult={renderFlowActionResult}
           renderUserMessageAction={(messageId) => {
             const message = branchableMessages.get(messageId);
 
@@ -1031,7 +1092,9 @@ function ScratchConversationView({
               </Button>
             );
           }}
-          running={status === "Running" || status === "Starting"}
+          running={
+            status === "Running" || (status === "Starting" && !startupBlocked)
+          }
           structuredAskActor={structuredAskActor}
           userLabel={detail.run.createdByDisplayName}
         />
@@ -1125,6 +1188,25 @@ function ScratchConversationView({
         </div>
       ) : null}
 
+      {status === "Starting" && startupBlocked ? (
+        <div
+          className="mx-4 mt-3 flex min-w-0 items-start gap-2 rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] leading-[1.5] text-danger"
+          data-testid="scratch-startup-blocked"
+          role="alert"
+        >
+          <ExclamationTriangleIcon
+            aria-hidden="true"
+            className="mt-0.5 h-4 w-4 shrink-0"
+          />
+          <div className="min-w-0">
+            <p className="font-medium">{t("startupBlockedNotice")}</p>
+            {blockedDetail ? (
+              <p className="mt-1 text-ink-2">{blockedDetail}</p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {status === "WaitingForUser" &&
       detail?.scratch.errorMetadata?.cause === "host_pressure" ? (
         <p
@@ -1184,11 +1266,8 @@ function ScratchConversationView({
         </div>
       ) : null}
       <ScratchComposer
-        runId={runId}
         agent={composerAgent}
         attachmentsEnabled={attachmentsEnabled}
-        fileAttachmentsEnabled={fileAttachmentsEnabled}
-        showLivePreview={messageEndpoint === undefined}
         catalog={commandCatalog}
         compact={compact}
         deliveryNotice={canSendWhileBusy(status) ? deliveryNotice : null}
@@ -1198,13 +1277,18 @@ function ScratchConversationView({
             ? t("contextExhaustedCompose")
             : null)
         }
+        fileAttachmentsEnabled={fileAttachmentsEnabled}
         pending={pendingAction === "send"}
+        preCreateStage={detail?.scratch.preCreateStage ?? null}
         quickReplies={quickReplies}
         recoverEnabled={resolvedRecoverEndpoint !== null}
+        runId={runId}
         runStatus={detail?.run.status}
         // ADR-182 D-D5: only project scratch runs accept a message while busy;
         // the local-package assistant (its own endpoint) keeps the idle gate.
         sendWhileBusy={messageEndpoint === undefined}
+        showLivePreview={messageEndpoint === undefined}
+        startupBlocked={startupBlocked}
         status={status}
         onInterrupt={interrupt}
         onRecover={recover}
