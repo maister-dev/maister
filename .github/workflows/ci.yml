@@ -262,15 +262,16 @@ jobs:
           e2e/product-artifact-review.spec.ts --workers=1
 
   execution-data-plane:
-    name: A/B web (Node ${{ matrix.node }}, shard ${{ matrix.shard }}/2)
+    name: A/B web (Node ${{ matrix.node }}, shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    # The 2–4 vCPU runner uses one worker; each explicit half gets its own 60-minute budget.
-    timeout-minutes: 60
+    # The 2–4 vCPU runner uses one worker; three explicit shards keep the expanded
+    # Stage C/D integration inventory comfortably below the per-shard budget.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
         node: [24.22.3]
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0
@@ -283,11 +284,11 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm runtime:check
-      - run: pnpm --filter maister-web test:integration:ab --shard ${{ matrix.shard }}/2
+      - run: pnpm --filter maister-web test:integration:ab --shard ${{ matrix.shard }}/3
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: execution-data-plane-node-${{ matrix.node }}-shard-${{ matrix.shard }}-of-2
+          name: execution-data-plane-node-${{ matrix.node }}-shard-${{ matrix.shard }}-of-3
           path: /tmp/maister-ab-*/vitest.json
           if-no-files-found: error
 

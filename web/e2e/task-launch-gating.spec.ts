@@ -1078,60 +1078,93 @@ test.describe("Manual task admission through the real browser and controlled pro
           holdFirstObservation = false;
           releaseObservation();
         }
-        const refreshed = page.waitForRequest(
-          (request) =>
-            request.method() === "GET" &&
-            request
-              .url()
-              .endsWith(`/api/task-launch-intents/${cancellationIntentId}`),
-        );
+        let cancellationResponse: Awaited<
+          ReturnType<typeof page.waitForResponse>
+        > | null = null;
+        let cancellationBody = "";
+        let refreshedReceipt: TaskLaunchReceipt | null = null;
 
-        await dialog
-          .getByRole("button", { name: "Обновить статус", exact: true })
-          .click();
-        const refreshResponse = await (await refreshed).response();
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const refreshed = page.waitForRequest(
+            (request) =>
+              request.method() === "GET" &&
+              request
+                .url()
+                .endsWith(`/api/task-launch-intents/${cancellationIntentId}`),
+          );
 
-        expect(refreshResponse?.status()).toBe(200);
-        const refreshedReceipt =
-          (await refreshResponse!.json()) as TaskLaunchReceipt;
+          await dialog
+            .getByRole("button", { name: "Обновить статус", exact: true })
+            .click();
+          const refreshResponse = await (await refreshed).response();
 
-        expect(refreshedReceipt).toMatchObject({
-          intentId: cancellationIntentId,
-          state: "queued",
-          reason: "operation_busy",
-          runId: null,
-        });
-        await expect(dialog).toContainText(
-          "Техническая проверка препятствует выполнению.",
-        );
-        const cancelled = page.waitForResponse(
-          (result) =>
-            result.url().includes("/api/task-launch-intents/") &&
-            result.url().endsWith("/cancel") &&
-            result.request().method() === "POST",
-        );
+          expect(refreshResponse?.status()).toBe(200);
+          refreshedReceipt =
+            (await refreshResponse!.json()) as TaskLaunchReceipt;
 
-        await dialog
-          .getByRole("button", {
-            name: "Отменить запуск в очереди",
-            exact: true,
-          })
-          .click();
-        const cancellationResponse = await cancelled;
+          expect(refreshedReceipt).toMatchObject({
+            intentId: cancellationIntentId,
+            state: "queued",
+            reason: "operation_busy",
+            runId: null,
+          });
+          await expect(dialog).toContainText(
+            "Техническая проверка препятствует выполнению.",
+          );
+          const cancelled = page.waitForResponse(
+            (result) =>
+              result.url().includes("/api/task-launch-intents/") &&
+              result.url().endsWith("/cancel") &&
+              result.request().method() === "POST",
+          );
 
+          await dialog
+            .getByRole("button", {
+              name: "Отменить запуск в очереди",
+              exact: true,
+            })
+            .click();
+          const response = await cancelled;
+          const bodyText = await response.text();
+
+          // The background task-launch-worker continues polling an
+          // operation_busy queued intent and increments stateVersion on each
+          // recheck. Retry the refresh->cancel cycle if a tick raced between
+          // "Обновить статус" and "Отменить запуск в очереди".
+          if (response.status() === 409 && attempt < 3) {
+            let reason: string | undefined;
+            try {
+              reason = (
+                JSON.parse(bodyText) as { details?: { reason?: string } }
+              ).details?.reason;
+            } catch {
+              reason = undefined;
+            }
+            if (reason === "launch_state_changed") {
+              await expect(dialog.getByRole("alert")).toContainText(
+                "Состояние запуска изменилось. Обновите статус перед новым решением.",
+              );
+              continue;
+            }
+          }
+
+          cancellationResponse = response;
+          cancellationBody = bodyText;
+          break;
+        }
+
+        expect(cancellationResponse).not.toBeNull();
+        expect(refreshedReceipt).not.toBeNull();
+        expect(cancellationResponse!.status(), cancellationBody).toBe(200);
         expect(
-          cancellationResponse.status(),
-          await cancellationResponse.text(),
-        ).toBe(200);
-        expect(
-          cancellationResponse.request().postDataJSON().expectedStateVersion,
-        ).toBeGreaterThanOrEqual(refreshedReceipt.stateVersion);
+          cancellationResponse!.request().postDataJSON().expectedStateVersion,
+        ).toBeGreaterThanOrEqual(refreshedReceipt!.stateVersion);
         if (task === failed) {
           expect(
-            cancellationResponse.request().headers()["idempotency-key"],
+            cancellationResponse!.request().headers()["idempotency-key"],
           ).not.toBe(staleCancellationKey);
           expect(
-            cancellationResponse.request().postDataJSON().expectedStateVersion,
+            cancellationResponse!.request().postDataJSON().expectedStateVersion,
           ).toBeGreaterThan(receipt.stateVersion);
         }
         await expect(dialog).toContainText("Запуск отменён");
