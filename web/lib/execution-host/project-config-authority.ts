@@ -292,6 +292,10 @@ export async function verifyConfigResult(
 }
 
 export async function rejectConfig(db: Db, row: Operation, now: Date) {
+  const cancelledCleanup =
+    row.state === "cancelled"
+      ? { cleanupState: "complete" as const, cleanupCheckedAt: now }
+      : {};
   if (row.purpose === "config_commit")
     await db
       .update(commits)
@@ -300,6 +304,7 @@ export async function rejectConfig(db: Db, row: Operation, now: Date) {
         completedAt: now,
         errorReason: "commit_failed",
         updatedAt: now,
+        ...cancelledCleanup,
       })
       .where(eq(commits.hostOperationId, row.id));
   if (row.purpose === "config_push")
@@ -310,6 +315,7 @@ export async function rejectConfig(db: Db, row: Operation, now: Date) {
         completedAt: now,
         errorReason: "push_failed",
         updatedAt: now,
+        ...cancelledCleanup,
       })
       .where(eq(pushes.hostOperationId, row.id));
 }
@@ -332,20 +338,24 @@ export async function retireConfig(db: Db, row: Operation, now: Date) {
       .where(eq(pushes.hostOperationId, row.id));
 }
 
-/** Detach only expired, fully acknowledged effects. The DB guard recomputes the digest. */
+/** Detach only expired, fully acknowledged or expired cancelled effects. The DB guard recomputes the digest. */
 export async function compactConfigReceipts(db: Db): Promise<void> {
   for (const owner of [commits, pushes]) {
     await db.execute(sql`WITH settled AS (
       SELECT c.id, task_launch_admission_digest(jsonb_build_object(
         'operationId',op.id,'projectId',op.project_id,'hostId',op.execution_host_id,
         'storeId',op.host_store_id,'purpose',op.purpose,'generation',op.checkout_generation,
-        'request',op.request_digest,'outcome',op.receipt_digest)) AS digest
+        'request',op.request_digest,'outcome',CASE WHEN op.state='cancelled' THEN 'cancelled' ELSE op.receipt_digest END)) AS digest
       FROM ${owner} c JOIN ${ops} op ON op.id=c.host_operation_id
       WHERE c.state IN ('committed','succeeded','failed','stale')
-        AND c.expires_at<=statement_timestamp() AND c.cleanup_state='complete'
-        AND op.applied_at IS NOT NULL AND op.retired_at IS NOT NULL AND op.receipt_digest IS NOT NULL
+        AND c.expires_at<=statement_timestamp()
+        AND (
+          (c.cleanup_state='complete' AND op.applied_at IS NOT NULL AND op.retired_at IS NOT NULL AND op.receipt_digest IS NOT NULL)
+          OR (op.state='cancelled' AND op.deadline_at<=statement_timestamp())
+        )
       ORDER BY c.expires_at,c.id LIMIT 50 FOR UPDATE OF c SKIP LOCKED
-    ) UPDATE ${owner} c SET host_operation_id=NULL, settled_operation_digest=s.digest
+    ) UPDATE ${owner} c SET host_operation_id=NULL, settled_operation_digest=s.digest,
+        cleanup_state='complete', cleanup_checked_at=coalesce(c.cleanup_checked_at, statement_timestamp())
       FROM settled s WHERE c.id=s.id`);
   }
 }

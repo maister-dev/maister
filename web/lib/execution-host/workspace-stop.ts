@@ -111,6 +111,13 @@ function isWorkspaceRunProved(
   }
   if (command.state === "failed" && command.attempts === 0) return true;
   if (
+    command.state === "fenced" &&
+    (command.transportState === "not_sent" ||
+      command.transportState === "acknowledged")
+  ) {
+    return true;
+  }
+  if (
     command.state === "succeeded" &&
     command.result?.quiescence === "proved"
   ) {
@@ -303,11 +310,26 @@ export async function claimAddressedRunStop(
             ? "addressed_stop_before_session_delivery"
             : "addressed_stop_before_workspace_delivery";
 
-        await markFailed(tx, target.id, target.attempts, {
+        const transitioned = await markFailed(tx, target.id, target.attempts, {
           code: "CONFLICT",
           reason,
           details: { reason },
         });
+        if (
+          transitioned.changed &&
+          (target.kind === "workspace.checkpoint" ||
+            target.kind === "workspace.restore")
+        ) {
+          await tx
+            .update(workspaces)
+            .set({ gitRecoveryClaim: null })
+            .where(
+              and(
+                eq(workspaces.runId, runId),
+                sql`${workspaces.gitRecoveryClaim}->>'commandId' = ${target.id}`,
+              ),
+            );
+        }
       }
       if (target.kind !== "workspace.run") continue;
       if (!assignment.executionWorkspaceId) throw stopChanged();

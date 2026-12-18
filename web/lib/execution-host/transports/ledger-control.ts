@@ -97,7 +97,7 @@ const ledgerCommandKinds = {
   uploadRuntimeObject: "runtime_object.upload",
 } as const;
 
-export async function readLedgerCommand(
+export async function readLedgerCommandIdentity(
   db: Db,
   hostId: string,
   request:
@@ -148,13 +148,42 @@ export async function readLedgerCommand(
         gt(executionCommands.attempts, 0),
       ),
     );
-  const target = owner?.command.targetSessionId;
-  const payload = owner && isPrivateCommandKind(owner.command.kind)
+  if (!owner) {
+    log.debug(
+      { hostId, commandId, kind },
+      "execution host command has no committed owner",
+    );
+    throw unavailable(
+      "execution_host_command_not_owned",
+      "The command has no admissible assignment on this host",
+    );
+  }
+  const target = owner.command.targetSessionId;
+  const payload = isPrivateCommandKind(owner.command.kind)
     ? await readPrivateLedgerRequest(db, owner.command)
-    : owner?.command.payload;
+    : owner.command.payload;
+
+  return {
+    owner: { ...owner, command: { ...owner.command, payload } },
+    target,
+  };
+}
+
+export async function readLedgerCommand(
+  db: Db,
+  hostId: string,
+  request:
+    | ExecutionHostLedgerRelay
+    | { operation: "uploadRuntimeObject"; arguments: [commandId: string] },
+) {
+  if (request.operation === "retireCommand")
+    throw new Error("Receipt retirement requires a terminal command witness");
+  const [commandId] = request.arguments;
+  const { owner, target } = await readLedgerCommandIdentity(db, hostId, request);
+  const kind = ledgerCommandKinds[request.operation];
+  const payload = owner.command.payload;
 
   if (
-    !owner ||
     (request.operation === "sendRetainedWorkspaceCommand" && !isAddressedRetainedWorkspaceCommand(owner.command)) ||
     !(request.operation === "stopWorkspacePreparation"
       ? await admitsPreparationStop(db, owner.command, owner.assignment)

@@ -148,15 +148,24 @@ export async function readWorkspaceProjectBinding(
       eq(executionHostProjectGrants.bindingAckAction, "install"),
     ))
     .limit(1);
-  const lease = grant ? await readActiveDeliveryLease(db, hostId) : undefined;
-  if (grant && lease && grant.generation !== null && grant.generation <= lease.generation) {
+  if (grant && grant.generation !== null) {
     const control = await bindingControl(db, hostId, {
       operation: "applyProjectBinding",
       arguments: [grant.projectId, grant.revision.toString()],
     });
     const [update] = control.arguments;
-    if (update.kind === "install")
-      return grant.generation === lease.generation ? update : null;
+    if (update.kind === "install") {
+      const lease = await readActiveDeliveryLease(db, hostId);
+      if (!lease) {
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "The execution host is momentarily disconnected. Retry shortly.",
+          { details: { reason: "host_channel_unavailable" } },
+        );
+      }
+      if (grant.generation <= lease.generation)
+        return grant.generation === lease.generation ? update : null;
+    }
   }
   return bindingRequired();
 }

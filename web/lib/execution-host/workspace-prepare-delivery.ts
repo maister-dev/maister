@@ -39,6 +39,7 @@ import {
   claimDelivering,
   markAccepted,
   markFailed,
+  markFenced,
 } from "./commands";
 import {
   holdOutboundCommandForReceipt,
@@ -61,7 +62,7 @@ import {
 } from "./workspace-prepare-schema";
 import { z } from "zod";
 
-import { executionCommands } from "@/lib/db/schema";
+import { executionCommands, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { takeSchedulerLock } from "@/lib/scheduler";
 
@@ -446,15 +447,50 @@ export async function recoverWorkspacePreparation(
         details: { reason: "workspace_protocol_unsupported" },
       },
     );
-  const deliver = async (): Promise<void> => {
+  const deliver = async (
+    current: ExecutionCommand,
+    unsentBeforeClaim: boolean,
+  ): Promise<void> => {
     if (
       !(await admitsCommandEffect(
         db,
-        command,
-        await readCommandAssignment(db, command),
+        current,
+        await readCommandAssignment(db, current),
       ))
-    )
-      throw workspaceAssignmentFenced(command.id);
+    ) {
+      const fenced = workspaceAssignmentFenced(current.id);
+      if (unsentBeforeClaim) {
+        await db.transaction(async (tx) => {
+          const transitioned = await markFenced(
+            tx,
+            current.id,
+            current.attempts,
+            {
+              code: fenced.code,
+              message: fenced.message,
+              details: { ...fenced.details, transport: "not_sent" },
+            },
+            { now: at, transportState: "not_sent" },
+          );
+          if (
+            transitioned.changed &&
+            (current.kind === "workspace.checkpoint" ||
+              current.kind === "workspace.restore")
+          ) {
+            await tx
+              .update(workspaces)
+              .set({ gitRecoveryClaim: null })
+              .where(
+                and(
+                  eq(workspaces.runId, current.runId),
+                  sql`${workspaces.gitRecoveryClaim}->>'commandId' = ${current.id}`,
+                ),
+              );
+          }
+        });
+      }
+      throw fenced;
+    }
     if (command.kind === "workspace.prepare")
       return transport.sendWorkspacePreparation!(
         retainedWorkspacePrepareRequest(command, host.hostKey),
@@ -561,7 +597,7 @@ export async function recoverWorkspacePreparation(
       command.payload.recovery === undefined
     )
       await assertWorkspaceRunAuthority(db, command.runId);
-    await deliver();
+    await deliver(command, false);
     if (command.state === "delivering")
       await markAccepted(db, command.id, command.attempts, { now: at });
 
@@ -591,6 +627,7 @@ export async function recoverWorkspacePreparation(
       );
     return false;
   }
+  const unsentBeforeClaim = wasProvenUnsent(command);
   let delivery = command;
   if (command.state === "queued") {
     const claim = await claimDelivering(db, command.id, command.attempts, {
@@ -609,7 +646,7 @@ export async function recoverWorkspacePreparation(
         attempts: command.attempts + 1,
         nextAttemptAt: retryAt,
         // The previous refusal proves nothing about this new attempt after a worker crash.
-        ...(host.kind === "outbound" && wasProvenUnsent(command)
+        ...(host.kind === "outbound" && unsentBeforeClaim
           ? { transportState: "dispatching" as const, lastError: null, deliveringSince: at }
           : {}),
       },
@@ -619,7 +656,7 @@ export async function recoverWorkspacePreparation(
     delivery = retry.row;
   }
   try {
-    await deliver();
+    await deliver(delivery, unsentBeforeClaim);
   } catch (error) {
     if (error instanceof MaisterError && error.details?.reason === "effect_unconfirmed") {
       await holdOutboundCommandForReceipt(db, delivery, at);

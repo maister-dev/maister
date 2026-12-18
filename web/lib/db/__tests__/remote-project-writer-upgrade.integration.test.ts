@@ -813,3 +813,164 @@ it("enforces workspace Git recovery invariants and exempts claimed recovery roll
     ),
   ).resolves.toMatchObject({ rowCount: 1 });
 });
+
+it("settles expired/rejected dependency_setup via production writers and detaches expired cancelled config ops under 0525", async () => {
+  const { pool, db } = fixture;
+  const { claimProjectOperation, recordProjectReply } = await import(
+    "@/lib/execution-host/project-operations"
+  );
+  const { compactConfigReceipts } = await import(
+    "@/lib/execution-host/project-config-authority"
+  );
+  const {
+    setupMaterialKey,
+    setupOperationDigest,
+    setupResourceKey,
+  } = await import("../../../../runtime/execution-host-project-operation");
+
+  const makeValidSetupPayload = (opId: string, memberRef: string, deadline: Date) => {
+    const physicalKey = setupResourceKey(projectId, memberRef);
+    const base = {
+      operationId: opId,
+      hostId,
+      storeId: "store",
+      projectId,
+      authorityDigest: digest,
+      deadline: deadline.toISOString(),
+      grantRevision: "1",
+      sourceRevision: "0",
+      installGeneration: 1,
+      trustRevision: 1,
+      scriptDigest: digest,
+      physicalKey,
+      packageId: "pkg-a",
+      memberId: "mem-a",
+      memberRef,
+      runnerDigest: digest,
+      projection: { objectId: opId, byteLength: 16, sha256: digest },
+    };
+    const materialKey = setupMaterialKey(base);
+    const requestDigest = setupOperationDigest({ ...base, materialKey });
+    return { ...base, materialKey, requestDigest };
+  };
+
+  // 1. Expired queued dependency_setup settled by claimProjectOperation()
+  const expiredSetupOpId = randomUUID();
+  const expiredDeadline = new Date(Date.now() + 30);
+  const expiredPayload = makeValidSetupPayload(expiredSetupOpId, "mem-expired", expiredDeadline);
+  await pool.query(
+    `INSERT INTO project_host_operations
+      (id,project_id,scoped_key,purpose,service_owner_ref,execution_host_id,host_store_id,
+       grant_revision,source_revision,checkout_generation,request_digest,request_payload,state,
+       max_attempts,next_attempt_at,deadline_at)
+     VALUES ($1::uuid,$2,$1::text,'dependency_setup','worker',$3,'store',1,0,1,$4,$5::jsonb,'queued',3,now(),$6)`,
+    [
+      expiredSetupOpId,
+      projectId,
+      hostId,
+      expiredPayload.requestDigest,
+      JSON.stringify(expiredPayload),
+      expiredDeadline,
+    ],
+  );
+  await pool.query(
+    `INSERT INTO project_dependency_setup_receipts
+      (material_key,physical_key,execution_host_id,host_store_id,host_operation_id,install_generation,
+       script_digest,content_witness,status,claim_token)
+     VALUES ($1,$2,$3,'store',$4,1,$5,$5,'running','lease-expired')`,
+    [expiredPayload.materialKey, expiredPayload.physicalKey, hostId, expiredSetupOpId, digest],
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const claimedExpired = await claimProjectOperation(db, expiredSetupOpId);
+  expect(claimedExpired).toBeNull();
+  const { rows: [expiredReceipt] } = await pool.query<{ status: string }>(
+    "SELECT status FROM project_dependency_setup_receipts WHERE host_operation_id=$1",
+    [expiredSetupOpId],
+  );
+  expect(expiredReceipt.status).toBe("failed");
+
+  // 2. Host-rejected dependency_setup settled by recordProjectReply()
+  const rejectedSetupOpId = randomUUID();
+  const rejectedDeadline = new Date(Date.now() + 300_000);
+  const rejectedPayload = makeValidSetupPayload(rejectedSetupOpId, "mem-rejected", rejectedDeadline);
+  await pool.query(
+    `INSERT INTO project_host_operations
+      (id,project_id,scoped_key,purpose,service_owner_ref,execution_host_id,host_store_id,
+       grant_revision,source_revision,checkout_generation,request_digest,request_payload,state,
+       max_attempts,next_attempt_at,deadline_at)
+     VALUES ($1::uuid,$2,$1::text,'dependency_setup','worker',$3,'store',1,0,1,$4,$5::jsonb,'queued',3,now(),$6)`,
+    [
+      rejectedSetupOpId,
+      projectId,
+      hostId,
+      rejectedPayload.requestDigest,
+      JSON.stringify(rejectedPayload),
+      rejectedDeadline,
+    ],
+  );
+  await pool.query(
+    `INSERT INTO project_dependency_setup_receipts
+      (material_key,physical_key,execution_host_id,host_store_id,host_operation_id,install_generation,
+       script_digest,content_witness,status,claim_token)
+     VALUES ($1,$2,$3,'store',$4,1,$5,$5,'running','lease-rejected')`,
+    [rejectedPayload.materialKey, rejectedPayload.physicalKey, hostId, rejectedSetupOpId, digest],
+  );
+  const rejectedRelay = await claimProjectOperation(db, rejectedSetupOpId);
+  expect(rejectedRelay).not.toBeNull();
+  await recordProjectReply(db, rejectedRelay!, {
+    status: 202,
+    body: {
+      operationId: rejectedSetupOpId,
+      hostId,
+      storeId: "store",
+      requestDigest: rejectedPayload.requestDigest,
+      phase: "rejected",
+      error: {
+        code: "EXECUTOR_UNAVAILABLE",
+        status: 503,
+        reason: "effect_unconfirmed",
+      },
+    },
+  });
+  const { rows: [rejectedReceipt] } = await pool.query<{ status: string }>(
+    "SELECT status FROM project_dependency_setup_receipts WHERE host_operation_id=$1",
+    [rejectedSetupOpId],
+  );
+  expect(rejectedReceipt.status).toBe("failed");
+
+  // 3. Expired cancelled config_commit detached by compactConfigReceipts() and pruned under 0525
+  const cancelledCfgOpId = randomUUID();
+  const cfgIntentId = randomUUID();
+  await pool.query(
+    `INSERT INTO project_config_persist_operations
+      (id,project_id,actor_user_id,repository_key,state,snapshot,snapshot_digest,expires_at,
+       execution_host_id,host_store_id,cleanup_state)
+     VALUES ($1,$2,$3,'repo:remote','previewed','{}'::jsonb,$4,now()-interval '1 minute',$5,'store','pending')`,
+    [cfgIntentId, projectId, actorId, digest, hostId],
+  );
+  await pool.query(
+    `INSERT INTO project_host_operations
+      (id,project_id,scoped_key,purpose,service_owner_ref,execution_host_id,host_store_id,
+       actor_user_id,grant_revision,source_revision,checkout_generation,request_digest,request_payload,state,
+       max_attempts,next_attempt_at,deadline_at)
+     VALUES ($1::uuid,$2,$3,'config_commit',NULL,$4,'store',$5,1,0,1,$6,'{}'::jsonb,'queued',3,now(),now()+interval '30 milliseconds')`,
+    [cancelledCfgOpId, projectId, cfgIntentId, hostId, actorId, digest],
+  );
+  await pool.query(
+    `UPDATE project_config_persist_operations
+       SET state='preparing', accepted_at=now(), checkout_generation=1, host_operation_id=$2
+     WHERE id=$1`,
+    [cfgIntentId, cancelledCfgOpId],
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(await claimProjectOperation(db, cancelledCfgOpId)).toBeNull();
+  await compactConfigReceipts(db);
+  const { rows: [detachedCfg] } = await pool.query<{ host_operation_id: string | null; cleanup_state: string }>(
+    "SELECT host_operation_id, cleanup_state FROM project_config_persist_operations WHERE id=$1",
+    [cfgIntentId],
+  );
+  expect(detachedCfg).toEqual({ host_operation_id: null, cleanup_state: "complete" });
+  await expect(
+    pool.query("DELETE FROM project_host_operations WHERE id=$1", [cancelledCfgOpId]),
+  ).resolves.toMatchObject({ rowCount: 1 });
+});

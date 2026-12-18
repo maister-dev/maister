@@ -340,6 +340,25 @@ export async function prepareHostGateChat(db: Db, turn: Turn): Promise<void> {
   });
 }
 
+function isReleasableBaselineFailure(
+  command: ExecutionCommand | null | undefined,
+  recovery: { checkpointId: string; expectedTree: string },
+): boolean {
+  if (!command) return false;
+  if (
+    (command.state === "failed" || command.state === "fenced") &&
+    command.transportState !== "reconciliation_required"
+  ) {
+    return true;
+  }
+  return (
+    command.state === "succeeded" &&
+    (command.result?.checkpointId !== recovery.checkpointId ||
+      command.result?.tree !== recovery.expectedTree ||
+      command.result?.generation !== command.payload.generation)
+  );
+}
+
 /** Retry a lost baseline reply before deciding whether a model process could have started. */
 export async function rollbackHostGateChat(db: Db, turn: Turn) {
   const [workspace] = await db
@@ -349,11 +368,11 @@ export async function rollbackHostGateChat(db: Db, turn: Turn) {
   if (workspace?.claim?.recovery.action === "gate_chat_baseline") {
     const command = await getCommand(db, workspace.claim.commandId);
     if (workspace.claim.turnId !== turn.turnId || !command) staleRecovery();
-    const settledBaselineMismatch =
-      command.state === "succeeded" &&
-      (command.result?.checkpointId !== workspace.claim.recovery.checkpointId ||
-        command.result?.tree !== workspace.claim.recovery.expectedTree);
-    if (command.state !== "failed" && !settledBaselineMismatch)
+    if (
+      command.state !== "failed" &&
+      command.state !== "fenced" &&
+      !isReleasableBaselineFailure(command, workspace.claim.recovery)
+    )
       await prepareHostGateChat(db, turn);
     return { reverted: false };
   }
@@ -394,16 +413,13 @@ export async function releaseGateChatRollback(
   const command = await getCommand(tx, claim.commandId);
   const refusedBaseline =
     claim.recovery.action === "gate_chat_baseline" &&
-    ((command?.state === "failed" &&
-      command.transportState !== "reconciliation_required") ||
-      (command?.state === "succeeded" &&
-        (command.result?.checkpointId !== claim.recovery.checkpointId ||
-          command.result?.tree !== claim.recovery.expectedTree)));
+    isReleasableBaselineFailure(command, claim.recovery);
   const restored =
     claim.recovery.action === "gate_chat_rollback" &&
     command?.state === "succeeded" &&
     command.result?.tree === claim.recovery.expectedTree &&
-    command.result?.checkpointId === claim.recovery.checkpointId;
+    command.result?.checkpointId === claim.recovery.checkpointId &&
+    command.result?.generation === command.payload.generation;
   if (!refusedBaseline && !restored) staleRecovery();
   await tx
     .update(workspaces)

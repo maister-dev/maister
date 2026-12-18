@@ -10,12 +10,19 @@ BEGIN
     OR (OLD.settled_operation_digest IS NOT NULL AND NEW.settled_operation_digest IS DISTINCT FROM OLD.settled_operation_digest)
     OR (OLD.host_operation_id IS NOT NULL AND NEW.host_operation_id IS DISTINCT FROM OLD.host_operation_id AND
         (NEW.host_operation_id IS NOT NULL OR NOT EXISTS (
-          SELECT FROM project_host_operations op WHERE op.id=OLD.host_operation_id AND op.applied_at IS NOT NULL
-            AND op.retired_at IS NOT NULL AND op.receipt_digest IS NOT NULL AND NEW.cleanup_state='complete'
+          SELECT FROM project_host_operations op WHERE op.id=OLD.host_operation_id
+            AND NEW.cleanup_state='complete'
             AND NEW.expires_at<=clock_timestamp()
-            AND NEW.settled_operation_digest=task_launch_admission_digest(jsonb_build_object(
-              'operationId',op.id,'projectId',op.project_id,'hostId',op.execution_host_id,'storeId',op.host_store_id,
-              'purpose',op.purpose,'generation',op.checkout_generation,'request',op.request_digest,'outcome',op.receipt_digest))
+            AND (
+              (op.applied_at IS NOT NULL AND op.retired_at IS NOT NULL AND op.receipt_digest IS NOT NULL
+                AND NEW.settled_operation_digest=task_launch_admission_digest(jsonb_build_object(
+                  'operationId',op.id,'projectId',op.project_id,'hostId',op.execution_host_id,'storeId',op.host_store_id,
+                  'purpose',op.purpose,'generation',op.checkout_generation,'request',op.request_digest,'outcome',op.receipt_digest)))
+              OR (op.state='cancelled' AND op.deadline_at<=clock_timestamp()
+                AND NEW.settled_operation_digest=task_launch_admission_digest(jsonb_build_object(
+                  'operationId',op.id,'projectId',op.project_id,'hostId',op.execution_host_id,'storeId',op.host_store_id,
+                  'purpose',op.purpose,'generation',op.checkout_generation,'request',op.request_digest,'outcome','cancelled')))
+            )
             FOR SHARE))) THEN
     RAISE EXCEPTION 'project configuration target and receipts are immutable' USING ERRCODE='23514';
   END IF;

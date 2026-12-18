@@ -119,9 +119,6 @@ async function deferDelivery(
       : unsent
         ? "queued"
         : "reconciliation_required";
-    if (state === "failed" && row.purpose === "dependency_setup") {
-      await settleDependencySetup(tx, row, "failed", now);
-    }
     await tx
       .update(ops)
       .set({
@@ -139,6 +136,9 @@ async function deferDelivery(
         nextAttemptAt: new Date(now.getTime() + 5000),
       })
       .where(eq(ops.id, id));
+    if (state === "failed" && row.purpose === "dependency_setup") {
+      await settleDependencySetup(tx, row, "failed", now);
+    }
   });
 }
 

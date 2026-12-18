@@ -502,9 +502,28 @@ export async function deliverCommand<TResult>(
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
 
-      // Losing authority blocks a resend, but cannot disprove earlier acceptance.
-      if (claimed.row && isMaisterError(err) && isFencedError(err) && err.details?.transport === "not_sent" &&
-          requiresOrdinaryReceipt(claimed.row)) {
+      // Losing authority or hitting a pre-send/non-host refusal blocks a resend,
+      // but cannot disprove earlier acceptance when an ordinary receipt is required.
+      const isHostRefusal =
+        isMaisterError(err) && typeof err.details?.httpStatus === "number";
+      const isControlFlowDeferral =
+        err instanceof SessionInventoryPending ||
+        (kind === "session.steer" &&
+          isMaisterError(err) &&
+          err.details?.reason === "native_steer_reconciliation_required");
+      const isUploadInterruption =
+        kind === "runtime_object.upload" &&
+        isMaisterError(err) &&
+        (err.details?.reason === "runtime_object_upload_interrupted" ||
+          err.details?.reason === "command_in_progress");
+      if (
+        claimed.row &&
+        requiresOrdinaryReceipt(claimed.row) &&
+        !isHostRefusal &&
+        !isUnknownOutcome(err) &&
+        !isUploadInterruption &&
+        !isControlFlowDeferral
+      ) {
         await holdOutboundCommandForReceipt(opts.db, claimed.row, now());
         throw new MaisterError("EXECUTOR_UNAVAILABLE", "The previous command still needs its original receipt", {
           cause: err,
@@ -737,6 +756,11 @@ export async function deliverCommand<TResult>(
               state: "queued",
               deliveringSince: null,
               lastError: errorRecord(err),
+              transportState:
+                claimed.row?.transportState === "reconciliation_required" ||
+                attempts >= opts.command.maxAttempts
+                  ? "reconciliation_required"
+                  : "unknown",
               nextAttemptAt: new Date(
                 now().getTime() +
                   Math.min(

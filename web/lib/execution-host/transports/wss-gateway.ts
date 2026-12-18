@@ -100,6 +100,7 @@ import {
 import {
   readLedgerControl,
   readLedgerCommand,
+  readLedgerCommandIdentity,
   renderLedgerControl,
 } from "./ledger-control";
 import {
@@ -719,13 +720,28 @@ export function createExecutionHostWssGateway(
     hostId: string,
     request: ExecutionHostLedgerRelay,
   ) {
-    const witness = await readLedgerCommand(db, hostId, request);
+    const identity = await readLedgerCommandIdentity(db, hostId, request);
+    const recovered = requiresOrdinaryReceipt(identity.owner.command)
+      ? await recoverLedgerReply(hostId, request, identity)
+      : undefined;
+    let witness = identity;
+    let control: ExecutionHostControl;
+    let result: ExecutionHostReadResult;
 
-    const control = renderLedgerControl(request, witness);
+    if (recovered) {
+      control = renderLedgerControl(request, identity);
+      result = recovered;
+    } else {
+      witness = await readLedgerCommand(db, hostId, request);
+      control = renderLedgerControl(request, witness);
+      result = await deliverLedgerCommand(
+        hostId,
+        request,
+        witness.owner.command,
+        control,
+      );
+    }
     const { target } = witness;
-    const result =
-      (await recoverLedgerReply(hostId, request, witness)) ??
-      (await deliverLedgerCommand(hostId, request, witness.owner.command, control));
 
     if (request.operation === "deleteSession" && result.status === 404)
       return { result, target };
@@ -1444,37 +1460,36 @@ export function createExecutionHostWssGateway(
       operation: "uploadRuntimeObject",
       arguments: [commandId],
     } satisfies ExecutionHostLedgerRelay;
-    const witness = await readLedgerCommand(db, hostId, upload);
-    const lease = await readActiveDeliveryLease(db, hostId);
-
-    if (!lease || !lease.effectiveOperations.includes("uploadRuntimeObject"))
-      throw unavailable(
-        "execution_host_operation_unavailable",
-        "The Web socket owner cannot upload this runtime object",
-      );
-    const supportsMultiWindow = lease.effectiveOperations.includes(
-      MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
-    );
-    const declaredSize = witness.owner.command.payload.sizeBytes;
-    const declaredGen = witness.owner.command.payload.generation;
-    const declaredSha = witness.owner.command.payload.sha256;
+    const identity = await readLedgerCommandIdentity(db, hostId, upload);
+    const recovered = requiresOrdinaryReceipt(identity.owner.command)
+      ? await (async () => {
+          try {
+            return await recoverLedgerReply(hostId, upload, identity);
+          } catch (error) {
+            if (
+              error instanceof MaisterError &&
+              (error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN ||
+                error.details?.reason === "runtime_object_integrity_mismatch" ||
+                error.details?.reason === "runtime_object_upload_interrupted")
+            )
+              throw error;
+            throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
+          }
+        })()
+      : undefined;
 
     let target: string;
     let generation: number;
     let sizeBytes: number;
     let sha256: string;
-    let singleWindowBytes: Uint8Array | undefined = bytes;
+    let result: ExecutionHostReadResult;
 
-    if (bytes !== undefined) {
-      ({ target, generation, sizeBytes, sha256 } = checkedUpload(
-        witness,
-        bytes,
-        { multiWindowV2: supportsMultiWindow },
-      ));
-    } else {
+    if (recovered) {
+      const declaredSize = identity.owner.command.payload.sizeBytes;
+      const declaredGen = identity.owner.command.payload.generation;
+      const declaredSha = identity.owner.command.payload.sha256;
       if (
-        !readWindow ||
-        !witness.target ||
+        !identity.target ||
         typeof declaredGen !== "number" ||
         !Number.isSafeInteger(declaredGen) ||
         declaredGen < 1 ||
@@ -1489,97 +1504,156 @@ export function createExecutionHostWssGateway(
           { details: { reason: "runtime_object_integrity_mismatch" } },
         );
       }
-      const maxBytes = supportsMultiWindow
-        ? MAX_LOGICAL_OBJECT_BYTES
-        : MAX_OBJECT_RESPONSE_BYTES;
-
-      if (declaredSize > maxBytes) {
-        throw new MaisterError(
-          "PRECONDITION",
-          "Runtime object upload exceeds the transfer window",
-          { details: { reason: "runtime_object_too_large" } },
-        );
-      }
-      target = witness.target;
+      target = identity.target;
       generation = declaredGen;
       sizeBytes = declaredSize;
       sha256 = declaredSha;
-    }
-
-    const useMultiWindow =
-      supportsMultiWindow &&
-      (sizeBytes > MAX_OBJECT_RESPONSE_BYTES || sizeBytes === 0);
-    const baseReadWindow =
-      readWindow ??
-      (async (offset: number, length: number) =>
-        bytes!.subarray(offset, offset + length));
-    let preSendReadError: MaisterError | null = null;
-    const source: MultiWindowUploadSource = {
-      totalLength: sizeBytes,
-      objectSha256: sha256,
-      generation,
-      assignmentId: witness.owner.command.executionAssignmentId,
-      commandAttempts: witness.owner.command.attempts,
-      readWindow: async (offset, length) => {
-        if (offset > 0) {
-          await assertUploadWitnessCurrent(hostId, upload, witness);
-        }
-        try {
-          return await baseReadWindow(offset, length);
-        } catch (error) {
-          if (offset === 0 && error instanceof MaisterError) {
-            preSendReadError = error;
-          }
-          throw error;
-        }
-      },
-    };
-    const runUploadTransport = async <T>(
-      step: () => Promise<T>,
-    ): Promise<T> => {
-      try {
-        return await step();
-      } catch (error) {
-        if (
-          error instanceof MaisterError &&
-          (error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN ||
-            error.details?.reason === "runtime_object_integrity_mismatch" ||
-            error.details?.reason === "runtime_object_upload_interrupted" ||
-            error === preSendReadError)
-        )
-          throw error;
-        throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
-      }
-    };
-    const retained = await runUploadTransport(() =>
-      recoverLedgerReply(hostId, upload, witness),
-    );
-    let result: ExecutionHostReadResult;
-
-    if (retained) result = retained;
-    else if (useMultiWindow) {
-      result = await runUploadTransport(() =>
-        relay.requestMultiWindowUpload(hostId, lease, upload, source),
-      );
+      result = recovered;
     } else {
-      if (singleWindowBytes === undefined) {
-        singleWindowBytes = await readWindow!(0, sizeBytes);
-        checkedUpload(witness, singleWindowBytes, {
-          multiWindowV2: supportsMultiWindow,
-        });
+      const witness = await readLedgerCommand(db, hostId, upload);
+      const lease = await readActiveDeliveryLease(db, hostId);
+
+      if (!lease || !lease.effectiveOperations.includes("uploadRuntimeObject")) {
+        if (requiresOrdinaryReceipt(witness.owner.command))
+          throw unknownCommandOutcome(
+            "uploadRuntimeObject",
+            "runtime_object_upload_interrupted",
+          );
+        const refusal = new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "The Web socket owner cannot upload this runtime object",
+          {
+            details: {
+              reason: !lease
+                ? "execution_host_lease_unavailable"
+                : "execution_host_operation_unavailable",
+              transport: "not_sent",
+            },
+          },
+        );
+        await recordOutboundPreflightRefusal(db, witness.owner.command, refusal);
+        throw refusal;
       }
-      const uploadBytes = singleWindowBytes;
-      result = await runUploadTransport(() =>
-        relay.requestObjectUpload(hostId, lease, upload, sha256, uploadBytes),
+      const supportsMultiWindow = lease.effectiveOperations.includes(
+        MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+      );
+      const declaredSize = witness.owner.command.payload.sizeBytes;
+      const declaredGen = witness.owner.command.payload.generation;
+      const declaredSha = witness.owner.command.payload.sha256;
+
+      let singleWindowBytes: Uint8Array | undefined = bytes;
+
+      if (bytes !== undefined) {
+        ({ target, generation, sizeBytes, sha256 } = checkedUpload(
+          witness,
+          bytes,
+          { multiWindowV2: supportsMultiWindow },
+        ));
+      } else {
+        if (
+          !readWindow ||
+          !witness.target ||
+          typeof declaredGen !== "number" ||
+          !Number.isSafeInteger(declaredGen) ||
+          declaredGen < 1 ||
+          typeof declaredSize !== "number" ||
+          !Number.isSafeInteger(declaredSize) ||
+          declaredSize < 0 ||
+          typeof declaredSha !== "string"
+        ) {
+          throw new MaisterError(
+            "CONFLICT",
+            "Runtime object upload differs from its committed declaration",
+            { details: { reason: "runtime_object_integrity_mismatch" } },
+          );
+        }
+        const maxBytes = supportsMultiWindow
+          ? MAX_LOGICAL_OBJECT_BYTES
+          : MAX_OBJECT_RESPONSE_BYTES;
+
+        if (declaredSize > maxBytes) {
+          throw new MaisterError(
+            "PRECONDITION",
+            "Runtime object upload exceeds the transfer window",
+            { details: { reason: "runtime_object_too_large" } },
+          );
+        }
+        target = witness.target;
+        generation = declaredGen;
+        sizeBytes = declaredSize;
+        sha256 = declaredSha;
+      }
+
+      const useMultiWindow =
+        supportsMultiWindow &&
+        (sizeBytes > MAX_OBJECT_RESPONSE_BYTES || sizeBytes === 0);
+      const baseReadWindow =
+        readWindow ??
+        (async (offset: number, length: number) =>
+          bytes!.subarray(offset, offset + length));
+      let preSendReadError: MaisterError | null = null;
+      const source: MultiWindowUploadSource = {
+        totalLength: sizeBytes,
+        objectSha256: sha256,
+        generation,
+        assignmentId: witness.owner.command.executionAssignmentId,
+        commandAttempts: witness.owner.command.attempts,
+        readWindow: async (offset, length) => {
+          if (offset > 0) {
+            await assertUploadWitnessCurrent(hostId, upload, witness);
+          }
+          try {
+            return await baseReadWindow(offset, length);
+          } catch (error) {
+            if (offset === 0 && error instanceof MaisterError) {
+              preSendReadError = error;
+            }
+            throw error;
+          }
+        },
+      };
+      const runUploadTransport = async <T>(
+        step: () => Promise<T>,
+      ): Promise<T> => {
+        try {
+          return await step();
+        } catch (error) {
+          if (
+            error instanceof MaisterError &&
+            (error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN ||
+              error.details?.reason === "runtime_object_integrity_mismatch" ||
+              error.details?.reason === "runtime_object_upload_interrupted" ||
+              error === preSendReadError)
+          )
+            throw error;
+          throw unknownCommandOutcome("uploadRuntimeObject", "network", error);
+        }
+      };
+
+      if (useMultiWindow) {
+        result = await runUploadTransport(() =>
+          relay.requestMultiWindowUpload(hostId, lease, upload, source),
+        );
+      } else {
+        if (singleWindowBytes === undefined) {
+          singleWindowBytes = await readWindow!(0, sizeBytes);
+          checkedUpload(witness, singleWindowBytes, {
+            multiWindowV2: supportsMultiWindow,
+          });
+        }
+        const uploadBytes = singleWindowBytes;
+        result = await runUploadTransport(() =>
+          relay.requestObjectUpload(hostId, lease, upload, sha256, uploadBytes),
+        );
+      }
+      await handleLedgerFaultReply(
+        result,
+        lease.effectiveOperations,
+        "uploadRuntimeObject",
+        commandId,
+        witness.owner.command,
       );
     }
-    await handleLedgerFaultReply(
-      result,
-      lease.effectiveOperations,
-      "uploadRuntimeObject",
-      commandId,
-      witness.owner.command,
-    );
     if (result.status >= 400) {
       const error = supervisorErrorToMaister(
         result.status,

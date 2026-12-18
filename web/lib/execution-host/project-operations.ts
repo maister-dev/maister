@@ -392,15 +392,7 @@ export async function claimProjectOperation(
     // Unknown delivery still goes through lookup on the original store.
     const send = row.state === "queued";
     if (send && (row.deadlineAt <= now || row.attempts >= row.maxAttempts)) {
-      if (row.purpose === "dependency_setup")
-        await settleDependencySetup(tx, row, "failed", now);
-      await rejectConfig(tx, row, now);
-      if (row.registrationIntentId)
-        await failInspection(tx, row, {
-          errorCode: "EXECUTOR_UNAVAILABLE",
-          errorReason: "source_unavailable",
-        });
-      await tx
+      const [cancelled] = await tx
         .update(ops)
         .set({
           state: "cancelled",
@@ -408,7 +400,17 @@ export async function claimProjectOperation(
           errorReason: "project_operation_expired",
           updatedAt: now,
         })
-        .where(eq(ops.id, id));
+        .where(eq(ops.id, id))
+        .returning();
+      const settledRow = cancelled ?? { ...row, state: "cancelled" as const };
+      if (settledRow.purpose === "dependency_setup")
+        await settleDependencySetup(tx, settledRow, "failed", now);
+      await rejectConfig(tx, settledRow, now);
+      if (settledRow.registrationIntentId)
+        await failInspection(tx, settledRow, {
+          errorCode: "EXECUTOR_UNAVAILABLE",
+          errorReason: "source_unavailable",
+        });
       return null;
     }
     const claimToken = randomUUID();
@@ -735,14 +737,6 @@ export async function recordProjectReply(
       return;
     }
     if (receipt.phase === "retired") conflict();
-    if (receipt.phase === "rejected" && row.purpose === "dependency_setup")
-      await settleDependencySetup(tx, row, "failed", now);
-    if (receipt.phase === "rejected") await rejectConfig(tx, row, now);
-    if (receipt.phase === "rejected" && row.registrationIntentId)
-      await failInspection(tx, row, {
-        errorCode: receipt.error.code,
-        errorReason: receipt.error.reason,
-      });
     const terminal =
       receipt.phase === "completed" || receipt.phase === "rejected";
     const receiptDigest = projectReceiptDigest(receipt);
@@ -774,6 +768,14 @@ export async function recordProjectReply(
         nextAttemptAt: new Date(now.getTime() + (terminal ? 0 : 5000)),
       })
       .where(eq(ops.id, row.id));
+    if (receipt.phase === "rejected" && row.purpose === "dependency_setup")
+      await settleDependencySetup(tx, row, "failed", now);
+    if (receipt.phase === "rejected") await rejectConfig(tx, row, now);
+    if (receipt.phase === "rejected" && row.registrationIntentId)
+      await failInspection(tx, row, {
+        errorCode: receipt.error.code,
+        errorReason: receipt.error.reason,
+      });
     log.info(
       {
         purpose: row.purpose,

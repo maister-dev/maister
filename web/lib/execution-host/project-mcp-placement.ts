@@ -36,6 +36,13 @@ export async function projectMcpPlacement(db: Db, projectId: string) {
   const { project, runnerId } = await projectProbeSettings(db, projectId);
   const policy = await interactiveProjectPlacementPolicy(db, project);
   if (!policy) {
+    if (project.sourceKind === "remote") {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Remote projects require an approved execution host for MCP probes",
+        { details: { reason: "host_ineligible" } },
+      );
+    }
     const placement = await resolveTaskLaunchPlacement(db, project, undefined);
     return placement
       ? { hostId: placement.selection.effectiveExecutionHostId, runnerId: null }

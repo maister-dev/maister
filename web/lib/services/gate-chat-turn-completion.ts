@@ -233,6 +233,7 @@ export async function failGateChatTurn(args: {
         .select({
           id: executionCommands.id,
           state: executionCommands.state,
+          transportState: executionCommands.transportState,
           payload: executionCommands.payload,
           result: executionCommands.result,
         })
@@ -248,7 +249,15 @@ export async function failGateChatTurn(args: {
         // never admitted a model prompt; clear the stale claim instead of looping.
         mismatchedBaselineCommandId = claim.commandId;
         skipRollback = true;
-      } else if (args.skipBaselineRetry && command?.state === "failed") {
+      } else if (args.skipBaselineRetry && !verified) {
+        const releasableFailure =
+          (command?.state === "failed" || command?.state === "fenced") &&
+          command.transportState !== "reconciliation_required";
+        if (!releasableFailure) {
+          // Leave unsettled/reconciliation_required baseline claims preserved
+          // for async recovery without triggering a second 20s wait.
+          return;
+        }
         skipRollback = true;
       }
     } else if (args.skipBaselineRetry && !claim) {

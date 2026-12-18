@@ -32,7 +32,7 @@ describe("0525 remote project guard parity", () => {
       ),
     ];
 
-    expect(matches.length).toBe(15);
+    expect(matches.length).toBe(16);
     for (const match of matches) {
       const name = match[1];
       const canonical = readFileSync(join(CANONICAL_DIR, `${name}.sql`), "utf8");

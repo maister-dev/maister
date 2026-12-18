@@ -524,12 +524,20 @@ export async function failRetryable(
   if (!current) return { changed: false, row: null, exhausted: false };
 
   if (attempts >= current.maxAttempts) {
-    const failed = await markFailed(db, id, attempts, error, opts);
+    const failed = await markFailed(db, id, attempts, error, {
+      ...opts,
+      transportState: opts.transportState ?? "reconciliation_required",
+    });
 
     return { ...failed, exhausted: true };
   }
 
   const now = opts.now ?? new Date();
+  const transportState =
+    opts.transportState ??
+    (current.transportState === "reconciliation_required"
+      ? "reconciliation_required"
+      : "unknown");
   const result = await casTransition(
     db,
     id,
@@ -540,6 +548,7 @@ export async function failRetryable(
       nextAttemptAt: backoff.nextAttemptAt,
       deliveringSince: null,
       lastError: error,
+      transportState,
     },
     { ...opts, now },
   );

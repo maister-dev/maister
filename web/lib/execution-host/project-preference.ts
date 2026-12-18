@@ -136,7 +136,11 @@ function ineligibleHost(): MaisterError {
 /** Resolve the authorized project's configured identity without a readiness probe. */
 export async function resolveTaskLaunchPlacement(
   db: Db,
-  project: ProjectPreference & { id: string; executionHostAutoPlacement?: boolean },
+  project: ProjectPreference & {
+    id: string;
+    executionHostAutoPlacement?: boolean;
+    sourceKind?: typeof projects.$inferSelect.sourceKind;
+  },
   requested: string | undefined,
   sharedRootHostId?: string,
 ): Promise<TaskLaunchPlacement | null> {
@@ -148,6 +152,16 @@ export async function resolveTaskLaunchPlacement(
     throw new MaisterError("PRECONDITION", "A shared child must use its root workspace's supervisor", {
       details: { reason: "shared_root_host_conflict" },
     });
+  const sourceKind =
+    project.sourceKind ??
+    (
+      await db
+        .select({ sourceKind: projects.sourceKind })
+        .from(projects)
+        .where(eq(projects.id, project.id))
+        .limit(1)
+    )[0]?.sourceKind;
+  if (sourceKind === "remote") throw ineligibleHost();
   if (
     !configuredSelectedExecutionEndpoint() &&
     !project.defaultExecutionHostId &&
@@ -285,9 +299,15 @@ export function assertBoundTaskLaunchHost(
 }
 
 export function assertProjectExecutionHost(
-  project: Pick<typeof projects.$inferSelect, "id" | "defaultExecutionHostId">,
+  project: Pick<
+    typeof projects.$inferSelect,
+    "id" | "defaultExecutionHostId"
+  > & { sourceKind?: typeof projects.$inferSelect.sourceKind },
   host: ExecutionHost,
 ): void {
+  if (project.sourceKind === "remote" && host.kind === "local_direct") {
+    throw ineligibleHost();
+  }
   if (project.defaultExecutionHostId != null) {
     if (
       project.defaultExecutionHostId !== host.id ||
