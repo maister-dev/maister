@@ -489,9 +489,12 @@ describe("Group B review regressions", () => {
     const dbLoadingRemote = {
       select: vi.fn(() => ({
         from: () => ({
-          where: () => ({
-            limit: async () => [{ sourceKind: "remote" }],
-          }),
+          where: () => {
+            const rows = [{ sourceKind: "remote" }];
+            return Object.assign(Promise.resolve(rows), {
+              limit: async () => rows,
+            });
+          },
           leftJoin: () => ({
             where: () => ({
               for: async () => [
