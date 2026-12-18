@@ -2544,6 +2544,11 @@ paths:
               schema: { $ref: "#/components/schemas/ModelSuggestionsResponse" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: Project binding, runner revision, or approval conflict (`CONFLICT`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: |
             Invalid body, unsupported adapter/provider combination, or a raw
@@ -2554,8 +2559,10 @@ paths:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "503":
           description: |
-            Supervisor unreachable or returned 5xx (`EXECUTOR_UNAVAILABLE`). The
-            modal keeps the offline preset layer and a retry affordance.
+            Supervisor unreachable, returned 5xx (`EXECUTOR_UNAVAILABLE`), or
+            project-scoped runner readiness is unavailable or stale
+            (`PRECONDITION` mapped to 503). The modal keeps the offline preset
+            layer and a retry affordance.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -4105,6 +4112,9 @@ paths:
         registrationChanged hint when the state, revision or eligibility changes,
         or the reservation expires. Reload the authorized decision on receipt.
         Connections renew after 60 seconds. No preview or locator is streamed.
+        Kept inline in OpenAPI rather than a separate AsyncAPI channel because it
+        carries only a single unversioned invalidation hint with no replay cursor
+        or domain payload.
       parameters:
         - { name: intentId, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: state, in: query, required: true, schema: { type: string, enum: [pending_consent, inspecting] } }
@@ -4126,7 +4136,7 @@ paths:
       tags: [projects]
       summary: Register a project from a local checkout or a reviewed remote source
       description: |
-        Admin-only (`requireGlobalRole("admin")`). Remote mode requires same-origin confirmation of a reviewed intent. It is enabled only for isolated qualification until Gate 5. An exact replay returns the same project and current binding state. A changed request conflicts. The remote path never accepts a local directory or a token. See [the registration contract](remote-project-execution.schema.yaml#/definitions/Register).
+        Admin-only (`requireGlobalRole("admin")`). Remote mode requires same-origin confirmation of a reviewed intent. An exact replay returns the same project and current binding state. A changed request conflicts. The remote path never accepts a local directory or a token. See [the registration contract](remote-project-execution.schema.yaml#/definitions/Register).
 
         The local path resolves the project
         source via `resolveProjectSource` (ADR-025) across **three onboarding
@@ -4754,8 +4764,28 @@ paths:
         - { name: operationId, in: query, schema: { type: string, format: uuid } }
       responses:
         "200": { description: Private source selection or verified operation result }
-        "403": { description: Project settings access is required }
-        "409": { description: Source or checkout authority changed }
+        "400":
+          description: Malformed query parameters (`CONFIG` / `PRECONDITION`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: Project or operation is not visible to the caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "409":
+          description: Source or checkout authority changed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: Selected execution host or source is unavailable (`EXECUTOR_UNAVAILABLE`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
     post:
       operationId: submitManagedProjectRemote
       summary: Acquire or inspect a checkout or confirm a reviewed Git operation
@@ -4766,36 +4796,131 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [hostId, decisionId, grantRevision, sourceRevision, branch, checkoutGeneration, change]
-              properties:
-                hostId: { type: string }
-                decisionId: { type: string, format: uuid }
-                reviewId: { type: string, format: uuid }
-                grantRevision: { type: string }
-                sourceRevision: { type: string }
-                branch: { type: string }
-                checkoutGeneration: { type: integer, minimum: 0 }
-                change:
-                  type: object
+              oneOf:
+                - type: object
                   additionalProperties: false
-                  required: [action, expectedHead]
+                  required: [hostId, decisionId, grantRevision, sourceRevision, branch, checkoutGeneration, change]
                   properties:
-                    action: { type: string, enum: [acquire, inspect, add, replace, remove, fetch, upstream, pull, push] }
-                    remoteId: { type: string }
-                    snapshot: { type: string, pattern: '^[a-f0-9]{64}$' }
-                    locator: { type: string }
-                    upstream: { type: string }
-                    expectedHead: { type: string, nullable: true }
+                    hostId: { type: string, minLength: 1, maxLength: 128 }
+                    decisionId: { type: string, format: uuid }
+                    grantRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                    sourceRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                    branch: { type: string, minLength: 1, maxLength: 256 }
+                    checkoutGeneration: { type: integer, minimum: 0 }
+                    change:
+                      type: object
+                      additionalProperties: false
+                      required: [action, expectedHead]
+                      properties:
+                        action: { type: string, enum: [acquire] }
+                        expectedHead: { type: string, pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$' }
+                - type: object
+                  additionalProperties: false
+                  required: [hostId, decisionId, grantRevision, sourceRevision, branch, checkoutGeneration, change]
+                  properties:
+                    hostId: { type: string, minLength: 1, maxLength: 128 }
+                    decisionId: { type: string, format: uuid }
+                    grantRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                    sourceRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                    branch: { type: string, minLength: 1, maxLength: 256 }
+                    checkoutGeneration: { type: integer, minimum: 1 }
+                    change:
+                      type: object
+                      additionalProperties: false
+                      required: [action, remoteId, expectedHead]
+                      properties:
+                        action: { type: string, enum: [inspect] }
+                        remoteId: { type: string, minLength: 1 }
+                        expectedHead: { type: string, pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$' }
+                - type: object
+                  additionalProperties: false
+                  required: [hostId, decisionId, reviewId, grantRevision, sourceRevision, branch, checkoutGeneration, change]
+                  properties:
+                    hostId: { type: string, minLength: 1, maxLength: 128 }
+                    decisionId: { type: string, format: uuid }
+                    reviewId: { type: string, format: uuid }
+                    grantRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                    sourceRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                    branch: { type: string, minLength: 1, maxLength: 256 }
+                    checkoutGeneration: { type: integer, minimum: 1 }
+                    change:
+                      oneOf:
+                        - type: object
+                          additionalProperties: false
+                          required: [action, remoteId, snapshot, expectedHead, locator]
+                          properties:
+                            action: { type: string, enum: [replace] }
+                            remoteId: { type: string, minLength: 1 }
+                            snapshot: { type: string, pattern: '^[a-f0-9]{64}$' }
+                            expectedHead: { type: string, pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$' }
+                            locator: { type: string, minLength: 1, maxLength: 4096 }
+                        - type: object
+                          additionalProperties: false
+                          required: [action, remoteId, snapshot, expectedHead, locator]
+                          properties:
+                            action: { type: string, enum: [add] }
+                            remoteId: { type: string, minLength: 1 }
+                            snapshot: { type: string, pattern: '^[a-f0-9]{64}$' }
+                            expectedHead: { type: string, nullable: true, enum: [null] }
+                            locator: { type: string, minLength: 1, maxLength: 4096 }
+                        - type: object
+                          additionalProperties: false
+                          required: [action, remoteId, snapshot, expectedHead]
+                          properties:
+                            action: { type: string, enum: [remove, fetch, pull] }
+                            remoteId: { type: string, minLength: 1 }
+                            snapshot: { type: string, pattern: '^[a-f0-9]{64}$' }
+                            expectedHead: { type: string, pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$' }
+                        - type: object
+                          additionalProperties: false
+                          required: [action, remoteId, snapshot, expectedHead]
+                          properties:
+                            action: { type: string, enum: [push] }
+                            remoteId: { type: string, minLength: 1 }
+                            snapshot: { type: string, pattern: '^[a-f0-9]{64}$' }
+                            expectedHead: { type: string, nullable: true, pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$' }
+                        - type: object
+                          additionalProperties: false
+                          required: [action, remoteId, snapshot, expectedHead, upstream]
+                          properties:
+                            action: { type: string, enum: [upstream] }
+                            remoteId: { type: string, minLength: 1 }
+                            snapshot: { type: string, pattern: '^[a-f0-9]{64}$' }
+                            expectedHead: { type: string, pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$' }
+                            upstream: { type: string, minLength: 1, maxLength: 256 }
       responses:
         "202":
           description: Accepted operation identity and progress
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ProjectHostOperationStatus" }
-        "403": { description: Project settings access is required }
-        "409": { description: Stale decision or conflicting writer }
+        "400":
+          description: Malformed managed checkout decision (`invalid_project_request`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: Project or review operation is not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "409":
+          description: Stale decision or conflicting writer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: Request JSON body exceeds the interactive limit (`json_body_too_large`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: Selected execution host or source is unavailable (`EXECUTOR_UNAVAILABLE`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
     patch:
       operationId: replaceManagedProjectOrigin
       summary: Confirm a replacement Git source and retire the preserved checkout
@@ -4826,9 +4951,33 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ProjectHostOperationStatus" }
-        "403": { description: Project settings access and current administrative authority are required }
-        "409": { description: "Prior inspection, source, grant or checkout changed" }
-        "503": { description: Confirmation pending on the selected store }
+        "400":
+          description: Malformed source replacement decision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: Project, inspection, or registration intent is not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "409":
+          description: "Prior inspection, source, grant or checkout changed"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: Request JSON body exceeds the interactive limit (`json_body_too_large`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: Confirmation pending on the selected store (`EXECUTOR_UNAVAILABLE`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/projects/{slug}/remotes:
     get:
       tags: [git]
@@ -5813,6 +5962,11 @@ paths:
           required: false
           description: Git branch, tag, or commit. Omission or an empty value selects the project main branch.
           schema: { type: string, maxLength: 255 }
+        - name: commit
+          in: query
+          required: false
+          description: Optional pinned commit SHA for immutable remote-project tree browsing.
+          schema: { type: string, pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$' }
       responses:
         "200":
           description: One-level tracked file/dir listing.
@@ -5832,6 +5986,11 @@ paths:
               schema: { $ref: "#/components/schemas/NotFoundBody" }
         "409":
           description: Repository ref enumeration failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: Remote project repository host is unavailable (`EXECUTOR_UNAVAILABLE`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -11938,6 +12097,11 @@ paths:
             snapshot/clean failed) and the claim was rolled back — the gate
             stays open and no resolution is recorded (`CONFLICT` /
             `PRECONDITION`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: Host-owned workspace execution host is unavailable or timed out (`EXECUTOR_UNAVAILABLE`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -20477,7 +20641,7 @@ paths:
                 value: { refId: github }
       responses:
         "200":
-          description: Probe result (also cached on the target).
+          description: Probe result (cached on the target for direct probes only; outbound host-scoped probes leave the shared cache unchanged).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/McpProbeResult" }
@@ -20492,6 +20656,11 @@ paths:
           description: |
             Invalid request, or an untrusted-source stdio probe refused
             (`CONFIG`, no override in v1).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: Selected execution host is offline or the outbound probe outcome is unconfirmed (`EXECUTOR_UNAVAILABLE`, e.g. `effect_unconfirmed`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -31826,8 +31995,28 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ProjectHostOperationStatus" }
-        "403": { description: Current project settings access is required }
-        "409": { description: The project and operation owner do not match }
+        "400":
+          description: Invalid operation identifier
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: Project or operation is not visible to the caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "409":
+          description: The project and operation owner do not match
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: Selected execution host is unavailable (`EXECUTOR_UNAVAILABLE`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
     post:
       operationId: reconcileProjectHostOperation
       summary: Resume reconciliation of the same request on the original enrolled store
@@ -31839,8 +32028,33 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ProjectHostOperationStatus" }
-        "403": { description: Current project settings access is required }
-        "409": { description: "The request has expired, is busy or belongs to another scope" }
+        "400":
+          description: Invalid operation identifier or request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: Project or operation is not visible to the caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "409":
+          description: "The request has expired, is busy or belongs to another scope"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: Request JSON body exceeds the interactive limit (`json_body_too_large`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: Selected execution host is unavailable (`EXECUTOR_UNAVAILABLE`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/projects/{slug}/settings/execution-host/v2/runner-checks:
     post:
       operationId: stageDCheckProjectRunner
@@ -43662,6 +43876,10 @@ components:
         askpass secret handling — never persisted).
       minProperties: 1
       properties:
+        sourceKind:
+          type: string
+          enum: [local]
+          description: Optional explicit local-source discriminator accepted on local project registration.
         repoUrl:
           type: string
           minLength: 1
@@ -46367,6 +46585,15 @@ components:
             launch, excluding private Scratch refs. This is the server-side allow-list a
             base/target branch is validated against at launch and promote.
           items: { type: string }
+        branchesNextCursor:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 512
+          description: Present for addressed repository pages. Null marks the last page.
+        branchesUnavailable:
+          type: boolean
+          description: True when repository branch enumeration was unavailable (e.g. remote host offline).
         defaultBaseBranch:
           type: string
           nullable: true
@@ -46428,6 +46655,9 @@ components:
           minLength: 1
           maxLength: 512
           description: Present for addressed repository pages. Null marks the last page.
+        branchesUnavailable:
+          type: boolean
+          description: True when repository branch enumeration was unavailable (e.g. remote host offline).
         executionHostSelection:
           $ref: "#/components/schemas/TaskLaunchHostSelection"
         executionHostOptions:
@@ -46903,6 +47133,15 @@ components:
         branches:
           type: array
           items: { type: string }
+        branchesNextCursor:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 512
+          description: Present for addressed repository pages. Null marks the last page.
+        branchesUnavailable:
+          type: boolean
+          description: True when repository branch enumeration was unavailable (e.g. remote host offline).
         runners:
           type: array
           items:

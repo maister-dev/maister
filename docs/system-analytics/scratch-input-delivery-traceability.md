@@ -1,8 +1,10 @@
 # Scratch input delivery traceability
 
+**Status:** Local implementation complete (`22/22` rows have owning code and primary regression tests), **release qualification and final-SHA sign-off pending**. Following the 2026-12-17 review-fix cycle, three mandatory independent review gates (**Phase 2**, **Phase 3**, and **Phase 5**) are **REOPENED** pending fresh re-review on the final commit SHA, and Phase 7 qualification (**T33–T36**: hosted CI matrix, multi-replica/rotation/narrow-release matrix, live provider re-qualification, and separate-machine physical multi-host acceptance) remains open.
+
 Bidirectional requirement, edge-case, task, and primary-test coverage matrix for [ADR-245](../decisions/adr-245.md), [Scratch input delivery](scratch-input-delivery.md), and the [implementation plan](../../.ai-factory/plans/feature-scratch-run-input-delivery.md).
 
-An `Implemented` row identifies the owning code and primary regression coverage. Historical passes apply to their recorded revision. Following the 2026-12-17 review-fix cycle, the Phase 2, 3, and 5 independent review gates are reopened/pending re-review on the final commit SHA, and the final hosted matrix, release and fault scenarios, live providers and separate machines remain open in the [qualification record](../../.ai-factory/plans/feature-scratch-run-input-delivery.md#execution-progress--review-record).
+An `Implemented` status in the table below identifies local code and primary automated regression coverage only — it does **not** assert that the reopened Phase 2/3/5 independent review gates or T33–T36 qualification gates in the [qualification record](../../.ai-factory/plans/feature-scratch-run-input-delivery.md#execution-progress--review-record) have closed.
 
 | Requirement | Contract | Enforcing tasks | Primary test | Status |
 | --- | --- | --- | --- | --- |

@@ -1406,7 +1406,7 @@ existing permanent command tombstone and cannot reactivate that command. The
 existing private state directory and Node 24 runtime provide storage and gating;
 no new service, mount, environment variable or port is required.
 
-The file carries a `PRAGMA user_version` (currently 28)
+The file carries a `PRAGMA user_version` (currently 29)
 that gates in-place migrations at open: a version-0 store (inline
 `UNIQUE (run_id, real_path)`, which blocked re-adoption after a release) is
 rebuilt under the partial index with every row kept; a fresh store starts at
@@ -1424,14 +1424,18 @@ retires the idle old row or refuses registration while the old row still owns
 non-terminal runs; fences restart at the first command; handles are
 re-adopted lazily. Cross-host ACP resume is out of scope.
 
-**Version 28 (Implemented, ADR-245)** stores the adopted directory and optional
-repository identity in `workspaces.file_roots`. The Supervisor verifies the
-canonical path, device, inode and birth time before and after each file read.
-Existing handles retain their previous state. They can serve text and runtime
-objects but cannot prove the original file roots. Finish the old workload,
-release its workspace and adopt a fresh handle before using file references.
-The migration never derives identity from the path present at upgrade time.
-Back up the state directory before upgrading. Older binaries refuse version 28.
+**Version 29 (Implemented, ADR-245 / ADR-246)** installs `non_run_command_receipts`
+and `managed_project_checkouts` (`PROJECT_RECEIPTS_SCHEMA`) alongside
+`workspaces.file_roots` in one forward transaction (upgrading both v28 lineages
+forward to version 29). `workspaces.file_roots` stores the adopted directory and
+optional repository identity so the Supervisor can verify the canonical path,
+device, inode and birth time before and after each file read. Existing handles
+retain their previous state: they can serve text and runtime objects but cannot
+prove the original file roots, so finish the old workload, release its workspace
+and adopt a fresh handle before using file references. The migration never
+derives identity from the path present at upgrade time. Back up the state
+directory before upgrading. Older binaries refuse version 29 with
+`stream_corrupt`.
 
 **Version 23 (Implemented, IDX-12)** adds `session_process_run_idx` on
 `session_process_obligations (run_id, registered_at, command_id)`. The existing
@@ -1807,16 +1811,17 @@ never enter the protocol or the log. Procedure and phases:
 [`system-analytics/execution-data-cutover.md`](system-analytics/execution-data-cutover.md);
 operator runbook: [`deployment.md`](deployment.md#14-stage-b-execution-data-cut-over-upgrade-from-stage-a).
 
-**Multi-window uploads, capability freshness, and `workspace_file_ref` (Implemented — ADR-245).**
-`GET /capabilities` sets `Vary: x-maister-capability-profile, x-maister-execution-host-key`
+**Multi-window uploads, capability freshness, and `workspace_file_ref` (Implemented — ADR-245 / ADR-246).**
+`GET /capabilities` sets `Vary: x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-execution-host-key`
 and, when capability profile 2 is requested (`x-maister-capability-profile: 2`
 or negotiated `capabilities.profile.v2`), includes `hostKey`, `bootId`,
-`storeId`, `multiWindowUploadV2`, and `workspaceFileRefV1` alongside the
+`storeId`, `multiWindowUploadV2`, `workspaceFileRefV1`, and (when
+`x-maister-workspace-git-recovery: 1` is sent) `workspaceGitRecovery` alongside the
 validated `structuredAskMediaVersion` / `structuredAskFileRunners` tuple
 (parsed by the shared hand-written TypeScript parser in
 `runtime/structured-ask-capability.ts`; `hostKey`, `bootId`, and `storeId` are
-coupled and required together whenever any profile-2 identity field or flag is
-present). Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` (outside 1–20
+coupled and required together whenever any profile-2 identity field or flag —
+including `workspaceGitRecovery` — is present). Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` (outside 1–20
 unique `adapter:model` entries) degrades fail-closed with a WARN log and never
 returns HTTP 500; installed workload service templates read it strictly in the
 workload process (`/etc/maister-supervisor/workload.env` on Linux and macOS,

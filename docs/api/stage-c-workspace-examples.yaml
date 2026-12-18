@@ -681,9 +681,16 @@ operationCases:
       commandId: a7fced07-3241-4d20-9245-000000000008
       state: accepted
     result:
+      handle: ws_354c9b5edffe43f0b3a53ffd05b047ef
       generation: 1
-      dispositionId: retention-1
+      claimId: 1af90839-ca7d-45f7-bbb5-ef76f0e4aaa8
+      fence: 5
+      quiescenceId: quiet-1
+      dispositionId: a7fced07-3241-4d20-9245-000000000008
+      disposition: archive
       retainedCommit: 0123456789abcdef0123456789abcdef01234567
+      retainedRef: refs/maister/archive/ws_354c9b5edffe43f0b3a53ffd05b047ef/1/a7fced07-3241-4d20-9245-000000000008
+      proof: d748b409720cb9b501241557366626a4957a5e0797e8b682dca45dfa5d228a26
     refusal:
       status: 409
       body:
@@ -711,24 +718,35 @@ operationCases:
       owner: *a31
       payload: &a49
         generation: 1
-        dispositionId: retention-1
+        dispositionId: a7fced07-3241-4d20-9245-000000000008
         quiescenceId: quiet-1
+        disposition: archive
+        proof: d748b409720cb9b501241557366626a4957a5e0797e8b682dca45dfa5d228a26
     invalidRequest:
       workspaceProtocol: 1
       command: *a38
       owner: *a31
       payload:
         generation: 1
-        dispositionId: retention-1
+        dispositionId: a7fced07-3241-4d20-9245-000000000008
         quiescenceId: quiet-1
+        disposition: archive
+        proof: d748b409720cb9b501241557366626a4957a5e0797e8b682dca45dfa5d228a26
         worktreePath: /private/repo
     response: &a40
       commandId: a7fced07-3241-4d20-9245-000000000009
       state: accepted
     result:
-      generation: 1
       handle: ws_354c9b5edffe43f0b3a53ffd05b047ef
-      dispositionId: retention-1
+      generation: 1
+      claimId: 1af90839-ca7d-45f7-bbb5-ef76f0e4aaa8
+      fence: 5
+      quiescenceId: quiet-1
+      dispositionId: a7fced07-3241-4d20-9245-000000000008
+      disposition: archive
+      proof: d748b409720cb9b501241557366626a4957a5e0797e8b682dca45dfa5d228a26
+      removed: true
+      gitRegistration: removed
     refusal:
       status: 409
       body:
@@ -738,7 +756,7 @@ operationCases:
           reason: retained_disposition_required
       newEffects: 0
     target: {"kind":"workspace","handle":"ws_354c9b5edffe43f0b3a53ffd05b047ef","generation":1}
-    requestSha256: 2ec29a12bec5b3aa23cf6eb893b0ceec46d8707ca7ad53cfb17495ff0af3fd01
+    requestSha256: aaf67a284eadb969027f6b94fda1b954b56932debb801f4989e4cf2c385a4c20
     location: /v1/commands/a7fced07-3241-4d20-9245-000000000009
     replay:
       location: /v1/commands/a7fced07-3241-4d20-9245-000000000009

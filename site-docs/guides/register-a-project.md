@@ -43,7 +43,7 @@ MAIster checks repository identity, path uniqueness, project slug, manifest stru
 
 ## After registration
 
-MAIster opens the new project once registration finishes. If the repository has no remote or needs an initial commit, the board displays the next Git step.
+For local modes, MAIster opens the new project once registration finishes. For **Remote host**, the registration page stays open with a receipt linking to the new project, its current binding state, and the next approval step (Members or Project settings). If a repository has no remote or needs an initial commit, the board displays the next Git step.
 
 Open **Declared dependencies** to inspect packages, standalone Flows, and capability imports. MAIster installs them in the background after registration. If a dependency is unreachable, it stays in the list with its requested version and failure stage while the project remains usable and other dependencies finish.
 

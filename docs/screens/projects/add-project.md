@@ -1,8 +1,11 @@
 # Add project
 
 - **Type:** screen (admin).
-- **Route:** `/projects/new` (global admin only).
-Local modes are implemented under [ADR-093](../../decisions.md#adr-093-project-onboarding--optional-maisteryaml-host-ambient-git-auth-onboarding-modes-advisory-clone-reasons). Remote creation requires an eligible execution host and an approved source. The [registration contract](../../system-analytics/remote-project-source.md#authority-and-lifetime) governs confirmation and recovery.
+- **Status:** Implemented (local modes under [ADR-093](../../decisions.md#adr-093-project-onboarding--optional-maisteryaml-host-ambient-git-auth-onboarding-modes-advisory-clone-reasons); remote mode under [ADR-246](../../decisions/adr-246.md)).
+- **Route:** `/projects/new` (global admin only) and `/projects/new/consent/{intentId}` (named personal host owner).
+- **Source:** `web/app/(app)/projects/new/page.tsx`, `web/components/projects/new-project-form.tsx`, `web/components/projects/remote-registration.tsx`.
+
+Remote creation requires an eligible execution host and an approved source. The [registration contract](../../system-analytics/remote-project-source.md#authority-and-lifetime) governs confirmation and recovery.
 
 ## JTBD
 

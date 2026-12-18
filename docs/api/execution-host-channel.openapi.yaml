@@ -1198,7 +1198,21 @@ paths:
             Content-Digest: { required: true, schema: { type: string } }
           content:
             application/octet-stream: { schema: { type: string, format: binary } }
-        default: { description: "Invalid signature, changed authority, expired or consumed window" }
+        "400":
+          description: Invalid ticket identifier or malformed transfer request (`invalid_transfer_id`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "401":
+          description: Missing or invalid project transfer proof signature (`invalid_project_transfer_proof`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: Expired, consumed, or authority-changed project transfer window (`project_transfer_expired`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
     put:
       operationId: stageDProjectUpload
       summary: Deliver an authorized project result from an enrolled workload
@@ -1212,7 +1226,21 @@ paths:
           application/octet-stream: { schema: { type: string, format: binary } }
       responses:
         "204": { description: Stored and verified the exact signed bytes }
-        default: { description: "Invalid signature, changed authority, expired or consumed window, or mismatched content" }
+        "400":
+          description: Invalid ticket identifier, missing headers, or length mismatch (`invalid_transfer_id`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "401":
+          description: Missing or invalid project transfer proof signature (`invalid_project_transfer_proof`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: Expired, consumed, authority-changed, or digest-mismatched project transfer window (`project_transfer_expired`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
   /api/execution-host/v1/transfers/{id}:
     parameters:
       - name: id

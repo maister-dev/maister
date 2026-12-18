@@ -1,6 +1,6 @@
 # Remote project workloads and delivery
 
-The selected workload owns checkout, execution and publication. The installed, physical and external provider checks remain open. See [ADR-246](../decisions/adr-246.md) and the [acceptance matrix](remote-project-execution-traceability.md).
+**Status:** Partially implemented ([ADR-246](../decisions/adr-246.md)). The selected workload owns checkout, execution and publication locally; external MCP/provider/promotion and installed/physical checks (`RPW-04`..`RPW-07`, `RPW-12`, `EDGE-RPW-03`, `EDGE-RPW-04`, `EDGE-RPW-08`) remain `Planned` in the [acceptance matrix](remote-project-execution-traceability.md).
 
 ## Purpose
 
@@ -8,7 +8,7 @@ Carry a pinned Flow or project delivery agent from approved package to verified 
 
 ## Domain entities
 
-A package pin and a material key identify content. A physical key serializes work on a target store. An attempt owns its input and output digests. A named session binds the runner revision and adapter. A publication binds a reviewed candidate, destination and expected prior ref. A wait binds the corresponding revision and generation. See the [current ERDs](../db/README.md) and [proposed storage contract](../database-schema.md#remote-project-execution).
+A package pin and a material key identify content. A physical key serializes work on a target store. An attempt owns its input and output digests. A named session binds the runner revision and adapter. A publication binds a reviewed candidate, destination and expected prior ref. A wait binds the corresponding revision and generation. See the [current ERDs](../db/README.md) and [storage contract](../database-schema.md#remote-project-execution).
 
 ## State machine
 
@@ -18,16 +18,32 @@ These are logical transitions. The persisted owners retain their own states.
 stateDiagram-v2
     [*] --> Admitted
     Admitted --> Prepared: host setup and probes
+    Admitted --> Failed: setup or probe failure
+    Admitted --> Abandoned: stop or cancel before session
     Prepared --> Running: assignment confirmed
+    Prepared --> Failed: startup failure
+    Prepared --> Abandoned: stop or cancel
     Running --> Waiting: input or evidence
     Waiting --> Running: reauthorize and reacquire
+    Waiting --> Failed: wait or input failure
+    Waiting --> Abandoned: cancel or discard
     Running --> Repair: interrupted
+    Running --> Failed: unrecoverable error
+    Running --> Crashed: host or adapter crash
+    Running --> Abandoned: stop or discard
     Repair --> Prepared: verified recovery
+    Repair --> Failed: restore failed
+    Repair --> Abandoned: discard
     Running --> Review: writable result
     Running --> Settled: valid result only
     Review --> Running: approved rework
     Review --> Delivered: verified Git receipt
+    Review --> Abandoned: discard
     Delivered --> Settled
+    Failed --> [*]
+    Crashed --> [*]
+    Abandoned --> [*]
+    Settled --> [*]
 ```
 
 ## Process flows
@@ -75,7 +91,7 @@ Keep network reads outside SQL locks. Compare preview, review, source, base and 
 - **RPW-09:** Runner-backed and agent-backed consensus drafts, verifiers, synthesizers, and orchestrated children prepare owned `repo_read`/`none`/shared workspaces on B without Web paths, removing the blanket refusal in `web/lib/services/runs.ts` only under full demand checks.
 - **RPW-10:** Outbound `session.steer` carries full `contentBlocks` (`text`, `runtime_object`, `workspace_file_ref` when supported) via `execution_command_requests` gated by adapter+lease verdict (compatible with Scratch `T26`). Takeover and Review rework return verify generation, clean tree, commit range, and sealed outputs.
 - **RPW-11:** All supported `code_delivery` origins route without Web paths. Finalization settles by effective workspace mode (fixing `workspaceRows.length > 0` false Review and local `-ro` watchdog on host rows). Continuation recovery converges on original receipts across all 10 node kinds.
-- **RPW-12:** Qualify integrated Scratch inputs, accessible English and Russian controls, matched documentation, unseeded installed registration and physical delivery including disposal on both outbound modes at the same tested revision.
+- **RPW-12:** Release qualification (`remote-project-journey-v1`, verified by `E2E-RPW-12` and `QL-RPW-12`) requires passing unseeded registration, Scratch inputs, EN/RU UI/doc parity, and physical delivery plus positive workspace disposal on both W and H at the same signed revision.
 
 ## Edge cases
 
@@ -86,7 +102,7 @@ Keep network reads outside SQL locks. Compare preview, review, source, base and 
 - **EDGE-RPW-05:** A failed restore or lost Gate Chat rollback retains rescue evidence with `PRECONDITION` and blocks a new attempt.
 - **EDGE-RPW-06:** On verifier restart, reuse the recorded round. Refuse sibling writes or impossible child capacity with `PRECONDITION` before consuming a slot.
 - **EDGE-RPW-07:** Reconcile a lost steer receipt before requeue. For an empty or read-only owner, reject an unexpected change with `PRECONDITION` and never infer Review from a row count.
-- **EDGE-RPW-08:** Reject incomplete qualification with `PRECONDITION`. Seeded projects, an out-of-scope executor or missing physical disposal proof leave the journey open.
+- **EDGE-RPW-08:** Incomplete qualification fails the CLI validators (`scripts/stage-d-qualification.mjs`, `scripts/remote-project-qualification.mjs`) with a non-zero exit and assertion failure naming the missing journey, negative control, out-of-scope executor, seeded project, or physical disposal proof.
 
 ## Linked artifacts
 

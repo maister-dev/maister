@@ -784,7 +784,7 @@ definitions:
     required: [variant, action, actorId, claimId, fence, runId, assignmentId, assignmentEpoch, hostId, storeId, checkpointId, expectedTree]
     properties:
       variant: {"const":"workspace.git.recovery.v1"}
-      action: {"enum":["restart","rework","gate_chat_rollback","takeover_return","gate_chat_baseline","dirty_resolution"]}
+      action: {"enum":["restart","gate_chat_rollback","gate_chat_baseline","dirty_resolution"]}
       actorId: {"$ref":"#/definitions/OpaqueId"}
       claimId: {"$ref":"#/definitions/OpaqueId"}
       fence: {"$ref":"#/definitions/Positive"}
@@ -830,7 +830,7 @@ definitions:
       recovery:
         allOf:
           - { $ref: "#/definitions/Recovery" }
-          - properties: { action: { enum: [ restart, rework, takeover_return, gate_chat_rollback ] } }
+          - properties: { action: { enum: [ restart, gate_chat_rollback ] } }
       policy: { const: fresh-attempt, description: Reset to the checkpoint parent and clean unignored work. Omit to rewind to the captured tree. }
   CheckoutExpectation:
     type: object
@@ -978,16 +978,19 @@ definitions:
     properties:
       generation: *a1
       disposition:
-        enum: [ retain, archive ]
+        enum: [ archive, clean_verified, empty_verified ]
       quiescenceId: *a3
   ReleasePayload:
     type: object
     additionalProperties: false
-    required: [ generation, dispositionId, quiescenceId ]
+    required: [ generation, dispositionId, quiescenceId, disposition, proof ]
     properties:
       generation: *a1
-      dispositionId: *a3
+      dispositionId: *a2
       quiescenceId: *a3
+      disposition:
+        enum: [ archive, clean_verified, empty_verified ]
+      proof: { $ref: "#/definitions/Digest" }
   CommandAccepted:
     type: object
     additionalProperties: false
@@ -1180,22 +1183,60 @@ definitions:
   Preserved:
     type: object
     additionalProperties: false
-    required: [ generation, dispositionId, retainedCommit ]
-    properties:
-      generation: *a1
-      dispositionId: *a3
-      retainedCommit:
-        anyOf:
-          - *a4
-          - { type: "null" }
-  Released:
-    type: object
-    additionalProperties: false
-    required: [ handle, generation, dispositionId ]
+    required: [ handle, generation, claimId, fence, quiescenceId, dispositionId, disposition, proof ]
     properties:
       handle: *a5
       generation: *a1
-      dispositionId: *a3
+      claimId: *a2
+      fence: *a1
+      quiescenceId: *a3
+      dispositionId: *a2
+      disposition:
+        enum: [ archive, clean_verified, empty_verified ]
+      proof: { $ref: "#/definitions/Digest" }
+      retainedCommit: *a4
+      retainedRef:
+        type: string
+        minLength: 1
+        maxLength: 512
+        pattern: '^refs/maister/archive/[^\s\x00-\x1f]+$'
+      baseline: *a4
+      empty: { const: true }
+    oneOf:
+      - properties:
+          disposition: { const: archive }
+          baseline: false
+          empty: false
+        required: [ retainedCommit, retainedRef ]
+      - properties:
+          disposition: { const: clean_verified }
+          retainedCommit: false
+          retainedRef: false
+          empty: false
+        required: [ baseline ]
+      - properties:
+          disposition: { const: empty_verified }
+          retainedCommit: false
+          retainedRef: false
+          baseline: false
+        required: [ empty ]
+  Released:
+    type: object
+    additionalProperties: false
+    required: [ handle, generation, claimId, fence, quiescenceId, dispositionId, disposition, proof, removed, gitRegistration ]
+    properties:
+      handle: *a5
+      generation: *a1
+      claimId: *a2
+      fence: *a1
+      quiescenceId: *a3
+      dispositionId: *a2
+      disposition:
+        enum: [ archive, clean_verified, empty_verified ]
+      proof: { $ref: "#/definitions/Digest" }
+      removed: { const: true }
+      gitRegistration:
+        enum: [ removed, never_registered ]
   RefusalDetails:
     type: object
     additionalProperties: false

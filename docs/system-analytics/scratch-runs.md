@@ -226,7 +226,9 @@ without SQL text, parameters, prompt contents or runner environment values.
 
 ## Process flows
 
-### Start scratch run (Implemented)
+### Start scratch run — local-direct happy path (Implemented)
+
+The diagram shows the local-direct launch path. For addressed and multi-window upload launches (where Web commits `Pending` + `scratch_turn_input_bytes` first, yields `precondition`/`workspace_preparing` after commit, and publishes runtime objects through the supervisor), see [Scratch input delivery](scratch-input-delivery.md#process-flows).
 
 ```mermaid
 sequenceDiagram
@@ -255,9 +257,9 @@ sequenceDiagram
     W->>FS: git worktree add -b branch base
     W-->>UI: frame worktree_created
     W-->>UI: frame materializing(adapter)
-    W->>FS: Stage/publish launch uploads as Run-scoped runtime objects (legacy local: run artifacts)
     W->>FS: Materialize profile.json and instructions.md
-    W->>DB: Re-check cap and insert run, workspace, scratch rows, messages, attachments, profile
+    W->>DB: Re-check cap and commit run, workspace, scratch rows, staged turn_input_bytes, profile
+    W->>SV: Reserve & upload launch uploads as Run-scoped runtime objects, link attachments, delete staging bytes
     W-->>UI: frame spawning
     W->>SV: POST /sessions with executor profile and adapterLaunch.env
     SV-->>W: 201 session handles
@@ -271,7 +273,9 @@ A private launch uses an opaque managed branch. A Project team launch can
 provide `branchName` or let the server generate it. An explicit branch name on
 a private launch is refused before worktree creation.
 
-### Dialog turn with uploads (Implemented)
+### Dialog turn with uploads — local-direct happy path (Implemented)
+
+For outbound multi-window uploads and `workspace_file_ref` confinement, see [Scratch input delivery](scratch-input-delivery.md#process-flows).
 
 ```mermaid
 sequenceDiagram
@@ -279,15 +283,14 @@ sequenceDiagram
     participant UI as Scratch dialog
     participant W as Web tier
     participant DB as Postgres
-    participant FS as Filesystem
     participant SV as Supervisor
     participant A as ACP adapter
 
     U->>UI: Send prompt with metadata or binary attachments
     UI->>W: POST /api/scratch-runs/{runId}/messages
-    W->>DB: Lock run and verify input-ready dialog status
-    W->>FS: Publish binary uploads as Run-scoped runtime objects (legacy local: run artifacts)
-    W->>DB: Insert user message and attachment rows
+    W->>DB: Lock run, verify input-ready dialog status, stage turn_input_captures/items/bytes
+    W->>SV: Reserve & upload binary uploads as Run-scoped runtime objects
+    W->>DB: Link ordered attachment rows, insert user message, delete transient staging bytes
     W->>SV: POST /sessions/{sessionId}/prompt
     SV->>A: ACP prompt with attachment references
     A-->>SV: session.update stream

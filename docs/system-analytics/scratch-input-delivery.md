@@ -9,7 +9,7 @@ Define the cross-transport contract for (1) authoritative file capability discov
 ## Domain entities
 
 - **Capability evidence envelope** (`execution_hosts.capabilities`, validated by the shared hand-written TypeScript parser in `runtime/structured-ask-capability.ts`): versioned direct or outbound observation carrying `evidenceVersion`, `sourceMode`, `bootId`, `storeId`, `observationId`, `deliveryGeneration`, `credentialGeneration`, `sessionId`, `mode`, `effectiveProfileDigest`, `observedAt` (bounded by `DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS = 120_000` ms for direct hosts), and strict `structuredAskMediaVersion` / `structuredAskFileRunners` tuple.
-- **Multi-window read/upload relay** (`execution_host_read_relays`, migration `0506`): single logical relay row carrying `attempt_id`, `window_index`, `window_offset`, `window_length`, `window_sha256`, `window_state`, and `window_expires_at` while bounding `transfer_bytes` to ≤8 MiB (`8_388_608`), indexed for `eot2.` lookups via `execution_host_read_relays_mw_transfer_uq`, and clearing `transfer_bytes`/`window_length`/`window_sha256` on terminal `done`/`failed` rows. See [Consolidated ERD](../db/erd.dbml).
+- **Multi-window read/upload relay** (`execution_host_read_relays`, columns and base CHECK from migration `0506`, tightened CHECK and `execution_host_read_relays_mw_transfer_uq` from migration `0523`): single logical relay row carrying `attempt_id`, `window_index`, `window_offset`, `window_length`, `window_sha256`, `window_state`, and `window_expires_at` while bounding `transfer_bytes` to ≤8 MiB (`8_388_608`), indexed for `eot2.` lookups via `execution_host_read_relays_mw_transfer_uq`, and clearing `transfer_bytes`/`window_length`/`window_sha256` on terminal `done`/`failed` rows. See [Consolidated ERD](../db/erd.dbml).
 - **Ordinary launch receipt & pre-create state** (`scratch_runs`, migration `0507`): `launch_request_id` / `launch_request_digest` (strictly distinct from `launch_key`, with `scratch_runs_launch_request_id_uq` and `scratch_runs_launch_request_local_pkg_uq`), plus `pre_create_stage`, `pre_create_lease_token`, `pre_create_lease_expires_at`, `pre_create_attempts`, `pre_create_next_attempt_at`, `pre_create_deadline_at`, and `pre_create_intent` (capped at 4 MiB / `4_194_304` bytes), guarded since migration `0523` by `guard_scratch_input_delivery_writer()` (`maister.scratch_input_delivery_writer = 'v1'`).
 - **Scratch turn input capture, items, and transient staging** (`scratch_turn_input_captures`, `scratch_turn_input_items`, `scratch_turn_input_bytes`, migration `0507`): per-turn ordered manifest (`ordinal` 0..29), `request_id` / `request_digest` replay witness, provisional `runtime_object_id` references held against GC, and transient `bytea` staging deleted atomically after full verification.
 - **Ordered Scratch attachment history** (`scratch_attachments`, migration `0507`): adds backward-compatible nullable `ordinal` and `runtime_object_id` (`ON DELETE SET NULL`), ordered deterministically via `ORDER BY ordinal ASC NULLS LAST, created_at ASC, id ASC` (both columns are internal DB state and are not emitted in the public `ScratchAttachment` API schema).
@@ -17,19 +17,22 @@ Define the cross-transport contract for (1) authoritative file capability discov
 
 ## State machine
 
-The diagram shows the durable pre-create and per-turn input publication progression for an addressed Scratch Run from atomic launch admission through workspace readiness, input publication, explicit scheduler claim, and session creation.
+The diagram shows the durable pre-create and per-turn input publication progression for an addressed or local-upload Scratch Run from atomic launch admission through workspace readiness, input publication, explicit scheduler claim, and session creation. Legacy pre-`0507` `Pending` rows with `pre_create_stage IS NULL` are classified on recovery into `create_issued` (when an owned session/create already exists) or `blocked` (`legacy_pending_upgrade_blocked`).
 
 ```mermaid
 stateDiagram-v2
-    [*] --> pending_workspace: launch committed (Pending)
+    [*] --> pending_workspace: addressed launch committed (Pending)
+    [*] --> pending_inputs: local launch with pending uploads
     pending_workspace --> pending_inputs: workspace & trusted setup applied (uploads present)
     pending_workspace --> ready_for_create: workspace & trusted setup applied (no uploads)
     pending_workspace --> blocked: definitive setup/probe failure (Failed/Crashed)
     pending_inputs --> ready_for_create: all uploads verified, attachments linked, bytes deleted
     pending_inputs --> blocked: deadline/integrity refusal or abandoned
     ready_for_create --> claimed_for_create: scheduler C1 scratch_create CAS
+    ready_for_create --> blocked: deadline expiry, refusal, crash, or Stop
     claimed_for_create --> ready_for_create: pre_create_lease expired before create
     claimed_for_create --> create_issued: owned session.create command persisted
+    claimed_for_create --> blocked: crash or Stop before create completes
     create_issued --> [*]: session bound & first prompt admitted or WaitingForUser
     blocked --> [*]: failure (Crashed) or quiesced Stop/Discard (Abandoned)
 ```

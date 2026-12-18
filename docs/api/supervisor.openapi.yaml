@@ -663,6 +663,15 @@ paths:
                         additions: { type: integer, minimum: 0 }
                         deletions: { type: integer, minimum: 0 }
                         binary: { type: boolean }
+                  restart:
+                    type: object
+                    additionalProperties: false
+                    required: [checkpointHead, head, tree, indexDigest]
+                    properties:
+                      checkpointHead: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                      head: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                      tree: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                      indexDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
         "400": { description: Invalid handle or query. }
         "404": { description: No retained workspace on this host. }
         "409": { description: "Workspace generation, Git range or size limit check failed." }
@@ -1070,6 +1079,95 @@ paths:
         "400": { description: Malformed project operation. }
         "403": { description: Incorrect workload identity. }
         "409": { description: Operation scope or digest conflict. }
+  /_workload/project-objects/{objectId}:
+    parameters:
+      - { name: objectId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      - name: x-maister-project-window
+        in: header
+        required: true
+        description: Base64url-encoded JSON TransferWindow descriptor matching objectId, storeId, direction, offset, length, sha256 and unexpired expiresAt.
+        schema: { type: string, minLength: 1 }
+    get:
+      tags: [execution-host]
+      operationId: readProjectObjectWindow
+      summary: Stream one bounded project-object window from the host
+      description: Serves repository read windows and held non-Run project result bytes for direction=fromHost under transferProjectWindow.
+      x-remote-project-operation: transferProjectWindow
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/TransferWindow
+      responses:
+        "200":
+          description: Exact bounded window bytes matching the TransferWindow length and SHA-256.
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { description: "Malformed or missing TransferWindow header." }
+        "403": { description: "Incorrect workload identity." }
+        "409": { description: "Expired, mismatched, missing or integrity-failed window." }
+    put:
+      tags: [execution-host]
+      operationId: writeProjectObjectWindow
+      summary: Stage one bounded project-object input window on the host
+      description: Accepts exact Content-Length binary bytes for direction=toHost and verifies SHA-256 before staging the input object under transferProjectWindow.
+      x-remote-project-operation: transferProjectWindow
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/TransferWindow
+      parameters:
+        - { name: Content-Length, in: header, required: true, schema: { type: integer, minimum: 1, maximum: 8388608 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "204": { description: "Project input object staged and verified." }
+        "400": { description: "Malformed window header, missing Content-Length or length mismatch." }
+        "403": { description: "Incorrect workload identity." }
+        "409": { description: "Expired window, mismatched direction/store or SHA-256 mismatch." }
+  /v1/projects/{id}/checks:
+    post:
+      tags: [execution-host]
+      operationId: observeProjectChecks
+      summary: Observe provider CI, pull request or ref checks on the bound host
+      description: Executes a bounded provider observation on the selected host using host-resolved credentials and returns a sealed proof object and normalized facts.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/Checks
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Observation
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Checks' }
+      responses:
+        "200":
+          description: Verified provider observation with sealed proof descriptor and normalized facts.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Observation' }
+        "400": { description: Malformed checks observation request. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: Project scope mismatch or stale binding/authority. }
+        "429":
+          description: Upstream provider rate-limited the observation request.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reason]
+                properties:
+                  reason: { type: string, enum: [provider_throttled] }
+        "503":
+          description: Upstream provider observation is temporarily unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reason]
+                properties:
+                  reason: { type: string, enum: [provider_unavailable] }
   /non-run-commands/{operationId}:
     get:
       tags: [execution-host]
@@ -1170,8 +1268,10 @@ paths:
         Optional identity fields (`hostKey`, `bootId`, `storeId`, Implemented —
         ADR-245) correlate the snapshot with `/health` to eliminate restart
         races; all three must appear together whenever any profile-2 identity
-        field or flag (`multiWindowUploadV2`, `workspaceFileRefV1`) is present.
-        Responses vary on `x-maister-capability-profile` and
+        field or flag (`multiWindowUploadV2`, `workspaceFileRefV1`,
+        `workspaceGitRecovery`) is present.
+        Responses vary on `x-maister-capability-profile`,
+        `x-maister-workspace-git-recovery`, and
         `x-maister-execution-host-key`. A 404 is the only bounded legacy signal.
         Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` degrades fail-closed
         (omitting AI file-runner qualification with WARN logging, never HTTP
@@ -1202,10 +1302,10 @@ paths:
           headers:
             Vary:
               required: true
-              description: Always `x-maister-capability-profile, x-maister-execution-host-key`.
+              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-execution-host-key`.
               schema:
                 type: string
-                enum: ["x-maister-capability-profile, x-maister-execution-host-key"]
+                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-execution-host-key"]
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExecutionHostCapabilities" }
@@ -6645,9 +6745,10 @@ components:
       description: |
         Additive Stage B execution-host capability payload. The profile-2 fields
         (`hostKey`, `bootId`, `storeId`, `multiWindowUploadV2`,
-        `workspaceFileRefV1`) remain optional at top level for legacy v1 peers,
-        but `hostKey`, `bootId`, and `storeId` are coupled and MUST all be
-        present together whenever any of those five fields appears.
+        `workspaceFileRefV1`, `workspaceGitRecovery`) remain optional at top
+        level for legacy v1 peers, but `hostKey`, `bootId`, and `storeId` are
+        coupled and MUST all be present together whenever any of those six
+        fields appears.
       anyOf:
         - not:
             anyOf:
@@ -6656,6 +6757,7 @@ components:
               - required: [storeId]
               - required: [multiWindowUploadV2]
               - required: [workspaceFileRefV1]
+              - required: [workspaceGitRecovery]
         - required: [hostKey, bootId, storeId]
       properties:
         dataPlaneVersion: { type: string, enum: ["execution-host-data-plane.v1"] }
@@ -6879,7 +6981,8 @@ components:
         - event_outbox_backpressure
         - health_query_invalid
         - diagnostics_query_invalid
-        - stream_health_unavailable
+        - provider_throttled
+        - provider_unavailable
         - runtime_storage_unavailable
         - runtime_storage_pressure
         - runtime_output_buffer_capacity

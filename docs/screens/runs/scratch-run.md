@@ -188,6 +188,8 @@ request does not appear beside a newer request on the same run.
 stateDiagram-v2
     [*] --> Starting
     Starting --> Running
+    Starting --> Crashed: preparation or startup fails
+    Starting --> Abandoned: stop or discard after quiescence
     Running --> WaitingForUser
     Running --> NeedsInput
     NeedsInput --> Running: permission or form answered

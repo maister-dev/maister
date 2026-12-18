@@ -1,6 +1,6 @@
 # Remote project source and registration
 
-Web registers a private origin through an eligible host. Source reads and writes use that host’s repository binding. See [ADR-246](../decisions/adr-246.md) and the [acceptance matrix](remote-project-execution-traceability.md).
+**Status:** Partially implemented ([ADR-246](../decisions/adr-246.md)). Web registers a private origin through an eligible host and reads/writes through that host’s repository binding; upgrade/rollback and installed qualification rows (`RPS-12`, `EDGE-RPS-01`) remain `Planned` in the [acceptance matrix](remote-project-execution-traceability.md).
 
 ## Purpose
 
@@ -8,7 +8,7 @@ Register a private origin when only a selected supervisor can read it. A project
 
 ## Domain entities
 
-A registration intent reserves the future project ID and binds actor, canonical locator, host, store, consent epoch, expiry and preview revision. A project source binds source kind, locator digest and source revision. A grant revision, commit SHA, export revision and checkout generation change independently. Each project operation has exactly one discovery or project owner. See the [current ERDs](../db/README.md) and [proposed storage contract](../database-schema.md#remote-project-execution).
+A registration intent reserves the future project ID and binds actor, canonical locator, host, store, consent epoch, expiry and preview revision. A project source binds source kind, locator digest and source revision. A grant revision, commit SHA, export revision and checkout generation change independently. Each project operation has exactly one discovery or project owner. See the [current ERDs](../db/README.md) and [storage contract](../database-schema.md#remote-project-execution).
 
 ## State machine
 

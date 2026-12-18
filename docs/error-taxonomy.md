@@ -1203,12 +1203,54 @@ The [remote project profile](api/remote-project-execution.schema.yaml) enumerate
 | 409 | `PRECONDITION` | `project_binding_required` | Complete approval and binding acknowledgement. |
 | 409 | `PRECONDITION` | `mcp_probe_failed` | Check the selected host's MCP configuration, environment references and connectivity. |
 | 409 | `PRECONDITION` | `host_setup_unverified` | Verify setup for this store and material. |
+| 409 | `PRECONDITION` | `addressed_stop_before_workspace_delivery` | Stop was already recorded before workspace delivery completed; reconcile the stopped Run instead of issuing workspace effects. |
+| 409 | `PRECONDITION` | `restart_checkpoint_ignored_files` | Clean or resolve ignored files blocking restart checkpoint capture before retrying. |
+| 409 | `PRECONDITION` | `publication_observation_stale` | Refresh the remote publication target or PR/CI observation against the current generation. |
 | 413 | `CONFIG` | `json_body_too_large` | Reduce the registration request body. |
 | 413 | `PRECONDITION` | `source_limit_exceeded` | Request a bounded range or reduce manifest size. |
 | 422 | `CONFIG` | `source_locator_unapproved` | Review the approved credential-free Git destination. |
 | 422 | `CONFIG` | `source_manifest_invalid` | Correct the invalid manifest before confirmation. |
 | 426 | `PRECONDITION` | `workspace_git_command_unsupported` | Upgrade the peer or explicitly select an eligible host. |
 | 429 | `EXECUTOR_UNAVAILABLE` | `project_operation_busy` | Wait for the owning slot or lease. |
+| 429 | `EXECUTOR_UNAVAILABLE` | `provider_throttled` | Back off and retry provider check observation after the upstream rate limit window. |
 | 503 | `EXECUTOR_UNAVAILABLE` | `project_binding_pending` | Retry the read after the current connection acknowledges the existing grant. |
 | 503 | `EXECUTOR_UNAVAILABLE` | `source_unavailable` | Preserve last known identity and retry a safe read. |
 | 503 | `EXECUTOR_UNAVAILABLE` | `effect_unconfirmed` | Reconcile the original receipt before any retry. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `provider_unavailable` | Retry provider check observation once the upstream provider or host credentials recover. |
+
+## Scratch input delivery and multi-window transfers (ADR-245)
+
+Allowlisted `details.reason` tokens emitted across Scratch launch, follow-up turns, multi-window outbound uploads, runtime-object streaming, and capability checks. See the [Scratch input delivery contract](system-analytics/scratch-input-delivery.md) and [ADR-245](decisions/adr-245.md).
+
+| HTTP | Code | Reason | Recovery |
+| --- | --- | --- | --- |
+| 400 | `CONFIG` | `invalid_placement` | Choose an authorized placement (`inherit`, `anyEligible`, or an eligible `pinned` host). |
+| 400 | `CONFIG` | `file_limit_exceeded` | Stay within the Scratch upload count and byte limits (at most 10 files, 25 MiB each, 100 MiB total). |
+| 400 / 409 | `PRECONDITION` | `linked_task_requires_project_visibility` | Select project visibility when linking a Scratch Run to a task. |
+| 400 / 409 | `PRECONDITION` | `private_scratch_managed_branch` | Do not target a shared managed branch from a private Scratch Run. |
+| 403 / 409 | `UNAUTHORIZED` / `PRECONDITION` | `sender_grant_revoked` | Re-verify project and host access before retrying the turn. |
+| 409 | `CONFLICT` | `request_id_conflict` | Reuse the exact canonical payload for a retried `requestId`, or generate a new `requestId`. |
+| 409 | `CONFLICT` | `launch_key_conflict` | Reuse the exact launch payload for the same `launchKey`, or start a new launch. |
+| 409 | `CONFLICT` | `pending_recovery` | Wait for in-flight startup or turn recovery to settle before retrying. |
+| 409 | `CONFLICT` | `unsafe_to_retry` | Inspect the Run state; the prior turn outcome cannot be safely replayed automatically. |
+| 409 | `CONFLICT` | `addressed_stop_pending` | Wait for addressed Stop quiescence to finish before starting new work. |
+| 409 | `CONFLICT` | `launch_workspace_changed` | Refresh launch options and confirm the updated workspace target. |
+| 409 | `CONFLICT` | `workspace_input_changed` | Re-attach or re-verify modified workspace file references before sending. |
+| 409 | `PRECONDITION` | `host_ineligible` | Select an eligible, authorized execution host for the project and visibility scope. |
+| 409 | `PRECONDITION` | `multi_window_upload_unsupported` | Upgrade the execution host or reduce attachment size below the single-window limit. |
+| 409 | `PRECONDITION` | `workspace_file_ref_unsupported` | Upgrade the execution host to a release advertising `workspaceFileRefV1` or attach files directly. |
+| 409 | `PRECONDITION` | `data_plane_unsupported` | Select a host that advertises the required Stage B data-plane capabilities. |
+| 409 | `PRECONDITION` | `capabilities_identity_incomplete` | Upgrade or restart the supervisor so profile-2 capability snapshots include coupled `hostKey`, `bootId`, and `storeId`. |
+| 409 | `PRECONDITION` | `evidence_stale_or_missing` | Refresh host readiness and capability evidence before retrying. |
+| 409 | `PRECONDITION` | `runner_unqualified` | Choose a qualified `adapter:model` runner or configure `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` on the host. |
+| 409 | `PRECONDITION` | `invalid_file_reference` | Use a regular, non-symlink file inside the approved workspace root (no traversal, `.git`, or replaced roots). |
+| 413 | `PRECONDITION` | `preview_too_large` | Download the full attachment directly; passive inline preview (`view=preview`) is capped at 8 MiB. |
+| 416 | `PRECONDITION` | `range_outside_transfer` | Request a valid byte range within the object's transfer bounds. |
+| 429 / 503 | `EXECUTOR_UNAVAILABLE` | `capacity_exhausted` | Wait for execution or relay capacity to free up and retry. |
+| 429 / 503 | `EXECUTOR_UNAVAILABLE` | `host_pressured` | Wait for host spool or transfer pressure to clear and retry. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `outbound_lease_inactive` | Wait for the enrolled supervisor's outbound channel lease to reconnect and retry. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `transfer_interrupted` | Retry the upload with the same `requestId` once connectivity stabilizes. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `runtime_object_upload_interrupted` | Restart the multi-window runtime-object upload from byte zero under the original command identity. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `runtime_object_read_pressure` | Wait for bounded read-spool capacity (4 slots / 128 MiB) and retry the read. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `runtime_object_spool_failed` | Retry the read; the temporary spool failed verification or I/O before delivery. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `pre_create_deadline_exceeded` | Startup preparation exceeded its deadline; stop/discard or start a new Scratch Run. |

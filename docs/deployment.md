@@ -423,18 +423,26 @@ each with `client_max_body_size 101m;`, `proxy_request_buffering off;`,
 `proxy_buffering off;`, `proxy_cache off;`, and `proxy_read_timeout 3600s;` so
 Scratch multipart uploads (up to 100 MiB files + 1 MiB framing) and staged
 launch SSE streams work without raising body limits on other `/api/scratch-runs/*`
-JSON routes, `/api/execution-host/v1/transfers/` (bounded at `8m`),
+JSON routes, `/api/execution-host/v1/transfers/` (bounded at `8m`, unbuffered),
+`/api/execution-host/v1/project-transfers/` (`location ^~ /api/execution-host/v1/project-transfers/`,
+bounded at `8m`, `proxy_request_buffering off;`, `proxy_buffering off;`, `proxy_cache off;`),
 `/api/execution-host/v1/send` (`2m`), `/api/execution-host/v1/receive` (`4k`),
 or `location /`. (Caddy: `reverse_proxy 127.0.0.1:3000` with `flush_interval -1`
-for `/api/runs/`, `/api/scratch-runs`, and `/api/scratch-runs/*/messages`.)
+for `/api/runs/`, `/api/scratch-runs`, `/api/scratch-runs/*/messages`,
+`/api/execution-host/v1/transfers/`, and `/api/execution-host/v1/project-transfers/`.)
 
 This lineage reserves `0508` for execution command requests and `0509` for Scratch composite ownership. Preserve the original migration journal and compare the applied SQL hashes before upgrading. Databases that used the separate Scratch branch's consolidated `0506` or `0507` at `451031d81` (same timestamps, different SQL), or its independent `0508` or `0509`, require a reviewed lineage migration. Do not upgrade those databases directly using this journal. For a disposable development database with an earlier version of any migration from `0506` through `0509`, recreate the database and apply the full current migration chain. To preserve local data, back it up and migrate a copy using a reviewed mapping before switching over. Never mark rewritten SQL as applied by editing the journal.
 
-For [ADR-245](decisions/adr-245.md), take a coordinated pre-upgrade backup of
-PostgreSQL, supervisor SQLite/WAL, connector identity, and runtime/workspace
-storage, then drain and stop older Web writers before applying migrations `0506`
-through `0524` (`0523` enforces `maister.scratch_input_delivery_writer = 'v1'` via
-`guard_scratch_input_delivery_writer()` triggers on new-contract rows/columns).
+For [ADR-245](decisions/adr-245.md) and [ADR-246](decisions/adr-246.md), take a
+coordinated pre-upgrade backup of PostgreSQL, supervisor SQLite/WAL, connector
+identity, and runtime/workspace storage, then drain and stop older Web writers
+before applying migrations `0506` through `0525`:
+- `0513`/`0514`/`0525` enforce `maister.remote_project_source_writer = 'v1'` and
+  `maister.remote_project_ops_writer = 'v1'` via `require_remote_project_writer()`
+  triggers on remote-project source, registration, operation, transfer, config,
+  projection, and setup tables;
+- `0523` enforces `maister.scratch_input_delivery_writer = 'v1'` via
+  `guard_scratch_input_delivery_writer()` triggers on Scratch delivery rows/columns.
 Keep the intermediate migrations for upgrades from populated databases on this
 lineage. Rehearse the full pending chain on a restored copy to size the maintenance
 window. Migration `0520` replaces a CHECK on `execution_runtime_objects`,

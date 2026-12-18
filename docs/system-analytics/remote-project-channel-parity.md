@@ -1,6 +1,6 @@
 # Remote project channel parity
 
-[ADR-246](../decisions/adr-246.md) defines the target contract. Profile intersection, assignment-based recovery, receipt routing and negotiated command fault isolation are implemented locally. The [matrix](remote-project-execution-traceability.md) tracks acceptance.
+**Status:** Implemented locally ([ADR-246](../decisions/adr-246.md)). Profile intersection, assignment-based recovery, receipt routing and negotiated command fault isolation are implemented locally; the [acceptance matrix](remote-project-execution-traceability.md) tracks remaining installed and physical qualification.
 
 ## Purpose
 
@@ -21,10 +21,16 @@ stateDiagram-v2
     Reserved --> Issued: authority checked
     Issued --> Uncertain: reply lost
     Issued --> Accepted: durable receipt
+    Issued --> Rejected: definitive refusal or 409 FENCED
     Uncertain --> Accepted: owner confirms
     Uncertain --> Issued: proven unsent and still eligible
+    Uncertain --> Rejected: receipt lookup confirms rejection or fencing
     Accepted --> Applied: project exact terminal evidence
+    Accepted --> Quarantined: turn_lost or terminal refusal before application
     Applied --> Retired: two-sided acknowledgement
+    Refused --> [*]
+    Rejected --> [*]
+    Quarantined --> [*]
     Retired --> [*]
 ```
 

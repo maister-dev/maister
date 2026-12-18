@@ -47,7 +47,7 @@ x-operations:
   manageProjectRemotes: {scope: project, method: POST, path: "/v1/projects/{id}/remotes", request: Remote, response: Receipt, status: 202}
   persistProjectConfig: {scope: project, method: POST, path: "/v1/projects/{id}/config-commit", request: Commit, response: Receipt, status: 202}
   pushProjectConfig: {scope: project, method: POST, path: "/v1/projects/{id}/config-push", request: Push, response: Receipt, status: 202}
-  syncProjectFlowLinks: {scope: project, method: POST, path: "/v1/projects/{id}/flow-links", request: Projection, response: Receipt, status: 202}
+  syncProjectFlowLinks: {scope: project, method: POST, path: "/v1/projects/{id}/flow-links", request: Projection, response: Receipt, status: 202, x-status: superseded_by_sealed_assets}
   runProjectSetup: {scope: project, method: POST, path: "/v1/projects/{id}/setup", request: Setup, response: Receipt, status: 202}
   probeProjectEnvRefs: {scope: project, method: POST, path: /_workload/env-refs, request: EnvRefProbe, response: Presence, status: 200}
   resolveProjectModels: {scope: project, method: POST, path: /_workload/model-suggestions, request: ModelResolveProbe, response: Models, status: 200}
@@ -132,9 +132,11 @@ x-errors: &failures
   - {"status":422,"code":"CONFIG","reason":"source_manifest_invalid"}
   - {"status":426,"code":"PRECONDITION","reason":"workspace_git_command_unsupported"}
   - {"status":429,"code":"EXECUTOR_UNAVAILABLE","reason":"project_operation_busy"}
+  - {"status":429,"code":"EXECUTOR_UNAVAILABLE","reason":"provider_throttled"}
   - {"status":503,"code":"EXECUTOR_UNAVAILABLE","reason":"project_binding_pending"}
   - {"status":503,"code":"EXECUTOR_UNAVAILABLE","reason":"source_unavailable"}
   - {"status":503,"code":"EXECUTOR_UNAVAILABLE","reason":"effect_unconfirmed"}
+  - {"status":503,"code":"EXECUTOR_UNAVAILABLE","reason":"provider_unavailable"}
 definitions:
   Id: {"type":"string","minLength":1,"maxLength":128}
   Uuid: {"type":"string","format":"uuid"}
@@ -291,7 +293,7 @@ definitions:
       manifest: {"$ref":"#/definitions/ProjectObject"}
       previewDigest: {"$ref":"#/definitions/Digest"}
     if: {"properties":{"manifestState":{"const":"present"}}}
-    then: {"required":["manifest"]}
+    then: {"required":["manifest"],"properties":{"manifest":{"properties":{"byteLength":{"minimum":1,"maximum":1048576}}}}}
     else: {"not":{"required":["manifest"]}}
   Intent:
     type: object
@@ -475,6 +477,8 @@ definitions:
       expectedHead: {"$ref":"#/definitions/Sha"}
       indexDigest: {"$ref":"#/definitions/Digest"}
       projection: {"$ref":"#/definitions/ProjectObject"}
+    allOf:
+      - {"properties":{"projection":{"properties":{"byteLength":{"minimum":1,"maximum":1048576}}}}}
   Push:
     type: object
     additionalProperties: false
@@ -497,6 +501,7 @@ definitions:
       destinationDigest: {"$ref":"#/definitions/Digest"}
       decisionId: {"$ref":"#/definitions/Id"}
   Projection:
+    description: "Superseded non-wire design fragment: host-managed Flow projections settle locally via sealed_assets because addressed workloads consume frozen workspace Flow assets rather than mutable project symlinks."
     type: object
     additionalProperties: false
     required: [operationId, hostId, storeId, requestDigest, authorityDigest, deadline, projectId, grantRevision, sourceRevision, checkoutGeneration, fence, revision, action, flowRefId, pinDigest]
@@ -588,6 +593,8 @@ definitions:
       serverId: {"$ref":"#/definitions/Id"}
       transport: {"enum":["stdio","sse","http"]}
       projection: {"$ref":"#/definitions/ProjectObject"}
+    allOf:
+      - {"properties":{"projection":{"properties":{"byteLength":{"minimum":1,"maximum":65536}}}}}
   Presence:
     type: object
     additionalProperties: false
@@ -602,6 +609,8 @@ definitions:
     properties:
       models: {"$ref":"#/definitions/ProjectObject"}
       revision: {"$ref":"#/definitions/Digest"}
+    allOf:
+      - {"properties":{"models":{"properties":{"byteLength":{"minimum":1,"maximum":1048576}}}}}
   Checks:
     type: object
     additionalProperties: false
@@ -629,6 +638,9 @@ definitions:
       query: {"enum":["ci","pr","ref"]}
       deadline: {"$ref":"#/definitions/Time"}
       checks: {"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":256,"pattern":"^[^\\u0000-\\u001f\\u007f]+$"}}
+    allOf:
+      - {"if":{"properties":{"query":{"const":"ci"}}},"then":{"properties":{"checks":{"minItems":1}}},"else":{"properties":{"checks":{"maxItems":0}}}}
+      - {"if":{"properties":{"query":{"const":"pr"}}},"then":{"properties":{"prNumber":{"$ref":"#/definitions/Positive"}}}}
   Observation:
     type: object
     additionalProperties: false
@@ -673,7 +685,7 @@ definitions:
       sourceRevision: {"$ref":"#/definitions/SourceRevision"}
       checkoutGeneration: {"$ref":"#/definitions/Positive"}
       fence: {"$ref":"#/definitions/Positive"}
-      quiescenceId: {"$ref":"#/definitions/Id"}
+      quiescenceId: {"$ref":"#/definitions/Uuid"}
       preservationDigest: {"$ref":"#/definitions/Digest"}
   Lookup:
     type: object
@@ -695,7 +707,7 @@ definitions:
       requestDigest: {"$ref":"#/definitions/Digest"}
       ownerId: {"$ref":"#/definitions/Id"}
       authorityDigest: {"$ref":"#/definitions/Digest"}
-      purpose: {type: string, enum: [remote_mutation, registration_inspect, config_commit, config_push, checkout_disposal]}
+      purpose: {type: string, enum: [remote_mutation, registration_inspect, config_commit, config_push, checkout_disposal, mcp_probe, dependency_setup]}
   Retirement:
     type: object
     additionalProperties: false
@@ -746,7 +758,7 @@ definitions:
     required: [variant, action, actorId, claimId, fence, runId, assignmentId, assignmentEpoch, hostId, storeId, checkpointId, expectedTree]
     properties:
       variant: {"const":"workspace.git.recovery.v1"}
-      action: {"enum":["restart","rework","gate_chat_rollback","takeover_return","gate_chat_baseline","dirty_resolution"]}
+      action: {"enum":["restart","gate_chat_rollback","gate_chat_baseline","dirty_resolution"]}
       actorId: {"$ref":"#/definitions/Id"}
       claimId: {"$ref":"#/definitions/Id"}
       fence: {"$ref":"#/definitions/Positive"}
@@ -789,8 +801,9 @@ definitions:
       generation: {"$ref":"#/definitions/Positive"}
       checkpointId: {"$ref":"#/definitions/Uuid"}
       policy: {"const":"fresh-attempt"}
-      recovery: {"allOf":[{"$ref":"#/definitions/Recovery"},{"properties":{"action":{"enum":["restart","rework","takeover_return","gate_chat_rollback"]}}}]}
+      recovery: {"allOf":[{"$ref":"#/definitions/Recovery"},{"properties":{"action":{"enum":["restart","gate_chat_rollback"]}}}]}
   Publish:
+    description: "Logical remote publication summary fragment; wire payloads on POST /v1/workspaces/{id}/publication follow runtime/workspace-publication.ts (isOutboundPublication), and Stage C retained publish envelopes follow stage-c-workspace.schema.yaml#/definitions/PublishPayload."
     type: object
     additionalProperties: false
     required: [handle, generation, attemptId, destinationDigest, priorHead, commit, ref, base, mode]
@@ -805,16 +818,16 @@ definitions:
       base: {"$ref":"#/definitions/Ref"}
       mode: {"enum":["push","pull_request"]}
   Wait:
+    description: "Wire payload for workspace.observe_head (runtime/wait-head.ts isWaitHeadRequest)."
     type: object
     additionalProperties: false
-    required: [handle, generation, waitId, publicationGeneration, commit]
+    required: [waitId, workspaceGeneration]
     properties:
-      handle: {"$ref":"#/definitions/Id"}
-      generation: {"$ref":"#/definitions/Positive"}
-      waitId: {"$ref":"#/definitions/Id"}
-      publicationGeneration: {"$ref":"#/definitions/Positive"}
-      commit: {"$ref":"#/definitions/Sha"}
+      waitId: {"$ref":"#/definitions/Digest"}
+      workspaceGeneration: {"$ref":"#/definitions/Positive"}
+      register: {"const":true}
   Claim:
+    description: "Flattened logical retained-workspace owner tuple; on Stage C wire routes (stage-c-workspace.schema.yaml) handle/claimId/fence travel in the separate WorkspaceOperationOwner envelope."
     type: object
     additionalProperties: false
     required: [handle, generation, claimId, fence]
@@ -824,6 +837,7 @@ definitions:
       claimId: {"$ref":"#/definitions/Id"}
       fence: {"$ref":"#/definitions/Positive"}
   Preserve:
+    description: "Flattened logical preservation intent; on Stage C wire routes (stage-c-workspace.schema.yaml#/definitions/StageCPreserveRequest) handle/claimId/fence travel in the WorkspaceOperationOwner envelope."
     type: object
     additionalProperties: false
     required: [handle, generation, claimId, fence, quiescenceId, disposition]
@@ -904,11 +918,9 @@ definitions:
   Steer:
     type: object
     additionalProperties: false
-    required: [parentCommandId, turnId, incarnationId, contentBlocks]
+    required: [parentCommandId, contentBlocks]
     properties:
       parentCommandId: {"$ref":"#/definitions/Uuid"}
-      turnId: {"$ref":"#/definitions/Id"}
-      incarnationId: {"$ref":"#/definitions/Id"}
       contentBlocks: {"type":"array","minItems":1,"maxItems":64,"items":{"$ref":"#/definitions/Block"}}
   Distribution:
     type: object
@@ -982,6 +994,9 @@ definitions:
       type: {"const":"workspace_file_ref"}
       relativePath: {"$ref":"#/definitions/Path"}
       ordinal: {"type":"integer","minimum":0,"maximum":29}
+      name: {"type":"string","minLength":1,"maxLength":255}
+      mimeType: {"type":"string","minLength":1,"maxLength":255}
+      description: {"type":"string","maxLength":4000}
   WorkspaceBase:
     type: object
     additionalProperties: false
@@ -1012,17 +1027,16 @@ definitions:
     properties:
       handle: {"$ref":"#/definitions/Id"}
       generation: {"$ref":"#/definitions/Positive"}
-      base: {"$ref":"#/definitions/Ref"}
+      base: {"$ref":"#/definitions/Sha"}
       mode: {"enum":["changes","diff","file","literal"]}
       path: {"$ref":"#/definitions/Path"}
       sourceWitness: {"$ref":"#/definitions/Digest"}
       cursor: {"$ref":"#/definitions/Cursor"}
-      limit: {"$ref":"#/definitions/Positive"}
+      limit: {"type":"integer","minimum":1,"maximum":50}
       includeIndexWitness: {"$ref":"#/definitions/Flag"}
     allOf:
       - {"if":{"properties":{"mode":{"enum":["file","literal"]}}},"then":{"required":["path","sourceWitness"]}}
-      - {"if":{"properties":{"mode":{"const":"literal"}}},"then":{"properties":{"cursor":false,"limit":false}}}
-      - {"if":{"properties":{"mode":{"const":"changes"}},"required":["path"]},"then":{"properties":{"cursor":false,"limit":false,"includeIndexWitness":{"const":false}}}}
+      - {"if":{"anyOf":[{"properties":{"mode":{"enum":["diff","file","literal"]}}},{"required":["path"]}]},"then":{"properties":{"cursor":false,"limit":false,"includeIndexWitness":{"const":false}}}}
   FileMedia:
     type: object
     additionalProperties: false
@@ -1030,7 +1044,7 @@ definitions:
     properties:
       handle: {"$ref":"#/definitions/Id"}
       generation: {"$ref":"#/definitions/Positive"}
-      base: {"$ref":"#/definitions/Ref"}
+      base: {"$ref":"#/definitions/Sha"}
       path: {"$ref":"#/definitions/Path"}
       sourceWitness: {"$ref":"#/definitions/Digest"}
       side: {"enum":["base","worktree"]}
@@ -1062,47 +1076,47 @@ definitions:
 x-examples:
   Inspection: {"hostId":"fixture","locator":"ssh://git@example.invalid/team/repo.git","idempotencyKey":"11111111-1111-4111-8111-111111111111"}
   Revision: {"previewRevision":1}
-  ConsentReview: {"intentId":"fixture","actorId":"admin","actorName":"Administrator","actorEmail":"admin@example.invalid","hostLabel":"Personal host","hostId":"fixture","storeId":"fixture","locator":"ssh://git@example.invalid/team/repo.git","locatorDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"registration_inspect","expiresAt":"2026-12-15T18:00:00Z","previewRevision":1,"consentEpoch":0,"decision":"pending"}
+  ConsentReview: {"intentId":"fixture","actorId":"admin","actorName":"Administrator","actorEmail":"admin@example.invalid","hostLabel":"Personal host","hostId":"fixture","storeId":"fixture","locator":"ssh://git@example.invalid/team/repo.git","locatorDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"registration_inspect","expiresAt":"2026-12-15T18:00:00.000Z","previewRevision":1,"consentEpoch":0,"decision":"pending"}
   Consent: {"intentId":"fixture","previewRevision":1,"decision":"grant","locatorDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","consentEpoch":0}
   Register: {"mode":"remote","intentId":"fixture","previewRevision":1,"previewDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slug":"fixture","taskKey":"RPE","manifestDecision":"import"}
   Registration: {"projectId":"fixture","binding":"pending"}
-  Discovery: {"intentId":"fixture","previewRevision":1,"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","actorId":"fixture","consentEpoch":0,"locator":"ssh://git@example.invalid/team/repo.git","step":"preview"}
-  Preview: {"intentId":"fixture","previewRevision":1,"ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","manifestState":"present","manifest":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"previewDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
-  Intent: {"intentId":"fixture","state":"reviewed","expiresAt":"2026-12-15T18:00:00Z","previewRevision":1,"consentEpoch":0,"preview":{"intentId":"fixture","previewRevision":1,"ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","manifestState":"present","manifest":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"previewDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"hostId":"fixture","locatorDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","consentRequired":false}
+  Discovery: {"intentId":"fixture","previewRevision":1,"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00.000Z","actorId":"fixture","consentEpoch":0,"locator":"ssh://git@example.invalid/team/repo.git","step":"preview"}
+  Preview: {"intentId":"fixture","previewRevision":1,"ref":"refs/heads/main","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","manifestState":"present","manifest":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"previewDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  Intent: {"intentId":"fixture","state":"reviewed","expiresAt":"2026-12-15T18:00:00.000Z","previewRevision":1,"consentEpoch":0,"preview":{"intentId":"fixture","previewRevision":1,"ref":"refs/heads/main","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","manifestState":"present","manifest":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"previewDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"hostId":"fixture","locatorDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","consentRequired":false}
   Tree: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"refs/heads/main","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","view":"tags"}
-  Browse: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","cursor":"fixture"}
-  Blob: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","offset":0,"size":1024}
-  Diff: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"fixture","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","cursor":"fixture","base":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+  Browse: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"refs/heads/main","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","cursor":"fixture"}
+  Blob: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"refs/heads/main","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","offset":0,"size":1024}
+  Diff: {"projectId":"fixture","hostId":"fixture","storeId":"fixture","grantRevision":"1","sourceRevision":"0","ref":"refs/heads/main","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"fixture","cursor":"fixture","base":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
   Page: {"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","entries":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"cursor":"fixture"}
   Range: {"ticketId":"11111111-1111-4111-8111-111111111111","offset":0,"length":1024,"byteLength":2048,"etag":"fixture","representation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":1,"objectId":"11111111-1111-4111-8111-111111111111","sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
-  Remote: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"action":"fetch","remoteId":"origin","expectedHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","targetDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","decisionId":"fixture","branch":"refs/heads/main"}
-  Commit: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"configRevision":1,"expectedHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","indexDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projection":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}}
-  Push: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","expectedRemote":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"fixture","destinationDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","decisionId":"fixture"}
-  Projection: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"revision":1,"action":"publish","flowRefId":"fixture","pinDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
-  Setup: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","installGeneration":1,"trustRevision":1,"materialKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scriptDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","physicalKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","packageId":"package","memberId":"member","memberRef":"bundle","runnerDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projection":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}}
+  Remote: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00.000Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"action":"fetch","remoteId":"origin","expectedHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","targetDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","decisionId":"fixture","branch":"refs/heads/main"}
+  Commit: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00.000Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"configRevision":1,"expectedHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","indexDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projection":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}}
+  Push: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00.000Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","expectedRemote":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"refs/heads/main","destinationDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","decisionId":"fixture"}
+  Projection: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00.000Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"revision":1,"action":"publish","flowRefId":"fixture","pinDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  Setup: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00.000Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","installGeneration":1,"trustRevision":1,"materialKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scriptDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","physicalKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","packageId":"package","memberId":"member","memberRef":"bundle","runnerDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projection":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}}
   Presence: {"present":{"TOKEN":true},"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   Models: {"models":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
-  Checks: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projectId":"fixture","grantRevision":"1","sourceRevision":"0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"refs/heads/review","claimedAt":"2026-12-15T17:00:00Z","publicationGeneration":1,"checksDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","publicationId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","waitId":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","repoIdentity":"github.com/org/repo","baseRef":"refs/heads/main","prNumber":null,"issuer":"github-actions","query":"ci","deadline":"2026-12-15T18:00:00Z","checks":["build"]}
-  Observation: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projectId":"fixture","grantRevision":"1","sourceRevision":"0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"refs/heads/review","claimedAt":"2026-12-15T17:00:00Z","publicationGeneration":1,"checksDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","publicationId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","waitId":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","repoIdentity":"github.com/org/repo","baseRef":"refs/heads/main","prNumber":null,"issuer":"github-actions","query":"ci","eventId":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","proof":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"facts":{"headSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outcome":"pending","attempts":[],"nonPassingChecks":[],"pr":null}}
-  Disposal: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"quiescenceId":"fixture","preservationDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  Checks: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projectId":"fixture","grantRevision":"1","sourceRevision":"0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"refs/heads/review","claimedAt":"2026-12-15T17:00:00.000Z","publicationGeneration":1,"checksDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","publicationId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","waitId":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","repoIdentity":"github.com/org/repo","baseRef":"refs/heads/main","prNumber":null,"issuer":"github-actions","query":"ci","deadline":"2026-12-15T18:00:00.000Z","checks":["build"]}
+  Observation: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","projectId":"fixture","grantRevision":"1","sourceRevision":"0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"refs/heads/review","claimedAt":"2026-12-15T17:00:00.000Z","publicationGeneration":1,"checksDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","publicationId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","waitId":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","repoIdentity":"github.com/org/repo","baseRef":"refs/heads/main","prNumber":null,"issuer":"github-actions","query":"ci","eventId":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","proof":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024},"facts":{"headSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","outcome":"pending","attempts":[],"nonPassingChecks":[],"pr":null}}
+  Disposal: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00.000Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","checkoutGeneration":1,"fence":1,"quiescenceId":"22222222-2222-4222-8222-222222222222","preservationDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   Lookup: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   Settlement: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","purpose":"remote_mutation","ownerId":"fixture","authorityDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
   Retirement: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","appliedDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   Receipt: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","phase":"accepted"}
   Answer: {"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","alias":"FILE_A"}
   AnswerFiles: {"answerFiles":[{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","alias":"FILE_A"}]}
-  Recovery: {"variant":"workspace.git.recovery.v1","action":"rework","actorId":"author","claimId":"claim","fence":1,"runId":"fixture","assignmentId":"22222222-2222-4222-8222-222222222222","assignmentEpoch":1,"hostId":"fixture","storeId":"fixture","checkpointId":"11111111-1111-4111-8111-111111111111","expectedTree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  Recovery: {"variant":"workspace.git.recovery.v1","action":"restart","actorId":"author","claimId":"claim","fence":1,"runId":"fixture","assignmentId":"22222222-2222-4222-8222-222222222222","assignmentEpoch":1,"hostId":"fixture","storeId":"fixture","checkpointId":"11111111-1111-4111-8111-111111111111","expectedTree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   Workspace: {"handle":"fixture","generation":1}
   Restore: {"handle":"fixture","generation":1,"checkpointId":"11111111-1111-4111-8111-111111111111","policy":"fresh-attempt"}
-  Publish: {"handle":"fixture","generation":1,"attemptId":"fixture","destinationDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","priorHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"fixture","base":"fixture","mode":"push"}
-  Wait: {"handle":"fixture","generation":1,"waitId":"fixture","publicationGeneration":1,"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+  Publish: {"handle":"fixture","generation":1,"attemptId":"fixture","destinationDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","priorHead":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"refs/heads/review","base":"refs/heads/main","mode":"push"}
+  Wait: {"waitId":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","workspaceGeneration":1}
   Claim: {"handle":"fixture","generation":1,"claimId":"fixture","fence":1}
   Preserve: {"handle":"fixture","generation":1,"claimId":"fixture","fence":1,"quiescenceId":"fixture","disposition":"archive"}
   PreserveResult: {"handle":"fixture","generation":1,"claimId":"fixture","fence":1,"quiescenceId":"fixture","disposition":"archive","dispositionId":"11111111-1111-4111-8111-111111111111","proof":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","retainedCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","retainedRef":"refs/maister/archive/1"}
   Release: {"handle":"fixture","generation":1,"claimId":"fixture","fence":1,"quiescenceId":"fixture","disposition":"archive","dispositionId":"11111111-1111-4111-8111-111111111111","proof":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
   ReleaseResult: {"handle":"fixture","generation":1,"claimId":"fixture","fence":1,"quiescenceId":"fixture","disposition":"archive","dispositionId":"11111111-1111-4111-8111-111111111111","proof":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","removed":true,"gitRegistration":"removed"}
   Text: {"type":"text","text":"fixture"}
-  Steer: {"parentCommandId":"11111111-1111-4111-8111-111111111111","turnId":"fixture","incarnationId":"fixture","contentBlocks":[{"type":"text","text":"fixture"},{"type":"runtime_object","objectId":"11111111-1111-4111-8111-111111111111","name":"design.txt"},{"type":"workspace_file_ref","relativePath":"protected/brief.txt","ordinal":1}]}
+  Steer: {"parentCommandId":"11111111-1111-4111-8111-111111111111","contentBlocks":[{"type":"text","text":"fixture"},{"type":"runtime_object","objectId":"11111111-1111-4111-8111-111111111111","name":"design.txt"},{"type":"workspace_file_ref","relativePath":"protected/brief.txt","ordinal":1,"name":"brief.txt","mimeType":"text/plain"}]}
   Distribution: {"refId":"example","registryName":"fixture/registry","packageName":"fixture","version":"1.0.0","integrity":"sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","executable":"fixture","artifactDigest":"f8e452eb94ed8f3afd656ff1e70cdf2632ff75d481cdcec26bc4bb7e0f0b9cc7","runtime":"node"}
   Unsent: {"correlationId":"fixture","commandId":"fixture","outcome":"not_sent","reason":"workload_admission_refused"}
   Unknown: {"correlationId":"fixture","commandId":"fixture","outcome":"unknown","reason":"effect_unconfirmed"}
@@ -1112,12 +1126,12 @@ x-examples:
   DeliveryState: {"runId":"fixture","attemptId":"fixture","generation":1,"stage":"preparation"}
   EnvRefProbe: {"hostId":"fixture","storeId":"fixture","projectId":"fixture","grantRevision":"1","sourceRevision":"0","runnerId":"fixture","runnerRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","approvedProfile":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","envRefNames":["TOKEN"]}
   ModelResolveProbe: {"hostId":"fixture","storeId":"fixture","projectId":"fixture","grantRevision":"1","sourceRevision":"0","runnerId":"fixture","runnerRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","approvedProfile":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
-  McpProbe: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","runnerId":"fixture","runnerRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","approvedProfile":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bindingId":"binding","serverId":"server","transport":"stdio","projection":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}}
+  McpProbe: {"operationId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","requestDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorityDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","deadline":"2026-12-15T18:00:00.000Z","projectId":"fixture","grantRevision":"1","sourceRevision":"0","runnerId":"fixture","runnerRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","approvedProfile":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bindingId":"binding","serverId":"server","transport":"stdio","projection":{"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}}
   ProjectObject: {"objectId":"11111111-1111-4111-8111-111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","byteLength":1024}
-  TransferWindow: {"ticketId":"11111111-1111-4111-8111-111111111111","objectId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","sessionId":"11111111-1111-4111-8111-111111111111","generation":"1","correlationId":"11111111-1111-4111-8111-111111111111","direction":"fromHost","offset":0,"length":1024,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","expiresAt":"2026-12-15T18:00:00Z"}
+  TransferWindow: {"ticketId":"11111111-1111-4111-8111-111111111111","objectId":"11111111-1111-4111-8111-111111111111","hostId":"fixture","storeId":"fixture","sessionId":"11111111-1111-4111-8111-111111111111","generation":"1","correlationId":"11111111-1111-4111-8111-111111111111","direction":"fromHost","offset":0,"length":1024,"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","expiresAt":"2026-12-15T18:00:00.000Z"}
   WorkspaceBase: {"handle":"fixture","generation":1,"base":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
   ChangeSummary: {"handle":"fixture","generation":1,"base":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","fingerprint":"review"}
-  ChangePreview: {"handle":"fixture","generation":1,"base":"main","mode":"changes"}
-  FileMedia: {"handle":"fixture","generation":1,"base":"main","path":"image.png","sourceWitness":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","side":"base"}
+  ChangePreview: {"handle":"fixture","generation":1,"base":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","mode":"changes"}
+  FileMedia: {"handle":"fixture","generation":1,"base":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","path":"image.png","sourceWitness":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","side":"base"}
   PublicationTarget: {"handle":"fixture","generation":1,"remoteId":"origin","targetRef":"refs/heads/main"}
   PullRequest: {"handle":"fixture","generation":1,"remoteId":"origin","number":1,"url":"https://example.invalid/team/project/pull/1","baseRef":"refs/heads/main"}
