@@ -10,6 +10,7 @@ const findPendingBrainMigrations = vi.hoisted(() => vi.fn());
 const assertDatabaseNotAheadOfBinary = vi.hoisted(() => vi.fn());
 const reconcileSkippedSessionCrashes = vi.hoisted(() => vi.fn());
 const startSchedulerTimer = vi.hoisted(() => vi.fn());
+const recoverProjectOperations = vi.hoisted(() => vi.fn());
 const recoverProjectConfigurations = vi.hoisted(() => vi.fn());
 const createDbNotificationClient = vi.hoisted(() =>
   vi.fn<typeof import("@/lib/db/client").createDbNotificationClient>(() => {
@@ -28,6 +29,7 @@ vi.mock("@/lib/db/client", () => ({
   beginDbShutdown: vi.fn(),
   closeDb: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock("@/lib/execution-host/project-operation-recovery", () => ({ recoverProjectOperations }));
 vi.mock("@/lib/project-config-persistence/reconcile", () => ({
   recoverProjectConfigurations,
 }));
@@ -82,6 +84,7 @@ describe("instrumentation DB boot boundary", () => {
     reconcileSkippedSessionCrashes.mockReset();
     reconcileSkippedSessionCrashes.mockResolvedValue(0);
     startSchedulerTimer.mockReset();
+    recoverProjectOperations.mockReset();
     recoverProjectConfigurations.mockReset();
     recoverProjectConfigurations.mockResolvedValue({
       inspected: 0,
@@ -98,7 +101,7 @@ describe("instrumentation DB boot boundary", () => {
   });
 
   // The first full boot imports the Node runtime graph before testing order.
-  it("runs configuration recovery after migration compatibility checks independently of host bootstrap", async () => {
+  it("runs configuration recovery after migration compatibility checks and transport registration", async () => {
     const order: string[] = [];
     const database = {};
 
@@ -122,7 +125,7 @@ describe("instrumentation DB boot boundary", () => {
       return 1;
     });
     recoverProjectConfigurations.mockImplementation(async () => {
-      order.push("configuration");
+      order.push(applicationLifecycle()?.outboundExecutionHostTransport ? "configuration" : "transport missing");
 
       return { inspected: 1, committed: 1, retained: 0 };
     });
@@ -140,6 +143,28 @@ describe("instrumentation DB boot boundary", () => {
       "session-crash-repair",
       "configuration",
     ]);
+  }, fullBootTimeoutMs);
+
+  it("drains project recovery before closing the database", async () => {
+    const { closeDb } = await import("@/lib/db/client");
+    vi.mocked(closeDb).mockClear();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    recoverProjectOperations.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    const boot = register();
+
+    await entered.promise;
+    const lifecycle = applicationLifecycle()!;
+    lifecycle.quiesce();
+    const draining = lifecycle.drain();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(closeDb).not.toHaveBeenCalled();
+    release.resolve();
+    await Promise.all([boot, draining]);
+    expect(closeDb).toHaveBeenCalledOnce();
   }, fullBootTimeoutMs);
 
   it("rejects boot when DB client initialization fails", async () => {

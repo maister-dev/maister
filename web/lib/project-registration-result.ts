@@ -3,7 +3,8 @@ import type { Db } from "./execution-host/db";
 import type { DiscoveryPreview } from "../../runtime/execution-host-registration";
 import { eq } from "drizzle-orm";
 import { parseProjectConfig } from "./config";
-import { isMaisterError } from "./errors";
+import { MaisterError, isMaisterError } from "./errors";
+import { databaseNow } from "./execution-host/enrollment/invitations";
 import {
   projectRegistrationIntents as intents,
   projectHostOperations as operations,
@@ -30,20 +31,38 @@ export async function failInspection(
     op.requestPayload.previewRevision !== i.previewRevision
   )
     return;
+  const now = await databaseNow(db);
   await db
     .update(intents)
     .set({
       state: "failed",
       ...failure,
       manifestSnapshot: null,
-      updatedAt: new Date(),
+      updatedAt: now,
     })
     .where(eq(intents.id, i.id));
 }
-function manifestSnapshot(preview: DiscoveryPreview, bytes: Buffer) {
-  if (preview.manifestState === "absent") return null;
+type ManifestSnapshotOutcome =
+  | {
+      ok: true;
+      snapshot: {
+        object: Extract<DiscoveryPreview, { manifestState: "present" }>["manifest"];
+        raw: string;
+        name: string;
+      } | null;
+    }
+  | { ok: false; failure: Failure };
+
+function manifestSnapshot(
+  preview: DiscoveryPreview,
+  bytes: Buffer,
+): ManifestSnapshotOutcome {
+  if (preview.manifestState === "absent") return { ok: true, snapshot: null };
   if (!bytes.length || !Buffer.from(bytes.toString("utf8")).equals(bytes))
-    return undefined;
+    return {
+      ok: false,
+      failure: { errorCode: "CONFIG", errorReason: "source_manifest_invalid" },
+    };
   const raw = bytes.toString("utf8");
   try {
     const config = parseProjectConfig(raw, "maister.yaml");
@@ -53,11 +72,20 @@ function manifestSnapshot(preview: DiscoveryPreview, bytes: Buffer) {
       name: config.project.name,
     };
     if (Buffer.byteLength(JSON.stringify(snapshot)) > 1_048_480)
-      return undefined;
-    return snapshot;
+      return {
+        ok: false,
+        failure: {
+          errorCode: "PRECONDITION",
+          errorReason: "source_limit_exceeded",
+        },
+      };
+    return { ok: true, snapshot };
   } catch (error) {
     if (!isMaisterError(error) || error.code !== "CONFIG") throw error;
-    return undefined;
+    return {
+      ok: false,
+      failure: { errorCode: "CONFIG", errorReason: "source_manifest_invalid" },
+    };
   }
 }
 
@@ -73,15 +101,12 @@ export async function applyInspection(
     preview.previewRevision !== claim.previewRevision
   )
     staleRegistration();
-  const snapshot = manifestSnapshot(preview, bytes);
-  if (snapshot === undefined) {
-    const failure = {
-      errorCode: "CONFIG",
-      errorReason: "source_manifest_invalid",
-    };
-    await failInspection(db, op, failure);
-    return failure;
+  const outcome = manifestSnapshot(preview, bytes);
+  if (!outcome.ok) {
+    await failInspection(db, op, outcome.failure);
+    return outcome.failure;
   }
+  const { snapshot } = outcome;
   if (claim.step === "confirm") {
     const original = registrationPreview(
       await lockRegistrationIntent(db, claim.intentId),
@@ -105,7 +130,7 @@ export async function applyInspection(
       observedDefaultRef: preview.ref,
       observedCommit: preview.commit,
       manifestState: preview.manifestState,
-      updatedAt: new Date(),
+      updatedAt: await databaseNow(db),
     })
     .where(eq(intents.id, claim.intentId));
   return null;

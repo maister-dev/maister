@@ -14,6 +14,8 @@ import {
   projectHostOperations as operations,
 } from "./db/schema";
 import { MaisterError } from "./errors";
+import { isMaisterErrorCode } from "../../runtime/maister-error";
+import { isRegistrationReason } from "./registration-refusal";
 import { databaseNow } from "./execution-host/enrollment/invitations";
 import { reconcileProjectOperation } from "./execution-host/project-operation-recovery";
 import { projectSlugSchema } from "./flow-paths";
@@ -115,6 +117,31 @@ async function decision(
     throw new MaisterError("UNAUTHORIZED", "Consent required", {
       details: { reason: "registration_consent_required" },
     });
+  if (i.state === "failed") {
+    if (
+      i.errorReason &&
+      i.errorReason !== "registration_preview_stale" &&
+      isRegistrationReason(i.errorReason)
+    ) {
+      const code =
+        i.errorCode && isMaisterErrorCode(i.errorCode)
+          ? i.errorCode
+          : i.errorReason === "source_access_revoked"
+            ? "UNAUTHORIZED"
+            : i.errorReason === "source_unavailable" ||
+                i.errorReason === "effect_unconfirmed" ||
+                i.errorReason === "project_operation_busy"
+              ? "EXECUTOR_UNAVAILABLE"
+              : i.errorReason === "source_manifest_invalid" ||
+                  i.errorReason === "source_locator_unapproved"
+                ? "CONFIG"
+                : "PRECONDITION";
+      throw new MaisterError(code, "Remote registration confirmation failed", {
+        details: { reason: i.errorReason },
+      });
+    }
+    staleRegistration();
+  }
   if (i.state !== "reviewed") staleRegistration();
   const config = registrationConfig(i, body);
   if (deriveSlug(config.project.name) !== body.slug) invalid();
@@ -125,6 +152,7 @@ async function decision(
       "Remote dependency requires an approved Git source",
       { details: { reason: "source_locator_unapproved" } },
     );
+  await requireRegistrationRunner(db, config.project.default_runner ?? null);
   return { intent: i, committed: false as const, config, declarations };
 }
 
@@ -180,10 +208,6 @@ export async function registerRemoteProject(
               { details: { reason: "project_operation_busy" } },
             );
           await activeInspection(tx, op);
-          await requireRegistrationRunner(
-            tx,
-            config.project.default_runner ?? null,
-          );
           await writeRegistration(tx, {
             projectId,
             adminId: actor,

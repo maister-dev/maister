@@ -231,7 +231,7 @@ export async function assertRetryRecipeCurrent(
         recipe.definition.parsed.kind === "code_delivery" &&
         (await interactiveProjectPlacementPolicy(db, {
           ...project,
-          executionHostAutoPlacement: false,
+          executionHostAutoPlacement: project.executionHostAutoPlacement,
         }))
       ))
   )

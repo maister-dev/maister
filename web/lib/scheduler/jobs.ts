@@ -605,6 +605,7 @@ export async function ensureRepoDeliveryScanJobs(
         ${now}
       FROM projects p
       WHERE p.archived_at IS NULL
+        AND p.repo_path IS NOT NULL
       ON CONFLICT (id) DO UPDATE
       SET
         disabled_at = NULL,

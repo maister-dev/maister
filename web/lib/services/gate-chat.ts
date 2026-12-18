@@ -25,6 +25,7 @@ import {
   releaseGateChatRollback,
   rollbackHostGateChat,
 } from "@/lib/execution-host/gate-chat-workspace";
+import { FlowWorkloadContinuationPending } from "@/lib/flows/addressed-workload";
 import {
   captureCheckpoint,
   checkpointRefName,
@@ -1127,12 +1128,17 @@ export async function sendGateChatTurn(args: {
         turnId: admitted.turnId,
       });
     } catch (error) {
-      await failGateChatTurn({
-        db: d,
-        turnId: admitted.turnId,
-        hitlRequestId: args.hitlRequestId,
-        errorCode: "CHECKPOINT",
-      });
+      // Leave pending baseline commands for asynchronous recovery instead of
+      // synchronously waiting a second 20s timeout in failGateChatTurn.
+      if (!(error instanceof FlowWorkloadContinuationPending)) {
+        await failGateChatTurn({
+          db: d,
+          turnId: admitted.turnId,
+          hitlRequestId: args.hitlRequestId,
+          errorCode: "CHECKPOINT",
+          skipBaselineRetry: true,
+        });
+      }
       throw error;
     }
   }

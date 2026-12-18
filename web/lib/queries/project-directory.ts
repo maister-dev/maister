@@ -31,6 +31,7 @@ const log = pino({
 // A README excerpt is a hint about what a project is for, not a document: the
 // first paragraph, bounded at read time so a huge file never reaches memory.
 export const README_READ_BYTES = 4096;
+const REMOTE_README_MAX_BYTES = 65536;
 export const PURPOSE_MAX_CHARS = 600;
 
 async function remoteReadmePurpose(
@@ -50,9 +51,11 @@ async function remoteReadmePurpose(
       db,
       pin,
       "README.md",
-      README_READ_BYTES,
+      REMOTE_README_MAX_BYTES,
     );
-    return blob.kind === "text" ? firstParagraph(blob.content) : null;
+    return blob.kind === "text"
+      ? firstParagraph(blob.content.slice(0, README_READ_BYTES))
+      : null;
   } catch (error) {
     if (!repositoryUnavailable(error)) throw error;
     log.warn(

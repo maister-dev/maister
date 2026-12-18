@@ -1,5 +1,6 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
+
+import { requireLocalProjectPath } from "@/lib/project-source";
 
 import type { DeliveryDiffStat, RepoDeliveryRef } from "@/lib/db/schema";
 import type { Provider } from "@/lib/repo-source";

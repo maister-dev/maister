@@ -1,5 +1,6 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
+
+import { requireLocalProjectPath } from "@/lib/project-source";
 
 import type { Db } from "@/lib/execution-host/db";
 import type {

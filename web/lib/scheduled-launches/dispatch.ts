@@ -409,7 +409,11 @@ async function cleanVerifiedReservationWorktree(input: {
     reservation.runId,
   );
 
-  if (projectRepoPath === null || reservation.worktreePath !== expectedPath) return "unsafe";
+  if (reservation.worktreePath !== expectedPath) return "unsafe";
+  // Remote-only projects (`repo_path IS NULL`, enforced immutable by DB trigger)
+  // never materialize a local web-owned worktree, so recovery without a launch
+  // operation has no local worktree to clean.
+  if (projectRepoPath === null) return "absent";
 
   const worktrees = await listWorktrees(projectRepoPath);
   const worktree = worktrees.find(

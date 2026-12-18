@@ -7,7 +7,6 @@ import type { Db as WaitScanDb } from "@/lib/execution-host/db";
 import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
-import { configuredPrCredential } from "../../../../runtime/pull-request";
 import { observeTrackedPr } from "@/lib/execution-host/project-checks";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
@@ -84,6 +83,7 @@ type ProjectRow = {
   id: string;
   repo_url: string | null;
   repo_path: string | null;
+  source_kind: string;
   bound: boolean;
 };
 
@@ -243,6 +243,7 @@ export async function runPrStateScanJob(input: {
           provider,
           remoteUrl,
           projectId,
+          isRemote: project.source_kind === "remote" || project.repo_path === null,
           candidate,
         });
 
@@ -316,7 +317,7 @@ async function loadProject(
 ): Promise<ProjectRow> {
   const project = rowsOf<ProjectRow>(
     await db.execute(sql`
-      SELECT id, repo_url, repo_path, EXISTS (
+      SELECT id, repo_url, repo_path, source_kind, EXISTS (
         SELECT 1 FROM execution_host_project_grants g
         WHERE g.project_id = projects.id AND g.revoked_at IS NULL
           AND g.binding_ack_action = 'install' AND g.source_revision = projects.execution_host_source_revision::text
@@ -388,18 +389,28 @@ async function processCandidate(args: {
   provider: Provider;
   remoteUrl: string;
   projectId: string;
+  isRemote: boolean;
   candidate: CandidateRow;
 }): Promise<CandidateOutcome> {
-  const { db, getPrState, provider, remoteUrl, projectId, candidate } = args;
-  const result =
-    candidate.host_kind === "outbound" &&
-    candidate.host_id &&
-    !configuredPrCredential(provider)
-      ? await observeTrackedPr(
-          db as unknown as WaitScanDb,
-          candidate.host_id,
-          candidate.id,
-        )
+  const { db, getPrState, provider, remoteUrl, projectId, isRemote, candidate } =
+    args;
+  const outboundHostId =
+    candidate.host_kind === "outbound" ? candidate.host_id : null;
+  // Outbound workspaces and remote projects observe PRs through the bound host
+  // so Web-global provider credentials are never sent to host-scoped origins.
+  const result = outboundHostId
+    ? await observeTrackedPr(
+        db as unknown as WaitScanDb,
+        outboundHostId,
+        candidate.id,
+      )
+    : isRemote
+      ? ({
+          kind: "skip",
+          transient: false,
+          rateLimited: false,
+          reason: "project_binding_required",
+        } as const)
       : await getPrState({
           provider,
           remoteUrl,

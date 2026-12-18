@@ -239,6 +239,12 @@ export async function resolveDirtyWorktree(
       `hitl request ${args.hitlRequestId} already responded`,
     );
   }
+  if (hitl.supersededAt !== null) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `hitl request ${args.hitlRequestId} was superseded`,
+    );
+  }
   if (hitl.dirtyResolution !== null) {
     throw new MaisterError(
       "CONFLICT",
@@ -295,6 +301,7 @@ export async function resolveDirtyWorktree(
       sql`${hitlRequests.id} = ${args.hitlRequestId}
         and ${hitlRequests.dirtyResolution} is null
         and ${hitlRequests.respondedAt} is null
+        and ${hitlRequests.supersededAt} is null
         and exists (
           select 1 from ${runs}
           where ${runs.id} = ${args.runId}

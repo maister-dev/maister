@@ -1,5 +1,6 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
+
+import { requireLocalProjectPath } from "@/lib/project-source";
 import {
   readAddressedSharedRoot,
   resolveAddressedWorkspaceRevision,
@@ -229,7 +230,9 @@ export async function agentTargetMetadataToken(
     !["trusted", "trusted_by_policy"].includes(installed.install.trustStatus)
   )
     throw launchRefusal("launch_agent_unavailable", "PRECONDITION");
-  const catalog = await loadProjectRunnerCatalog(db, project);
+  const catalog = await loadProjectRunnerCatalog(db, project, {
+    executionHostId: selection.executionHostId,
+  });
   const chosenRunner = selection.runnerId
     ? catalog.find((runner) => runner.id === selection.runnerId)
     : null;

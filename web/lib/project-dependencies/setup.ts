@@ -56,13 +56,6 @@ export function withDependencySetupContext<T>(
   return context.run(input, work);
 }
 
-export function withSetupDatabase<T>(
-  db: Db,
-  work: () => Promise<T>,
-): Promise<T> {
-  return context.getStore() ? work() : context.run({ db }, work);
-}
-
 type Receipt = typeof receipts.$inferSelect;
 function groupExists(pid: number): boolean {
   try {

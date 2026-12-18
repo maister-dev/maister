@@ -1538,7 +1538,7 @@ describe("Consensus prompt owners through the production graph driver", () => {
     expect(prompts.map(({ state }) => state)).toEqual(["applied", "applied"]);
     expect(await childRuns(runId)).toHaveLength(2);
     await database.pool.query(
-      "SELECT pg_sleep(greatest(0, extract(epoch from flow_driver_lease_expires_at - clock_timestamp())) + 0.25) FROM runs WHERE id = $1",
+      "UPDATE runs SET flow_driver_lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1",
       [runId],
     );
     await drive(runId);

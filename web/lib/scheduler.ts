@@ -1531,17 +1531,17 @@ export async function promoteNextPending(
 
         if (cand.cls === "C1") {
           if (runKind === "scratch") {
-            // Lock `runs` then `execution_assignments` (matching `claimAddressedScratchStop`)
-            // and re-read `addressedStopRequestedAt` before updating `runs`, so a concurrent
-            // Stop that locks `runs` without updating it cannot bypass EPQ.
+            // `runs` is already locked `FOR UPDATE SKIP LOCKED` by the candidate
+            // query above. Lock `execution_assignments` (FOR SHARE) then
+            // `scratch_runs` (FOR UPDATE) in canonical `runs -> execution_assignments -> scratch_runs`
+            // order so stop and deadline checks are atomic before updating either table.
             const [lockedScratchRun] = await tx
               .select({
                 id: runs.id,
                 executionAssignmentId: runs.executionAssignmentId,
               })
               .from(runs)
-              .where(and(eq(runs.id, runId), eq(runs.status, "Pending")))
-              .for("no key update");
+              .where(and(eq(runs.id, runId), eq(runs.status, "Pending")));
 
             if (!lockedScratchRun) continue;
             if (lockedScratchRun.executionAssignmentId) {
@@ -1568,9 +1568,25 @@ export async function promoteNextPending(
               }
             }
 
+            const [lockedScratch] = await tx
+              .select({
+                runId: scratchRuns.runId,
+                preCreateStage: scratchRuns.preCreateStage,
+                expired: sql<boolean>`(${scratchRuns.preCreateDeadlineAt} IS NOT NULL AND ${scratchRuns.preCreateDeadlineAt} <= clock_timestamp())`,
+              })
+              .from(scratchRuns)
+              .where(eq(scratchRuns.runId, runId))
+              .for("update");
+
+            if (
+              !lockedScratch ||
+              lockedScratch.preCreateStage !== "ready_for_create" ||
+              lockedScratch.expired
+            ) {
+              continue;
+            }
+
             const leaseToken = randomUUID();
-            // Preserve canonical `runs -> execution_assignments -> scratch_runs`
-            // lock/write order and guard both updates atomically under the scheduler lock.
             const flipped: Array<{ projectId: string | null }> = await tx
               .update(runs)
               .set({
@@ -1586,14 +1602,13 @@ export async function promoteNextPending(
                   eq(runs.id, runId),
                   eq(runs.status, "Pending"),
                   workspacePreparationReadySql(sql`runs.id`),
-                  scratchPreCreateReadySql(sql`${runs.id}`),
                 ),
               )
               .returning({ projectId: runs.projectId });
 
             if (flipped.length === 0) continue;
 
-            const claimedScratch: Array<{ runId: string }> = await tx
+            await tx
               .update(scratchRuns)
               .set({
                 preCreateStage: "claimed_for_create",
@@ -1606,18 +1621,8 @@ export async function promoteNextPending(
                 and(
                   eq(scratchRuns.runId, runId),
                   eq(scratchRuns.preCreateStage, "ready_for_create"),
-                  sql`(${scratchRuns.preCreateDeadlineAt} IS NULL OR ${scratchRuns.preCreateDeadlineAt} > clock_timestamp())`,
                 ),
-              )
-              .returning({ runId: scratchRuns.runId });
-
-            if (claimedScratch.length === 0) {
-              throw new MaisterError(
-                "CONFLICT",
-                "Scratch pre-create stage changed during C1 promotion",
-                { details: { reason: "run_state_changed", runId } },
               );
-            }
             await assertPromotedHostCapacity(tx, runId);
 
             if (flipped[0].projectId !== null)

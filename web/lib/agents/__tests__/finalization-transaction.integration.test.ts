@@ -275,6 +275,175 @@ it.each(["none", "repo_read"] as const)(
   },
 );
 
+it.each(["worktree", "shared"] as const)(
+  "IT-RPW-11 IT-EDGE-RPW-07 settles host-owned %s clean exit to Review on a pathless remote project and refuses mismatched preparation receipts",
+  async (mode) => {
+    const projectId = randomUUID();
+    const rootRunId = randomUUID();
+    const runId = mode === "shared" ? randomUUID() : rootRunId;
+    const commit = "c".repeat(40);
+    const inputDigest = "d".repeat(64);
+    const locator = "https://github.com/maister-test/remote-finalization.git";
+    const { sourceLocatorDigest } = await import("@/lib/project-source");
+
+    await db.insert(projects).values({
+      id: projectId,
+      slug: `rem-${projectId.slice(0, 8)}`,
+      name: "Remote Finalization Fixture",
+      taskKey: `R${projectId.replaceAll("-", "").slice(0, 7)}`.toUpperCase(),
+      sourceKind: "remote",
+      repoPath: null,
+      maisterYamlPath: null,
+      repoUrl: locator,
+      sourceLocatorDigest: sourceLocatorDigest(locator),
+      mainBranch: "main",
+    });
+
+    const { host } = await fakeExecutionHosts(db);
+    const rootWorkspaceId = randomUUID();
+    const executionWorkspaceId = "ws_" + randomUUID().replaceAll("-", "");
+
+    if (mode === "shared") {
+      await db.insert(runs).values({
+        id: rootRunId,
+        projectId,
+        flowVersion: "1",
+        runKind: "flow",
+        status: "Running",
+      });
+      await db.insert(workspaces).values({
+        id: rootWorkspaceId,
+        projectId,
+        runId: rootRunId,
+        branch: "maister/root",
+        baseBranch: "main",
+        baseCommit: commit,
+        ownershipKind: "host_owned",
+        executionHostId: host.id,
+        executionWorkspaceId,
+        workspaceGeneration: 1,
+        workspaceMaterializationGeneration: 1,
+      });
+    }
+
+    await db.insert(runs).values({
+      id: runId,
+      projectId,
+      flowVersion: "1",
+      parentRunId: mode === "shared" ? rootRunId : null,
+      rootRunId: mode === "shared" ? rootRunId : null,
+      runKind: "agent",
+      agentKind: "code_delivery",
+      agentWorkspace: "worktree",
+      workspaceMode: mode === "shared" ? "shared" : "own",
+      status: "Pending",
+    });
+
+    await db.transaction(async (tx) => {
+      const assignment = await mintAssignment(tx, {
+        runId,
+        hostId: host.id,
+        reason: "launch",
+      });
+      await reserveHostWorkspace(
+        tx,
+        { host, assignment },
+        {
+          projectId,
+          branch: mode === "shared" ? "maister/root" : "maister/agent-wt",
+          baseBranch: "main",
+          baseCommit: commit,
+          ...(mode === "shared" ? { rootWorkspaceId } : {}),
+        },
+        mode === "shared"
+          ? {
+              mode: "sharedWorktree",
+              parentHandle: executionWorkspaceId,
+              parentGeneration: 1,
+              inputDigest,
+            }
+          : {
+              mode: "ownWorktree",
+              repositoryId: projectId,
+              commit,
+              inputDigest,
+            },
+      );
+      await tx
+        .update(executionCommands)
+        .set({
+          state: "succeeded",
+          transportState: "acknowledged",
+          completedAt: new Date(),
+          result: {
+            workspace: {
+              handle: executionWorkspaceId,
+              generation: 1,
+              mode: mode === "shared" ? "sharedWorktree" : "ownWorktree",
+            },
+          },
+        })
+        .where(eq(executionCommands.runId, runId));
+      await tx
+        .update(workspaces)
+        .set({
+          executionWorkspaceId,
+          workspaceMaterializationGeneration: 1,
+        })
+        .where(eq(workspaces.runId, runId));
+      await tx
+        .update(executionAssignments)
+        .set({ executionWorkspaceId })
+        .where(eq(executionAssignments.id, assignment.id));
+      await tx
+        .update(runs)
+        .set({ status: "Running" })
+        .where(eq(runs.id, runId));
+    });
+
+    // Mismatched preparation receipt must refuse clean exit with CONFLICT (agent_workspace_owner_changed).
+    await db
+      .update(executionCommands)
+      .set({
+        result: {
+          workspace: {
+            handle: executionWorkspaceId,
+            generation: 1,
+            mode: "emptyDirectory",
+          },
+        },
+      })
+      .where(eq(executionCommands.runId, runId));
+    const mismatched = await prepareAgentRunFinalization(runId, "Done", { db });
+    await expect(db.transaction(mismatched.apply)).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "agent_workspace_owner_changed" },
+    });
+
+    // Restore matching preparation receipt -> clean exit resolves to Review.
+    await db
+      .update(executionCommands)
+      .set({
+        result: {
+          workspace: {
+            handle: executionWorkspaceId,
+            generation: 1,
+            mode: mode === "shared" ? "sharedWorktree" : "ownWorktree",
+          },
+        },
+      })
+      .where(eq(executionCommands.runId, runId));
+    const prepared = await prepareAgentRunFinalization(runId, "Done", { db });
+    expect(await db.transaction(prepared.apply)).toMatchObject({
+      finalized: true,
+      status: "Review",
+    });
+    expect(await readOutcome(runId)).toMatchObject({
+      status: "Review",
+    });
+  },
+);
+
 async function operationalGeneration(): Promise<
   Awaited<ReturnType<typeof fakeExecutionHosts>> &
     Readonly<{ runId: string; client: BoundClient; turn: AgentTurn }>

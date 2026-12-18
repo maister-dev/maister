@@ -743,17 +743,6 @@ describe("scheduler system sweeps", () => {
     });
   });
 
-  it("recovers Scratch Stop even when a Flow still lacks retirement proof", async () => {
-    recoverAddressedFlowStopMock.mockRejectedValueOnce(new Error("pending retirement"));
-    const { runSystemSweep } = await import("../system-sweeps");
-
-    const summary = await runSystemSweep({});
-
-    expect(recoverAddressedScratchStopMock).toHaveBeenCalledOnce();
-    expect(summary.errors).toContain("addressed flow stop recovery failed");
-    expect(summary.errors.join(" ")).not.toContain("pending retirement");
-  });
-
   it("records an unknown impasse when command reconciliation fails", async () => {
     executionCommandReconcilePassMock.mockRejectedValueOnce(
       new Error("command query failed"),
@@ -947,6 +936,9 @@ describe("scheduler system sweeps", () => {
     expect(recoverAddressedFlowStopMock).toHaveBeenCalledTimes(1);
     expect(recoverAddressedScratchStopMock).toHaveBeenCalledTimes(1);
     expect(flowFailed.errors).toContain("addressed flow stop recovery failed");
+    expect(flowFailed.errors.join(" ")).not.toContain(
+      "flow stop recovery exploded",
+    );
     expect(flowFailed.bundleErrors).toContain(
       "addressed flow stop recovery failed",
     );
@@ -965,6 +957,9 @@ describe("scheduler system sweeps", () => {
     expect(recoverAddressedScratchStopMock).toHaveBeenCalledTimes(1);
     expect(scratchFailed.errors).toContain(
       "addressed scratch stop recovery failed",
+    );
+    expect(scratchFailed.errors.join(" ")).not.toContain(
+      "scratch stop recovery exploded",
     );
     expect(scratchFailed.bundleErrors).toContain(
       "addressed scratch stop recovery failed",

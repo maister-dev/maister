@@ -1434,7 +1434,15 @@ async function disposeAddressedWorkbench(
         details: { reason: "retained_disposition_required" },
       },
     );
-  const removal = WorkspaceRemovalSchema.parse(dispositionResult(released));
+  const parsedRemoval = WorkspaceRemovalSchema.safeParse(
+    dispositionResult(released),
+  );
+  if (!parsedRemoval.success)
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Workspace removal receipt is malformed",
+    );
+  const removal = parsedRemoval.data;
   if (removal.handle !== archive.data.handle || removal.generation !== archive.data.generation ||
       removal.dispositionId !== preservation.id || removal.proof !== archive.data.proof ||
       removal.disposition !== archive.data.disposition || removal.fence !== archive.data.fence ||

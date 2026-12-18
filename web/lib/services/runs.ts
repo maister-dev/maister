@@ -1,5 +1,6 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
+
+import { requireLocalProjectPath } from "@/lib/project-source";
 
 import type { PoolCapFence } from "@/lib/scheduler";
 import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-launch-authority";
@@ -1347,15 +1348,25 @@ async function* executeFlowLaunch(
       runners: runnerCatalog,
     });
 
-    const agentRoles = hostPreparesWorkspace
-      ? await resolveConsensusAgentSlots(
-          hostDb,
-          manifest,
-          project.id,
-          carrier ? null : task.id,
-          runnerCatalog,
-        )
-      : [];
+    const hasAcceptedConsensusAgentSlots =
+      accepted !== null &&
+      accepted.settings.sessions.some(
+        (slot) =>
+          slot.sessionName.startsWith("consensus:") &&
+          !runnerInspection.consensus.some(
+            (candidate) => candidate.slotKey === slot.sessionName,
+          ),
+      );
+    const agentRoles =
+      hostPreparesWorkspace || hasAcceptedConsensusAgentSlots
+        ? await resolveConsensusAgentSlots(
+            hostDb,
+            manifest,
+            project.id,
+            carrier ? null : task.id,
+            runnerCatalog,
+          )
+        : [];
     const consensusRoles = [...runnerInspection.consensus, ...agentRoles];
     if (accepted) {
       const actualSlots = [

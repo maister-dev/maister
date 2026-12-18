@@ -1,15 +1,15 @@
 import "server-only";
+import { approvedGitLocator } from "../../runtime/execution-host-project-binding";
 import type { Db } from "./execution-host/db";
 import type { Discovery } from "../../runtime/execution-host-registration";
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 import {
   discoveryDigest,
   readDiscovery,
-  registrationLocator,
   buildDiscoveryPreview,
 } from "../../runtime/execution-host-registration";
 import { readProjectObject } from "../../runtime/execution-host-project-operation";
@@ -107,7 +107,14 @@ async function enrolled(db: Db, id: string) {
   const [host] = await db
     .select({ owner: machines.ownerUserId, store: machines.storeId })
     .from(machines)
-    .where(and(eq(machines.hostId, id), isNull(machines.credentialRevokedAt)))
+    .innerJoin(executionHosts, eq(executionHosts.id, machines.hostId))
+    .where(
+      and(
+        eq(machines.hostId, id),
+        isNull(machines.credentialRevokedAt),
+        isNull(executionHosts.retiredAt),
+      ),
+    )
     .for("share");
   if (!host) invisible();
   return host;
@@ -383,7 +390,7 @@ export async function beginRegistration(
   actor: string,
   input: Inspection,
 ) {
-  const locator = registrationLocator(input.locator);
+  const locator = approvedGitLocator(input.locator);
   if (!locator)
     throw new MaisterError(
       "CONFIG",
@@ -422,10 +429,16 @@ export async function beginRegistration(
       await authorizeRegistration(tx, row, actor);
       return status(tx, row);
     }
+    const now = await databaseNow(tx);
     const [expired] = await tx
       .select()
       .from(tombstones)
-      .where(eq(tombstones.actorKeyDigest, actorKeyDigest));
+      .where(
+        and(
+          eq(tombstones.actorKeyDigest, actorKeyDigest),
+          gt(tombstones.replayUntil, now),
+        ),
+      );
     if (expired)
       staleRegistration(
         expired.canonicalDigest === canonicalDigest
@@ -434,7 +447,6 @@ export async function beginRegistration(
       );
     const machine = await enrolled(tx, input.hostId);
     await lockInvitationPrincipals(tx, actor, machine.owner);
-    const now = await databaseNow(tx);
     const [i] = await tx
       .insert(intents)
       .values({
@@ -527,18 +539,19 @@ export async function decideConsent(
       staleRegistration();
     const now = await databaseNow(tx);
     const consentEpoch = i.consentEpoch + 1n;
-    if (body.decision === "revoke")
-      return review(
-        tx,
-        await update(tx, i, {
-          state: "cancelled",
-          consentEpoch,
-          consentRevokedAt: now,
-          errorCode: null,
-          errorReason: null,
-          manifestSnapshot: null,
-        }),
-      );
+    if (body.decision === "revoke") {
+      const cancelled = await update(tx, i, {
+        state: "cancelled",
+        consentEpoch,
+        consentRevokedAt: now,
+        errorCode: null,
+        errorReason: null,
+        manifestSnapshot: null,
+      });
+      if (!cancelled.consentGrantedAt)
+        return { decision: "declined" as const };
+      return review(tx, cancelled);
+    }
     if (i.state !== "pending_consent") staleRegistration();
     await authorizeRegistration(tx, i, i.actorUserId);
     const inspecting = await update(tx, i, {

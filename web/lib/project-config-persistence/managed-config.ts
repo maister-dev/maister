@@ -12,7 +12,7 @@ import type {
   ConfigStatus,
 } from "./contracts";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { createTwoFilesPatch } from "diff";
 import {
   configOperationDigest,
@@ -72,6 +72,15 @@ async function authorize(db: PersistenceDb, owner: Owner) {
     "readRepoFiles",
   ]);
 }
+const REQUIRED_MANAGED_CONFIG_OPS = [
+  "persistProjectConfig",
+  "settleProjectOperation",
+  "pushProjectConfig",
+  "transferProjectWindow",
+  "capacity.local-claims.v1",
+  "project.managed-git.v1",
+] as const;
+
 async function selectedStore(
   db: PersistenceDb,
   project: ExportSnapshot["project"],
@@ -79,36 +88,41 @@ async function selectedStore(
   const rows = await db
     .select({ hostId: grants.hostId })
     .from(grants)
-    .where(and(eq(grants.projectId, project.id), isNull(grants.revokedAt)));
-  const [prior] = await db
-    .select({ hostId: ops.executionHostId })
-    .from(ops)
-    .where(
-      and(
-        eq(ops.projectId, project.id),
-        eq(ops.checkoutGeneration, project.managedCheckoutGeneration),
-      ),
-    )
-    .limit(1);
-  const hostId =
-    prior?.hostId ??
-    project.defaultExecutionHostId ??
-    (rows.length === 1 ? rows[0].hostId : null);
-  if (!hostId || !rows.some((row) => row.hostId === hostId)) busy();
-  const lease = await readActiveDeliveryLease(db, hostId);
-  if (
-    !lease ||
-    ![
-      "persistProjectConfig",
-      "settleProjectOperation",
-      "pushProjectConfig",
-      "transferProjectWindow",
-      "capacity.local-claims.v1",
-      "project.managed-git.v1",
-    ].every((op) => lease.effectiveOperations.includes(op))
-  )
-    busy();
-  return { hostId, storeId: lease.storeId };
+    .where(and(eq(grants.projectId, project.id), isNull(grants.revokedAt)))
+    .orderBy(asc(grants.hostId));
+  const [prior] =
+    project.managedCheckoutGeneration > 0
+      ? await db
+          .select({ hostId: ops.executionHostId })
+          .from(ops)
+          .where(
+            and(
+              eq(ops.projectId, project.id),
+              eq(ops.checkoutGeneration, project.managedCheckoutGeneration),
+              ne(ops.purpose, "checkout_disposal"),
+            ),
+          )
+          .orderBy(desc(ops.appliedAt), desc(ops.createdAt))
+          .limit(1)
+      : [];
+  const preferredHostId = prior?.hostId ?? project.defaultExecutionHostId;
+  const candidates = preferredHostId
+    ? rows.some((row) => row.hostId === preferredHostId)
+      ? [preferredHostId]
+      : []
+    : rows.map((row) => row.hostId);
+  for (const hostId of candidates) {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      lease &&
+      REQUIRED_MANAGED_CONFIG_OPS.every((op) =>
+        lease.effectiveOperations.includes(op),
+      )
+    ) {
+      return { hostId, storeId: lease.storeId };
+    }
+  }
+  busy();
 }
 
 /** GET observes the previous proof and live store, without opening a new checkout or writer. */
@@ -177,7 +191,7 @@ export async function managedConfigStatus(
   };
 }
 
-async function inspect(
+async function inspectWithId(
   db: PersistenceDb,
   owner: Owner,
   scope: ManagedConfigScope,
@@ -195,7 +209,17 @@ async function inspect(
   const seen = await readManagedRemote(db, owner, id);
   if (seen.action !== "inspect" || !seen.clean || seen.head !== head)
     conflict();
-  return seen;
+  return { id, seen };
+}
+
+async function inspect(
+  db: PersistenceDb,
+  owner: Owner,
+  scope: ManagedConfigScope,
+  branch: string,
+  head: string,
+) {
+  return (await inspectWithId(db, owner, scope, branch, head)).seen;
 }
 
 async function manifestSource(
@@ -255,6 +279,7 @@ export async function previewManagedConfig(
       and(
         eq(commits.projectId, project.id),
         eq(commits.executionHostId, target.hostId),
+        eq(commits.hostStoreId, target.storeId),
         eq(commits.checkoutGeneration, checkoutGeneration),
         eq(commits.state, "committed"),
       ),
@@ -268,6 +293,8 @@ export async function previewManagedConfig(
         .where(
           and(
             eq(ops.projectId, project.id),
+            eq(ops.executionHostId, target.hostId),
+            eq(ops.hostStoreId, target.storeId),
             eq(ops.checkoutGeneration, checkoutGeneration),
             eq(ops.state, "succeeded"),
             eq(ops.purpose, "remote_mutation"),
@@ -276,8 +303,25 @@ export async function previewManagedConfig(
         )
         .limit(1)
     : [];
+  const [pushed] = last?.committedSha
+    ? await db
+        .select({ id: pushes.id })
+        .from(pushes)
+        .where(
+          and(
+            eq(pushes.projectId, project.id),
+            eq(pushes.executionHostId, target.hostId),
+            eq(pushes.hostStoreId, target.storeId),
+            eq(pushes.checkoutGeneration, checkoutGeneration),
+            eq(pushes.state, "succeeded"),
+            sql`(${pushes.operationId} = ${last.id} OR ${pushes.snapshot}->>'commitSha' = ${last.committedSha})`,
+          ),
+        )
+        .limit(1)
+    : [];
   const local =
     !pulled &&
+    !pushed &&
     last?.snapshot.version === 3 &&
     last.hostStoreId === target.storeId &&
     last.snapshot.sourceRevision === sourceRevision &&
@@ -291,21 +335,99 @@ export async function previewManagedConfig(
     .where(
       and(
         eq(ops.projectId, project.id),
+        eq(ops.executionHostId, target.hostId),
+        eq(ops.hostStoreId, target.storeId),
         eq(ops.checkoutGeneration, checkoutGeneration),
         eq(ops.state, "succeeded"),
+        ne(ops.purpose, "checkout_disposal"),
       ),
     )
     .limit(1);
-  const indexDigest = checkout
-    ? (await inspect(db, owner, scope, branch, head)).indexDigest
-    : null;
+  let indexDigest: string | null = null;
+  if (checkout) {
+    if (local) {
+      indexDigest = (await inspect(db, owner, scope, branch, head)).indexDigest;
+    } else {
+      const [latestRemoteHeadOp] = await db
+        .select({
+          expectedHead: sql<string | null>`${ops.requestPayload}->>'expectedHead'`,
+          appliedAt: ops.appliedAt,
+        })
+        .from(ops)
+        .where(
+          and(
+            eq(ops.projectId, project.id),
+            eq(ops.executionHostId, target.hostId),
+            eq(ops.hostStoreId, target.storeId),
+            eq(ops.checkoutGeneration, checkoutGeneration),
+            eq(ops.state, "succeeded"),
+            eq(ops.purpose, "remote_mutation"),
+            sql`${ops.requestPayload}->>'action' IN ('acquire', 'pull')`,
+          ),
+        )
+        .orderBy(desc(ops.appliedAt), desc(ops.createdAt))
+        .limit(1);
+      const lastCommitAt = last?.completedAt?.getTime() ?? -1;
+      const lastRemoteAt = latestRemoteHeadOp?.appliedAt?.getTime() ?? -1;
+      const checkoutHead =
+        last?.committedSha && lastCommitAt >= lastRemoteAt
+          ? last.committedSha
+          : (latestRemoteHeadOp?.expectedHead ?? head);
+      if (checkoutHead !== head) {
+        const { id: inspectId, seen } = await inspectWithId(
+          db,
+          owner,
+          scope,
+          branch,
+          checkoutHead,
+        );
+        if (seen.observed !== head) conflict();
+        const pullId = await queueManagedRemote(db, {
+          ...owner,
+          ...scope,
+          branch,
+          decisionId: randomUUID(),
+          reviewId: inspectId,
+          change: {
+            action: "pull",
+            remoteId: "origin",
+            expectedHead: head,
+            snapshot: seen.snapshot,
+          },
+        });
+        await reconcileProjectOperation(db, pullId);
+        const fastForwarded = await readManagedRemote(db, owner, pullId);
+        if (
+          fastForwarded.action !== "pull" ||
+          !fastForwarded.clean ||
+          fastForwarded.head !== head
+        )
+          conflict();
+        indexDigest = fastForwarded.indexDigest;
+      } else {
+        indexDigest = (await inspect(db, owner, scope, branch, head))
+          .indexDigest;
+      }
+    }
+  }
   const source =
     local?.snapshot.version === 3
       ? local.snapshot.proposed
       : await manifestSource(db, owner, scope, branch, head);
   await authorize(db, owner);
   const proposed = patchProjectManifest(source, projection);
-  parseProjectConfig(proposed, "maister.yaml");
+  try {
+    parseProjectConfig(proposed, "maister.yaml");
+  } catch (cause) {
+    throw new MaisterError(
+      "CONFIG",
+      "The proposed manifest violates project registration validation. Resolve duplicate source identifiers and preview again.",
+      {
+        cause: cause instanceof Error ? cause : undefined,
+        details: { reason: "manifest_invalid" },
+      },
+    );
+  }
   if (Buffer.byteLength(proposed) > MANIFEST_MAX_BYTES)
     throw new MaisterError("CONFIG", "Managed manifest exceeds 1 MiB", {
       details: { reason: "manifest_too_large" },

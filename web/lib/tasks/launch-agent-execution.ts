@@ -1,6 +1,7 @@
+import "server-only";
+
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { MaisterError } from "@/lib/errors";
-import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { AgentLaunchRuntime } from "@/lib/agents/launch";

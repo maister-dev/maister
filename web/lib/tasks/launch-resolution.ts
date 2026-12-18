@@ -5,6 +5,7 @@ import {
   resolveTaskLaunchPlacement,
 } from "@/lib/execution-host/project-preference";
 import { projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
 import type { Db } from "@/lib/execution-host/db";
 import type { FlowRunnerDraft, TaskLaunchRequest } from "./launch-schema";
@@ -32,6 +33,7 @@ import {
 } from "@/lib/acp-runners/declared-flow-runner";
 import { assertProjectFlowCapabilities } from "@/lib/flows/project-capability-refs";
 import {
+  executionHosts,
   flows,
   flowRevisions,
   projects,
@@ -216,7 +218,9 @@ export async function taskLaunchSettingsMetadataToken(
     selection,
   );
   const revision = selected?.revision;
-  const catalog = await loadProjectRunnerCatalog(db, row.project);
+  const catalog = await loadProjectRunnerCatalog(db, row.project, {
+    executionHostId: selection.executionHostId,
+  });
   const [runtime] = await db
     .select()
     .from(platformRuntimeSettings)
@@ -502,7 +506,9 @@ async function resolveFlowLaunchSettingsForSource(
     selection.flowRunnerDraft.flowRevisionId !== revision.id
   )
     throw launchRefusal("launch_settings_changed");
-  const launchCatalog = await loadProjectRunnerCatalog(db, project);
+  const launchCatalog = await loadProjectRunnerCatalog(db, project, {
+    executionHostId: selection.executionHostId,
+  });
   const inspection = inspectFlowRunners({
     draft: selection.flowRunnerDraft,
     manifest,
@@ -539,16 +545,33 @@ async function resolveFlowLaunchSettingsForSource(
       runnerResolutionTier: session.resolution.runnerResolutionTier,
     };
   });
-  const agentRoles =
-    projectFlowSetupOwner(project.id, project) === "selectedHost"
-      ? await resolveConsensusAgentSlots(
-          db,
-          manifest,
-          project.id,
-          task.id,
-          launchCatalog,
-        )
-      : [];
+  const explicitHostId =
+    selection.executionHostId ?? project.defaultExecutionHostId ?? null;
+  let hostPreparesWorkspace: boolean;
+  if (project.sourceKind === "remote") {
+    hostPreparesWorkspace = true;
+  } else if (explicitHostId) {
+    const [selectedHost] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, explicitHostId))
+      .limit(1);
+    hostPreparesWorkspace = selectedHost
+      ? usesHostWorkspacePreparation(selectedHost)
+      : projectFlowSetupOwner(project.id, project) === "selectedHost";
+  } else {
+    hostPreparesWorkspace =
+      projectFlowSetupOwner(project.id, project) === "selectedHost";
+  }
+  const agentRoles = hostPreparesWorkspace
+    ? await resolveConsensusAgentSlots(
+        db,
+        manifest,
+        project.id,
+        task.id,
+        launchCatalog,
+      )
+    : [];
   const consensus = [...inspection.consensus, ...agentRoles].map((slot) => {
     if (slot.status === "unresolved")
       throw runnerAdmissionError({

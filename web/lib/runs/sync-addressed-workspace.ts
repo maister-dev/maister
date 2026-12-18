@@ -92,16 +92,17 @@ export async function syncAddressedWorkspace(input: {
     );
 
   // Both database sections are short. Only the pinned owner observes Git in between.
+  // Canonical lock order: workspaces FOR UPDATE -> runs FOR UPDATE.
   const inspect = async (tx: Db) => {
-    const [run] = await tx
-      .select()
-      .from(runs)
-      .where(eq(runs.id, runId))
-      .for("update");
     const [workspace] = await tx
       .select()
       .from(workspaces)
       .where(eq(workspaces.runId, runId))
+      .for("update");
+    const [run] = await tx
+      .select()
+      .from(runs)
+      .where(eq(runs.id, runId))
       .for("update");
     if (
       !run?.projectId ||
@@ -141,7 +142,11 @@ export async function syncAddressedWorkspace(input: {
     const facts = await loadWorkbenchGitFacts({ db: tx, run: { ...run, runKind: run.runKind }, workspace: null });
     const update = deriveWorkbenchGitActions({
       ...facts.policy, viewerUserId: human, addressedWorkspace: true, hasWorkspace: true,
-      promotionState: workspace.promotionState, busy: facts.hasActiveAssignment || facts.hasLiveSharedSibling,
+      promotionState: workspace.promotionState,
+      busy:
+        facts.hasActiveAssignment ||
+        facts.hasLiveSharedSibling ||
+        Boolean(workspace.gitRecoveryClaim),
     }).find((action) => action.id === "update");
     if (!update?.enabled) throw gitActionRefusal(runId, "update", update?.disabledReason ?? "unsupported-status");
 

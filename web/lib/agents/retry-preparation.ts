@@ -279,13 +279,15 @@ export async function prepareAgentRetry(
     source.agentWorkspace
       ? source.agentWorkspace
       : context.effective.parsed.workspace;
+  const allowAutoPlacement =
+    !source.parentRunId &&
+    Boolean(context.project.executionHostAutoPlacement) &&
+    (Boolean(source.taskId) || source.triggerSource === "manual");
   const placement =
     source.agentKind === "code_delivery"
       ? await interactiveProjectPlacementPolicy(db, {
           ...context.project,
-          executionHostAutoPlacement: Boolean(
-            source.taskId && context.project.executionHostAutoPlacement,
-          ),
+          executionHostAutoPlacement: allowAutoPlacement,
         })
       : null;
   const ready = placement
@@ -296,7 +298,10 @@ export async function prepareAgentRetry(
         catalog.map((runner) => runner.id),
         placement,
       )
-    : null;
+    : source.agentKind === "code_delivery" &&
+        context.project.sourceKind === "remote"
+      ? new Set<string>()
+      : null;
   const candidates = catalog
     .map(runnerCatalogEntry)
     .map((runner) =>
@@ -404,7 +409,7 @@ export async function prepareAgentRetry(
   // Specialist replacements are operational. Their local preparation cannot
   // adopt an addressed checkout, even for projects with a local mirror.
   if (replacement?.witness.readOnly?.preparation || replacement?.witness.worktree?.preparation)
-    throw retryRefusal("retry_source_unsupported");
+    reason = "retry_source_unsupported";
   if (replacement?.witness.readOnly && !reason) {
     const { repoPath } = context.project;
     const { commit, repositorySha256 } = replacement.witness.readOnly;
@@ -536,11 +541,15 @@ export async function retryRecipeFor(
 ): Promise<ProjectAgentRetryRecipe> {
   const { source, context } = preparation;
   const preview = preparation.resolutions.get(runnerId);
+  const allowAutoPlacement =
+    !source.parentRunId &&
+    Boolean(context.project.executionHostAutoPlacement) &&
+    (Boolean(source.taskId) || source.triggerSource === "manual");
   const addressed =
     source.agentKind === "code_delivery" &&
     (await interactiveProjectPlacementPolicy(db, {
       ...context.project,
-      executionHostAutoPlacement: false,
+      executionHostAutoPlacement: allowAutoPlacement,
     }));
   const resolution = await resolveRunnerForAgent(
     db,

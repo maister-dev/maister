@@ -674,6 +674,7 @@ export async function runCapabilityRevisionSetup(opts: {
     trustStatus: string;
     packageInstallId: string | null;
     setupStatus: string;
+    packageStatus: string;
     projectId: string;
     installedPath: string;
     resolvedRevision: string;
@@ -684,6 +685,7 @@ export async function runCapabilityRevisionSetup(opts: {
       packageInstallId: capabilityImports.packageInstallId,
       projectId: capabilityImports.projectId,
       setupStatus: capabilityImports.setupStatus,
+      packageStatus: capabilityImports.packageStatus,
       installedPath: capabilityImports.installedPath,
       resolvedRevision: capabilityImports.resolvedRevision,
       manifest: capabilityImports.manifest,
@@ -715,22 +717,6 @@ export async function runCapabilityRevisionSetup(opts: {
     };
   }
 
-  if (
-    setupStatus !== "not_required" &&
-    (await readProjectFlowSetupOwner(db, row.projectId)) === "selectedHost"
-  ) {
-    await requireParentPackageTrust(db, row.packageInstallId);
-    log.info(
-      {
-        importRowId,
-        projectId: row.projectId,
-        trustStatus,
-        owner: "selectedHost",
-      },
-      "deferred capability setup to the selected host",
-    );
-    return { setupStatus: "pending" };
-  }
   // No-op for terminal states.
   if (setupStatus === "done" || setupStatus === "not_required") {
     log.debug(
@@ -745,6 +731,36 @@ export async function runCapabilityRevisionSetup(opts: {
 
   // Only pending/failed are retryable.
   if (setupStatus !== "pending" && setupStatus !== "failed") {
+    return { setupStatus: "pending" };
+  }
+
+  if (
+    (await readProjectFlowSetupOwner(db, row.projectId)) === "selectedHost"
+  ) {
+    await requireParentPackageTrust(db, row.packageInstallId);
+    if (setupStatus === "failed" || row.packageStatus === "Failed") {
+      await db.transaction(async (tx: Db) => {
+        await tx
+          .update(capabilityImports)
+          .set({
+            setupStatus: "pending",
+            packageStatus: "Installed",
+            updatedAt: new Date(),
+          })
+          .where(eq(capabilityImports.id, importRowId));
+        if (row.packageInstallId)
+          await refreshProjectPackageSkills(tx, row.projectId);
+      });
+    }
+    log.info(
+      {
+        importRowId,
+        projectId: row.projectId,
+        trustStatus,
+        owner: "selectedHost",
+      },
+      "deferred capability setup to the selected host",
+    );
     return { setupStatus: "pending" };
   }
 

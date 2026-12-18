@@ -59,8 +59,18 @@ it("IT-RPW-07 IT-EDGE-RPW-04 rejects stale or reassigned provider observations f
   expect(projectObservation(repeat, observation.facts).eventId).toBe(
     observation.eventId,
   );
-  expect(() => verifyProjectObservation(repeat, observation)).toThrow();
+  expect(() => verifyProjectObservation(repeat, observation)).toThrow(
+    /Provider observation scope changed/,
+  );
   const [attempt] = observation.facts.attempts;
+  const sameSecond = createProjectChecks({ ...original, claimedAt: "2026-01-03T00:00:00.850Z" });
+  expect(projectObservation(sameSecond, observation.facts).facts.outcome).toBe("success");
+  const pr = createProjectChecks({ ...original, query: "pr", prNumber: 7, checks: [] });
+  expect(() => projectObservation(pr, {
+    ...observation.facts, outcome: "pending", attempts: [],
+    pr: { kind: "state", state: "merged", baseRef: pr.baseRef, headSha: sha,
+      mergedAt: "not-a-time", mergeCommitSha: sha, hasConflicts: null },
+  })).toThrow(/datetime/i);
   expect(
     projectObservation(input, {
       ...observation.facts,
@@ -75,25 +85,27 @@ it("IT-RPW-07 IT-EDGE-RPW-04 rejects stale or reassigned provider observations f
   ])
     expect(() =>
       projectObservation(input, { ...observation.facts, attempts }),
-    ).toThrow();
-  for (const delta of [
-    { issuer: "other" },
-    { ref: "refs/heads/unrelated" },
-    { publicationGeneration: 1 },
-    { claimedAt: "2026-01-01T00:00:00.000Z" },
-    { commit: "2".repeat(40) },
-    { eventId: "d".repeat(64) },
-    { checksDigest: "e".repeat(64) },
-    { repoIdentity: "github.com/other/repo" },
-    { requestDigest: "0".repeat(64) },
-  ])
+    ).toThrow(/Mismatched publication facts/);
+  for (const [delta, pattern] of [
+    [{ issuer: "other" }, /Invalid provider observation proof/],
+    [{ ref: "refs/heads/unrelated" }, /Invalid provider observation proof/],
+    [{ publicationGeneration: 1 }, /Invalid provider observation proof/],
+    [{ claimedAt: "2026-01-01T00:00:00.000Z" }, /Invalid provider observation proof/],
+    [{ commit: "2".repeat(40) }, /Invalid provider observation proof/],
+    [{ eventId: "d".repeat(64) }, /Invalid provider observation proof/],
+    [{ checksDigest: "e".repeat(64) }, /Invalid provider observation proof/],
+    [{ repoIdentity: "github.com/other/repo" }, /Invalid provider observation proof/],
+    [{ requestDigest: "0".repeat(64) }, /Provider observation scope changed/],
+  ] as const)
     expect(() =>
       verifyProjectObservation(input, { ...observation, ...delta }),
-    ).toThrow();
-  expect(() => readProjectChecks({ ...input, checks: ["other"] })).toThrow();
+    ).toThrow(pattern);
+  expect(() => readProjectChecks({ ...input, checks: ["other"] })).toThrow(
+    /Invalid project checks digest/,
+  );
   expect(() =>
     readProjectChecks({ ...input, credential: "from-web" }),
-  ).toThrow();
+  ).toThrow(/unrecognized_keys|Unrecognized key/i);
 });
 
 it("B02 reads GitHub check and status pages and retains the current pending check", async () => {

@@ -1805,7 +1805,6 @@ async function launchAgentRunWithAdmission(
     !input.taskId &&
     !input.parentRunId &&
     input.workspaceMode !== "shared" &&
-    !input.retryClaim &&
     !input.consensusAdmission;
   const placementPolicy =
     !draftSource &&

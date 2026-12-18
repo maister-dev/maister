@@ -198,15 +198,22 @@ export async function resolveConsensusRunnerForParent(
       args.slotKey,
     );
     if (!saved) return resolveConsensusRunnerSlot({ ...args, catalog });
-    const runner = catalog.find(({ id }) => id === saved.runnerId);
     if (
-      !runner?.enabled ||
-      !runner.ready ||
       !saved.runnerResolutionTier ||
       saved.runnerResolutionTier === "librarianDefault" ||
-      !saved.runnerSnapshot ||
-      retryDigest(snapshotRunner(runner)) !== retryDigest(saved.runnerSnapshot)
+      !saved.runnerSnapshot
     )
+      throw launchRefusal("launch_runner_changed");
+    const runner = catalog.find(({ id }) => id === saved.runnerId);
+    if (!runner?.enabled)
+      throw launchRefusal("launch_runner_disabled", "PRECONDITION");
+    if (!runner.ready)
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "Accepted consensus role waits for its selected runner",
+        { details: { reason: "launch_runner_unavailable" } },
+      );
+    if (retryDigest(snapshotRunner(runner)) !== retryDigest(saved.runnerSnapshot))
       throw launchRefusal("launch_runner_changed");
     return {
       runnerId: runner.id,

@@ -1,5 +1,5 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
+import { requireLocalProjectPath } from "@/lib/project-source";
 
 import type { SpaceDb } from "./access";
 import type { RepoTreeEntry } from "@/lib/worktree";

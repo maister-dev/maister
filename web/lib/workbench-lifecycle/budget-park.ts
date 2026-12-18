@@ -279,17 +279,12 @@ export async function exportBudgetPark(
   if (command) {
     const applied = await settleRetainedWorkspaceCommand(db, command);
     const git = applied.result?.git;
-    if (
+    const confirmedHead =
       applied.state === "succeeded" &&
-      (!git ||
-        typeof git !== "object" ||
-        !("observedTarget" in git) ||
-        git.observedTarget !== claim.target.workspaceHead)
-    )
-      throw new MaisterError(
-        "ACP_PROTOCOL",
-        "The host did not confirm the reviewed handoff commit",
-      );
+      git !== null &&
+      typeof git === "object" &&
+      "observedTarget" in git &&
+      git.observedTarget === claim.target.workspaceHead;
     await db.transaction(async (tx) => {
       const current = await lockExport(tx, runId, claim);
       if (
@@ -306,7 +301,7 @@ export async function exportBudgetPark(
           promotionOwnerUserId: null,
           promotionClaimedAt: null,
           promotionAttemptId: null,
-          ...(applied.state === "succeeded"
+          ...(confirmedHead
             ? {
                 handoffBranch: branch,
                 handoffRemote: "origin",
@@ -316,6 +311,14 @@ export async function exportBudgetPark(
         })
         .where(eq(workspaces.id, workspace.id));
     });
+    if (applied.state === "succeeded" && !confirmedHead)
+      throw new MaisterError(
+        "ACP_PROTOCOL",
+        "The host did not confirm the reviewed handoff commit",
+        {
+          details: { reason: "budget_export_unconfirmed", commandId: command.id },
+        },
+      );
     if (applied.state !== "succeeded")
       throw new MaisterError(
         "CONFLICT",

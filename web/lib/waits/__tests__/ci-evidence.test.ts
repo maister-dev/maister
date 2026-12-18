@@ -52,6 +52,15 @@ describe("B02 resolves complete exact-publication CI evidence", () => {
       expect(evaluateCiObservation(expected, reads)).toBeNull();
   });
 
+  it("accepts a second-precision provider timestamp but rejects a previous second", () => {
+    const observe = (issuedAt: string) => evaluateCiObservation(
+      { ...expected, claimedAt: Date.parse("2026-01-01T00:00:01.750Z") },
+      { complete: true, checks: expected.checks.map(name => check(name, { issuedAt })) },
+    );
+    expect(observe("2026-01-01T00:00:01Z")?.outcome).toBe("success");
+    expect(observe("2026-01-01T00:00:00.999Z")).toBeNull();
+  });
+
   it("chooses failure over cancellation and reports only declared failures", () => {
     expect(
       evaluateCiObservation(expected, {

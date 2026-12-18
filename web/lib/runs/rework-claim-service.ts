@@ -15,6 +15,7 @@ import type {
 } from "@/lib/runs/rework-claim-ingest";
 import type { TaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
 
+import { retainedArtifactTextType } from "../../../runtime/workspace-change-preview";
 import { and, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
@@ -366,7 +367,7 @@ export async function claimRunForRework(args: {
     let inventory;
 
     try {
-      await localHost({ db, transport: hosts.transport });
+      await resolveRunPlacementHost(db, runId, { transport: hosts.transport });
       inventory = await hosts.inventoryForRun(runId);
     } catch (err) {
       log.warn(
@@ -1068,7 +1069,13 @@ async function applyCompleteNodeWithoutGatesReturn(
           kind: fileArt.kind as ArtifactInstanceInsert["kind"],
           producer: "takeover",
           locator: fileArt.objectId
-            ? { kind: "execution-object", objectId: fileArt.objectId }
+            ? {
+                kind: "execution-object",
+                objectId: fileArt.objectId,
+                ...(retainedArtifactTextType(fileArt.path)
+                  ? { mediaName: fileArt.path }
+                  : {}),
+              }
             : { kind: "file", path: fileArt.path },
           hash: fileArt.sha256,
           sizeBytes: fileArt.sizeBytes,
@@ -1517,7 +1524,9 @@ export async function returnRunFromReworkClaim(args: {
       placementHost =
         addressed ||
         (originStatus === "Review" && !args.executionHosts?.transport)
-          ? await resolveRunPlacementHost(db, runId)
+          ? await resolveRunPlacementHost(db, runId, {
+              transport: args.executionHosts?.transport,
+            })
           : await localHost({ db, transport: args.executionHosts?.transport });
     }
 

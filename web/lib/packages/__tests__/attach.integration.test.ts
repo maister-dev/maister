@@ -405,7 +405,14 @@ nodes:
     const interrupted = randomUUID();
     const typedDb: ProjectDb = testDatabase.db;
     await typedDb.transaction((tx) => queueHostFlowProjections(tx, interrupted, id, ["flow-a"]));
-    await expect(db.delete(projects).where(eq(projects.id, id))).rejects.toThrow();
+    await expect(
+      db.delete(projects).where(eq(projects.id, id)),
+    ).rejects.toSatisfy((err: unknown) => {
+      const cause = (err as { code?: string; message?: string; cause?: { code?: string; message?: string } });
+      const code = cause?.code ?? cause?.cause?.code;
+      const msg = cause?.cause?.message ?? cause?.message ?? "";
+      return code === "23514" && msg.includes("Unsettled Flow projection");
+    });
     await detachPackage(change);
     await finishFlowLinkPublication(testDatabase.db, interrupted);
     const interruptedRows = (await read()).filter((job) => job.parentOperationId === interrupted);

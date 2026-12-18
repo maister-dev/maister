@@ -19,7 +19,22 @@ const runnerRelations = sql`FROM flows f
     LEFT JOIN project_flow_runner_defaults mapped ON mapped.flow_id = f.id AND mapped.project_id = f.project_id
     LEFT JOIN platform_acp_runners runner ON runner.id = ${effectiveDefault} AND runner.enabled
       AND (runner.readiness_status = 'Ready' OR EXISTS (
-        SELECT 1 FROM projects p WHERE p.id = f.project_id AND p.source_kind = 'remote'
+        SELECT 1 FROM projects p
+        LEFT JOIN execution_hosts h ON h.id = p.default_execution_host_id
+        WHERE p.id = f.project_id
+          AND (
+            p.source_kind = 'remote'
+            OR p.execution_host_auto_placement = true
+            OR h.kind = 'outbound'
+            OR EXISTS (
+              SELECT 1 FROM execution_host_project_grants g
+              JOIN execution_hosts gh ON gh.id = g.host_id
+              WHERE g.project_id = p.id
+                AND g.revoked_at IS NULL
+                AND gh.kind = 'outbound'
+                AND gh.retired_at IS NULL
+            )
+          )
       ))
     `;
 

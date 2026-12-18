@@ -75,10 +75,12 @@ export async function queueHostFlowProjections(
     LEFT JOIN flows f ON f.project_id=${projectId} AND f.flow_ref_id=t.ref
     LEFT JOIN LATERAL (
       SELECT projection_revision FROM project_flow_link_publications p WHERE p.project_id=${projectId}
-        AND p.flow_ref_id=t.ref AND p.execution_host_id=t.host_id AND p.host_store_id=t.store_id
+        AND p.target_kind='host_managed' AND p.flow_ref_id=t.ref
+        AND p.execution_host_id=t.host_id AND p.host_store_id=t.store_id
       ORDER BY projection_revision DESC LIMIT 1
     ) prior ON true
-    ON CONFLICT (parent_operation_id,flow_ref_id,execution_host_id,host_store_id) DO NOTHING
+    ON CONFLICT (parent_operation_id,flow_ref_id,execution_host_id,host_store_id)
+      WHERE target_kind='host_managed' DO NOTHING
     RETURNING operation_id,flow_ref_id,execution_host_id,projection_revision,action
   `);
   if (!created.rowCount) return;

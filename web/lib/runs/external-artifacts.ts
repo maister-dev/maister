@@ -54,6 +54,7 @@ function artifactMetadata(db: Db) {
       size: artifacts.sizeBytes,
       locator: sql<string>`${artifacts.locator}->>'kind'`,
       localPath: sql<string | null>`CASE WHEN ${artifacts.locator}->>'kind' = 'file' THEN ${artifacts.locator}->>'path' END`,
+      mediaName: sql<string | null>`CASE WHEN ${artifacts.locator}->>'kind' = 'execution-object' THEN ${artifacts.locator}->>'mediaName' END`,
       hasFilePreview: sql<boolean>`coalesce(jsonb_typeof(${artifacts.locator}->'externalTextPreview') = 'object', false)`,
       contentType: objects.mimeType,
       objectId: objects.id,
@@ -78,17 +79,24 @@ type Metadata = Awaited<ReturnType<typeof artifactMetadata>>[number];
 
 function artifactDto(row: Metadata) {
   const rawType = row.contentType?.split(";")[0].trim().toLowerCase() ?? null;
+  const inferredMediaTextType =
+    row.locator === "execution-object" &&
+    rawType === "application/octet-stream" &&
+    row.mediaName
+      ? retainedArtifactTextType(row.mediaName)
+      : null;
   const contentType =
     row.locator === "inline"
       ? "text/plain"
       : row.locator === "file"
         ? retainedArtifactTextType(row.localPath)
-      : rawType &&
+      : inferredMediaTextType ??
+        (rawType &&
           (safeContentType.test(rawType) ||
             assetContentType.test(rawType) ||
             rawType === "application/octet-stream")
-        ? rawType
-        : null;
+          ? rawType
+          : null);
   const size =
     row.objectSize === null || row.objectSize > BigInt(Number.MAX_SAFE_INTEGER)
       ? row.size

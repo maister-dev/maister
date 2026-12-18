@@ -25,6 +25,7 @@ import { pgErrorOf } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   executionAssignments,
+  executionCommands,
   flowNodeRestartCheckpoints,
   nodeAttempts,
 } from "@/lib/db/schema";
@@ -154,6 +155,42 @@ export interface DriveResumeOptions extends ResumeCrashedRunOptions {
   assignmentId?: string | null;
 }
 
+async function releaseSettledRestartClaim(
+  db: Db,
+  runId: string,
+  commandId: string,
+): Promise<void> {
+  await db
+    .transaction(async (tx: Db) => {
+      const [cmd] = await tx
+        .select({ state: executionCommands.state })
+        .from(executionCommands)
+        .where(eq(executionCommands.id, commandId))
+        .for("share");
+      if (cmd?.state !== "failed" && cmd?.state !== "succeeded") return;
+      await tx
+        .update(workspaces)
+        .set({ gitRecoveryClaim: null })
+        .where(
+          and(
+            eq(workspaces.runId, runId),
+            sql`${workspaces.gitRecoveryClaim}->>'commandId' = ${commandId}`,
+            sql`${workspaces.gitRecoveryClaim}->'recovery'->>'action' = 'restart'`,
+          ),
+        );
+    })
+    .catch((cleanupErr: unknown) => {
+      log.warn(
+        {
+          runId,
+          commandId,
+          code: isMaisterError(cleanupErr) ? cleanupErr.code : "UNKNOWN",
+        },
+        "failed to release settled restart gitRecoveryClaim",
+      );
+    });
+}
+
 // §3.2 durable-marker-first + cap re-admission. Phase 1 is a SINGLE
 // transaction: take the scheduler advisory lock, FOR-UPDATE the run, status-
 // guard on Crashed, resolve the recovery plan, and either flip Crashed→Pending
@@ -181,7 +218,9 @@ export async function restartFailedFlowNodeFromCheckpoint(
   previewToken: string,
   opts: ResumeCrashedRunOptions,
 ): Promise<RecoverResult> {
-  const target = await loadFailedNodeRestartTarget(opts.db ?? getDb(), runId);
+  const target = await loadFailedNodeRestartTarget(opts.db ?? getDb(), runId, {
+    allowRestartAttemptId: attemptId,
+  });
   if (target?.addressed) {
     if (
       target.id !== attemptId ||
@@ -368,7 +407,10 @@ async function admitFlowRecovery(
       return { state: "conflict" };
     }
     const restartTarget = restart
-      ? await loadFailedNodeRestartTarget(tx, runId)
+      ? await loadFailedNodeRestartTarget(tx, runId, {
+          allowGitRecoveryCommandId: restoredId,
+          allowRestartAttemptId: reserveRestore ? restart.attemptId : undefined,
+        })
       : null;
 
         if (restart && restartTarget?.id !== restart.attemptId)
@@ -454,6 +496,7 @@ async function admitFlowRecovery(
           workspaces.lifecycleOperationLeaseExpiresAt,
         promotionState: workspaces.promotionState,
         promotionClaimedAt: workspaces.promotionClaimedAt,
+        gitRecoveryClaim: workspaces.gitRecoveryClaim,
       })
       .from(workspaces)
       .where(eq(workspaces.runId, runId))
@@ -470,7 +513,19 @@ async function admitFlowRecovery(
     // decide on the run's status under this run row's lock, so a claim that
     // committed before the lock was taken is visible here, and one still in
     // flight waits for this transaction and then sees the flipped status.
-    if (workspace && workbenchClaimHoldsTree(workspace)) {
+    const ownRestartClaim =
+      (Boolean(restoredId) &&
+        workspace?.gitRecoveryClaim?.commandId === restoredId) ||
+      (Boolean(reserveRestore) &&
+        restart !== undefined &&
+        workspace?.gitRecoveryClaim?.recovery.action === "restart" &&
+        workspace?.gitRecoveryClaim?.attemptId === restart.attemptId);
+    if (
+      workspace &&
+      workbenchClaimHoldsTree(
+        ownRestartClaim ? { ...workspace, gitRecoveryClaim: null } : workspace,
+      )
+    ) {
       log.info(
         {
           runId,
@@ -637,18 +692,34 @@ async function admitFlowRecovery(
     throw error;
   });
 
-  let phase1=await admit();
-  if(phase1.state==="restore"){
-    const {command}=phase1;
-    try{
-      await settleAddressedGitOperation(db,command,AbortSignal.timeout(20_000));
-    }catch(error){
-      if(error instanceof FlowWorkloadContinuationPending)return {state:"transient"};
+  let phase1 = await admit();
+  if (phase1.state === "restore") {
+    const { command } = phase1;
+    let settled = false;
+    try {
+      await settleAddressedGitOperation(
+        db,
+        command,
+        AbortSignal.timeout(20_000),
+      );
+      settled = true;
+    } catch (error) {
+      if (error instanceof FlowWorkloadContinuationPending)
+        return { state: "transient" };
+      await releaseSettledRestartClaim(db, runId, command.id);
       throw error;
     }
-    phase1 = await admit(command.id);
+    try {
+      phase1 = await admit(command.id);
+    } catch (error) {
+      if (settled) await releaseSettledRestartClaim(db, runId, command.id);
+      throw error;
+    }
     if (phase1.state === "restore")
       throw new MaisterError("CRASH", "Repeated workspace recovery admission");
+    if (phase1.state !== "drive" && phase1.state !== "queued") {
+      await releaseSettledRestartClaim(db, runId, command.id);
+    }
   }
 
   // Terminal Phase-1 outcomes (no side-effect required).

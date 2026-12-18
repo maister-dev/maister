@@ -2082,7 +2082,6 @@ async function inspectAddressedPromotion(
         details: { reasons: readiness.reasons },
       },
     );
-  const attemptId = randomUUID();
   const pinned = branchDelivery ? workspace.branchDelivery?.target : null;
   const remote = publishesSource
     ? (pinned?.remote ?? workspace.publishedRemote ?? "origin")
@@ -2095,12 +2094,7 @@ async function inspectAddressedPromotion(
     );
   const remoteBranch = publishesSource
     ? (pinned?.remoteBranch ??
-      (await publicBranchForPromotion(
-        tx,
-        { ...base, attemptId },
-        project,
-        remote,
-      )))
+      (await publicBranchForPromotion(tx, base, project, remote)))
     : policy.targetBranch;
   const targetRef = `refs/heads/${remoteBranch}`;
 
@@ -2890,7 +2884,7 @@ async function promotePullRequestSideEffect(args: {
 // the allocator's, whichever sibling promotes it.
 async function publicBranchForPromotion(
   db: Db,
-  claim: FlowClaim,
+  claim: Pick<FlowClaim, "run" | "workspace">,
   project: any,
   remote = "origin",
 ): Promise<string> {
@@ -3765,6 +3759,12 @@ async function promoteScratchRun(
     }
 
     const workspace = await loadWorkspaceForUpdate(tx, runId);
+    if (workspace.ownershipKind === "host_owned")
+      throw new MaisterError(
+        "PRECONDITION",
+        "Scratch promotion requires a local worktree",
+        { details: { reason: "workspace_protocol_unsupported" } },
+      );
 
     const current = await loadRunForUpdate(tx, runId);
 

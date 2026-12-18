@@ -247,6 +247,23 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
                 );
               }
             }
+            try {
+              const expired = await expireOrphanedScratchCaptures(input.db);
+              if (expired > 0) scratchAdvanced = true;
+            } catch (error) {
+              if (!controller.signal.aborted) {
+                log.warn(
+                  {
+                    workerId,
+                    pool,
+                    code: isMaisterError(error)
+                      ? error.code
+                      : "service_failure",
+                  },
+                  "orphaned scratch capture expiry failed; continuing flow pool",
+                );
+              }
+            }
           }
           const outcome = await promoteNextPending({ db: input.db, pool });
           const progress =

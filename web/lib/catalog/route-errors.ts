@@ -50,6 +50,8 @@ function httpStatusForCatalogError(code: string): number {
     case "PASSWORD_CHANGE_REQUIRED":
     case "ACCOUNT_INACTIVE":
       return 403;
+    case "EXECUTOR_UNAVAILABLE":
+      return 503;
     case "CONFIG":
       return 422;
     case "PRECONDITION":

@@ -1,5 +1,6 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
+
+import { requireLocalProjectPath } from "@/lib/project-source";
 
 import { effectiveTaskLaunchHostId } from "@/lib/execution-host/project-placement";
 
@@ -232,7 +233,12 @@ export async function assertFrozenTaskLaunchCurrent(
   if ((await getOpenRelationBlockers([task.id], db)).get(task.id)?.length)
     throw launchRefusal("blocked", "PRECONDITION");
   const [flowRecord] = await db
-    .select({ flow: flows, sourceKind: projects.sourceKind })
+    .select({
+      flow: flows,
+      sourceKind: projects.sourceKind,
+      defaultExecutionHostId: projects.defaultExecutionHostId,
+      executionHostAutoPlacement: projects.executionHostAutoPlacement,
+    })
     .from(flows)
     .innerJoin(projects, eq(projects.id, flows.projectId))
     .where(
@@ -263,7 +269,9 @@ export async function assertFrozenTaskLaunchCurrent(
   await assertProjectFlowCapabilities(db, intent.projectId, manifest);
   await requireReadyDeclaredFlowRunner(db, flow.id);
 
-  const catalog = await loadProjectRunnerCatalog(db, flowRecord);
+  const catalog = await loadProjectRunnerCatalog(db, flowRecord, {
+    executionHostId: effectiveTaskLaunchHostId(intent),
+  });
 
   for (const slot of settings.sessions) {
     const runner = catalog.find((candidate) => candidate.id === slot.runnerId);

@@ -692,7 +692,9 @@ it("IT-RPW-06 IT-EDGE-RPW-04 reconciles a lost enrolled PR reply only for a uniq
     observed = [receipt];
     throw new Error("Reply lost after provider create");
   };
-  await expect(adapter.createOrUpdatePr(request)).rejects.toThrow();
+  await expect(adapter.createOrUpdatePr(request)).rejects.toMatchObject({
+    code: "EXECUTOR_UNAVAILABLE",
+  });
   await expect(adapter.createOrUpdatePr(request)).resolves.toEqual({
     number: 42,
     url: receipt.url,
@@ -709,7 +711,9 @@ it("IT-RPW-06 IT-EDGE-RPW-04 reconciles a lost enrolled PR reply only for a uniq
     {},
   ]) {
     observed = conflict;
-    await expect(adapter.createOrUpdatePr(request)).rejects.toThrow();
+    await expect(adapter.createOrUpdatePr(request)).rejects.toMatchObject({
+      code: expect.stringMatching(/^(CONFLICT|PRECONDITION|ACP_PROTOCOL)$/),
+    });
   }
   expect(writes).toBe(1);
 });

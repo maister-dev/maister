@@ -194,7 +194,9 @@ export async function taskLaunchOptionsSnapshot(
   })();
   const [state, runners] = await Promise.all([
     taskLaunchPreviewState(db, row.task.id),
-    loadProjectRunnerCatalog(db, row.project),
+    loadProjectRunnerCatalog(db, row.project, {
+      executionHostId: selection.executionHostId,
+    }),
   ]);
 
   return {

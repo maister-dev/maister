@@ -1432,10 +1432,21 @@ it("IT-SID-03: version-only structuredAskMediaVersion=2 without qualified runner
   });
   const { host, assignment, hosts } = await fakeExecutionHosts(db, { fake, runId });
   if (!assignment) throw new Error("Missing fixture assignment");
-  // Version-only injection (NO structuredAskFileRunners) MUST be refused!
+  // Version-only injection (NO structuredAskFileRunners) with otherwise valid
+  // host capabilities, fresh evidence, and a pinned runnerSnapshot MUST be refused.
+  const baseCapabilities = {
+    ...host.capabilities,
+    structuredAskMediaVersion: 2,
+    capabilityEvidence: {
+      evidenceVersion: 1,
+      sourceMode: "direct",
+      bootId: host.lastBootId ?? "fake-boot",
+      observedAt: new Date().toISOString(),
+    },
+  };
   await db
     .update(registeredHosts)
-    .set({ capabilities: { structuredAskMediaVersion: 2 } })
+    .set({ capabilities: baseCapabilities })
     .where(eq(registeredHosts.id, host.id));
   const client = await hosts.forAssignment(assignment);
   const hold = Promise.withResolvers<{ stopReason: "end_turn"; meta: null }>();
@@ -1447,6 +1458,20 @@ it("IT-SID-03: version-only structuredAskMediaVersion=2 without qualified runner
       sessionName: stepId,
       executor: { agent: "claude", model: "mock" },
     });
+    await db
+      .update(runSessions)
+      .set({
+        runnerSnapshot: {
+          id: "claude-mock",
+          adapter: "claude",
+          capabilityAgent: "claude",
+          model: "mock",
+          provider: { kind: "anthropic" },
+          providerKind: "anthropic",
+          permissionPolicy: "default",
+        },
+      })
+      .where(eq(runSessions.runId, runId));
     await client.prompt(session.hostSessionId, { stepId, prompt: "Review the layout" }, {
       admitOwner: await seedNodePromptOwner(db, client, session.hostSessionId, { stepId }),
     });
@@ -1460,28 +1485,29 @@ it("IT-SID-03: version-only structuredAskMediaVersion=2 without qualified runner
       promptOrdinal: 0,
       db,
     });
+    const fileSchema = {
+      kind: "structured_ask",
+      version: 2,
+      sections: [
+        {
+          title: "Review",
+          questions: [
+            {
+              id: "q1",
+              type: "file",
+              label: "Screenshot",
+              required: false,
+            },
+          ],
+        },
+      ],
+    };
     const res = await postFlowNodeHumanAsk(
       askRequest(
         {
           requestKey: "v2-version-only-neg",
           question: "Attach screenshot",
-          schema: {
-            kind: "structured_ask",
-            version: 2,
-            sections: [
-              {
-                title: "Review",
-                questions: [
-                  {
-                    id: "q1",
-                    type: "file",
-                    label: "Screenshot",
-                    required: false,
-                  },
-                ],
-              },
-            ],
-          },
+          schema: fileSchema,
         },
         token.secret,
       ),
@@ -1489,6 +1515,29 @@ it("IT-SID-03: version-only structuredAskMediaVersion=2 without qualified runner
     expect(res.status).toBe(409);
     const body = await res.json();
     expect(body.details?.reason).toBe("structured_ask_version_unavailable");
+
+    // Control: adding the qualified runner pair flips the exact same ask to accepted,
+    // proving the refusal above came from missing structuredAskFileRunners, not stale evidence.
+    await db
+      .update(registeredHosts)
+      .set({
+        capabilities: {
+          ...baseCapabilities,
+          structuredAskFileRunners: ["claude:mock"],
+        },
+      })
+      .where(eq(registeredHosts.id, host.id));
+    const accepted = await postFlowNodeHumanAsk(
+      askRequest(
+        {
+          requestKey: "v2-qualified-control",
+          question: "Attach screenshot",
+          schema: fileSchema,
+        },
+        token.secret,
+      ),
+    );
+    expect(accepted.status).toBe(202);
   } finally {
     hold.resolve({ stopReason: "end_turn", meta: null });
   }

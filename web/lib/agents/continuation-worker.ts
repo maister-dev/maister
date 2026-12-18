@@ -93,6 +93,7 @@ function redriveScratchContinuation(
         await recoverExpiredScratchPreCreateClaims(db, {
           executionHosts: hosts,
           runId,
+          signal,
         });
 
         return;

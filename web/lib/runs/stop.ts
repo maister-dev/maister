@@ -252,11 +252,12 @@ async function stopAddressedFlowForUser(
   return { ok: true, runId, runStatus: "Review", supervisorStopped };
 }
 
-/** Resume one durable operator Stop after the normal command worker has obtained proof. */
+/** Resume durable operator Stops after the normal command worker has obtained proof. */
 async function pendingAddressedStops(
   db: Db,
   kinds: Array<"flow" | "agent" | "scratch">,
   limit: number,
+  opts: { requireRequestedBy?: boolean } = {},
 ) {
   return db
     .select({
@@ -276,6 +277,9 @@ async function pendingAddressedStops(
       and(
         eq(executionAssignments.state, "active"),
         isNotNull(executionAssignments.addressedStopRequestedAt),
+        ...(opts.requireRequestedBy
+          ? [isNotNull(executionAssignments.addressedStopRequestedBy)]
+          : []),
         inArray(runs.runKind, kinds),
         inArray(runs.status, addressedRunStopStates),
         sql`NOT EXISTS (
@@ -305,9 +309,36 @@ async function pendingAddressedStops(
     .limit(limit);
 }
 
+const RECOVER_ADDRESSED_FLOW_STOP_BATCH_LIMIT = 16;
+
 export async function recoverAddressedFlowStop(db: Db): Promise<void> {
-  const [ready] = await pendingAddressedStops(db, ["flow", "agent"], 1);
-  if (ready?.userId) await stopProjectRunForUser(db, ready.userId, ready.runId);
+  const readyRows = await pendingAddressedStops(
+    db,
+    ["flow", "agent"],
+    RECOVER_ADDRESSED_FLOW_STOP_BATCH_LIMIT,
+    { requireRequestedBy: true },
+  );
+  if (readyRows.length === 0) return;
+
+  for (const ready of readyRows) {
+    if (!ready.userId) continue;
+    try {
+      await stopProjectRunForUser(db, ready.userId, ready.runId);
+    } catch (error) {
+      log.warn(
+        {
+          runId: ready.runId,
+          runKind: ready.runKind,
+          code: isMaisterError(error) ? error.code : "CRASH",
+          reason:
+            isMaisterError(error) && typeof error.details?.reason === "string"
+              ? error.details.reason
+              : undefined,
+        },
+        "addressed flow stop recovery deferred",
+      );
+    }
+  }
 }
 
 const RECOVER_ADDRESSED_SCRATCH_STOP_BATCH_LIMIT = 16;
@@ -490,19 +521,50 @@ async function stopProjectRunForUser(db: Db, userId: string, runId: string): Pro
       return { ok: true, runId, runStatus: result.runStatus, supervisorStopped: result.supervisorStopped };
     }
     const claim = await claimAddressedRunStop(db, runId, userId);
+    if (claim.alreadyStopped)
+      return { ok: true, runId, runStatus: "Abandoned", supervisorStopped: false };
     const supervisorStopped = await retireAddressedRunExecution(db, claim);
-    if (owner.status === "Pending") {
-      await db.transaction(async (tx) => {
-        const [current] = await tx.select({ assignmentId: runs.executionAssignmentId, status: runs.status })
-          .from(runs).where(eq(runs.id, runId)).for("no key update");
-        if (current?.assignmentId !== claim.assignmentId || current.status !== owner.status)
-          throw stopSlotConflict(current?.status ?? owner.status);
-        await assertTaskLaunchUserAuthority(tx, claim.projectId, claim.requestedBy, ["recoverRun"]);
-        await assertAgentSessionBindingsQuiescent(tx, { id: runId, executionAssignmentId: claim.assignmentId });
-        await markAbandoned(runId, { db: tx, cause: { code: null, reason: "operator", source: "workbench" } });
-        await systemCloseActiveAssignmentsForRun({ db: tx, runId, reason: "operator stop" });
+    const pendingSettled = await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({
+          assignmentId: runs.executionAssignmentId,
+          status: runs.status,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .for("no key update");
+      if (current?.status === "Abandoned") return "already_abandoned" as const;
+      if (current?.assignmentId !== claim.assignmentId)
+        throw stopSlotConflict(current?.status ?? owner.status);
+      if (current.status !== "Pending") return "finalize" as const;
+      await assertTaskLaunchUserAuthority(tx, claim.projectId, claim.requestedBy, ["recoverRun"]);
+      await assertAgentSessionBindingsQuiescent(tx, {
+        id: runId,
+        executionAssignmentId: claim.assignmentId,
       });
-    } else {
+      await markAbandoned(runId, {
+        db: tx,
+        cause: { code: null, reason: "operator", source: "workbench" },
+      });
+      await systemCloseActiveAssignmentsForRun({
+        db: tx,
+        runId,
+        reason: "operator stop",
+      });
+      return "abandoned_pending" as const;
+    });
+    if (pendingSettled === "abandoned_pending") {
+      try {
+        await promoteNextPending({ db, pool: "agent" });
+      } catch (error) {
+        log.error(
+          { runId, errorType: error instanceof Error ? error.name : typeof error },
+          "scheduler admission after addressed agent Stop failed",
+        );
+      }
+      return { ok: true, runId, runStatus: "Abandoned", supervisorStopped };
+    }
+    if (pendingSettled === "finalize") {
       const finalization = await prepareAgentRunFinalization(runId, "Abandoned", {
         db, reason: "operator", closeOpenHitl: true,
         closeAssignments: { kind: "system", reason: "operator stop" },
@@ -510,14 +572,17 @@ async function stopProjectRunForUser(db: Db, userId: string, runId: string): Pro
       const outcome = await db.transaction(async (tx) => {
         const [current] = await tx.select({ assignmentId: runs.executionAssignmentId, status: runs.status })
           .from(runs).where(eq(runs.id, runId)).for("no key update");
+        if (current?.status === "Abandoned") return null;
         if (current?.assignmentId !== claim.assignmentId) throw stopSlotConflict(current?.status ?? owner.status);
         await assertTaskLaunchUserAuthority(tx, claim.projectId, claim.requestedBy, ["recoverRun"]);
         return finalization.apply(tx);
       });
-      await finalization.afterCommit(outcome);
-      if (!outcome.finalized || outcome.status !== "Abandoned") {
-        const [current] = await db.select({ status: runs.status }).from(runs).where(eq(runs.id, runId));
-        if (current?.status !== "Abandoned") throw stopSlotConflict(current?.status ?? owner.status);
+      if (outcome) {
+        await finalization.afterCommit(outcome);
+        if (!outcome.finalized || outcome.status !== "Abandoned") {
+          const [current] = await db.select({ status: runs.status }).from(runs).where(eq(runs.id, runId));
+          if (current?.status !== "Abandoned") throw stopSlotConflict(current?.status ?? owner.status);
+        }
       }
     }
     return { ok: true, runId, runStatus: "Abandoned", supervisorStopped };

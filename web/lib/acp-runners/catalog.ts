@@ -66,14 +66,27 @@ export async function loadAddressedRunnerCatalog(db: Db): Promise<RunnerCatalogE
   return (await loadRunnerCatalog(db)).filter(({ enabled }) => enabled).map((runner) => ({ ...runner, ready: true }));
 }
 
-/** A pathless project always verifies readiness on the supervisor selected for admission. */
-export function loadProjectRunnerCatalog(
+/** Projects using remote sources or outbound hosts verify per-host readiness at admission. */
+export async function loadProjectRunnerCatalog(
   db: Db,
-  project: Pick<typeof schemaModule.projects.$inferSelect, "sourceKind">,
+  project: Pick<typeof schemaModule.projects.$inferSelect, "sourceKind"> & {
+    defaultExecutionHostId?: string | null;
+    executionHostAutoPlacement?: boolean;
+  },
+  opts?: { executionHostId?: string | null },
 ): Promise<RunnerCatalogEntry[]> {
-  return project.sourceKind === "remote"
-    ? loadAddressedRunnerCatalog(db)
-    : loadRunnerCatalog(db);
+  if (project.sourceKind === "remote" || project.executionHostAutoPlacement)
+    return loadAddressedRunnerCatalog(db);
+  const hostId = opts?.executionHostId ?? project.defaultExecutionHostId ?? null;
+  if (hostId) {
+    const [host] = await db
+      .select({ kind: schemaModule.executionHosts.kind })
+      .from(schemaModule.executionHosts)
+      .where(eq(schemaModule.executionHosts.id, hostId))
+      .limit(1);
+    if (host?.kind === "outbound") return loadAddressedRunnerCatalog(db);
+  }
+  return loadRunnerCatalog(db);
 }
 
 export async function loadParentRunnerSlot(

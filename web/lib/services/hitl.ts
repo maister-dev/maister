@@ -5709,8 +5709,15 @@ async function handleBudgetBreachResponse(args: {
         { status: 200 },
       );
     } catch (err) {
-      if (preservationRecorded || (outcome.parkExport &&
-        !(err instanceof MaisterError && err.details?.reason === "budget_export_rejected"))) {
+      if (
+        preservationRecorded ||
+        (outcome.parkExport &&
+          !(
+            err instanceof MaisterError &&
+            (err.details?.reason === "budget_export_rejected" ||
+              err.details?.reason === "budget_export_unconfirmed")
+          ))
+      ) {
         log.warn(
           {
             runId,

@@ -14,6 +14,7 @@ import { normalizePublicationOrigin } from "../../../runtime/workspace-publicati
 
 import { observeBoundPublication } from "@/lib/execution-host/project-checks";
 import {
+  projects,
   runs,
   runPublications,
   runWaits,
@@ -92,8 +93,11 @@ export async function scanWaitPublications(input: {
       publication: runPublications,
       hostId: executionHosts.id,
       hostKind: executionHosts.kind,
+      projectSourceKind: projects.sourceKind,
+      projectRepoPath: projects.repoPath,
     })
     .from(runWaits)
+    .innerJoin(projects, eq(projects.id, runWaits.projectId))
     .innerJoin(runPublications, eq(runPublications.id, runWaits.publicationId))
     .innerJoin(runs, eq(runs.id, runWaits.runId))
     .innerJoin(workspaces, eq(workspaces.id, runPublications.workspaceId))
@@ -113,7 +117,14 @@ export async function scanWaitPublications(input: {
     )
     .limit(limit);
 
-  for (const { wait, publication, hostId, hostKind } of candidates) {
+  for (const {
+    wait,
+    publication,
+    hostId,
+    hostKind,
+    projectSourceKind,
+    projectRepoPath,
+  } of candidates) {
     if (rateLimited || Date.now() >= input.deadline) break;
     waitCandidates++;
     const pages = new AbortController();
@@ -147,11 +158,11 @@ export async function scanWaitPublications(input: {
         ...parameters,
       });
 
-      const source = providerSourceForPublication(provider, publication);
+      const isRemoteProject =
+        projectSourceKind === "remote" || projectRepoPath === null;
       if (
         hostKind === "outbound" &&
         hostId &&
-        !source?.token &&
         (condition.kind === "ci" || condition.kind === "pr")
       ) {
         const delivery =
@@ -224,6 +235,9 @@ export async function scanWaitPublications(input: {
         verifiedAt = new Date();
         continue;
       }
+
+      if (isRemoteProject) continue;
+      const source = providerSourceForPublication(provider, publication);
 
       if (condition.kind === "ci") {
 
