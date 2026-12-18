@@ -207,50 +207,50 @@ export async function applyManagedConfig(
     admission.receipt.phase !== "indeterminate"
   )
     return admission.receipt;
-  const { path, locator, branch } = receipts.requireWriter(claim);
-  const locks = await privateDirectory(root, "project-locks");
   const fields = {
     operationId: claim.operationId,
     projectId: claim.projectId,
     checkoutGeneration: claim.checkoutGeneration,
     fence: claim.fence,
   };
-  const git: Git = async (args, options = {}) => {
-    receipts.requireWriter(claim);
-    const timeout = Math.min(30000, Date.parse(claim.deadline) - Date.now());
-    if (timeout <= 0)
-      throw new SupervisorError(
-        "PRECONDITION",
-        "Configuration operation expired",
-      );
-    return (
-      await executeWorkspaceGitBytes(
-        [
-          ...gitPolicy,
-          "-c",
-          "core.autocrlf=false",
-          "--no-optional-locks",
-          "-C",
-          path,
-          ...args,
-        ],
-        { ...options, timeout },
+  try {
+    const { path, locator, branch } = receipts.requireWriter(claim);
+    const locks = await privateDirectory(root, "project-locks");
+    const git: Git = async (args, options = {}) => {
+      receipts.requireWriter(claim);
+      const timeout = Math.min(30000, Date.parse(claim.deadline) - Date.now());
+      if (timeout <= 0)
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Configuration operation expired",
+        );
+      return (
+        await executeWorkspaceGitBytes(
+          [
+            ...gitPolicy,
+            "-c",
+            "core.autocrlf=false",
+            "--no-optional-locks",
+            "-C",
+            path,
+            ...args,
+          ],
+          { ...options, timeout },
+        )
       )
-    )
-      .toString("utf8")
-      .trim();
-  };
-  return withSqliteFileLock(
-    join(locks, basename(dirname(path))),
-    async () => {
-      const pending = receipts.lookup(claim);
-      if (
-        pending &&
-        pending.phase !== "accepted" &&
-        pending.phase !== "indeterminate"
-      )
-        return pending;
-      try {
+        .toString("utf8")
+        .trim();
+    };
+    return await withSqliteFileLock(
+      join(locks, basename(dirname(path))),
+      async () => {
+        const pending = receipts.lookup(claim);
+        if (
+          pending &&
+          pending.phase !== "accepted" &&
+          pending.phase !== "indeterminate"
+        )
+          return pending;
         if (
           !(await realDirectory(path)) ||
           !(await realDirectory(join(path, ".git"))) ||
@@ -330,20 +330,27 @@ export async function applyManagedConfig(
           await cleanupStagedProjectResult(state, object.objectId);
           throw error;
         }
-      } catch (error) {
-        log.warn(
-          { ...fields, code: (error as NodeJS.ErrnoException).code },
-          "configuration effect requires verification",
-        );
-        if (error instanceof SupervisorError && error.code === "CONFLICT")
-          return receipts.reject(claim, {
-            status: 409,
-            code: "CONFLICT",
-            reason: "non_run_operation_conflict",
-          });
-        return receipts.markIndeterminate(claim);
-      }
-    },
-    Math.max(0, Date.parse(claim.deadline) - Date.now()),
-  );
+      },
+      Math.max(0, Date.parse(claim.deadline) - Date.now()),
+    );
+  } catch (error) {
+    const current = receipts.lookup(claim);
+    if (
+      current &&
+      current.phase !== "accepted" &&
+      current.phase !== "indeterminate"
+    )
+      return current;
+    log.warn(
+      { ...fields, code: (error as NodeJS.ErrnoException).code },
+      "configuration effect requires verification",
+    );
+    if (error instanceof SupervisorError && error.code === "CONFLICT")
+      return receipts.reject(claim, {
+        status: 409,
+        code: "CONFLICT",
+        reason: "non_run_operation_conflict",
+      });
+    return receipts.markIndeterminate(claim);
+  }
 }

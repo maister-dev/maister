@@ -153,6 +153,7 @@ type SlotAdmissionInput = Readonly<{
   advertisedSlots: number;
   active: CapacityScope;
   privateKey: KeyObject;
+  settleProject?: ProjectReceiptLookup;
 }>;
 
 function releaseProbe(input: SlotAdmissionInput) {
@@ -207,22 +208,74 @@ export async function reconcileStoppedAdmission(
 ): Promise<void> {
   if (!input.active.effectiveOperations.includes(LOCAL_SLOT_CLAIMS_CAPABILITY))
     return;
-  const { directory, hostId } = input;
+  const { directory, hostId, settleProject } = input;
   const state = await readConnectorState(directory);
   if (!state.paused || state.enrollment?.credential?.hostId !== hostId) return;
   const claims = await readLocalSlotClaims(directory, hostId);
-  if (claims.held.length === 0) return;
-  const released = await releaseProbe(input)(claims.held, signal);
-  if (released.size === 0) return;
+  const released =
+    claims.held.length > 0
+      ? await releaseProbe(input)(claims.held, signal)
+      : new Set<string>();
+  const releasedProjects = new Set<string>();
+  if (settleProject && claims.projects?.length) {
+    for (const digest of claims.projects) {
+      signal.throwIfAborted();
+      const key = claims.projectSettlements?.[digest];
+      if (!key) continue;
+      if (
+        workspaceEvidenceDigest(["project-slot.v1", projectLookup(key)]) !==
+        digest
+      )
+        continue;
+      const settled = await settleProject(key).catch(() => ({
+        status: 503,
+        body: null,
+      }));
+      if (settled.status >= 300) continue;
+      let receipt: ProjectReceipt;
+      try {
+        receipt = readProjectReceipt(settled.body);
+      } catch {
+        continue;
+      }
+      if (
+        workspaceEvidenceDigest([
+          "project-slot.v1",
+          projectLookup(receipt),
+        ]) !== digest
+      )
+        continue;
+      if (receipt.phase !== "accepted" && receipt.phase !== "indeterminate")
+        releasedProjects.add(digest);
+    }
+  }
+  if (released.size === 0 && releasedProjects.size === 0) return;
   await withSqliteFileLock(join(directory, "connector"), async () => {
     signal.throwIfAborted();
     const current = await readConnectorState(directory);
     if (!current.paused || current.enrollment?.credential?.hostId !== hostId)
       return;
     const currentClaims = await readLocalSlotClaims(directory, hostId);
+    const nextProjects = currentClaims.projects?.filter(
+      (id) => !releasedProjects.has(id),
+    );
+    const nextSettlements = currentClaims.projectSettlements
+      ? Object.fromEntries(
+          Object.entries(currentClaims.projectSettlements).filter(
+            ([id]) =>
+              !releasedProjects.has(id) &&
+              (nextProjects?.includes(id) ?? false),
+          ),
+        )
+      : undefined;
     await saveLocalSlotClaims(directory, {
-      ...currentClaims,
+      version: currentClaims.version,
+      hostId: currentClaims.hostId,
       held: currentClaims.held.filter((id) => !released.has(id)),
+      ...(nextProjects !== undefined ? { projects: nextProjects } : {}),
+      ...(nextSettlements && Object.keys(nextSettlements).length
+        ? { projectSettlements: nextSettlements }
+        : {}),
     });
   });
 }
@@ -234,7 +287,12 @@ export function createLocalSlotAdmission(
   const readReleased = releaseProbe(input);
   type Reservation =
     | { kind: "assignment"; id: string }
-    | { kind: "project"; id: string; storeId: string };
+    | {
+        kind: "project";
+        id: string;
+        storeId: string;
+        settlementKey: ProjectSettlementKey;
+      };
   async function reserve(
     claim: Reservation,
     released: ReadonlySet<string>,
@@ -264,7 +322,13 @@ export function createLocalSlotAdmission(
         ...claims,
         held: claim.kind === "assignment" ? [...held, claim.id] : held,
         ...(claim.kind === "project"
-          ? { projects: [...(claims.projects ?? []), claim.id] }
+          ? {
+              projects: [...(claims.projects ?? []), claim.id],
+              projectSettlements: {
+                ...(claims.projectSettlements ?? {}),
+                [claim.id]: claim.settlementKey,
+              },
+            }
           : {}),
       });
       return null;
@@ -311,7 +375,7 @@ export function createLocalSlotAdmission(
       const settlementKey = projectSettlementKey(command);
       if (settlementKey)
         await acquire(
-          { kind: "project", id: digest, storeId: key.storeId },
+          { kind: "project", id: digest, storeId: key.storeId, settlementKey },
           signal,
         );
       return async (
@@ -363,11 +427,27 @@ export function createLocalSlotAdmission(
           return;
         await withSqliteFileLock(join(directory, "connector"), async () => {
           const current = await readLocalSlotClaims(directory, hostId);
-          if (current.projects?.includes(digest))
+          if (current.projects?.includes(digest)) {
+            const nextProjects = current.projects.filter(
+              (item) => item !== digest,
+            );
+            const nextSettlements = current.projectSettlements
+              ? Object.fromEntries(
+                  Object.entries(current.projectSettlements).filter(
+                    ([id]) => id !== digest && nextProjects.includes(id),
+                  ),
+                )
+              : undefined;
             await saveLocalSlotClaims(directory, {
-              ...current,
-              projects: current.projects.filter((item) => item !== digest),
+              version: current.version,
+              hostId: current.hostId,
+              held: current.held,
+              projects: nextProjects,
+              ...(nextSettlements && Object.keys(nextSettlements).length
+                ? { projectSettlements: nextSettlements }
+                : {}),
             });
+          }
         });
       };
     }

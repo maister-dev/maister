@@ -21,12 +21,12 @@ const rejected = {
   reason: "non_run_operation_conflict",
 } as const;
 
-async function verifiedMarker(
+export async function verifiedDisposalMarker(
   file: string,
-  claim: ProjectDisposal,
+  requestDigest: string,
 ): Promise<boolean> {
   try {
-    if ((await readFile(file, "utf8")) !== claim.requestDigest)
+    if ((await readFile(file, "utf8")) !== requestDigest)
       throw new SupervisorError(
         "CONFLICT",
         "Different managed checkout removal marker",
@@ -76,6 +76,7 @@ async function preserved(
       "--others",
       "--ignored",
       "--exclude-standard",
+      "--directory",
       "-z",
     ]))
   )
@@ -105,15 +106,107 @@ export async function disposeManagedCheckout(
     admission.receipt.phase !== "indeterminate"
   )
     return admission.receipt;
-  const owner = receipts.requireDisposal(claim);
-  const path = owner.path;
-  const locks = await privateDirectory(root, "project-locks");
   const fields = {
     operationId: claim.operationId,
     projectId: claim.projectId,
     generation: claim.checkoutGeneration,
   };
-  return withSqliteFileLock(join(locks, basename(dirname(path))), async () => {
+  try {
+    const owner = receipts.requireDisposal(claim);
+    const path = owner.path;
+    const locks = await privateDirectory(root, "project-locks");
+    return await withSqliteFileLock(
+      join(locks, basename(dirname(path))),
+      async () => {
+        const current = receipts.lookup(claim);
+        if (
+          current &&
+          current.phase !== "accepted" &&
+          current.phase !== "indeterminate"
+        )
+          return current;
+        receipts.requireDisposal(claim);
+        const retired = path + ".retiring-" + claim.operationId;
+        const marker = retired + ".verified";
+        let moved = false;
+        try {
+          if (!(await realDirectory(dirname(path))))
+            return receipts.markIndeterminate(claim);
+          moved = !!(await realDirectory(retired));
+          const approved = await verifiedDisposalMarker(
+            marker,
+            claim.requestDigest,
+          );
+          if (!moved && !approved) {
+            // No destructive effect has started. A nonzero Git exit (e.g. no
+            // configured origin) or stdout overflow is a failed proof, not an
+            // uncertain removal.
+            const verified = await preserved(path, owner, claim).catch(
+              (error: unknown) => {
+                if (
+                  error instanceof Error &&
+                  "code" in error &&
+                  (typeof error.code === "number" ||
+                    error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+                )
+                  return false;
+                throw error;
+              },
+            );
+            if (!verified) return receipts.reject(claim, rejected);
+            receipts.requireDisposal(claim);
+            await rename(path, retired);
+            moved = true;
+          }
+          if (await realDirectory(path)) return receipts.markIndeterminate(claim);
+          if (!approved) {
+            if (!(await preserved(retired, owner, claim)))
+              return receipts.markIndeterminate(claim);
+            await writeFile(marker, claim.requestDigest, {
+              mode: 0o600,
+              flag: "wx",
+              flush: true,
+            });
+          }
+          receipts.requireDisposal(claim);
+          if (moved) await rm(retired, { recursive: true });
+          if ((await realDirectory(path)) || (await realDirectory(retired)))
+            return receipts.markIndeterminate(claim);
+          const receipt = receipts.complete(claim, {
+            objectId: claim.operationId,
+            byteLength: 0,
+            sha256: createHash("sha256").digest("hex"),
+          });
+          await rm(marker, { force: true }).catch(
+            (error: NodeJS.ErrnoException) => {
+              log.warn(
+                { ...fields, code: error.code },
+                "managed checkout marker cleanup failed",
+              );
+            },
+          );
+          log.info(
+            { ...fields, phase: receipt.phase },
+            "verified managed checkout removal",
+          );
+          return receipt;
+        } catch (error) {
+          log.warn(
+            { ...fields, code: (error as NodeJS.ErrnoException).code },
+            "managed checkout removal interrupted",
+          );
+          if (
+            !moved &&
+            error instanceof SupervisorError &&
+            error.code === "CONFLICT"
+          )
+            return receipts.reject(claim, rejected);
+          return receipts.markIndeterminate(claim);
+        }
+      },
+      Math.max(0, Date.parse(claim.deadline) - Date.now()),
+    );
+  } catch (error) {
     const current = receipts.lookup(claim);
     if (
       current &&
@@ -121,67 +214,10 @@ export async function disposeManagedCheckout(
       current.phase !== "indeterminate"
     )
       return current;
-    receipts.requireDisposal(claim);
-    const retired = path + ".retiring-" + claim.operationId;
-    const marker = retired + ".verified";
-    let moved = false;
-    try {
-      if (!(await realDirectory(dirname(path))))
-        return receipts.markIndeterminate(claim);
-      moved = !!(await realDirectory(retired));
-      const approved = await verifiedMarker(marker, claim);
-      if (!moved && !approved) {
-        // No destructive effect has started. A nonzero Git exit (e.g. no
-        // configured origin) is a failed proof, not an uncertain removal.
-        const verified = await preserved(path, owner, claim).catch((error: unknown) => {
-          if (error instanceof Error && "code" in error && typeof error.code === "number")
-            return false;
-          throw error;
-        });
-        if (!verified) return receipts.reject(claim, rejected);
-        receipts.requireDisposal(claim);
-        await rename(path, retired);
-        moved = true;
-      }
-      if (await realDirectory(path)) return receipts.markIndeterminate(claim);
-      if (!approved) {
-        if (!(await preserved(retired, owner, claim)))
-          return receipts.markIndeterminate(claim);
-        await writeFile(marker, claim.requestDigest, {
-          mode: 0o600,
-          flag: "wx",
-          flush: true,
-        });
-      }
-      receipts.requireDisposal(claim);
-      if (moved) await rm(retired, { recursive: true });
-      if ((await realDirectory(path)) || (await realDirectory(retired)))
-        return receipts.markIndeterminate(claim);
-      const receipt = receipts.complete(claim, {
-        objectId: claim.operationId,
-        byteLength: 0,
-        sha256: createHash("sha256").digest("hex"),
-      });
-      await rm(marker, { force: true }).catch((error: NodeJS.ErrnoException) => {
-        log.warn({ ...fields, code: error.code }, "managed checkout marker cleanup failed");
-      });
-      log.info(
-        { ...fields, phase: receipt.phase },
-        "verified managed checkout removal",
-      );
-      return receipt;
-    } catch (error) {
-      log.warn(
-        { ...fields, code: (error as NodeJS.ErrnoException).code },
-        "managed checkout removal interrupted",
-      );
-      if (
-        !moved &&
-        error instanceof SupervisorError &&
-        error.code === "CONFLICT"
-      )
-        return receipts.reject(claim, rejected);
-      return receipts.markIndeterminate(claim);
-    }
-  });
+    log.warn(
+      { ...fields, code: (error as NodeJS.ErrnoException).code },
+      "managed checkout removal interrupted",
+    );
+    return receipts.markIndeterminate(claim);
+  }
 }

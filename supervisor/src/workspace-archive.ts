@@ -99,9 +99,10 @@ async function present(path: string): Promise<boolean> {
 
 async function registered(workspace: WorkspaceRow): Promise<boolean> {
   if (!workspace.repoPath) throw noPreservation();
-  const worktrees = await executeWorkspaceGitBytes([
-    "--no-replace-objects", "-C", workspace.repoPath, "worktree", "list", "--porcelain", "-z",
-  ]);
+  const worktrees = await executeWorkspaceGitBytes(
+    ["--no-replace-objects", "-C", workspace.repoPath, "worktree", "list", "--porcelain", "-z"],
+    { maxBuffer: 16 * 1024 * 1024 },
+  );
   const entries = worktrees.toString("utf8").split("\0").filter((entry) => entry.startsWith("worktree "));
   if (!entries.some((entry) => nativeGitPath(entry.slice(9)) === workspace.repoPath)) throw noPreservation();
   return entries.some((entry) => nativeGitPath(entry.slice(9)) === workspace.realPath);
@@ -118,8 +119,19 @@ async function verifyDisposableAllocation(
   if (!baseline || !GIT_OBJECT_ID.test(baseline) || (await observePreparedGitHead(workspace)).commit !== baseline)
     throw noPreservation();
   const git = ["--no-replace-objects", "--no-optional-locks", "-C", workspace.realPath];
-  const dirty = await executeWorkspaceGitBytes([...git, "status", "--porcelain=v1", "-z",
-    "--ignored=matching", "--untracked-files=all", "--ignore-submodules=none"]);
+  let dirty: Buffer;
+  try {
+    dirty = await executeWorkspaceGitBytes([...git, "status", "--porcelain=v1", "-z",
+      "--ignored=matching", "--untracked-files=all", "--ignore-submodules=none"]);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+    )
+      throw noPreservation();
+    throw error;
+  }
   if (dirty.length || await captureOwnedTree({ workspace, git }) !==
       await executeWorkspaceGit([...git, "rev-parse", baseline + "^{tree}"])) throw noPreservation();
   return { disposition, baseline };

@@ -1,5 +1,6 @@
 import { generateKeyPairSync, randomUUID, verify } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,7 +10,11 @@ import type { ExecutionHostControl } from "../../../runtime/execution-host-contr
 import { deliveryProofBytes } from "../../../runtime/execution-host-http-proof";
 import { buildDiscoveryPreview } from "../../../runtime/execution-host-registration";
 import { LOCAL_SLOT_CLAIMS_CAPABILITY, readSlotReleaseRequest } from "../../../runtime/execution-host-slot-claims";
-import { createLocalSlotAdmission } from "../connector/slot-admission";
+import { executeWorkloadControl } from "../connector/read-dispatch";
+import {
+  createLocalSlotAdmission,
+  reconcileStoppedAdmission,
+} from "../connector/slot-admission";
 import { readConnectorState, readLocalSlotClaims, saveConnectorState } from "../connector/state";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -192,6 +197,198 @@ it("retains the accepted assignment across connector reattachment and only reuse
     await expect(gate("3")(start(randomUUID()), signal)).rejects.toThrow("paused new work");
     await gate("3")(start(next), signal);
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("settles project slot when workload IPC fails and reconciles held project slots when paused", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "maister-project-slot-ipc-"));
+  const socketPath = join(directory, "workload.sock");
+  const hostId = randomUUID();
+  const instanceId = randomUUID();
+  const storeId = randomUUID();
+  const sessionId = randomUUID();
+  const keys = generateKeyPairSync("ed25519");
+  const origin = "https://maister.local.test";
+  const previousSocket = process.env.MAISTER_WORKLOAD_SOCKET;
+  let settleCalls = 0;
+
+  const server = createServer((req, res) => {
+    if (req.url?.endsWith("/remotes")) {
+      // Simulate abrupt local IPC disconnect mid-request.
+      res.socket?.destroy();
+      return;
+    }
+    if (req.url?.endsWith("/settle")) {
+      settleCalls++;
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          operationId: string;
+          hostId: string;
+          storeId: string;
+          requestDigest: string;
+        };
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            operationId: body.operationId,
+            hostId: body.hostId,
+            storeId: body.storeId,
+            requestDigest: body.requestDigest,
+            phase: "rejected",
+            error: {
+              status: 503,
+              code: "EXECUTOR_UNAVAILABLE",
+              reason: "source_unavailable",
+            },
+          }),
+        );
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    process.env.MAISTER_WORKLOAD_SOCKET = socketPath;
+    await saveConnectorState(directory, {
+      version: 1,
+      slots: 2,
+      paused: false,
+      enrollment: {
+        origin,
+        instanceId,
+        attemptId: randomUUID(),
+        invitationDigest: "a".repeat(64),
+        hostKey: "eh_test_capacity",
+        storeId,
+        publicKey: "a".repeat(59),
+        privateKey: "a".repeat(64),
+        credential: {
+          instanceId,
+          hostId,
+          credentialId: randomUUID(),
+          credentialGeneration: "1",
+        },
+      },
+    });
+
+    const input = {
+      directory,
+      hostId,
+      origin,
+      advertisedSlots: 2,
+      active: {
+        sessionId,
+        generation: "1",
+        serverTime: new Date().toISOString(),
+        effectiveOperations: [LOCAL_SLOT_CLAIMS_CAPABILITY],
+      },
+      privateKey: keys.privateKey,
+    };
+    const admit = createLocalSlotAdmission(input);
+    const makeProjectOp = (operationId: string) =>
+      ({
+        operation: "manageProjectRemotes",
+        arguments: [
+          {
+            operationId,
+            requestDigest: "a".repeat(64),
+            hostId,
+            storeId,
+            authorityDigest: "e".repeat(64),
+            deadline: new Date(Date.now() + 60_000).toISOString(),
+            projectId: "proj-a",
+            grantRevision: "1",
+            sourceRevision: "0",
+            checkoutGeneration: 1,
+            fence: 1,
+            action: "fetch",
+            remoteId: "origin",
+            branch: "refs/heads/main",
+            expectedHead: "f".repeat(40),
+            targetDigest: "c".repeat(64),
+            decisionId: randomUUID(),
+          },
+        ],
+      }) satisfies ExecutionHostControl;
+
+    // 1. IPC failure triggers settlement and releases the durable project slot before rethrowing.
+    const ipcOpId = randomUUID();
+    await expect(
+      executeWorkloadControl(
+        makeProjectOp(ipcOpId),
+        new AbortController().signal,
+        "eh_test_capacity",
+        origin,
+        admit,
+      ),
+    ).rejects.toThrow();
+    expect(settleCalls).toBe(1);
+    expect((await readLocalSlotClaims(directory, hostId)).projects ?? []).toEqual([]);
+
+    // 2. Paused reconciliation releases terminal project slots and keeps in-flight ones even when held is empty.
+    const pendingOpId = randomUUID();
+    const terminalOpId = randomUUID();
+    await admit(makeProjectOp(pendingOpId), new AbortController().signal);
+    await admit(makeProjectOp(terminalOpId), new AbortController().signal);
+    expect((await readLocalSlotClaims(directory, hostId)).projects).toHaveLength(2);
+
+    await saveConnectorState(directory, {
+      ...(await readConnectorState(directory)),
+      paused: true,
+    });
+    const probed: string[] = [];
+    await reconcileStoppedAdmission(
+      {
+        ...input,
+        settleProject: async (key) => {
+          probed.push(key.operationId);
+          if (key.operationId === pendingOpId) {
+            return {
+              status: 200,
+              body: {
+                operationId: key.operationId,
+                hostId: key.hostId,
+                storeId: key.storeId,
+                requestDigest: key.requestDigest,
+                phase: "accepted",
+              },
+            };
+          }
+          return {
+            status: 200,
+            body: {
+              operationId: key.operationId,
+              hostId: key.hostId,
+              storeId: key.storeId,
+              requestDigest: key.requestDigest,
+              phase: "completed",
+              result: {
+                objectId: key.operationId,
+                byteLength: 0,
+                sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              },
+            },
+          };
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(probed.sort()).toEqual([pendingOpId, terminalOpId].sort());
+    const afterReconcile = await readLocalSlotClaims(directory, hostId);
+    expect(afterReconcile.projects).toHaveLength(1);
+    expect(Object.keys(afterReconcile.projectSettlements ?? {})).toEqual(
+      afterReconcile.projects,
+    );
+  } finally {
+    if (previousSocket === undefined) delete process.env.MAISTER_WORKLOAD_SOCKET;
+    else process.env.MAISTER_WORKLOAD_SOCKET = previousSocket;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
 });

@@ -67,7 +67,7 @@ import {
 } from "./enrollment";
 import { observeProcessEnvironment } from "./environment";
 import { runHttpsControlChannel } from "./poll-channel";
-import { bindWorkloadControl } from "./read-dispatch";
+import { bindWorkloadControl, executeWorkloadControl } from "./read-dispatch";
 import { createLocalSlotAdmission, reconcileStoppedAdmission } from "./slot-admission";
 import {
   connectorDirectory,
@@ -722,6 +722,16 @@ export async function runConnectorChannel(): Promise<void> {
           });
           if (state.paused) await reconcileStoppedAdmission({
             active, privateKey, directory, hostId: scope.hostId, origin: enrollment.origin, advertisedSlots: 0,
+            settleProject: (settlement) =>
+              executeWorkloadControl(
+                { operation: "settleProjectOperation", arguments: [settlement] },
+                stop.signal,
+                enrollment.hostKey,
+                enrollment.origin,
+                undefined,
+                undefined,
+                active.effectiveOperations,
+              ).catch(() => ({ status: 503, body: null })),
           }, stop.signal).catch((error: unknown) => {
             if (!stop.signal.aborted)
               log.warn({ hostId: scope.hostId, errorType: error instanceof Error ? error.name : "unknown" },

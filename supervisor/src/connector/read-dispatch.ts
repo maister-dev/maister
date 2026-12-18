@@ -15,6 +15,7 @@ import type {
   ExecutionHostControlReply,
   UploadRuntimeObjectControl,
 } from "../../../runtime/execution-host-control";
+import type { ProjectSettlement } from "../../../runtime/execution-host-project-operation";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -234,155 +235,176 @@ export async function executeWorkloadControl(
     if (!delivery || !hostKey) throw new Error("Signed project transfer requires an active delivery channel");
     return transferProjectWindow(request.arguments[0], connection, hostKey, delivery);
   }
-  const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
-  if (!socketPath)
-    throw new Error("The private workload socket is not configured");
-  const probe = request.operation === "probeProjectFacade" ? request.arguments[1] : undefined;
-  const dispatch = probe && delivery ? (() => {
-    const proof = { sessionId: delivery.scope.sessionId, generation: delivery.scope.generation,
-      ...probe, repositoryId: request.arguments[0] };
-    const authorization = deliveryAuthorization(delivery.scope, "facadeProbe", delivery.serverClock(),
-      proof, delivery.connector.privateKey, probe.challenge);
-    return { path: workloadReadPath({ operation: "probeProjectFacade", arguments: [String(request.arguments[0])] }),
-      body: JSON.stringify({ proof, authorization }), receiptLocation: undefined, method: "POST" };
-  })() : workloadRequest(request);
-  const {
-    path,
-    body,
-    receiptLocation,
-    method = body === undefined ? "GET" : "POST",
-  } = dispatch;
-  const responseLimit =
-    request.operation === "streamRuntimeEvents"
-      ? HOST_CONTROL_MAX_BYTES + 1024
-      : maxBodyBytes;
-  const signal = AbortSignal.any([
-    connection,
-    AbortSignal.timeout(
-      executionHostControlTimeoutMs(request.operation) - 1_000,
-    ),
-  ]);
-  const result = await new Promise<ExecutionHostReadResult>((resolve, reject) => {
-    const query = httpRequest(
-      {
-        socketPath,
-        path,
-        agent: false,
-        signal,
-        method,
-        headers: {
-          ...(request.operation === "getProjectOperationReceipt" ? {
-            "x-maister-project-host": request.arguments[0].hostId,
-            "x-maister-project-store": request.arguments[0].storeId,
-            "x-maister-project-request": request.arguments[0].requestDigest,
-          } : {}),
-          ...(epoch ? { [RUNNER_EPOCH_HEADER]: epoch } : {}),
-          ...(request.operation === "capabilities" && effectiveOperations.includes(CAPABILITY_PROFILE_V2)
-            ? {
-                [CAPABILITY_PROFILE_HEADER]: "2",
-                ...(effectiveOperations.includes(WORKSPACE_GIT_RECOVERY)
-                  ? { [WORKSPACE_GIT_RECOVERY_HEADER]: "1" }
-                  : {}),
-              }
-            : {}),
-          ...(hostKey === undefined
-            ? {}
-            : { [EXECUTION_HOST_KEY_HEADER]: hostKey }),
-          ...(webOrigin && (request.operation === "createSession" || request.operation === "probeProjectFacade")
-            ? { [WORKLOAD_WEB_ORIGIN_HEADER]: webOrigin }
-            : {}),
-          ...(body === undefined
-            ? {}
-            : {
-                "content-type": "application/json",
-                "content-length": Buffer.byteLength(body),
-              }),
+  const settleMissing = settle
+    ? (settlement: ProjectSettlement) =>
+        executeWorkloadControl(
+          { operation: "settleProjectOperation", arguments: [settlement] },
+          connection,
+          hostKey,
+          webOrigin,
+          undefined,
+          undefined,
+          effectiveOperations,
+        ).catch(() => ({ status: 503, body: null }))
+    : undefined;
+  let result: ExecutionHostReadResult;
+  try {
+    const socketPath = process.env.MAISTER_WORKLOAD_SOCKET;
+    if (!socketPath)
+      throw new Error("The private workload socket is not configured");
+    const probe = request.operation === "probeProjectFacade" ? request.arguments[1] : undefined;
+    const dispatch = probe && delivery ? (() => {
+      const proof = { sessionId: delivery.scope.sessionId, generation: delivery.scope.generation,
+        ...probe, repositoryId: request.arguments[0] };
+      const authorization = deliveryAuthorization(delivery.scope, "facadeProbe", delivery.serverClock(),
+        proof, delivery.connector.privateKey, probe.challenge);
+      return { path: workloadReadPath({ operation: "probeProjectFacade", arguments: [String(request.arguments[0])] }),
+        body: JSON.stringify({ proof, authorization }), receiptLocation: undefined, method: "POST" };
+    })() : workloadRequest(request);
+    const {
+      path,
+      body,
+      receiptLocation,
+      method = body === undefined ? "GET" : "POST",
+    } = dispatch;
+    const responseLimit =
+      request.operation === "streamRuntimeEvents"
+        ? HOST_CONTROL_MAX_BYTES + 1024
+        : maxBodyBytes;
+    const signal = AbortSignal.any([
+      connection,
+      AbortSignal.timeout(
+        executionHostControlTimeoutMs(request.operation) - 1_000,
+      ),
+    ]);
+    result = await new Promise<ExecutionHostReadResult>((resolve, reject) => {
+      const query = httpRequest(
+        {
+          socketPath,
+          path,
+          agent: false,
+          signal,
+          method,
+          headers: {
+            ...(request.operation === "getProjectOperationReceipt" ? {
+              "x-maister-project-host": request.arguments[0].hostId,
+              "x-maister-project-store": request.arguments[0].storeId,
+              "x-maister-project-request": request.arguments[0].requestDigest,
+            } : {}),
+            ...(epoch ? { [RUNNER_EPOCH_HEADER]: epoch } : {}),
+            ...(request.operation === "capabilities" && effectiveOperations.includes(CAPABILITY_PROFILE_V2)
+              ? {
+                  [CAPABILITY_PROFILE_HEADER]: "2",
+                  ...(effectiveOperations.includes(WORKSPACE_GIT_RECOVERY)
+                    ? { [WORKSPACE_GIT_RECOVERY_HEADER]: "1" }
+                    : {}),
+                }
+              : {}),
+            ...(hostKey === undefined
+              ? {}
+              : { [EXECUTION_HOST_KEY_HEADER]: hostKey }),
+            ...(webOrigin && (request.operation === "createSession" || request.operation === "probeProjectFacade")
+              ? { [WORKLOAD_WEB_ORIGIN_HEADER]: webOrigin }
+              : {}),
+            ...(body === undefined
+              ? {}
+              : {
+                  "content-type": "application/json",
+                  "content-length": Buffer.byteLength(body),
+                }),
+          },
         },
-      },
-      (response) => {
-        let bytes = 0;
-        const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer) => {
-          bytes += chunk.length;
-          if (bytes > responseLimit)
-            response.destroy(
-              new Error("Workload read exceeds the control response limit"),
-            );
-          else chunks.push(chunk);
-        });
-        response.once("error", reject);
-        response.once("end", () => {
-          const status = response.statusCode;
-          if (!status || status < 200 || status > 599) {
-            reject(new Error("Workload read returned an invalid status"));
-            return;
-          }
-          try {
-            if (
-              receiptLocation !== undefined &&
-              status === 202 &&
-              response.headers.location !== receiptLocation
-            ) {
-              reject(
-                new Error(
-                  "Workload acceptance does not identify its workspace receipt",
-                ),
+        (response) => {
+          let bytes = 0;
+          const chunks: Buffer[] = [];
+          response.on("data", (chunk: Buffer) => {
+            bytes += chunk.length;
+            if (bytes > responseLimit)
+              response.destroy(
+                new Error("Workload read exceeds the control response limit"),
               );
+            else chunks.push(chunk);
+          });
+          response.once("error", reject);
+          response.once("end", () => {
+            const status = response.statusCode;
+            if (!status || status < 200 || status > 599) {
+              reject(new Error("Workload read returned an invalid status"));
               return;
             }
-            const body: unknown =
-              bytes === 0
-                ? null
-                : JSON.parse(
-                    new TextDecoder("utf8", { fatal: true }).decode(
-                      Buffer.concat(chunks),
-                    ),
-                  );
-            if (request.operation === "listSessionsForRun" && status === 200) {
-              const version =
-                response.headers["x-maister-session-ownership-version"];
-              resolve({
-                status,
-                body: {
-                  version: typeof version === "string" ? version : null,
-                  records: body,
-                },
-              });
-              return;
+            try {
+              if (
+                receiptLocation !== undefined &&
+                status === 202 &&
+                response.headers.location !== receiptLocation
+              ) {
+                reject(
+                  new Error(
+                    "Workload acceptance does not identify its workspace receipt",
+                  ),
+                );
+                return;
+              }
+              const body: unknown =
+                bytes === 0
+                  ? null
+                  : JSON.parse(
+                      new TextDecoder("utf8", { fatal: true }).decode(
+                        Buffer.concat(chunks),
+                      ),
+                    );
+              if (request.operation === "listSessionsForRun" && status === 200) {
+                const version =
+                  response.headers["x-maister-session-ownership-version"];
+                resolve({
+                  status,
+                  body: {
+                    version: typeof version === "string" ? version : null,
+                    records: body,
+                  },
+                });
+                return;
+              }
+              if ((request.operation === "deliverInput" || request.operation === "steer") && status === 200) {
+                resolve({
+                  status,
+                  body: {
+                    ...(body && typeof body === "object" ? body : {}),
+                    replayed:
+                      response.headers["x-maister-command-replayed"] === "true",
+                  },
+                });
+                return;
+              }
+              resolve({ status, body });
+            } catch {
+              reject(new Error("Workload read returned invalid JSON"));
             }
-            if ((request.operation === "deliverInput" || request.operation === "steer") && status === 200) {
-              resolve({
-                status,
-                body: {
-                  ...(body && typeof body === "object" ? body : {}),
-                  replayed:
-                    response.headers["x-maister-command-replayed"] === "true",
-                },
-              });
-              return;
-            }
-            resolve({ status, body });
-          } catch {
-            reject(new Error("Workload read returned invalid JSON"));
-          }
-        });
-      },
-    );
-    query.once("error", reject);
-    query.end(body);
-  });
+          });
+        },
+      );
+      query.once("error", reject);
+      query.end(body);
+    });
+  } catch (error) {
+    if (settle && !connection.aborted) {
+      await settle({ status: 503, body: null }, settleMissing).catch(
+        (settleError: unknown) => {
+          log.warn(
+            {
+              operation: request.operation,
+              errorType:
+                settleError instanceof Error ? settleError.name : "unknown",
+            },
+            "failed to settle project slot after workload IPC failure",
+          );
+        },
+      );
+    }
+    throw error;
+  }
   if (settle) {
-    await settle(result, (settlement) =>
-      executeWorkloadControl(
-        { operation: "settleProjectOperation", arguments: [settlement] },
-        connection,
-        hostKey,
-        webOrigin,
-        undefined,
-        undefined,
-        effectiveOperations,
-      ).catch(() => ({ status: 503, body: null })),
-    );
+    await settle(result, settleMissing);
   }
   return result;
 }

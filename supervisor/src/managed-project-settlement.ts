@@ -4,9 +4,11 @@ import type {
 } from "../../runtime/execution-host-project-operation";
 import type { HostState } from "./host-state";
 import { createHash } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { canonicalCommandJson } from "../../runtime/command-json";
 import { isAcquisition } from "../../runtime/execution-host-project-operation";
+import { verifiedDisposalMarker } from "./managed-checkout-disposal";
 import { readProjectEffect } from "./managed-project-effect";
 import {
   cleanupStagedProjectResult,
@@ -48,6 +50,48 @@ export async function settleProjectOperation(
   const locks = await privateDirectory(root, "project-locks");
   let effect = await readProjectEffect(root, key);
   if (!effect) {
+    if (key.purpose === "checkout_disposal") {
+      const info = store.settlementInfo(key);
+      if (!info?.checkoutPath) return prior;
+      return withSqliteFileLock(
+        join(locks, basename(dirname(info.checkoutPath))),
+        async () => {
+          const pending = store.lookup(key);
+          if (
+            pending &&
+            pending.phase !== "accepted" &&
+            pending.phase !== "indeterminate"
+          )
+            return pending;
+          const currentInfo = store.settlementInfo(key);
+          if (!currentInfo?.checkoutPath) return prior;
+          const path = currentInfo.checkoutPath;
+          if (!(await realDirectory(dirname(path)))) return prior;
+          const retired = path + ".retiring-" + key.operationId;
+          const marker = retired + ".verified";
+          const approved = await verifiedDisposalMarker(
+            marker,
+            key.requestDigest,
+          );
+          const hasPath = Boolean(await realDirectory(path));
+          const hasRetired = Boolean(await realDirectory(retired));
+          if (approved && !hasPath && !hasRetired) {
+            const receipt = store.complete(key, {
+              objectId: key.operationId,
+              byteLength: 0,
+              sha256: createHash("sha256").digest("hex"),
+            });
+            await rm(marker, { force: true }).catch(() => undefined);
+            return receipt;
+          }
+          if (currentInfo.expired && hasPath && !hasRetired && !approved) {
+            return store.reject(key, effectUnconfirmed);
+          }
+          return prior;
+        },
+        5000,
+      );
+    }
     if (
       key.purpose !== "remote_mutation" &&
       key.purpose !== "config_commit" &&

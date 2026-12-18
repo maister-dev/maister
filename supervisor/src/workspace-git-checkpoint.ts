@@ -31,6 +31,8 @@ import {
   observePreparedGitHead,
 } from "./workspace-status";
 
+const GIT_LISTING_MAX_BUFFER = 16 * 1024 * 1024;
+
 type OwnedGitOperation = Readonly<{
   state: HostState;
   handle: string;
@@ -165,12 +167,10 @@ export async function inspectOwnedRestart(
 }
 
 async function readIndexDigest(git: readonly string[]): Promise<string> {
-  const entries = await executeWorkspaceGitBytes([
-    ...git,
-    "ls-files",
-    "--stage",
-    "-z",
-  ]);
+  const entries = await executeWorkspaceGitBytes(
+    [...git, "ls-files", "--stage", "-z"],
+    { maxBuffer: GIT_LISTING_MAX_BUFFER },
+  );
   return createHash("sha256").update(entries).digest("hex");
 }
 
@@ -184,7 +184,9 @@ export async function inspectOwnedGitState(
   const { git, workspace } = owned;
   const readPaths = async (args: string[]) =>
     new TextDecoder("utf-8", { fatal: true }).decode(
-      await executeWorkspaceGitBytes([...git, ...args]),
+      await executeWorkspaceGitBytes([...git, ...args], {
+        maxBuffer: GIT_LISTING_MAX_BUFFER,
+      }),
     );
   const [head, tree, indexDigest, ignored, baseline, target] =
     await Promise.all([
@@ -480,14 +482,13 @@ async function matchesRewoundTree(
     "--no-renames",
   ];
   const [changes, deletions] = await Promise.all([
-    executeWorkspaceGitBytes([...args, "--name-status", tree, actual]),
-    executeWorkspaceGitBytes([
-      ...args,
-      "--name-only",
-      "--diff-filter=D",
-      base,
-      tree,
-    ]),
+    executeWorkspaceGitBytes([...args, "--name-status", tree, actual], {
+      maxBuffer: GIT_LISTING_MAX_BUFFER,
+    }),
+    executeWorkspaceGitBytes(
+      [...args, "--name-only", "--diff-filter=D", base, tree],
+      { maxBuffer: GIT_LISTING_MAX_BUFFER },
+    ),
   ]);
   const deleted = new Set(deletions.toString("latin1").split("\0"));
   const entries = changes.toString("latin1").split("\0").slice(0, -1);
