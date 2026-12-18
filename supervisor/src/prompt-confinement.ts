@@ -430,6 +430,10 @@ function isRunnableRegularFile(candidate: string): boolean {
   }
 }
 
+export function hasNativeConfinedReader(): boolean {
+  return resolveConfinedReadHelper() !== null;
+}
+
 function resolveConfinedReadHelper(): NativeConfinedReadHelper | null {
   const packaged = existsSync(installedReleaseManifest);
   const override = process.env.MAISTER_CONFINED_READ_BIN;

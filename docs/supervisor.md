@@ -1843,6 +1843,13 @@ entire turn with `409 PRECONDITION` (`invalid_file_reference`) and zero ACP
 invocations if any item fails verification. See
 [`system-analytics/scratch-input-delivery.md`](system-analytics/scratch-input-delivery.md).
 
+The production image sets `MAISTER_CONFINED_READ_BIN` to the bundled native
+reader. A source checkout without a configured helper or release manifest
+logs a startup warning when it uses the in-process reader. An invalid configured
+or packaged helper fails closed. The Unix helper confines paths beneath the
+workspace root and rejects symlinks. Operators must control which filesystems
+they mount beneath that root.
+
 ## Limitations on POC
 
 - **Trusted supervisor endpoints.** The legacy configuration keeps one active

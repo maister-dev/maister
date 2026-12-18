@@ -87,6 +87,12 @@ try {
   else accessSync(join(installDirectory, "runtime", "maister-browser-peer"), constants.X_OK);
 
   if (!windows) {
+    const reader = join(installDirectory, "runtime", "maister-confined-read");
+    accessSync(reader, constants.X_OK);
+    env.MAISTER_CONFINED_READ_BIN = reader;
+    run(process.execPath, [manager, "--filter", "@maister/supervisor", "exec", "vitest", "run",
+      "--project", "integration", "src/__tests__/workspace-file-ref.integration.test.ts"]);
+    delete env.MAISTER_CONFINED_READ_BIN;
     if (mac) {
       run("chown", ["root", "/opt"], { admin: true });
       run("/bin/chmod", ["go-w", "/opt"], { admin: true });

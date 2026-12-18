@@ -1,5 +1,6 @@
 import type { HostState } from "./host-state";
 import type { RegisterRoutesOptions } from "./http-api";
+import { hasNativeConfinedReader } from "./prompt-confinement";
 import { registerWorkloadProjectBindings } from "./workload-project-bindings";
 
 import { createHash } from "node:crypto";
@@ -238,6 +239,11 @@ export async function start(
 
   const logger = pino(loggerConfig);
   const release = readInstalledSupervisorRelease();
+  if (!hasNativeConfinedReader())
+    logger.warn(
+      { platform: process.platform, reader: "in_process" },
+      "Native workspace reader unavailable. Source runs use best-effort filesystem checks.",
+    );
   logger.info(
     release ? { release } : { source: "checkout" },
     "supervisor-release-resolved",
