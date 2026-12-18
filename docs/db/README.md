@@ -32,6 +32,7 @@ Stage D adds the host registry, request and placement ownership, and the committ
 | File | Scope |
 | ---- | ----- |
 | [media-domain.md](media-domain.md) | Publication seals, staged uploads and retention. Application behavior is tracked in the domain contract. |
+| [`ai-output-repair.md`](ai-output-repair.md) | Designed (`0526`, [ADR-247](../decisions/adr-247.md)): `node_attempts` output-repair metadata/snapshot/resume constraints and `hitl_requests.session_policy` (SQLite stays v29). |
 | [`task-launch-domain.md`](task-launch-domain.md) | Designed: immutable launch intents, ordinary reservations and preparation ownership. |
 | [`agent-activity-domain.md`](agent-activity-domain.md) | Designed: frozen history, incidents, trigger attempts and retry ownership. |
 | [`task-qualification-domain.md`](task-qualification-domain.md) | Designed: qualification inputs, immutable assessments and delivery admission. |

@@ -38,6 +38,13 @@ info:
     `state: accepted`. A Flow owner includes the node ID. Reconnecting clients read
     the authoritative owner to distinguish acceptance from delivery.
 
+    (Designed — ADR-247) Output repair emits four additive canonical manager
+    event types via `appendManagerRunStreamEvent`: `node.output_repair.started`,
+    `node.output_repair.round_completed`, `node.output_repair.resolved`, and
+    `node.output_repair.stopped`. Browser frames keep the closed metadata-only
+    `BrowserCanonicalRunEvent` spine; correlation IDs and digests only (never
+    raw host paths, prompt bodies, or secrets), governed by `LOG_LEVEL`.
+
   contact:
     name: MAIster maintainers
     url: https://github.com/your-org/mAIster
@@ -659,6 +666,58 @@ components:
         as the content route; denial preserves a contentAvailable=false projection.
         Existing escaped text consumers fetch authorized bounded ranges, never
         execute supplied MIME or treat an absent reference body as successful output.
+    OutputRepairStartedPayload:
+      x-status: designed
+      type: object
+      additionalProperties: false
+      required: [runId, nodeId, nodeAttemptId, round, maxTurns, promptOrdinal, deficiencyCodes, dispatchMode]
+      properties:
+        runId: { type: string }
+        nodeId: { type: string }
+        nodeAttemptId: { type: string }
+        round: { type: integer, minimum: 1, maximum: 5 }
+        maxTurns: { type: integer, minimum: 0, maximum: 5 }
+        promptOrdinal: { type: integer, minimum: 1 }
+        deficiencyCodes: { type: array, items: { type: string } }
+        dispatchMode: { type: string, enum: [live_reuse, session_resume, fresh_fallback] }
+    OutputRepairRoundCompletedPayload:
+      x-status: designed
+      type: object
+      additionalProperties: false
+      required: [runId, nodeId, nodeAttemptId, round, promptOrdinal, outcome, resolvedCodes, remainingCodes, durationMs]
+      properties:
+        runId: { type: string }
+        nodeId: { type: string }
+        nodeAttemptId: { type: string }
+        round: { type: integer, minimum: 1, maximum: 5 }
+        promptOrdinal: { type: integer, minimum: 1 }
+        outcome: { type: string }
+        resolvedCodes: { type: array, items: { type: string } }
+        remainingCodes: { type: array, items: { type: string } }
+        durationMs: { type: integer, minimum: 0 }
+    OutputRepairResolvedPayload:
+      x-status: designed
+      type: object
+      additionalProperties: false
+      required: [runId, nodeId, nodeAttemptId, usedTurns, totalDurationMs]
+      properties:
+        runId: { type: string }
+        nodeId: { type: string }
+        nodeAttemptId: { type: string }
+        usedTurns: { type: integer, minimum: 0, maximum: 5 }
+        totalDurationMs: { type: integer, minimum: 0 }
+    OutputRepairStoppedPayload:
+      x-status: designed
+      type: object
+      additionalProperties: false
+      required: [runId, nodeId, nodeAttemptId, usedTurns, disposition, reason]
+      properties:
+        runId: { type: string }
+        nodeId: { type: string }
+        nodeAttemptId: { type: string }
+        usedTurns: { type: integer, minimum: 0, maximum: 5 }
+        disposition: { type: string }
+        reason: { type: string }
 
 # Implemented — ADR-200: task.launch_changed is a content-free transactional
 # invalidation fact for intent state before a run exists. Existing attention.tick

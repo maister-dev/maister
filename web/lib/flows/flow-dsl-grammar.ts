@@ -347,6 +347,28 @@ The flow-level \`result.export\`, \`delegation.max_active_children\` and
 \`required: true\` excuses ABSENCE only — a present-but-invalid payload always
 fails \`CONFIG\` unless \`on_mismatch\` routes it into rework.
 
+### AI output repair (engine_min >= 3.18.0, ADR-247)
+
+Opt-in bounded same-attempt corrective loop for \`ai_coding\`, \`judge\`, and
+\`orchestrator\` nodes. Any new keyword below requires
+\`compat.engine_min >= 3.18.0\`:
+
+- \`defaults.output_repair\` / \`output.repair\` (strict):
+  \`{ enabled: boolean, max_turns?: 1..5, on_session_unavailable?: fail | new_session, on_exhaustion?: fail | on_mismatch }\`.
+  Default \`max_turns\` is \`2\`, default \`on_session_unavailable\` is \`fail\`,
+  default \`on_exhaustion\` is \`fail\`. Omit the optional keys when
+  \`enabled: false\`. Effective \`output.repair.enabled: true\` cannot be combined
+  with \`output.result.on_mismatch: retry\` unless the node opts out with
+  \`output.repair: { enabled: false }\`.
+- \`output.changes\` (strict, AI nodes with a workspace only):
+  \`{ required: boolean, paths?: string[1..32] }\`. Refused when
+  \`execution.workspace: none\`.
+- AI \`output.produces[]\` may declare \`path\` (up to 13 unique normalized
+  case-insensitive literal repository paths), \`allow_empty\` (default \`true\`,
+  strict byte check), \`required_sections\` (1..25 Markdown headings, 1..160
+  chars, not on \`visual_evidence\`), and \`root: workspace\` (\`cli\`/\`check\`
+  keep \`root: attempt\`).
+
 ### Public run result (\`result.export\`, ADR-165; requires \`compat.engine_min >= 3.7.0\`)
 
 \`output.result\` is a NODE's result. \`result.export\` is the whole RUN's — the
@@ -458,7 +480,10 @@ Forward a prior artifact's resolved **body** into a prompt (not just its metadat
 
 \`transitions\` maps a node's decision/outcome to the next node id (\`done\` is the
 implicit terminal). \`rework: { allowedTargets, workspacePolicies, maxLoops,
-commentsVar?, session_policy? }\` bounds a feedback loop. \`decide: { from, cases? }\`
+commentsVar?, session_policy?, allow_session_override? }\` bounds a feedback
+loop (\`allow_session_override\`, default \`false\`, requires
+\`compat.engine_min >= 3.18.0\` and permits an operator to override an explicit
+\`new_session\` policy when the target session is eligible). \`decide: { from, cases? }\`
 routes dynamically (\`from: verdict\` with a \`cases\` table, or
 \`from: output.<dot.path>\`).
 

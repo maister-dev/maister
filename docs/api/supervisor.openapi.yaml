@@ -4706,6 +4706,76 @@ paths:
         "503":
           $ref: "#/components/responses/R3MediaError503"
 
+  /v1/workspaces/{id}/output-verifications:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+    post:
+      x-status: designed
+      operationId: verifyWorkspaceOutputs
+      summary: Verify and optionally seal declared AI node workspace outputs (ADR-247)
+      description: |
+        (Designed — ADR-247) Fenced, receipt-backed verification of 1..13 declared
+        workspace output files using the native confined reader and `file_roots`
+        witness. `mode: "baseline"` runs before turn 0 and hashes existing files
+        without buffering bytes; `mode: "verify"` checks SHA-256 freshness against
+        the baseline and seals valid fresh files via `sealWorkspaceOutput` (or reuses
+        a matching `priorCandidate`). Repeating `commandId` with an identical
+        canonical `requestDigest` replays the durable receipt; a differing digest
+        returns `409 CONFLICT command_digest_mismatch`. Pre-v29 workspaces whose
+        `file_roots` is `NULL` fail closed with `workspace_root_unverified`. Logs
+        emit correlation IDs, digests, counts, and status codes only (never raw host
+        paths, file bytes, prompt bodies, or secrets), governed by `LOG_LEVEL`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyWorkspaceOutputsRequest"
+      responses:
+        "200":
+          description: Authoritative per-file verification receipt (fresh or replayed).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyWorkspaceOutputsResponse"
+        "400":
+          description: "`PRECONDITION` (`invalid_request`) — schema or path validation failure."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupervisorErrorBody"
+        "401":
+          $ref: "#/components/responses/R3MediaError401"
+        "403":
+          $ref: "#/components/responses/R3MediaError403"
+        "404":
+          description: "`PRECONDITION` (`workspace_released`) — workspace absent or released."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupervisorErrorBody"
+        "409":
+          description: |
+            `CONFLICT` (`command_digest_mismatch`) or `FENCED`
+            (`stale_assignment_epoch`, `stale_workspace_claim`,
+            `workspace_generation_mismatch`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupervisorErrorBody"
+        "503":
+          description: "`EXECUTOR_UNAVAILABLE` (`runtime_storage_unavailable`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupervisorErrorBody"
+
   /runtime-live-preview-capability:
     get:
       operationId: supervisorLivePreviewCapability
@@ -6329,6 +6399,18 @@ components:
             bare `session.exited` (exitCode 0, no reason) and the web consumer
             finalizes the run — otherwise it lingers `live`/`Running` and leaks
             a concurrency slot.
+        sealMode:
+          x-status: designed
+          type: string
+          enum: [fail_fast, report_all]
+          default: fail_fast
+          description: |
+            (Designed — ADR-247) Controls post-turn sealing of predeclared
+            `outputObjects`. `fail_fast` (default) preserves existing behavior.
+            `report_all` records per-object outcomes in `runtimeObjectOutcomes`
+            without aborting on the first missing file and invokes
+            `sealOutputRevision` so an already-`available` object whose bytes
+            changed during live repair seals a new immutable `revisionObjectId`.
         hooksConfig:
           type: object
           additionalProperties: false
@@ -6643,6 +6725,130 @@ components:
             terminal `session.command` event.
           items:
             $ref: "#/components/schemas/RuntimeObjectMetadata"
+        runtimeObjectOutcomes:
+          x-status: designed
+          type: array
+          maxItems: 32
+          description: |
+            (Designed — ADR-247) Present when the session was created with
+            `sealMode: "report_all"`. Reports per-object sealing outcomes without
+            private paths or content; `runtimeObjects` stays populated for
+            backward compatibility.
+          items:
+            $ref: "#/components/schemas/RuntimeObjectSealOutcome"
+    RuntimeObjectSealOutcome:
+      x-status: designed
+      type: object
+      additionalProperties: false
+      required: [objectId, status]
+      properties:
+        objectId: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [sealed, already_sealed, revision_sealed, missing, invalid, storage_unavailable]
+        revisionObjectId: { type: string, format: uuid }
+        metadata:
+          $ref: "#/components/schemas/RuntimeObjectMetadata"
+        reason: { type: string, minLength: 1, maxLength: 128 }
+    VerifyWorkspaceOutputsRequest:
+      x-status: designed
+      type: object
+      additionalProperties: false
+      required: [commandId, runId, assignmentId, assignmentEpoch, storeId, payload]
+      properties:
+        commandId: { type: string, format: uuid }
+        runId:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'
+        assignmentId: { type: string, format: uuid }
+        assignmentEpoch: { type: integer, minimum: 1 }
+        storeId: { type: string, format: uuid }
+        payload:
+          type: object
+          additionalProperties: false
+          required: [mode, workspaceGeneration, nodeAttemptId, promptOrdinal, files]
+          properties:
+            mode: { type: string, enum: [baseline, verify] }
+            workspaceGeneration: { type: integer, minimum: 1 }
+            nodeAttemptId: { type: string, minLength: 1, maxLength: 192 }
+            promptOrdinal: { type: integer, minimum: 0 }
+            files:
+              type: array
+              minItems: 1
+              maxItems: 13
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, path, allowEmpty]
+                properties:
+                  id: { type: string, minLength: 1, maxLength: 128 }
+                  path: { type: string, minLength: 1, maxLength: 1024 }
+                  allowEmpty: { type: boolean }
+                  requiredSections:
+                    type: array
+                    minItems: 1
+                    maxItems: 25
+                    items: { type: string, minLength: 1, maxLength: 160 }
+                  baselineSha256:
+                    type: string
+                    nullable: true
+                    pattern: '^[a-f0-9]{64}$'
+                  priorCandidate:
+                    type: object
+                    additionalProperties: false
+                    required: [objectId, sha256]
+                    properties:
+                      objectId: { type: string, format: uuid }
+                      sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+    WorkspaceOutputVerificationEntry:
+      x-status: designed
+      type: object
+      additionalProperties: false
+      required: [id, path, status]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 128 }
+        path: { type: string, minLength: 1, maxLength: 1024 }
+        status:
+          type: string
+          enum:
+            - baseline
+            - sealed
+            - missing
+            - empty_file
+            - missing_sections
+            - stale_unchanged
+            - symlink_or_escape
+            - hardlink_anomaly
+            - not_regular_file
+            - too_large
+            - changed_during_read
+            - unreadable
+            - workspace_root_unverified
+            - storage_unavailable
+        sizeBytes: { type: integer, minimum: 0 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        mimeType: { type: string, minLength: 1, maxLength: 255 }
+        objectId: { type: string, format: uuid }
+        missingSections:
+          type: array
+          items: { type: string, minLength: 1, maxLength: 160 }
+        reusedCandidate: { type: boolean }
+    VerifyWorkspaceOutputsResponse:
+      x-status: designed
+      type: object
+      additionalProperties: false
+      required: [commandId, mode, workspaceGeneration, replayed, entries]
+      properties:
+        commandId: { type: string, format: uuid }
+        mode: { type: string, enum: [baseline, verify] }
+        workspaceGeneration: { type: integer, minimum: 1 }
+        replayed: { type: boolean }
+        entries:
+          type: array
+          minItems: 1
+          maxItems: 13
+          items:
+            $ref: "#/components/schemas/WorkspaceOutputVerificationEntry"
     PromptAccepted:
       type: object
       required: [commandId, state]

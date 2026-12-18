@@ -1786,6 +1786,7 @@ components:
                 - getWorkspaceChangePreview
                 - getWorkspaceFileMedia
                 - captureWorkspaceAttachment
+                - verifyWorkspaceOutputs
                 - getWorkspaceLog
                 - listSessionsForRun
                 - streamRuntimeEvents
@@ -1891,6 +1892,7 @@ components:
                 - getWorkspaceChangePreview
                 - getWorkspaceFileMedia
                 - captureWorkspaceAttachment
+                - verifyWorkspaceOutputs
                 - getWorkspaceLog
                 - listSessionsForRun
                 - streamRuntimeEvents
