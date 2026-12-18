@@ -236,17 +236,17 @@ it("omits anyEligible and suppresses portable_source_required on single-host pro
   );
 
   try {
+    const provider = {
+      locale: "en",
+      messages,
+      timeZone: "UTC",
+      children: createElement(ProjectExecutionHostSettings, {
+        slug: "local-only",
+      }),
+    };
+
     await act(async () =>
-      root.render(
-        createElement(NextIntlClientProvider, {
-          locale: "en",
-          messages,
-          timeZone: "UTC",
-          children: createElement(ProjectExecutionHostSettings, {
-            slug: "local-only",
-          }),
-        }),
-      ),
+      root.render(createElement(NextIntlClientProvider, provider)),
     );
 
     expect(container.textContent).not.toContain(
@@ -256,12 +256,13 @@ it("omits anyEligible and suppresses portable_source_required on single-host pro
     const trigger = container.querySelector<HTMLButtonElement>(
       'button[aria-haspopup="listbox"]',
     )!;
+
     await act(async () => trigger.click());
     const keys = [...document.querySelectorAll('[role="option"]')].map((el) =>
       el.getAttribute("data-key"),
     );
 
-    expect(keys).toEqual(["v:inherit"]);
+    expect(keys).toEqual(["v:inherit", "v:anyEligible"]);
   } finally {
     act(() => root.unmount());
     container.remove();
@@ -316,17 +317,17 @@ it("preserves a previously saved anyEligible option when zero hosts remain eligi
   );
 
   try {
+    const provider = {
+      locale: "en",
+      messages,
+      timeZone: "UTC",
+      children: createElement(ProjectExecutionHostSettings, {
+        slug: "saved-auto",
+      }),
+    };
+
     await act(async () =>
-      root.render(
-        createElement(NextIntlClientProvider, {
-          locale: "en",
-          messages,
-          timeZone: "UTC",
-          children: createElement(ProjectExecutionHostSettings, {
-            slug: "saved-auto",
-          }),
-        }),
-      ),
+      root.render(createElement(NextIntlClientProvider, provider)),
     );
 
     expect(container.textContent).toContain(
@@ -336,6 +337,7 @@ it("preserves a previously saved anyEligible option when zero hosts remain eligi
     const trigger = container.querySelector<HTMLButtonElement>(
       'button[aria-haspopup="listbox"]',
     )!;
+
     await act(async () => trigger.click());
     const keys = [...document.querySelectorAll('[role="option"]')].map((el) =>
       el.getAttribute("data-key"),

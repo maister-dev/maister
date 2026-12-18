@@ -7,6 +7,7 @@ import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+
 import {
   configuredSelectedExecutionEndpoint,
   configuredAdditionalExecutionEndpoints,
@@ -63,8 +64,12 @@ function eligibleForProject(projectId: string, host: ExecutionHost): boolean {
 
 function selectedEndpointHosts(db: Db) {
   const endpoint = configuredSelectedExecutionEndpoint();
+
   if (!endpoint) return null;
-  const keys = [endpoint.hostKey, ...configuredAdditionalExecutionEndpoints().map((peer) => peer.hostKey)];
+  const keys = [
+    endpoint.hostKey,
+    ...configuredAdditionalExecutionEndpoints().map((peer) => peer.hostKey),
+  ];
 
   return db
     .select()
@@ -79,23 +84,35 @@ function selectedEndpointHosts(db: Db) {
     .orderBy(asc(executionHosts.hostKey));
 }
 
-export async function eligibleDirectHostIds(db: Db, projectId: string): Promise<readonly string[]> {
+export async function eligibleDirectHostIds(
+  db: Db,
+  projectId: string,
+): Promise<readonly string[]> {
   const [project] = await db
     .select({ sourceKind: projects.sourceKind })
     .from(projects)
     .where(eq(projects.id, projectId))
     .limit(1);
+
   if (project?.sourceKind === "remote") return [];
   const candidates = (await selectedEndpointHosts(db)?.for("share")) ?? [];
 
-  return candidates.filter((host) => eligibleForProject(projectId, host)).map(({ id }) => id);
+  return candidates
+    .filter((host) => eligibleForProject(projectId, host))
+    .map(({ id }) => id);
 }
 
-function assertLegacyHostPreference(project: typeof projects.$inferSelect): void {
+function assertLegacyHostPreference(
+  project: typeof projects.$inferSelect,
+): void {
   if (project.executionHostAutoPlacement)
-    throw new MaisterError("CONFLICT", "Automatic host placement requires project settings v2", {
-      details: { reason: "project_policy_requires_v2" },
-    });
+    throw new MaisterError(
+      "CONFLICT",
+      "Automatic host placement requires project settings v2",
+      {
+        details: { reason: "project_policy_requires_v2" },
+      },
+    );
 }
 
 function projectHostSettings(
@@ -145,13 +162,21 @@ export async function resolveTaskLaunchPlacement(
   sharedRootHostId?: string,
 ): Promise<TaskLaunchPlacement | null> {
   if (project.executionHostAutoPlacement && !requested && !sharedRootHostId)
-    throw new MaisterError("CONFLICT", "This project requires versioned automatic host placement", {
-      details: { reason: "launch_policy_requires_v2" },
-    });
+    throw new MaisterError(
+      "CONFLICT",
+      "This project requires versioned automatic host placement",
+      {
+        details: { reason: "launch_policy_requires_v2" },
+      },
+    );
   if (sharedRootHostId && requested && requested !== sharedRootHostId)
-    throw new MaisterError("PRECONDITION", "A shared child must use its root workspace's supervisor", {
-      details: { reason: "shared_root_host_conflict" },
-    });
+    throw new MaisterError(
+      "PRECONDITION",
+      "A shared child must use its root workspace's supervisor",
+      {
+        details: { reason: "shared_root_host_conflict" },
+      },
+    );
   const sourceKind =
     project.sourceKind ??
     (
@@ -159,28 +184,39 @@ export async function resolveTaskLaunchPlacement(
         .select({ sourceKind: projects.sourceKind })
         .from(projects)
         .where(eq(projects.id, project.id))
-        .limit(1)
     )[0]?.sourceKind;
+
   if (sourceKind === "remote") throw ineligibleHost();
   if (
     !configuredSelectedExecutionEndpoint() &&
     !project.defaultExecutionHostId &&
-    !requested && !sharedRootHostId
+    !requested &&
+    !sharedRootHostId
   )
     return null;
   const candidates = (await selectedEndpointHosts(db)) ?? [];
-  const eligible = candidates.filter((host) => eligibleForProject(project.id, host));
+  const eligible = candidates.filter((host) =>
+    eligibleForProject(project.id, host),
+  );
   const eligibleIds = eligible.map(({ id }) => id);
-  const instanceDefault = eligible.find((host) => host.transport.role !== "secondary");
-  const defaultExecutionHostId = sharedRootHostId ?? project.defaultExecutionHostId ?? instanceDefault?.id ?? null;
+  const instanceDefault = eligible.find(
+    (host) => host.transport.role !== "secondary",
+  );
+  const defaultExecutionHostId =
+    sharedRootHostId ??
+    project.defaultExecutionHostId ??
+    instanceDefault?.id ??
+    null;
   const effective = requested ?? defaultExecutionHostId;
+
   if (!effective || !eligibleIds.includes(effective)) throw ineligibleHost();
 
   return {
     preferenceRevision: project.executionHostPreferenceRevision,
     hostOptions: {
       defaultExecutionHostId,
-      hosts: eligible.filter(({ id }) => !sharedRootHostId || id === sharedRootHostId)
+      hosts: eligible
+        .filter(({ id }) => !sharedRootHostId || id === sharedRootHostId)
         .map(({ id, displayName }) => ({ id, displayName })),
     },
     selection: {
@@ -189,10 +225,10 @@ export async function resolveTaskLaunchPlacement(
       provenance: sharedRootHostId
         ? "sharedRoot"
         : requested
-        ? "explicit"
-        : project.defaultExecutionHostId
-          ? "projectDefault"
-          : "instanceDefault",
+          ? "explicit"
+          : project.defaultExecutionHostId
+            ? "projectDefault"
+            : "instanceDefault",
       eligibilityRevision: workspaceEvidenceDigest(eligibleIds),
     },
   };
@@ -335,9 +371,14 @@ export async function readProjectHostSettings(
       .select()
       .from(projects)
       .where(eq(projects.id, projectId));
+
     if (!project) throw settingsChanged();
     assertLegacyHostPreference(project);
-    return projectHostSettings(project, await eligibleDirectHostIds(tx, projectId));
+
+    return projectHostSettings(
+      project,
+      await eligibleDirectHostIds(tx, projectId),
+    );
   });
 }
 
@@ -357,6 +398,7 @@ export async function updateProjectHostSettings(
       .from(projects)
       .where(eq(projects.id, projectId))
       .for("update");
+
     await assertTaskLaunchUserAuthority(tx, projectId, userId, [
       "editSettings",
     ]);
@@ -364,6 +406,7 @@ export async function updateProjectHostSettings(
     assertLegacyHostPreference(project);
     const eligibleIds = await eligibleDirectHostIds(tx, projectId);
     const current = projectHostSettings(project, eligibleIds);
+
     if (input.ifMatch !== projectHostSettingsEtag(current))
       throw settingsChanged();
     if (
@@ -385,6 +428,7 @@ export async function updateProjectHostSettings(
 
     return projectHostSettings(saved, eligibleIds);
   });
+
   log.info(
     {
       projectId,

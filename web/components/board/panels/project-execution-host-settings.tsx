@@ -76,9 +76,7 @@ export function ProjectExecutionHostSettings({
               label={t("defaultPlacement")}
               options={[
                 { value: "inherit", label: t("inherit") },
-                ...(choices.length > 0 || saved === "anyEligible"
-                  ? [{ value: "anyEligible", label: t("automatic") }]
-                  : []),
+                { value: "anyEligible", label: t("automatic") },
                 ...choices,
                 ...(pinned && !choices.some(({ value }) => value === pinned)
                   ? [

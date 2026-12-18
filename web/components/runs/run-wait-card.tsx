@@ -80,9 +80,10 @@ export function RunWaitCard({
   const [revision, refresh] = useState(0);
   const [loadedRevision, setLoadedRevision] = useState(0);
   const [submitting, setSubmitting] = useState(false);
-  const [refreshFailed, setRefreshFailed] = useState(false);
-  const [loadingSnapshot, setLoadingSnapshot] = useState(false);
-  const busy = submitting || loadingSnapshot || loadedRevision !== revision || refreshFailed;
+  const [fetchState, setFetchState] = useState<{
+    key: string;
+    failed: boolean;
+  } | null>(null);
   const [loadingDeliveries, setLoadingDeliveries] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outcomeError, setOutcomeError] = useState(false);
@@ -94,11 +95,18 @@ export function RunWaitCard({
   const pending = useRef<ActionRequest | null>(null);
   const sending = useRef(false);
   const url = `/api/runs/${encodeURIComponent(runId)}/waits/${encodeURIComponent(waitId)}`;
+  const snapshotKey = `${url}:${revision}:${stream?.mainSummaryTick ?? 0}:${stream?.main.liveness ?? ""}`;
+  const loadingSnapshot = fetchState?.key !== snapshotKey;
+  const refreshFailed = fetchState?.key === snapshotKey && fetchState.failed;
+  const busy =
+    submitting ||
+    loadingSnapshot ||
+    loadedRevision !== revision ||
+    refreshFailed;
 
   useEffect(() => {
     const controller = new AbortController();
 
-    setLoadingSnapshot(true);
     void fetch(url, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error(t("unavailable"));
@@ -106,20 +114,18 @@ export function RunWaitCard({
 
         if (!controller.signal.aborted) {
           setView(next);
-          setRefreshFailed(false);
           setLoadedRevision(revision);
-          setLoadingSnapshot(false);
+          setFetchState({ key: snapshotKey, failed: false });
         }
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setRefreshFailed(true);
-          setLoadingSnapshot(false);
+          setFetchState({ key: snapshotKey, failed: true });
         }
       });
 
     return () => controller.abort();
-  }, [url, revision, stream?.mainSummaryTick, stream?.main.liveness, t]);
+  }, [url, revision, snapshotKey, t]);
 
   const currentAction =
     view?.allowedActions.find((value) => value === action) ?? "";
@@ -154,7 +160,8 @@ export function RunWaitCard({
 
   async function operate(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!view || !currentAction || busy || sending.current || cancelRequest) return;
+    if (!view || !currentAction || busy || sending.current || cancelRequest)
+      return;
 
     const fields = new FormData(event.currentTarget);
     const reason = String(fields.get("reason") ?? "").trim();
@@ -422,7 +429,7 @@ export function RunWaitCard({
       ) : null}
       {error && <p role="alert">{error}</p>}
       {(refreshFailed || (!view && revision > 0 && loadingSnapshot)) && (
-        <div role="alert" aria-busy={loadingSnapshot}>
+        <div aria-busy={loadingSnapshot} role="alert">
           {t("unavailable")}{" "}
           <Button
             disabled={loadingSnapshot}

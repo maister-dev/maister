@@ -221,7 +221,13 @@ async function fetchEntries(
   return body.entries;
 }
 
-export default function FileTree({
+export default function FileTree(props: FileTreeProps): ReactElement {
+  const sourceKey = `${props.filesApiBase}\0${props.gitRef ?? ""}\0${props.gitCommit ?? ""}`;
+
+  return <FileTreeInner key={sourceKey} {...props} />;
+}
+
+function FileTreeInner({
   filesApiBase,
   labels,
   gitRef,
@@ -239,9 +245,10 @@ export default function FileTree({
   >({});
   const [dirErrors, setDirErrors] = useState<Record<string, boolean>>({});
   const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
-  const [loadingRoot, setLoadingRoot] = useState(true);
   const [attempt, retry] = useState(0);
+  const [loadedAttempt, setLoadedAttempt] = useState<number | null>(null);
   const [rootError, setRootError] = useState(false);
+  const loadingRoot = loadedAttempt !== attempt;
   const generationRef = useRef(0);
   const subdirControllersRef = useRef<Map<string, AbortController>>(new Map());
   const inFlightDirs = useRef<Set<string>>(new Set());
@@ -254,28 +261,17 @@ export default function FileTree({
     inFlightDirs.current.clear();
   }, []);
 
-  // Reset cached subdirectory state whenever the source identity changes.
   useEffect(() => {
-    generationRef.current += 1;
-    abortAllSubdirs();
-    setRootEntries(null);
-    setExpandedDirs({});
-    setChildrenByDir({});
-    setDirErrors({});
-    setLoadingDirs({});
-    setRootError(false);
-
     return () => {
       generationRef.current += 1;
       abortAllSubdirs();
     };
-  }, [filesApiBase, gitRef, gitCommit, abortAllSubdirs]);
+  }, [abortAllSubdirs]);
 
   useEffect(() => {
     const controller = new AbortController();
     const generation = generationRef.current;
 
-    setLoadingRoot(true);
     async function loadRoot(): Promise<void> {
       const entries = await fetchEntries(
         filesApiBase,
@@ -288,7 +284,7 @@ export default function FileTree({
       if (controller.signal.aborted || generationRef.current !== generation) {
         return;
       }
-      setLoadingRoot(false);
+      setLoadedAttempt(attempt);
       // A null result is a fetch/auth/precondition failure — surface it as an
       // error, never as an empty repo (which would mask a 403/404/network fault).
       if (entries === null) setRootError(true);
@@ -316,7 +312,9 @@ export default function FileTree({
       setDirErrors((prev) => {
         if (!prev[fullPath]) return prev;
         const next = { ...prev };
+
         delete next[fullPath];
+
         return next;
       });
       setLoadingDirs((prev) => ({ ...prev, [fullPath]: true }));
@@ -339,6 +337,7 @@ export default function FileTree({
           if (entries === null) {
             setDirErrors((prev) => ({ ...prev, [fullPath]: true }));
             setExpandedDirs((prev) => ({ ...prev, [fullPath]: false }));
+
             return;
           }
           setChildrenByDir((prev) => ({
@@ -353,7 +352,9 @@ export default function FileTree({
             setLoadingDirs((prev) => {
               if (!prev[fullPath]) return prev;
               const next = { ...prev };
+
               delete next[fullPath];
+
               return next;
             });
           }
@@ -386,14 +387,7 @@ export default function FileTree({
         loadSubdir(fullPath);
       }
     },
-    [
-      expandedDirs,
-      childrenByDir,
-      loadSubdir,
-      router,
-      pathname,
-      searchParams,
-    ],
+    [expandedDirs, childrenByDir, loadSubdir, router, pathname, searchParams],
   );
 
   const onRetryDir = useCallback(
@@ -404,7 +398,8 @@ export default function FileTree({
     [loadSubdir],
   );
 
-  const isEmpty = !loadingRoot && rootEntries !== null && rootEntries.length === 0;
+  const isEmpty =
+    !loadingRoot && rootEntries !== null && rootEntries.length === 0;
 
   return (
     <div

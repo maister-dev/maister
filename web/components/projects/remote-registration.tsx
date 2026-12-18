@@ -5,6 +5,7 @@ import type {
   registrationHosts,
   reviewConsent,
 } from "@/lib/project-registration-intent";
+
 import {
   ArrowPathIcon,
   CheckIcon,
@@ -14,7 +15,15 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useEffect, useId, useState, useRef, useTransition } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  useTransition,
+} from "react";
+
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
@@ -96,15 +105,18 @@ function useRegistrationRequest() {
               throw cause;
             })
           : null;
+
         if (!res.ok) {
           const reason =
             data && typeof data === "object" && "reason" in data
               ? data.reason
               : undefined;
+
           setErrorReason(typeof reason === "string" ? reason : null);
           setError(t(refusalMessage(reason)));
           options?.onError?.(reason, res.status);
           if (res.status === 409) router.refresh();
+
           return;
         }
         options?.onSuccess?.();
@@ -116,6 +128,7 @@ function useRegistrationRequest() {
             typeof data.intentId !== "string"
           ) {
             setError(t("lost"));
+
             return;
           }
           router.replace(
@@ -129,12 +142,13 @@ function useRegistrationRequest() {
       }
     });
   }
+
   return {
     pending,
     send,
     errorReason,
     error: error ? (
-      <p role="alert" className="text-danger">
+      <p className="text-danger" role="alert">
         {error}
       </p>
     ) : null,
@@ -156,6 +170,7 @@ export function OwnerConsent({ review }: { review: Consent }) {
       revoked: "revoked",
       declined: "declined",
     } as const;
+
     return (
       <section className={card}>
         <h1 className="text-xl font-semibold">{t("consentTitle")}</h1>
@@ -170,6 +185,7 @@ export function OwnerConsent({ review }: { review: Consent }) {
   const actor = review.actorName?.trim()
     ? `${review.actorName} (${review.actorEmail})`
     : review.actorEmail;
+
   function decide(decision: "grant" | "revoke") {
     send(
       base + "/" + encodeURIComponent(intentId) + "/consent",
@@ -186,6 +202,7 @@ export function OwnerConsent({ review }: { review: Consent }) {
       },
     );
   }
+
   return (
     <section aria-busy={pending} className={card}>
       <h1 className="text-xl font-semibold">{t("consentTitle")}</h1>
@@ -207,8 +224,8 @@ export function OwnerConsent({ review }: { review: Consent }) {
       {error}
       {review.decision === "pending" ? (
         <Button
-          variant="primary"
           disabled={pending}
+          variant="primary"
           onPress={() => decide("grant")}
         >
           {t("grant")}
@@ -220,8 +237,8 @@ export function OwnerConsent({ review }: { review: Consent }) {
       )}
       {review.decision === "pending" ? (
         <Button
-          variant="danger-soft"
           disabled={pending}
+          variant="danger-soft"
           onPress={() => decide("revoke")}
         >
           <XMarkIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
@@ -229,8 +246,8 @@ export function OwnerConsent({ review }: { review: Consent }) {
         </Button>
       ) : review.decision === "granted" ? (
         <Button
-          variant="danger-soft"
           disabled={pending}
+          variant="danger-soft"
           onPress={() => setConfirmingRevoke(true)}
         >
           <TrashIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
@@ -284,6 +301,7 @@ function StartInspection({ hosts }: Pick<RemoteOptions, "hosts">) {
     locator: string;
     idempotencyKey: string;
   } | null>(null);
+
   function inspect() {
     if (pending || !hostId || !locator.trim()) return;
     if (
@@ -308,10 +326,11 @@ function StartInspection({ hosts }: Pick<RemoteOptions, "hosts">) {
   }
   if (!hosts.length)
     return (
-      <p role="status" className={note}>
+      <p className={note} role="status">
         {t("empty")}
       </p>
     );
+
   return (
     <form
       aria-busy={pending}
@@ -322,12 +341,9 @@ function StartInspection({ hosts }: Pick<RemoteOptions, "hosts">) {
       }}
     >
       <SelectField
-        disabled={pending}
         required
+        disabled={pending}
         label={t("host")}
-        value={hostId}
-        onChange={setHostId}
-        placeholder={t("choose")}
         options={hosts.map((h) => ({
           value: h.id,
           label:
@@ -339,24 +355,27 @@ function StartInspection({ hosts }: Pick<RemoteOptions, "hosts">) {
             (!h.available ? " · " + t("offline") : ""),
           disabled: !h.available && !h.personal,
         }))}
+        placeholder={t("choose")}
+        value={hostId}
+        onChange={setHostId}
       />
       {hostId ? <code className={note}>{hostId}</code> : null}
       <TextField
+        required
         autoComplete="off"
         disabled={pending}
-        required
-        spellCheck={false}
         label={t("source")}
+        placeholder="git@example.com:team/repo.git"
+        spellCheck={false}
         value={locator}
         onChange={setLocator}
-        placeholder="git@example.com:team/repo.git"
       />
       <p className={note}>{t("inspectHint")}</p>
       {error}
       <Button
+        disabled={pending || !hostId || !locator.trim()}
         type="submit"
         variant="primary"
-        disabled={pending || !hostId || !locator.trim()}
       >
         {t("inspect")}
       </Button>
@@ -372,6 +391,7 @@ function PreviewForm({ view }: { view: Intent }) {
   const [key, setKey] = useState<string>();
   const [keyTouched, setKeyTouched] = useState(false);
   const preview = view.preview;
+
   if (!preview) return null;
   const importing = decision === "import";
   const selected = importing ? (view.manifestName ?? "") : name.trim();
@@ -397,8 +417,7 @@ function PreviewForm({ view }: { view: Intent }) {
     !slugTooLong &&
     TASK_KEY_REGEX.test(taskKey);
   const showImportFallback =
-    importing &&
-    (slugInvalid || errorReason === "non_run_operation_conflict");
+    importing && (slugInvalid || errorReason === "non_run_operation_conflict");
 
   function switchToDefaults() {
     setDecision("defaults");
@@ -409,8 +428,8 @@ function PreviewForm({ view }: { view: Intent }) {
 
   return (
     <form
-      className={stack}
       aria-busy={pending}
+      className={stack}
       onSubmit={(event) => {
         event.preventDefault();
         if (valid && !pending)
@@ -434,13 +453,6 @@ function PreviewForm({ view }: { view: Intent }) {
       <SelectField
         disabled={pending}
         label={t("manifest")}
-        value={decision}
-        placeholder={t("choose")}
-        onChange={(next) => {
-          setDecision(next);
-          setKey(undefined);
-          setKeyTouched(false);
-        }}
         options={[
           ...(view.manifestName
             ? [
@@ -452,16 +464,23 @@ function PreviewForm({ view }: { view: Intent }) {
             : []),
           { value: "defaults", label: t("defaults") },
         ]}
+        placeholder={t("choose")}
+        value={decision}
+        onChange={(next) => {
+          setDecision(next);
+          setKey(undefined);
+          setKeyTouched(false);
+        }}
       />
       {decision === "defaults" ? (
         <TextField
+          required
           disabled={pending}
           errorMessage={slugErrorMessage}
           label={t("name")}
+          maxLength={PROJECT_NAME_MAX_LENGTH}
           value={name}
           onChange={setName}
-          maxLength={PROJECT_NAME_MAX_LENGTH}
-          required
         />
       ) : null}
       {decision ? (
@@ -490,38 +509,43 @@ function PreviewForm({ view }: { view: Intent }) {
             </div>
           ) : null}
           <TextField
+            required
             disabled={pending}
+            errorMessage={taskKeyErrorMessage}
             label={t("taskKey")}
+            maxLength={TASK_KEY_MAX_LENGTH}
             value={taskKey}
             onChange={(v) => {
               const normalized = v.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
               setKeyTouched(true);
               setKey(normalized);
             }}
-            maxLength={TASK_KEY_MAX_LENGTH}
-            required
-            errorMessage={taskKeyErrorMessage}
           />
         </>
       ) : null}
       {error}
-      <Button variant="primary" type="submit" disabled={!valid || pending}>
+      <Button disabled={!valid || pending} type="submit" variant="primary">
         {t("confirm")}
       </Button>
     </form>
   );
 }
 
+const noopSubscribe = () => () => {};
+const getWindowOrigin = () => window.location.origin;
+const getServerOrigin = () => "";
+
 function ConsentLink({ id }: { id: string }) {
   const t = useTranslations("projects.remote");
   const path = "/projects/new/consent/" + encodeURIComponent(id);
-  const [origin, setOrigin] = useState("");
+  const origin = useSyncExternalStore(
+    noopSubscribe,
+    getWindowOrigin,
+    getServerOrigin,
+  );
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setOrigin(window.location.origin);
-  }, []);
 
   const displayUrl = origin ? new URL(path, origin).href : path;
 
@@ -537,6 +561,7 @@ function ConsentLink({ id }: { id: string }) {
             setFailed(false);
             try {
               const fullUrl = new URL(path, window.location.origin).href;
+
               await navigator.clipboard.writeText(fullUrl);
               setCopied(true);
             } catch {
@@ -546,7 +571,10 @@ function ConsentLink({ id }: { id: string }) {
           }}
         >
           {copied ? (
-            <CheckIcon aria-hidden="true" className="h-4 w-4 shrink-0 text-good" />
+            <CheckIcon
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-good"
+            />
           ) : null}
           {copied ? t("copied") : t("copy")}
         </Button>
@@ -570,16 +598,18 @@ function useRegistrationWatch(
   reconnectNonce: number,
 ) {
   const router = useRouter();
-  const [disconnected, setDisconnected] = useState(false);
+  const [disconnectedKey, setDisconnectedKey] = useState<string | null>(null);
   const id = intent?.intentId;
   const state = intent?.state;
   const revision = intent?.previewRevision;
   const watching = state === "pending_consent" || state === "inspecting";
+  const watchKey =
+    id && watching
+      ? `${id}:${state}:${revision ?? ""}:${reconnectNonce}`
+      : null;
+
   useEffect(() => {
-    if (!id || !watching) {
-      setDisconnected(false);
-      return;
-    }
+    if (!id || !watching || !watchKey) return;
     let rotating = false;
     let disconnectTimer: ReturnType<typeof setTimeout> | null = null;
     const clearDisconnectTimer = () => {
@@ -591,10 +621,11 @@ function useRegistrationWatch(
     const stream = new EventSource(
       `${base}/${encodeURIComponent(id)}/stream?state=${state}&revision=${revision}`,
     );
+
     stream.onopen = () => {
       rotating = false;
       clearDisconnectTimer();
-      setDisconnected(false);
+      setDisconnectedKey((current) => (current === watchKey ? null : current));
     };
     stream.addEventListener("rotate", () => {
       rotating = true;
@@ -603,17 +634,19 @@ function useRegistrationWatch(
     stream.onerror = () => {
       clearDisconnectTimer();
       if (stream.readyState === EventSource.CLOSED) {
-        setDisconnected(true);
+        setDisconnectedKey(watchKey);
+
         return;
       }
       if (rotating) {
         disconnectTimer = setTimeout(() => {
-          setDisconnected(true);
+          setDisconnectedKey(watchKey);
         }, RECONNECT_DEBOUNCE_MS);
+
         return;
       }
       disconnectTimer = setTimeout(() => {
-        setDisconnected(true);
+        setDisconnectedKey(watchKey);
       }, RECONNECT_DEBOUNCE_MS);
     };
     stream.onmessage = () => {
@@ -621,12 +654,14 @@ function useRegistrationWatch(
       stream.close();
       router.refresh();
     };
+
     return () => {
       clearDisconnectTimer();
       stream.close();
     };
-  }, [id, state, revision, watching, reconnectNonce, router]);
-  return watching && disconnected;
+  }, [id, state, revision, watching, watchKey, router]);
+
+  return watchKey !== null && disconnectedKey === watchKey;
 }
 
 export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
@@ -638,8 +673,10 @@ export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
   const disconnected = useRegistrationWatch(intent, reconnectNonce);
   const lastState = useRef(intent?.state);
   const status = useRef<HTMLParagraphElement>(null);
+
   useEffect(() => {
     const changed = lastState.current !== intent?.state;
+
     lastState.current = intent?.state;
     if (changed && document.activeElement === document.body)
       status.current?.focus();
@@ -666,15 +703,16 @@ export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
   })();
   const region = (
     <p
+      ref={status}
       aria-atomic="true"
       className={statusMessage ? undefined : "sr-only"}
-      ref={status}
       role="status"
       tabIndex={-1}
     >
       {statusMessage}
     </p>
   );
+
   if (!intent)
     return (
       <>
@@ -696,7 +734,7 @@ export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
   return (
     <>
       {region}
-      <section className={stack} aria-busy={pending}>
+      <section aria-busy={pending} className={stack}>
         <p>
           {t("host")} · <strong>{host?.label}</strong>{" "}
           <code className={note}>{hostId}</code>
@@ -714,7 +752,10 @@ export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
               variant="secondary"
               onPress={handleRefreshAndReconnect}
             >
-              <ArrowPathIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              <ArrowPathIcon
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0"
+              />
               {t("reconnect")}
             </Button>
           </div>
@@ -733,7 +774,9 @@ export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
             {t("retry")}
           </Button>
         ) : null}
-        {state === "committed" && "projectSlug" in intent && intent.projectSlug ? (
+        {state === "committed" &&
+        "projectSlug" in intent &&
+        intent.projectSlug ? (
           <>
             <Link className={link} href={"/projects/" + intent.projectSlug}>
               {t("openProject", { slug: intent.projectSlug })}
@@ -745,16 +788,16 @@ export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
               <>
                 <p className={note}>{t("offer")}</p>
                 <Link
-                  href={"/projects/" + intent.projectSlug + "?tab=members"}
                   className={link}
+                  href={"/projects/" + intent.projectSlug + "?tab=members"}
                 >
                   {t("members")}
                 </Link>
               </>
             ) : null}
             <Link
-              href={"/projects/" + intent.projectSlug + "?tab=settings"}
               className={link}
+              href={"/projects/" + intent.projectSlug + "?tab=settings"}
             >
               {t("settings")}
             </Link>
@@ -817,7 +860,10 @@ export function RemoteRegistration({ hosts, intent }: RemoteOptions) {
                   })
                 }
               >
-                <TrashIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                <TrashIcon
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0"
+                />
                 {t("cancel")}
               </Button>
             </div>
