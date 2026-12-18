@@ -107,7 +107,8 @@ vi.mock("@/lib/db/client", () => ({
   getDb: () => db,
   closeDb: async () => {},
 }));
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireProjectAction: vi.fn(async () => {}),
   requireActiveSession: vi.fn(async () => ({ id: USER_ID })),
 }));
@@ -297,6 +298,11 @@ beforeAll(async () => {
     name: "Crash boundary scratch",
     repoPath: repo,
     taskKey: "CBS",
+  });
+  await db.insert(schema.projectMembers).values({
+    projectId: scratchProjectId,
+    userId: USER_ID,
+    role: "owner",
   });
 }, 240_000);
 

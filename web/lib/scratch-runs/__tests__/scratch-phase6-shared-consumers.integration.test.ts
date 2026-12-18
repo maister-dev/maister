@@ -429,7 +429,7 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
       origin_kind: "scratch_question",
       prefix: validScratchQuestion.prefix,
       token_hash: validScratchQuestion.hash,
-      scopes: ["scratch:question"],
+      scopes: ["hitl:scratch:request"],
       expires_at: new Date(Date.now() + 3_600_000),
     });
 
@@ -682,6 +682,7 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
         createdAt: t0,
         updatedAt: t0,
       });
+
       return persistScratchTurnInputCaptureInTx(tx, {
         runId: scratchRunId,
         messageId: null,
@@ -691,16 +692,19 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
         assignmentEpoch: 1,
         workspaceId: null,
         items: normalizeScratchTurnInputs({
-          uploadedFiles: [{
-            fileName: "downgrade-check.bin",
-            mimeType: "application/octet-stream",
-            byteSize: nineMiB.byteLength,
-            bytes: nineMiB,
-          }],
+          uploadedFiles: [
+            {
+              fileName: "downgrade-check.bin",
+              mimeType: "application/octet-stream",
+              byteSize: nineMiB.byteLength,
+              bytes: nineMiB,
+            },
+          ],
         }),
         now: t0,
       });
     });
+
     if (!captureId) throw new Error("Expected a staged launch capture");
     const [{ itemId }] = uploadedItemIds;
 
@@ -758,7 +762,9 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     expect(afterDowngradeScratch?.preCreateStage).toBe("pending_inputs");
     expect(afterDowngradeCap?.state).toBe("staged");
     expect(afterDowngradeItem?.runtimeObjectId).toBeTruthy();
-    expect(preservedBytes.map(({ sha256 }) => sha256)).toEqual([published.metadata.sha256]);
+    expect(preservedBytes.map(({ sha256 }) => sha256)).toEqual([
+      published.metadata.sha256,
+    ]);
     const reservedObjectId = afterDowngradeItem!.runtimeObjectId!;
 
     // Compatible peer reconnects after backoff: the SAME Run reuses the reserved object

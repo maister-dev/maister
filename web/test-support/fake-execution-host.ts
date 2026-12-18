@@ -527,8 +527,9 @@ const acceptedPromptPositions = new WeakMap<
 >();
 
 export function createFakeExecutionHost(
-  opts: { hostKey?: string; bootId?: string } = {},
+  opts: { hostKey?: string; bootId?: string; storeId?: string } = {},
 ): FakeExecutionHost {
+  const configuredStoreId = opts.storeId;
   const identity = {
     hostKey: opts.hostKey ?? `eh_${randomUUID().replace(/-/g, "")}`,
     bootId: opts.bootId ?? randomUUID(),
@@ -1039,6 +1040,13 @@ export function createFakeExecutionHost(
 
       return {
         dataPlaneVersion: "execution-host-data-plane.v1",
+        ...(configuredStoreId
+          ? {
+              hostKey: identity.hostKey,
+              bootId: identity.bootId,
+              storeId: configuredStoreId,
+            }
+          : {}),
         eventStream: false,
         asyncPrompt: false,
         runtimeObjects: false,

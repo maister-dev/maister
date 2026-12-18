@@ -216,7 +216,9 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         const transport = outboundTransports.get(targetHostId);
 
         if (!transport) {
-          throw new Error(`Unexpected outbound host transport: ${targetHostId}`);
+          throw new Error(
+            `Unexpected outbound host transport: ${targetHostId}`,
+          );
         }
 
         return transport;
@@ -657,16 +659,26 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
 
       expect(retained?.state).toBe("available");
 
-      const [provisional] = await db
-        .select()
-        .from(schema.executionRuntimeObjects)
-        .where(eq(schema.executionRuntimeObjects.id, seeded.provisionalObjId));
+      await expect
+        .poll(
+          async () => {
+            const [provisional] = await db
+              .select({ state: schema.executionRuntimeObjects.state })
+              .from(schema.executionRuntimeObjects)
+              .where(
+                eq(schema.executionRuntimeObjects.id, seeded.provisionalObjId),
+              );
+
+            return provisional?.state;
+          },
+          { timeout: 5000 },
+        )
+        .toBe("deleted");
       const [retiredItem] = await db
         .select()
         .from(schema.scratchTurnInputItems)
         .where(eq(schema.scratchTurnInputItems.id, item!.id));
 
-      expect(provisional?.state).toBe("deleted");
       expect(retiredItem?.publicationState).toBe("failed");
     } finally {
       await worker.stop();
@@ -952,9 +964,9 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       }),
     );
 
-    expect(traversalRes.status).toBe(400);
+    expect(traversalRes.status).toBe(409);
     assertNoCanary(
-      "POST /api/scratch-runs traversal 400 body",
+      "POST /api/scratch-runs traversal 409 body",
       await traversalRes.text(),
     );
 
@@ -1047,6 +1059,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         .where(eq(schema.executionHosts.id, outbound.hostId));
     });
     let failReserveCanary = false;
+
     outboundTransports.set(outbound.hostId, {
       ...outboundFake.transport,
       observeWorkspaceRevision: async () => baseCommit,
@@ -1056,6 +1069,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
             `outbound reserve failure ${CANARY_FILENAME} ${CANARY_PATH} ${CANARY_URI}`,
           );
         }
+
         return outboundFake.transport.reserveRuntimeObject(...args);
       },
     });
@@ -1204,7 +1218,10 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
     } finally {
       try {
         if (launchedRunId) {
-          await stopScratchWorkbench(launchedRunId, { db, requestedBy: authorId });
+          await stopScratchWorkbench(launchedRunId, {
+            db,
+            requestedBy: authorId,
+          });
         }
       } finally {
         outboundTransports.delete(outbound.hostId);
@@ -1213,7 +1230,9 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
           await tx
             .update(schema.executionHostProjectGrants)
             .set({ revokedAt: new Date() })
-            .where(eq(schema.executionHostProjectGrants.hostId, outbound.hostId));
+            .where(
+              eq(schema.executionHostProjectGrants.hostId, outbound.hostId),
+            );
           await tx
             .update(schema.executionHosts)
             .set({ retiredAt: new Date(), updatedAt: new Date() })
@@ -1331,10 +1350,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         .update(schema.executionHostEnrollments)
         .set({ credentialRevokedAt: new Date() })
         .where(
-          eq(
-            schema.executionHostEnrollments.hostId,
-            credentialRevoked.hostId,
-          ),
+          eq(schema.executionHostEnrollments.hostId, credentialRevoked.hostId),
         );
       await tx
         .update(schema.executionHosts)
@@ -1349,6 +1365,7 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       credentialRevoked.hostId,
       retired.hostId,
     ];
+
     for (const trackedId of trackedHostIds) {
       outboundTransports.set(
         trackedId,

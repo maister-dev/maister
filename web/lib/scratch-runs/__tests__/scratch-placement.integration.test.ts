@@ -200,6 +200,11 @@ beforeAll(async () => {
     repoPath: repo,
     taskKey: "SCR",
   });
+  await db.insert(schema.projectMembers).values({
+    projectId,
+    userId: USER_ID,
+    role: "owner",
+  });
 }, 180_000);
 
 afterAll(async () => {
@@ -278,7 +283,8 @@ it("branches the frozen pre-request workspace and conversation into one independ
 
   await db
     .insert(schema.projectMembers)
-    .values({ id: memberId, projectId, userId: USER_ID, role: "owner" });
+    .values({ id: memberId, projectId, userId: USER_ID, role: "owner" })
+    .onConflictDoNothing();
   const created = new Set<string>();
 
   onTestFinished(async () => {
@@ -320,6 +326,7 @@ it("branches the frozen pre-request workspace and conversation into one independ
     })
     .where(eq(schema.executionHosts.id, host.id))
     .returning();
+
   primeResolverForTests(qualified);
   onTestFinished(async () => {
     await db
@@ -336,10 +343,19 @@ it("branches the frozen pre-request workspace and conversation into one independ
     },
     userId: USER_ID,
   });
+
   expect(fake.callsOf("sendPrompt").at(-1)).toMatchObject({
-    envelope: { payload: { contentBlocks: expect.arrayContaining([
-      expect.objectContaining({ type: "workspace_file_ref", relativePath: "base.txt", ordinal: 0 }),
-    ]) } },
+    envelope: {
+      payload: {
+        contentBlocks: expect.arrayContaining([
+          expect.objectContaining({
+            type: "workspace_file_ref",
+            relativePath: "base.txt",
+            ordinal: 0,
+          }),
+        ]),
+      },
+    },
   });
   const cwd = join(
     process.env.MAISTER_WORKTREES_ROOT!,
@@ -2075,7 +2091,8 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
 
     await db
       .insert(schema.projectMembers)
-      .values({ id: memberId, projectId, userId: USER_ID, role: "owner" });
+      .values({ id: memberId, projectId, userId: USER_ID, role: "owner" })
+      .onConflictDoNothing();
     onTestFinished(async () => {
       await db
         .delete(schema.projectMembers)
@@ -2437,6 +2454,7 @@ describe("Addressed Scratch preparation", () => {
 
       // An Auto selection can lose runner evidence between its base observation and slot reservation.
       const stale = await seedReadyProjectSupervisor(db, scope);
+
       seededHostIds.push(stale.hostId);
       const staged = launch();
       const staleObserved = Promise.withResolvers<void>();
@@ -2456,6 +2474,7 @@ describe("Addressed Scratch preparation", () => {
           .where(eq(schema.executionHostProjectReadiness.hostId, stale.hostId));
       });
       const replacement = await seedReadyProjectSupervisor(db, scope);
+
       seededHostIds.push(replacement.hostId);
 
       pauseObserve = null;
@@ -2677,6 +2696,7 @@ describe("Addressed Scratch preparation", () => {
 
       while (!step.done) step = await supportedGen.next();
       const accepted = step.value;
+
       acceptedRunId = accepted.runId;
 
       expect(accepted.status.runStatus).toBe("Pending");

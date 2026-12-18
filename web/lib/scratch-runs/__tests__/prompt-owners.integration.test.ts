@@ -62,7 +62,8 @@ vi.mock("@/lib/db/client", () => ({
   getDb: () => db,
   closeDb: async () => {},
 }));
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => ({
     id: USER_ID,
     email: "scratch@test",
@@ -154,6 +155,11 @@ beforeAll(async () => {
     name: "Scratch owner",
     repoPath: repo,
     taskKey: "SCR",
+  });
+  await db.insert(schema.projectMembers).values({
+    projectId,
+    userId: USER_ID,
+    role: "owner",
   });
 }, 240_000);
 

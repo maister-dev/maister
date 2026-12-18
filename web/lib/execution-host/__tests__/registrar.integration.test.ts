@@ -10,7 +10,7 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 import {
   afterAll,
@@ -35,6 +35,14 @@ import {
   EXECUTION_HOST_CAPABILITY_LIMITS,
   EXECUTION_HOST_DATA_PLANE_VERSION,
 } from "../../../../runtime/structured-ask-capability";
+import { MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY } from "../../../../runtime/object-transfer-windows";
+import {
+  executionHostWssOperations,
+  PROTECTED_WORKSPACE_INPUTS,
+} from "../../../../runtime/execution-host-control";
+import { WORKSPACE_ANSWER_FILES } from "../../../../runtime/execution-host-profile";
+import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../../runtime/execution-host-runner-check";
+import { facadeHttpsProbeCapability } from "../../../../runtime/execution-host-facade-probe";
 
 import * as fullSchema from "@/lib/db/schema";
 import {
@@ -60,21 +68,16 @@ import {
   flowPlacement,
   selectInteractiveProjectHost,
 } from "@/lib/execution-host/project-placement";
-import { MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY } from "../../../../runtime/object-transfer-windows";
-import { bindingDigest, projectSource } from "@/lib/execution-host/project-bindings";
+import {
+  bindingDigest,
+  projectSource,
+} from "@/lib/execution-host/project-bindings";
 import { executionProfileDigest } from "@/lib/execution-host/capability-evidence";
 import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { takeSchedulerLock } from "@/lib/scheduler";
-import {
-  executionHostWssOperations,
-  PROTECTED_WORKSPACE_INPUTS,
-} from "../../../../runtime/execution-host-control";
 import { evaluateOperationDemand } from "@/lib/execution-host/operation-demand";
-import { WORKSPACE_ANSWER_FILES } from "../../../../runtime/execution-host-profile";
-import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../../runtime/execution-host-runner-check";
-import { facadeHttpsProbeCapability } from "../../../../runtime/execution-host-facade-probe";
 import {
   issueEnrollmentChallenge,
   writeOutboundEnrollment,
@@ -343,6 +346,7 @@ describe("registrar (real supervisor)", () => {
 
   it("C-04: addressed admission refuses an incompatible or replaced peer and recovers its receipt after a same-key boot", async () => {
     const registered = await ensureLocalExecutionHost({ db });
+
     if (registered.status !== "registered")
       throw new Error("owner not registered");
     const owner = registered.host;
@@ -358,6 +362,7 @@ describe("registrar (real supervisor)", () => {
       }),
     );
     const directory = join(sup.runtimeRoot, "addressed-c04");
+
     await mkdir(directory);
     const other = await startRealSupervisor();
     let upstream = other.url;
@@ -368,17 +373,21 @@ describe("registrar (real supervisor)", () => {
     const proxy = createServer(async (request, reply) => {
       const method = request.method ?? "GET";
       const path = request.url ?? "/";
+
       if (method !== "GET") effectRequests.push(method + " " + path);
       try {
         const chunks: Buffer[] = [];
+
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         const headers = new Headers();
+
         for (const name of [
           "content-type",
           EXECUTION_HOST_KEY_HEADER,
           CAPABILITY_PROFILE_HEADER,
         ]) {
           const value = request.headers[name];
+
           if (typeof value === "string") headers.set(name, value);
         }
         const response = await fetch(upstream + path, {
@@ -387,6 +396,7 @@ describe("registrar (real supervisor)", () => {
           body: method === "GET" ? undefined : Buffer.concat(chunks),
         });
         const body = await response.json();
+
         if (changeProtocol && path.startsWith("/health")) {
           body.host.protocolVersion = 2;
         }
@@ -402,14 +412,17 @@ describe("registrar (real supervisor)", () => {
         reply.destroy(error as Error);
       }
     });
+
     await new Promise<void>((resolve, reject) => {
       proxy.once("error", reject);
       proxy.listen(0, "127.0.0.1", resolve);
     });
     const port = proxy.address();
+
     if (!port || typeof port === "string")
       throw new Error("proxy not listening");
     const restore = useRealSupervisorUrl(`http://127.0.0.1:${port.port}`);
+
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", owner.hostKey);
     const hosts = createExecutionHosts({ db });
     const spec = {
@@ -455,8 +468,10 @@ describe("registrar (real supervisor)", () => {
         );
       });
       const [command] = await listCommandsForRun(db, runId);
+
       expect(command.state).toBe("succeeded");
       const receipt = await hosts.local().getCommandReceipt(command.id);
+
       expect(receipt).toMatchObject({ commandId: command.id });
       upstream = other.url;
       await expect(
@@ -472,6 +487,7 @@ describe("registrar (real supervisor)", () => {
       upstream = sup.url;
       const rebound = await hosts.forAssignment(assignment);
       const newBoot = (await healthIdentity(sup.url)).bootId;
+
       expect(newBoot).not.toBe(previousBoot);
       expect(rebound.host.lastBootId).toBe(newBoot);
       expect(rebound.assignment.executionHostId).toBe(owner.id);
@@ -542,8 +558,18 @@ describe("registrar (real supervisor)", () => {
 
   it("G2b: localHost() re-entered while a restart resolution is in flight resolves (no self-wait) — the removed onRestart sweep regression", async () => {
     const [row] = await hostRows();
+    const priorStoreId =
+      typeof (
+        row.capabilities?.capabilityEvidence as
+          { storeId?: unknown } | undefined
+      )?.storeId === "string"
+        ? (row.capabilities.capabilityEvidence as { storeId: string }).storeId
+        : undefined;
     // The same key with a NEW boot id: the registrar takes the `restart` branch.
-    const fake = createFakeExecutionHost({ hostKey: row.hostKey });
+    const fake = createFakeExecutionHost({
+      hostKey: row.hostKey,
+      storeId: priorStoreId,
+    });
     const gate = deferred();
     const { logger, lines } = captureLogger();
 
@@ -999,7 +1025,10 @@ it("publishes a pinned remote supervisor outage and re-observes a restart on the
     };
     const transport = pinnedExecutionHostTransport(endpoint);
     const diagnostics = vi.spyOn(transport, "diagnostics");
-    const ready = await ensureAdditionalExecutionHost(endpoint, { db, transport });
+    const ready = await ensureAdditionalExecutionHost(endpoint, {
+      db,
+      transport,
+    });
 
     expect(ready).toMatchObject({ status: "registered" });
     if (ready.status !== "registered")
@@ -1025,6 +1054,7 @@ it("publishes a pinned remote supervisor outage and re-observes a restart on the
     });
     if (!outage) throw new Error("Peer outage was not recorded");
     const nextObservation = () => new Date(outage.updatedAt.getTime() + 31_000);
+
     await expect(
       ensureAdditionalExecutionHost(endpoint, { db, now: nextObservation }),
     ).resolves.toMatchObject({ status: "unavailable", reason: "network" });
@@ -1076,6 +1106,7 @@ it("refuses missing smoke evidence on the selected and retained remote superviso
       configuredAdditionalExecutionEndpoints()[0],
       { db },
     );
+
     if (registered.status !== "registered")
       throw new Error("Peer was not registered");
     const local = createFakeExecutionHost();
@@ -1173,23 +1204,28 @@ it("IT-SID-01: direct registration rejects /health -> /capabilities bootId misma
           : {},
     });
     const body = await response.json();
+
     if (path === "/capabilities" && spoofBootId !== null) {
       body.bootId = spoofBootId;
     }
     reply.writeHead(response.status, { "content-type": "application/json" });
     reply.end(JSON.stringify(body));
   });
+
   await new Promise<void>((resolve, reject) => {
     proxy.once("error", reject);
     proxy.listen(0, "127.0.0.1", resolve);
   });
   const addr = proxy.address();
+
   if (!addr || typeof addr === "string") throw new Error("proxy not listening");
   const restore = useRealSupervisorUrl(`http://127.0.0.1:${addr.port}`);
+
   try {
     resetRegistrarStateForTests();
     spoofBootId = "mismatched-boot-id-9999";
     const rejected = await ensureLocalExecutionHost({ db });
+
     expect(rejected.status).toBe("unavailable");
     if (rejected.status === "unavailable") {
       expect(rejected.reason).toBe("host_identity_mismatch");
@@ -1198,8 +1234,10 @@ it("IT-SID-01: direct registration rejects /health -> /capabilities bootId misma
     resetRegistrarStateForTests();
     spoofBootId = null;
     const accepted = await ensureLocalExecutionHost({ db });
+
     expect(accepted.status).toBe("registered");
-    if (accepted.status !== "registered") throw new Error("expected registered");
+    if (accepted.status !== "registered")
+      throw new Error("expected registered");
     expect(accepted.host.capabilities.workspaceFileRefV1).toBe(true);
     expect(accepted.host.capabilities.multiWindowUploadV2).toBe(true);
     expect(accepted.host.capabilities.structuredAskMediaVersion).toBe(2);
@@ -1226,6 +1264,7 @@ it("IT-SID-01: direct registration rejects /health -> /capabilities bootId misma
 
 it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyProjectBinding, clears stale evidence on lifecycle transitions, and fences late replies", async () => {
   const origin = "https://maister.example.test";
+
   vi.stubEnv("AUTH_URL", origin);
   vi.stubEnv("MAISTER_PUBLIC_ORIGIN", origin);
   vi.stubEnv("NEXT_PUBLIC_APP_URL", origin);
@@ -1264,7 +1303,8 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
     payloadWitness: string,
     fixedAttemptId?: string,
   ) => {
-    const attemptId = fixedAttemptId ?? `att_${randomUUID().replaceAll("-", "")}`;
+    const attemptId =
+      fixedAttemptId ?? `att_${randomUUID().replaceAll("-", "")}`;
     const challenge = await issueEnrollmentChallenge(db, {
       instanceId: scope.instanceId,
       action,
@@ -1289,6 +1329,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
   try {
     const singleton = await ensureSingletonInstance(origin);
     const activeInstanceId = singleton.instanceId;
+
     await db.transaction(async (tx) => {
       await tx.insert(fullSchema.users).values({
         id: adminId,
@@ -1307,6 +1348,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
         keyFingerprint: createHash("sha256").update(key1Pub).digest("hex"),
         now: new Date(),
       });
+
       hostId = enrolled.hostId;
       credentialId = enrolled.credentialId;
       // Inject stale direct capabilities to prove activation strips them.
@@ -1359,6 +1401,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       hello: hello1,
       ...offer1Proof,
     });
+
     if (offer1.status !== 200 || !("offerId" in offer1.body)) {
       throw new Error("expected offer1");
     }
@@ -1389,11 +1432,17 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       .select()
       .from(fullSchema.executionHosts)
       .where(eq(fullSchema.executionHosts.id, hostId));
-    expect(afterActivate1?.capabilities.structuredAskMediaVersion).toBeUndefined();
-    expect(afterActivate1?.capabilities.structuredAskFileRunners).toBeUndefined();
+
+    expect(
+      afterActivate1?.capabilities.structuredAskMediaVersion,
+    ).toBeUndefined();
+    expect(
+      afterActivate1?.capabilities.structuredAskFileRunners,
+    ).toBeUndefined();
 
     // ActiveDeliveryLease must carry credentialGeneration, bootId, storeId, observationId.
     const lease1 = await readActiveDeliveryLease(db, hostId);
+
     expect(lease1).toMatchObject({
       hostId,
       sessionId: active1.sessionId,
@@ -1408,8 +1457,8 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
     // Triggering HTTPS reconcile without applyProjectBinding MUST enqueue a "capabilities" read relay!
     await gateway.reconcileHttpsBindings(hostId, active1.sessionId);
     let capRelay:
-      | typeof fullSchema.executionHostReadRelays.$inferSelect
-      | undefined;
+      typeof fullSchema.executionHostReadRelays.$inferSelect | undefined;
+
     await expect
       .poll(
         async () => {
@@ -1417,9 +1466,11 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
             .select()
             .from(fullSchema.executionHostReadRelays)
             .where(eq(fullSchema.executionHostReadRelays.hostId, hostId));
+
           capRelay = queuedRelays.find(
             (r) => r.request.operation === "capabilities",
           );
+
           return Boolean(capRelay);
         },
         { timeout: 5_000 },
@@ -1451,6 +1502,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       .where(eq(fullSchema.executionHostReadRelays.id, capRelay!.id));
 
     let refreshed: typeof fullSchema.executionHosts.$inferSelect | undefined;
+
     await expect
       .poll(
         async () => {
@@ -1458,6 +1510,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
             .select()
             .from(fullSchema.executionHosts)
             .where(eq(fullSchema.executionHosts.id, hostId));
+
           return refreshed?.capabilities.structuredAskMediaVersion;
         },
         { timeout: 5_000 },
@@ -1491,13 +1544,19 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       runtimeObjects: true,
       limits: EXECUTION_HOST_CAPABILITY_LIMITS,
     });
+
     expect(downgraded.applied).toBe(true);
     const [afterDowngrade] = await db
       .select()
       .from(fullSchema.executionHosts)
       .where(eq(fullSchema.executionHosts.id, hostId));
-    expect(afterDowngrade?.capabilities.structuredAskMediaVersion).toBeUndefined();
-    expect(afterDowngrade?.capabilities.structuredAskFileRunners).toBeUndefined();
+
+    expect(
+      afterDowngrade?.capabilities.structuredAskMediaVersion,
+    ).toBeUndefined();
+    expect(
+      afterDowngrade?.capabilities.structuredAskFileRunners,
+    ).toBeUndefined();
     expect(afterDowngrade?.capabilities.dataPlane).toBeDefined();
 
     const reupgraded = await applyOutboundCapabilityRefresh(db, lease1!, {
@@ -1512,6 +1571,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       structuredAskFileRunners: ["gemini:gemini-2.5-pro"],
       limits: EXECUTION_HOST_CAPABILITY_LIMITS,
     });
+
     expect(reupgraded.applied).toBe(true);
 
     // 2. Credential rotation MUST clear stale capability evidence and fence the lease.
@@ -1526,7 +1586,9 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       successorPublicKey: key2Pub,
       ...beginProof,
     });
-    if (pendingRot.kind !== "pending") throw new Error("expected pending rotation");
+
+    if (pendingRot.kind !== "pending")
+      throw new Error("expected pending rotation");
     const scope2 = {
       instanceId,
       hostId,
@@ -1540,6 +1602,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       "",
       pendingRot.attemptId,
     );
+
     await rotateCredential(db, scope2, {
       kind: "confirm",
       attemptId: pendingRot.attemptId,
@@ -1550,6 +1613,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       .select()
       .from(fullSchema.executionHosts)
       .where(eq(fullSchema.executionHosts.id, hostId));
+
     expect(afterRotate?.capabilities.structuredAskMediaVersion).toBeUndefined();
     expect(afterRotate?.capabilities.structuredAskFileRunners).toBeUndefined();
     expect(afterRotate?.capabilities.capabilityEvidence).toBeUndefined();
@@ -1580,6 +1644,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       hello: hello2,
       ...offer2Proof,
     });
+
     if (offer2.status !== 200 || !("offerId" in offer2.body)) {
       throw new Error("expected offer2");
     }
@@ -1600,6 +1665,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       "authenticate",
       activate2Witness,
     );
+
     await activateDeliverySession(db, scope2, {
       kind: "activate",
       offerId: offer2.body.offerId,
@@ -1608,6 +1674,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       ...activate2Proof,
     });
     const lease2 = await readActiveDeliveryLease(db, hostId);
+
     expect(lease2?.mode).toBe("wss");
     expect(lease2?.credentialGeneration).toBe(2n);
 
@@ -1624,6 +1691,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       structuredAskFileRunners: ["claude:stale-late-reply"],
       limits: EXECUTION_HOST_CAPABILITY_LIMITS,
     });
+
     expect(staleAttempt).toEqual({ applied: false, reason: "stale_authority" });
 
     // Fresh WSS lease2 reply commits cleanly.
@@ -1639,6 +1707,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
       limits: EXECUTION_HOST_CAPABILITY_LIMITS,
     });
+
     expect(freshWss.applied).toBe(true);
 
     // Disconnect closes lease so late reply is fenced.
@@ -1656,18 +1725,24 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
       structuredAskFileRunners: ["claude:after-disconnect"],
       limits: EXECUTION_HOST_CAPABILITY_LIMITS,
     });
-    expect(afterDisconnect).toEqual({ applied: false, reason: "lease_inactive" });
+
+    expect(afterDisconnect).toEqual({
+      applied: false,
+      reason: "lease_inactive",
+    });
 
     // Revoke clears stored capability evidence.
     const [enrollment] = await db
       .select()
       .from(fullSchema.executionHostEnrollments)
       .where(eq(fullSchema.executionHostEnrollments.hostId, hostId));
+
     await revokeHostCredential(db, adminId, hostId, enrollment!.revision);
     const [afterRevoke] = await db
       .select()
       .from(fullSchema.executionHosts)
       .where(eq(fullSchema.executionHosts.id, hostId));
+
     expect(afterRevoke?.capabilities.structuredAskMediaVersion).toBeUndefined();
     expect(afterRevoke?.capabilities.structuredAskFileRunners).toBeUndefined();
     expect(afterRevoke?.capabilities.capabilityEvidence).toBeUndefined();
@@ -1679,6 +1754,7 @@ it("IT-SID-02: outbound WSS/HTTPS-only capability refresh works without applyPro
 
 it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumers, gates >8 MiB uploads, and rejects competing downgrade under lock", async () => {
   const origin = "https://maister.example.test";
+
   vi.stubEnv("AUTH_URL", origin);
   vi.stubEnv("MAISTER_PUBLIC_ORIGIN", origin);
   const singleton = await ensureSingletonInstance(origin);
@@ -1690,13 +1766,21 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 60_000);
   const baseOps = [
-    ...executionHostWssOperations.filter((operation) => operation !== "getWorkspaceLog" && operation !== "sendWorkspaceGitCommand"),
+    ...executionHostWssOperations.filter(
+      (operation) =>
+        operation !== "getWorkspaceLog" &&
+        operation !== "sendWorkspaceGitCommand",
+    ),
     PROJECT_RUNNER_CHECK_CAPABILITY,
     facadeHttpsProbeCapability,
     PROTECTED_WORKSPACE_INPUTS,
     WORKSPACE_ANSWER_FILES,
   ];
-  const qualOps = [...baseOps, "getWorkspaceLog", MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY];
+  const qualOps = [
+    ...baseOps,
+    "getWorkspaceLog",
+    MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+  ];
   const baseProfileDigest = executionProfileDigest({
     generation: 1n,
     mode: "wss",
@@ -1733,6 +1817,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       const revision = projectRunnerRevision(insertedRunner!);
       const unqualRevision = projectRunnerRevision(insertedUnqualRunner!);
       const approverId = randomUUID();
+
       await tx.insert(fullSchema.users).values({
         id: approverId,
         email: `approver-${approverId.slice(0, 8)}@example.test`,
@@ -1754,18 +1839,33 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
         {
           id: rewindFlowRevId,
           flowRefId: "rewind-graph",
-          source: "local", versionLabel: "1.0.0", resolvedRevision: "d".repeat(40),
-          manifestDigest: "d".repeat(64), schemaVersion: 1, installedPath: "/tmp/rewind-graph",
-          packageStatus: "Installed", setupStatus: "not_required",
+          source: "local",
+          versionLabel: "1.0.0",
+          resolvedRevision: "d".repeat(40),
+          manifestDigest: "d".repeat(64),
+          schemaVersion: 1,
+          installedPath: "/tmp/rewind-graph",
+          packageStatus: "Installed",
+          setupStatus: "not_required",
           manifest: {
-          schemaVersion: 1, name: "Pinned rewind", compat: { engine_min: "3.17.0" },
-          entry: "implement",
-          nodes: [{
-            id: "implement", type: "ai_coding", action: { prompt: "implement" },
-            retry_policy: { attempts: 2, on_errors: ["SPAWN"], workspace: "rewind-to-node-checkpoint" },
-            transitions: { success: "done" },
-          }],
-        },
+            schemaVersion: 1,
+            name: "Pinned rewind",
+            compat: { engine_min: "3.17.0" },
+            entry: "implement",
+            nodes: [
+              {
+                id: "implement",
+                type: "ai_coding",
+                action: { prompt: "implement" },
+                retry_policy: {
+                  attempts: 2,
+                  on_errors: ["SPAWN"],
+                  workspace: "rewind-to-node-checkpoint",
+                },
+                transitions: { success: "done" },
+              },
+            ],
+          },
         },
         {
           id: cliFlowRevId,
@@ -1902,6 +2002,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
         const pubKey = generateKeyPairSync("ed25519")
           .publicKey.export({ type: "spki", format: "der" })
           .toString("base64url");
+
         await tx.insert(fullSchema.executionHosts).values({
           id,
           hostKey: `eh_${id.slice(0, 12)}`,
@@ -2018,7 +2119,8 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
             grantRevision: 1n,
             runnerId: unqualRunnerId,
             runnerRevision: unqualRevision,
-            runnerSmokeProfileDigest: projectRunnerSmokeDigest(insertedUnqualRunner),
+            runnerSmokeProfileDigest:
+              projectRunnerSmokeDigest(insertedUnqualRunner),
             observationId: obsId,
             effectiveProfileDigest: hostProfileDigest,
             reason: null,
@@ -2041,9 +2143,8 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       [runnerId],
       flowPlacement(rewindFlowRevId, defaultSession),
     );
-    expect(checkpoint?.readiness).toBe(
-      "host_transport_operations_unavailable",
-    );
+
+    expect(checkpoint?.readiness).toBe("host_transport_operations_unavailable");
     const missingRole = await enrolledLaunchRunnerPreview(
       db,
       projId,
@@ -2051,6 +2152,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       [runnerId, unqualRunnerId],
       flowPlacement(multiSessionFlowRevId, defaultSession),
     );
+
     expect(missingRole?.readiness).toBe(
       "host_transport_operations_unavailable",
     );
@@ -2063,15 +2165,34 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       { kind: "pinned", executionHostId: hostUnqualId },
       flowPlacement(cliFlowRevId, defaultSession),
     );
+
     expect(cliCandidate.hostId).toBe(hostUnqualId);
     const baseLease = await readActiveDeliveryLease(db, hostUnqualId);
-    const [baseHost] = await db.select().from(fullSchema.executionHosts)
+    const [baseHost] = await db
+      .select()
+      .from(fullSchema.executionHosts)
       .where(eq(fullSchema.executionHosts.id, hostUnqualId));
+
     if (!baseLease || !baseHost) throw new Error("Missing CLI fixture owner");
-    const withoutFiles = baseOps.filter((name) => name !== WORKSPACE_ANSWER_FILES);
-    await expect(evaluateOperationDemand(db, baseHost, { ...baseLease, effectiveOperations: withoutFiles }, {
-      projectId: projId, runnerIds: [runnerId], flowRevisionId: cliFlowRevId,
-    })).resolves.toMatchObject({ reason: "host_transport_operations_unavailable", missing: WORKSPACE_ANSWER_FILES });
+    const withoutFiles = baseOps.filter(
+      (name) => name !== WORKSPACE_ANSWER_FILES,
+    );
+
+    await expect(
+      evaluateOperationDemand(
+        db,
+        baseHost,
+        { ...baseLease, effectiveOperations: withoutFiles },
+        {
+          projectId: projId,
+          runnerIds: [runnerId],
+          flowRevisionId: cliFlowRevId,
+        },
+      ),
+    ).resolves.toMatchObject({
+      reason: "host_transport_operations_unavailable",
+      missing: WORKSPACE_ANSWER_FILES,
+    });
 
     // 2. AI Flow v2 form pinned to hostUnqualId MUST be refused!
     await expect(
@@ -2095,6 +2216,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       { kind: "anyEligible" },
       aiFlow,
     );
+
     expect(aiCandidate.hostId).toBe(hostQualId);
 
     // 3b. >8 MiB upload demand is refused on hostUnqualId (no multiWindowUploadV2) and accepted on hostQualId!
@@ -2117,6 +2239,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       { kind: "pinned", executionHostId: hostQualId },
       { readOnlyCheckout: false, maxUploadBytes: 8 * 1024 * 1024 + 1 },
     );
+
     expect(largeUploadCandidate.hostId).toBe(hostQualId);
 
     const [projRow] = await db
@@ -2129,6 +2252,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       { sessionName: "reviewer", runnerId },
     ]);
     const runnerIds = [unqualRunnerId, runnerId];
+
     await expect(
       enrolledLaunchRunnerPreview(db, projId, hostQualId, runnerIds, eligible),
     ).resolves.toMatchObject({ readiness: "ready" });
@@ -2151,6 +2275,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
           flow,
         );
       });
+
     await expect(admit(eligible)).resolves.toBeUndefined();
 
     // A missing recipient must also fail closed when the primary is qualified.
@@ -2163,6 +2288,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
         code: "EXECUTOR_UNAVAILABLE",
         details: { reason: "structured_ask_version_unavailable" },
       };
+
       await expect(
         enrolledLaunchRunnerPreview(
           db,
@@ -2188,15 +2314,29 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
 
     const [savedReadiness] = await db
       .select({
-        smoke: fullSchema.executionHostProjectReadiness.runnerSmokeProfileDigest,
+        smoke:
+          fullSchema.executionHostProjectReadiness.runnerSmokeProfileDigest,
       })
       .from(fullSchema.executionHostProjectReadiness)
-      .where(eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId))
+      .where(
+        and(
+          eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId),
+          eq(fullSchema.executionHostProjectReadiness.runnerId, runnerId),
+        ),
+      )
       .limit(1);
+
     await db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx);
-      await tx.update(fullSchema.executionHostProjectReadiness).set({ runnerSmokeProfileDigest: "f".repeat(64) })
-        .where(eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId));
+      await tx
+        .update(fullSchema.executionHostProjectReadiness)
+        .set({ runnerSmokeProfileDigest: "f".repeat(64) })
+        .where(
+          and(
+            eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId),
+            eq(fullSchema.executionHostProjectReadiness.runnerId, runnerId),
+          ),
+        );
     });
     expect(
       await enrolledLaunchRunnerPreview(
@@ -2213,17 +2353,33 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       await tx
         .update(fullSchema.executionHostProjectReadiness)
         .set({ runnerSmokeProfileDigest: savedReadiness?.smoke ?? null })
-        .where(eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId));
+        .where(
+          and(
+            eq(fullSchema.executionHostProjectReadiness.hostId, hostQualId),
+            eq(fullSchema.executionHostProjectReadiness.runnerId, runnerId),
+          ),
+        );
     });
 
     // A Run without a task reservation must also recheck its pinned Flow before the first delivery.
-    const runId = await seedRun(testDatabase.db, { projectId: projId, runKind: "flow", status: "Pending" });
-    await db.update(fullSchema.runs).set({ flowRevisionId: rewindFlowRevId }).where(eq(fullSchema.runs.id, runId));
-    await expect(db.transaction(async (tx) => {
-      await takeSchedulerLock(tx);
-      await assertProjectLaunchFirstEffect(tx, runId, hostQualId);
-    })).rejects.toMatchObject({
-      code: "EXECUTOR_UNAVAILABLE", details: { operation: "sendWorkspaceGitCommand" },
+    const runId = await seedRun(testDatabase.db, {
+      projectId: projId,
+      runKind: "flow",
+      status: "Pending",
+    });
+
+    await db
+      .update(fullSchema.runs)
+      .set({ flowRevisionId: rewindFlowRevId })
+      .where(eq(fullSchema.runs.id, runId));
+    await expect(
+      db.transaction(async (tx) => {
+        await takeSchedulerLock(tx);
+        await assertProjectLaunchFirstEffect(tx, runId, hostQualId);
+      }),
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { operation: "sendWorkspaceGitCommand" },
     });
 
     // Positive admission check immediately prior to competing downgrade in Step 4.
@@ -2241,6 +2397,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
 
     // 4. Competing refresh downgrade before locked admission MUST refuse admission!
     const qualLease = await readActiveDeliveryLease(db, hostQualId);
+
     expect(qualLease).toBeDefined();
     const [qualifiedHost] = await db
       .select({ hostKey: fullSchema.executionHosts.hostKey })
@@ -2256,6 +2413,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       runtimeObjects: true,
       limits: EXECUTION_HOST_CAPABILITY_LIMITS,
     });
+
     expect(downgrade.applied).toBe(true);
     await expect(
       db.transaction(async (tx) => {
@@ -2279,6 +2437,7 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       runKind: "flow",
       status: "Pending",
     });
+
     await db
       .update(fullSchema.runs)
       .set({ flowRevisionId: aiFlowRevId })
@@ -2288,6 +2447,21 @@ it("IT-RPC-04 IT-SID-03: placement filters Flow v2 AI vs CLI/check form consumer
       runId: reEntryRunId,
       sessionName: "default",
       runnerId,
+    });
+    const priorReEntryAssignmentId = randomUUID();
+
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.insert(fullSchema.executionAssignments).values({
+        id: priorReEntryAssignmentId,
+        runId: reEntryRunId,
+        executionHostId: hostQualId,
+        epoch: 1,
+        state: "released",
+        placementReason: "launch",
+        releasedReason: "crashed",
+        endedAt: new Date(),
+      });
     });
     await expect(
       db.transaction((tx) =>
@@ -2319,8 +2493,7 @@ async function ensureSingletonInstance(fallbackOrigin: string): Promise<{
     .where(eq(fullSchema.executionHostInstances.id, "singleton"));
 
   if (existing) return existing;
-  const singleton = await ensureSingletonInstance(origin);
-  const instanceId = singleton.instanceId;
+  const instanceId = randomUUID();
 
   await db
     .insert(fullSchema.executionHostInstances)
@@ -2521,9 +2694,16 @@ it("C2: applyOutboundCapabilityRefresh serializes concurrently with activateDeli
       if (offer.status !== 200 || !("offerId" in offer.body)) {
         throw new Error(`expected offer, got ${offer.status}`);
       }
-      const attachment = await attachWssOffer(db, offer.body.offerId, gatewayId);
+      const attachment = await attachWssOffer(
+        db,
+        offer.body.offerId,
+        gatewayId,
+      );
 
-      return { offerId: offer.body.offerId, attachmentId: attachment.attachmentId };
+      return {
+        offerId: offer.body.offerId,
+        attachmentId: attachment.attachmentId,
+      };
     };
 
     const makeHandoverInput = async (
@@ -2540,7 +2720,10 @@ it("C2: applyOutboundCapabilityRefresh serializes concurrently with activateDeli
         deliveryHandoverProofBytes({
           instanceId,
           hostId,
-          current: { sessionId: current.sessionId, generation: expectedGeneration },
+          current: {
+            sessionId: current.sessionId,
+            generation: expectedGeneration,
+          },
           offerId: offer.offerId,
           attachmentId: offer.attachmentId,
           successorPublicKey: nextSessionKey.spki,
@@ -2580,7 +2763,12 @@ it("C2: applyOutboundCapabilityRefresh serializes concurrently with activateDeli
 
     // Initial activation (generation 1)
     const boot1 = `boot1_${randomUUID().slice(0, 8)}`;
-    const offer1 = await prepareWssOffer(scope1, key1, boot1, `obs1_${randomUUID().slice(0, 8)}`);
+    const offer1 = await prepareWssOffer(
+      scope1,
+      key1,
+      boot1,
+      `obs1_${randomUUID().slice(0, 8)}`,
+    );
     const act1Witness = createHash("sha256")
       .update(
         canonicalCommandJson({
@@ -2611,8 +2799,20 @@ it("C2: applyOutboundCapabilityRefresh serializes concurrently with activateDeli
     // Order 1: activateDeliverySession acquires enrollment lock first (paused on its challenge),
     // then applyOutboundCapabilityRefresh blocks behind it on enrollment -> no deadlock, refresh fenced.
     const boot2 = `boot2_${randomUUID().slice(0, 8)}`;
-    const offer2 = await prepareWssOffer(scope1, key1, boot2, `obs2_${randomUUID().slice(0, 8)}`);
-    const handover2 = await makeHandoverInput(scope1, key1, sess1, lease1, sess2, offer2);
+    const offer2 = await prepareWssOffer(
+      scope1,
+      key1,
+      boot2,
+      `obs2_${randomUUID().slice(0, 8)}`,
+    );
+    const handover2 = await makeHandoverInput(
+      scope1,
+      key1,
+      sess1,
+      lease1,
+      sess2,
+      offer2,
+    );
     const [actRes1, refRes1] = await holdRowLock(
       "SELECT id FROM execution_host_challenges WHERE id = $1 FOR UPDATE",
       [handover2.challengeId],
@@ -2650,8 +2850,20 @@ it("C2: applyOutboundCapabilityRefresh serializes concurrently with activateDeli
     // then activateDeliverySession blocks behind it on enrollment -> refresh commits, then activate strips evidence.
     const lease2 = (await readActiveDeliveryLease(db, hostId))!;
     const boot3 = `boot3_${randomUUID().slice(0, 8)}`;
-    const offer3 = await prepareWssOffer(scope1, key1, boot3, `obs3_${randomUUID().slice(0, 8)}`);
-    const handover3 = await makeHandoverInput(scope1, key1, sess2, lease2, sess3, offer3);
+    const offer3 = await prepareWssOffer(
+      scope1,
+      key1,
+      boot3,
+      `obs3_${randomUUID().slice(0, 8)}`,
+    );
+    const handover3 = await makeHandoverInput(
+      scope1,
+      key1,
+      sess2,
+      lease2,
+      sess3,
+      offer3,
+    );
     const [refRes2, actRes2] = await holdRowLock(
       "SELECT id FROM execution_hosts WHERE id = $1 FOR UPDATE",
       [hostId],
@@ -2692,10 +2904,17 @@ it("C2: applyOutboundCapabilityRefresh serializes concurrently with activateDeli
     const beginRot1 = await rotateCredential(db, scope1, {
       kind: "begin",
       successorPublicKey: key2.spki,
-      ...(await signMachineProof(origin, scope1, key1.privateKey, "beginRotation", key2.spki)),
+      ...(await signMachineProof(
+        origin,
+        scope1,
+        key1.privateKey,
+        "beginRotation",
+        key2.spki,
+      )),
     });
 
-    if (beginRot1.kind !== "pending") throw new Error("expected pending rotation 1");
+    if (beginRot1.kind !== "pending")
+      throw new Error("expected pending rotation 1");
     const scope2 = {
       instanceId,
       hostId,
@@ -2748,7 +2967,12 @@ it("C2: applyOutboundCapabilityRefresh serializes concurrently with activateDeli
     // Order 4: activate lease4 on scope2, then refresh pauses on execution_hosts while rotateCredential(confirm)
     // blocks behind it on enrollment -> refresh commits, then rotate clears evidence.
     const boot4 = `boot4_${randomUUID().slice(0, 8)}`;
-    const offer4 = await prepareWssOffer(scope2, key2, boot4, `obs4_${randomUUID().slice(0, 8)}`);
+    const offer4 = await prepareWssOffer(
+      scope2,
+      key2,
+      boot4,
+      `obs4_${randomUUID().slice(0, 8)}`,
+    );
     const act4Witness = createHash("sha256")
       .update(
         canonicalCommandJson({
@@ -2765,16 +2989,29 @@ it("C2: applyOutboundCapabilityRefresh serializes concurrently with activateDeli
       offerId: offer4.offerId,
       attachmentId: offer4.attachmentId,
       successorPublicKey: sess4.spki,
-      ...(await signMachineProof(origin, scope2, key2.privateKey, "authenticate", act4Witness)),
+      ...(await signMachineProof(
+        origin,
+        scope2,
+        key2.privateKey,
+        "authenticate",
+        act4Witness,
+      )),
     });
     const lease4 = (await readActiveDeliveryLease(db, hostId))!;
     const beginRot2 = await rotateCredential(db, scope2, {
       kind: "begin",
       successorPublicKey: key3.spki,
-      ...(await signMachineProof(origin, scope2, key2.privateKey, "beginRotation", key3.spki)),
+      ...(await signMachineProof(
+        origin,
+        scope2,
+        key2.privateKey,
+        "beginRotation",
+        key3.spki,
+      )),
     });
 
-    if (beginRot2.kind !== "pending") throw new Error("expected pending rotation 2");
+    if (beginRot2.kind !== "pending")
+      throw new Error("expected pending rotation 2");
     const scope3 = {
       instanceId,
       hostId,
@@ -2935,15 +3172,21 @@ it("IT-SID-01/02: covers per-field 9-field CAS, WSS refresher caching, lease exp
       limits: EXECUTION_HOST_CAPABILITY_LIMITS,
     };
 
-    expect(await applyOutboundCapabilityRefresh(db, lease, withoutHostKey)).toEqual({
+    expect(
+      await applyOutboundCapabilityRefresh(db, lease, withoutHostKey),
+    ).toEqual({
       applied: false,
       reason: "capabilities_identity_incomplete",
     });
-    expect(await applyOutboundCapabilityRefresh(db, lease, withoutBootId)).toEqual({
+    expect(
+      await applyOutboundCapabilityRefresh(db, lease, withoutBootId),
+    ).toEqual({
       applied: false,
       reason: "capabilities_identity_incomplete",
     });
-    expect(await applyOutboundCapabilityRefresh(db, lease, withoutStoreId)).toEqual({
+    expect(
+      await applyOutboundCapabilityRefresh(db, lease, withoutStoreId),
+    ).toEqual({
       applied: false,
       reason: "capabilities_identity_incomplete",
     });
@@ -2953,7 +3196,9 @@ it("IT-SID-01/02: covers per-field 9-field CAS, WSS refresher caching, lease exp
         multiWindowUploadV2: true,
       }),
     ).toEqual({ applied: false, reason: "capabilities_identity_incomplete" });
-    expect(await applyOutboundCapabilityRefresh(db, lease, withoutIdentity)).toEqual({
+    expect(
+      await applyOutboundCapabilityRefresh(db, lease, withoutIdentity),
+    ).toEqual({
       applied: false,
       reason: "capability_identity_mismatch",
     });
@@ -3005,7 +3250,10 @@ it("IT-SID-01/02: covers per-field 9-field CAS, WSS refresher caching, lease exp
       },
       {
         name: "credentialGeneration",
-        mutatedLease: { ...lease, credentialGeneration: lease.credentialGeneration + 1n },
+        mutatedLease: {
+          ...lease,
+          credentialGeneration: lease.credentialGeneration + 1n,
+        },
       },
       {
         name: "deliveryGeneration",
@@ -3080,9 +3328,7 @@ it("IT-SID-01/02: covers per-field 9-field CAS, WSS refresher caching, lease exp
     expect(readCount).toBe(1);
     draining = false;
     refresher.trigger(lease);
-    await expect
-      .poll(async () => readCount, { timeout: 5_000 })
-      .toBe(2);
+    await expect.poll(async () => readCount, { timeout: 5_000 }).toBe(2);
     await expect
       .poll(async () => needsOutboundCapabilityRefresh(db, lease), {
         timeout: 5_000,
@@ -3175,7 +3421,9 @@ it("IT-SID-01/02: covers per-field 9-field CAS, WSS refresher caching, lease exp
           publicKey: convKey.spki,
           ownerUserId: null,
           displayName: "Converted Outbound Host",
-          keyFingerprint: createHash("sha256").update(convKey.spki).digest("hex"),
+          keyFingerprint: createHash("sha256")
+            .update(convKey.spki)
+            .digest("hex"),
           now,
         },
         { host: directRow!, stream: streamRow!, slotCeiling: 4 },
@@ -3220,7 +3468,10 @@ it("IT-SID-01/02: covers per-field 9-field CAS, WSS refresher caching, lease exp
     };
 
     resetRegistrarStateForTests();
-    const regOk = await ensureLocalExecutionHost({ db, transport: stubTransport });
+    const regOk = await ensureLocalExecutionHost({
+      db,
+      transport: stubTransport,
+    });
 
     expect(regOk.status).toBe("registered");
 
