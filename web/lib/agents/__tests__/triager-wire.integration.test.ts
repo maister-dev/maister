@@ -278,6 +278,11 @@ describe("(a) task.created -> agent_triggers consumer enqueues a triager run", (
     // The real consumer launch path resolves the project-pinned triager.md.
     const consumer = triggers.buildAgentTriggersConsumer({ db });
 
+    await pool.query(
+      `INSERT INTO domain_events(id,project_id,task_id,kind,payload,occurred_at)
+      OVERRIDING SYSTEM VALUE VALUES(5001,$1,$2,'task.created','{}',now())`,
+      [projectId, taskId],
+    );
     await consumer.handle([
       fakeEvent({
         id: 5001 as unknown as DomainEventRow["id"],
@@ -302,6 +307,12 @@ describe("(a) task.created -> agent_triggers consumer enqueues a triager run", (
   it("a human triage requeue runs the triager once and redelivery deduplicates", async () => {
     await attachAndBindTriager();
     const taskId = await seedTask();
+
+    await pool.query(
+      `INSERT INTO domain_events(id,project_id,task_id,kind,payload,occurred_at)
+      OVERRIDING SYSTEM VALUE VALUES(5002,$1,$2,'task.triage_requeued','{}',now())`,
+      [projectId, taskId],
+    );
     const event = fakeEvent({
       id: 5002 as unknown as DomainEventRow["id"],
       kind: "task.triage_requeued",

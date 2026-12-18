@@ -66,6 +66,7 @@ export function ProjectAgentDefinitionEditor({
     setError(null);
     try {
       const body = {
+        review: instance.review,
         expectedInstallId: instance.expectedInstallId,
         schedulesRevision: instance.revision,
         ...(restore

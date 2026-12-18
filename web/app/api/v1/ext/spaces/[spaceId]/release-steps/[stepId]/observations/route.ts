@@ -31,7 +31,12 @@ export function POST(
 ): Promise<NextResponse> {
   return handleOwnedExt(
     req,
-    { endpoint, method: "POST", scopeLabel: "spaces:release:observe" },
+    {
+      endpoint,
+      method: "POST",
+      scopeLabel: "spaces:release:observe",
+      publicCredentials: ["P", "U"],
+    },
     async ({ actor }) => {
       if (actor.tokenKind !== "user" || !actor.ownerUserId)
         throw new MaisterError(

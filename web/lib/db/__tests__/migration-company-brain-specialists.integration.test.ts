@@ -666,8 +666,8 @@ it("IT-CBX-01 company migration preserves existing project data and identity acr
       [run],
     ),
   ).rejects.toMatchObject({
-    code: "23505",
-    constraint: "runs_agent_trigger_event_uq",
+    code: "23514",
+    message: expect.stringContaining("agent_event_claim_writer"),
   });
 });
 

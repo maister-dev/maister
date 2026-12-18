@@ -415,6 +415,12 @@ flowchart TD
 ```
 
 
+Manual project agent cron fires use the same reservation, execution and recovery path as calendar claims. The operator key identifies a distinct attempt. Only the automatic scanner advances the next calendar occurrence.
+
+The [one-time schedule controls](external-agents-and-schedules.md) claim a reservation and record the operation in one transaction. Native dispatch runs after commit. The stale-claim worker recovers a reservation if the API process exits at that boundary.
+
+[Recurring schedule dispatch](run-schedules.md) retains the original occurrence stamp on lease recovery. Lease renewal changes the lease timestamp independently of the configuration revision.
+
 ## Scheduled request input (Implemented)
 
 Per-cron current input and immutable claim/run retention are specified in [scheduled agent requests](scheduled-agent-requests.md). Protected request bodies are stored separately from viewer-safe trigger telemetry; existing admission, completion and permission policies remain authoritative.

@@ -55,6 +55,9 @@ jobs:
       - name: Validate docs, Company Brain traceability and API contracts
         run: |
           pnpm validate:docs:all
+          pnpm site-docs:validate
+          pnpm --filter @maister/site-docs links
+          node --test scripts/validate-external-collection.test.mjs
           pnpm validate:contracts
           pnpm test:supervisor-onboarding
 
@@ -67,7 +70,9 @@ jobs:
         run: pnpm --filter maister-web typecheck
 
       - name: Unit tests (web)
-        run: pnpm --filter maister-web test:unit
+        run: |
+          pnpm --filter maister-web test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-unit.json"
+          node scripts/validate-external-collection.mjs unit "$RUNNER_TEMP/external-unit.json"
 
       - name: Lint (supervisor)
         run: pnpm --filter @maister/supervisor lint
@@ -88,7 +93,11 @@ jobs:
           pnpm --filter @maister/mcp verify:stdio-contract
 
       - name: Unit, API and stdio tests (internal MCP)
-        run: pnpm --filter @maister/mcp test
+        run: |
+          pnpm --filter @maister/mcp test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-mcp.json"
+          node scripts/validate-external-collection.mjs mcp "$RUNNER_TEMP/external-mcp.json"
+          pnpm --filter @maister/mcp test:integration --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-wire.json"
+          node scripts/validate-external-collection.mjs wire "$RUNNER_TEMP/external-wire.json"
 
       - name: Typecheck and integration tests (Stand Connector)
         run: |
@@ -123,6 +132,41 @@ jobs:
 
       - name: Integration tests outside the mandatory A/B and isolation jobs
         run: pnpm --filter maister-web test:integration:remainder
+
+  browser-acceptance:
+    name: Full web browser acceptance
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.labels.*.name, 'integration')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+
+      - name: Install dependencies (monorepo root)
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium for web acceptance
+        run: pnpm --filter maister-web exec playwright install --with-deps chromium
+
+      - name: Verify browser workflows and collected external cases
+        env:
+          MAISTER_BUILD_PROFILE: cold
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/external-browser.json
+        run: |
+          pnpm --filter maister-web test:e2e --reporter=list,json
+          node scripts/validate-external-collection.mjs browser "$PLAYWRIGHT_JSON_OUTPUT_FILE"
 
   librarian-acceptance:
     name: Librarian browser acceptance

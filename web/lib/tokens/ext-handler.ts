@@ -31,7 +31,9 @@ import {
   tokenAuditIdentity,
 } from "@/lib/tokens/audit";
 import { tokenHasScope } from "@/lib/tokens/scopes";
+import { externalWritePaused } from "@/lib/tokens/external-write-drain";
 import {
+  type PublicCredential,
   httpStatusForTokenAuth,
   TokenAuthError,
   verifyToken,
@@ -175,6 +177,23 @@ function bumpTokenLastUsedAsync(actor: TokenActor, db: Db): void {
 }
 
 export const PROJECT_ACTION_BY_SCOPE: Partial<Record<string, ProjectAction>> = {
+  "projects:read": "readBoard",
+  "work:read": "readBoard",
+  "decisions:read": "readBoard",
+  "activity:read": "readBoard",
+  "hitl:inbox:read": "readBoard",
+  "agents:trigger": "launchRun",
+  "agents:read": "readRepoFiles",
+  "agents:configure": "editSettings",
+  "agents:launch": "launchRun",
+  "schedules:manage": "manageSchedules",
+  "schedules:trigger": "manageSchedules",
+  "scratch:read": "readScratchRun",
+  "scratch:start": "launchRun",
+  "scratch:message": "operateScratchRun",
+  "scratch:control": "operateScratchRun",
+  "scratch:share": "operateScratchRun",
+  "schedules:read": "readBoard",
   "tasks:create": "createTask",
   "assignments:read": "readBoard",
   "assignments:submit": "launchRun",
@@ -208,6 +227,8 @@ export const PROJECT_ACTION_BY_SCOPE: Partial<Record<string, ProjectAction>> = {
   "runs:recover": "recoverRun",
   "readiness:read": "readBoard",
   "gates:report": "launchRun",
+  "waits:signal": "launchRun",
+  "spaces:release:observe": "readRepoFiles",
   "hitl:read": "readBoard",
   "hitl:request": "answerHitl",
   "hitl:respond": "answerHitl",
@@ -393,6 +414,27 @@ async function refuseGlobalOwnerAction(
       );
 }
 
+/** Public actions always use the final resolved grant, including project-bound users. */
+export async function refusePublicProjectAction(
+  actor: TokenActor,
+  projectId: string,
+  opts: OwnerAdmissionOpts,
+  db: ReturnType<typeof getDb>,
+  hidden = "resource not found",
+): Promise<NextResponse | null> {
+  if (!Object.hasOwn(PROJECT_ACTION_BY_SCOPE, opts.scopeLabel)) {
+    await recordRequiredTokenAudit({
+      ...tokenAuditIdentity(actor), projectId, scopeUsed: opts.scopeLabel,
+      endpoint: opts.endpoint, method: opts.method, result: "error", statusCode: 403,
+    }, db);
+    return NextResponse.json(
+      { code: "UNAUTHORIZED", message: "No public action for scope" }, { status: 403 },
+    );
+  }
+  if (actor.publicCredential === "S") return null;
+  return refuseGlobalOwnerAction(actor, projectId, opts, projectId, hidden, db);
+}
+
 /** Shared bearer verification and identified-failure audit for project and owner-aware entry points. */
 export async function authenticateExtRequest(
   req: Request,
@@ -401,6 +443,7 @@ export async function authenticateExtRequest(
     endpoint: string;
     method: string;
     admitStudioScratchMemory?: true;
+    publicCredentials?: readonly PublicCredential[];
   }>,
   d: ReturnType<typeof getDb>,
 ): Promise<TokenActor | NextResponse> {
@@ -453,6 +496,69 @@ export async function authenticateExtRequest(
     }
 
     throw err;
+  }
+
+  const profile = req.headers.get("x-maister-mcp-profile");
+  // A caller-supplied profile can only narrow the route's own admission.
+  const admitted = actor.publicCredential;
+  const profileAllowed =
+    profile === null ||
+    (profile === "personal-assistant" &&
+      (admitted === "P" || admitted === "U")) ||
+    (profile === "project-integration" &&
+      (admitted === "U" || admitted === "S"));
+
+  if (
+    !profileAllowed ||
+    (opts.publicCredentials &&
+      (!admitted || !opts.publicCredentials.includes(admitted)))
+  ) {
+    await recordRequiredTokenAudit(
+      {
+        ...tokenAuditIdentity(actor),
+        projectId: actor.projectId,
+        scopeUsed: opts.scopeLabel,
+        endpoint: opts.endpoint,
+        method: opts.method,
+        result: "error",
+        statusCode: 403,
+      },
+      d,
+    );
+
+    return NextResponse.json(
+      {
+        code: "UNAUTHORIZED",
+        message: "Public credential required",
+        details: { reason: "public_credential_required" },
+      },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
+
+  if (admitted && externalWritePaused(opts)) {
+    await recordRequiredTokenAudit(
+      {
+        ...tokenAuditIdentity(actor),
+        projectId: actor.projectId,
+        scopeUsed: opts.scopeLabel,
+        endpoint: opts.endpoint,
+        method: opts.method,
+        result: "error",
+        statusCode: 503,
+      },
+      d,
+    );
+
+    return NextResponse.json(
+      {
+        code: "PRECONDITION",
+        message:
+          "External writes are paused. Reconcile accepted work using its receipt.",
+        details: { reason: "external_write_paused" },
+      },
+      { status: 503, headers: { "Cache-Control": "private, no-store" } },
+    );
   }
 
   if (
@@ -563,6 +669,10 @@ export async function handleExt(
     // requireScope:false only while preserving an older compatibility contract.
     // The 403 body never reveals which scopes the token holds.
     requireScope?: boolean;
+    publicCredentials?: readonly PublicCredential[];
+    // Mixed native/public routes keep their native owners and enforce the
+    // live project action for every classified public caller.
+    checkPublicAction?: true;
     allowGlobalActorWithoutProject?: boolean;
     allowCompanyActorWithoutProject?: boolean;
     auditProjectId?: string | null;
@@ -587,7 +697,13 @@ export async function handleExt(
     idempotency?: {
       kind: string;
       target: Record<string, string>;
-      parseBody: (req: Request) => Promise<unknown>;
+      parseBody: (req: Request, turnId: string) => Promise<unknown>;
+      projectReplay?: (
+        body: unknown,
+        tokenId: string,
+        operationId: string,
+        original: LibrarianOperationResult,
+      ) => Promise<LibrarianOperationResult>;
       keyMaxLength?: 128 | 256;
       continuation?: ExtOperationContinuation;
     };
@@ -883,6 +999,16 @@ export async function handleExt(
       })
     : opts.scopeLabel;
 
+  if (targetProjectId && (opts.publicCredentials ||
+      (opts.checkPublicAction && actor.publicCredential) ||
+      req.headers.has("x-maister-mcp-profile"))) {
+    const denied = await refusePublicProjectAction(
+      actor, targetProjectId, { ...opts, scopeLabel }, d,
+      opts.slug ? "project not found" : "resource not found",
+    );
+    if (denied) return denied;
+  }
+
   // 3b. Scope enforcement. Two facts sit on deliberately opposite sides of one
   // line (ADR-168 D5):
   //   SECRET — which scopes THIS TOKEN HOLDS. The body must never reveal it,
@@ -999,7 +1125,7 @@ export async function handleExt(
     let body: unknown;
 
     try {
-      body = await opts.idempotency.parseBody(req.clone());
+      body = await opts.idempotency.parseBody(req.clone(), turn.id);
     } catch (err) {
       if (!(err instanceof SyntaxError || err instanceof ZodError)) throw err;
 
@@ -1038,6 +1164,22 @@ export async function handleExt(
         },
         d,
       );
+      if (
+        operation.reused &&
+        operation.status === "succeeded" &&
+        operation.result &&
+        opts.idempotency.projectReplay
+      ) {
+        operation = {
+          ...operation,
+          result: await opts.idempotency.projectReplay(
+            body,
+            actor.tokenId,
+            operation.id,
+            operation.result,
+          ),
+        };
+      }
     } catch (err) {
       if (!isMaisterError(err)) throw err;
 

@@ -286,6 +286,10 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-244](#adr-244-browser-authorization-for-personal-execution-hosts) | Browser authorization for personal execution hosts | Implemented | 2026-12-14 |
 | [ADR-245](#adr-245-authoritative-file-capabilities-multi-window-runtime-objects-and-durable-scratch-input-delivery) | Authoritative file capabilities, multi-window runtime objects, and durable Scratch input delivery | Implemented (qualification pending) | 2026-12-15 |
 | [ADR-246](#adr-246-remote-project-source-and-execution-authority) | Remote project source and execution authority | Partially implemented | 2026-12-15 |
+| [ADR-247](#adr-247-stateless-mcp-requests-and-explicit-tool-profiles) | Stateless MCP requests and explicit tool profiles | Proposed | 2026-12-16 |
+| [ADR-248](#adr-248-scoped-claims-for-agent-trigger-events) | Scoped claims for agent trigger events | Accepted | 2026-12-16 |
+| [ADR-249](#adr-249-external-operation-identity-and-recovery) | External operation identity and recovery | Accepted | 2026-12-16 |
+| [ADR-250](#adr-250-personal-notification-destinations-and-delivery-revisions) | Personal notification destinations and delivery revisions | Accepted | 2026-12-16 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2781,3 +2785,39 @@ Full record: [`decisions/adr-245.md`](decisions/adr-245.md)
 **Date:** 2026-12-15
 
 Full record: [`decisions/adr-246.md`](decisions/adr-246.md)
+
+---
+
+### ADR-247: Stateless MCP requests and explicit tool profiles
+
+**Status:** Proposed
+**Date:** 2026-12-16
+
+Full record: [`decisions/adr-247.md`](decisions/adr-247.md)
+
+---
+
+### ADR-248: Scoped claims for agent trigger events
+
+**Status:** Accepted
+**Date:** 2026-12-16
+
+Full record: [`decisions/adr-248.md`](decisions/adr-248.md)
+
+---
+
+### ADR-249: External operation identity and recovery
+
+**Status:** Accepted
+**Date:** 2026-12-16
+
+Full record: [`decisions/adr-249.md`](decisions/adr-249.md)
+
+---
+
+### ADR-250: Personal notification destinations and delivery revisions
+
+**Status:** Accepted
+**Date:** 2026-12-16
+
+Full record: [`decisions/adr-250.md`](decisions/adr-250.md)

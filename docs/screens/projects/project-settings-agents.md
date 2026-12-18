@@ -18,6 +18,12 @@
 > repo exactly the way I intend — autonomously where I allow it, paused where I
 > don't.
 
+## External discovery
+
+Both assistant profiles offer `agent_list` and `agent_get` with explicit `agents:read`. Compare `attached`, `enabled` and `blockers` against the project tab. Only the pinned package supplies the effective trigger and field schema. Stored configuration values, prompt text and MCP bindings stay private.
+
+The settings form sends the review from the same snapshot as the displayed binding. A new attachment stays disabled until the settings save succeeds. Reload after a conflict before saving or removing a binding. The definition editor checks the same review and requires repository read access for prompt and MCP overrides.
+
 ## Roles & capabilities
 
 | Role (project) | See | Do |
@@ -226,6 +232,10 @@ Stale evidence is the same typed refusal family: the surface keeps the runner,
 adapter, workspace, and reason context and directs the operator to the ACP
 runner Settings evidence row. It never synthesizes a fallback runner or creates
 a partial run.
+
+### External assistant handoff (Designed)
+
+**Review agent changes** / **Проверить изменения агента**. Display project, installed and effective revision, affected schedules and admission blockers. Require fresh confirmation after a binding changes. Project credential setup separates user and service grants, refuses empty scope selection and requires explicit wildcard consent. Launch and settings rights are independent. Use the native keyboard-accessible control, announce the outcome and return focus to the triggering element when dismissed.
 
 ## i18n
 

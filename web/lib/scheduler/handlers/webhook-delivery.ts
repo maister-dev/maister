@@ -28,12 +28,17 @@ import {
   runIdVisibleToViewerSql,
   scratchRunVisibleSql,
 } from "@/lib/scratch-runs/visibility";
+import {
+  claimPersonalSend,
+  finishPersonalSend,
+} from "@/lib/notifications/delivery";
 import { pushPayloadFor } from "@/lib/notifications/payload";
 import { sendPush, type PushTarget } from "@/lib/notifications/push-sender";
 import {
   buildEnvelopePayload,
   finalizeEnvelope,
   isWebhookEventType,
+  isReferenceEvent,
   type WebhookEnvelopePayload,
   type WebhookEventType,
 } from "@/lib/webhooks/taxonomy";
@@ -182,8 +187,15 @@ async function runSkipPass(db: Db, batch: number): Promise<number> {
       UPDATE webhook_events e
       SET fanout_at = now()
       FROM claimed_events c
-      WHERE e.id = c.id
+      WHERE e.id = c.id RETURNING e.id
     `);
+
+    if (result.rows.length)
+      await tx.execute(sql`UPDATE notification_delivery_receipts SET state='cancelled',reason='webhooks_disabled',updated_at=now()
+      WHERE state='queued' AND event_id IN (${sql.join(
+        result.rows.map((r: { id: string }) => sql`${r.id}`),
+        sql`,`,
+      )})`);
 
     return result.rowCount ?? 0;
   });
@@ -416,29 +428,38 @@ async function runFanoutPass(
         );
         continue;
       }
-      const payload: WebhookEnvelopePayload = buildEnvelopePayload({
-        eventId: event.id,
-        type: isWebhookEventType(type) ? type : (type as WebhookEventType),
-        occurredAt: new Date(event.occurred_at),
-        project:
-          event.project_id && event.project_slug
-            ? {
-                id: event.project_id,
-                slug: event.project_slug,
-                name: event.project_name ?? "",
-              }
-            : null,
-        run: event.run_id
-          ? {
-              id: event.run_id,
-              taskId: event.task_id,
-              flowId: event.flow_id,
-              branch: event.branch,
-              status: event.run_status ?? "",
-            }
-          : null,
-        data: event.data ?? {},
-      });
+      const pointer = isReferenceEvent(type);
+      const payload = pointer
+        ? {
+            apiVersion: 1,
+            id: event.id,
+            type,
+            occurredAt: new Date(event.occurred_at).toISOString(),
+            reference: event.data.reference,
+          }
+        : buildEnvelopePayload({
+            eventId: event.id,
+            type: isWebhookEventType(type) ? type : (type as WebhookEventType),
+            occurredAt: new Date(event.occurred_at),
+            project:
+              event.project_id && event.project_slug
+                ? {
+                    id: event.project_id,
+                    slug: event.project_slug,
+                    name: event.project_name ?? "",
+                  }
+                : null,
+            run: event.run_id
+              ? {
+                  id: event.run_id,
+                  taskId: event.task_id,
+                  flowId: event.flow_id,
+                  branch: event.branch,
+                  status: event.run_status ?? "",
+                }
+              : null,
+            data: event.data ?? {},
+          });
 
       await tx.execute(sql`
         UPDATE webhook_events
@@ -446,6 +467,24 @@ async function runFanoutPass(
         WHERE id = ${event.id}
       `);
 
+      const owner = ownerUserIdOf(event.data);
+
+      if (owner !== null) {
+        const snapshot =
+          await tx.execute(sql`SELECT * FROM notification_delivery_receipts
+          WHERE event_id=${event.id} AND owner_user_id=${owner} AND event_type=${event.type} AND state='queued'`);
+
+        for (const item of snapshot.rows) {
+          await tx.execute(sql`INSERT INTO webhook_deliveries(id,event_id,subscription_id,status,attempt_count,next_attempt_at,
+              idempotency_key,connection_id,target_destination_revision,target_intent_revision)
+            VALUES(${item.delivery_id},${event.id},${item.target_id},'pending',0,now(),${idempotencyKey(item.target_id, event.id)},
+              ${item.connection_id},${item.destination_revision},${item.intent_revision})
+            ON CONFLICT(subscription_id,event_id) DO NOTHING`);
+        }
+        if (type.startsWith("attention.")) await fanoutPushTargets(tx, event);
+        continue;
+      }
+      if (pointer) continue;
       const matched = matchSubscriptions(
         {
           type,
@@ -559,6 +598,8 @@ async function fanoutPushTargets(tx: Db, event: EventRow): Promise<void> {
 // ---------------------------------------------------------------------------
 
 type ClaimedDeliveryRow = {
+  leaseExpiresAt: Date;
+  connection_id: string | null;
   id: string;
   /** NULL for a `web_push` delivery — see `push_subscription_id`. */
   subscription_id: string | null;
@@ -569,6 +610,7 @@ type ClaimedDeliveryRow = {
 };
 
 type DrainSubRow = {
+  owner_user_id: string | null;
   url: string;
   method: string;
   headers: Record<string, string> | null;
@@ -587,7 +629,7 @@ async function runDrainPass(
 ): Promise<DrainCounts> {
   const claimed: ClaimedDeliveryRow[] = await db.transaction(async (tx: Db) => {
     const due = await tx.execute(sql`
-        SELECT id, event_id, subscription_id, push_subscription_id, specialist_delivery_id, attempt_count
+        SELECT id, event_id, subscription_id, push_subscription_id, specialist_delivery_id, attempt_count, connection_id
         FROM webhook_deliveries
         WHERE status = 'pending' AND ${predicate}
           AND next_attempt_at <= now()
@@ -609,7 +651,7 @@ async function runDrainPass(
         WHERE id IN (${sql.join(ids, sql`, `)})
       `);
 
-    return rows;
+    return rows.map((row) => ({ ...row, leaseExpiresAt }));
   });
 
   const counts: DrainCounts = { delivered: 0, failed: 0, dead: 0 };
@@ -892,7 +934,7 @@ async function processWebhookDelivery(
   const attemptCount = claimed.attempt_count + 1;
 
   const subResult = await db.execute(sql`
-    SELECT url, method, headers, signing_secret_ref, secondary_signing_secret_ref
+    SELECT owner_user_id,url, method, headers, signing_secret_ref, secondary_signing_secret_ref
     FROM webhook_subscriptions
     WHERE id = ${claimed.subscription_id}
   `);
@@ -900,7 +942,8 @@ async function processWebhookDelivery(
 
   const evResult = await db.execute(sql`
     SELECT
-      jsonb_set(e.payload,'{data}',${projectWebhookDataSql(sql`e.run_id`, sql`e.payload->'data'`)}) AS payload,
+      CASE WHEN e.payload ? 'reference' THEN e.payload ELSE
+      jsonb_set(e.payload,'{data}',${projectWebhookDataSql(sql`e.run_id`, sql`e.payload->'data'`)}) END AS payload,
       e.type,
       e.run_id,
       COALESCE(NOT (${runIdVisibleToViewerSql(sql`e.run_id`, null)}), false) AS is_private_scratch
@@ -955,7 +998,24 @@ async function processWebhookDelivery(
   }
 
   const eventType = eventRow.payload.type;
-  const envelope = finalizeEnvelope(eventRow.payload, claimed.id, attemptCount);
+
+  if (
+    isReferenceEvent(eventType) &&
+    (!claimed.connection_id ||
+      eventRow.run_id !== null ||
+      eventType !== eventRow.type)
+  )
+    return suppressPrivateDelivery();
+  const envelope = isReferenceEvent(eventType)
+    ? {
+        apiVersion: 1,
+        id: eventRow.payload.id,
+        type: eventType,
+        occurredAt: eventRow.payload.occurredAt,
+        reference: (eventRow.payload as unknown as { reference: string })
+          .reference,
+      }
+    : finalizeEnvelope(eventRow.payload, claimed.id, attemptCount);
   const rawBody = JSON.stringify(envelope);
 
   let secret: string;
@@ -993,12 +1053,17 @@ async function processWebhookDelivery(
     throw err;
   }
 
+  const personal =
+    !!claimed.connection_id ||
+    (!claimed.specialist_delivery_id && !!sub.owner_user_id);
+  let dispatched = false;
+
   try {
     const sent = await signAndSend({
       url: sub.url,
       method: sub.method,
       type: eventType,
-      eventId: claimed.event_id,
+      eventId: eventRow.payload.id,
       deliveryId: claimed.id,
       subscriptionId: claimed.subscription_id,
       rawBody,
@@ -1006,8 +1071,18 @@ async function processWebhookDelivery(
       secondarySecret,
       extraHeaders: resolvedHeaders,
       timeoutMs,
-      authorize:
-        eventRow.run_id === null
+      authorize: personal
+        ? async () => {
+            await claimPersonalSend(
+              db,
+              claimed,
+              sub.owner_user_id,
+              sub.url,
+              sub.signing_secret_ref,
+            );
+            dispatched = true;
+          }
+        : eventRow.run_id === null
           ? authorize
           : async () => {
               await authorize?.();
@@ -1037,9 +1112,25 @@ async function processWebhookDelivery(
       httpStatus: sent.httpStatus,
       durationMs: sent.durationMs,
       errorDetail: sent.errorDetail,
-      responseSnippet: sent.responseSnippet,
+      responseSnippet: personal ? null : sent.responseSnippet,
+      dispatched,
     });
   } catch (error) {
+    if (
+      isMaisterError(error) &&
+      error.details?.reason === "destination_changed"
+    )
+      return finishDelivery(db, {
+        claimed,
+        attemptCount,
+        maxAttempts,
+        type: eventType,
+        errorKind: "config",
+        durationMs: 0,
+        errorDetail: "destination_changed",
+        responseSnippet: null,
+        terminal: true,
+      });
     if (
       isMaisterError(error) &&
       error.details?.reason === "private_scratch_suppressed"
@@ -1050,6 +1141,7 @@ async function processWebhookDelivery(
 }
 
 type FinishInput = {
+  dispatched?: boolean;
   claimed: ClaimedDeliveryRow;
   attemptCount: number;
   maxAttempts: number;
@@ -1094,6 +1186,20 @@ async function finishDelivery(
   const responseSnippet = truncate(input.responseSnippet);
 
   await db.transaction(async (tx: Db) => {
+    if (
+      claimed.connection_id &&
+      !(await finishPersonalSend(tx, claimed, {
+        dispatched: input.dispatched === true,
+        outcome: classification.outcome,
+        code:
+          input.errorDetail === "destination_changed"
+            ? "destination_changed"
+            : httpStatus
+              ? String(httpStatus)
+              : (errorKind ?? "unknown"),
+      }))
+    )
+      return;
     // Audit attempt_no is append-only and decoupled from the retry curve: it
     // continues from the running max so a replay (which resets attempt_count to
     // 0) does NOT collide with the preserved prior attempts under

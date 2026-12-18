@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import {
   startMainAndBrainPostgresTestDb,
@@ -8,12 +8,14 @@ import {
 let database: StartedPostgresTestDb;
 
 beforeAll(async () => {
+  vi.stubEnv("AUTH_SECRET", crypto.randomUUID());
   database = await startMainAndBrainPostgresTestDb({
     databaseName: "space_review_storage_it",
   });
 });
 
 afterAll(async () => {
+  vi.unstubAllEnvs();
   await database?.stop();
 });
 
@@ -32,7 +34,7 @@ it("IT-SPC-10 IT-EDGE-SPC-05 IT-CRL-01 returns with retained evidence history, r
   const { drizzle } = await import("drizzle-orm/node-postgres");
   const { eq, sql } = await import("drizzle-orm");
   const schema = await import("@/lib/db/schema");
-  const { seedProject, seedRun } =
+  const { seedProject, seedScratchRun } =
     await import("@/test-support/execution-host-seed");
   const { contentDigest } = await import("@/lib/evaluations/digest");
   const { confirmSpaceProposal } = await import("../confirm");
@@ -119,29 +121,40 @@ it("IT-SPC-10 IT-EDGE-SPC-05 IT-CRL-01 returns with retained evidence history, r
     ...payload,
     payloadDigest,
   });
+  const { previewSpaceProposal } = await import("@/lib/spaces/confirm");
+  const publication = {
+    expectedRevision: 1,
+    contextEpoch: 1,
+    expectedScopeGeneration: 1,
+    payloadDigest,
+    taskPublications: payload.items.map(({ itemId, projectId }) => ({
+      itemId,
+      projectId,
+      title: "Review the product result",
+      summary: "Verify the example provided for the project team.",
+    })),
+  };
+  const { previewId } = await previewSpaceProposal(
+    db,
+    actor,
+    discussionId,
+    proposalId,
+    publication,
+  );
   const receipt = await confirmSpaceProposal(
     db,
     actor,
     discussionId,
     proposalId,
-    {
-      expectedRevision: 1,
-      expectedScopeGeneration: 1,
-      payloadDigest,
-      taskPublications: payload.items.map(({ itemId, projectId }) => ({
-        itemId,
-        projectId,
-        title: "Review the product result",
-        summary: "Verify the example provided for the project team.",
-      })),
-    },
+    { ...publication, previewId },
     "review-fixture",
   );
   const { initiativeId } = receipt;
   const taskId = receipt.tasks[0]!.taskId;
-  const runId = await seedRun(database.db, {
+  const { runId } = await seedScratchRun(database.db, {
     projectId,
-    runKind: "scratch",
+    createdByUserId: actor.id,
+    visibility: "project",
     status: "Done",
   });
   const resultId = randomUUID();
@@ -214,6 +227,28 @@ it("IT-SPC-10 IT-EDGE-SPC-05 IT-CRL-01 returns with retained evidence history, r
   expect(
     await readSpaceReviewBasis(db, actor, spaceId, initiativeId),
   ).toMatchObject({ eligibleToDecide: true });
+  // IT-EXPW-09. A newer task attempt invalidates an earlier producer even with unchanged bytes.
+  const { seedRun } = await import("@/test-support/execution-host-seed");
+  const replacement = await seedRun(database.db, { projectId, status: "Done" });
+
+  await database.pool.query(
+    "UPDATE runs SET task_id=$1, started_at=now()+interval '1 second' WHERE id=$2",
+    [taskId, replacement],
+  );
+  await database.pool.query(
+    "UPDATE runs SET task_id=$1, run_kind='flow' WHERE id=$2",
+    [taskId, runId],
+  );
+  expect(
+    await readSpaceReviewBasis(db, actor, spaceId, initiativeId),
+  ).toMatchObject({ eligibleToDecide: false, evidence: [] });
+  await database.pool.query(
+    "UPDATE runs SET task_id=NULL WHERE id IN ($1,$2)",
+    [replacement, runId],
+  );
+  await database.pool.query("UPDATE runs SET run_kind='scratch' WHERE id=$1", [
+    runId,
+  ]);
   const returnBody = {
     reviewBasisId: firstBasis,
     decision: "return" as const,

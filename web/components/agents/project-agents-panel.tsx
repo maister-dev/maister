@@ -12,7 +12,7 @@ import {
 import { readDivergentAgentIds } from "@/lib/agents/project-instance-profile";
 import { getDb } from "@/lib/db/client";
 import { flows } from "@/lib/db/schema";
-import { getProjectAgentsView } from "@/lib/agents/project-links";
+import { reviewedProjectAgents } from "@/lib/agents/project-links";
 import { AGENT_TRIGGER_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 
 function toRecommendedView(rec: unknown): AgentRecommendedView | null {
@@ -64,7 +64,7 @@ export async function ProjectAgentsPanel({
     classification: string;
   }>;
 }): Promise<ReactElement> {
-  const view = await getProjectAgentsView(projectId);
+  const view = await reviewedProjectAgents(projectId);
   const projectFlows = await getDb()
     .select({ id: flows.flowRefId, label: flows.flowRefId })
     .from(flows)
@@ -94,6 +94,7 @@ export async function ProjectAgentsPanel({
     <AgentsAttachPanel
       attached={visibleRows.map((row) => ({
         linkId: row.linkId,
+        review: view.reviews.get(String(row.agent.id))?.guard,
         promptDiverged: diverged.has(row.agent.id as string),
         activity: row.agent.activity as AgentActivitySummary | undefined,
         enabled: row.enabled,
@@ -138,6 +139,7 @@ export async function ProjectAgentsPanel({
       }))}
       available={(agentId === undefined ? view.available : []).map((agent) => ({
         id: agent.id as string,
+        review: view.reviews.get(String(agent.id))?.guard,
         name: agent.name as string,
         packageName: agent.packageName as string,
         recommended: toRecommendedView(agent.recommended),

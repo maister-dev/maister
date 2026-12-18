@@ -21,6 +21,7 @@ import {
   matchesGovernedCardEffect,
   prepareKnowledgeCard,
 } from "./knowledge-card-effects";
+import { taskFilePreview, type TaskFilePreview } from "./task-selection";
 import { memoryContentDigest } from "./memory";
 
 import {
@@ -149,6 +150,7 @@ function currentTarget(
   forgotten: ReadonlySet<string>,
 ): CardTarget | null {
   if (isKnowledgeCardProposal(proposal)) return null;
+  if (proposal.action === "task_files") return null;
   if (proposal.action === "memory_suggest") {
     if (
       owner.currentSegmentId !== card.segmentId ||
@@ -228,6 +230,7 @@ export async function withCardSavepoint<T>(
 
 export type EligibleConfirmationsResult = {
   eligibleIds: string[];
+  filePreviews: ReadonlyMap<string, TaskFilePreview>;
   evaluatedGovernedPendingIds: ReadonlySet<string>;
 };
 
@@ -244,7 +247,11 @@ export async function readEligibleConfirmations(
   });
 
   if (!candidates.length) {
-    return { eligibleIds: [], evaluatedGovernedPendingIds: new Set() };
+    return {
+      eligibleIds: [],
+      evaluatedGovernedPendingIds: new Set(),
+      filePreviews: new Map(),
+    };
   }
   const digests = [
     ...new Set(
@@ -282,7 +289,23 @@ export async function readEligibleConfirmations(
     context: ReturnType<typeof effectContextSchema.parse>;
   }> = [];
 
+  const filePreviews = new Map<string, TaskFilePreview>();
+
   for (const { card, proposal } of candidates) {
+    if (proposal.action === "task_files") {
+      if (!currentAccess.visible.has(proposal.destination.projectId)) continue;
+      const preview = await taskFilePreview(
+        db as unknown as Parameters<typeof taskFilePreview>[0],
+        owner.userId,
+        card.id,
+      );
+
+      if (preview) {
+        filePreviews.set(card.id, preview);
+        eligible.push(card.id);
+      }
+      continue;
+    }
     if (isKnowledgeCardProposal(proposal)) {
       const context = effectContextSchema.safeParse(card.effectContext);
 
@@ -331,7 +354,7 @@ export async function readEligibleConfirmations(
     });
   }
 
-  return { eligibleIds: eligible, evaluatedGovernedPendingIds };
+  return { eligibleIds: eligible, evaluatedGovernedPendingIds, filePreviews };
 }
 
 /** Uses the same scoped observation as the history page and its attention count. */

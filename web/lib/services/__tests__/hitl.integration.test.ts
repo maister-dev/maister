@@ -1573,7 +1573,7 @@ describe("respondToHitl — an answer closed without delivery is never 'already 
     );
   }
 
-  it("an identical retry after permission_not_pending is refused the same way and leaves a finished turn's dialog alone", async () => {
+  it("IT-EDGE-EXTH-03 an identical retry after permission_not_pending is refused the same way and leaves a finished turn's dialog alone", async () => {
     const { runId, hitlRequestId, hosts } = await seedScratchPermission(
       new Set(),
     );
@@ -1583,6 +1583,10 @@ describe("respondToHitl — an answer closed without delivery is never 'already 
     const closed = await stateOf(runId, hitlRequestId);
 
     expect(closed.row.respondedAt).toBeInstanceOf(Date);
+    expect(closed.row).toMatchObject({
+      acceptedId: expect.any(String), answerAcceptedAt: expect.any(Date), closedUndeliveredAt: expect.any(Date),
+      deliveryAttemptCount: 1, lastDeliveryErrorReason: "permission_not_pending",
+    });
     expect(closed.row.response).toMatchObject({
       optionId: "allow",
       _closed: { reason: "permission_not_pending" },

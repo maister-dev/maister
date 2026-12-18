@@ -77,7 +77,7 @@ it("IT-UX-09 publishes a new episode at count 1→1 once, leaves repeats and bas
     [randomUUID(), projectId, userId],
   );
   await database.pool.query(
-    "INSERT INTO notification_subscriptions(id,owner_user_id,transport,event_types) VALUES ($1,$2,'webhook','[\"attention.decisions_changed\"]')",
+    "INSERT INTO notification_subscriptions(id,owner_user_id,transport,event_types) VALUES ($1,$2,'web_push','[\"attention.decisions_changed\"]')",
     [randomUUID(), userId],
   );
   const first = await episode(projectId, 1);

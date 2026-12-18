@@ -24,6 +24,8 @@ import {
   httpStatusForExtCode,
   recordRequiredTokenAudit,
 } from "@/lib/tokens/ext-handler";
+import { admitOperatorMessage } from "@/lib/tokens/operator-admission";
+import { projectWrite, publicWrite } from "@/lib/tokens/project-write";
 import { actorUserIdForToken } from "@/lib/tokens/verify";
 
 const ENDPOINT = "POST /api/v1/ext/runs/[runId]/operator-message";
@@ -51,7 +53,8 @@ export async function POST(
       endpoint: ENDPOINT,
       method: "POST",
       admitLibrarian: true,
-      resolveLibrarianProjectId: visibleRunProjectResolver(runId),
+      resolveProjectId: visibleRunProjectResolver(runId),
+      checkPublicAction: true,
       successAuditInWork: true,
       idempotency: {
         kind: "run_operator_message",
@@ -152,6 +155,44 @@ export async function POST(
       };
 
       try {
+        const operation = {
+          db,
+          request: req,
+          context: ctx,
+          endpoint: ENDPOINT,
+          body,
+          kind: "extSendOperatorMessage" as const,
+          destination: `/api/v1/ext/runs/${encodeURIComponent(runId)}/operator-message`,
+        };
+        const write = publicWrite(operation);
+        const owner = ctx.actor.ownerUserId;
+
+        if (write && (run.runKind === "scratch" || run.runKind === "agent"))
+          return await admitOperatorMessage({
+            db,
+            write,
+            context: ctx,
+            runId,
+            endpoint: ENDPOINT,
+            nativeKind:
+              run.runKind === "scratch" ? "scratch_message" : "agent_turn",
+            send: (key, reserveMessage) =>
+              run.runKind === "scratch"
+                ? sendScratchUserMessage({
+                    runId,
+                    body: { content: body.message, attachments: [] },
+                    operatorUserId: owner,
+                    viaOperationId: key,
+                    reserveMessage,
+                  })
+                : sendAgentMessage(runId, body.message, {
+                    db,
+                    requestKey: key,
+                    requestedByUserId: owner,
+                    reserveMessage,
+                  }),
+          });
+
         if (run.runKind === "flow") {
           const receipt = {
             runId,
@@ -160,13 +201,19 @@ export async function POST(
               "Use the run's node interrupt or rework controls to change an active Flow.",
           };
 
-          await db.transaction(async (tx) => auditAccepted(tx, receipt));
-          log.info(
-            { runId, runKind: run.runKind, outcome: receipt.outcome },
-            "operator message outcome",
-          );
-
-          return NextResponse.json(receipt, { status: 202 });
+          return await projectWrite({
+            ...operation,
+            replay: async () => receipt,
+            apply: async () => ({
+              body: receipt,
+              effect: {
+                nativeKind: "flow",
+                nativeId: runId,
+                httpStatus: 202,
+                status: "refused_requires_rework",
+              },
+            }),
+          });
         }
 
         if (run.runKind === "scratch") {

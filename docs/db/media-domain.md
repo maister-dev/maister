@@ -79,3 +79,7 @@ older supervisor. Install capable readers before enabling producers.
 - On turn dispatch or recovery, the owning runtime materializes rows as run-scoped supervisor `runtime_object` attachments (`kind = 'attachment'`, `retention_class = 'run'`) without duplicating bytes across retries; preview reads serve canonical bytes directly from `dialogue_attachments` under current authorization.
 
 [Media publications](../system-analytics/media-publications.md) · [Media questions](../system-analytics/media-questions.md) · [Clipboard image paste](../system-analytics/clipboard-image-paste.md) · [Migration rules](../../web/lib/db/README.md)
+
+### Project retention from a private selection (Designed)
+
+Resolve private composer images through their original conversation and segment. For a question file require an accepted answer use of a claimed `hitl_media_uploads` row, exact card, field, publication and available object generation. Stage verified bytes outside SQL under the attachment producer’s retention contract. Recheck the selected generation at commit. A missing object or lost grant holds the complete publication. Cleanup may release only staging owned by that attempt. The destination exposes its project-owned reference independently of the [private selection](librarian-domain.md).

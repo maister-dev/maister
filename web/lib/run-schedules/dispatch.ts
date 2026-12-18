@@ -11,11 +11,17 @@ import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
+  assertScheduleRevision,
+  recordScheduleAttempt,
+  settleScheduleAttempt,
+} from "./attempts";
+import {
   loadRunScheduleLaunchScope,
   runScheduleTaskLaunchSource,
   runScheduleTaskLaunchKey,
 } from "./launch-authority";
 
+import { scheduleLaunchReason } from "@/lib/tasks/launch-reason";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -149,9 +155,13 @@ export type TriggerResult = {
   intentId?: string;
   queuePosition?: number;
   errorCode?: string;
+  reason?: string;
 };
 
 type ClaimedScheduleRow = {
+  revision: number;
+  projectId: string;
+  enabled: boolean;
   id: string;
   taskId: string;
   cronExpr: string;
@@ -159,6 +169,7 @@ type ClaimedScheduleRow = {
   overlapPolicy: RunScheduleOverlapPolicy;
   runnerId: string | null;
   queueOnePending: boolean;
+  queuedFireAt: Date | null;
   nextFireAt: Date;
   lastFireOutcome: RunScheduleFireOutcome | null;
   lastFiredAt: Date | null;
@@ -186,19 +197,20 @@ function mapClaimedRow(raw: ClaimedScheduleRow): ClaimedScheduleRow {
   return {
     ...raw,
     nextFireAt: new Date(raw.nextFireAt),
+    queuedFireAt: raw.queuedFireAt ? new Date(raw.queuedFireAt) : null,
     lastFiredAt: raw.lastFiredAt === null ? null : new Date(raw.lastFiredAt),
     updatedAt: new Date(raw.updatedAt),
   };
 }
 
 const CLAIM_COLUMNS = sql`
-  rs.id,
+  rs.id,rs.revision,rs.enabled,rs.project_id AS "projectId",
   rs.task_id AS "taskId",
   rs.cron_expr AS "cronExpr",
   rs.timezone AS "timezone",
   rs.overlap_policy AS "overlapPolicy",
   rs.runner_id AS "runnerId",
-  rs.queue_one_pending AS "queueOnePending",
+  rs.queue_one_pending AS "queueOnePending",rs.queued_fire_at AS "queuedFireAt",
   rs.next_fire_at AS "nextFireAt",
   rs.last_fire_outcome AS "lastFireOutcome",
   rs.last_fired_at AS "lastFiredAt",
@@ -224,13 +236,15 @@ async function claimDueScheduleRows(
     FROM run_schedules rs
     JOIN projects p ON p.id = rs.project_id
     WHERE p.archived_at IS NULL
-      AND rs.enabled = true
+      AND (rs.enabled OR rs.last_fire_outcome='dispatching')
       AND (rs.next_fire_at <= ${now} OR rs.queue_one_pending = true OR rs.last_fire_outcome='dispatching')
       AND (
         rs.last_fire_outcome IS DISTINCT FROM 'dispatching'
         OR rs.last_fired_at IS NULL
         OR rs.updated_at <= ${freshDispatchCutoff(now)}
-        OR rs.last_fired_at <= ${freshDispatchCutoff(now)} AND NOT EXISTS (
+        OR rs.last_fired_at <= ${freshDispatchCutoff(now)}
+          AND NOT EXISTS (SELECT 1 FROM run_schedule_attempts a WHERE a.original_schedule_id=rs.id AND a.outcome='dispatching')
+          AND NOT EXISTS (
           SELECT 1 FROM task_launch_intents accepted WHERE accepted.principal_kind='system'
             AND accepted.settings_snapshot->'serverExecution'->>'kind'='run_schedule'
             AND accepted.settings_snapshot->'serverExecution'->>'id'=rs.id||':'||(extract(epoch FROM rs.last_fired_at)*1000)::bigint::text
@@ -250,13 +264,15 @@ async function countClaimableSchedules(tx: Tx, now: Date): Promise<number> {
     FROM run_schedules rs
     JOIN projects p ON p.id = rs.project_id
     WHERE p.archived_at IS NULL
-      AND rs.enabled = true
+      AND (rs.enabled OR rs.last_fire_outcome='dispatching')
       AND (rs.next_fire_at <= ${now} OR rs.queue_one_pending = true OR rs.last_fire_outcome='dispatching')
       AND (
         rs.last_fire_outcome IS DISTINCT FROM 'dispatching'
         OR rs.last_fired_at IS NULL
         OR rs.updated_at <= ${freshDispatchCutoff(now)}
-        OR rs.last_fired_at <= ${freshDispatchCutoff(now)} AND NOT EXISTS (
+        OR rs.last_fired_at <= ${freshDispatchCutoff(now)}
+          AND NOT EXISTS (SELECT 1 FROM run_schedule_attempts a WHERE a.original_schedule_id=rs.id AND a.outcome='dispatching')
+          AND NOT EXISTS (
           SELECT 1 FROM task_launch_intents accepted WHERE accepted.principal_kind='system'
             AND accepted.settings_snapshot->'serverExecution'->>'kind'='run_schedule'
             AND accepted.settings_snapshot->'serverExecution'->>'id'=rs.id||':'||(extract(epoch FROM rs.last_fired_at)*1000)::bigint::text
@@ -284,7 +300,7 @@ type StagedDecision =
     };
 
 async function decideAndStage(
-  tx: Tx,
+  tx: DbHandle,
   row: ClaimedScheduleRow,
   now: Date,
   opts: { advance: boolean; reservedSlots?: number },
@@ -346,12 +362,15 @@ async function decideAndStage(
       ? { nextFireAt: nextFireAt(row.cronExpr, row.timezone, now) }
       : {};
 
+  const occurrence =
+    row.queueOnePending && row.queuedFireAt ? row.queuedFireAt : now;
+
   if (decision.action === "launch") {
     await tx
       .update(runSchedules)
       .set({
         lastFireOutcome: "dispatching",
-        lastFiredAt: now,
+        lastFiredAt: occurrence,
         queueOnePending: false,
         queuedFireAt: null,
         updatedAt: now,
@@ -367,7 +386,7 @@ async function decideAndStage(
       .update(runSchedules)
       .set({
         lastFireOutcome: "catchup_queued",
-        lastFiredAt: now,
+        lastFiredAt: occurrence,
         queueOnePending: true,
         updatedAt: now,
         ...(row.queueOnePending ? {} : { queuedFireAt: now }),
@@ -387,7 +406,7 @@ async function decideAndStage(
     .update(runSchedules)
     .set({
       lastFireOutcome: decision.outcome,
-      lastFiredAt: now,
+      lastFiredAt: occurrence,
       updatedAt: now,
       ...(clearsFlag ? { queueOnePending: false, queuedFireAt: null } : {}),
       ...advancedFireAt,
@@ -415,26 +434,50 @@ async function writeFinalOutcome(
     queueOnePending?: boolean;
     queuedFireAt?: Date | null;
   },
-): Promise<void> {
-  // last_fired_at is the fencing token: a reclaim past the attempt timeout
-  // re-stamps it, so a launch that outlived its lease misses the CAS instead
-  // of cross-attributing its result to the newer attempt's marker.
-  const rows = await database
-    .update(runSchedules)
-    .set({ ...fields, updatedAt: new Date() })
-    .where(
-      and(
-        eq(runSchedules.id, scheduleId),
-        eq(runSchedules.lastFireOutcome, "dispatching"),
-        eq(runSchedules.lastFiredAt, stagedAt),
-        eq(runSchedules.updatedAt, leaseAt),
-      ),
-    )
-    .returning({ id: runSchedules.id });
+  failure?: { code: string; reason?: string },
+): Promise<"pending" | void> {
+  return database.transaction(async (tx) => {
+    if (failure) {
+      await tx.execute(
+        sql`SELECT id FROM run_schedules WHERE id=${scheduleId} FOR UPDATE`,
+      );
+      const key = runScheduleTaskLaunchKey(scheduleId, stagedAt);
+      const active =
+        await tx.execute(sql`SELECT id FROM task_launch_intents WHERE principal_kind='system' AND principal_id=${"run_schedule:" + key}
+        AND operation='launch' AND request_key=${key} AND (state IN ('queued','preparing','run_bound') OR (state='settled' AND run_id IS NOT NULL))`);
 
-  if (rows.length === 0) {
-    log.warn({ scheduleId }, "stale dispatch result dropped");
-  }
+      if (active.rows.length) return "pending" as const;
+    }
+    // Reclaims preserve the native occurrence and advance its lease.
+    const rows = await tx
+      .update(runSchedules)
+      .set({ ...fields, updatedAt: new Date() })
+      .where(
+        and(
+          eq(runSchedules.id, scheduleId),
+          eq(runSchedules.lastFireOutcome, "dispatching"),
+          eq(runSchedules.lastFiredAt, stagedAt),
+          eq(runSchedules.updatedAt, leaseAt),
+        ),
+      )
+      .returning({ id: runSchedules.id });
+
+    if (rows.length === 0) {
+      log.warn({ scheduleId }, "stale dispatch result dropped");
+
+      return;
+    }
+    if (fields.lastFireOutcome !== "dispatching")
+      await settleScheduleAttempt(
+        tx,
+        scheduleId,
+        stagedAt,
+        fields.lastFireOutcome,
+        fields.lastRunId,
+        failure?.code,
+        failure?.reason,
+      );
+  });
 }
 
 async function hasAcceptedScheduleFire(
@@ -478,13 +521,16 @@ async function executeAcceptedScheduleLaunch(
   await dispatchTaskLaunchIntent(database, receipt.intentId);
   receipt =
     (await findServerTaskLaunch(database, scope.snapshot, key)) ?? receipt;
+  if (
+    ["held", "failed", "cancelled"].includes(receipt.state) ||
+    (receipt.state === "settled" && !receipt.runId)
+  )
+    throw new MaisterError(
+      "PRECONDITION",
+      "Scheduled launch requires attention",
+      { details: { reason: receipt.reason ?? "launch_state_changed" } },
+    );
   if (!receipt.runId) {
-    if (["held", "failed", "cancelled", "settled"].includes(receipt.state))
-      throw new MaisterError(
-        "PRECONDITION",
-        "Scheduled launch requires attention",
-        { details: { reason: receipt.reason ?? "launch_state_changed" } },
-      );
     await writeFinalOutcome(
       database,
       intent.scheduleId,
@@ -553,7 +599,10 @@ async function executeLaunch(
   } catch (err) {
     const code = isMaisterError(err) ? err.code : "ERROR";
     const message = err instanceof Error ? err.message : String(err);
-    const bounded = `${code}: ${message}`.slice(0, 500);
+    const reason = scheduleLaunchReason(
+      isMaisterError(err) ? err.details?.reason : undefined,
+    );
+    const bounded = `${code}: ${reason ?? message}`.slice(0, 500);
     const incompatibility = getFlowManifestIncompatibility(err);
     const outcome: TriggerResult["outcome"] = incompatibility
       ? "incompatible_disabled"
@@ -567,7 +616,7 @@ async function executeLaunch(
       },
       "schedule launch failed",
     );
-    await writeFinalOutcome(
+    const settlement = await writeFinalOutcome(
       database,
       intent.scheduleId,
       intent.stagedAt,
@@ -584,9 +633,12 @@ async function executeLaunch(
             }
           : {}),
       },
+      { code, reason },
     );
 
-    return { outcome, errorCode: code };
+    if (settlement === "pending") return { outcome: "dispatching" };
+
+    return { outcome, errorCode: code, ...(reason && { reason }) };
   }
 }
 
@@ -635,44 +687,97 @@ export async function dispatchDueSchedules(
     }
 
     for (const row of claimed) {
-      if (
-        !opts.launch &&
-        row.lastFireOutcome === "dispatching" &&
-        row.lastFiredAt
-      ) {
-        const prior = await hasAcceptedScheduleFire(
-          tx,
-          row.id,
-          row.lastFiredAt,
-        );
+      if (row.lastFireOutcome === "dispatching" && row.lastFiredAt) {
+        const key = runScheduleTaskLaunchKey(row.id, row.lastFiredAt);
+        const [attempt] = await tx
+          .select()
+          .from(schema.runScheduleAttempts)
+          .where(
+            and(
+              eq(schema.runScheduleAttempts.originalScheduleId, row.id),
+              eq(schema.runScheduleAttempts.occurrenceStamp, key),
+            ),
+          );
 
-        if (prior) {
+        if (
+          attempt &&
+          (attempt.scheduleRevision !== row.revision ||
+            (!row.enabled && attempt.triggerKind !== "manual"))
+        ) {
+          await settleScheduleAttempt(
+            tx,
+            row.id,
+            row.lastFiredAt,
+            "launch_failed",
+            null,
+            "CONFLICT",
+            "launch_source_changed",
+          );
           await tx
             .update(runSchedules)
-            .set({ updatedAt: now })
+            .set({
+              lastFireOutcome: "launch_failed",
+              lastFireError: "CONFLICT: launch_source_changed",
+              lastRunId: null,
+              updatedAt: now,
+            })
             .where(eq(runSchedules.id, row.id));
-          intents.push({
-            scheduleId: row.id,
-            taskId: row.taskId,
-            runnerId: row.runnerId,
-            stagedAt: row.lastFiredAt,
-            leaseAt: now,
-          });
+          summary.launchFailed++;
           continue;
         }
+        if (!attempt)
+          await recordScheduleAttempt(
+            tx,
+            row,
+            row.lastFiredAt,
+            "dispatching",
+            "cron",
+          );
+        await tx
+          .update(runSchedules)
+          .set({ updatedAt: now })
+          .where(eq(runSchedules.id, row.id));
+        intents.push({
+          scheduleId: row.id,
+          taskId: row.taskId,
+          runnerId: row.runnerId,
+          stagedAt: row.lastFiredAt,
+          leaseAt: now,
+        });
+        continue;
       }
-      const staged = await decideAndStage(tx, row, now, {
+      const stamp = nextStamp(row, now);
+      const staged = await decideAndStage(tx, row, stamp, {
         advance: true,
         reservedSlots: intents.length,
       });
 
+      const queued = row.queueOnePending && row.queuedFireAt;
+      const occurrence = queued || stamp;
+      const outcome = staged.kind === "intent" ? "dispatching" : staged.outcome;
+
+      if (queued) {
+        const key = runScheduleTaskLaunchKey(row.id, occurrence);
+        const pending = await tx.execute(
+          sql`SELECT id FROM run_schedule_attempts WHERE original_schedule_id=${row.id} AND occurrence_stamp=${key} AND outcome='catchup_queued'`,
+        );
+        const state =
+          outcome === "dispatching" || outcome === "skipped_target_terminal"
+            ? outcome
+            : "catchup_queued";
+
+        if (!pending.rows.length)
+          await recordScheduleAttempt(tx, row, occurrence, state, "cron");
+        else if (state !== "catchup_queued")
+          await settleScheduleAttempt(tx, row.id, occurrence, state, null);
+      } else await recordScheduleAttempt(tx, row, stamp, outcome, "cron");
       if (staged.kind === "intent") {
         intents.push({
           scheduleId: row.id,
           taskId: row.taskId,
           runnerId: row.runnerId,
-          stagedAt: now,
-          leaseAt: now,
+          stagedAt: occurrence,
+          leaseAt: stamp,
         });
       } else {
         switch (staged.outcome) {
@@ -735,94 +840,137 @@ export async function dispatchDueSchedules(
   return summary;
 }
 
-export async function dispatchScheduleNow(
-  scheduleId: string,
-  opts: {
-    actorUserId: string | null;
-    now?: Date;
-    launch?: ScheduleLaunchFn;
-  },
-): Promise<TriggerResult> {
-  const now = opts.now ?? new Date();
-  const launch = opts.launch;
-  const database = db();
+function nextStamp(row: ClaimedScheduleRow, now: Date) {
+  return new Date(
+    Math.max(now.getTime(), (row.lastFiredAt?.getTime() ?? -1) + 1),
+  );
+}
 
-  let intent: LaunchIntent | null = null;
-  let finalOutcome: TriggerResult | null = null;
+type ManualFire = {
+  scheduleId: string;
+  projectId?: string;
+  expectedRevision?: number;
+  operationId?: string;
+  now: Date;
+};
+export async function stageManualFire(tx: DbHandle, input: ManualFire) {
+  const { scheduleId, now } = input;
+  const result =
+    await tx.execute(sql`SELECT ${CLAIM_COLUMNS} FROM run_schedules rs JOIN projects p ON p.id=rs.project_id
+      WHERE rs.id=${scheduleId} AND p.archived_at IS NULL
+        ${input.projectId ? sql`AND rs.project_id=${input.projectId}` : sql``}
+      FOR UPDATE OF rs SKIP LOCKED`);
+  const raw = rowsOf<ClaimedScheduleRow>(result)[0];
 
-  await database.transaction(async (tx) => {
-    const result = await tx.execute(sql`
-      SELECT ${CLAIM_COLUMNS}
-      FROM run_schedules rs
-      WHERE rs.id = ${scheduleId}
-      FOR UPDATE SKIP LOCKED
-    `);
-    const rawRow = rowsOf<ClaimedScheduleRow>(result)[0];
-    const row = rawRow ? mapClaimedRow(rawRow) : undefined;
+  if (!raw) throw new MaisterError("CONFLICT", "Schedule unavailable or busy");
+  const row = mapClaimedRow(raw);
 
-    if (!row) {
-      throw new MaisterError(
-        "CONFLICT",
-        `schedule dispatch in progress: ${scheduleId}`,
+  assertScheduleRevision(row, input.expectedRevision);
+  if (row.queueOnePending && row.queuedFireAt)
+    throw new MaisterError("CONFLICT", "Catch-up already queued", {
+      details: {
+        reason: "schedule_dispatching",
+        occurrence: runScheduleTaskLaunchKey(row.id, row.queuedFireAt),
+      },
+    });
+  if (row.lastFireOutcome === "dispatching" && row.lastFiredAt) {
+    const stamp = runScheduleTaskLaunchKey(scheduleId, row.lastFiredAt);
+    const {
+      rows: [attempt],
+    } = await tx.execute<{ id: string }>(
+      sql`SELECT id FROM run_schedule_attempts WHERE original_schedule_id=${scheduleId} AND occurrence_stamp=${stamp}`,
+    );
+
+    // A new API key cannot adopt an earlier trigger. Recovery retains its original stamp.
+    if (
+      !input.operationId &&
+      (await hasAcceptedScheduleFire(tx, scheduleId, row.lastFiredAt))
+    )
+      return {
+        attemptId: attempt?.id,
+        final: { outcome: "dispatching" as const },
+      };
+    if (
+      input.operationId ||
+      (attempt && row.updatedAt > freshDispatchCutoff(now)) ||
+      (!attempt &&
+        row.lastFiredAt > freshDispatchCutoff(now) &&
+        !(await hasAcceptedScheduleFire(tx, scheduleId, row.lastFiredAt)))
+    )
+      throw new MaisterError("CONFLICT", "Schedule dispatch in progress", {
+        details: { reason: "schedule_dispatching", occurrence: stamp },
+      });
+    if (!attempt)
+      await recordScheduleAttempt(
+        tx,
+        row,
+        row.lastFiredAt,
+        "dispatching",
+        "manual",
       );
-    }
+    await tx
+      .update(runSchedules)
+      .set({ updatedAt: now })
+      .where(eq(runSchedules.id, scheduleId));
 
-    const timeoutMs = schedulerAttemptTimeoutSeconds() * 1_000;
-    let freshDispatching =
-      row.lastFireOutcome === "dispatching" &&
-      row.lastFiredAt !== null &&
-      now.getTime() -
-        (opts.launch ? row.lastFiredAt : row.updatedAt).getTime() <
-        timeoutMs;
-
-    if (freshDispatching && !opts.launch && row.lastFiredAt) {
-      const prior = await hasAcceptedScheduleFire(tx, row.id, row.lastFiredAt);
-
-      if (prior) {
-        intent = {
-          scheduleId: row.id,
-          taskId: row.taskId,
-          runnerId: row.runnerId,
-          stagedAt: row.lastFiredAt,
-          leaseAt: row.updatedAt,
-        };
-
-        return;
-      }
-      freshDispatching = now.getTime() - row.lastFiredAt.getTime() < timeoutMs;
-    }
-    if (freshDispatching) {
-      throw new MaisterError(
-        "CONFLICT",
-        `schedule dispatch in progress: ${scheduleId}`,
-      );
-    }
-
-    const staged = await decideAndStage(tx, row, now, { advance: false });
-
-    if (staged.kind === "intent") {
-      intent = {
-        scheduleId: row.id,
+    return {
+      attemptId: attempt?.id,
+      intent: {
+        scheduleId,
         taskId: row.taskId,
         runnerId: row.runnerId,
-        stagedAt: now,
+        stagedAt: row.lastFiredAt,
         leaseAt: now,
-      };
-    } else {
-      finalOutcome = { outcome: staged.outcome };
-      log.info(
-        { scheduleId, outcome: staged.outcome, actorUserId: opts.actorUserId },
-        "schedule trigger decision",
-      );
-    }
-  });
+      },
+    };
+  }
+  const stamp = nextStamp(row, now);
+  const staged = await decideAndStage(tx, row, stamp, { advance: false });
+  const attemptId = await recordScheduleAttempt(
+    tx,
+    row,
+    stamp,
+    staged.kind === "intent" ? "dispatching" : staged.outcome,
+    "manual",
+    input.operationId,
+  );
 
-  if (finalOutcome) return finalOutcome;
+  if (staged.kind === "final")
+    return { attemptId, final: { outcome: staged.outcome } };
 
+  return {
+    attemptId,
+    intent: {
+      scheduleId,
+      taskId: row.taskId,
+      runnerId: row.runnerId,
+      stagedAt: stamp,
+      leaseAt: stamp,
+    },
+  };
+}
+
+export async function dispatchStagedFire(
+  database: DbHandle,
+  intent: LaunchIntent,
+) {
+  return executeLaunch(database, intent, undefined, null);
+}
+
+export async function dispatchScheduleNow(
+  scheduleId: string,
+  opts: { actorUserId: string | null; now?: Date; launch?: ScheduleLaunchFn },
+): Promise<TriggerResult> {
+  const database = db();
+  const staged = await database.transaction((tx) =>
+    stageManualFire(tx, { scheduleId, now: opts.now ?? new Date() }),
+  );
+
+  if (staged.final) return staged.final;
   const result = await executeLaunch(
     database,
-    intent!,
-    launch,
+    staged.intent,
+    opts.launch,
     opts.actorUserId,
   );
 

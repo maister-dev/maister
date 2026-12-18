@@ -352,6 +352,8 @@ it.each([
     executionHosts: hosts,
   };
   mediaFixtureDb = db;
+  let continuation: ReturnType<typeof startFlowContinuationWorker> | undefined;
+  const runner = await import("@/lib/flows/runner");
   try {
     await runFlow(seeded.runId, options);
     const [question] = await db
@@ -421,6 +423,10 @@ it.each([
       });
       expect(changed.capabilities.structuredAskFileRunners).toEqual(["codex:gpt-5-codex"]);
     }
+    // Simulate process loss between committed delivery and the in-process wake.
+    const missedWake = downgrade
+      ? null
+      : vi.spyOn(runner, "runFlow").mockResolvedValueOnce();
     const receipt = await respondToHitl(
       {
         runId: seeded.runId,
@@ -483,6 +489,18 @@ it.each([
 
       return;
     }
+    expect(missedWake).toHaveBeenCalledOnce();
+    missedWake?.mockRestore();
+    const { issueUserAccessToken } = await import("@/lib/tokens/issue");
+    const { verifyToken } = await import("@/lib/tokens/verify");
+    const { readHitlAnswer } = await import("@/lib/services/read-hitl-answer");
+    const token = await issueUserAccessToken({
+      ownerUserId: reviewer.id, name: "IT-EXTH-03 delivery", scopes: ["hitl:read"],
+    }, db);
+    const actor = await verifyToken(token.secret, db);
+    if (actor.ownerUserId !== reviewer.id) throw new Error("Wrong delivery receipt viewer");
+    const status = () => readHitlAnswer(db, { ...actor, ownerUserId: reviewer.id }, seeded.projectId, seeded.runId, question.id);
+    expect(await status()).toMatchObject({ delivery: "delivered", fileDelivery: "pending" });
     const { readProjectRunHumanDecisions } =
       await import("@/lib/runs/human-decisions");
     const readDecision = async () =>
@@ -496,6 +514,7 @@ it.each([
       pendingDelivery: true,
       packageAnswerDelivery: "pending",
     });
+    continuation = startFlowContinuationWorker(options);
     await expect
       .poll(
         async () => {
@@ -518,6 +537,9 @@ it.each([
         ),
       );
     expect(formAttempt.vars).toEqual({ ...response, additionalNote });
+    const closed = await status();
+    expect(closed).toMatchObject({ delivery: "delivered", fileDelivery: "delivered", retryAllowed: false });
+    expect(JSON.stringify(closed)).not.toContain(sealed.attachmentId);
     expect(await readDecision()).toMatchObject({
       pendingDelivery: false,
       packageAnswerDelivery: "delivered",
@@ -568,6 +590,8 @@ it.each([
       packageAnswerDelivery: "delivered",
     });
   } finally {
+    await continuation?.stop();
+    vi.restoreAllMocks();
     mediaFixtureDb = undefined;
     if (downgrade) await localHost({ db, transport: hosts.transport, force: true });
   }

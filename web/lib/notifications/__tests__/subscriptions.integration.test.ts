@@ -12,10 +12,11 @@
  * `webhook_subscriptions` (asserted below).
  */
 
+import type { Db } from "@/lib/execution-host/db";
+
 import { randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
@@ -38,7 +39,7 @@ import {
 const schema = fullSchema as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: Db;
 
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
@@ -503,11 +504,20 @@ describe("IT-NTF-16 enabling webhook creates the target AND the intent", () => {
     );
   });
 
-  it("keeps ONE target per owner, updated in place", async () => {
+  it("IT-EXSG-03 keeps new personal targets independent of specialist destinations", async () => {
     const owner = await seedUser();
 
-    await enableWebhookForOwner(owner, input(), db);
-    const first = await targets(owner);
+    const specialist = randomUUID();
+
+    await db.insert(fullSchema.webhookSubscriptions).values({
+      id: specialist,
+      ownerUserId: owner,
+      name: "Assignment endpoint",
+      url: "https://hooks.example.com/assignment",
+      eventTypes: ["assignment.result_available"],
+      signingSecretRef: "env:ASSIGNMENT_ONLY",
+    });
+    const original = await enableWebhookForOwner(owner, input(), db);
 
     await enableWebhookForOwner(
       owner,
@@ -520,11 +530,35 @@ describe("IT-NTF-16 enabling webhook creates the target AND the intent", () => {
     );
     const second = await targets(owner);
 
-    expect(second).toHaveLength(1);
-    // The same row: its append-only delivery ledger survives a settings change.
-    expect(second[0].id).toBe(first[0].id);
-    expect(second[0].url).toBe("https://hooks.example.com/moved");
-    expect(second[0].event_types).toEqual(["attention.digest"]);
+    expect(second).toHaveLength(3);
+    expect(second).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: specialist,
+          url: "https://hooks.example.com/assignment",
+          event_types: ["assignment.result_available"],
+        }),
+        expect.objectContaining({ url: target.url }),
+        expect.objectContaining({
+          url: "https://hooks.example.com/moved",
+          event_types: ["attention.digest"],
+        }),
+      ]),
+    );
+    expect(await listNotificationSubscriptions(owner, db)).toHaveLength(2);
+    await upsertNotificationSubscription(
+      owner,
+      { transport: "web_push", eventTypes: ["attention.digest"] },
+      db,
+    );
+    await expect(
+      updateNotificationSubscription(
+        owner,
+        original.id,
+        { transport: "web_push", eventTypes: ["attention.digest"] },
+        db,
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
   it("refuses the transport without a destination rather than accepting it", () => {

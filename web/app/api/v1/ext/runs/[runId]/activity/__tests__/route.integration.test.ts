@@ -43,6 +43,13 @@ vi.mock("@/lib/tokens/audit", async (importOriginal) => {
   };
 });
 
+// Importing the real verifier loads admission and the ext handler recursively
+// before this isolated serializer fixture can bind its token actor.
+vi.mock("@/lib/tokens/verify", () => ({
+  verifyToken: routeMocks.verifyToken,
+  actorUserIdForToken: (actor: { ownerUserId: string | null }) =>
+    actor.ownerUserId,
+}));
 vi.mock("@/lib/authz", () => ({
   requireProjectActionForUser: vi.fn(async () => {}),
 }));

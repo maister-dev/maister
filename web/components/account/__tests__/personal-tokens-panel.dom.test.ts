@@ -113,6 +113,34 @@ describe("PersonalTokensPanel — editing must not expose Revoke", () => {
 });
 
 describe("PersonalTokensPanel — the scope picker is the whole vocabulary", () => {
+  it("UT-EDGE-EXTI-07 clears the final base grant without silently enabling full access", async () => {
+    const host = render([]);
+
+    await act(async () => host.querySelector("button")!.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const checkbox = (key: string) =>
+      [...dialog.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes(key))!
+        .querySelector("input")!;
+    const button = dialog.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+
+    expect(checkbox("scopeLabels.all").checked).toBe(false);
+    expect(checkbox("scopeLabels.hitlRead").checked).toBe(true);
+    expect(checkbox("scopeLabels.hitlInboxRead").checked).toBe(true);
+    await act(async () => checkbox("create.humanHitl").click());
+    for (const key of ["scopeLabels.hitlRead", "scopeLabels.hitlInboxRead"])
+      await act(async () => checkbox(key).click());
+    expect(button.disabled).toBe(true);
+    expect(checkbox("scopeLabels.all").checked).toBe(false);
+    expect(dialog.querySelector('[aria-live="polite"]')?.textContent).toContain(
+      "scopesRequired",
+    );
+    await act(async () => checkbox("scopeLabels.spacesReleaseObserve").click());
+    expect(button.disabled).toBe(false);
+  });
+
   it("offers the grants ADR-168 exists to add after issuance", () => {
     const host = render([activeToken()]);
     const edit = byLabel(host, "account.personalTokens.actions.edit");
@@ -128,7 +156,8 @@ describe("PersonalTokensPanel — the scope picker is the whole vocabulary", () 
     for (const key of [
       "scopeLabels.flowsRead",
       "scopeLabels.runnersRead",
-      "scopeLabels.gatesReport",
+      "scopeLabels.schedulesRead",
+      "scopeLabels.spacesReleaseObserve",
       "scopeLabels.memoryRead",
     ]) {
       expect(labels.some((l) => l.includes(key))).toBe(true);
@@ -183,7 +212,7 @@ describe("PersonalTokensPanel — the scope picker is the whole vocabulary", () 
       );
       expect(JSON.parse(String(options.body))).toMatchObject({
         scopes: grants.map(([, scope]) => scope),
-        humanHitl: false,
+        ...(trigger === create ? { humanHitl: false } : {}),
       });
       await act(async () => {
         dialog.dispatchEvent(
@@ -258,7 +287,7 @@ it("submits the local expiry as an ISO timestamp and announces a failed creation
     expect.objectContaining({
       method: "POST",
       body: JSON.stringify({
-        scopes: ["hitl:inbox:read"],
+        scopes: ["hitl:inbox:read", "hitl:read"],
         humanHitl: false,
         expiresAt: new Date(value).toISOString(),
       }),

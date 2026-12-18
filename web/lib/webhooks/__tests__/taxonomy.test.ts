@@ -71,9 +71,18 @@ describe("WEBHOOK_API_VERSION", () => {
 });
 
 describe("WEBHOOK_EVENT_TYPES", () => {
-  it("has exactly the 23 listed types in order", () => {
-    expect(WEBHOOK_EVENT_TYPES).toHaveLength(23);
-    expect([...WEBHOOK_EVENT_TYPES]).toEqual([...EXPECTED_TYPES]);
+  it("keeps the eight pointer types separate from the 23 envelope types", () => {
+    expect([...WEBHOOK_EVENT_TYPES]).toEqual([
+      "task.changed",
+      "comment.created",
+      "clarification.changed",
+      "hitl.delivery_changed",
+      "schedule.changed",
+      "launch.changed",
+      "result.changed",
+      "initiative.hold_changed",
+      ...EXPECTED_TYPES,
+    ]);
   });
 
   it("contains no duplicates", () => {

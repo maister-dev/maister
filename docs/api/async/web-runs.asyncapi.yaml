@@ -79,6 +79,33 @@ channels:
           - $ref: "#/components/messages/ScratchLaunchResult"
           - $ref: "#/components/messages/ScratchLaunchError"
 
+  /api/v1/ext/projects/{slug}/scratch-runs/{runId}/stream:
+    x-maister-designed: false
+    x-required-scope: scratch:read
+    description: |
+      Personal bearer only. Verify the current source before every frame.
+      Resume exclusively after Last-Event-ID, bound to viewer, filter and
+      scope. Reconcile by stable event ID. On reset fetch a new authorized
+      snapshot. Close on access loss without reporting hidden activity.
+      Read the latest authorized state on a changed pointer. Changes can
+      coalesce. Expired or mismatched cursors return 409 before streaming.
+      A connected stream closes when its last cursor expires.
+    parameters:
+      slug: { schema: { type: string, minLength: 1, maxLength: 256 } }
+      runId: { schema: { type: string, minLength: 1, maxLength: 256 } }
+    bindings: { http: { type: response, method: GET } }
+    subscribe:
+      operationId: externalScratchPointers
+      message:
+        name: ExternalScratchPointer
+        payload:
+          type: object
+          additionalProperties: false
+          required: [type, cursor, eventId]
+          properties:
+            type: { type: string, enum: [changed, reset] }
+            cursor: { type: string, minLength: 1, maxLength: 2048 }
+            eventId: { type: string, minLength: 1, maxLength: 256 }
   /api/runs/{runId}/stream:
     parameters:
       runId:

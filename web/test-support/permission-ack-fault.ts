@@ -11,15 +11,26 @@ type ResponderProcess = Readonly<{
   output: () => string;
 }>;
 
-/** Kill the real responder after host input delivery but before its manager
- * acknowledgement transaction commits. The connection owns the fault barrier.
- */
-export async function interruptPermissionInputAcknowledgement(input: {
+type Interruption = {
   database: StartedPostgresTestDb;
   hitlRequestId: string;
   startResponder: () => ResponderProcess;
-}): Promise<void> {
-  const { database, hitlRequestId, startResponder } = input;
+};
+
+/** Stop the real responder after acceptance, before the input reaches the wire. */
+export function interruptPermissionDispatch(input: Interruption): Promise<void> {
+  return interruptResponder(input, "execution_commands",
+    `NEW.state = 'delivering' AND NEW.id = (SELECT delivery_command_id FROM hitl_requests WHERE id = '${input.hitlRequestId}')`);
+}
+
+/** Stop the real responder after host input delivery, before the manager ACK commits. */
+export function interruptPermissionInputAcknowledgement(input: Interruption): Promise<void> {
+  return interruptResponder(input, "hitl_requests",
+    `NEW.id = '${input.hitlRequestId}' AND NEW.responded_at IS NOT NULL`);
+}
+
+async function interruptResponder(input: Interruption, table: string, condition: string): Promise<void> {
+  const { database, startResponder } = input;
   let responder: ResponderProcess | undefined;
   const lockKey = Math.floor(Math.random() * 2_000_000_000) + 1;
   const trigger = `permission_ack_${randomUUID().replaceAll("-", "")}`;
@@ -28,10 +39,10 @@ export async function interruptPermissionInputAcknowledgement(input: {
   try {
     await lock.query("SELECT pg_advisory_lock(260912, $1)", [lockKey]);
     await database.pool.query(
-      `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = '${hitlRequestId}' AND NEW.responded_at IS NOT NULL THEN PERFORM pg_advisory_xact_lock(260912, ${lockKey}); END IF; RETURN NEW; END $$`,
+      `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF ${condition} THEN PERFORM pg_advisory_xact_lock(260912, ${lockKey}); END IF; RETURN NEW; END $$`,
     );
     await database.pool.query(
-      `CREATE TRIGGER ${trigger} BEFORE UPDATE ON hitl_requests FOR EACH ROW EXECUTE FUNCTION ${trigger}()`,
+      `CREATE TRIGGER ${trigger} BEFORE UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION ${trigger}()`,
     );
     responder = startResponder();
     await expect
@@ -58,7 +69,7 @@ export async function interruptPermissionInputAcknowledgement(input: {
     await lock.query("SELECT pg_advisory_unlock_all()");
     lock.release();
     await database.pool.query(
-      `DROP TRIGGER IF EXISTS ${trigger} ON hitl_requests`,
+      `DROP TRIGGER IF EXISTS ${trigger} ON ${table}`,
     );
     await database.pool.query(`DROP FUNCTION IF EXISTS ${trigger}()`);
   }

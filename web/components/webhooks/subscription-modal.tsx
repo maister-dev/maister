@@ -11,7 +11,7 @@ import { SelectField } from "@/components/ui/select-field";
 import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
 import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
-import { WEBHOOK_EVENT_TYPES } from "@/lib/webhooks/taxonomy";
+import { WEBHOOK_EVENT_TYPES, isReferenceEvent } from "@/lib/webhooks/taxonomy";
 
 export type WebhookMethod = "POST" | "PUT";
 
@@ -19,7 +19,10 @@ const METHODS: readonly WebhookMethod[] = ["POST", "PUT"];
 
 // All selectable event-type options for the multiselect: the canonical taxonomy
 // plus the "*" wildcard (every event). NO secret value is ever part of this set.
-const EVENT_TYPE_OPTIONS: readonly string[] = ["*", ...WEBHOOK_EVENT_TYPES];
+const EVENT_TYPE_OPTIONS: readonly string[] = [
+  "*",
+  ...WEBHOOK_EVENT_TYPES.filter((type) => !isReferenceEvent(type)),
+];
 
 // The modal's view of one subscription. There is intentionally NO raw secret
 // value field here — only `env:NAME` REFERENCE strings — so a plaintext secret

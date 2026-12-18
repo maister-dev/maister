@@ -15,7 +15,7 @@ import { taskLaunchBodySchema } from "@/lib/tasks/launch-schema";
 import {
   publicStructuredAskAnswers,
   structuredAskDeclaration,
-  structuredAskSchema,
+  versionedStructuredAskSchema,
 } from "@/lib/structured-ask";
 
 export type HitlAnswerView = {
@@ -61,7 +61,7 @@ export function projectStoredStructuredAskDisplay(
   schema: unknown,
   response: unknown,
 ): { answers: Record<string, unknown> } | undefined {
-  const form = structuredAskSchema.safeParse(structuredAskDeclaration(schema));
+  const form = versionedStructuredAskSchema.safeParse(structuredAskDeclaration(schema));
 
   return form.success
     ? publicStructuredAskAnswers(form.data, response)?.response
@@ -76,7 +76,8 @@ function replayableHitlAnswer(input: {
   confidence?: number | null;
   schema?: unknown;
 }): HitlAnswerView {
-  if (input.respondedAt !== null || !input.responseIsNotNull) {
+  if (input.respondedAt !== null) return { answerState: "closed", storedResponse: null };
+  if (!input.responseIsNotNull) {
     return { answerState: "open", storedResponse: null };
   }
 
@@ -130,13 +131,14 @@ function replayableHitlAnswer(input: {
   if (containsPrivateKey(input.response)) {
     return { answerState: "answer_stored", storedResponse: null };
   }
-  const form = structuredAskSchema.safeParse(
+  const form = versionedStructuredAskSchema.safeParse(
     structuredAskDeclaration(input.schema),
   );
 
   if (
-    form.success &&
-    publicStructuredAskAnswers(form.data, input.response)?.hasHiddenValues
+    (form.success && publicStructuredAskAnswers(form.data, input.response)?.hasHiddenValues !== false) ||
+    (!form.success && (structuredAskDeclaration(input.schema) !== undefined ||
+      (typeof input.response === "object" && input.response !== null && "answers" in input.response)))
   )
     return { answerState: "answer_stored", storedResponse: null };
 

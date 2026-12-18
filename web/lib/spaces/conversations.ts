@@ -2460,6 +2460,7 @@ export async function previewSpaceDiscussionBind(
   actor: SessionUser,
   discussionId: string,
   input: SpaceDiscussionBindPreviewBody,
+  tokenId?: string,
 ): Promise<SpaceDiscussionBindPreviewDTO> {
   return runDiscussionTx(db, async (tx) => {
     await assertActiveSpaceActorInTx(tx, actor.id);
@@ -2500,7 +2501,14 @@ export async function previewSpaceDiscussionBind(
     const now = new Date();
     const expiresAt = new Date(now.getTime() + BIND_PREVIEW_TTL_MS);
     const previewToken = randomBytes(32).toString("base64url");
-    const tokenDigest = sha256(previewToken);
+    const tokenDigest = tokenId
+      ? contentDigest([
+          "external-bind/v1",
+          tokenId,
+          discussion.contextEpoch,
+          previewToken,
+        ])
+      : sha256(previewToken);
 
     await tx.insert(spaceDiscussionBindPreviews).values({
       discussionId: discussion.id,
@@ -2535,12 +2543,26 @@ export async function confirmSpaceDiscussionBind(
   discussionId: string,
   idempotencyKey: string,
   input: SpaceDiscussionBindConfirmBody,
+  tokenId?: string,
 ): Promise<SpaceDiscussionBindReceiptDTO> {
   if (!spaceUuidSchema.safeParse(discussionId).success) {
     throw discussionNotFound();
   }
 
-  const tokenDigest = sha256(input.previewToken);
+  const [basis] = tokenId
+    ? await db
+        .select({ epoch: spaceDiscussions.contextEpoch })
+        .from(spaceDiscussions)
+        .where(eq(spaceDiscussions.id, discussionId))
+    : [];
+  const tokenDigest = tokenId
+    ? contentDigest([
+        "external-bind/v1",
+        tokenId,
+        basis?.epoch,
+        input.previewToken,
+      ])
+    : sha256(input.previewToken);
   const requestDigest = contentDigest({
     discussionId,
     tokenDigest,
@@ -2659,6 +2681,7 @@ export async function confirmSpaceDiscussionBind(
 
     if (
       !preview ||
+      (tokenId && basis?.epoch !== discussion.contextEpoch) ||
       preview.discussionId !== discussion.id ||
       preview.actorUserId !== actor.id ||
       preview.consumedAt !== null ||
@@ -3076,6 +3099,7 @@ export async function appendSpaceDiscussionMessage(
   input: SpaceDiscussionMessageCreateBody,
   opts: {
     onTurnQueued?: (turnId: string) => void;
+    expectedContextEpoch?: number;
     spaceAsk?: SpaceAskSubmission;
     attachments?: readonly ValidatedDialogueImage[];
     attachmentDigest?: string | null;
@@ -3187,6 +3211,18 @@ export async function appendSpaceDiscussionMessage(
         forUpdate: true,
       });
 
+    if (
+      opts.expectedContextEpoch !== undefined &&
+      discussion.contextEpoch !== opts.expectedContextEpoch
+    )
+      throw new MaisterError("CONFLICT", "Discussion context changed", {
+        details: { reason: "scope_generation_mismatch" },
+      });
+    if (
+      opts.expectedContextEpoch !== undefined &&
+      (!canSend || discussion.scopeGeneration !== input.expectedScopeGeneration)
+    )
+      throw discussionNotFound();
     if (input.clientMessageId) {
       const [existingMsg] = await tx
         .select()
@@ -3253,6 +3289,12 @@ export async function appendSpaceDiscussionMessage(
           discussion,
           existingMsg,
         );
+
+        if (
+          opts.expectedContextEpoch !== undefined &&
+          existingMessageDto.restricted
+        )
+          throw discussionNotFound();
         const replayResult: SpaceDiscussionTurnResult = {
           message: existingMessageDto,
           turn: existingTurn ? toTurnDTO(existingTurn) : null,

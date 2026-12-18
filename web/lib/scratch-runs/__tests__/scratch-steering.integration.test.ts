@@ -125,8 +125,9 @@ beforeAll(async () => {
   logDir = await mkdtemp(join(tmpdir(), "scratch-steering-"));
   adapterLog = join(logDir, "adapter-invocations.ndjson");
   supervisor = await startRealSupervisor({
-    fixtureArgs: fixtureArgs(["--steering", "--steer-echo"]),
+    // Host refreshes must advertise the same file runner throughout all four turns.
     env: { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6" },
+    fixtureArgs: fixtureArgs(["--steering", "--steer-echo"]),
   });
   proxy = await startSupervisorFaultProxy(supervisor.url);
   restoreUrl = useRealSupervisorUrl(proxy.url);
@@ -659,6 +660,84 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
     }
   }, 120_000);
 
+  it("IT-EXTI-06: a project user operator route delivers a scratch message once", async () => {
+    const { runId, done } = await launchHeld("operator message one");
+
+    await runningTurn(runId);
+    const { issueToken: issuePublicToken } = await import("@/lib/tokens/issue");
+
+    const [membership] = await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "member" })
+      .onConflictDoNothing()
+      .returning();
+
+    if (membership)
+      onTestFinished(async () => {
+        await db
+          .delete(schema.projectMembers)
+          .where(eq(schema.projectMembers.id, membership.id));
+      });
+    const token = await issuePublicToken(
+      {
+        ownerUserId: USER_ID,
+        projectId,
+        tokenKind: "user",
+        name: "scratch operator",
+        scopes: ["runs:message"],
+      },
+      db,
+    );
+    const { POST } =
+      await import("@/app/api/v1/ext/runs/[runId]/operator-message/route");
+    const request = () =>
+      new NextRequest(
+        `http://localhost/api/v1/ext/runs/${runId}/operator-message`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token.secret}`,
+            "content-type": "application/json",
+            "idempotency-key": `scratch-ask:${runId}`,
+          },
+          body: JSON.stringify({ message: "operator message two" }),
+        },
+      );
+
+    try {
+      const first = await POST(request(), {
+        params: Promise.resolve({ runId }),
+      });
+      const firstBody = await first.json();
+      const replay = await POST(request(), {
+        params: Promise.resolve({ runId }),
+      });
+
+      expect(first.status).toBe(202);
+      expect(firstBody).toMatchObject({ runId, outcome: "delivered" });
+      expect(await replay.json()).toEqual(firstBody);
+      const messages = await db
+        .select()
+        .from(schema.runMessages)
+        .where(
+          and(
+            eq(schema.runMessages.runId, runId),
+            eq(schema.runMessages.content, "operator message two"),
+          ),
+        );
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0].viaOperationId).toMatch(/^ext:[0-9a-f]{64}$/);
+      expect(first.headers.get("X-Maister-Operation-Id")).toBeTruthy();
+      expect(replay.headers.get("X-Maister-Operation-Id")).toBe(
+        first.headers.get("X-Maister-Operation-Id"),
+      );
+    } finally {
+      await releasePrompt(runId, 1);
+      await done;
+    }
+  }, 120_000);
+
   it("IT-MP-02 publishes a Scratch screenshot through its native turn grant", async () => {
     const { productScratchFacade } = await import("@/lib/product-workspace/scratch-publication-capability");
     const { scratchQuestionFacade } = await import("@/lib/scratch-runs/question-facade");
@@ -705,10 +784,19 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
       }), { params: Promise.resolve({ runId }) });
       expect([201, 202], await opened.clone().text()).toContain(opened.status);
       const accepted = await opened.json();
-      await expect.poll(async () => {
-        const response = await status(new Request(`${url}/intents/${intentKey}`, { headers }), { params: Promise.resolve({ runId, intentKey }) });
+      const readPublication = async () => {
+        const response = await status(
+          new Request(`${url}/intents/${intentKey}`, { headers }),
+          { params: Promise.resolve({ runId, intentKey }) },
+        );
+
         return { status: response.status, state: (await response.json()).state };
-      }).toEqual({ status: 200, state: "sealed" });
+      };
+
+      // A 202 acknowledges the intent before the host has sealed its bytes.
+      await expect
+        .poll(readPublication, { timeout: 10_000 })
+        .toEqual({ status: 200, state: "sealed" });
       const [attachment] = await db.select().from(schema.mediaPublications).where(eq(schema.mediaPublications.id, accepted.intentId));
       expect(attachment).toMatchObject({ state: "available", verifiedMediaType: "image/png", sha256: createHash("sha256").update(png).digest("hex") });
       const questionFacade = await scratchQuestionFacade(executionDb, client, null);
@@ -1082,6 +1170,17 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
     const [refused] = await steers(runId);
 
     expect(refused.state).toBe("failed");
+    const { operatorDelivery } = await import("@/lib/tokens/operator-delivery");
+
+    expect(
+      await operatorDelivery(
+        db as unknown as Db,
+        "scratch_message",
+        response.messageId,
+        USER_ID,
+        projectId,
+      ),
+    ).toBe("delivered");
     expect(refused.lastError).toMatchObject({
       details: { reason: "steer_no_active_turn" },
     });
@@ -1537,8 +1636,18 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       })
       .toBe("prompted");
     expect((await row(third.messageId)).delivery).toBe("queued");
-    await expect.poll(async () => (await checkpoints()).length).toBe(2);
-    const secondSnapshot = (await checkpoints())[1];
+    // The queue claim precedes prompt admission. By the time the adapter
+    // receives the second prompt, its checkpoint must already be durable.
+    await expect
+      .poll(async () => (await adapterCalls(runId, "session/prompt")).length, {
+        timeout: 45_000,
+        interval: 25,
+      })
+      .toBe(2);
+    const retained = await checkpoints();
+
+    expect(retained).toHaveLength(2);
+    const secondSnapshot = retained[1];
     expect(secondSnapshot.sourceMessageId).toBe(second.messageId);
     expect(await git(cwd, "show", secondSnapshot.checkpointCommit + ":base.txt")).toBe("working before second");
     expect(await git(cwd, "show", ":base.txt")).toBe("staged before second");
@@ -1564,14 +1673,78 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     await releasePrompt(runId, 3);
     await awaitDialog(runId, "WaitingForUser");
     const all = await checkpoints();
-    expect(all.map(ck => ck.sourceMessageId)).toEqual((await userRows(runId)).map(m => m.id));
-    const beforeThird = await readScratchCheckpointHistory(db, { runId, sourceMessageId: third.messageId });
-    expect(beforeThird.filter(entry => entry.role === "user").map(entry => entry.content)).toEqual(["message one", "message two"]);
-    expect(beforeThird.findIndex(entry => entry.content === "revised tool result"))
-      .toBeLessThan(beforeThird.findIndex(entry => entry.id === second.messageId));
-    expect(beforeThird.find(entry => entry.sequence === tool.sequence)?.content).toBe("revised tool result");
-    expect(await git(cwd, "show", all[2].checkpointCommit + ":base.txt")).toBe("working before third");
+
+    expect(all.map((ck) => ck.sourceMessageId)).toEqual(
+      (await userRows(runId)).map((m) => m.id),
+    );
+    const beforeThird = await readScratchCheckpointHistory(db, {
+      runId,
+      sourceMessageId: third.messageId,
+    });
+
+    expect(
+      beforeThird
+        .filter((entry) => entry.role === "user")
+        .map((entry) => entry.content),
+    ).toEqual(["message one", "message two"]);
+    expect(
+      beforeThird.findIndex((entry) => entry.content === "revised tool result"),
+    ).toBeLessThan(
+      beforeThird.findIndex((entry) => entry.id === second.messageId),
+    );
+    expect(
+      beforeThird.find((entry) => entry.sequence === tool.sequence)?.content,
+    ).toBe("revised tool result");
+    expect(await git(cwd, "show", all[2].checkpointCommit + ":base.txt")).toBe(
+      "working before third",
+    );
     expect(await secondHistory()).toEqual(beforeSecond);
+    // IT-EXPW-02: user C was already stored when prompt B produced its text.
+    const [membership] = await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "member" })
+      .onConflictDoNothing()
+      .returning();
+
+    if (membership)
+      onTestFinished(async () => {
+        await db
+          .delete(schema.projectMembers)
+          .where(eq(schema.projectMembers.id, membership.id));
+      });
+    const { issueUserAccessToken } = await import("@/lib/tokens/issue");
+    const token = await issueUserAccessToken(
+      { ownerUserId: USER_ID, name: "turn replay", scopes: ["scratch:read"] },
+      db,
+    );
+    const { GET: transcript } =
+      await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/messages/route");
+    const slug = `scratch-${projectId.slice(0, 8)}`;
+    const page = await transcript(
+      new NextRequest(
+        `http://localhost/api/v1/ext/projects/${slug}/scratch-runs/${runId}/messages`,
+        {
+          headers: { authorization: "Bearer " + token.secret },
+        },
+      ),
+      { params: Promise.resolve({ slug, runId }) },
+    );
+
+    expect(page.status, await page.clone().text()).toBe(200);
+    const entries = (await page.json()).items as {
+      role: string;
+      turnId?: string;
+      text: string;
+    }[];
+
+    expect(
+      entries
+        .filter(
+          (entry) =>
+            entry.role === "assistant" && entry.text?.includes(PRE_HOLD),
+        )
+        .map((entry) => entry.turnId),
+    ).toEqual(all.map((ck) => ck.sourceMessageId));
     // Prompt 1 is the launch turn; the queued messages follow oldest first.
     expect(
       (await prompts(runId))
@@ -1627,7 +1800,7 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     ).toEqual([strandedId, next.messageId]);
   }, 180_000);
 
-  it("R1-11 parks consecutive Scratch asks and IT-MQ-03 / IT-MQ-04 / IT-EDGE-MQ-01 stage, claim and authorize an exact answer file", async () => {
+  it("IT-EXTH-08 / R1-11 parks consecutive Scratch asks and IT-MQ-03 / IT-MQ-04 / IT-EDGE-MQ-01 stage, claim and authorize an exact answer file", async () => {
     const { generateToken } = await import("@/lib/tokens/secret");
     const { issueToken } = await import("@/lib/tokens/issue");
     const { POST: ask } =
@@ -1677,11 +1850,21 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
         ownerUserId: USER_ID,
         tokenKind: "user",
         name: "R1 personal responder",
-        scopes: ["hitl:respond:human"],
+        scopes: [
+          "hitl:respond:human",
+          "hitl:read",
+          "hitl:inbox:read",
+          "tasks:read",
+          "scratch:read",
+        ],
       },
       db,
     );
-    const askRound = (requestKey: string, credential = issuer.secret, media = false) =>
+    const askRound = (
+      requestKey: string,
+      credential = issuer.secret,
+      media = false,
+    ) =>
       ask(
         new NextRequest("http://localhost/api/v1/ext/scratch/human-asks", {
           method: "POST",
@@ -1705,6 +1888,10 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
                       label: "Approve?",
                       required: true,
                     },
+                    {
+                      id: "related", type: "lookup", label: "Related task", mode: "single",
+                      required: false, source: { kind: "server", catalog: "tasks" },
+                    },
                     ...(media ? [
                       { id: "correction", type: "image", label: "Correction", required: requestKey === "second" },
                       { id: "notes", type: "file", label: "Notes", required: false },
@@ -1726,6 +1913,12 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       questionId,
       state: "checkpoint_pending",
     });
+    const { GET: pendingInbox } = await import("@/app/api/v1/ext/hitl/route");
+    const beforeReady = await pendingInbox(new NextRequest("http://localhost/api/v1/ext/hitl", {
+      headers: { authorization: "Bearer " + personal.secret },
+    }));
+    expect(beforeReady.status).toBe(200);
+    expect(await beforeReady.text()).not.toContain(questionId);
     await releasePrompt(runId, 1);
     await done;
     await awaitDialog(runId, "NeedsInput");
@@ -1735,6 +1928,81 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       .where(eq(schema.hitlRequests.id, questionId));
 
     expect(opened.scratchQuestionSource?.commandId).toBe(firstPrompt.id);
+    const { GET: runQuestions } = await import("@/app/api/v1/ext/runs/[runId]/hitl/route");
+    const { GET: inbox } = await import("@/app/api/v1/ext/hitl/route");
+    const headers = { authorization: "Bearer " + personal.secret };
+    const runResponse = await runQuestions(
+      new NextRequest(`http://localhost/api/v1/ext/runs/${runId}/hitl`, { headers }),
+      { params: Promise.resolve({ runId }) },
+    );
+    expect(runResponse.status).toBe(200);
+    expect((await runResponse.json()).hitl).toContainEqual(
+      expect.objectContaining({ hitlRequestId: questionId }),
+    );
+    const { updateScratchRunVisibility } = await import("@/lib/scratch-runs/visibility-service");
+    const peer = { ...MOCK_SESSION_USER, id: randomUUID(), email: randomUUID() + "@example.test" };
+    await db.insert(schema.users).values(peer);
+    await db.insert(schema.projectMembers).values({ projectId, userId: peer.id, role: "member" });
+    const peerToken = await issueToken({
+      name: "shared peer", tokenKind: "user", projectId: null, ownerUserId: peer.id,
+      scopes: ["hitl:read", "hitl:inbox:read", "tasks:read"],
+    }, db);
+    const boundOwner = await issueToken({
+      name: "project-scoped owner", tokenKind: "user", projectId, ownerUserId: USER_ID, scopes: ["hitl:read"],
+    }, db);
+    const serviceToken = await issueToken({ name: "shared service", projectId, scopes: ["hitl:read"] }, db);
+    const { GET: options } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/lookup/[questionId]/route");
+    const lookup = (secret: string) => options(new NextRequest(
+      `http://localhost/api/v1/ext/runs/${runId}/hitl/${questionId}/lookup/related`,
+      { headers: { authorization: "Bearer " + secret } },
+    ), { params: Promise.resolve({ runId, hitlRequestId: questionId, questionId: "related" }) });
+    expect((await lookup(personal.secret)).status).toBe(200);
+    await updateScratchRunVisibility({ db, runId, viewerUserId: USER_ID, visibility: "project" });
+    try {
+      expect((await lookup(peerToken.secret)).status).toBe(404);
+      for (const token of [peerToken, serviceToken, boundOwner]) {
+        const query = (suffix: string) => runQuestions(
+          new NextRequest(`http://localhost/api/v1/ext/runs/${runId}/hitl${suffix}`, {
+            headers: { authorization: "Bearer " + token.secret },
+          }), { params: Promise.resolve({ runId }) },
+        );
+        const peerRead = await query("");
+        expect([200, 404]).toContain(peerRead.status);
+        expect(await peerRead.text()).not.toContain(questionId);
+        expect((await query("?schemaRequestId=" + questionId)).status).toBe(404);
+      }
+    } finally {
+      await updateScratchRunVisibility({ db, runId, viewerUserId: USER_ID, visibility: "private" });
+    }
+    await db.update(schema.runs).set({ status: "Failed" }).where(eq(schema.runs.id, runId));
+    expect((await lookup(personal.secret)).status).toBe(404);
+    await db.update(schema.runs).set({ status: "NeedsInput" }).where(eq(schema.runs.id, runId));
+    const page = await inbox(new NextRequest("http://localhost/api/v1/ext/hitl", { headers }));
+    expect(page.status).toBe(200);
+    expect((await page.json()).items).toContainEqual(
+      expect.objectContaining({ runId, hitlRequestId: questionId }),
+    );
+    vi.stubEnv("AUTH_SECRET", randomUUID());
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const { GET: scratchGet } =
+      await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/route");
+    const slug = `scratch-${projectId.slice(0, 8)}`;
+    const readPointer = async () =>
+      (
+        await scratchGet(
+          new NextRequest(
+            `http://localhost/api/v1/ext/projects/${slug}/scratch-runs/${runId}`,
+            { headers },
+          ),
+          { params: Promise.resolve({ slug, runId }) },
+        )
+      ).json();
+
+    expect(await readPointer()).toMatchObject({
+      hitlPath: `/api/v1/ext/runs/${runId}/hitl`,
+    });
     const pinned = await readOffPageScratchAsk(db, USER_ID, runId, []);
 
     expect(pinned).toMatchObject({
@@ -1764,6 +2032,7 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
 
     expect(first.state).toBe("accepted");
     expect(replay.state).toBe("accepted");
+    expect(await readPointer()).not.toHaveProperty("hitlPath");
     expect(await readOffPageScratchAsk(db, USER_ID, runId, [])).toBeNull();
     const [answerMessage] = await db
       .select()
@@ -1792,6 +2061,11 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       .toBe(2);
     const [assignment] = await db.select().from(schema.executionAssignments)
       .where(eq(schema.executionAssignments.id, firstPrompt.executionAssignmentId!));
+    const [host] = await db.select().from(schema.executionHosts)
+      .where(eq(schema.executionHosts.id, assignment.executionHostId));
+    expect(host.capabilities).toMatchObject({
+      structuredAskMediaVersion: 2, structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+    });
     const next = await askRound("second", issuer.secret, true);
 
     expect(next.status, await next.clone().text()).toBe(202);

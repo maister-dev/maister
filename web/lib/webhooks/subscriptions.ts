@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { isWebhookEventType } from "./taxonomy";
+import { isWebhookEventType, isReferenceEvent } from "./taxonomy";
 import { isEnvRef } from "./signing";
 import { assertAllowedDestinationUrl } from "./destination";
 
@@ -118,13 +118,28 @@ function assertSecretRef(field: string, ref: string): void {
   }
 }
 
+export function validatePersonalTarget(input: {
+  url: string;
+  signingSecretRef: string;
+}): void {
+  assertUrl(input.url);
+  const url = new URL(input.url);
+
+  if (url.username || url.password || url.hash)
+    throw new MaisterError(
+      "CONFIG",
+      "Credentials and fragments are not allowed",
+    );
+  assertSecretRef("signing_secret_ref", input.signingSecretRef);
+}
+
 function assertEventTypes(eventTypes: string[]): void {
   if (eventTypes.length === 0) {
     throw new MaisterError("CONFIG", "webhook event_types must not be empty");
   }
 
   for (const t of eventTypes) {
-    if (t !== "*" && !isWebhookEventType(t)) {
+    if (t !== "*" && (!isWebhookEventType(t) || isReferenceEvent(t))) {
       throw new MaisterError(
         "CONFIG",
         `webhook event_types entry "${t}" is not a known event type`,

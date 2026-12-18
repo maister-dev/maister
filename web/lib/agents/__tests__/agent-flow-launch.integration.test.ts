@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { Pool } from "pg";
@@ -34,6 +35,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { addWorktree } from "@/lib/worktree";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
@@ -49,6 +51,11 @@ import { createAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-author
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
 import { enrolledLaunchRunnerPreview, flowPlacement, selectInteractiveProjectHost } from "@/lib/execution-host/project-placement";
 import * as lifecycle from "@/lib/server-lifecycle";
+import { domainEvents } from "@/lib/db/schema";
+import { claimEventAgentAttempt } from "@/lib/agents/trigger-attempts";
+import { buildAgentTriggersConsumer } from "@/lib/agents/triggers";
+import { createTasklessAgentFlowCarrier } from "@/lib/agents/carrier-launch-authority";
+import { loadAgentContext } from "@/lib/agents/launch";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 
@@ -644,7 +651,129 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
     expect(ws.rows[0].target_branch).toBe("develop");
   });
 
+  it.each(["launch", "outbox", "checkout"])(
+    "IT-EXTI-02 recovers the exact stranded carrier once under concurrent delivery through %s",
+    async (mode) => {
+      await fakeExecutionHosts(testDatabase.db);
+      const eventId = 7998;
+
+      await pool.query(
+        `INSERT INTO domain_events(id,project_id,kind,payload,occurred_at)
+       OVERRIDING SYSTEM VALUE VALUES ($1,$2,'task.created','{}',now())`,
+        [eventId, projectId],
+      );
+      const scheduleId = randomUUID();
+
+      if (mode === "outbox")
+        await pool.query(
+          `INSERT INTO agent_schedules(id,project_id,agent_id,trigger_type,event_match)
+      VALUES($1,$2,'pkg:driver','event','{"kinds":["task.created"]}')`,
+          [scheduleId, projectId],
+        );
+      const attempt =
+        mode === "outbox"
+          ? await claimEventAgentAttempt(
+              testDatabase.db,
+              scheduleId,
+              new Date(),
+              eventId,
+            )
+          : null;
+      // The first transaction committed a carrier and crashed before Run allocation.
+      const input = {
+        agentId: "pkg:driver",
+        projectId,
+        db,
+        ...(attempt && {
+          runId: attempt.reservedRunId,
+          agentScheduleId: attempt.scheduleId,
+        }),
+        trigger: {
+          source: "domain_event" as const,
+          eventId,
+          payload: { kind: "task.created" },
+        },
+      };
+      const {
+        rows: [flow],
+      } = await pool.query<{ id: string }>(
+        "SELECT id FROM flows WHERE project_id=$1 AND flow_ref_id='bugfix'",
+        [projectId],
+      );
+      const carrier = await createTasklessAgentFlowCarrier(
+        testDatabase.db,
+        await loadAgentContext(db, input),
+        input,
+        flow.id,
+      );
+
+      if (mode === "checkout") {
+        const {
+          rows: [{ id: runId }],
+        } = await pool.query(
+          "SELECT id FROM agent_event_claims WHERE task_id=$1",
+          [carrier.taskId],
+        );
+        const branch = `maister/task-${carrier.taskId}/attempt-1`;
+        const worktreePath = path.join(
+          worktreesTmp,
+          `p-${projectId.slice(0, 8)}`,
+          runId,
+        );
+
+        await addWorktree({
+          projectRepoPath: repoPath,
+          worktreePath,
+          branch,
+          startPoint: "main",
+          provenance: {
+            version: 2,
+            runId,
+            parentRepoPath: repoPath,
+            projectId,
+            branch,
+            workspaceKind: "flow",
+            createdAt: new Date().toISOString(),
+          },
+        });
+      }
+      const launch = () => launchAgentRun(input);
+      const [event] = await db
+        .select()
+        .from(domainEvents)
+        .where(eq(domainEvents.id, eventId));
+      const consumer = buildAgentTriggersConsumer({ db });
+      const results =
+        mode === "outbox" ? null : await Promise.all([launch(), launch()]);
+
+      if (!results)
+        await Promise.all([consumer.handle([event]), consumer.handle([event])]);
+      const rows = await pool.query(
+        `SELECT c.run_id,r.task_id FROM agent_event_claims c
+      JOIN runs r ON r.agent_event_claim_id=c.id WHERE c.task_id=$1`,
+        [carrier.taskId],
+      );
+
+      expect(rows.rows).toEqual([
+        { run_id: expect.any(String), task_id: carrier.taskId },
+      ]);
+      if (attempt) expect(rows.rows[0].run_id).toBe(attempt.reservedRunId);
+      if (results)
+        expect(
+          results.map((result) => ("runId" in result ? result.runId : null)),
+        ).toEqual([rows.rows[0].run_id, rows.rows[0].run_id]);
+      expect((await pool.query("SELECT id FROM tasks")).rows).toEqual([
+        { id: carrier.taskId },
+      ]);
+    },
+  );
+
   it("at-least-once redelivery of the same trigger event converges to one flow run + one task", async () => {
+    await pool.query(
+      `INSERT INTO domain_events(id,project_id,kind,payload,occurred_at)
+       OVERRIDING SYSTEM VALUE VALUES (4242,$1,'task.created','{}',now())`,
+      [projectId],
+    );
     const trigger = {
       source: "domain_event" as const,
       eventId: 4242,
@@ -684,17 +813,18 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
   });
 
   it("CONCURRENT redelivery of the same trigger event converges to ONE flow run + ONE task (two-racer)", async () => {
+    await pool.query(
+      `INSERT INTO domain_events(id,project_id,kind,payload,occurred_at)
+       OVERRIDING SYSTEM VALUE VALUES (7777,$1,'task.created','{}',now())`,
+      [projectId],
+    );
     const trigger = {
       source: "domain_event" as const,
       eventId: 7777,
       payload: { kind: "task.created" },
     };
 
-    // Genuine race: `db` is Pool-backed, so the two launches run on separate
-    // connections and BOTH pass the pre-check before either inserts. The task
-    // claim (tasks_agent_trigger_event_uq) makes the loser REUSE the winner's
-    // auto-task; the run claim (runs_agent_trigger_event_uq) makes the loser's
-    // launchRun throw CONFLICT → reselect the winner. Neither double-creates.
+    // Separate pool connections contend for one scoped claim before allocation.
     const [a, b] = await Promise.all([
       launchAgentRun({ agentId: "pkg:driver", projectId, trigger, db }),
       launchAgentRun({ agentId: "pkg:driver", projectId, trigger, db }),

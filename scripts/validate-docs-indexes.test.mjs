@@ -148,7 +148,20 @@ const SCRATCH_INPUT_DELIVERY = {
   traceabilityFile: "scratch-input-delivery-traceability.md",
   documents: [["scratch-input-delivery.md", "SID-01", "EDGE-SID-01"]],
 };
-const GROUPS = [REMOTE_PROJECT, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
+const EXTERNAL_API = {
+  label: "External API and MCP",
+  traceabilityFile: "external-api-mcp-traceability.md",
+  documents: [
+    ["external-mcp-transport.md", "EXTM-01", "EDGE-EXTM-01"],
+    ["external-personal-hitl.md", "EXTH-01", "EDGE-EXTH-01"],
+    ["librarian-task-attachments.md", "LTA-01", "EDGE-LTA-01"],
+    ["external-event-claims-and-idempotency.md", "EXTI-01", "EDGE-EXTI-01"],
+    ["external-agents-and-schedules.md", "EXAS-01", "EDGE-EXAS-01"],
+    ["external-signals-and-subscriptions.md", "EXSG-01", "EDGE-EXSG-01"],
+    ["external-personal-workspaces.md", "EXPW-01", "EDGE-EXPW-01"],
+  ],
+};
+const GROUPS = [REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;

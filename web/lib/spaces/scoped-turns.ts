@@ -177,6 +177,7 @@ export type SpaceTurnDispatchOptions = {
 };
 
 export type SpaceTurnActionOptions = SpaceTurnDispatchOptions & {
+  afterCommitStop?: (turnId: string) => void;
   dispatch?: (turnId: string) => Promise<unknown> | void;
 };
 
@@ -962,7 +963,7 @@ async function stopOwnedSpaceExecution(
     await quiesceSpaceTurnExecution(db, runId, assignmentId, hosts);
 }
 
-async function finishRequestedSpaceTurnStop(
+export async function finishRequestedSpaceTurnStop(
   db: SpaceDb,
   turnId: string,
   now: Date,
@@ -1984,12 +1985,14 @@ export async function actOnSpaceDiscussionTurn(
   });
 
   if (txResult.postCommit?.kind === "cancel") {
-    await finishRequestedSpaceTurnStop(
-      db,
-      txResult.postCommit.turnId,
-      now,
-      opts.hosts,
-    );
+    if (opts.afterCommitStop) opts.afterCommitStop(txResult.postCommit.turnId);
+    else
+      await finishRequestedSpaceTurnStop(
+        db,
+        txResult.postCommit.turnId,
+        now,
+        opts.hosts,
+      );
   } else if (txResult.postCommit?.kind === "retry") {
     const dispatchFn =
       opts.dispatch ??

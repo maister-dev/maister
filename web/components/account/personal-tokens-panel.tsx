@@ -13,10 +13,10 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState, useTransition } from "react";
 
-import { EXACT_ONLY_TOKEN_SCOPES, TOKEN_SCOPE_ALL } from "@/types/token-scopes";
+import { PUBLIC_TOKEN_GRANTS, TOKEN_SCOPE_ALL } from "@/types/token-scopes";
 import {
   toggleScopeForEdit,
-  USER_TOKEN_SCOPE_VALUES,
+  scopesChanged,
 } from "@/components/board/token-actions";
 import { isManagedTokenRow } from "@/lib/tokens/managed-row";
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
@@ -60,23 +60,11 @@ function scopeLabelKey(scope: TokenScope): string {
   return `scopeLabels.${camel}`;
 }
 
-const PERSONAL_EXACT_SCOPES = [
-  "agent_memory:read",
-  "decisions:review",
-  "runs:changes:read",
-  "runs:artifacts:read",
-  "runs:media:read",
-  "hitl:attachments:upload",
-  "hitl:lookup:repo",
-] as const;
 const SCOPE_OPTIONS: ScopeOption[] = (
-  [
-    ...USER_TOKEN_SCOPE_VALUES.filter(
-      (scope) => !EXACT_ONLY_TOKEN_SCOPES.has(scope),
-    ),
-    ...PERSONAL_EXACT_SCOPES,
-  ] satisfies TokenScope[]
+  [TOKEN_SCOPE_ALL, ...PUBLIC_TOKEN_GRANTS.P] satisfies TokenScope[]
 ).map((value) => ({ value, labelKey: scopeLabelKey(value) }));
+
+const initialScopes: TokenScope[] = ["hitl:inbox:read", "hitl:read"];
 
 function formatDate(value: string | null, emptyLabel: string): string {
   if (value === null) return emptyLabel;
@@ -96,12 +84,6 @@ function tokenStatus(
   }
 
   return "active";
-}
-
-function toggleScope(selected: TokenScope[], scope: TokenScope): TokenScope[] {
-  const next = toggleScopeForEdit(selected, scope);
-
-  return next.length ? next : [TOKEN_SCOPE_ALL];
 }
 
 function toLocalInputValue(value: string | null): string {
@@ -139,7 +121,7 @@ export function PersonalTokensPanel({
   const [items, setItems] = useState(tokens);
   const [name, setName] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
-  const [scopes, setScopes] = useState<TokenScope[]>(["hitl:inbox:read"]);
+  const [scopes, setScopes] = useState<TokenScope[]>(initialScopes);
   const [humanHitl, setHumanHitl] = useState(false);
   const [secret, setSecret] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -155,6 +137,7 @@ export function PersonalTokensPanel({
   const [savedId, setSavedId] = useState<string | null>(null);
 
   async function createToken(): Promise<void> {
+    if (busy || !scopes.length) return;
     setBusy(true);
     setError(null);
     setSecret(null);
@@ -185,7 +168,7 @@ export function PersonalTokensPanel({
       setSecret(token);
       setName("");
       setExpiresAt("");
-      setScopes(["hitl:inbox:read"]);
+      setScopes(initialScopes);
       setHumanHitl(false);
       startTransition(() => router.refresh());
     } catch {
@@ -223,7 +206,7 @@ export function PersonalTokensPanel({
   }
 
   async function saveEdit(): Promise<void> {
-    if (editing === null) return;
+    if (!editing || busy || !editScopes.length || !editName.trim()) return;
 
     setBusy(true);
     setError(null);
@@ -234,8 +217,15 @@ export function PersonalTokensPanel({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           name: editName.trim(),
-          scopes: editScopes,
-          humanHitl: editHumanHitl,
+          ...(scopesChanged(
+            editScopes,
+            editing.scopes.filter((s) => s !== "hitl:respond:human"),
+          )
+            ? { scopes: editScopes }
+            : {}),
+          ...(editHumanHitl !== editing.humanHitl
+            ? { humanHitl: editHumanHitl }
+            : {}),
           expiresAt: editExpiresAt
             ? new Date(editExpiresAt).toISOString()
             : null,
@@ -529,7 +519,7 @@ export function PersonalTokensPanel({
                       isSelected={scopes.includes(option.value)}
                       onChange={() =>
                         setScopes((current) =>
-                          toggleScope(current, option.value),
+                          toggleScopeForEdit(current, option.value),
                         )
                       }
                     >
@@ -546,7 +536,16 @@ export function PersonalTokensPanel({
               >
                 {t("create.humanHitl")}
               </CheckboxField>
-              <Button disabled={busy} type="submit" variant="primary">
+              {scopes.length === 0 ? (
+                <p aria-live="polite" className="m-0 text-[12px] text-amber">
+                  {t("edit.scopesRequired")}
+                </p>
+              ) : null}
+              <Button
+                disabled={busy || !scopes.length}
+                type="submit"
+                variant="primary"
+              >
                 {busy ? t("actions.saving") : t("actions.create")}
               </Button>
             </>

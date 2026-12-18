@@ -26,7 +26,7 @@ import {
   projectUnresolvedStructuredAsk,
   structuredAskDeclaration,
   structuredAskSchema,
-  versionedStructuredAskPublicationSchema,
+  versionedStructuredAskSchema,
 } from "@/lib/structured-ask";
 import pino from "pino";
 
@@ -91,12 +91,19 @@ export function visibleFlowNodeQuestion() {
 }
 
 /** Structured Scratch questions follow their private conversation owner before any Inbox count. */
-export function visibleScratchQuestion(recipient?: KnowledgeRecipient) {
+export function visibleScratchQuestion(authorId?: string | null) {
   return or(
     isNull(hitlRequests.scratchQuestionSource),
-    recipient?.kind === "user"
-      ? eq(runs.createdByUserId, recipient.userId)
-      : sql`false`,
+    authorId ? and(
+      isNotNull(hitlRequests.scratchQuestionReadyAt),
+      isNull(hitlRequests.supersededAt),
+      isNull(hitlRequests.respondedAt),
+      sql`exists (
+        select 1 from scratch_runs sq join runs sr on sr.id = sq.run_id
+        where sq.run_id = ${hitlRequests.runId} and sq.created_by_user_id = ${authorId}
+          and sq.dialog_status = 'NeedsInput' and sr.status = 'NeedsInput'
+      )`,
+    ) : sql`false`,
   );
 }
 
@@ -112,7 +119,12 @@ function db(): NodePgDatabase<typeof schema> {
 export async function getHitlRequestsForRun(
   runId: string,
   projectId: string | null,
-  deps?: { db?: NodePgDatabase<typeof schema>; hitlRequestId?: string; viewerUserId?: string | null },
+  deps?: {
+    db?: NodePgDatabase<typeof schema>;
+    hitlRequestId?: string;
+    viewerUserId?: string | null;
+    scratchAuthorId?: string | null;
+  },
 ): Promise<(HitlRequest & { responseIsNotNull: boolean })[]> {
   const client = deps?.db ?? db();
 
@@ -150,6 +162,7 @@ export async function getHitlRequestsForRun(
         and(
           eq(hitlRequests.runId, runId),
           deps?.hitlRequestId ? eq(hitlRequests.id, deps.hitlRequestId) : undefined,
+          visibleScratchQuestion(deps?.scratchAuthorId),
           isNull(hitlRequests.respondedAt),
           visibleFlowNodeQuestion(),
         ),
@@ -166,7 +179,8 @@ export async function getHitlRequestsForRun(
     .where(
       and(
         eq(hitlRequests.runId, runId),
-          deps?.hitlRequestId ? eq(hitlRequests.id, deps.hitlRequestId) : undefined,
+        deps?.hitlRequestId ? eq(hitlRequests.id, deps.hitlRequestId) : undefined,
+        visibleScratchQuestion(deps?.scratchAuthorId),
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
         or(
@@ -479,7 +493,7 @@ export function mapRowsToHitlItems(
       schema:
         row.kind === "permission"
           ? null
-          : projectQuestionForm(row.kind, row.rawSchema),
+          : projectQuestionForm(row.kind, row.rawSchema, { includeMedia: true }),
       criticality: row.criticality,
     };
   });
@@ -490,7 +504,7 @@ export function projectQuestionForm(kind: string, schema: unknown, options?: { i
   const declaration = structuredAskDeclaration(schema);
 
   if (declaration !== undefined) {
-    const parsed = (options?.includeMedia ? versionedStructuredAskPublicationSchema : structuredAskSchema)
+    const parsed = (options?.includeMedia ? versionedStructuredAskSchema : structuredAskSchema)
       .safeParse(declaration);
 
     return parsed.success ? projectUnresolvedStructuredAsk(parsed.data) : null;
@@ -601,7 +615,7 @@ export async function getHitlInbox(
       and(
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
-        visibleScratchQuestion(deps?.recipient),
+        visibleScratchQuestion(viewerUserId),
         eq(runs.projectId, projectId),
         runIdVisibleToViewerSql(runs.id, viewerUserId),
         or(

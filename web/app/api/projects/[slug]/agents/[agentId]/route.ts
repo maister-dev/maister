@@ -9,6 +9,7 @@ import {
   getAgentActivityDetail,
   agentActivityErrorResponse,
 } from "@/lib/agents/activity-access";
+import { bindingReviewSchema } from "@/lib/agents/binding-review";
 import { contextRepoSchema } from "@/lib/config.schema";
 import { agentsErrorResponse } from "@/lib/agents/admin-shared";
 import { agentEventMatchFiltersSchema } from "@/lib/agents/event-match";
@@ -63,6 +64,7 @@ const executionPolicyOverrideSchema = z
 
 const patchBodySchema = z
   .object({
+    review: bindingReviewSchema,
     enabled: z.boolean().optional(),
     runnerOverrideId: z.string().min(1).max(128).nullable().optional(),
     // (ADR-106) Per-instance overrides; explicit null clears → fall back to the
@@ -106,9 +108,15 @@ const patchBodySchema = z
       message: "profile edits require expectedInstallId and schedulesRevision",
     },
   )
-  .refine((body) => Object.keys(body).length > 0, {
-    message: "at least one field is required",
-  })
+  .refine(
+    (body) =>
+      Object.keys(body).some(
+        (k) => k !== "review" && k !== "schedulesRevision",
+      ),
+    {
+      message: "at least one field is required",
+    },
+  )
   .refine(
     (body) =>
       body.schedules === undefined || body.schedulesRevision !== undefined,
@@ -179,20 +187,15 @@ export async function PATCH(
       );
     }
 
-    if (
-      parsed.data.promptOverride !== undefined ||
-      parsed.data.additionalMcpRefs !== undefined
-    )
-      await requireProjectAction(project.id, "readRepoFiles");
-
     // Wire field `configValues` maps to the service/column key `config`
     // (ADR-111); `undefined` stays untouched, explicit null clears.
-    const { configValues, ...rest } = parsed.data;
+    const { configValues, review, ...rest } = parsed.data;
 
     await updateAgentLink({
       projectId: project.id,
       agentId,
       actorUserId: actor.id,
+      review,
       patch: {
         ...rest,
         ...(configValues !== undefined ? { config: configValues } : {}),
@@ -212,7 +215,7 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { slug, agentId: rawAgentId } = await params;
@@ -225,7 +228,21 @@ export async function DELETE(
 
     await requireProjectAction(project.id, "editSettings");
 
-    await detachAgent({ projectId: project.id, agentId });
+    const parsed = z.strictObject({ review: bindingReviewSchema }).safeParse(
+      await req.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError)
+          throw new MaisterError("CONFIG", "Invalid binding review");
+        throw error;
+      }),
+    );
+
+    if (!parsed.success)
+      throw new MaisterError("CONFIG", "Missing or invalid binding review");
+    await detachAgent({
+      projectId: project.id,
+      agentId,
+      review: parsed.data.review,
+    });
 
     return new NextResponse(null, { status: 204 });
   } catch (err) {

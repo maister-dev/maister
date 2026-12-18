@@ -37,6 +37,7 @@ import {
   type SpaceDb,
   type SpaceRow,
 } from "./access";
+import { recordWithdrawal } from "./initiative-holds";
 import { decodeSpaceCursor, encodeSpaceCursor } from "./http";
 import { spaceUuidSchema } from "./schemas";
 import {
@@ -540,7 +541,12 @@ export async function createSpace(
 export async function listSpaces(
   db: SpaceDb,
   actor: Pick<SessionUser, "id" | "role">,
-  options: { status?: SpaceStatus; limit?: number; cursor?: string } = {},
+  options: {
+    status?: SpaceStatus;
+    limit?: number;
+    cursor?: string;
+    q?: string;
+  } = {},
 ): Promise<SpaceListPage> {
   const limit = options.limit ?? 50;
 
@@ -548,7 +554,9 @@ export async function listSpaces(
     throw new MaisterError("CONFIG", "Invalid Space page limit");
   }
 
-  const scope = `spaces:${options.status ?? "all"}`;
+  const scope =
+    `spaces:${options.status ?? "all"}` +
+    (options.q ? ":" + contentDigest(options.q) : "");
   const decoded =
     options.cursor !== undefined
       ? decodeSpaceCursor(options.cursor, actor.id, scope)
@@ -572,6 +580,14 @@ export async function listSpaces(
       .where(
         and(
           options.status ? eq(spaces.status, options.status) : undefined,
+          options.q
+            ? sql`(strpos(lower(concat_ws(' ',${spaces.slug},${spaces.name},${spaces.description})),lower(${options.q}))>0
+            OR EXISTS (SELECT 1 FROM space_projects sp
+              JOIN projects p ON p.id=sp.project_id AND p.archived_at IS NULL
+              WHERE sp.space_id=${spaces.id} AND sp.status='active'
+              AND (${actor.role === "admin"} OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=p.id AND pm.user_id=${actor.id}))
+              AND strpos(lower(concat_ws(' ',p.slug,p.name)),lower(${options.q}))>0))`
+            : undefined,
           decoded
             ? sql`(${spaces.updatedAt}, ${spaces.id}) < (${decoded.at}::timestamptz, ${decoded.id})`
             : undefined,
@@ -1077,6 +1093,7 @@ export async function withdrawSpaceProject(
         withdrawnByUserId: actor.id,
       })
       .where(eq(spaceProjects.id, existingLink.id));
+    await recordWithdrawal(tx, spaceId, projectId, space.scopeGeneration + 1);
 
     const [updated] = await tx
       .update(spaces)
@@ -1360,6 +1377,70 @@ export async function removeSpaceMember(
 
     return { ok: true };
   });
+}
+
+// Snapshot the audience in the same lock order as member changes and
+// deactivation. A changed roster between discovery and locking needs review.
+export async function lockSpaceImpact(
+  tx: SpaceDb,
+  userId: string,
+  spaceId: string,
+  expectedRevision: number,
+  expectedScopeGeneration: number,
+  role: SpaceRole,
+  targetUserId?: string,
+) {
+  const roster = () =>
+    tx
+      .select({ id: spaceMembers.userId, role: spaceMembers.role })
+      .from(spaceMembers)
+      .where(eq(spaceMembers.spaceId, spaceId))
+      .orderBy(asc(spaceMembers.userId));
+
+  await requireSpaceRole(tx, spaceId, userId, role);
+  const before = await roster();
+  const { space, lockedUsers } = await requireSpaceRole(
+    tx,
+    spaceId,
+    userId,
+    role,
+    {
+      forUpdate: true,
+      additionalUserIdsForShare: [
+        ...before.map((m) => m.id),
+        ...(targetUserId ? [targetUserId] : []),
+      ],
+    },
+  );
+
+  assertExpectedRevision(space, expectedRevision);
+  if (
+    space.scopeGeneration !== expectedScopeGeneration ||
+    contentDigest(before) !== contentDigest(await roster())
+  )
+    throw new MaisterError("CONFLICT", "Review the current Space generation", {
+      details: { reason: "scope_generation_changed" },
+    });
+  const audience = before.map((m) => {
+    const user = lockedUsers.get(m.id);
+
+    return {
+      ...m,
+      active: user?.accountStatus === "active" && !user.mustChangePassword,
+    };
+  });
+
+  if (
+    space.ownerFrozenAt ||
+    !audience.some((m) => m.role === "owner" && m.active)
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "Recover Space ownership in the Web app",
+      { details: { reason: "space_owner_frozen" } },
+    );
+
+  return { space, audience, lockedUsers };
 }
 
 export async function linkSpaceReference(

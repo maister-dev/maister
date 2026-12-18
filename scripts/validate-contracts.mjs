@@ -12,6 +12,7 @@ import { parse } from "yaml";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 
+import { validateOperationManifest } from "../mcp/src/operation-manifest.ts";
 import { canonicalCommandJson } from "../runtime/command-json.ts";
 import { normalizeOpenApiBounds } from "./openapi-schema.mjs";
 
@@ -776,6 +777,8 @@ export async function validateOpenApi(file, { log = true } = {}) {
   assertObject(doc, "paths", file);
   assertObject(doc, "components", file);
   visitRefs(doc, doc);
+  if (file === "docs/api/external/operations.openapi.yaml")
+    validateOperationManifest(doc.paths, readYaml("docs/api/web.openapi.yaml").paths);
   validateM43WebContract(doc, file);
   validateSpacesOpenApiContract(doc, file);
   if (log) console.log(`validate-contracts: ${basename(file)} ok`);

@@ -6,6 +6,8 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { and, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
+import { fenceScheduleChange } from "./attempts";
+
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -45,11 +47,14 @@ export type UpdateSchedulePatch = {
 };
 
 export type ScheduleActor = {
+  expectedRevision?: number;
+  database?: NodePgDatabase<typeof schema>;
   actorUserId: string | null;
 };
 
 export async function createSchedule(
   input: CreateScheduleInput,
+  database: NodePgDatabase<typeof schema> = db(),
 ): Promise<RunSchedule> {
   const cronExpr = input.cronExpr.trim();
   const timezone = input.timezone.trim();
@@ -58,7 +63,7 @@ export async function createSchedule(
 
   const scheduleId = crypto.randomUUID();
 
-  const { derivedNameUsed, row: inserted } = await db().transaction(
+  const { derivedNameUsed, row: inserted } = await database.transaction(
     async (tx) => {
       const projectRows = await tx
         .select({ id: projects.id })
@@ -159,7 +164,7 @@ export async function updateSchedule(
   patch: UpdateSchedulePatch,
   actor: ScheduleActor,
 ): Promise<RunSchedule | null> {
-  const updated = await db().transaction(async (tx) => {
+  const updated = await (actor.database ?? db()).transaction(async (tx) => {
     const projectRows = await tx
       .select({ id: projects.id })
       .from(projects)
@@ -181,6 +186,7 @@ export async function updateSchedule(
     const current = rows[0];
 
     if (!current) return null;
+    await fenceScheduleChange(tx, current, actor.expectedRevision);
 
     const patchedCronExpr =
       patch.cronExpr !== undefined ? patch.cronExpr.trim() : undefined;
@@ -205,6 +211,7 @@ export async function updateSchedule(
     }
 
     const values: Partial<typeof runSchedules.$inferInsert> = {
+      revision: current.revision + 1,
       updatedAt: new Date(),
     };
 
@@ -290,7 +297,7 @@ export async function deleteSchedule(
   scheduleId: string,
   actor: ScheduleActor,
 ): Promise<boolean> {
-  const deleted = await db().transaction(async (tx) => {
+  const deleted = await (actor.database ?? db()).transaction(async (tx) => {
     const projectRows = await tx
       .select({ id: projects.id })
       .from(projects)
@@ -299,6 +306,19 @@ export async function deleteSchedule(
 
     if (projectRows.length === 0) return false;
 
+    const [current] = await tx
+      .select()
+      .from(runSchedules)
+      .where(
+        and(
+          eq(runSchedules.id, scheduleId),
+          eq(runSchedules.projectId, projectId),
+        ),
+      )
+      .for("update");
+
+    if (!current) return false;
+    await fenceScheduleChange(tx, current, actor.expectedRevision);
     const rows = await tx
       .delete(runSchedules)
       .where(

@@ -55,7 +55,6 @@ import { claimStructuredAskMedia } from "@/lib/services/hitl-media-claim";
 import {
   canonicalStructuredAskResponse,
   structuredAskDeclaration,
-  versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
@@ -152,6 +151,7 @@ import {
   readAgentPermissionResume,
 } from "@/lib/agents/permission-resume";
 import {
+  assertAgentPermissionDelivery,
   prepareAgentPermissionResponse,
   completeAgentPermissionDelivery,
 } from "@/lib/agents/permission";
@@ -176,6 +176,9 @@ import {
   takeSchedulerLock,
 } from "@/lib/scheduler";
 import { sendTaskToTriageInTransaction } from "@/lib/services/triage";
+import { acceptedAnswer, beginDeliveryRetry, markDeliveryFailure, recordApiAnswer } from "./hitl-answer-receipt";
+import { authorizePendingReplay, authorizeStoredRecovery, currentAnswerAttempt, type RecoveryIdentity } from "./hitl-delivery-recovery";
+import { bindAnswerContinuation } from "./hitl-continuation";
 import { requireNoLiveGateChatTurn } from "@/lib/services/gate-chat";
 import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
 import { addTaskComment } from "@/lib/social/comments";
@@ -746,6 +749,7 @@ export type HitlActor =
     }
   | {
       kind: "api_token";
+      publicCredential?: import("@/lib/tokens/verify").PublicCredential;
       tokenId: string;
       projectId: string;
       label: string;
@@ -818,6 +822,7 @@ type HandlerArgs = {
   recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
   onAcceptanceAuditCommitted?: () => void;
   retryStoredStructuredAnswer?: true;
+  recovery?: RecoveryIdentity;
   // ADR-166: every host-bound command of the run goes through a client bound
   // to its execution assignment.
   executionHosts: ExecutionHosts;
@@ -1243,7 +1248,8 @@ async function handlePermissionResponse(
   };
   const projectScratch =
     runRow.runKind === "scratch" && typeof runRow.projectId === "string";
-  let assignmentClaim = projectScratch
+  const claimUnderLock = projectScratch || args.recovery || hitlRow.acceptedId;
+  let assignmentClaim = claimUnderLock
     ? null
     : await claimAssignmentForResponse(assignmentInput);
 
@@ -1339,7 +1345,11 @@ async function handlePermissionResponse(
         tx,
       );
     }
-    if (projectScratch)
+    if (args.recovery)
+      await authorizeStoredRecovery(tx, lockedRun, lockedHitl, args.recovery);
+    else if (lockedHitl.response?.optionId === optionId)
+      await authorizePendingReplay(tx, lockedRun, lockedHitl, hitlRow, args.actor);
+    if (claimUnderLock)
       assignmentClaim = await claimAssignmentForResponse({
         ...assignmentInput,
         db: tx,
@@ -1375,6 +1385,15 @@ async function handlePermissionResponse(
       await assertFlowPermissionDelivery(tx, lockedHitl.schema ?? {});
       const deliverySchema = lockedHitl.schema as typeof schema;
       const client = await args.executionHosts.forRun(runId);
+      if (args.recovery || (lockedHitl.deliveryCommandId && args.actor.kind === "api_token" &&
+          args.actor.publicCredential === "P")) {
+        await assertAgentPermissionDelivery(tx, deliverySchema);
+        const prepared = await client.reattachPermissionInput(
+          tx, lockedHitl.deliveryCommandId, deliverySchema.supervisorSessionId,
+          { kind: "permission", action: "select", requestId: deliverySchema.requestId, optionId },
+        );
+        return { client, prepared };
+      }
       const prepared =
         (await prepareFlowPermissionResponse(tx, client, hitlRequestId)) ??
         (await prepareAgentPermissionResponse(tx, client, hitlRequestId)) ??
@@ -1389,6 +1408,7 @@ async function handlePermissionResponse(
     };
 
     if (stored && stored.optionId === optionId) {
+      await beginDeliveryRetry(tx, lockedHitl);
       const delivery = await prepareDelivery();
 
       return {
@@ -1414,10 +1434,13 @@ async function handlePermissionResponse(
     const companyConsent = isCompanyFlowResource(lockedRun)
       ? retainCompanyPermissionConsent(args.actor, assignmentClaim)
       : null;
+    const receipt = acceptedAnswer();
 
     await tx
       .update(hitlRequests)
       .set({
+        ...receipt,
+        answerAttribution: await resolveAnswerAttribution(tx, args.actor, lockedRun.projectId, lockedRun.companyId),
         response: {
           optionId,
           ...(companyConsent ? { _audit: { companyConsent } } : {}),
@@ -1432,7 +1455,10 @@ async function handlePermissionResponse(
       );
 
     const delivery = await prepareDelivery();
-
+    if (delivery?.prepared.commandId)
+      await tx.update(hitlRequests).set({ deliveryCommandId: delivery.prepared.commandId })
+        .where(eq(hitlRequests.id, hitlRequestId));
+    await recordApiAnswer(tx, hitlRequestId, args.actor, receipt.answerAcceptedAt, { optionId });
     return {
       kind: "claimed",
       runStatus: lockedRun.status as string,
@@ -1682,6 +1708,7 @@ async function handlePermissionResponse(
     } catch (err) {
       if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE")
         throw err;
+      await markDeliveryFailure(db, hitlRequestId, deliveryUnavailableReason(err));
       log.warn(
         {
           runId,
@@ -2412,6 +2439,7 @@ async function handlePermissionResponse(
     }
 
     if (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
+      await markDeliveryFailure(db, hitlRequestId, deliveryUnavailableReason(err));
       log.warn(
         {
           runId,
@@ -3797,7 +3825,12 @@ async function handleFormHumanResponse(
       await authorizeReviewFeedback(tx, runId, lockedRun.projectId, answerAttribution);
     else await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
 
-    if (args.retryStoredStructuredAnswer && args.actor.kind === "user") {
+    if (args.recovery) {
+      await authorizeStoredRecovery(tx, lockedRun, lockedHitl, args.recovery);
+    } else if (args.retryStoredStructuredAnswer && args.actor.kind === "user") {
+      if (lockedHitl.response && !lockedHitl.respondedAt &&
+          !(await currentAnswerAttempt(tx, lockedHitl, lockedRun)))
+        throw new MaisterError("CONFLICT", "This request no longer owns the active attempt");
       if (
         lockedRun.projectId &&
         !(await lockProjectWriteGrant(
@@ -3857,6 +3890,8 @@ async function handleFormHumanResponse(
       }
 
       // same payload — idempotent retry. Fall through to artifact write.
+      if (!args.recovery) await authorizePendingReplay(tx, lockedRun, lockedHitl, hitlRow, args.actor);
+      await beginDeliveryRetry(tx, lockedHitl);
       const assignmentClaim = await claimAssignmentForResponse({
         db: tx,
         hitlRequestId,
@@ -3973,10 +4008,12 @@ async function handleFormHumanResponse(
 
     const confidenceFields =
       confidence !== undefined ? { humanConfidence: confidence } : {};
+    const receipt = acceptedAnswer();
 
     await tx
       .update(hitlRequests)
       .set({
+        ...receipt,
         response: responseToStore,
         additionalNote,
         answerAttribution,
@@ -3991,6 +4028,9 @@ async function handleFormHumanResponse(
         ),
       );
 
+    await recordApiAnswer(tx, hitlRequestId, args.actor, receipt.answerAcceptedAt, {
+      response: responseToStore, additionalNote, ...confidenceFields,
+    });
     if (answerAttribution?.answeredVia === "personal_token") {
       await args.recordSuccessAudit?.(tx, 202);
     }
@@ -4091,6 +4131,7 @@ async function handleFormHumanResponse(
 
     await atomicWriteJson(inputPath, artifact);
   } catch (err) {
+    await markDeliveryFailure(db, hitlRequestId, "delivery_unavailable");
     // respondedAt is still null — leave the row claimed and retryable.
     // The user's intent is durably stored in the DB; the runner's
     // resume-from-existing-input branch will read it on the next try.
@@ -4120,9 +4161,20 @@ async function handleFormHumanResponse(
   // isResume detection); flipping status here would defeat the
   // resume gate and restart the flow at step 0.
   await db.transaction(async (tx: any) => {
+    // Keep Run -> question lock order. The scheduler must see an idle wake
+    // even if this responder exits before it can claim immediate capacity.
+    if (structuredAskDeclaration(hitlRow.schema) !== undefined) {
+      await tx.update(runs)
+        .set({ resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())` })
+        .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle"),
+          eq(runs.currentStepId, hitlRow.stepId)));
+    }
     const stamped = await tx
       .update(hitlRequests)
-      .set({ respondedAt: new Date() })
+      .set({
+        respondedAt: new Date(),
+        ...(structuredAskDeclaration(hitlRow.schema) !== undefined && { continuationOutcome: "queued" }),
+      })
       .where(
         and(
           eq(hitlRequests.id, hitlRequestId),
@@ -7126,7 +7178,7 @@ async function handleAgentQuestionResponse(
 
       await tx
         .update(hitlRequests)
-        .set({ response, additionalNote, answerAttribution, respondedAt: now })
+        .set({ ...acceptedAnswer(now), response, additionalNote, answerAttribution, respondedAt: now })
         .where(
           and(
             eq(hitlRequests.id, hitlRequestId),
@@ -7217,9 +7269,6 @@ async function handleAgentQuestionResponse(
       });
 
       if (reTriggerMode === "triage") {
-        const declaration = versionedStructuredAskPublicationSchema.safeParse(
-          structuredAskDeclaration(lockedHitl.schema),
-        );
         const projectRows = await tx
           .select({ taskKey: projects.taskKey })
           .from(projects)
@@ -7239,7 +7288,7 @@ async function handleAgentQuestionResponse(
           taskRef: `${project.taskKey}-${task.number}`,
           title: task.title,
           actor: eventActor,
-          ...(source.agentKind !== "operational" && declaration.success && declaration.data.version === 2 && {
+          ...(source.agentKind !== "operational" && {
             clarificationSource: { runId, hitlRequestId },
           }),
         });
@@ -7273,6 +7322,8 @@ async function handleAgentQuestionResponse(
         },
       });
 
+      await bindAnswerContinuation(tx, runId, hitlRequestId, task.id,
+        source.agentKind === "operational" ? "operational" : reTriggerMode);
       await args.recordSuccessAudit?.(
         tx,
         source.agentKind === "operational" ? 202 : 200,
@@ -7357,6 +7408,7 @@ export async function respondToHitl(
     executionHosts?: ExecutionHosts;
     wakeFlowQueue?: () => void;
     restartPrincipal?: InteractiveTaskLaunchPrincipal;
+    recovery?: RecoveryIdentity;
   },
 ): Promise<NextResponse> {
   const { db, recordSuccessAudit } = deps;
@@ -7439,7 +7491,7 @@ export async function respondToHitl(
         scratchQuestionSource: hitlRow.scratchQuestionSource,
       }) ||
       actor.kind !== "user" ||
-      actor.personalTokenId)
+      (actor.personalTokenId && !deps.recovery))
   )
     throw new MaisterError(
       "CONFIG",
@@ -7525,6 +7577,7 @@ export async function respondToHitl(
 
     return await handlePermissionResponse({
       db,
+      recovery: deps.recovery,
       hitlRow,
       runRow,
       bodyKeys,
@@ -7810,6 +7863,7 @@ export async function respondToHitl(
 
   return await handleFormHumanResponse({
     db,
+    recovery: deps.recovery,
     hitlRow,
     runRow,
     bodyKeys,

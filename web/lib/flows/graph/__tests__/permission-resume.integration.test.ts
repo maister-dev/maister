@@ -14,7 +14,10 @@ import { and, asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { atomicWriteJson } from "@/lib/atomic";
-import { interruptPermissionInputAcknowledgement as interruptPermissionAck } from "@/test-support/permission-ack-fault";
+import { interruptPermissionInputAcknowledgement as interruptPermissionAck, interruptPermissionDispatch } from "@/test-support/permission-ack-fault";
+import { issueUserAccessToken } from "@/lib/tokens/issue";
+import { verifyToken } from "@/lib/tokens/verify";
+import { readHitlAnswer } from "@/lib/services/read-hitl-answer";
 import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
 import {
   invocationFromEnvironment,
@@ -28,6 +31,7 @@ import {
   gateResults,
   hitlRequests,
   nodeAttempts,
+  projectMembers,
   runs,
   users,
 } from "@/lib/db/schema";
@@ -82,7 +86,7 @@ beforeAll(async () => {
   db = database.db as unknown as Db;
   await db
     .insert(users)
-    .values({ id: "flow-permission-user", email: "permission@test.local" });
+    .values({ id: "flow-permission-user", email: "permission@test.local", accountStatus: "active" });
   journalPath = await mkdtemp(path.join(tmpdir(), "flow-permission-journal-"));
 
   supervisor = await startRealSupervisor({
@@ -481,6 +485,49 @@ async function interruptPermissionInputAcknowledgement(
 }
 
 describe("Owned Flow checkpointed permission resume", () => {
+  it.each(["accepted", "host-effect"] as const)(
+    "IT-EXTH-05 recovers the original permission command after SIGKILL at %s",
+    async (cut) => {
+      const { runId, projectId } = await seedPermissionFlow();
+      const ownerUserId = "flow-permission-user";
+      await db.insert(projectMembers).values({ projectId, userId: ownerUserId, role: "member" });
+      const token = await issueUserAccessToken({
+        ownerUserId, name: "Recovery witness", scopes: ["hitl:read", "hitl:respond", "hitl:respond:human"],
+      }, db);
+      const actor = await verifyToken(token.secret, db);
+      const driver = startProcess("flow-prompt-owner-process.ts", runId);
+      try {
+        const read = async () => (await db.select().from(hitlRequests).where(eq(hitlRequests.runId, runId)))[0];
+        await expect.poll(read, { timeout: 30_000 }).toBeDefined();
+        const { id } = await read();
+        const interrupt = cut === "accepted" ? interruptPermissionDispatch : interruptPermissionAck;
+        await interrupt({
+          database, hitlRequestId: id,
+          startResponder: () => startProcess("flow-permission-response-process.ts", id, ownerUserId, token.tokenId),
+        });
+        const original = await read();
+        if (!original.acceptedId || !original.deliveryCommandId) throw new Error("Missing durable command");
+        const receipt = () => readHitlAnswer(db, { ...actor, ownerUserId }, projectId, runId, id);
+        expect(await receipt()).toMatchObject({ delivery: "pending", retryAllowed: true });
+        const result = await respondToHitl({ runId, hitlRequestId: id, body: { optionId: "allow" } }, {
+          kind: "api_token", publicCredential: "P", tokenId: token.tokenId, projectId, ownerUserId, label: actor.actorLabel,
+        }, { db, recovery: { original, tokenId: token.tokenId, ownerUserId, acceptedId: original.acceptedId } });
+        expect(result.status, await result.clone().text()).toBe(200);
+        expect(await receipt()).toMatchObject({
+          delivery: "delivered", acceptedId: original.acceptedId, attempts: 2, retryAllowed: false,
+        });
+        const inputs = await db.select({ id: executionCommands.id, state: executionCommands.state })
+          .from(executionCommands).where(and(eq(executionCommands.runId, runId), eq(executionCommands.kind, "session.input")));
+        expect(inputs).toEqual([{ id: original.deliveryCommandId, state: "succeeded" }]);
+        expect(await createExecutionHosts({ db }).transport.getCommandReceipt(original.deliveryCommandId))
+          .toMatchObject({ phase: "completed", kind: "session.input", body: { ok: true } });
+      } finally {
+        if (driver.child.exitCode === null) driver.child.kill("SIGKILL");
+        await driver.exited;
+      }
+    }, 90_000,
+  );
+
   async function assertResumedCrashSettlement(
     interleaving: "unparked" | "park-after-prepare",
   ): Promise<void> {

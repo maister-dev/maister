@@ -1298,7 +1298,10 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
       db: fixture.db,
       requestedBy: userId,
     });
-    await expect(stop()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(stop()).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "run_unavailable" },
+    });
     await addProjectMember(fixture.db, { projectId, userId, role: "member" });
     const stopped = await stop();
     expect(stopped).toMatchObject({

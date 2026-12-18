@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import {
   startMainAndBrainPostgresTestDb,
@@ -8,12 +8,14 @@ import {
 let database: StartedPostgresTestDb;
 
 beforeAll(async () => {
+  vi.stubEnv("AUTH_SECRET", crypto.randomUUID());
   database = await startMainAndBrainPostgresTestDb({
     databaseName: "space_initiative_storage_it",
   });
 });
 
 afterAll(async () => {
+  vi.unstubAllEnvs();
   await database?.stop();
 });
 
@@ -42,8 +44,12 @@ it("IT-SPC-08 IT-SPC-09 IT-SDS-08 IT-EDGE-SPC-03 IT-EDGE-SPC-04 refines a projec
   const { getSpaceDiscussion } = await import("../conversations");
   const { settleSpaceDiscussionTurnInTx } = await import("../scoped-turns");
   const { spaceProposalOpening } = await import("../proposal-contract");
-  const { amendSpaceInitiative, confirmSpaceProposal } =
-    await import("../confirm");
+  const {
+    amendSpaceInitiative,
+    confirmSpaceProposal,
+    previewSpaceProposal,
+    previewSpaceAmendment,
+  } = await import("../confirm");
   const { getSpaceInitiative } = await import("../initiatives");
   const { getSpaceOverview } = await import("../overview");
   const { listSpacePendingDecisions } = await import("../attention");
@@ -260,6 +266,7 @@ it("IT-SPC-08 IT-SPC-09 IT-SDS-08 IT-EDGE-SPC-03 IT-EDGE-SPC-04 refines a projec
     nativeTaskPublicationRequiredItemIds: ["platform", "manifest", "joint"],
   });
   const body = {
+    contextEpoch: 1,
     expectedRevision: 2,
     expectedScopeGeneration: 1,
     payloadDigest: draft.payloadDigest,
@@ -271,7 +278,7 @@ it("IT-SPC-08 IT-SPC-09 IT-SDS-08 IT-EDGE-SPC-03 IT-EDGE-SPC-04 refines a projec
       actor,
       discussion.id,
       proposalId!,
-      body,
+      { ...body, previewId: "unreviewed" },
       "publication-required",
     ),
   ).rejects.toMatchObject({
@@ -284,7 +291,19 @@ it("IT-SPC-08 IT-SPC-09 IT-SDS-08 IT-EDGE-SPC-03 IT-EDGE-SPC-04 refines a projec
     title: `Compatibility follow-up ${index + 1}`,
     summary: "Verify the version messaging on the board.",
   }));
-  const authorizedBody = { ...body, taskPublications };
+  const selection = { ...body, taskPublications };
+  const authorizedBody = {
+    ...selection,
+    previewId: (
+      await previewSpaceProposal(
+        db,
+        actor,
+        discussion.id,
+        proposalId!,
+        selection,
+      )
+    ).previewId,
+  };
 
   const before = await database.pool.query(
     "SELECT (SELECT count(*) FROM tasks) AS tasks, (SELECT count(*) FROM task_relations) AS edges, (SELECT count(*) FROM domain_events) AS events",
@@ -419,6 +438,22 @@ it("IT-SPC-08 IT-SPC-09 IT-SDS-08 IT-EDGE-SPC-03 IT-EDGE-SPC-04 refines a projec
   expect(newDraft).not.toBe(proposalId);
   const amendment = await getSpaceProposal(db, actor, discussion.id, newDraft!);
 
+  const cyclic = {
+    expectedScopeGeneration: 1,
+    contextEpoch: 1,
+    expectedAgreementRevision: 1,
+    proposalId: newDraft!,
+    expectedProposalRevision: amendment.revision,
+    payloadDigest: amendment.payloadDigest,
+  };
+  const cyclePreview = await previewSpaceAmendment(
+    db,
+    actor,
+    space.id,
+    requests[0].initiativeId,
+    cyclic,
+  );
+
   await expect(
     amendSpaceInitiative(
       db,
@@ -426,6 +461,9 @@ it("IT-SPC-08 IT-SPC-09 IT-SDS-08 IT-EDGE-SPC-03 IT-EDGE-SPC-04 refines a projec
       space.id,
       requests[0].initiativeId,
       {
+        contextEpoch: 1,
+        expectedScopeGeneration: 1,
+        previewId: cyclePreview.previewId,
         expectedAgreementRevision: 1,
         proposalId: newDraft!,
         expectedProposalRevision: amendment.revision,
@@ -508,6 +546,8 @@ it("IT-SPC-08 IT-SPC-09 IT-SDS-08 IT-EDGE-SPC-03 IT-EDGE-SPC-04 refines a projec
 
   expect(revision.nativeTaskPublicationRequiredItemIds).toEqual(["manifest"]);
   const amendmentBody = {
+    contextEpoch: 1,
+    expectedScopeGeneration: 1,
     expectedAgreementRevision: 1,
     proposalId: corrected!,
     expectedProposalRevision: revision.revision,
@@ -518,14 +558,14 @@ it("IT-SPC-08 IT-SPC-09 IT-SDS-08 IT-EDGE-SPC-03 IT-EDGE-SPC-04 refines a projec
   await expect(
     amendSpaceInitiative(
       ...identity,
-      amendmentBody,
+      { ...amendmentBody, previewId: "unreviewed" },
       "amend-publication-required",
     ),
   ).rejects.toMatchObject({
     code: "UNAUTHORIZED",
     details: { reason: "task_publication_required" },
   });
-  const authorizedAmendment = {
+  const amendmentSelection = {
     ...amendmentBody,
     taskPublications: [
       {
@@ -535,6 +575,11 @@ it("IT-SPC-08 IT-SPC-09 IT-SDS-08 IT-EDGE-SPC-03 IT-EDGE-SPC-04 refines a projec
         summary: "Verify the version stated on the package board.",
       },
     ],
+  };
+  const authorizedAmendment = {
+    ...amendmentSelection,
+    previewId: (await previewSpaceAmendment(...identity, amendmentSelection))
+      .previewId,
   };
   const saved = await amendSpaceInitiative(
     ...identity,

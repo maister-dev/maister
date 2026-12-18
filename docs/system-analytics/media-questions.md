@@ -64,6 +64,16 @@ including attribution. Personal credentials never gain the producer's
 that require the same bearer authorization. Bytes travel over those authorized
 HTTP operations.
 
+Inbox and Run reads include file and image constraints in `fields`. Inspect
+`statusPath` to obtain the current draft identity and version before a write
+or after losing a PUT reply. For a company Run, `project_run_required` rules
+out this project-only transfer. For `upload_scope_required`, obtain the
+exact upload grant. Inspect an authorized author's `run_attachment` via
+`run_media_get` to obtain its representation path. Every byte read checks
+the publication and original source again. The `personal-assistant` tool
+`hitl_media_upload_cancel` takes the observed upload ID and draft version.
+On 204 discard the draft locally. On conflict read its status again.
+
 ### Conversation file answers
 
 A private Librarian card owns its upload through the conversation, current
@@ -227,6 +237,7 @@ declared project Flow forms. Additional owners have separate release gates.
 | Another responder's upload, foreign source or withdrawn source grant | Hide the protected object and save no new answer. |
 | Winning client loses response and retries | Return the authorized native accepted receipt without changing attribution or issuing a second continuation. |
 | Owner accepted the answer and delivery stops | Preserve accepted history and show pending delivery or the terminal native reason. |
+| An external client loses the delivery response | Check [delivery recovery](external-personal-hitl.md#delivery-recovery) and the native file consumer status before acting. |
 
 ### Package author material
 

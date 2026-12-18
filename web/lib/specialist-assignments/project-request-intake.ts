@@ -58,12 +58,15 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-async function prepareProjectSpecialistAssignment(
+export async function resolveProjectIntakeTarget(
   tx: SqlTransaction,
   userId: string,
-  request: ProjectSpecialistIntakeRequest,
-  invocation: ProjectRequestInvocation,
-): Promise<PreparedSpecialistAssignment> {
+  request: Pick<
+    ProjectSpecialistIntakeRequest,
+    "owner" | "specialistBindingId"
+  >,
+  invocation: Pick<ProjectRequestInvocation, "trigger" | "addressedAgentId">,
+) {
   for (const action of [
     "assignments:read",
     "assignments:submit",
@@ -134,6 +137,31 @@ async function prepareProjectSpecialistAssignment(
       "Project specialist configuration must contain serializable JSON values",
     );
   const configuration = resolvedConfiguration.data;
+
+  return {
+    context,
+    effective,
+    coordinator,
+    configuration,
+    contract,
+    packageRevision: effective.resolvedRevision,
+  };
+}
+
+async function prepareProjectSpecialistAssignment(
+  tx: SqlTransaction,
+  userId: string,
+  request: ProjectSpecialistIntakeRequest,
+  invocation: ProjectRequestInvocation,
+): Promise<PreparedSpecialistAssignment> {
+  const {
+    context,
+    effective,
+    coordinator,
+    configuration,
+    contract,
+    packageRevision,
+  } = await resolveProjectIntakeTarget(tx, userId, request, invocation);
   const { owner, specialistBindingId, ...objective } = request;
 
   return {
@@ -156,7 +184,7 @@ async function prepareProjectSpecialistAssignment(
       agentId: effective.parsed.id,
       packageInstallId: effective.packageInstallId,
       packageName: effective.packageName,
-      packageRevision: effective.resolvedRevision,
+      packageRevision,
       definitionSha256: agentDefinitionSha256(effective.parsed),
       definition: effective.parsed,
       configuration:

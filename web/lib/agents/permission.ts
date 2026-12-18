@@ -98,6 +98,11 @@ export function parseAgentPermission(
   return parsed.data;
 }
 
+export async function assertAgentPermissionDelivery(tx: Db, schema: unknown): Promise<void> {
+  const source = parseAgentPermission(schema);
+  if (source) await lockAgentPermissionSource(tx, source.agentPrompt, source.supervisorSessionId);
+}
+
 async function lockAgentPermissionSource(
   tx: Db,
   source: AgentPermissionSource,

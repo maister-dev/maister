@@ -1,10 +1,13 @@
 import "server-only";
 
+import type { TokenActor } from "@/lib/tokens/verify";
 import type { Db } from "@/lib/execution-host/db";
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
 
 import { and, desc, eq, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
+
+import { readBindingImpact, type BindingReview } from "./binding-review";
 
 import {
   agentProjectLinks,
@@ -68,6 +71,71 @@ export async function resolveAgentActivityAccess(
     project.id,
     "viewer",
   );
+
+  return {
+    actor,
+    ...(await resolveAgentEvidenceAccess(db, project.id, agentId, access.role)),
+  };
+}
+
+export async function resolveTokenAgentAccess(
+  db: Db,
+  projectId: string,
+  actor: TokenActor,
+) {
+  if (
+    !actor.publicCredential ||
+    (actor.projectId && actor.projectId !== projectId)
+  )
+    throw new MaisterError("UNAUTHORIZED", "Project token required");
+  const [project] = await db
+    .select({ archivedAt: projects.archivedAt })
+    .from(projects)
+    .where(eq(projects.id, projectId));
+
+  if (!project || project.archivedAt)
+    throw new MaisterError("PRECONDITION", "Project unavailable", {
+      details: { reason: "activity_not_found" },
+    });
+  const role = actor.ownerUserId
+    ? (await requireProjectRoleForUser(actor.ownerUserId, projectId, "member"))
+        .role
+    : null;
+
+  if (!role && actor.publicCredential !== "S")
+    throw new MaisterError("UNAUTHORIZED", "Current membership required");
+
+  return {
+    role,
+    recipient: { kind: "token" as const, tokenId: actor.tokenId },
+  };
+}
+
+export async function resolveTokenAgentActivityAccess(
+  db: Db,
+  projectId: string,
+  agentId: string,
+  actor: TokenActor,
+) {
+  const { role, recipient } = await resolveTokenAgentAccess(
+    db,
+    projectId,
+    actor,
+  );
+
+  return {
+    ...(await resolveAgentEvidenceAccess(db, projectId, agentId, role)),
+    recipient,
+  };
+}
+
+async function resolveAgentEvidenceAccess(
+  db: Db,
+  projectId: string,
+  agentId: string,
+  role: Awaited<ReturnType<typeof requireProjectRoleForUser>>["role"] | null,
+) {
+  const project = { id: projectId };
   const [link, catalog, history, attempts, incidents] = await Promise.all([
     db
       .select({ id: agentProjectLinks.id, enabled: agentProjectLinks.enabled })
@@ -125,7 +193,6 @@ export async function resolveAgentActivityAccess(
 
   return {
     db,
-    actor,
     projectId: project.id,
     agentId,
     displayName: history[0]?.name ?? catalog[0]?.name ?? agentId,
@@ -134,16 +201,17 @@ export async function resolveAgentActivityAccess(
       : catalog.length
         ? "detached"
         : "deleted",
-    canReadDefinition: projectRolesForActions(["readRepoFiles"]).includes(
-      access.role,
-    ),
+    canReadDefinition:
+      role !== null && projectRolesForActions(["readRepoFiles"]).includes(role),
     canEditSettings:
+      role !== null &&
       link.length > 0 &&
-      projectRolesForActions(["editSettings"]).includes(access.role),
+      projectRolesForActions(["editSettings"]).includes(role),
     canRetry:
+      role !== null &&
       link[0]?.enabled === true &&
-      projectRolesForActions(["launchRun"]).includes(access.role),
-  };
+      projectRolesForActions(["launchRun"]).includes(role),
+  } satisfies Omit<AgentActivityAccess, "actor">;
 }
 
 export type AgentActivityDetail = Omit<
@@ -184,6 +252,7 @@ export type AgentDefinitionView = {
   prompt: string | null;
   configuration: Record<string, unknown> | null;
   instance?: {
+    review?: BindingReview;
     expectedInstallId: string;
     revision: number;
     packagePrompt: string;
@@ -216,6 +285,7 @@ export async function getAgentDefinitionView(
 
   if (access.attachmentState !== "attached") return unavailable;
   try {
+    const { guard: review } = await readBindingImpact(access.db, access);
     const effective = await resolveEffectiveAgentDefinition(
       { projectId: access.projectId, agentId: access.agentId },
       access.db,
@@ -256,6 +326,7 @@ export async function getAgentDefinitionView(
         .definitionSha256,
       prompt,
       instance: {
+        review,
         expectedInstallId: effective.packageInstallId,
         revision: profile.revision,
         packagePrompt,

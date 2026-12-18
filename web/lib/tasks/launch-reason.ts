@@ -41,3 +41,20 @@ const REASON_KEYS: Readonly<Record<string, string>> = {
 export function taskLaunchReasonKey(reason: string): string {
   return `admission.reason.${REASON_KEYS[reason] ?? "technical"}`;
 }
+
+/** Public schedule history carries only known admission codes. */
+export function scheduleLaunchReason(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+
+  return Object.hasOwn(REASON_KEYS, value) ||
+    [
+      "unconfigured",
+      "target_terminal",
+      "clarification_pending",
+      "blocked",
+      "launch_task_missing",
+      "launch_manual_authority_required",
+    ].includes(value)
+    ? value
+    : undefined;
+}

@@ -8,7 +8,7 @@ import {
   type MockInstance,
 } from "vitest";
 
-import { callExt, restResponseToToolError } from "@/rest";
+import { callExt, restResponseToToolError, readToolResponse } from "@/rest";
 
 const BASE_URL = "http://localhost:3000";
 const AUTH = "Bearer mai_test";
@@ -23,6 +23,45 @@ beforeEach(() => {
   fetchSpy = vi.spyOn(globalThis, "fetch") as unknown as MockInstance<
     typeof fetch
   >;
+});
+
+describe("UT-EDGE-EXTM-03 bounded REST conversion", () => {
+  it("preserves safe details without code and strips diagnostics", async () => {
+    const details = { reason: "delivery_unavailable", retryAllowed: true, currentRevision: 0 };
+    const result = await restResponseToToolError(Response.json({
+      message: "Bearer secret", stack: "secret",
+      details: { ...details, token: "secret", handoff: "//secret", ownerId: "secret" },
+    }, { status: 503 }));
+    expect(result).toMatchObject({ status: 503, publicBody: { details } });
+    expect(JSON.stringify(result)).not.toContain("secret");
+    const invalid = await restResponseToToolError(new Response("private-stack", { status: 502 }));
+    expect(JSON.stringify(invalid)).not.toContain("private-stack");
+  });
+
+  it("accepts a documented 204 only and keeps business outcomes distinct", async () => {
+    for(const name of ["agent_attach","agent_update","agent_detach"]){
+      expect(await readToolResponse(Response.json({status:"stored"}),name,"POST"))
+        .toMatchObject({isError:true,publicBody:{details:{outcome:"unknown"}}});
+    }
+    const incomplete = await readToolResponse(Response.json({ runId: "r" }, { status: 202 }), "run_operator_message", "POST");
+    expect(incomplete).toMatchObject({
+      isError: true, publicBody: { details: { outcome: "unknown", nextAction: "reconcile" } },
+    });
+    const empty = () => new Response(null, { status: 204 });
+    expect(await readToolResponse(empty(), "notification_subscription_delete", "DELETE"))
+      .toEqual({ status: 204 });
+    for (const [status, outcome] of [[202, "refused_requires_rework"], [200, "launch_failed"]] as const) {
+      expect(await readToolResponse(Response.json({ outcome }, { status }), "operation", "POST"))
+        .toEqual({ outcome });
+    }
+    for (const res of [empty(), new Response(""), new Response("{"), Response.json({ intentId: "only" })]) {
+      expect(await readToolResponse(res, "task_launch", "POST")).toMatchObject({
+        isError: true, code: "UPSTREAM", publicBody: {
+          details: { reason: "invalid_upstream_response", outcome: "unknown", nextAction: "reconcile" },
+        },
+      });
+    }
+  });
 });
 
 afterEach(() => {
@@ -103,7 +142,7 @@ describe("restResponseToToolError — faithful upstream surfacing", () => {
     expect(err.isError).toBe(true);
     expect(err.status).toBe(401);
     expect(err.code).toBe("UNAUTHORIZED");
-    expect(err.message).toContain("bad token");
+    expect(err.message).not.toContain("bad token");
   });
 
   it("preserves a 404 status and upstream code (existence-hide)", async () => {

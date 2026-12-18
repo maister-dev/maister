@@ -14,6 +14,7 @@ import {
   matchesGovernedCardEffect,
   prepareKnowledgeCard,
 } from "./knowledge-card-effects";
+import { taskFilePreview, type TaskFilePreview } from "./task-selection";
 import { resolveLibrarianVault } from "./vaults";
 
 import { getDb } from "@/lib/db/client";
@@ -39,6 +40,7 @@ export type LibrarianCardView = {
   id: string;
   kind: typeof librarianCards.$inferSelect.kind;
   effectPreview?: string;
+  files?: { name: string; mediaType: string; sizeBytes: number }[];
   effectLink?: Readonly<{ kind: "proposal" | "vault"; href: string }>;
   status: string;
   action: string;
@@ -216,6 +218,16 @@ export async function getLinkedWork(
       .orderBy(desc(librarianTaskLinks.createdAt))
       .limit(100),
   ]);
+  const fileCards = cardRows
+    .filter((c) => c.payload.action === "task_files")
+    .map((c) => c.id);
+  const filePreviews = new Map<string, TaskFilePreview>();
+
+  for (const id of fileCards) {
+    const preview = await taskFilePreview(db, ownerId, id);
+
+    if (preview) filePreviews.set(id, preview);
+  }
   const governedReceiptKeys = cardRows
     .filter(
       (card) =>
@@ -425,16 +437,27 @@ export async function getLinkedWork(
         "brain_proposal",
         "vault_edit",
       ].includes(card.kind);
-      const available = newEffect
-        ? effectAvailable
-        : (card.kind === "memory_suggestion" && !projectId
-            ? true
-            : visibleById.has(projectId)) &&
-          (card.target.taskId
-            ? !!task
-            : card.target.runId
-              ? !!runById.get(card.target.runId)
-              : true);
+      const filePreview = filePreviews.get(card.id);
+      const files = filePreview?.files;
+      const available =
+        card.payload.action === "task_files"
+          ? Boolean(
+              files?.length &&
+              parsed.success &&
+              visibleById.has(projectId) &&
+              (!card.target.taskId || task) &&
+              card.expiresAt > new Date(),
+            )
+          : newEffect
+            ? effectAvailable
+            : (card.kind === "memory_suggestion" && !projectId
+                ? true
+                : visibleById.has(projectId)) &&
+              (card.target.taskId
+                ? !!task
+                : card.target.runId
+                  ? !!runById.get(card.target.runId)
+                  : true);
       const effectLink = effectLinkByCardId.get(card.id);
 
       return {
@@ -448,6 +471,7 @@ export async function getLinkedWork(
         target: available ? card.target : {},
         targetRevision: available ? card.targetRevision : null,
         payload: available ? card.payload : {},
+        ...(available && files && { files }),
         ...(effectAvailable &&
           effectContext.success && {
             effectPreview: effectContext.data.preview,
@@ -459,7 +483,9 @@ export async function getLinkedWork(
           parsed.success &&
           parsed.data.action === "statement_accept"
             ? renderStatementPrompt(parsed.data.statement)
-            : null,
+            : available
+              ? (filePreview?.proposedPrompt ?? null)
+              : null,
         hitlPrompt:
           available && card.target.hitlRequestId
             ? (hitlById.get(card.target.hitlRequestId)?.prompt ?? null)

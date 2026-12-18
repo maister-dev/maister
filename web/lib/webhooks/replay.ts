@@ -37,7 +37,7 @@ export async function replayDelivery(
   await handle.transaction(async (tx: Db) => {
     const r = await tx.execute(sql`
       SELECT status FROM webhook_deliveries
-      WHERE id = ${deliveryId}
+      WHERE id = ${deliveryId} AND connection_id IS NULL
       FOR UPDATE
     `);
     const row = (r.rows ?? [])[0] as { status: string } | undefined;

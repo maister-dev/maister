@@ -24,6 +24,7 @@ import {
   httpStatusForExtCode,
   recordRequiredTokenAudit,
 } from "@/lib/tokens/ext-handler";
+import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
 import { socialActorForToken } from "@/lib/tokens/verify";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
@@ -271,9 +272,6 @@ function makeCounterpartAuthorizer(
 }
 
 type RouteParams = { params: Promise<{ slug: string; taskId: string }> };
-type TransactionalDb = {
-  transaction<T>(scope: (tx: unknown) => Promise<T>): Promise<T>;
-};
 
 async function taskInProject(
   db: unknown,
@@ -362,6 +360,7 @@ async function handleMutation(
       admitLibrarian: true,
       endpoint,
       method,
+      checkPublicAction: true,
       successAuditInWork: true,
       idempotency: {
         kind: mode === "add" ? "relation_add" : "relation_remove",
@@ -447,62 +446,58 @@ async function handleMutation(
           : {}),
       };
 
-      try {
-        const result = await (db as TransactionalDb).transaction(async (tx) => {
-          const outcome =
-            mode === "add"
-              ? await addTaskRelation(input, tx)
-              : await removeTaskRelation(input, tx);
+      const target =
+        ctx.projectId === to.project.id
+          ? String(to.task.number)
+          : `${to.project.taskKey}-${to.task.number}`;
+      const render = (changed: boolean) =>
+        mode === "add"
+          ? { ok: true, created: changed }
+          : { ok: true, removed: changed };
 
-          const response =
+      return projectWrite({
+        db,
+        request: req,
+        context: ctx,
+        endpoint,
+        kind: mode === "add" ? "extAddTaskRelation" : "extRemoveTaskRelation",
+        destination:
+          taskDestination(slug, taskId) +
+          `/relations?kind=${body.kind}&target=${encodeURIComponent(target)}`,
+        sourceProjectId:
+          ctx.projectId === to.project.id ? undefined : to.project.id,
+        body: { kind: body.kind, toTaskId: to.task.id },
+        replay: async (_tx, receipt) => render(receipt.reason === "changed"),
+        apply: async (tx, claim) => {
+          const edge = {
+            ...input,
+            viaOperationId: claim?.nativeKey ?? input.viaOperationId,
+          };
+          const changed =
             mode === "add"
-              ? { ok: true, created: "created" in outcome && outcome.created }
-              : { ok: true, removed: "removed" in outcome && outcome.removed };
+              ? (await addTaskRelation(edge, tx)).created
+              : (await removeTaskRelation(edge, tx)).removed;
 
-          await recordRequiredTokenAudit(
-            {
-              ...tokenAuditIdentity(ctx.actor),
-              projectId: ctx.projectId,
-              scopeUsed: scopeLabel,
-              endpoint,
-              method,
-              result: "ok",
-              statusCode: mode === "add" ? 201 : 200,
-              operationId: ctx.operationId,
-              operation: ctx.operationId
-                ? {
-                    id: ctx.operationId,
-                    result: {
-                      statusCode: mode === "add" ? 201 : 200,
-                      body: response,
-                      relationProvenance: {
-                        fromTaskId: input.fromTaskId,
-                        toTaskId: input.toTaskId,
-                      },
-                    },
-                  }
-                : undefined,
+          return {
+            body: render(changed),
+            effect: {
+              nativeKind: "relation_target",
+              nativeId: to.task.id,
+              httpStatus: mode === "add" ? 201 : 200,
+              status: "stored",
+              reason: changed ? "changed" : "unchanged",
             },
-            tx,
-          );
+            relationProvenance: { fromTaskId: taskId, toTaskId: to.task.id },
+          };
+        },
+      }).catch((error: unknown) => {
+        if (!isMaisterError(error)) throw error;
 
-          return response;
-        });
-
-        if (mode === "add") {
-          return NextResponse.json(result, { status: 201 });
-        }
-
-        return NextResponse.json(result, { status: 200 });
-      } catch (err) {
-        if (isMaisterError(err)) {
-          return NextResponse.json(
-            { code: err.code, message: err.message },
-            { status: httpStatusForExtCode(err.code) },
-          );
-        }
-        throw err;
-      }
+        return NextResponse.json(
+          { code: error.code, message: error.message, details: error.details },
+          { status: httpStatusForExtCode(error.code) },
+        );
+      });
     },
   );
 }

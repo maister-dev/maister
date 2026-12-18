@@ -15,7 +15,7 @@ vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-it("restores focus from an inner field when the shared project token dialog closes", async () => {
+it("UT-EDGE-EXTI-07 requires named project grants and restores focus from an inner field when the shared project token dialog closes", async () => {
   const host = document.createElement("div");
   const labels = new Proxy({} as TokenLabels, {
     get: (_labels, key) => String(key),
@@ -44,6 +44,19 @@ it("restores focus from an inner field when the shared project token dialog clos
       'input[type="datetime-local"]',
     )!;
 
+    const checkbox = (key: string) =>
+      [...dialog.querySelectorAll("label")]
+        .find((label) => label.textContent === key)!
+        .querySelector("input")!;
+
+    expect(checkbox("scopeAll").checked).toBe(false);
+    expect(checkbox("scopeTasksRead").checked).toBe(true);
+    expect(dialog.textContent).not.toContain("scopeRunsMessage");
+    await act(async () => checkbox("scopeTasksRead").click());
+    expect(checkbox("scopeAll").checked).toBe(false);
+    expect(dialog.querySelector('[aria-live="polite"]')?.textContent).toContain(
+      "scopesRequired",
+    );
     expect(dialog.getAttribute("data-slot")).toBe("modal-dialog");
     expect(
       dialog.querySelector('button[aria-haspopup="listbox"]'),

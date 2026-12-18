@@ -133,6 +133,29 @@ servers:
       `url`. MAIster POSTs each envelope here. `http` is permitted for
       self-hosted internal endpoints.
 channels:
+  assistant-reference:
+    description: |
+      Logical delivery on the reviewed personal connection. ADR-250 requires
+      explicit filters and exact notifications:events in addition to source
+      grants. Use the existing signing and delivery headers. The opaque
+      reference must be redeemed with fresh authority. No implicit project,
+      branch or Run enrichment. The reference is specific to the receiving token.
+    bindings: { http: { type: request, method: POST } }
+    subscribe:
+      operationId: receiveAssistantReference
+      message:
+        name: AssistantReference
+        headers: { $ref: "#/components/schemas/DeliveryHeaders" }
+        payload:
+          type: object
+          additionalProperties: false
+          required: [apiVersion, id, type, occurredAt, reference]
+          properties:
+            apiVersion: { type: integer, const: 1 }
+            id: { type: string, minLength: 1, maxLength: 256 }
+            type: { type: string, enum: [task.changed, comment.created, clarification.changed, hitl.delivery_changed, schedule.changed, launch.changed, result.changed, initiative.hold_changed] }
+            occurredAt: { type: string, format: date-time }
+            reference: { type: string, minLength: 1, maxLength: 256 }
   webhook-delivery:
     description: |
       One HTTP POST per delivery to the subscription's configured `url`
@@ -326,8 +349,16 @@ components:
 
     WebhookEventType:
       type: string
-      description: The 23 curated outbound event types.
+      description: The 31 curated outbound event types. Use the separate reference payload for the eight personal pointer types.
       enum:
+        - task.changed
+        - comment.created
+        - clarification.changed
+        - hitl.delivery_changed
+        - schedule.changed
+        - launch.changed
+        - result.changed
+        - initiative.hold_changed
         - run.started
         - run.needs_input
         - run.escalated

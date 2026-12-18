@@ -8,6 +8,7 @@ import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer"
 async function main(): Promise<void> {
   const hitlRequestId = process.argv[2];
   const userId = process.argv[4];
+  const tokenId = process.argv[5];
 
   if (!hitlRequestId || !userId)
     throw new Error("HITL ID and user ID are required");
@@ -24,7 +25,10 @@ async function main(): Promise<void> {
       throw new Error("permission fixture run is missing");
     const response = await respondToHitl(
       { runId: row.run.id, hitlRequestId, body: { optionId: "allow" } },
-      {
+      tokenId ? {
+        kind: "api_token", publicCredential: "P", tokenId, projectId: row.run.projectId,
+        ownerUserId: userId, label: "Permission qualification",
+      } : {
         kind: "user",
         userId,
         label: "Permission qualification",

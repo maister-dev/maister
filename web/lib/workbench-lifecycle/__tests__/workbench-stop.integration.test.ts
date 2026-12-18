@@ -271,7 +271,7 @@ describe("workbench stop — scratch runs", () => {
     hasWorkspace: boolean;
   }): Promise<{ runId: string }> {
     const projectId = await seedProject();
-    const userId = randomUUID();
+    const userId = "stop-user";
     const runId = randomUUID();
 
     await pool.query(

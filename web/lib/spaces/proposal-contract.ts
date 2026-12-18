@@ -97,6 +97,14 @@ export const spaceProposalPayloadSchema = z
     }
   });
 
+export const directProposalSchema = z.strictObject({
+  expectedHead: z.string().regex(/^[1-9][0-9]{0,9}$/),
+  expectedScopeGeneration: revision,
+  contextEpoch: revision,
+  payload: spaceProposalPayloadSchema,
+});
+export type DirectProposal = z.infer<typeof directProposalSchema>;
+
 export const spaceProposalEnvelopeSchema = z
   .object({
     expectedRevision: revision.nullable(),
@@ -105,18 +113,21 @@ export const spaceProposalEnvelopeSchema = z
   })
   .strict();
 
-export const spaceProposalConfirmSchema = z
+export const proposalSelectionSchema = z
   .object({
     expectedRevision: revision,
     expectedScopeGeneration: revision,
+    contextEpoch: revision,
     payloadDigest: sha256,
     taskPublications: z.array(spaceProposalItemSchema).max(100).optional(),
   })
   .strict();
 
-export const spaceInitiativeAmendmentSchema = z
+export const amendmentSelectionSchema = z
   .object({
     expectedAgreementRevision: revision,
+    expectedScopeGeneration: revision,
+    contextEpoch: revision,
     proposalId: id,
     expectedProposalRevision: revision,
     payloadDigest: sha256,
@@ -124,8 +135,18 @@ export const spaceInitiativeAmendmentSchema = z
   })
   .strict();
 
+const previewId = z.string().min(1).max(256);
+
+export const spaceProposalConfirmSchema = proposalSelectionSchema.extend({
+  previewId,
+});
+export const spaceInitiativeAmendmentSchema = amendmentSelectionSchema.extend({
+  previewId,
+});
+
 export const spaceNativeRelationSchema = z
   .object({
+    expectedScopeGeneration: z.int().positive(),
     fromTaskId: id,
     toTaskId: id,
     kind: z.enum(spaceRelationKinds),
@@ -192,5 +213,17 @@ export type SpaceProposalConfirmReceipt = {
   agreementRevision: number;
   confirmationId: string;
   created: boolean;
-  tasks: { itemId: string; taskId: string; projectId: string }[];
+  version?: 2;
+  tasks: {
+    itemId: string;
+    taskId: string;
+    projectId: string;
+    taskKey?: string | null;
+  }[];
+  edges?: {
+    fromItemId: string;
+    toItemId: string;
+    kind: SpaceProposalEdge["kind"];
+    relationId: string | null;
+  }[];
 };

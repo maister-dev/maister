@@ -1941,6 +1941,25 @@ An inherited environment value must be a decimal integer in range. If a reset ex
 
 The per-file `config.worktree` limit is 1 MiB. See [operational integrity](system-analytics/operational-agent-lifecycle.md#integrity-boundary) for how to interpret failures.
 
+## External write admission
+
+Web reads `MAISTER_EXTERNAL_WRITE_DRAIN` from its process environment.
+Unset or empty permits normal admission. List `tasks`, `agents`, `schedules`,
+`signals`, `hitl`, `scratch`, `spaces` and `initiatives` separated by commas
+to pause selected public writes. `all` or an unknown entry pauses all listed
+families. Apply changes on every Web replica. Native sessions, internal
+producers, background dispatch and accepted work keep their own controls.
+
+Shared Run messaging, cancellation and recovery pause when any of `tasks`,
+`agents` or `scratch` is paused. `signals` covers wait callbacks, gate reports,
+subscription changes, observer submissions and agent webhooks.
+`MAISTER_AGENT_EVENT_ADMISSION=drain` independently pauses new numbered legacy
+webhook events. Authorized webhook retries can recover native receipts.
+Operation lookup, signed reference resolution, reads and delivery recovery
+of an accepted Human answer remain available under the original grants.
+`MAISTER_HUMAN_HITL_SESSION_ONLY=true` also prevents personal answer recovery.
+See [rollout and rollback](deployment.md#external-api-rollout-and-rollback).
+
 ## Space release observers
 
 `MAISTER_SPACE_RELEASE_OBSERVERS` is an optional Web-tier environment variable.

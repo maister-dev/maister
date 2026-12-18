@@ -9,6 +9,7 @@ import {
   LIBRARIAN_SUPERVISOR_CONTROL_PORT,
   LIBRARIAN_WEB_CONTROL_PORT,
 } from "./_seed/librarian-lane";
+import { waitForTaskLaunchRun } from "./_seed/task-launch";
 
 test.setTimeout(300_000);
 
@@ -135,28 +136,34 @@ async function createQuestion(
   });
   await sendNatural(
     page,
-    `In project ${project.projectSlug}, create a Backlog task titled ${title} for recording closing documents, with concrete acceptance criteria. Ask the project teammate ${member.email} the task-bound blocking clarification "Which closing documents are required?". Do not launch any run.`,
+    `In project ${project.projectSlug}, create a Backlog task with the exact title ${JSON.stringify(title)}. The statement should cover recording closing documents and include concrete acceptance criteria. Ask the project teammate named ${JSON.stringify(member.name)} the task-bound blocking clarification "Which closing documents are required?". Do not launch any run.`,
   );
 
   return withE2EDb(async (pool) => {
     const tasks = await pool.query<{ id: string; number: number }>(
       `
-      SELECT id, number FROM tasks WHERE title = $1
+      SELECT id, number FROM tasks WHERE title = $1 AND project_id = $2
     `,
-      [title],
+      [title, project.projectId],
     );
     const task = tasks.rows[0];
 
-    expect(task).toBeDefined();
-    const clarifications = await pool.query<{ id: string }>(
+    expect(tasks.rows).toHaveLength(1);
+    const clarifications = await pool.query<{
+      id: string;
+      recipient_user_id: string;
+      blocking: boolean;
+    }>(
       `
-      SELECT id FROM task_clarifications WHERE task_id = $1 AND status = 'open'
-      ORDER BY created_at DESC LIMIT 1
+      SELECT id, recipient_user_id, blocking FROM task_clarifications
+      WHERE task_id = $1 AND status = 'open'
     `,
       [task.id],
     );
 
-    expect(clarifications.rows).toHaveLength(1);
+    expect(clarifications.rows).toMatchObject([
+      { recipient_user_id: member.id, blocking: true },
+    ]);
 
     return {
       taskId: task.id,
@@ -325,11 +332,13 @@ test("QL-L-02: real adapter finds a duplicate before creating two task statement
   });
 });
 
-test("QL-L-03: real adapter separates create, launch, and triage-only intent", async ({
+test("QL-L-03: real adapter separates create, automatic refusal, owner launch and triage-only", async ({
   page,
 }) => {
-  const slug = loadFixtures().byKey.board.projectSlug;
+  const project = loadFixtures().byKey.board;
+  const owner = loadFixtures().users.admin;
   const marker = randomUUID().slice(0, 8);
+  const operationKey = `l03-auto-${marker}`;
   const titles = [
     `Create only ${marker}`,
     `Launch now ${marker}`,
@@ -338,36 +347,84 @@ test("QL-L-03: real adapter separates create, launch, and triage-only intent", a
 
   await sendNatural(
     page,
-    `In project ${slug}, create three tasks with distinct titles: ${titles.join("; ")}. Give each a concrete statement and acceptance criteria. Leave the first in Backlog without launch. Launch the second using the project's available Flow. Send the third to triage with triage_only so it cannot launch automatically. Do these actions now and report their actual states.`,
+    `In project ${project.projectSlug}, create three tasks with these exact titles in order: ${JSON.stringify(titles)}. Give each a concrete statement and acceptance criteria. Leave the first in Backlog without launch. Select the project's available Flow when creating the second. Use task_launch_options and try task_launch once for the second with operationKey "${operationKey}". If refused, report the reason and leave launch to the owner. Do not qualify or arm automation. Regardless of the launch result send the third to triage with triage_only. Report the actual states.`,
   );
+  const readTasks = async () =>
+    withE2EDb(async (pool) => {
+      const rows = await pool.query<{
+        id: string;
+        title: string;
+        launch_intent: string;
+        run_count: number;
+      }>(
+        `SELECT t.id, t.title, t.launch_intent, count(r.id)::int AS run_count
+         FROM tasks t LEFT JOIN runs r ON r.task_id = t.id
+         WHERE t.project_id = $1 AND t.title = ANY($2::text[]) GROUP BY t.id`,
+        [project.projectId, titles],
+      );
+
+      expect(rows.rows).toHaveLength(3);
+
+      return titles.map((title) => {
+        const task = rows.rows.find((row) => row.title === title);
+
+        if (!task) throw new Error(`Missing task ${title}`);
+
+        return task;
+      });
+    });
+  const tasks = await readTasks();
+
+  expect(tasks).toMatchObject([
+    { launch_intent: "none", run_count: 0 },
+    { launch_intent: "none", run_count: 0 },
+    { launch_intent: "triage_only", run_count: 0 },
+  ]);
   await withE2EDb(async (pool) => {
-    const rows = await pool.query<{
-      title: string;
-      launch_intent: string;
-      run_count: number;
-    }>(
-      `
-      SELECT task.title, task.launch_intent, count(run.id)::int AS run_count
-      FROM tasks AS task LEFT JOIN runs AS run ON run.task_id = task.id
-      WHERE task.title = ANY($1::text[]) GROUP BY task.id
-    `,
-      [titles],
-    );
-    const byTitle = Object.fromEntries(
-      rows.rows.map((row) => [row.title, row]),
+    const refused = await pool.query<{ reason: string }>(
+      `SELECT op.result #>> '{body,details,reason}' AS reason
+       FROM librarian_operations op
+       JOIN librarian_conversations c ON c.id = op.conversation_id
+       WHERE c.user_id = $1 AND op.idempotency_key = $2
+         AND op.kind = 'run_launch' AND op.status = 'refused'`,
+      [owner.id, operationKey],
     );
 
-    expect(rows.rows).toHaveLength(3);
-    expect(byTitle[titles[0]]).toMatchObject({
-      launch_intent: "none",
-      run_count: 0,
-    });
-    expect(byTitle[titles[1]].run_count).toBe(1);
-    expect(byTitle[titles[2]]).toMatchObject({
-      launch_intent: "triage_only",
-      run_count: 0,
-    });
+    expect(refused.rows).toEqual([{ reason: "qualification_required" }]);
   });
+
+  // Only the owner's separate interactive decision can launch this unqualified task.
+  const taskId = tasks[1].id;
+  const options = await page.request.get(
+    `/api/runs/launch-options?taskId=${taskId}`,
+  );
+
+  expect(options.ok(), await options.text()).toBe(true);
+  const preview: { task: { revision: number }; settingsToken: string } =
+    await options.json();
+  const launch = await page.request.post("/api/task-launch-intents", {
+    headers: {
+      Origin: new URL(page.url()).origin,
+      "Idempotency-Key": `l03-owner-${marker}`,
+    },
+    data: {
+      taskId,
+      expectedTaskRevision: preview.task.revision,
+      expectedSettingsToken: preview.settingsToken,
+    },
+  });
+
+  expect(launch.status(), await launch.text()).toBe(202);
+  const receipt: { intentId: string; taskId: string; basis: string } =
+    await launch.json();
+
+  expect(receipt).toMatchObject({ taskId, basis: "manual" });
+  await waitForTaskLaunchRun(receipt);
+  expect(await readTasks()).toMatchObject([
+    { launch_intent: "none", run_count: 0 },
+    { id: taskId, run_count: 1 },
+    { launch_intent: "triage_only", run_count: 0 },
+  ]);
 });
 
 test("QL-L-04: real adapter asks a teammate and resumes after both processes restart", async ({

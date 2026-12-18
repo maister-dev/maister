@@ -68,7 +68,7 @@ export function parsePatchScheduledLaunchBody(
 export function parseIfMatch(value: string | null): number {
   const match = value?.match(/^"([1-9][0-9]*)"$/);
 
-  if (!match?.[1]) {
+  if (!match?.[1] || !Number.isSafeInteger(Number(match[1]))) {
     throw new MaisterError(
       "CONFLICT",
       "If-Match must contain the current quoted scheduled launch revision",

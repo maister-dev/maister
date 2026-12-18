@@ -64,8 +64,17 @@ const runLibrarianTurnSweepMock = vi.hoisted(() => vi.fn());
 const runLibrarianRetentionMock = vi.hoisted(() => vi.fn());
 const reconcileAssignmentCancellationsMock = vi.hoisted(() => vi.fn());
 const pruneExpiredOidcLogoutRowsMock = vi.hoisted(() => vi.fn());
+const expireExternalOperations = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/tokens/external-operation", () => ({
+  expireExternalOperations,
+}));
+
 const sweepHostBrowserAuthorizationMock = vi.hoisted(() => vi.fn());
 
+vi.mock("@/lib/spaces/initiative-holds", () => ({
+  sweepExpiredReleaseHolds: vi.fn(async () => 0),
+}));
 vi.mock("@/lib/spaces/release-recovery", () => ({
   recoverExpiredReleaseClaims: vi.fn(async () => ({ scanned: 0, errors: [] })),
 }));
@@ -385,6 +394,7 @@ describe("scheduler system sweeps", () => {
       jtisRemoved: 0,
       hintsRemoved: 0,
     });
+    expireExternalOperations.mockReset().mockResolvedValue(0);
     sweepHostBrowserAuthorizationMock.mockReset().mockResolvedValue({ expired: 0 });
     ensureLocalExecutionDataPlaneMock.mockReset().mockResolvedValue({
       status: "registered",
@@ -561,6 +571,7 @@ describe("scheduler system sweeps", () => {
 
     await runSystemSweep();
 
+    expect(expireExternalOperations).toHaveBeenCalledOnce();
     expect(sweepHostBrowserAuthorizationMock).toHaveBeenCalledOnce();
     expect(runWorkspaceGcSweepMock).toHaveBeenCalledTimes(1);
     expect(sweepTaskLaunchPreparationCleanupMock).toHaveBeenCalledTimes(1);

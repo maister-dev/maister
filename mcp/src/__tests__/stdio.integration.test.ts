@@ -1,6 +1,9 @@
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
+import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:http";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -10,13 +13,14 @@ import {
   connectCompiledMcp,
 } from "../../test-support/compiled-client";
 
-import { toolNamesForToolset, toolSpecForToolset } from "@/tools";
+import { isToolInToolset, TOOL_SPECS, toolNamesForToolset, toolSpecForToolset } from "@/tools";
 
 type CapturedRequest = {
   method?: string;
   url?: string;
   authorization?: string;
   operationKey?: string;
+  profile?: string;
   body: Record<string, unknown>;
 };
 
@@ -51,6 +55,250 @@ describe("MCP stdio wire contract", () => {
   let baseUrl: string;
   let client: Client;
   const requests: CapturedRequest[] = [];
+
+  it.each(["production", "development"])("CT-EXTM-02 keeps default %s logs off stdout", async (mode) => {
+    const child = spawn(process.execPath, [
+      fileURLToPath(new URL("../../dist/main.js", import.meta.url)), "--stdio",
+    ], { env: { NODE_ENV: mode, MAISTER_PROJECT_TOKEN: "fixture", MAISTER_MCP_TOOLSET: "flow-node" } });
+    const closed = once(child, "close");
+    const lines = createInterface({ input: child.stdout });
+    const frames: string[] = [];
+
+    let diagnostic = "";
+    child.stderr.on("data", (chunk) => { diagnostic += chunk; });
+    try {
+      lines.on("line", (line) => frames.push(line));
+      child.stdin.write(JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26", capabilities: {},
+          clientInfo: { name: "external-client", version: "1" },
+        },
+      }) + "\n");
+      await expect.poll(() => frames.some((line) => line.includes("protocolVersion"))).toBe(true);
+      for (const payload of [
+        { method: "notifications/initialized" },
+        { id: 2, method: "tools/list" },
+        { id: 3, method: "tools/call", params: { name: "task_list", arguments: { slug: "secret" } } },
+      ]) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...payload }) + "\n");
+      await expect.poll(() => frames.some((line) => line.includes("not found"))).toBe(true);
+      await expect.poll(() => diagnostic).toContain("mcp-stdio-ready");
+      expect(frames).toHaveLength(3);
+      expect(frames.join("")).toContain("ask_human");
+      for (const line of frames) expect(JSON.parse(line), line).toMatchObject({ jsonrpc: "2.0" });
+    } finally {
+      lines.close();
+      child.kill();
+      await closed;
+    }
+  });
+
+  it("CT-EDGE-EXTM-02 refuses an unknown toolset before serving", async () => {
+    const child = spawn(process.execPath, [
+      fileURLToPath(new URL("../../dist/main.js", import.meta.url)), "--stdio",
+    ], { env: { NODE_ENV: "production", MAISTER_MCP_TOOLSET: "project-rnu" } });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.stdin.end();
+    const [code] = await once(child, "close");
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("MAISTER_MCP_TOOLSET");
+    expect(stderr).not.toContain("mcp-stdio-ready");
+  });
+  it("CT-EDGE-EXTM-02 freezes legacy and runtime catalogs across registrations", () => {
+    const legacy = toolNamesForToolset(undefined);
+    expect(toolNamesForToolset("")).toEqual(legacy);
+    expect(legacy).toHaveLength(123);
+    for (const profile of ["personal-assistant", "project-integration"]) {
+      expect(toolNamesForToolset(profile)).toContain("task_list");
+      expect(isToolInToolset("agent_memory_write", profile)).toBe(false);
+      expect(isToolInToolset("ask_human", profile)).toBe(false);
+    }
+    const name = "new_undeclared_fixture";
+    Object.defineProperty(TOOL_SPECS, name, { value: TOOL_SPECS.task_list, enumerable: true, configurable: true });
+    try {
+      for (const profile of [undefined, "", "project-run", "product-flow"]) {
+        expect(isToolInToolset(name, profile)).toBe(false);
+      }
+    } finally {
+      Reflect.deleteProperty(TOOL_SPECS, name);
+    }
+    expect(toolNamesForToolset("product-flow")).not.toContain("run_attachment_publish");
+    expect(isToolInToolset("run_attachment_publish", "product-flow", [], undefined, "1")).toBe(true);
+    expect(isToolInToolset("run_attachment_publish", "project-run", [], undefined, "1")).toBe(false);
+    expect(isToolInToolset("task_list", "installation")).toBe(false);
+    expect(isToolInToolset("ask_human", "vault")).toBe(false);
+    expect(isToolInToolset("ask_human", "vault", [], "flow-node")).toBe(true);
+  });
+  it.each(["personal-assistant","project-integration"])("IT-EXTI-04 reconciles a lost response by ID or full tuple in %s",async toolset=>{
+    const peer=await connectClient({token:"original",toolset});
+    const name="operation_get";
+    try {
+      const tuple={kind:"extCreateTask",version:1,destination:"project",key:"client-001"};
+      for(const args of [{operationId:"receipt"},tuple]){
+        const result=await peer.callTool({name,arguments:args});
+        expect(result.isError).not.toBe(true);
+        expect(result.content).toEqual([{type:"text",text:expect.stringContaining('"nativeId":"task"')}]);
+        expect(requests.at(-1)).toMatchObject({
+          authorization:"Bearer original",profile:toolset,
+          ...("operationId" in args ? {method:"GET",url:"/api/v1/ext/operations/receipt",body:{}}:
+            {method:"POST",url:"/api/v1/ext/operations/lookup",body:tuple})
+        });
+      }
+      const count=requests.length;
+      for(const args of [{key:tuple.key},{...tuple,operationId:"receipt"},{...tuple,token:"other"}])
+        expect((await peer.callTool({name,arguments:args})).isError).toBe(true);
+      expect(requests).toHaveLength(count);
+    }finally{await closeClient(peer);}
+  });
+
+  it("IT-EXTI-05 exposes preview and keeps the key and operation ID in transport metadata",async()=>{
+    const peer=await connectClient({token:"intake",toolset:"project-integration"});
+    try{
+      const input={slug:"demo",title:"Task",prompt:"Implement"};
+      expect((await peer.callTool({name:"task_creation_preview",arguments:input})).isError).not.toBe(true);
+      expect(requests.at(-1)?.url).toBe("/api/v1/ext/projects/demo/tasks/creation-preview");
+      const result=await peer.callTool({name:"triage_set",arguments:{slug:"demo",taskId:"example",flag:true,operationKey:"flag-001"}});
+      expect(result._meta).toMatchObject({httpStatus:200,operationId:"f547a810-5927-4281-a5ea-2fb175083ff7"});
+      expect(requests.at(-1)).toMatchObject({body:{flag:true},operationKey:"flag-001"});
+      const count=requests.length;
+      expect((await peer.callTool({name:"task_create",arguments:{...input,operationKey:""}})).isError).toBe(true);
+      expect(requests).toHaveLength(count);
+    }finally{await closeClient(peer);}
+  });
+
+  it("IT-EXTI-06 sends the original key outside the comment, relation and operator bodies", async () => {
+    const peer = await connectClient({ token: "owner", toolset: "personal-assistant" });
+    try {
+      const task = { slug: "demo", taskId: "task" };
+      const edge = { kind: "requires", toTaskKey: "SIB-4" };
+      for (const [name, method, address, body] of [
+        ["comment_create", "POST", task, { body: "@reviewer" }],
+        ["relation_add", "POST", task, edge],
+        ["relation_remove", "DELETE", task, edge],
+        ["run_operator_message", "POST", { runId: "flow" }, { message: "continue" }],
+      ] as const) {
+        const operationKey = "client-" + name;
+        await peer.callTool({ name, arguments: { ...address, ...body, operationKey } });
+        expect(requests.at(-1)).toMatchObject({ method, operationKey });
+        expect(requests.at(-1)?.body).toEqual(body);
+      }
+    } finally { await closeClient(peer); }
+  });
+
+  it("CT-EXTH-02 cancels a versioned draft only in the personal profile", async () => {
+    const name = "hitl_media_upload_cancel";
+    const args = { runId: "run", hitlRequestId: "ask", fieldId: "file", uploadId: "draft" };
+    for (const profile of [undefined, "project-integration", "project-run", "product-flow"])
+      expect(toolNamesForToolset(profile)).not.toContain(name);
+    const peer = await connectClient({ token: "personal-media", toolset: "personal-assistant" });
+    try {
+      expect((await peer.listTools()).tools.map((tool) => tool.name)).toContain(name);
+      const before = requests.length;
+      expect((await peer.callTool({ name, arguments: args })).isError).toBe(true);
+      expect(requests).toHaveLength(before);
+      const result = await peer.callTool({ name, arguments: { ...args, expectedDraftVersion: 7 } });
+      expect(result.isError).not.toBe(true);
+      expect(result._meta).toMatchObject({ httpStatus: 204 });
+      expect(requests.at(-1)).toMatchObject({
+        method: "DELETE", profile: "personal-assistant", body: {},
+        url: "/api/v1/ext/runs/run/hitl/ask/fields/file/uploads/draft?expectedDraftVersion=7",
+      });
+    } finally {
+      await closeClient(peer);
+    }
+  });
+
+  it("CT-EXTH-04 answers an addressed clarification using a header-only replay key", async () => {
+    const peer = await connectClient({ token: "addressed", toolset: "personal-assistant" });
+    try {
+      const args = {
+        slug: "demo", taskId: "task", clarificationId: "question",
+        answer: false, additionalNote: "reviewed", operationKey: "answer-01",
+      };
+      const result = await peer.callTool({ name: "clarification_answer", arguments: args });
+      expect(result.isError).not.toBe(true);
+      expect(result.content).toEqual([{ type: "text", text: expect.stringContaining('"status":"answered"') }]);
+      expect(requests.at(-1)).toMatchObject({
+        url: "/api/v1/ext/projects/demo/tasks/task/clarifications/question/answer",
+        method: "POST", authorization: "Bearer addressed", operationKey: "answer-01", profile: "personal-assistant",
+      });
+      expect(requests.at(-1)?.body).toEqual({ answer: false, additionalNote: "reviewed" });
+      const count = requests.length;
+      for (const patch of [{ operationKey: "" }, { answer: 0 }, { ownerUserId: "forged" }]) {
+        expect((await peer.callTool({ name: "clarification_answer", arguments: { ...args, ...patch } })).isError).toBe(true);
+      }
+      expect(requests).toHaveLength(count);
+    } finally {
+      await closeClient(peer);
+    }
+  });
+
+  it("CT-EXTH-03 requests a closed receipt with the personal credential", async () => {
+    const peer = await connectClient({ token: "personal-read", toolset: "personal-assistant" });
+    try {
+      const result = await peer.callTool({ name: "hitl_answer_get", arguments: { runId: "run", hitlRequestId: "ask" } });
+      expect(result.isError).not.toBe(true);
+      expect(result.content).toEqual([{ type: "text", text: expect.stringContaining('"state":"unknown"') }]);
+      expect(requests.at(-1)).toMatchObject({ method: "GET", profile: "personal-assistant",
+        url: "/api/v1/ext/runs/run/hitl/ask/answer", authorization: "Bearer personal-read" });
+    } finally {
+      await closeClient(peer);
+    }
+  });
+
+  it("CT-EDGE-EXSG-01 preserves authorized webhook conflicts on packaged stdio",async()=>{
+    const peer=await connectClient({token:"trigger",toolset:"project-integration"});
+    try {
+      const reply=await peer.callTool({name:"agent_event_submit",arguments:{agentId:"pkg:agent",variant:"legacy_project_webhook",eventId:17,payload:{value:1}}});
+      expect(reply._meta).toMatchObject({httpStatus:409});
+      expect(reply.isError).toBe(true);
+      expect(JSON.stringify(reply.content)).toContain("run-17");
+      expect(JSON.stringify(reply.content)).not.toContain("sensitive");
+      expect(requests.at(-1)).toMatchObject({method:"POST",profile:"project-integration",authorization:"Bearer trigger",body:{value:1}});
+    } finally {
+      await closeClient(peer);
+    }
+  });
+
+  it("CT-EXTM-03 carries public errors and successful refusals across stdio", async () => {
+    const collected = await client.callTool({ name: "run_collect", arguments: { all: true } });
+    expect(collected.isError).not.toBe(true);
+    expect(collected.content).toEqual([{ type: "text", text: "[]" }]);
+    const refusal = await client.callTool({ name: "run_diff", arguments: { runId: "stale" } });
+    expect(refusal.isError).toBe(true);
+    expect(refusal._meta).toMatchObject({ httpStatus: 409 });
+    expect(refusal.content).toEqual([{ type: "text", text: expect.stringContaining("stale_revision") }]);
+    expect(JSON.stringify(refusal)).not.toContain("private");
+    const result = await client.callTool({
+      name: "run_operator_message", arguments: { runId: "flow", message: "continue" },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(result._meta).toMatchObject({ httpStatus: 202 });
+    expect(result.content).toEqual([{ type: "text", text: JSON.stringify({ runId: "flow", outcome: "refused_requires_rework" }) }]);
+  });
+
+  it.each(["personal-assistant", "project-integration"])("CT-EXTM-04 restricts %s clients", async (toolset) => {
+    const peer = await connectClient({ token: "profile-test", toolset });
+    try {
+      const { tools } = await peer.listTools();
+      expect(tools.map((tool) => tool.name)).toEqual(toolNamesForToolset(toolset));
+      const count = requests.length;
+      for (const name of ["task_statement_accept", "task_publish_excerpt", "clarification_request", "clarification_cancel"]) {
+        expect(tools.map((tool) => tool.name)).not.toContain(name);
+        expect((await peer.callTool({ name, arguments: {} })).isError).toBe(true);
+      }
+      const hidden = await peer.callTool({ name: "agent_memory_write", arguments: {} });
+      expect(hidden.isError).toBe(true);
+      expect(requests).toHaveLength(count);
+      const result = await peer.callTool({ name: "task_list", arguments: { slug: "demo" } });
+      expect(result.isError).not.toBe(true);
+      expect(requests.at(-1)?.profile).toBe(toolset);
+    } finally {
+      await closeClient(peer);
+    }
+  });
+
   const processClosers = new WeakMap<Client, () => Promise<void>>();
 
   async function closeClient(connected: Client): Promise<void> {
@@ -86,6 +334,8 @@ describe("MCP stdio wire contract", () => {
         method: req.method,
         url: req.url,
         authorization: req.headers.authorization,
+        ...(req.headers["x-maister-mcp-profile"]
+          ? { profile: String(req.headers["x-maister-mcp-profile"]) } : {}),
         ...(req.headers["idempotency-key"]
           ? { operationKey: String(req.headers["idempotency-key"]) }
           : {}),
@@ -93,6 +343,52 @@ describe("MCP stdio wire contract", () => {
           ? JSON.parse(Buffer.concat(chunks).toString("utf8"))
           : {},
       });
+      if(req.url==="/api/agents/pkg%3Aagent/event"&&req.headers["x-maister-trigger-event-id"]==="17"){
+        res.writeHead(409).end(JSON.stringify({code:"CONFLICT",outcome:"duplicate",runId:"run-17",payload:"sensitive"}));
+        return;
+      }
+      if (req.url === "/api/v1/ext/projects/demo/tasks/creation-preview") {
+        res.writeHead(200).end(JSON.stringify({mayTrigger:"unknown",visibleRules:[]}));
+        return;
+      }
+      if (req.url === "/api/v1/ext/projects/demo/tasks/example/triage") {
+        res.writeHead(200,{"X-Maister-Operation-Id":"f547a810-5927-4281-a5ea-2fb175083ff7"}).end(JSON.stringify({ok:true,triageStatus:"flagged"}));
+        return;
+      }
+      if (req.url?.startsWith("/api/v1/ext/operations/")) {
+        res.writeHead(200).end(JSON.stringify({operationId:"receipt",status:"stored",nativeKind:"task",nativeId:"task"}));
+        return;
+      }
+      if (req.url === "/api/v1/ext/projects/demo/tasks/task/clarifications/question/answer") {
+        res.writeHead(200).end(JSON.stringify({
+          clarificationId: "question", status: "answered", answeredAt: new Date().toISOString(), replayed: false,
+          attribution: { version: 1, answeredVia: "personal_token", ownerUserId: "u", tokenId: "p", tokenLabel: "mine" },
+        }));
+        return;
+      }
+      if (req.url === "/api/v1/ext/runs/run/hitl/ask/answer") {
+        res.writeHead(200).end(JSON.stringify({ state: "unknown", retryAllowed: false, nextAction: "open_web" }));
+        return;
+      }
+      if (req.method === "DELETE" && req.url?.includes("/uploads/draft?")) {
+        res.writeHead(204).end();
+        return;
+      }
+      if (req.url === "/api/v1/ext/runs/collect") {
+        res.writeHead(200).end(JSON.stringify([]));
+        return;
+      }
+      if (req.url === "/api/v1/ext/runs/stale/diff") {
+        res.writeHead(409).end(JSON.stringify({
+          details: { reason: "stale_revision", currentRevision: 4, ownerId: "private" },
+          message: "Bearer private", stack: "private",
+        }));
+        return;
+      }
+      if (req.url === "/api/v1/ext/runs/flow/operator-message") {
+        res.writeHead(202).end(JSON.stringify({ runId: "flow", outcome: "refused_requires_rework" }));
+        return;
+      }
       if (req.headers.authorization === "Bearer mai_r1_wire") {
         const question = {
           runId: "run-r1",
@@ -134,7 +430,17 @@ describe("MCP stdio wire contract", () => {
                     nextAction: "send_to_triage",
                   },
                 }
-              : { intentId: "intent-1", basis: "automatic", state: "queued" },
+              : {
+                  schemaVersion: 1, intentId: "intent-1", taskId: "task-1",
+                  basis: "automatic", state: "queued", stateVersion: 1,
+                  acceptedAt: "2026-12-16T00:00:00Z", taskRevision: 3, inputRevision: 1,
+                  settingsDigest: "a".repeat(64), runId: null, reason: null,
+                  snapshot: {
+                    kind: "flow", workspace: "worktree", flowId: "f", flowRevisionId: "fr",
+                    agentId: null, runnerIds: ["runner"], baseCommit: "a".repeat(40),
+                    targetBranch: "main", promotionMode: "pull_request", autoPromote: false,
+                  },
+                },
           ),
         );
 

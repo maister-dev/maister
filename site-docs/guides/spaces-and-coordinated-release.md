@@ -92,6 +92,38 @@ On the Engineering Space initiative screen (`/spaces/<spaceId>/initiatives/<init
 - **Release held or cell marked Incompatible** — One of the intermediate or target combinations failed qualification. Fix the offending repository change and choose **Prepare another check**.
 - **Target waiting on external observer** — Platform deployment and rollback happen in your external deployment pipeline; ensure the enrolled observer reports the installed revision.
 
+## Coordinate work with a personal client
+
+Use a global personal token for a current Space member. Grant `spaces:read`
+and inspect `space_get`. Before changing a Space, call `space_impact` and show
+the audience and change. Send the digest, quoted revision in `ifMatch`,
+`expectedScopeGeneration` and a unique `operationKey`. On conflict, read and
+review again. Choose the grant for the requested action.
+
+| Action | Additional grant |
+| --- | --- |
+| Rename, retire or restore | `spaces:manage` |
+| Invite, remove or change a role | `spaces:members` |
+| Enroll or withdraw a project | `spaces:projects` and project membership management |
+| Edit references or task dependencies | `spaces:relations` |
+| Read and send discussion messages | `spaces:discuss` |
+
+1. Discover the proposal in `space_discussion_get` with both `spaces:discuss` and `initiatives:read`.
+   Use `initiatives:propose` to compare and edit the current draft. Check
+   the returned head after each edit.
+2. Grant `initiatives:confirm` to the person publishing the agreement.
+   Use `initiative_confirm_preview` and show the exact task statements and
+   destination projects. After approval pass `previewId` and the unchanged
+   selection to `initiative_confirm`. Replay the same key and body to recover
+   task keys and dependencies. Amendments require their own preview.
+3. Check `initiative_review_inputs`. Attach eligible materials with
+   `initiatives:evidence`. The named reviewer needs `initiatives:review`
+   and the current `reviewBasisId`. Explain a return in a comment.
+
+Approval does not deploy software. A designated observer uses
+`spaces:release:observe` and `space_release_observe` after independent target
+readback. Check the latest holds before continuing.
+
 ## Related guides
 
 - [Work in the Product view](/guides/product-workspace)

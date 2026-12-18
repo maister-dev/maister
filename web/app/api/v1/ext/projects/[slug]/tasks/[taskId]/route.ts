@@ -4,15 +4,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { installationReadAdapter } from "@/lib/agents/installation-facade";
+import { updateSelection } from "@/lib/librarian/task-selection";
 import { getDb } from "@/lib/db/client";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getTaskDTO, updateTask } from "@/lib/services/tasks";
-import { tokenAuditIdentity } from "@/lib/tokens/audit";
-import {
-  handleExt,
-  httpStatusForExtCode,
-  recordRequiredTokenAudit,
-} from "@/lib/tokens/ext-handler";
+import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
+import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 
 const ENDPOINT_TASK_GET = "GET /api/v1/ext/projects/[slug]/tasks/[taskId]";
 const ENDPOINT_TASK_PATCH = "PATCH /api/v1/ext/projects/[slug]/tasks/[taskId]";
@@ -25,10 +22,11 @@ const patchBodySchema = z
   })
   .strict();
 
+const nativeBodySchema = patchBodySchema.extend({
+  selection: updateSelection.optional(),
+});
+
 type RouteParams = { params: Promise<{ slug: string; taskId: string }> };
-type TransactionalDb = {
-  transaction<T>(scope: (tx: unknown) => Promise<T>): Promise<T>;
-};
 
 export async function GET(
   req: NextRequest,
@@ -78,12 +76,13 @@ export async function PATCH(
       admitLibrarian: true,
       endpoint: ENDPOINT_TASK_PATCH,
       method: "PATCH",
+      checkPublicAction: true,
       successAuditInWork: true,
       idempotency: {
         kind: "task_update",
         target: { slug, taskId },
         parseBody: async (request) =>
-          patchBodySchema.parse(await request.json()),
+          nativeBodySchema.parse(await request.json()),
       },
       db,
     },
@@ -92,7 +91,23 @@ export async function PATCH(
       let body: z.infer<typeof patchBodySchema>;
 
       try {
-        body = patchBodySchema.parse(await req.json());
+        const raw: unknown = await req.json();
+
+        if (ctx.actor.tokenKind === "librarian") {
+          const native = nativeBodySchema.parse(raw);
+
+          if (native.selection)
+            return NextResponse.json(
+              {
+                code: "PRECONDITION",
+                message:
+                  "Private files have not been published. Keep the draft and its selection.",
+                details: { reason: "task_attachment_publication_unavailable" },
+              },
+              { status: 409 },
+            );
+        }
+        body = patchBodySchema.parse(raw);
       } catch (err) {
         return NextResponse.json(
           {
@@ -113,35 +128,40 @@ export async function PATCH(
       }
 
       try {
-        const updated = await (db as TransactionalDb).transaction(
-          async (tx) => {
-            const task = await updateTask(taskId, ctx.projectId, body, tx);
+        return await projectWrite({
+          request: req,
+          context: ctx,
+          db,
+          body,
+          endpoint: ENDPOINT_TASK_PATCH,
+          kind: "extUpdateTask",
+          destination: taskDestination(slug, taskId),
+          replay: async (tx, prior) => {
+            const current = await getTaskDTO(prior.nativeId, ctx.projectId, tx);
 
-            await recordRequiredTokenAudit(
-              {
-                ...tokenAuditIdentity(ctx.actor),
-                projectId: ctx.projectId,
-                scopeUsed: "tasks:update",
-                endpoint: ENDPOINT_TASK_PATCH,
-                method: "PATCH",
-                result: "ok",
-                statusCode: 200,
-                operationId: ctx.operationId,
-                operation: ctx.operationId
-                  ? {
-                      id: ctx.operationId,
-                      result: { statusCode: 200, body: { ...task } },
-                    }
-                  : undefined,
-              },
-              tx,
-            );
+            if (!current)
+              throw new MaisterError(
+                "CONFLICT",
+                "Original task no longer available",
+              );
 
-            return task;
+            return current;
           },
-        );
+          apply: async (tx) => {
+            const updated = await updateTask(taskId, ctx.projectId, body, tx);
 
-        return NextResponse.json(updated, { status: 200 });
+            return {
+              body: updated,
+              effect: {
+                nativeKind: "task",
+                nativeId: taskId,
+                status: "stored",
+                httpStatus: 200,
+                revision: updated.revision,
+              },
+            };
+          },
+        });
       } catch (err) {
         if (isMaisterError(err)) {
           return NextResponse.json(

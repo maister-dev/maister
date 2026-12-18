@@ -19,6 +19,7 @@ import { isPublicChangePath } from "../../../runtime/workspace-change-preview";
 import { requireProjectActionForUser } from "@/lib/authz";
 import {
   assertRunKnowledgeDisclosure,
+  authorizeRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { readKnowledgeRecord } from "@/lib/brain/knowledge-records";
@@ -60,9 +61,10 @@ import {
   projectUnresolvedStructuredAsk,
   structuredAskDeclaration,
   readStoredStructuredAskResponse,
-  versionedStructuredAskPublicationSchema,
+  versionedStructuredAskSchema,
 } from "@/lib/structured-ask";
 import { authorizeRunMediaReader } from "./workspace-media";
+import { lockPersonalMediaGrant, PERSONAL_MEDIA_READ_SCOPE } from "./human-hitl-authority";
 
 type Reference = NonNullable<StructuredAsk["contextRefs"]>[number];
 type MediaReference = NonNullable<MediaStructuredAsk["contextRefs"]>[number];
@@ -365,7 +367,7 @@ export async function readPinnedStructuredAskContext(
     .where(and(eq(hitlRequests.id, requestId), eq(runs.id, runId)));
 
   if (!row?.projectId) return null;
-  const form = versionedStructuredAskPublicationSchema.safeParse(
+  const form = versionedStructuredAskSchema.safeParse(
     structuredAskDeclaration(row.schema),
   );
   if (!form.success) return null;
@@ -415,6 +417,7 @@ type ReferenceAuthority = {
 };
 
 type ConversationReferenceAuthority = ReferenceAuthority & {
+  mediaRunId?: string;
   allowWorktree?: (ref: StoredWorktreeReference) => Promise<boolean>;
 };
 
@@ -437,12 +440,26 @@ export async function projectStructuredAskReferences(
         isPublicChangePath(ref.path) && (await authority.allowWorktree?.(ref) ?? false),
     };
     const contextRefs = await visibleReferences(db, form.contextRefs, currentAuthority);
+    const media = authority.mediaRunId && authority.principal.kind === "token" && hasAuthorMaterial(form)
+      ? await db.transaction(async (tx) => {
+          const { mediaRunId: runId, userId, principal } = authority;
+          if (!runId || principal.kind !== "token" || !(await canReadRunQuestionMedia(tx, runId, userId))) return null;
+          if (await lockPersonalMediaGrant(tx, principal.tokenId, PERSONAL_MEDIA_READ_SCOPE) !== userId) return null;
+          await authorizeRunKnowledgeDisclosure(tx, principal, runId);
+          return readRunQuestionAuthorMedia(tx, runId, form);
+        })
+      : null;
     const sections = await Promise.all(definition.sections.map(async (section, index) => ({
       ...section,
       questions: await Promise.all(section.questions.map(async (question, questionIndex) => {
         const field = form.sections[index].questions[questionIndex];
         const refs = await visibleReferences(db, field.contextRefs, currentAuthority);
-        return refs.length ? { ...question, contextRefs: refs } : question;
+        const attachments = visibleAuthorMaterial(field, media);
+        return {
+          ...question,
+          ...(refs.length ? { contextRefs: refs } : {}),
+          ...(attachments?.length ? { attachments } : {}),
+        };
       })),
     })));
     return { ...definition, sections, ...(contextRefs.length && { contextRefs }) };
@@ -618,6 +635,19 @@ async function readRunQuestionAuthorMedia(db: Db, runId: string, form: MediaStru
   };
 }
 
+function hasAuthorMaterial(form: MediaStructuredAsk): boolean {
+  return form.sections.some(({ questions }) => questions.some(({ attachments }) => attachments?.length));
+}
+
+function visibleAuthorMaterial(
+  field: MediaStructuredAsk["sections"][number]["questions"][number],
+  media: Awaited<ReturnType<typeof readRunQuestionAuthorMedia>> | null,
+) {
+  return field.attachments?.filter((item) => item.kind === "run_attachment"
+    ? media?.publications.has(item.attachmentId)
+    : media?.revisions.has(item.revisionId));
+}
+
 async function projectSessionMediaDefinition(
   db: Db,
   userId: string,
@@ -647,7 +677,7 @@ async function projectSessionMediaDefinition(
       references: await visibleReferences(db, question.contextRefs, authority),
     }))),
   })));
-  const hasAuthorMedia = form.sections.some(({ questions }) => questions.some(({ attachments }) => attachments?.length));
+  const hasAuthorMedia = hasAuthorMaterial(form);
   await assertRunKnowledgeDisclosure(db, principal, scope.runId);
   const { worktreeAllowed, media } = await db.transaction(async (tx) => {
     const hasRepositoryAccess = (worktreeAccessible || hasAuthorMedia) && await canReadRunQuestionMedia(tx, scope.runId, userId);
@@ -664,15 +694,11 @@ async function projectSessionMediaDefinition(
     questions: section.questions.map(({ question, references }) => {
       const {
         contextRefs: _refs,
-        attachments: material,
+        attachments: _attachments,
         ...definition
       } = question;
       const contextRefs = currentReferences(references);
-      const author = material?.filter((item) =>
-        item.kind === "run_attachment"
-          ? media?.publications.has(item.attachmentId)
-          : media?.revisions.has(item.revisionId),
-      );
+      const author = visibleAuthorMaterial(question, media);
       const safe =
         definition.type === "lookup" && definition.source.kind === "server"
           ? { ...definition, defaultValue: undefined, recommended: undefined }
@@ -700,7 +726,7 @@ export async function projectSessionRunStructuredAsk(
   storedSchema: unknown,
   response?: unknown,
 ) {
-  const form = versionedStructuredAskPublicationSchema.safeParse(
+  const form = versionedStructuredAskSchema.safeParse(
     structuredAskDeclaration(storedSchema),
   );
 

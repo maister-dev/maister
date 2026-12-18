@@ -78,6 +78,8 @@ secrets, browser-controlled internal launch fields, or raw upstream errors.
   `last_outcome`, safe code/message, and `last_run_id`; `runs.agent_schedule_id`
   records the binding which produced an agent Run.
 
+The [external one-time API](external-agents-and-schedules.md) uses the same claim and reservation. Its token-qualified creation key and ledger survive retries even when the creator reference later becomes null. The API projects allowlisted dispatch reasons without the actor email or internal error message.
+
 ## One-time state machine
 
 ```mermaid
@@ -187,6 +189,8 @@ disambiguation, and resolved `timestamptz` UTC instant.
   does not consume retry budget merely because the host was unavailable.
 
 ## Aggregate Automation reader
+
+The [external calendar](external-agents-and-schedules.md#unified-calendar-implemented) includes `agent_mention` as a source grant. The Web tab keeps that grant in agent settings under ADR-151.
 
 `GET /api/projects/{slug}/automations` returns only a bounded,
 cursor-paginated discriminated union:

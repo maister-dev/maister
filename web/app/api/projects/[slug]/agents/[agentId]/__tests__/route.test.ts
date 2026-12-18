@@ -1,6 +1,6 @@
-import type { NextRequest } from "next/server";
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { jsonRequest, review } from "./binding-request";
 
 import { MaisterError } from "@/lib/errors-core";
 
@@ -35,17 +35,6 @@ vi.mock("@/lib/agents/project-links", () => ({
 const params = (agentId = "core:triager") => ({
   params: Promise.resolve({ slug: "proj", agentId }),
 });
-
-function jsonRequest(
-  method: string,
-  body?: Record<string, unknown>,
-): NextRequest {
-  return new Request("http://x/api/projects/proj/agents/core:triager", {
-    method,
-    headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }) as NextRequest;
-}
 
 let route: typeof import("../route");
 
@@ -84,6 +73,7 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] config (ADR-111)", () => {
       // ADR-157: the acting operator now rides along so the service can
       // authorize `contextRepos` against each sibling at write time.
       actorUserId: "user-1",
+      review,
       patch: {
         config: { auto_enqueue: "always", detect_duplicates: false },
       },
@@ -99,6 +89,7 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] config (ADR-111)", () => {
       // ADR-157: the acting operator now rides along so the service can
       // authorize `contextRepos` against each sibling at write time.
       actorUserId: "user-1",
+      review,
       patch: { config: null },
     });
   });
@@ -132,6 +123,7 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] config (ADR-111)", () => {
       // ADR-157: the acting operator now rides along so the service can
       // authorize `contextRepos` against each sibling at write time.
       actorUserId: "user-1",
+      review,
       patch: {
         enabled: true,
         branchBase: "develop",
@@ -175,15 +167,10 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] config (ADR-111)", () => {
 
 describe("PATCH project agent instance profile", () => {
   it.each([{ promptOverride: null }, { additionalMcpRefs: [] }])(
-    "requires repository read permission even when clearing %j",
+    "forwards the actor and propagates repository access refusal when clearing %j",
     async (profile) => {
-      mocks.requireProjectAction.mockImplementation(
-        async (_projectId, action) => {
-          if (action === "readRepoFiles")
-            throw new MaisterError("UNAUTHORIZED", "repository access denied");
-
-          return { role: "admin" };
-        },
+      mocks.updateAgentLink.mockRejectedValueOnce(
+        new MaisterError("UNAUTHORIZED", "repository access denied"),
       );
 
       const response = await route.PATCH(
@@ -196,11 +183,21 @@ describe("PATCH project agent instance profile", () => {
       );
 
       expect(response.status).toBe(403);
-      expect(mocks.requireProjectAction.mock.calls).toEqual([
-        ["project-1", "editSettings"],
-        ["project-1", "readRepoFiles"],
-      ]);
-      expect(mocks.updateAgentLink).not.toHaveBeenCalled();
+      expect(mocks.requireProjectAction).toHaveBeenCalledWith(
+        "project-1",
+        "editSettings",
+      );
+      expect(mocks.updateAgentLink).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actorUserId: "user-1",
+          review,
+          patch: {
+            ...profile,
+            schedulesRevision: 1,
+            expectedInstallId: "install-1",
+          },
+        }),
+      );
     },
   );
 });

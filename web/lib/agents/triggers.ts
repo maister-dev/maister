@@ -7,6 +7,7 @@ import type {
 } from "@/lib/agents/trigger-attempts";
 import type { DomainEventConsumer } from "@/lib/domain-events/consumers";
 import type { DomainEventRow, ProjectDomainEventRow } from "@/lib/db/schema";
+import { reconcileAnswerContinuation } from "@/lib/services/hitl-continuation";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
 
 import { and, eq, gt, inArray, lte, sql } from "drizzle-orm";
@@ -281,116 +282,7 @@ export async function dispatchDueAgentSchedules(
     assertProjectAgentTriggerClaim(fence);
     summary.claimed += 1;
 
-    try {
-      if (
-        fence.bindingSnapshot.version === 3 ||
-        (await isNativeProjectSpecialist(_db, fence))
-      ) {
-        const native = await submitProjectCronAssignment(_db, fence);
-
-        if (native.projectAdmission) {
-          if (native.projectAdmission.kind === "accepted")
-            await dispatchTaskLaunchIntent(
-              _db,
-              native.projectAdmission.receipt.intentId,
-            );
-          summary.queued++;
-          continue;
-        }
-        if (!native.assignment.runIds.includes(fence.reservedRunId))
-          throw new MaisterError(
-            "CONFLICT",
-            "Native cron intake did not retain its exact reserved Run",
-          );
-        const [execution] = await _db
-          .select({ status: runs.status })
-          .from(runs)
-          .where(eq(runs.id, fence.reservedRunId));
-
-        if (!execution)
-          throw new MaisterError(
-            "PRECONDITION",
-            "Native cron execution is unavailable",
-            { details: { reason: "project_cron_appointment_unavailable" } },
-          );
-        const outcome = native.duplicate
-          ? "deduplicated"
-          : execution.status === "Pending"
-            ? "queued"
-            : "launched";
-
-        await recordAgentScheduleOutcome({
-          db: _db,
-          scheduleId: row.id,
-          fence,
-          outcome,
-          runId: fence.reservedRunId,
-          now,
-        });
-        if (execution.status === "Pending") summary.queued++;
-        else summary.launched++;
-        continue;
-      }
-      const result = await launch({
-        agentId: fence.sourceAgentId,
-        projectId: fence.projectId,
-        trigger: { source: "cron" },
-        agentScheduleId: fence.scheduleId,
-        runId: fence.reservedRunId,
-        agentTriggerReservation: {
-          attemptId: fence.id,
-          runId: fence.reservedRunId,
-        },
-        db: _db,
-      });
-
-      const outcome = outcomeForLaunch(result);
-
-      await recordAgentScheduleOutcome({
-        db: _db,
-        scheduleId: row.id,
-        fence,
-        outcome: outcome.outcome,
-        runId: outcome.runId,
-        now,
-      });
-
-      if ("deduped" in result) {
-        summary.refused += 1;
-      } else if (!("queued" in result) && result.status === "Running") {
-        summary.launched += 1;
-      } else {
-        summary.queued += 1;
-      }
-    } catch (err) {
-      // A refusal (quarantined/disabled/runner unavailable) must not fail
-      // the tick — the fire is recorded by the claim; the reason is logged.
-      summary.refused += 1;
-      await recordAgentScheduleOutcome({
-        db: _db,
-        scheduleId: row.id,
-        fence,
-        outcome: isMaisterError(err) ? "refused" : "failed",
-        errorCode: isMaisterError(err)
-          ? (PROJECT_CRON_REASON_CODES.find(
-              (reason) => reason === err.details?.reason,
-            ) ?? err.code)
-          : "CRASH",
-        errorMessage: "Agent schedule launch was refused",
-        now,
-      });
-      log.warn(
-        {
-          scheduleId: row.id,
-          agentId: row.agentId,
-          code: isMaisterError(err) ? err.code : "UNKNOWN",
-          errorType: err instanceof Error ? err.name : typeof err,
-          sqlState: pgErrorOf(err)?.code,
-          constraint: pgErrorOf(err)?.constraint,
-        },
-        "agent cron fire refused",
-      );
-    }
+    await executeCronClaim(_db, fence, now, launch, summary);
   }
 
   const promoted = await promoteNextPending({ db: _db, pool: "agent" });
@@ -400,6 +292,142 @@ export async function dispatchDueAgentSchedules(
   log.info(summary, "[agent_tick.dispatcher] summary");
 
   return summary;
+}
+
+export async function dispatchManualCronClaim(
+  db: import("@/lib/execution-host/db").Db,
+  claim: AgentTriggerClaim,
+) {
+  assertProjectAgentTriggerClaim(claim);
+  await executeCronClaim(db, claim, claim.claimedAt, launchAgentRun, {
+    due: 1,
+    claimed: 1,
+    queued: 0,
+    launched: 0,
+    refused: 0,
+    promotedPending: null,
+  });
+}
+
+async function executeCronClaim(
+  _db: Db,
+  fence: ProjectAgentTriggerClaim,
+  now: Date,
+  launch: LaunchFn,
+  summary: AgentTickSummary,
+) {
+  try {
+    if (
+      fence.bindingSnapshot.version === 3 ||
+      (await isNativeProjectSpecialist(_db, fence))
+    ) {
+      const native = await submitProjectCronAssignment(_db, fence);
+
+      if (native.projectAdmission) {
+        if (native.projectAdmission.kind === "accepted")
+          await dispatchTaskLaunchIntent(
+            _db,
+            native.projectAdmission.receipt.intentId,
+          );
+        summary.queued++;
+
+        return;
+      }
+      if (!native.assignment.runIds.includes(fence.reservedRunId))
+        throw new MaisterError(
+          "CONFLICT",
+          "Native cron intake did not retain its exact reserved Run",
+        );
+      const [execution] = await _db
+        .select({ status: runs.status })
+        .from(runs)
+        .where(eq(runs.id, fence.reservedRunId));
+
+      if (!execution)
+        throw new MaisterError(
+          "PRECONDITION",
+          "Native cron execution is unavailable",
+          { details: { reason: "project_cron_appointment_unavailable" } },
+        );
+      const outcome = native.duplicate
+        ? "deduplicated"
+        : execution.status === "Pending"
+          ? "queued"
+          : "launched";
+
+      await recordAgentScheduleOutcome({
+        db: _db,
+        scheduleId: fence.scheduleId,
+        fence,
+        outcome,
+        runId: fence.reservedRunId,
+        now,
+      });
+      if (execution.status === "Pending") summary.queued++;
+      else summary.launched++;
+
+      return;
+    }
+    const result = await launch({
+      agentId: fence.sourceAgentId,
+      projectId: fence.projectId,
+      trigger: { source: "cron" },
+      agentScheduleId: fence.scheduleId,
+      runId: fence.reservedRunId,
+      agentTriggerReservation: {
+        attemptId: fence.id,
+        runId: fence.reservedRunId,
+      },
+      db: _db,
+    });
+
+    const outcome = outcomeForLaunch(result);
+
+    await recordAgentScheduleOutcome({
+      db: _db,
+      scheduleId: fence.scheduleId,
+      fence,
+      outcome: outcome.outcome,
+      runId: outcome.runId,
+      now,
+    });
+
+    if ("deduped" in result) {
+      summary.refused += 1;
+    } else if (!("queued" in result) && result.status === "Running") {
+      summary.launched += 1;
+    } else {
+      summary.queued += 1;
+    }
+  } catch (err) {
+    // A refusal (quarantined/disabled/runner unavailable) must not fail
+    // the tick — the fire is recorded by the claim; the reason is logged.
+    summary.refused += 1;
+    await recordAgentScheduleOutcome({
+      db: _db,
+      scheduleId: fence.scheduleId,
+      fence,
+      outcome: isMaisterError(err) ? "refused" : "failed",
+      errorCode: isMaisterError(err)
+        ? (PROJECT_CRON_REASON_CODES.find(
+            (reason) => reason === err.details?.reason,
+          ) ?? err.code)
+        : "CRASH",
+      errorMessage: "Agent schedule launch was refused",
+      now,
+    });
+    log.warn(
+      {
+        scheduleId: fence.scheduleId,
+        agentId: fence.sourceAgentId,
+        code: isMaisterError(err) ? err.code : "UNKNOWN",
+        errorType: err instanceof Error ? err.name : typeof err,
+        sqlState: pgErrorOf(err)?.code,
+        constraint: pgErrorOf(err)?.constraint,
+      },
+      "agent cron fire refused",
+    );
+  }
 }
 
 type EventMatchRow = {
@@ -637,13 +665,8 @@ async function summonMentionedAgents(input: {
             eq(runs.agentId, agentId),
             eq(runs.taskId, taskId),
             inArray(runs.status, [...MENTION_SUPPRESSION_STATUSES]),
-            // A REDELIVERY of this same event must not see the run its own
-            // first delivery created and report it as "already busy" — that
-            // would write a false suppression note for a summon that actually
-            // succeeded. Excluding it lets the launch dedup claim answer
-            // instead. `IS DISTINCT FROM` because trigger_event_id is nullable
-            // (a manual run would otherwise be dropped by NULL logic).
-            sql`${runs.triggerEventId} IS DISTINCT FROM ${Number(event.id)}`,
+            // Only the original native event winner is invisible to itself.
+            sql`${runs.agentEventClaimId} IS DISTINCT FROM ${fence.agentEventClaimId}`,
           ),
         )
         .limit(1);
@@ -760,8 +783,7 @@ async function summonMentionedAgents(input: {
 }
 
 // The agent_triggers outbox consumer (ADR-086/087): at-least-once delivery;
-// the claim is the Pending run INSERT under the partial unique
-// (agent_id, trigger_event_id) — redelivery converges to exactly one run.
+// one scoped native claim survives reconfiguration and binding enrichment.
 // The self-exclusion guard keeps the triage Q&A loop from feeding itself.
 export function buildAgentTriggersConsumer(
   opts: { db?: Db; launch?: LaunchFn } = {},
@@ -793,7 +815,10 @@ export function buildAgentTriggersConsumer(
           );
           continue;
         }
+        const settled = await reconcileAnswerContinuation(_db, event);
+        if (settled && event.kind === "task.clarification_answered") continue;
         if (!(await projectAutomationEventIsAvailable(_db, event))) {
+          await reconcileAnswerContinuation(_db, event, { outcome: "skipped", reason: "source_unavailable" });
           log.debug(
             { eventId: event.id },
             "project automation source unavailable",
@@ -817,6 +842,7 @@ export function buildAgentTriggersConsumer(
           const target = clarificationAnswerTarget(event);
 
           if (!target) {
+            await reconcileAnswerContinuation(_db, event, { outcome: "refused", reason: "invalid_target" });
             log.warn(
               { eventId: event.id, reason: "invalid-clarification-target" },
               "clarification answer trigger refused",
@@ -848,6 +874,7 @@ export function buildAgentTriggersConsumer(
           const targetAgent = targetRows[0];
 
           if (!targetAgent) {
+            await reconcileAnswerContinuation(_db, event, { outcome: "refused", reason: "requester_not_eligible" });
             log.warn(
               {
                 eventId: event.id,
@@ -860,11 +887,13 @@ export function buildAgentTriggersConsumer(
           }
 
           if (await chainDepthExhausted(_db, event.id, targetAgent.agentId)) {
+            await reconcileAnswerContinuation(_db, event, { outcome: "skipped", reason: "chain_depth" });
             continue;
           }
 
+          let result: LaunchAgentRunResult;
           try {
-            const result = await launch({
+            result = await launch({
               agentId: targetAgent.agentId,
               projectId: targetAgent.projectId,
               taskId: event.taskId,
@@ -901,6 +930,7 @@ export function buildAgentTriggersConsumer(
               );
             }
           } catch (err) {
+            await reconcileAnswerContinuation(_db, event, { outcome: "refused", reason: "launch_refused" });
             log.warn(
               {
                 eventId: event.id,
@@ -910,8 +940,10 @@ export function buildAgentTriggersConsumer(
               },
               "clarification-answer agent launch refused",
             );
+            continue;
           }
-
+          await reconcileAnswerContinuation(_db, event,
+            "queued" in result ? { outcome: "queued" } : { outcome: "pending" });
           continue;
         }
 
@@ -1431,6 +1463,8 @@ export function buildAgentTriggersConsumer(
             }
           }
         }
+        if (event.kind === "task.triage_requeued")
+          await reconcileAnswerContinuation(_db, event, { outcome: "skipped", reason: "no_eligible_triager" });
       }
     },
   };

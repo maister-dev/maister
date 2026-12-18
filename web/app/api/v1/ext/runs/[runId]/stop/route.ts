@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import {
   extResourceNotFoundResponse,
+  assertTokenControl,
   extRunUnavailableTo404,
   visibleRunProjectResolver,
 } from "../ext-run-visibility";
@@ -13,7 +14,6 @@ import {
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
-import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
   handleExt,
@@ -44,6 +44,8 @@ export async function POST(
       endpoint: ENDPOINT,
       method: "POST",
       admitLibrarian: true,
+      checkPublicAction: true,
+      resolveProjectId: visibleRunProjectResolver(runId),
       resolveLibrarianProjectId: visibleRunProjectResolver(runId),
       successAuditInWork: true,
       idempotency: {
@@ -78,7 +80,7 @@ export async function POST(
       const ownerUserId = actorUserIdForToken(ctx.actor);
 
       try {
-        await assertScratchRunVisibleForActor(db, runId, ownerUserId);
+        await assertTokenControl(db, runId, ctx.actor);
       } catch (err) {
         const unavailable = extRunUnavailableTo404(err);
 

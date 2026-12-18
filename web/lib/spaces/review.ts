@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { recordReviewReturn } from "./initiative-holds";
 import { assertSpaceWritable, requireSpaceRole, spaceNotFound } from "./access";
 import {
   authorizeDiscussionAccessInTx,
@@ -50,14 +51,13 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-export async function decideSpaceReview(
+export async function prepareReviewReadback(
   db: SpaceDb,
   viewer: SessionUser,
   spaceId: string,
   initiativeId: string,
   body: ReviewDecisionInput,
-  key: string,
-): Promise<ReviewDecisionReceipt> {
+) {
   const [requested] = await db
     .select()
     .from(spaceReviewBases)
@@ -91,6 +91,45 @@ export async function decideSpaceReview(
     }
   }
 
+  return readback;
+}
+
+export async function decideSpaceReview(
+  db: SpaceDb,
+  viewer: SessionUser,
+  spaceId: string,
+  initiativeId: string,
+  body: ReviewDecisionInput,
+  key: string,
+): Promise<ReviewDecisionReceipt> {
+  const readback = await prepareReviewReadback(
+    db,
+    viewer,
+    spaceId,
+    initiativeId,
+    body,
+  );
+
+  return commitSpaceReview(
+    db,
+    viewer,
+    spaceId,
+    initiativeId,
+    body,
+    key,
+    readback,
+  );
+}
+
+export async function commitSpaceReview(
+  db: SpaceDb,
+  viewer: SessionUser,
+  spaceId: string,
+  initiativeId: string,
+  body: ReviewDecisionInput,
+  key: string,
+  readback: Awaited<ReturnType<typeof prepareReviewReadback>>,
+): Promise<ReviewDecisionReceipt> {
   return db.transaction(async (tx) => {
     const { space } = await requireSpaceRole(tx, spaceId, viewer.id, "reader", {
       forUpdate: true,
@@ -139,6 +178,14 @@ export async function decideSpaceReview(
         "UNAUTHORIZED",
         "The initiative reviewer must decide",
       );
+    for (const projectId of [...agreement.participatingProjectIds].sort()) {
+      if (
+        !(await lockProjectWriteGrant(tx, projectId, viewer.id, [
+          "readRepoFiles",
+        ]))
+      )
+        reviewBasisConflict("evidence_missing_or_stale");
+    }
     let evidence = await readBasisEvidence(tx, viewer, basis);
 
     if (
@@ -217,14 +264,6 @@ export async function decideSpaceReview(
 
     if (!ready || mappings.length !== proposal.items.length)
       reviewBasisConflict("evidence_missing_or_stale");
-    for (const projectId of [...agreement.participatingProjectIds].sort()) {
-      if (
-        !(await lockProjectWriteGrant(tx, projectId, viewer.id, [
-          "readRepoFiles",
-        ]))
-      )
-        reviewBasisConflict("evidence_missing_or_stale");
-    }
     const lockedWork = await tx
       .select({ status: tasks.status })
       .from(tasks)
@@ -306,6 +345,7 @@ export async function decideSpaceReview(
     const returning = body.decision === "return";
 
     if (returning) {
+      await recordReviewReturn(tx, initiativeId, basis.id);
       if (!body.comment)
         throw new MaisterError(
           "CONFIG",

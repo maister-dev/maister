@@ -53,6 +53,12 @@ membership.
 
 ## Personal API tokens
 
+The MCP `personal-assistant` profile accepts a personal user token.
+The `project-integration` profile accepts a project service token. Both accept
+a project-bound user token within that project and the owner's current role.
+Grant `tasks:read` for `task_list`. Run and Librarian credentials are ineligible
+for these profiles.
+
 Open **Account → Personal API tokens** to connect a personal assistant or
 user-owned automation.
 
@@ -139,6 +145,31 @@ operation set and still enforces the agent-chain depth limit.
   permission.
 - Hidden `404` on cross-project agent calls: either the target does not exist
   or the target project has not granted access to that agent.
+
+## Connect a personal notification destination
+
+1. Use a global personal token with `notifications:subscriptions`. To receive references, also grant
+   `notifications:events` and read access to the selected source, such as
+   `tasks:read` for `task.changed`.
+2. Use `notification_subscription_preview` with a destination URL, a server-side
+   `env:NAME` signing reference and the events you want. Show the owner the
+   destination and impact. After approval, send that proposal and its
+   `consentDigest` to `notification_subscription_create` within five minutes.
+3. Read `t` from `X-Maister-Signature` and `deliveryId` from
+   `X-Maister-Delivery-Id`. Compute HMAC-SHA256 with the signing secret over
+   `t.deliveryId.rawBody`, including both dots and the unmodified body bytes.
+   Compare the hex digest in constant time with the `v1` values in
+   `X-Maister-Signature`. Reject unmatched deliveries and deduplicate by event ID. Use `event_reference_resolve` with the original token. If access
+   changes, stop processing inaccessible references.
+4. Before changing or deleting a destination, get both current revisions with
+   `notification_subscription_list`. Review the change with that record as
+   `previous`. A 409 requires a new review.
+
+For a fresh activity view, grant `activity:read` and use `activity_feed` with
+`pagination: "snapshot"`. Keep the token, filters and page size fixed while
+following `nextCursor`. Restart after 15 minutes or `external_resync_required`.
+Use `resumeCursor` with `waitMs` up to 25000 to wait for a change, then read
+the current records.
 
 ## Related guides
 

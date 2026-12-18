@@ -10,6 +10,7 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { revokeToken } from "@/lib/tokens/revoke";
+import { issuanceFormat } from "@/lib/tokens/public-issuance";
 import { TOKEN_SCOPE_VALUES } from "@/lib/tokens/scopes";
 import { updateProjectToken, type TokenUpdatePatch } from "@/lib/tokens/update";
 
@@ -65,6 +66,7 @@ const patchBodySchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     scopes: z.array(z.enum(TOKEN_SCOPE_VALUES)).min(1).optional(),
+    broadConsent: z.boolean().optional(),
     expiresAt: z.string().datetime().nullable().optional(),
   })
   .strict()
@@ -79,6 +81,7 @@ function patchFromBody(
 
   if (body.name !== undefined) patch.name = body.name;
   if (body.scopes !== undefined) patch.scopes = body.scopes;
+  if (body.broadConsent !== undefined) patch.broadConsent = body.broadConsent;
   // JSON has no `undefined`, so a present key is the only way to reach here.
   if (body.expiresAt !== undefined) {
     patch.expiresAt = body.expiresAt === null ? null : new Date(body.expiresAt);
@@ -122,7 +125,7 @@ export async function PATCH(
 
     const result = await updateProjectToken(
       { tokenId, projectId: project.id },
-      patchFromBody(body),
+      { ...patchFromBody(body), issuance: issuanceFormat(req) },
       { userId: user.id, label: `user:${user.id}` },
     );
 

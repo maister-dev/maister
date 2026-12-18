@@ -3,6 +3,8 @@ import type { TokenActor } from "@/lib/tokens/verify";
 import { NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { handleExt } from "@/lib/tokens/ext-handler";
+
 const mocks = vi.hoisted(() => {
   class MockTokenAuthError extends Error {
     readonly kind: string;
@@ -96,7 +98,6 @@ describe("handleExt mandatory token audit", () => {
     mocks.recordTokenAudit.mockRejectedValueOnce(
       new Error("audit unavailable"),
     );
-    const { handleExt } = await import("@/lib/tokens/ext-handler");
 
     await expect(
       handleExt(
@@ -130,7 +131,6 @@ describe("handleExt mandatory token audit", () => {
     mocks.recordTokenAudit.mockRejectedValueOnce(
       new Error("audit unavailable"),
     );
-    const { handleExt } = await import("@/lib/tokens/ext-handler");
 
     await expect(
       handleExt(
@@ -179,8 +179,6 @@ describe("handleExt insufficient-scope disclosure boundary", () => {
     ];
 
     mocks.verifyToken.mockResolvedValue({ ...actor, scopes: heldScopes });
-
-    const { handleExt } = await import("@/lib/tokens/ext-handler");
 
     const res = await handleExt(
       request(),

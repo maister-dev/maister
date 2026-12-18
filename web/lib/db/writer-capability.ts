@@ -31,3 +31,7 @@ export const TASK_LAUNCH_WRITER_CAPABILITY = "v3";
 export const SCRATCH_INPUT_DELIVERY_WRITER_SETTING =
   "maister.scratch_input_delivery_writer";
 export const SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY = "v1";
+
+// Set with set_config(..., true) only inside claim-aware transactions.
+export const AGENT_EVENT_WRITER_SETTING = "maister.agent_event_claim_writer";
+export const AGENT_EVENT_WRITER_CAPABILITY = "v1";

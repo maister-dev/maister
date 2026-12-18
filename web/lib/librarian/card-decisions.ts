@@ -6,6 +6,7 @@ import { and, desc, eq } from "drizzle-orm";
 import pino from "pino";
 
 import { decideKnowledgeCard } from "./knowledge-card-effects";
+import { decideTaskSelection } from "./task-selection";
 
 import { requireProjectActionForUser } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
@@ -100,7 +101,8 @@ async function assertCardTargetUnchanged(
 async function executeHumanAction(
   proposal: Exclude<
     LibrarianCardProposal,
-    { action: "statement_accept" | "memory_suggest" } | KnowledgeCardProposal
+    | { action: "statement_accept" | "memory_suggest" | "task_files" }
+    | KnowledgeCardProposal
   >,
   user: {
     id: string;
@@ -197,6 +199,15 @@ export async function decideLibrarianCard(
     throw new MaisterError(
       "CONFIG",
       "Editable candidates require a Scratch-origin suggestion",
+    );
+
+  if (card.payload.action === "task_files")
+    return decideTaskSelection(
+      db,
+      card.id,
+      card.conversationId,
+      input.user.id,
+      input.decision,
     );
 
   if (card.kind === "question")
@@ -310,6 +321,7 @@ export async function decideLibrarianCard(
   const proposal = librarianCardProposalSchema.parse(card.payload);
 
   if (
+    proposal.action === "task_files" ||
     proposal.action === "knowledge_proposal" ||
     proposal.action === "brain_proposal" ||
     proposal.action === "vault_edit"

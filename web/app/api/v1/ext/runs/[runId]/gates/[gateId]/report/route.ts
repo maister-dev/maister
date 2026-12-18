@@ -10,24 +10,17 @@ import {
 } from "../../../ext-run-visibility";
 
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { gateResults, runs } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
 import {
   GateNotReportableError,
   reportExternalGate,
 } from "@/lib/flows/graph/gate-store";
 import { resolveGateExternalConfig } from "@/lib/queries/readiness";
 import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
-import { recordTokenAudit } from "@/lib/tokens/audit";
-import { tokenAuditIdentity } from "@/lib/tokens/audit";
-import { handleExt } from "@/lib/tokens/ext-handler";
+import { projectWrite } from "@/lib/tokens/project-write";
+import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 import { actorUserIdForToken } from "@/lib/tokens/verify";
-
-// FIXME(any): remove the schema-module bridge once Drizzle's generated table
-// types remain stable across route and integration-test boundaries.
-const { gateResults, runs } = schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): narrow this route helper to its database operations.
-type Db = any;
 
 const ENDPOINT = "POST /api/v1/ext/runs/[runId]/gates/[gateId]/report";
 const SCOPE = "gates:report";
@@ -90,12 +83,15 @@ export async function POST(
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId, gateId } = await params;
-  const db = getDb() as Db;
+  const db = getDb();
 
   return handleExt(
     req,
     {
       scopeLabel: SCOPE,
+      ...(req.headers.has("idempotency-key")
+        ? { publicCredentials: ["S" as const] }
+        : {}),
       endpoint: ENDPOINT,
       method: "POST",
       successAuditInWork: true,
@@ -139,105 +135,116 @@ export async function POST(
         throw err;
       }
 
-      if (TERMINAL_RUN_STATUSES.has(runRows[0].status)) {
-        return NextResponse.json(
-          { code: "CONFLICT", message: "run is terminal" },
-          { status: 409 },
-        );
-      }
-
-      // Latest gate_result row for (runId, gateId). Reportable only when it is an
-      // external_check gate that has not been sealed by an override.
-      const gateRows = await db
-        .select({ kind: gateResults.kind, status: gateResults.status })
-        .from(gateResults)
-        .where(
-          and(eq(gateResults.runId, runId), eq(gateResults.gateId, gateId)),
-        )
-        .orderBy(desc(gateResults.createdAt))
-        .limit(1);
-
-      const gate = gateRows[0];
-
-      if (
-        !gate ||
-        gate.kind !== "external_check" ||
-        gate.status === "overridden"
-      ) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "gate not reportable" },
-          { status: 404 },
-        );
-      }
-
-      const external = await resolveGateExternalConfig(runId, gateId, db);
-
-      let artifactId: string;
+      const response = (artifactId: string) => ({
+        gateId,
+        status: body.status,
+        artifactId,
+      });
 
       try {
-        artifactId = await db.transaction(async (tx: typeof db) => {
-          // Serialize concurrent reports for this run so a double-delivered CI
-          // webhook for the SAME commit updates one row in place instead of
-          // appending duplicate superseding rows.
-          await tx.execute(
-            sql`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`,
-          );
-
-          // Authoritative existence + terminal guard, re-read under the lock:
-          // the pre-check above goes stale if the run finalizes before this
-          // transaction acquires the row lock, so re-validate here or a late
-          // report mutates gate/artifact state on an already-decided run.
-          const lockedRun = await tx
-            .select({ id: runs.id, status: runs.status })
-            .from(runs)
-            .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
-
-          if (lockedRun.length === 0) {
-            throw new RunNotReportableError(
-              404,
-              "NOT_FOUND",
-              "resource not found",
+        return await projectWrite({
+          db,
+          request: req,
+          context: ctx,
+          endpoint: ENDPOINT,
+          kind: "extReportGate",
+          destination: `/api/v1/ext/runs/${encodeURIComponent(runId)}/gates/${encodeURIComponent(gateId)}/report`,
+          body,
+          replay: async (_tx, receipt) => response(receipt.nativeId),
+          apply: async (tx) => {
+            // Serialize concurrent reports for this run so a double-delivered CI
+            // webhook for the SAME commit updates one row in place instead of
+            // appending duplicate superseding rows.
+            await tx.execute(
+              sql`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`,
             );
-          }
 
-          if (TERMINAL_RUN_STATUSES.has(lockedRun[0].status)) {
-            throw new RunNotReportableError(409, "CONFLICT", "run is terminal");
-          }
+            // Authoritative existence + terminal guard, re-read under the lock:
+            // the pre-check above goes stale if the run finalizes before this
+            // transaction acquires the row lock, so re-validate here or a late
+            // report mutates gate/artifact state on an already-decided run.
+            const lockedRun = await tx
+              .select({ id: runs.id, status: runs.status })
+              .from(runs)
+              .where(
+                and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)),
+              );
 
-          const out = await reportExternalGate(
-            {
-              runId,
-              gateId,
-              status: body.status,
-              verdict: {
-                externalRunUrl: body.externalRunUrl ?? undefined,
-                commitSha: body.commitSha ?? undefined,
-                reporterTokenId: ctx.actor.tokenId,
-                reportedAt: new Date().toISOString(),
-                summary: body.summary ?? null,
-                payload: body.payload ?? null,
+            if (lockedRun.length === 0) {
+              throw new RunNotReportableError(
+                404,
+                "NOT_FOUND",
+                "resource not found",
+              );
+            }
+
+            if (TERMINAL_RUN_STATUSES.has(lockedRun[0].status)) {
+              throw new RunNotReportableError(
+                409,
+                "CONFLICT",
+                "run is terminal",
+              );
+            }
+
+            const [gate] = await tx
+              .select({ kind: gateResults.kind, status: gateResults.status })
+              .from(gateResults)
+              .where(
+                and(
+                  eq(gateResults.runId, runId),
+                  eq(gateResults.gateId, gateId),
+                ),
+              )
+              .orderBy(desc(gateResults.createdAt), desc(gateResults.id))
+              .limit(1);
+
+            if (
+              !gate ||
+              gate.kind !== "external_check" ||
+              gate.status === "overridden"
+            )
+              throw new RunNotReportableError(
+                404,
+                "NOT_FOUND",
+                "gate not reportable",
+              );
+            const external = await resolveGateExternalConfig(runId, gateId, tx);
+            const out = await reportExternalGate(
+              {
+                runId,
+                gateId,
+                status: body.status,
+                verdict: {
+                  externalRunUrl: body.externalRunUrl ?? undefined,
+                  commitSha: body.commitSha ?? undefined,
+                  reporterTokenId: ctx.actor.tokenId,
+                  reportedAt: new Date().toISOString(),
+                  summary: body.summary ?? null,
+                  payload: body.payload ?? null,
+                },
+                external: { staleOnNewCommit: external.staleOnNewCommit },
               },
-              external: { staleOnNewCommit: external.staleOnNewCommit },
-            },
-            tx,
-          );
+              tx,
+            );
 
-          await recordTokenAudit(
-            {
-              ...tokenAuditIdentity(ctx.actor),
-              projectId: ctx.projectId,
-              scopeUsed: SCOPE,
-              endpoint: ENDPOINT,
-              method: "POST",
-              result: "ok",
-              statusCode: 200,
-            },
-            tx,
-          );
-
-          return out.artifactId;
+            return {
+              body: response(out.artifactId),
+              effect: {
+                nativeKind: "gate_report",
+                nativeId: out.artifactId,
+                httpStatus: 200,
+                status: "stored",
+                reason: body.status,
+              },
+            };
+          },
         });
       } catch (err) {
+        if (isMaisterError(err))
+          return NextResponse.json(
+            { code: err.code, message: err.message, details: err.details },
+            { status: httpStatusForExtCode(err.code) },
+          );
         // The run finalized (or vanished) between the pre-check and the locked
         // re-read inside the transaction — return the authoritative 409/404 the
         // re-read decided, with the gate write rolled back.
@@ -261,10 +268,6 @@ export async function POST(
         throw err;
       }
 
-      return NextResponse.json(
-        { gateId, status: body.status, artifactId },
-        { status: 200 },
-      );
     },
   );
 }

@@ -27,7 +27,10 @@ The whole domain is **Implemented**.
   `turn_id`, `card_id`. See the [librarian ERD](../db/librarian-domain.md).
 - **Idempotency key** (Implemented) — the effectful MCP tools' `operationKey` argument,
   sent by the facade as the `Idempotency-Key` header; `handleExt` gains
-  `idempotency: "required"`.
+  `idempotency: "required"`. The Librarian MCP profile requires `operationKey`
+  for `task_create` and `task_update`. Creation also requires a typed
+  [statement](task-statements.md) and excludes external `source` identity.
+  The facade rejects missing keys or malformed statement shapes before dispatch.
 - **Request digest** (Implemented) — canonical JSON (sorted keys, arrays in order) of the
   route's validated body minus the key.
 - **Result columns** (persisted, Implemented) — UNIQUE nullable
@@ -36,6 +39,7 @@ The whole domain is **Implemented**.
   the reconcile lookup key of an unsettled operation.
 - **Batch receipt** (Implemented) — one operation per item, per-item status and
   dependencies.
+- **`task_files`** (Implemented selection) — [Private selection](librarian-task-attachments.md) binds the original owner turn and proposal receipt. A selected card records consent only. Project publication requires its own atomic task receipt.
 - **`tasks.launch_intent`** (persisted, Implemented) — `none | triage_only |
   triage_then_launch`; NULL keeps today's behaviour on every non-librarian path.
 - **Operator-message outcome** (Implemented) — `delivered | queued |

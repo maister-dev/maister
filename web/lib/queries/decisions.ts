@@ -14,6 +14,7 @@ import "server-only";
  * prevent.
  */
 
+import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
 import type { GlobalRole } from "@/lib/db/schema";
 import type { ClassifiedPromotable } from "@/lib/ext-activity/promotable";
 import type {
@@ -139,6 +140,12 @@ export interface DecisionsScope {
   companyIds?: readonly string[];
 }
 
+// Token reads bypass the per-render session cache to keep disclosure authority distinct.
+type DecisionReadScope = DecisionsScope & {
+  recipient?: KnowledgeRecipient;
+  scratchAuthorId?: string | null;
+};
+
 const CRITICALITY_RANK = {
   low: 0,
   medium: 1,
@@ -233,7 +240,7 @@ type DecisionReadContext = {
 async function readDecisionContext(
   userId: string,
   globalRole: GlobalRole,
-  scope: DecisionsScope,
+  scope: DecisionReadScope,
   client: NodePgDatabase<typeof schema>,
 ): Promise<DecisionReadContext> {
   const startedAt = Date.now();
@@ -297,7 +304,10 @@ async function readDecisionContext(
     getCrossProjectHitlInbox(
       userId,
       globalRole,
-      { projectIds, companyIds, flowQuestionState: "awaiting_answer" },
+      {
+        projectIds, companyIds, flowQuestionState: "awaiting_answer",
+        recipient: scope.recipient, scratchAuthorId: scope.scratchAuthorId,
+      },
       client,
     ),
     listPromotableForProjects(projectIds, { db: client }),
@@ -329,7 +339,7 @@ async function readDecisionContext(
 export async function computeDecisionsQueue(
   userId: string,
   globalRole: GlobalRole,
-  scope: DecisionsScope = {},
+  scope: DecisionReadScope = {},
   client: NodePgDatabase<typeof schema> = getDb() as NodePgDatabase<
     typeof schema
   >,
@@ -351,7 +361,7 @@ export async function computeDecisionsQueue(
 export async function computeLegacyDecisionsQueue(
   userId: string,
   globalRole: GlobalRole,
-  scope: DecisionsScope = {},
+  scope: DecisionReadScope = {},
   client: NodePgDatabase<typeof schema> = getDb() as NodePgDatabase<
     typeof schema
   >,

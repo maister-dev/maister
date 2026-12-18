@@ -1172,6 +1172,35 @@ matching pre-cutover backup into an isolated database with its matching stored
 state. Keep the post-cutover database and artifacts available for forward repair.
 Retain the migration receipt and post-cutover visibility assignments.
 
+## External API rollout and rollback
+
+1. Retain a backup and pause ingress during the transition. Drain in-flight requests and
+   reconcile personal deliveries before releasing leases. Stop every old Web
+   replica, scheduler, CLI writer and background worker. Disable automatic
+   restart. A public write pause cannot stop these processes. Migration 0529
+   retires the conflict target used even by older ordinary task creators.
+   Migration 0537 retires the owner and transport key used by old subscription
+   writers. Migration 0537 stops on a live personal lease and
+   quarantines pending legacy deliveries without a proven destination.
+2. Apply the candidate schema and journal. Keep the five-second lock budget.
+   On timeout resolve the holding writer before retrying. Run
+   `pnpm --filter maister-web db:check`. Before starting any process, verify that
+   every writer supports both new conflict targets and
+   `maister.agent_event_claim_writer`. Never set this transaction-local
+   capability on behalf of a legacy writer.
+3. Start the compatible Web replicas with [external writes paused](configuration.md#external-write-admission).
+   Verify the deployed build ID, an authorized read and a retained receipt.
+   Remove one family at a time from the pause list. Submit a new operation,
+   repeat the key and verify one native effect and its outcome.
+4. On duplicate effects, disclosure, a lost claim or an unverified destination,
+   pause affected writes. Stop delivery workers separately if the target is
+   in doubt. Check refusals, duplicate counts and the age of outstanding
+   receipts. Reconcile uncertain sends with the original destination.
+5. Roll back only to a build supporting the applied migration hashes and
+   writer fences. Retain the ledger, event claims, readers and reconciliation
+   workers. Keep the old globally unique event indexes retired. Recheck the
+   deployed revision and a known receipt before reopening.
+
 ## Running the MCP facade
 
 The `mcp/` package (`@maister/mcp`) is a standalone MCP server that wraps the
@@ -1188,16 +1217,18 @@ created from Account.
 
 ```bash
 export MAISTER_API_BASE_URL=http://localhost:3000
-export MAISTER_PROJECT_TOKEN=mai_<your-token>
+export MAISTER_MCP_TOOLSET=project-integration
+export MAISTER_PROJECT_TOKEN='mai_<your-token>'
 pnpm --filter @maister/mcp start --stdio
 ```
 
-For personal-agent workflows, use the fallback variable when no project token is
-set:
+For personal-agent workflows, clear the project token first. It takes precedence.
 
 ```bash
 export MAISTER_API_BASE_URL=http://localhost:3000
-export MAISTER_ACCESS_TOKEN=mai_<your-personal-token>
+export MAISTER_MCP_TOOLSET=personal-assistant
+unset MAISTER_PROJECT_TOKEN
+export MAISTER_ACCESS_TOKEN='mai_<your-personal-token>'
 pnpm --filter @maister/mcp start --stdio
 ```
 
@@ -1216,19 +1247,24 @@ on `:3001` (override with `MCP_PORT`) at `POST /mcp` and `GET /health`.
 
 ```bash
 export MAISTER_API_BASE_URL=https://maister.example.com
+export MAISTER_MCP_TOOLSET=personal-assistant
 pnpm --filter @maister/mcp start
 ```
+
+Select `project-integration` instead for a project integration. Each server
+exposes the profile selected at startup. Omitting the profile selects the
+legacy catalog.
 
 The MCP server **never holds an ambient token** under this transport. Each
 `POST /mcp` request must carry an `Authorization: Bearer <token>` header, which
 the server forwards verbatim to `/api/v1/ext`. A request without a bearer
-header returns an MCP tool error with status 401 and makes zero REST calls
+header returns HTTP 401 before MCP dispatch and makes zero REST calls
 (ADR-042).
 
 **Binding / exposure:** the server binds `0.0.0.0:3001`. Put it behind your
 reverse proxy (e.g. nginx) and enforce TLS before exposing it externally. The
-`Authorization` header must be forwarded by the proxy (`proxy_pass_header
-Authorization` in nginx).
+`Authorization` header must be forwarded by the proxy (`proxy_set_header
+Authorization $http_authorization` in nginx).
 
 **Reject-unauthenticated guarantee:** the server never falls back to an env
 token when the inbound bearer is missing. There is no `MAISTER_PROJECT_TOKEN` or

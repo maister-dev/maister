@@ -1,6 +1,6 @@
-import type { NextRequest } from "next/server";
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { jsonRequest, review } from "./binding-request";
 
 import { MaisterError } from "@/lib/errors-core";
 
@@ -38,17 +38,6 @@ vi.mock("@/lib/agents/project-links", () => ({
 const params = (agentId = "core:triager") => ({
   params: Promise.resolve({ slug: "proj", agentId }),
 });
-
-function jsonRequest(
-  method: string,
-  body?: Record<string, unknown>,
-): NextRequest {
-  return new Request("http://x/api/projects/proj/agents/core:triager", {
-    method,
-    headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }) as NextRequest;
-}
 
 function lastPatch(): Record<string, unknown> {
   const call = mocks.updateAgentLink.mock.calls.at(-1)?.[0] as {
@@ -92,6 +81,7 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] cross-project reach (ADR-1
       // ADR-157: the acting operator rides along so the service can authorize
       // `contextRepos` against each sibling project at WRITE time.
       actorUserId: "user-1",
+      review,
       patch: { crossProjectReach: true },
     });
   });

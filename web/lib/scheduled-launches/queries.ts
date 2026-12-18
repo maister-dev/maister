@@ -181,6 +181,7 @@ export async function getScheduledLaunchDto(input: {
 
 export async function listScheduledLaunchEvents(input: {
   projectId: string;
+  latest?: number;
   scheduledLaunchId: string;
 }): Promise<
   Array<{
@@ -193,7 +194,7 @@ export async function listScheduledLaunchEvents(input: {
     createdAt: string;
   }>
 > {
-  const rows = await getDb()
+  const query = getDb()
     .select({
       id: scheduledTaskLaunchEvents.id,
       kind: scheduledTaskLaunchEvents.kind,
@@ -217,7 +218,12 @@ export async function listScheduledLaunchEvents(input: {
         eq(scheduledTaskLaunches.projectId, input.projectId),
       ),
     )
-    .orderBy(asc(scheduledTaskLaunchEvents.createdAt));
+    .orderBy(
+      input.latest
+        ? desc(scheduledTaskLaunchEvents.createdAt)
+        : asc(scheduledTaskLaunchEvents.createdAt),
+    );
+  const rows = await (input.latest ? query.limit(input.latest) : query);
 
   return rows.map((row) => ({ ...row, createdAt: iso(row.createdAt)! }));
 }
@@ -252,6 +258,8 @@ type AutomationRowBase = {
 
 export type OneTimeTaskLaunchAutomationRow = AutomationRowBase & {
   type: "one_time_task_launch";
+  revision?: number;
+  taskId?: string | null;
   timezone: string;
 };
 
@@ -636,6 +644,8 @@ async function listProjectAutomationRows(input: {
 
       return {
         id: dto.id,
+        revision: dto.revision,
+        taskId: dto.task.id,
         boundaryAt: row.boundaryAt,
         type: "one_time_task_launch" as const,
         name: `Schedule ${dto.task.key}-${dto.task.number}`,

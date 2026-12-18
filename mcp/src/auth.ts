@@ -17,23 +17,12 @@ export function resolveAuthHeader(ctx: AuthContext): string | null {
   return token?.length ? `Bearer ${token}` : null;
 }
 
-/**
- * Build an http AuthContext from the raw header value provided by
- * IsomorphicHeaders (Record<string, string | string[] | undefined>).
- * When the header is duplicated the SDK may give a string[] — we take
- * the first element. Never logs or persists the value.
- */
-export function httpAuthContext(rawHeader: string | string[] | undefined): {
-  transport: "http";
-  inboundAuthorization?: string;
-} {
-  let inboundAuthorization: string | undefined;
-
-  if (typeof rawHeader === "string") {
-    inboundAuthorization = rawHeader;
-  } else if (Array.isArray(rawHeader) && rawHeader.length > 0) {
-    inboundAuthorization = rawHeader[0];
-  }
-
-  return { transport: "http", inboundAuthorization };
+/** Node's headersDistinct preserves repeated Authorization fields. */
+export function httpAuthContext(
+  raw: string | readonly string[] | undefined,
+): Extract<AuthContext, { transport: "http" }> {
+  const value = typeof raw === "string" ? raw : raw?.length === 1 ? raw[0] : undefined;
+  return value && /^Bearer +[a-z0-9._~+/-]+=*$/i.test(value)
+    ? { transport: "http", inboundAuthorization: value }
+    : { transport: "http" };
 }

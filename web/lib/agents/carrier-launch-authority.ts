@@ -7,12 +7,14 @@ import type { PreparedTaskDeliveryAdmission } from "@/lib/tasks/qualification-ad
 
 import { and, eq, inArray } from "drizzle-orm";
 
+import { lockAgentEventClaim } from "./event-claims";
 import { retryDigest } from "./retry-guards";
 
 import { assertNativeAgentInputBinding } from "@/lib/orchestrator/native-input";
 import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
 import {
   tasks,
+  agentTriggerAttempts,
   projects,
   runs,
   flows,
@@ -28,6 +30,8 @@ import { loadTaskSemanticInput } from "@/lib/tasks/launch-input";
 import { agentTargetMetadataToken } from "@/lib/tasks/launch-agent-resolution";
 import { taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-resolution";
 import { MaisterError } from "@/lib/errors";
+import { listWorktrees, statusPorcelain } from "@/lib/worktree";
+import { readWorktreeProvenanceMetadata } from "@/lib/worktree-provenance";
 
 const carrierAuthority = Symbol("fresh taskless agent Flow carrier");
 
@@ -37,6 +41,7 @@ type CarrierScope = Readonly<{
   agentId: string;
   flowId: string;
   triggerEventId: number | null;
+  reservedRunId: string | null;
   taskDigest: string;
   metadataDigest: string;
 }>;
@@ -61,6 +66,7 @@ function carrierTaskDigest(task: typeof tasks.$inferSelect): string {
     projectId: task.projectId,
     agentId: task.agentId,
     triggerEventId: task.triggerEventId,
+    agentEventClaimId: task.agentEventClaimId,
     title: task.title,
     prompt: task.prompt,
     flowId: task.flowId,
@@ -184,23 +190,27 @@ async function createTasklessAgentFlowCarrierInTransaction(
       scratchAutomationTriggerRunId(input.trigger.payload),
     );
 
-  const created = await createTask(
-    {
-      title: nativeInput
-        ? input.agentId
-        : `${context.effective.parsed.name} (${input.trigger.source})`,
-      prompt: nativeInput ? input.agentId : context.effective.parsed.prompt,
-      flowId,
-      agentId: input.agentId,
-      triggerEventId: input.trigger.eventId ?? null,
-    },
-    { projectId: input.projectId, actorUserId: null },
-    db,
-  );
+  const claim = await lockAgentEventClaim(db, input);
 
-  if (created.deduped)
-    return { taskId: created.taskId, deduped: true, admission: null };
-  if (nativeInput)
+  if (claim?.runId) throw carrierRefusal();
+  const created = claim?.taskId
+    ? { taskId: claim.taskId, deduped: true }
+    : await createTask(
+        {
+          title: nativeInput
+            ? input.agentId
+            : `${context.effective.parsed.name} (${input.trigger.source})`,
+          prompt: nativeInput ? input.agentId : context.effective.parsed.prompt,
+          flowId,
+          agentId: input.agentId,
+          triggerEventId: input.trigger.eventId ?? null,
+          agentTrigger: input.trigger,
+        },
+        { projectId: input.projectId, actorUserId: null },
+        db,
+      );
+
+  if (!created.deduped && nativeInput)
     await db
       .update(tasks)
       .set({
@@ -225,7 +235,14 @@ async function createTasklessAgentFlowCarrierInTransaction(
     task.revision !== 0 ||
     task.attemptNumber !== 0 ||
     task.createdByUserId !== null ||
-    task.agentId !== input.agentId
+    task.agentId !== input.agentId ||
+    task.flowId !== flowId ||
+    task.agentEventClaimId !== (claim?.id ?? null) ||
+    task.triggerEventId !== (input.trigger.eventId ?? null) ||
+    (created.deduped &&
+      (task.prompt !== context.effective.parsed.prompt ||
+        task.title !==
+          `${context.effective.parsed.name} (${input.trigger.source})`))
   )
     throw carrierRefusal();
   const semantic = await loadTaskSemanticInput(db, input.projectId, task.id);
@@ -234,7 +251,25 @@ async function createTasklessAgentFlowCarrierInTransaction(
     input.projectId,
     task.id,
   );
+  const [attempt] = claim
+    ? await db
+        .select()
+        .from(agentTriggerAttempts)
+        .where(eq(agentTriggerAttempts.agentEventClaimId, claim.id))
+        .limit(1)
+    : [];
+
+  if (
+    attempt &&
+    (attempt.scheduleId !== input.agentScheduleId ||
+      attempt.reservedRunId !== input.runId ||
+      attempt.projectId !== input.projectId ||
+      attempt.sourceAgentId !== input.agentId ||
+      (attempt.outcome !== null && attempt.outcome !== "unknown"))
+  )
+    throw carrierRefusal();
   const scope: CarrierScope = {
+    reservedRunId: attempt?.reservedRunId ?? claim?.id ?? null,
     taskId: task.id,
     projectId: input.projectId,
     agentId: input.agentId,
@@ -282,6 +317,41 @@ async function createTasklessAgentFlowCarrierInTransaction(
   };
 
   return { taskId: task.id, deduped: false, admission: proof };
+}
+
+/** A crashed allocator can leave a checkout before it commits its Run.
+ * Never reuse a foreign, edited, or moved tree, even at the reserved path. */
+export async function hasRecoverableCarrierCheckout(input: {
+  projectId: string;
+  projectRepoPath: string;
+  worktreePath: string;
+  runId: string;
+  branch: string;
+  baseCommit: string;
+}): Promise<boolean> {
+  const existing = (await listWorktrees(input.projectRepoPath)).find(
+    (w) => w.path === input.worktreePath,
+  );
+
+  if (!existing) return false;
+  const owner = await readWorktreeProvenanceMetadata(input.worktreePath);
+
+  if (
+    existing.locked ||
+    existing.prunable ||
+    existing.bare ||
+    existing.head !== input.baseCommit ||
+    existing.branch !== "refs/heads/" + input.branch ||
+    owner.runId !== input.runId ||
+    owner.projectId !== input.projectId ||
+    owner.branch !== input.branch ||
+    owner.parentRepoPath !== input.projectRepoPath ||
+    owner.workspaceKind !== "flow" ||
+    (await statusPorcelain({ worktreePath: input.worktreePath })).length > 0
+  )
+    throw carrierRefusal();
+
+  return true;
 }
 
 /** Recheck under the run-insert task lock; a later edit or a second attempt cannot reuse this authority. */
@@ -337,7 +407,7 @@ export async function assertTasklessAgentFlowCarrierAdmission(
     !project ||
     project.archivedAt ||
     task.revision !== 0 ||
-    task.attemptNumber !== 1 ||
+    task.attemptNumber !== (scope.triggerEventId == null ? 1 : 0) ||
     carrierTaskDigest(task) !== scope.taskDigest ||
     !semantic ||
     proof.admission.snapshot.version !== 1 ||

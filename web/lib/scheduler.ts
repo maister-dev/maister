@@ -126,7 +126,7 @@ const queuedWaitHostIsReady = (db: HostDb) => sql`(
   )
 )`;
 
-const queuedRunFifo = sql`coalesce(${pendingWaitColumn("queued_at")}, ${schemaModule.runs.startedAt})`;
+export const queuedRunFifo = sql`coalesce(${pendingWaitColumn("queued_at")}, ${schemaModule.runs.startedAt})`;
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { executionAssignments, projects, runs, scratchRuns, tasks } =

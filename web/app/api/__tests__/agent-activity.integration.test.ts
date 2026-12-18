@@ -249,8 +249,9 @@ it("IT-UX-07 enforces live database grants, shows pinned definitions only, and r
         method: "PATCH",
         body: JSON.stringify({
           promptOverride: "Project-only role",
-          expectedInstallId: install,
-          schedulesRevision: 1,
+          review: definitionValue.instance.review,
+          expectedInstallId: definitionValue.instance.expectedInstallId,
+          schedulesRevision: definitionValue.instance.revision,
         }),
       }),
       params,

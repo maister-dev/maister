@@ -848,6 +848,7 @@ export function CronScheduleBuilder({
                       <li
                         key={iso}
                         suppressHydrationWarning
+                        data-instant={iso}
                         data-testid="cron-preview-run"
                       >
                         {formatPreviewInstant(iso, timezone, locale)}

@@ -1064,3 +1064,174 @@ test("E2E-SID-17 enforces private scratch run 404 for another user and real-serv
     if (runId) await stopScratchFixture(request, origin, runId);
   }
 });
+
+test("E2E-EDGE-EXPW-03 copy retains only the selected text and linking requires a distinct audience confirmation", async ({
+  request,
+  page,
+}) => {
+  test.setTimeout(120000);
+  const { projectSlug } = loadScratchDetailFixture();
+  const projectId = await singleValue<string>(
+    "SELECT id AS value FROM projects WHERE slug=$1",
+    [projectSlug],
+  );
+  const taskId = randomUUID();
+  const secretText = "Not selected " + randomUUID();
+  const selected = "Retain only this paragraph @reviewer " + randomUUID();
+
+  await withE2EDb((pool) =>
+    pool.query(
+      "INSERT INTO tasks(id,project_id,number,title,prompt) VALUES($1,$2,99441,'Reviewed destination','Target')",
+      [taskId, projectId],
+    ),
+  );
+  const tokenRequest = await request.post("/api/account/tokens", {
+    data: {
+      name: "Scratch selection " + randomUUID(),
+      scopes: [
+        "scratch:read",
+        "scratch:share",
+        "tasks:read",
+        "tasks:update",
+        "comments:create",
+      ],
+    },
+  });
+
+  expect(tokenRequest.status()).toBe(201);
+  const { id, token } = await tokenRequest.json();
+
+  try {
+    const launch = await request.post("/api/scratch-runs", {
+      data: {
+        projectId,
+        baseBranch: "main",
+        prompt: secretText,
+        visibility: "private",
+        reasoningEffort: "high",
+        attachments: [],
+      },
+    });
+
+    expect(await launch.text()).toContain('"type":"scratch.launch_result"');
+    const runId = await singleValue<string>(
+      "SELECT run_id AS value FROM scratch_runs WHERE initial_prompt=$1",
+      [secretText],
+    );
+    const posted = await request.post(
+      "/api/scratch-runs/" + runId + "/messages",
+      { data: { content: selected } },
+    );
+
+    expect(posted.ok(), await posted.text()).toBe(true);
+    const headers = { authorization: "Bearer " + token };
+    const base =
+      "/api/v1/ext/projects/" + projectSlug + "/scratch-runs/" + runId;
+    const read = async () => (await request.get(base, { headers })).json();
+    const original = await read();
+    const selection = {
+      expectedRevision: original.revision,
+      taskId,
+      mode: "copy",
+      selectionIds: [original.turnId],
+    };
+    const post = (data: object, key = randomUUID() as string) =>
+      request.post(base + "/handoff", {
+        data,
+        headers: { ...headers, "Idempotency-Key": key },
+      });
+    const preview = async (data: object) => {
+      const response = await request.post(base + "/handoff/preview", {
+        data,
+        headers,
+      });
+
+      expect(response.status(), await response.text()).toBe(200);
+      const { previewDigest, expiresAt, output } = await response.json();
+
+      return { previewDigest, expiresAt, output };
+    };
+    const obsolete = await preview(selection);
+
+    await withE2EDb((pool) =>
+      pool.query("UPDATE tasks SET revision=revision+1 WHERE id=$1", [taskId]),
+    );
+    expect(
+      (
+        await post({
+          ...selection,
+          previewDigest: obsolete.previewDigest,
+          expiresAt: obsolete.expiresAt,
+        })
+      ).status(),
+    ).toBe(409);
+    const { output, ...proof } = await preview(selection);
+
+    expect(output).toEqual([selected]);
+    const key = randomUUID();
+    const copy = await post({ ...selection, ...proof }, key);
+
+    expect(copy.status(), await copy.text()).toBe(200);
+    expect(await (await post({ ...selection, ...proof }, key)).json()).toEqual(
+      await copy.json(),
+    );
+    expect(await read()).toMatchObject({
+      visibility: "private",
+      revision: original.revision,
+    });
+    await withE2EDb(async (pool) => {
+      expect(
+        (
+          await pool.query("SELECT body FROM task_comments WHERE task_id=$1", [
+            taskId,
+          ])
+        ).rows,
+      ).toEqual([{ body: selected }]);
+      expect(
+        (
+          await pool.query(
+            "SELECT visibility,linked_task_id FROM scratch_runs WHERE run_id=$1",
+            [runId],
+          )
+        ).rows,
+      ).toEqual([{ visibility: "private", linked_task_id: null }]);
+      expect(
+        (
+          await pool.query(
+            "SELECT id FROM product_task_materials WHERE task_id=$1",
+            [taskId],
+          )
+        ).rowCount,
+      ).toBe(0);
+    });
+    const link = { ...selection, mode: "link", selectionIds: [] };
+    const { previewDigest, expiresAt } = await preview(link);
+
+    expect((await post({ ...link, previewDigest, expiresAt })).status()).toBe(
+      422,
+    );
+    const accepted = await post({
+      ...link,
+      previewDigest,
+      expiresAt,
+      confirmShare: true,
+    });
+
+    expect(accepted.status(), await accepted.text()).toBe(200);
+    expect(await read()).toMatchObject({ visibility: "shared" });
+    expect(
+      await singleValue<string>(
+        "SELECT linked_task_id AS value FROM scratch_runs WHERE run_id=$1",
+        [runId],
+      ),
+    ).toBe(taskId);
+    await page.goto("/scratch-runs/" + runId);
+    await expect(
+      page
+        .getByTestId("scratch-conversation")
+        .getByText(selected, { exact: true }),
+    ).toBeVisible();
+  } finally {
+    await request.delete("/api/account/tokens/" + id);
+  }
+});

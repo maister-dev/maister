@@ -144,6 +144,12 @@ Behavior, recovery, retry, and permissions live in
 [project-automations.md](../../system-analytics/project-automations.md), not in
 this surface document.
 
+### External assistant handoff
+
+One-time launches created by `scheduled_launch_create` appear under the same native automation ID. Read the current revision after another actor edits a launch. The combined review below is designed.
+
+**Review next occurrences** / **Проверить ближайшие запуски**. Identify one-time, recurring task and agent rules separately. Show timezone, daylight-saving behavior, next occurrence, attempts and current holds. On a race with cancellation, display the admitted Run. A launch failure remains visible even after HTTP success. Use the native keyboard-accessible control, announce the outcome and return focus to the triggering element when dismissed.
+
 ## i18n
 
 Server-rendered labels come from `automations` and `run`, while client components

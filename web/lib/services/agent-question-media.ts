@@ -4,13 +4,17 @@ import type { AgentTurn } from "@/lib/db/schema";
 import type { BoundClient } from "@/lib/execution-host/client";
 import type { Db } from "@/lib/execution-host/db";
 
+import { createHash } from "node:crypto";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
 import {
+  agentTurns,
   domainEvents,
+  executionCommands,
   executionRuntimeObjects,
   hitlMediaUses,
   hitlRequests,
@@ -94,6 +98,48 @@ async function readDirectedQuestion(tx: Db, turn: AgentTurn) {
   return entry;
 }
 
+function answerObjectId(runId: string, questionId: string, turnId: string, assignmentId: string, publicationId: string, sha256: string) {
+  return deterministicRuntimeObjectId({
+    runId, sourceKey: `agent-answer:${questionId}:${turnId}:${assignmentId}:${publicationId}`, sha256,
+  });
+}
+
+/** Materialization alone is insufficient. Require every file on the same accepted consumer command. */
+export async function agentAnswerFileDelivery(db: Db, questionId: string, runId: string) {
+  const files = await db.select({ id: mediaPublications.id, sha: mediaPublications.sha256 }).from(hitlMediaUses)
+    .innerJoin(mediaPublications, eq(mediaPublications.id, hitlMediaUses.publicationId))
+    .where(and(eq(hitlMediaUses.requestId, questionId), eq(hitlMediaUses.role, "answer")));
+  if (!files.length) return "unknown";
+  const commands = await db.select({
+    id: executionCommands.id, turn: agentTurns.id, assignment: executionCommands.executionAssignmentId,
+  }).from(agentTurns).innerJoin(executionCommands, and(
+    eq(executionCommands.id, agentTurns.commandId), eq(executionCommands.runId, agentTurns.runId),
+    eq(executionCommands.executionAssignmentId, agentTurns.executionAssignmentId),
+    eq(executionCommands.kind, "session.prompt"), eq(executionCommands.state, "succeeded"),
+  )).innerJoin(hitlRequests, eq(hitlRequests.id, questionId))
+    .where(and(eq(agentTurns.runId, runId), sql`(
+      (${hitlRequests.runId} = ${agentTurns.runId} AND ${agentTurns.variant} = 'resume'
+        AND ${hitlRequests.response}->'_agentResume'->>'turnId' = ${agentTurns.id})
+      OR (${hitlRequests.runId} <> ${agentTurns.runId} AND ${agentTurns.variant} = 'initial'
+        AND ${agentTurns.ordinal} = 0)
+    )`)).limit(1);
+  for (const command of commands) {
+    const proofs = files.map(({ id, sha }) => {
+      if (!sha) return sql`false`;
+      const objectId = answerObjectId(runId, questionId, command.turn, command.assignment, id, sha);
+      const digest = createHash("sha256").update(objectId).digest("hex");
+      return sql`(${executionCommands.payload}->'deliveredResourceDigests' @> jsonb_build_array(${digest}::text)
+        OR (${executionCommands.requestCanonicalJson}::jsonb #> '{payload,contentBlocks}')
+          @> jsonb_build_array(jsonb_build_object('type','runtime_object','objectId',${objectId}::text)))`;
+    });
+    const [proof] = await db.select({ id: executionCommands.id }).from(executionCommands)
+      .where(and(eq(executionCommands.id, command.id), ...proofs));
+    if (proof) return "delivered";
+  }
+  const [run] = await db.select({ status: runs.status }).from(runs).where(eq(runs.id, runId));
+  return !run || isSettledRunStatus(run.status) ? "refused" : "pending";
+}
+
 async function answerMedia(tx: Db, { turn, client }: Recipient) {
   const entry = turn.variant === "resume" ? await readOperationalQuestion(tx, turn)
     : turn.variant === "initial" && turn.ordinal === 0 ? await readDirectedQuestion(tx, turn)
@@ -153,11 +199,7 @@ async function answerMedia(tx: Db, { turn, client }: Recipient) {
       sha256: object.sha256,
       name: publication.sourceWitness.name,
       mimeType: publication.verifiedMediaType,
-      objectId: deterministicRuntimeObjectId({
-        runId: run.id,
-        sourceKey: `agent-answer:${question.id}:${turn.id}:${assignment.id}:${publication.id}`,
-        sha256: object.sha256,
-      }),
+      objectId: answerObjectId(run.id, question.id, turn.id, assignment.id, publication.id, object.sha256),
     };
   });
 }

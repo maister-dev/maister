@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { objectDigest } from "../../../../runtime/object-integrity";
 import { buildCompiledMcp, connectCompiledMcp } from "../../../../mcp/test-support/compiled-client";
 
+import { lockAgentEventClaim } from "@/lib/agents/event-claims";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { operationalContractFixture } from "@/test-support/operational-agent";
@@ -969,6 +970,18 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     expect(auditCount).toBe(1);
     expect(source?.status).toBe("Done");
 
+    const [directed] = await db.select().from(schema.domainEvents).where(and(
+      eq(schema.domainEvents.kind, "task.clarification_answered"), eq(schema.domainEvents.taskId, seeded.taskId),
+    ));
+    const { buildAgentTriggersConsumer } = await import("@/lib/agents/triggers");
+    const consumer = buildAgentTriggersConsumer({ db });
+    await consumer.handle([directed]);
+    const [refusal] = await db.select().from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, winner.hitlRequestId));
+    expect(refusal).toMatchObject({
+      retriggerEventId: directed.id, continuationOutcome: "refused",
+      continuationReason: "requester_not_eligible", successorRunId: null,
+    });
     const replay = await respondToHitl(
       {
         runId: seeded.runId,
@@ -1217,7 +1230,14 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     try {
       const question = await createOrActivateAgentQuestion({
         ...input(seeded),
-        schema: mediaStructuredAskDeclarationSchema.parse(mediaForm),
+        schema: mediaStructuredAskDeclarationSchema.parse(personal ? {
+          ...mediaForm,
+          sections: [{ title: "Review", questions: [
+            { ...mediaForm.sections[0].questions[0], id: "file_" + randomUUID().slice(0, 8) },
+            { id: "task_" + randomUUID().slice(0, 8), type: "lookup", label: "Task", required: true,
+              mode: "single", source: { kind: "server", catalog: "tasks" } },
+          ] }],
+        } : mediaForm),
         reTriggerMode: mode,
       }, { db, executionHosts: hosts });
       expect(question.activationState).toBe("active");
@@ -1230,7 +1250,6 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         ? "<!doctype html><p>" + "Use the reviewed layout. ".repeat(4_000) + "</p>"
         : '{"correction":"Use the reviewed layout"}');
       const sha256 = createHash("sha256").update(data).digest("hex");
-      const owner = { runId: seeded.runId, requestId: question.hitlRequestId, fieldId: "correction", userId };
       const declaration = {
         intentKey: "sample", expectedDraftVersion: 0, name: mode === "triage" ? "correction.html" : "correction.json",
         byteSize: data.length, sha256, declaredMediaType: mode === "triage" ? "text/html" : "application/json",
@@ -1246,13 +1265,31 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         const answer = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route");
         const writable = await issueUserAccessToken({
           ownerUserId: userId, name: "Reviewer media",
-          scopes: ["runs:media:read", "hitl:attachments:upload", "hitl:respond:human"],
+          scopes: ["hitl:read", "tasks:read", "runs:media:read", "hitl:attachments:upload", "hitl:respond:human"],
         }, db);
         const wildcard = await issueUserAccessToken({ ownerUserId: userId, name: "Reviewer wildcard", scopes: ["*"] }, db);
         const runId = seeded.runId;
-        const hitlRequestId = question.hitlRequestId;
         const headers = { authorization: `Bearer ${writable.secret}` };
-        const select = { runId, hitlRequestId, fieldId: owner.fieldId };
+        const { GET: questions } = await import("@/app/api/v1/ext/runs/[runId]/hitl/route");
+        const { GET: options } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/lookup/[questionId]/route");
+        const url = `http://localhost/api/v1/ext/runs/${runId}/hitl`;
+        const response = await questions(new NextRequest(url, { headers }), { params: Promise.resolve({ runId }) });
+        expect(response.status, await response.clone().text()).toBe(200);
+        const [{ hitlRequestId, structuredAsk, fields }] = (await response.json()).hitl;
+        expect(structuredAsk.version).toBe(2);
+        const [file, lookup] = structuredAsk.sections[0].questions;
+        expect(file).toMatchObject({ type: "file", required: true });
+        expect(fields).toEqual([{
+          fieldId: file.id, maxBytes: 8388608, requiredGrants: ["hitl:attachments:upload", "hitl:respond:human"],
+          statusPath: `/api/v1/ext/runs/${runId}/hitl/${hitlRequestId}/fields/${file.id}/uploads`,
+        }]);
+        expect(lookup).toMatchObject({ type: "lookup", required: true });
+        const choices = await options(new NextRequest(`${url}/${hitlRequestId}/lookup/${lookup.id}`, { headers }),
+          { params: Promise.resolve({ runId, hitlRequestId, questionId: lookup.id }) });
+        expect(choices.status).toBe(200);
+        const [choice] = (await choices.json()).items;
+        expect(choice.id).toBe(seeded.taskId);
+        const select = { runId, hitlRequestId, fieldId: file.id };
         const reserve = (secret: string, value: unknown) => uploads.POST(
           new NextRequest("http://localhost/uploads", {
             method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
@@ -1261,28 +1298,54 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         );
         expect((await reserve(wildcard.secret, declaration)).status).toBe(403);
         expect((await reserve(writable.secret, { ...declaration, byteSize: 8388609 })).status).toBe(413);
-        const reserved = await reserve(writable.secret, declaration);
+        const discard = await reserve(writable.secret, { ...declaration, intentKey: "discard" });
+        expect(discard.status, await discard.clone().text()).toBe(201);
+        const first = await discard.json();
+        const cancel = (uploadId: string, version: number, secret = writable.secret) => uploads.DELETE(
+          new NextRequest("http://localhost/uploads/" + uploadId + "?expectedDraftVersion=" + version, {
+            method: "DELETE", headers: { authorization: "Bearer " + secret },
+          }), { params: Promise.resolve({ ...select, tail: [uploadId] }) },
+        );
+        expect((await cancel(first.uploadId, first.draftVersion, wildcard.secret)).status).toBe(403);
+        expect((await cancel(first.uploadId, first.draftVersion)).status).toBe(204);
+        const current = await uploads.GET(new NextRequest("http://localhost" + fields[0].statusPath, { headers }),
+          { params: Promise.resolve(select) });
+        const empty = await current.json();
+        expect(empty.state).toBe("empty");
+        const reserved = await reserve(writable.secret, { ...declaration, expectedDraftVersion: empty.draftVersion });
         expect(reserved.status, JSON.stringify(await reserved.clone().json())).toBe(201);
         const draft = await reserved.json();
         const uploaded = await uploads.PUT(new NextRequest("http://localhost/uploads/content", {
           ...uploadOptions, headers: { ...uploadOptions.headers, ...headers },
         }), { params: Promise.resolve({ ...select, tail: [draft.uploadId, "content"] }) });
         expect(uploaded.status, JSON.stringify(await uploaded.clone().json())).toBe(200);
-        const sealed = await uploaded.json();
+        // Recover after a lost PUT response using only the reservation identity.
+        const status = (fieldId: string) => uploads.GET(new NextRequest("http://localhost/uploads/" + draft.uploadId, { headers }),
+          { params: Promise.resolve({ ...select, fieldId, tail: [draft.uploadId] }) });
+        expect((await status(lookup.id)).status).toBe(404);
+        const sealed = await (await status(file.id)).json();
         expect(sealed.state).toBe("sealed");
         const list = () => attachments.GET(new Request("http://localhost/attachments", { headers }),
           { params: Promise.resolve({ runId }) });
         expect(await (await list()).json()).toEqual({ items: [], nextCursor: null });
-        const submit = () => answer.POST(new NextRequest("http://localhost/respond", {
+        const submit = (taskId = choice.id) => answer.POST(new NextRequest("http://localhost/respond", {
           method: "POST", headers: { ...headers, "content-type": "application/json" },
-          body: JSON.stringify({ response: { answers: { correction: { attachmentId: sealed.attachmentId } } } }),
+          body: JSON.stringify({ response: { answers: {
+            [file.id]: { attachmentId: sealed.attachmentId }, [lookup.id]: taskId,
+          } } }),
         }), { params: Promise.resolve({ runId, hitlRequestId }) });
         vi.stubEnv("MAISTER_HUMAN_HITL_SESSION_ONLY", "true");
         const denied = await submit();
         expect(denied.status).toBe(403);
         expect(await denied.json()).toMatchObject({ details: { reason: "human_hitl_session_only" } });
         vi.stubEnv("MAISTER_HUMAN_HITL_SESSION_ONLY", "false");
-        const accepted = await submit();
+        const staleChoice = await submit(randomUUID());
+        expect(staleChoice.status).toBe(422);
+        expect(await staleChoice.json()).toMatchObject({ details: { reason: "structured_ask_option_unavailable" } });
+        const [accepted, staleCancel] = await Promise.all([
+          submit(), cancel(draft.uploadId, first.draftVersion),
+        ]);
+        expect([404, 409]).toContain(staleCancel.status);
         expect(accepted.status, JSON.stringify(await accepted.clone().json())).toBe(200);
         vi.stubEnv("MAISTER_HUMAN_HITL_SESSION_ONLY", "true");
         expect((await submit()).status).toBe(200);
@@ -1293,6 +1356,10 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         });
         expect(payload.status).toBe(200);
         expect(Buffer.from(await payload.arrayBuffer())).toEqual(data);
+        const noMedia = await attachment.GET(new Request("http://localhost/content", {
+          headers: { authorization: "Bearer " + wildcard.secret },
+        }), { params: Promise.resolve({ runId, attachmentId: sealed.attachmentId, tail: ["representations", "original"] }) });
+        expect(noMedia.status).toBe(403);
         await buildCompiledMcp();
         const api = createServer(async (incoming, outgoing) => {
           const url = new URL(incoming.url ?? "/", "http://127.0.0.1");
@@ -1329,7 +1396,30 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         }
         const [record] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlRequestId));
         expect(record.answerAttribution).toMatchObject({ answeredVia: "personal_token", tokenId: writable.tokenId });
+        await db.insert(schema.taskClarifications).values({
+          taskId: seeded.taskId, seq: 2, originKind: "user", reTriggerMode: "none",
+          requesterUserId: userId, recipientUserId: userId, question: "Which version?",
+          reason: "Confirm the version", answerFormat: "text", blocking: false,
+          status: "answered", answeredByUserId: userId, answeredAt: new Date(), answer: "Version two",
+        });
+        const reader = await issueUserAccessToken({
+          ownerUserId: userId, name: "Task reader", scopes: ["tasks:read"],
+        }, db);
+        const { GET: listClarifications } = await import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/clarifications/route");
+        const slug = "human-ask-" + seeded.projectId.slice(0, 8);
+        const page = await listClarifications(new NextRequest(
+          `http://localhost/api/v1/ext/projects/${slug}/tasks/${seeded.taskId}/clarifications`,
+          { headers: { authorization: "Bearer " + reader.secret } },
+        ), { params: Promise.resolve({ slug, taskId: seeded.taskId }) });
+        expect(page.status).toBe(200);
+        const clarificationPage = await page.json();
+        expect(clarificationPage.items).toMatchObject([
+          { originKind: "agent_run", answer: { answers: {} } },
+          { originKind: "user", answer: "Version two" },
+        ]);
+        expect(JSON.stringify(clarificationPage)).not.toContain(sealed.attachmentId);
       } else {
+        const owner = { runId: seeded.runId, requestId: question.hitlRequestId, fieldId: "correction", userId };
         const draft = await reserveStructuredAskUpload(db, owner, declaration);
         expect(draft.receipt).toMatchObject({ state: "reserved" });
         const sealed = await uploadStructuredAskMedia(db, owner, draft.receipt.uploadId,
@@ -1350,13 +1440,58 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         .where(and(eq(schema.domainEvents.kind, targetKind), eq(schema.domainEvents.taskId, seeded.taskId)));
       expect(event.payload.hitlRequestId).toBe(question.hitlRequestId);
       const destination = randomUUID();
-      await db.insert(schema.runs).values({
-        id: destination, runKind: "agent", projectId: seeded.projectId, taskId: seeded.taskId,
-        agentId: seeded.agentId, status: "Running", triggerSource: "domain_event",
-        agentKind: mode === "triage" ? "operational" : null,
-        agentWorkspace: mode === "triage" ? "none" : null,
-        resultContract: mode === "triage" ? operationalContractFixture("none") : null,
-        triggerEventId: event.id, flowVersion: "agent", flowRevision: "manual",
+
+      await db.transaction(async (tx) => {
+        const claim = await lockAgentEventClaim(tx, {
+          projectId: seeded.projectId,
+          agentId: seeded.agentId,
+          trigger: { source: "domain_event", eventId: event.id },
+        });
+
+        await tx.insert(schema.runs).values({
+          agentEventClaimId: claim!.id,
+          id: destination,
+          runKind: "agent",
+          projectId: seeded.projectId,
+          taskId: seeded.taskId,
+          agentId: seeded.agentId,
+          status: "Pending",
+          triggerSource: "domain_event",
+          agentKind: mode === "triage" ? "operational" : null,
+          agentWorkspace: mode === "triage" ? "none" : null,
+          resultContract:
+            mode === "triage" ? operationalContractFixture("none") : null,
+          triggerEventId: event.id,
+          flowVersion: "agent",
+          flowRevision: "manual",
+        });
+      });
+      // The original consumer stopped after the launch committed. Redelivery must
+      // recognize the exact successor even when its agent is no longer enabled.
+      const { buildAgentTriggersConsumer } = await import("@/lib/agents/triggers");
+      const consumer = buildAgentTriggersConsumer({ db });
+      await consumer.handle([event]);
+      const [queued] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, question.hitlRequestId));
+      expect(queued).toMatchObject({ continuationOutcome: "queued", successorRunId: destination });
+      await db.update(schema.runs).set({ status: "Running" }).where(eq(schema.runs.id, destination));
+      // Acknowledged events are not guaranteed a second delivery.
+      if (personal) {
+        const reader = await issueUserAccessToken({ ownerUserId: userId, name: "Inspect handoff", scopes: ["hitl:read"] }, db);
+        const { GET: readAnswer } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/answer/route");
+        const receipt = await readAnswer(new NextRequest("http://localhost/answer", {
+          headers: { authorization: "Bearer " + reader.secret },
+        }), { params: Promise.resolve({ runId: seeded.runId, hitlRequestId: question.hitlRequestId }) });
+        expect(receipt.status, await receipt.clone().text()).toBe(200);
+        expect(await receipt.json()).toMatchObject({
+          state: "accepted", channel: "personal", continuation: "continued", successorRunId: destination,
+        });
+      }
+      await consumer.handle([event]);
+      const [receipt] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, question.hitlRequestId));
+      expect(receipt).toMatchObject({
+        retriggerEventId: event.id, continuationOutcome: "continued", successorRunId: destination,
       });
       const [session] = await db.insert(schema.runSessions).values({
         id: randomUUID(), runId: destination, sessionName: "default",
@@ -1387,7 +1522,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
 
   it("IT-MQ-09 sends exact bytes to the directed task successor", () => verifyTaskQuestionMedia("agent", false));
   it("sends exact bytes to the directed triage successor", () => verifyTaskQuestionMedia("triage", false));
-  it("IT-MQ-12 personal REST and MCP preserve the exact file and recipient", () => verifyTaskQuestionMedia("agent", true));
+  it("IT-EXTH-02 / IT-MQ-12 personal REST and MCP discover and deliver the exact file", () => verifyTaskQuestionMedia("agent", true));
 
   it("requeues a triager clarification through the triage event only", async () => {
     const seeded = await seed({ agentId: "core:triager" });

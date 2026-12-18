@@ -35,7 +35,7 @@ afterAll(async () => {
   await database?.stop();
 });
 
-it("W08 records an exact grant once, rejects changed replay, and denies revoked replay", async () => {
+it("IT-EXSG-02 W08 records an exact grant once, rejects changed replay, and denies revoked replay", async () => {
   const { POST } = await import("../route");
   const { runFlow } = await import("@/lib/flows/runner");
   const { runId, runtimeRoot, worktreePath, projectId } = await seedGraphRun(
@@ -220,9 +220,41 @@ it("W08 records an exact grant once, rejects changed replay, and denies revoked 
     JSON.stringify(payload).padEnd(32_768, " "),
   );
 
+  const { GET } = await import("../../status/route");
+  const status = (token: string, receiptId?: string) =>
+    GET(
+      new Request(
+        "http://localhost/status" +
+          (receiptId ? "?receiptId=" + receiptId : ""),
+        {
+          headers: {
+            authorization: `Bearer ${token}`,
+            "X-Maister-MCP-Profile": "project-integration",
+          },
+        },
+      ),
+      { params: Promise.resolve({ runId, waitId: wait.id }) },
+    );
+
   expect(first.status).toBe(202);
   const receipt = await first.json();
 
+  expect(
+    (await status((await issue(["waits:signal"])).token, receipt.receiptId))
+      .status,
+  ).toBe(404);
+  expect((await status(wildcard.token)).status).toBe(403);
+  expect((await status(foreign.token)).status).toBe(404);
+  expect(
+    await (await status(allowed.token, receipt.receiptId)).json(),
+  ).toMatchObject({
+    receiptId: receipt.receiptId,
+    occurrenceId: wait.id,
+    binding: "build",
+    reservation: "pending",
+    delivery: "delivered",
+    application: "pending",
+  });
   expect(receipt).toEqual({
     receiptId: expect.any(String),
     waitId: wait.id,
@@ -241,6 +273,18 @@ it("W08 records an exact grant once, rejects changed replay, and denies revoked 
       })
     ).failures,
   ).toBe(0);
+  expect(
+    await (await status(allowed.token, receipt.receiptId)).json(),
+  ).toMatchObject({
+    occurrenceId: wait.id,
+    reservation: "closed",
+    delivery: "delivered",
+    application: "applied",
+  });
+  expect((await send(allowed.token, payload, "late-delivery")).status).toBe(
+    409,
+  );
+  expect((await status(allowed.token)).status).toBe(409);
   const duplicate = await send(allowed.token, payload);
 
   expect(duplicate.status).toBe(200);
@@ -255,4 +299,5 @@ it("W08 records an exact grant once, rejects changed replay, and denies revoked 
     [allowed.id],
   );
   expect((await send(allowed.token, payload)).status).toBe(401);
+  expect((await status(allowed.token, receipt.receiptId)).status).toBe(401);
 });

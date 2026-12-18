@@ -437,6 +437,39 @@ export async function runSystemSweep(
   }
 
   try {
+    const { expireExternalOperations } = await import("@/lib/tokens/external-operation");
+    const expired = await expireExternalOperations(getDb());
+
+    if (expired) log.info({ expired }, "system sweep expired external receipts");
+  } catch (error) {
+    const message = "external receipt cleanup failed";
+
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
+  }
+
+  try {
+    const { sweepExpiredReleaseHolds } =
+      await import("@/lib/spaces/initiative-holds");
+    const count = await sweepExpiredReleaseHolds(getDb());
+
+    if (count) log.info({ count }, "system sweep expired release observations");
+  } catch (error) {
+    const message = "release observation expiry failed";
+
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
+  }
+
+  try {
     const { recoverExpiredReleaseClaims } =
       await import("@/lib/spaces/release-recovery");
     const released = await recoverExpiredReleaseClaims(getDb());

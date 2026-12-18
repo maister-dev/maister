@@ -625,6 +625,103 @@ beforeEach(async () => {
 });
 
 describe("GET /api/v1/ext/runs/[runId]/hitl", () => {
+  it("IT-EXTH-01 projects a v2 correction field through personal Run HITL", async () => {
+    const { projectId, flowId } = await seedProject("external-v2-field");
+    const owner = await seedUser("external-v2-owner");
+    await seedProjectMember(projectId, owner);
+    const token = await issueGlobalUserToken(owner, ["hitl:read", "hitl:inbox:read", "tasks:read"]);
+    const { runId } = await seedRun(projectId, flowId, "NeedsInput");
+    const id = await seedHitlRequest(runId, "form");
+    const field = { id: "correction", type: "image", label: "Correction", required: false };
+    const structuredAsk = {
+      kind: "structured_ask", version: 2,
+      sections: [{ title: "Review", questions: [field, {
+        id: "task", type: "lookup", label: "Task", required: false, mode: "single",
+        source: { kind: "server", catalog: "tasks" },
+      }] }],
+    };
+    await db.update(schema.hitlRequests).set({ schema: { structuredAsk } })
+      .where(eq(schema.hitlRequests.id, id));
+    const response = await GET(makeGetRequest(runId, token.secret), {
+      params: Promise.resolve({ runId }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.hitl).toContainEqual(expect.objectContaining({ hitlRequestId: id }));
+    expect(body.hitl).toContainEqual(expect.objectContaining({
+      hitlRequestId: id, structuredAsk: expect.objectContaining({
+        version: 2, sections: [expect.objectContaining({
+          questions: expect.arrayContaining([expect.objectContaining({ id: "correction" })]),
+        })],
+      }),
+    }));
+    const request = (path: string) => new NextRequest("http://localhost/api/v1/ext" + path, {
+      headers: { authorization: "Bearer " + token.secret },
+    });
+    const { GET: inbox } = await import("@/app/api/v1/ext/hitl/route");
+    const page = await inbox(request("/hitl"));
+    expect(page.status).toBe(200);
+    expect((await page.json()).items).toContainEqual(expect.objectContaining({
+      hitlRequestId: id, structuredAsk: expect.objectContaining({ version: 2 }),
+    }));
+    const path = "/runs/" + runId + "/hitl";
+    const chunks = await GET(request(path + "?schemaRequestId=" + id), { params: Promise.resolve({ runId }) });
+    expect(chunks.status).toBe(200);
+    expect(Buffer.from((await chunks.json()).schemaChunk.chunk, "base64").toString()).toContain("correction");
+    const { GET: lookup } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/lookup/[questionId]/route");
+    const options = await lookup(request(path + "/" + id + "/lookup/task"), {
+      params: Promise.resolve({ runId, hitlRequestId: id, questionId: "task" }),
+    });
+    expect(options.status, await options.clone().text()).toBe(200);
+    const limited = await issueGlobalUserToken(owner, ["hitl:read"]);
+    const lookupURL = path + "/" + id + "/lookup/task";
+    const selectors = { runId, hitlRequestId: id, questionId: "task" };
+    const missing = await lookup(new NextRequest("http://localhost/api/v1/ext" + lookupURL, {
+      headers: { authorization: "Bearer " + limited.secret },
+    }), { params: Promise.resolve(selectors) });
+    expect(missing.status).toBe(403);
+    await db.delete(schema.projectMembers).where(eq(schema.projectMembers.userId, owner));
+    const authz = await import("@/lib/authz");
+    const actual = await vi.importActual<typeof authz>("@/lib/authz");
+    await vi.mocked(authz.requireProjectActionForUser).withImplementation(
+      actual.requireProjectActionForUser,
+      async () => {
+        const revoked = await GET(request(path), { params: Promise.resolve({ runId }) });
+        expect(revoked.status).toBe(404);
+        const after = await inbox(request("/hitl"));
+        expect(after.status).toBe(200);
+        expect(await after.text()).not.toContain(id);
+      },
+    );
+  });
+
+  it("IT-EDGE-EXTH-01 conceals stored media and lookup identifiers, including invalid declarations", async () => {
+    const { projectId, flowId } = await seedProject("external-v2-hidden");
+    const owner = await seedUser("external-hidden-owner");
+    await seedProjectMember(projectId, owner);
+    const token = await issueGlobalUserToken(owner, ["hitl:read"]);
+    const { runId } = await seedRun(projectId, flowId, "NeedsInput");
+    const id = await seedHitlRequest(runId, "form");
+    const fields = [
+      { id: "photo", type: "image", label: "Correction", required: false },
+      { id: "task", type: "lookup", label: "Task", required: false, mode: "single",
+        source: { kind: "server", catalog: "tasks" } },
+    ];
+    const response = { answers: { photo: { attachmentId: "private-file" }, task: "private-task" } };
+    for (const version of [2, 99]) {
+      const structuredAsk = { kind: "structured_ask", version, sections: [{ title: "Review", questions: fields }] };
+      await db.update(schema.hitlRequests).set({ schema: { structuredAsk }, response })
+        .where(eq(schema.hitlRequests.id, id));
+      const reply = await GET(makeGetRequest(runId, token.secret), {
+        params: Promise.resolve({ runId }),
+      });
+      expect(reply.status).toBe(200);
+      const body = await reply.json();
+      expect(body.hitl).toContainEqual(expect.objectContaining({ hitlRequestId: id, storedResponse: null }));
+      expect(JSON.stringify(body)).not.toMatch(/private-file|private-task/);
+    }
+  });
+
   it("lists pending HITL requests for a run with hitl:read token", async () => {
     const { projectId, flowId } = await seedProject(
       `ext-hitl-get-${randomUUID().slice(0, 8)}`,
@@ -878,6 +975,76 @@ describe("GET /api/v1/ext/runs/[runId]/hitl", () => {
 });
 
 describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
+  it.each(["permission", "form"] as const)("IT-EXTH-03 reconciles a lost %s response across P, U and S", async (kind) => {
+    const { projectId, flowId } = await seedProject("receipt-" + kind);
+    const owner = await seedUser("receipt-" + kind);
+    await seedProjectMember(projectId, owner);
+    const reader = await issueGlobalUserToken(owner, ["hitl:read", "hitl:respond"]);
+    const projectUser = await issueToken({
+      name: "Project responder", tokenKind: "user", projectId, ownerUserId: owner, scopes: ["hitl:respond"],
+    }, db);
+    const service = await issueToken({ name: "Service responder", projectId, scopes: ["hitl:respond"] }, db);
+    for (const [credential, token] of [["P", reader], ["U", projectUser], ["S", service]] as const) {
+      const { runId } = await seedRun(projectId, flowId, "NeedsInput");
+      const hitlRequestId = await seedHitlRequest(runId, kind);
+      const params = { params: Promise.resolve({ runId, hitlRequestId }) };
+      const body = kind === "permission" ? { optionId: "approve" } : { response: { field: "private-input" } };
+      const result = await POST(makePostRequest(runId, hitlRequestId, token.secret, body), params);
+      expect(result.status, await result.clone().text()).toBe(200);
+      const { rows } = await pool.query(
+        `SELECT h.accepted_id, h.answer_accepted_at, h.answer_attribution, r.token_id,
+          r.credential_class, r.owner_user_id, r.answer_digest
+         FROM hitl_requests h JOIN hitl_api_answer_receipts r ON r.hitl_request_id = h.id WHERE h.id = $1`,
+        [hitlRequestId],
+      );
+      expect(rows).toEqual([expect.objectContaining({
+        accepted_id: expect.any(String), answer_accepted_at: expect.any(Date), answer_attribution: null,
+        token_id: token.tokenId, credential_class: credential,
+        owner_user_id: credential === "S" ? null : owner, answer_digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+      })]);
+      const receipt = await readReceipt(runId, hitlRequestId, reader.secret);
+      expect(receipt.status).toBe(200);
+      const data = await receipt.json();
+      expect(data).toMatchObject({
+        acceptedId: rows[0].accepted_id, channel: "api", state: "accepted", delivery: "delivered",
+        sameCredential: credential === "P", retryAllowed: false, fileDelivery: "unneeded",
+      });
+      expect(JSON.stringify(data)).not.toContain("private-input");
+      expect(JSON.stringify(data)).not.toContain(token.tokenId);
+      expect((await readReceipt(runId, hitlRequestId, service.secret)).status).toBe(403);
+    }
+  });
+
+  it("IT-EDGE-EXTH-03 withholds legacy delivery without evidence and rejects a revoked reader", async () => {
+    const { projectId, flowId } = await seedProject("legacy-receipt");
+    const owner = await seedUser("legacy-receipt");
+    await seedProjectMember(projectId, owner);
+    const reader = await issueGlobalUserToken(owner, ["hitl:read"]);
+    const { runId } = await seedRun(projectId, flowId, "NeedsInput");
+    const id = await seedHitlRequest(runId, "permission");
+    await db.update(schema.hitlRequests).set({ respondedAt: new Date(), response: { optionId: "approve" } })
+      .where(eq(schema.hitlRequests.id, id));
+    expect(await (await readReceipt(runId, id, reader.secret)).json()).toEqual({
+      state: "unknown", retryAllowed: false, nextAction: "open_web",
+    });
+    const { projectHitlAnswer } = await import("@/lib/hitl-answer-view");
+    expect(projectHitlAnswer({ kind: "permission", response: { optionId: "approve" },
+      responseIsNotNull: true, respondedAt: new Date() })).toEqual({ answerState: "closed", storedResponse: null });
+    await db.delete(schema.projectMembers).where(eq(schema.projectMembers.userId, owner));
+    const authz = await import("@/lib/authz");
+    const actual = await vi.importActual<typeof authz>("@/lib/authz");
+    await vi.mocked(authz.requireProjectActionForUser).withImplementation(actual.requireProjectActionForUser, async () => {
+      expect((await readReceipt(runId, id, reader.secret)).status).toBe(404);
+    });
+  });
+
+  async function readReceipt(runId: string, hitlRequestId: string, secret: string) {
+    const route = await import("../[hitlRequestId]/answer/route");
+    return route.GET(new NextRequest(`http://localhost/api/v1/ext/runs/${runId}/hitl/${hitlRequestId}/answer`, {
+      headers: { authorization: "Bearer " + secret },
+    }), { params: Promise.resolve({ runId, hitlRequestId }) });
+  }
+
   it("answers a permission HITL with hitl:respond token → 200", async () => {
     const { projectId, flowId } = await seedProject(
       `ext-hitl-post-perm-${randomUUID().slice(0, 8)}`,
@@ -1524,6 +1691,111 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     ).toBe(200);
   });
 
+  it("IT-EXTH-05 commits an idle Flow wake in the delivery transaction", async () => {
+    const { projectId, flowId } = await seedProject("idle-recovery");
+    const owner = await seedUser("idle-owner");
+    await seedProjectMember(projectId, owner);
+    const { runId, taskId } = await seedRun(projectId, flowId, "NeedsInputIdle");
+    const id = await seedHitlRequest(runId, "form");
+    await db.update(schema.hitlRequests).set({ schema: { structuredAsk: rolloutAsk } })
+      .where(eq(schema.hitlRequests.id, id));
+    const token = await issueGlobalUserToken(owner, ["hitl:respond:human", "hitl:read", "tasks:read"]);
+    await pool.query(`CREATE FUNCTION check_idle_delivery() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.id = '${id}' AND NEW.responded_at IS NOT NULL AND EXISTS (
+          SELECT 1 FROM runs WHERE id = NEW.run_id AND status = 'NeedsInputIdle' AND resume_requested_at IS NULL
+        ) THEN RAISE EXCEPTION 'idle delivery lost its wake'; END IF;
+        RETURN NEW;
+      END; $$;
+      CREATE CONSTRAINT TRIGGER check_idle_delivery AFTER UPDATE ON hitl_requests DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW EXECUTE FUNCTION check_idle_delivery()`);
+    try {
+      const result = await POST(makePostRequest(runId, id, token.secret, {
+        response: { answers: { ...rolloutAnswers, tasks: [taskId] } },
+      }), { params: Promise.resolve({ runId, hitlRequestId: id }) });
+      expect(result.ok, await result.clone().text()).toBe(true);
+    } finally {
+      await pool.query("DROP TRIGGER check_idle_delivery ON hitl_requests; DROP FUNCTION check_idle_delivery()");
+    }
+  });
+
+  it("IT-EXTH-05 recovers the locked winner across clients without a second decision", async () => {
+    const { projectId, flowId } = await seedProject("recovery-receipt");
+    const owner = await seedUser("recovery-owner");
+    await seedProjectMember(projectId, owner);
+    const { runId, taskId } = await seedRun(projectId, flowId, "NeedsInput");
+    const hitlRequestId = await seedHitlRequest(runId, "form");
+    await db.update(schema.hitlRequests).set({ schema: { structuredAsk: rolloutAsk } })
+      .where(eq(schema.hitlRequests.id, hitlRequestId));
+    const scopes = ["hitl:respond:human", "hitl:read", "tasks:read"] as const;
+    const token = await issueGlobalUserToken(owner, [...scopes]);
+    const other = await issueGlobalUserToken(owner, [...scopes]);
+    const params = { params: Promise.resolve({ runId, hitlRequestId }) };
+    const response = { answers: { ...rolloutAnswers, tasks: [taskId] } };
+    const root = await mkdtemp(join(tmpdir(), "r1-token-retry-"));
+    const blocked = join(root, "blocked");
+    await writeFile(blocked, "");
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", blocked);
+    try {
+      expect((await POST(makePostRequest(runId, hitlRequestId, token.secret, {
+        response, additionalNote: "Accepted",
+      }), params)).status).toBe(503);
+      const saved = await (await readReceipt(runId, hitlRequestId, token.secret)).json();
+      expect(saved).toMatchObject({ delivery: "failed", retryAllowed: true, nextAction: "retry_delivery" });
+      const { POST: retry } = await import("../[hitlRequestId]/answer/retry-delivery/route");
+      const { acceptedId } = saved;
+      const [winner] = await db.select().from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, hitlRequestId));
+      const send = (secret = token.secret, body: object = { acceptedId }) =>
+        retry(makePostRequest(runId, hitlRequestId, secret, body), params);
+      expect((await send(token.secret, { acceptedId, response })).status).toBe(422);
+      expect((await send(token.secret, { acceptedId: randomUUID() })).status).toBe(409);
+      expect((await send(other.secret)).status).toBe(403);
+      expect((await POST(makePostRequest(runId, hitlRequestId, other.secret, {
+        response, additionalNote: "Accepted",
+      }), params)).status).toBe(403);
+      vi.stubEnv("MAISTER_HUMAN_HITL_SESSION_ONLY", "true");
+      expect((await send()).status).toBe(403);
+      vi.stubEnv("MAISTER_HUMAN_HITL_SESSION_ONLY", "false");
+      sourceCheck.unavailableRun = runId;
+      expect((await send()).status).toBe(404);
+      sourceCheck.unavailableRun = "";
+      vi.stubEnv("MAISTER_RUNTIME_ROOT", root);
+      const client = await pool.connect();
+      let pending: Promise<Response> | undefined;
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT id FROM hitl_requests WHERE id=$1 FOR UPDATE", [hitlRequestId]);
+        pending = send();
+        await expect.poll(async () => (await pool.query(
+          "SELECT count(*)::int n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'",
+        )).rows[0].n).toBeGreaterThan(0);
+        await expect(client.query("UPDATE hitl_requests SET additional_note='Changed' WHERE id=$1", [hitlRequestId]))
+          .rejects.toMatchObject({ code: "23514" });
+        await client.query("ROLLBACK");
+        expect((await pending).status).toBe(200);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+        await pending;
+      }
+      await expect(pool.query("UPDATE hitl_requests SET response='{}' WHERE id=$1", [hitlRequestId]))
+        .rejects.toMatchObject({ code: "23514" });
+      expect((await send()).status).toBe(200);
+      expect(await (await send()).json()).toMatchObject({
+        acceptedId, delivery: "delivered", retryAllowed: false, attempts: 2,
+      });
+      const file = join(root, ".maister", "recovery-receipt", "runs", runId, "input-step-1.json");
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
+        ...winner.response as object, additionalNote: "Accepted",
+      });
+    } finally {
+      sourceCheck.unavailableRun = "";
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("serializes a competing session and personal answer, then retries the stored lookup after a delivery failure", async () => {
     const { projectId, flowId } = await seedProject("r1-lookup-delivery");
     const owner = await seedUser("lookup-owner");
@@ -1572,6 +1844,12 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
       ]);
 
       expect([personal.status, browser.status].sort()).toEqual([409, 503]);
+      const statusReader = await issueGlobalUserToken(owner, ["hitl:read"]);
+      const receipt = await readReceipt(runId, hitlRequestId, statusReader.secret);
+      expect(await receipt.json()).toMatchObject({
+        acceptedId: expect.any(String), state: "accepted", delivery: "failed", retryAllowed: false,
+        channel: personal.status === 503 ? "personal" : "session", sameCredential: false,
+      });
       const [stored] = await db
         .select()
         .from(schema.hitlRequests)
@@ -1604,6 +1882,7 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
         .set({ schema: { structuredAsk: rolloutAsk } })
         .where(eq(schema.hitlRequests.id, tokenOnlyId));
       const auditToken = await issueGlobalUserToken(owner, [
+        "hitl:read",
         "hitl:respond:human",
         "tasks:read",
       ]);

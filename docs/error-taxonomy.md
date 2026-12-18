@@ -11,6 +11,17 @@ import { MaisterError, isMaisterError } from "@/lib/errors";
 throw new MaisterError("CONFIG", "DB_URL env is required");
 ```
 
+## MCP response handling
+
+The packaged client carries HTTP status in `_meta.httpStatus` and keeps the public
+JSON result in text content. A successful refusal such as `refused_requires_rework`
+or `launch_failed` remains a business outcome. Documented bodyless deletes return
+`{"status":204}`. Error text includes bounded code, message and approved details
+such as `reason` and `currentRevision`. Malformed or incomplete receipts use the
+facade code `UPSTREAM`. A broken connection uses `NETWORK`. For an uncertain
+write, `details.outcome=unknown` and `nextAction=reconcile` direct clients to
+recover the original identity before attempting another effect.
+
 ## Why a typed taxonomy
 
 - **UI rendering.** Components switch on `code` to pick the right action
@@ -868,7 +879,9 @@ includes the tokens below. The UI still branches on `code`;
 | `message_not_queued` | `CONFLICT` / 409 | Withdraw reaches a message whose turn has already started or whose delivery state is no longer queued. | Read the latest message state; Stop response is available for a running turn. |
 | `question_awaiting_answer` | `CONFLICT` / 409 | A new composer message arrives while the active turn is parked on a structured question. An exact message replay returns its existing receipt. | Answer the question or stop the response. |
 | `question_closed` | `CONFLICT` / 410 | The owner tries to answer a closed card or a card from a prior segment. | Refresh the conversation. A closed question cannot accept an answer. |
-| `target_changed` | `CONFLICT` / 409 | `POST /api/librarian/cards/{cardId}/decide` re-reads the bound target under its lock and finds it drifted — task `revision`, reviewed head SHA, HITL request or question revision, run status — or finds the card past `expires_at` (LOP-08). | The card executes nothing. The librarian proposes a fresh card against the current target. |
+| `agent_catalog_changed` | `CONFLICT` / 409 | Catalog cursor no longer matches the current project, visible definitions or token. | Start a new agent listing. |
+| `task_attachment_publication_unavailable` | `PRECONDITION` / 409 | Native task creation or update carries a private selection and project retention is unavailable. | Keep the draft. Never silently omit the selected files. |
+| `target_changed` | `CONFLICT` or `PRECONDITION` / 409 | `POST /api/librarian/cards/{cardId}/decide` re-reads the bound target under its lock and finds it drifted — task `revision`, reviewed head SHA, HITL request or question revision, run status — or finds the card past `expires_at` (LOP-08). | The card executes nothing. The librarian proposes a fresh card against the current target. |
 | `governed_preview_limit` | `PRECONDITION` / 409 | A complete governed confirmation preview exceeds 16,384 UTF-16 code units. | No card is created. A smaller effect can be proposed for inspection. |
 | `governed_memory_source` | `PRECONDITION` / 409 | A direct personal-memory write or suggestion comes from a turn with retained governed sources. | The scoped source stays on the turn and the personal-memory store is unchanged. |
 | `stale_revision` | `CONFLICT` / 409 | A task PATCH (session or ext) or a statement accept carries `expectedRevision` ≠ `tasks.revision`, compared under `SELECT … FOR UPDATE` (TST-02). | Re-read the task and re-apply on its current revision. |
@@ -1254,3 +1267,18 @@ Allowlisted `details.reason` tokens emitted across Scratch launch, follow-up tur
 | 503 | `EXECUTOR_UNAVAILABLE` | `runtime_object_read_pressure` | Wait for bounded read-spool capacity (4 slots / 128 MiB) and retry the read. |
 | 503 | `EXECUTOR_UNAVAILABLE` | `runtime_object_spool_failed` | Retry the read; the temporary spool failed verification or I/O before delivery. |
 | 503 | `EXECUTOR_UNAVAILABLE` | `pre_create_deadline_exceeded` | Startup preparation exceeded its deadline; stop/discard or start a new Scratch Run. |
+
+## External assistant operations (Designed)
+
+Use the existing public error envelope and `details.reason` only after authorizing disclosure. Preserve generic 404 for concealed objects. Reuse `stale_revision`, `idempotency_payload_mismatch`, `delivery_unavailable`, `scope_generation_mismatch` and `review_basis_stale` where applicable. A transport failure without a validated write receipt has an unknown outcome.
+
+| Reason | Code and HTTP status | Client action |
+| --- | --- | --- |
+| `public_credential_required` | `UNAUTHORIZED` 403 | A runtime or ambiguous credential cannot act as a public integration. |
+| `external_key_expired` | `PRECONDITION` 409 | The original effect is retained as a tombstone. Do not reuse its key. |
+| `external_resync_required` | `CONFLICT` 409 | The snapshot, grants or retained range changed. Restart authorized discovery. |
+| `agent_binding_changed` | `CONFLICT` 409 | Reload the installed agent, review the current link and schedule revisions and pending work, then confirm again. |
+| `agent_event_identity_unknown` | `PRECONDITION` 409 | A historical carrier lacks proven issuer or source. Require operator reconciliation. |
+| `destination_revision_changed` | `CONFLICT` 409 | The target or consent changed. Review it before any new delivery. |
+| `answer_identity_changed` | `CONFLICT` 409 | Read the winning receipt before retrying delivery. Never resubmit the answer. |
+| `external_scope_selection_required` | `CONFIG` 422 | Choose at least one allowed scope and explicitly confirm any broad grant. |

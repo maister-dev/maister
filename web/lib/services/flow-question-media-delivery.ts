@@ -40,7 +40,7 @@ import {
   readStoredStructuredAskResponse,
   structuredAskDeclaration,
   structuredAskResponseSchema,
-  versionedStructuredAskPublicationSchema,
+  versionedStructuredAskSchema,
 } from "@/lib/structured-ask";
 
 import { currentFlowNodeAnswer } from "./flow-node-answer";
@@ -97,7 +97,7 @@ async function currentSpecialistAnswer(tx: Db, { runId, attemptId }: Recipient) 
   const resume = entry?.attempt.actionResume;
   if (resume?.kind !== "clarification") return null;
   const [question] = await tx.select().from(hitlRequests).where(eq(hitlRequests.id, resume.questionId));
-  const form = versionedStructuredAskPublicationSchema.safeParse(structuredAskDeclaration(question?.schema));
+  const form = versionedStructuredAskSchema.safeParse(structuredAskDeclaration(question?.schema));
   if (!form.success || form.data.version !== 2) return null;
   if (!entry.run.projectId || entry.run.status !== "Running" ||
       !question?.respondedAt || question.runId !== runId || question.stepId !== entry.attempt.nodeId ||
@@ -342,7 +342,7 @@ async function verifiedPackageMedia(
       .limit(2);
     if (accepted.length !== 1) unavailable();
     const { question, vars } = accepted[0];
-    const declaration = versionedStructuredAskPublicationSchema.safeParse(
+    const declaration = versionedStructuredAskSchema.safeParse(
       structuredAskDeclaration(question.schema),
     );
     const field =
@@ -525,6 +525,8 @@ export async function readPackageAnswerDelivery(
   );
   const inProgress = isSettledRunStatus(run.status) ? "refused" : "pending";
   if (!recipients.size) return inProgress;
+  const expected = new Set([...recipients].flatMap(([node, recipient]) =>
+    recipient.bindings.map(({ field, as }) => JSON.stringify([node, field, as]))));
 
   const commands = await db
     .select({
@@ -576,15 +578,15 @@ export async function readPackageAnswerDelivery(
         file.sha256,
       );
       return [
-        sql`(${field}, ${commandId}, ${objectId}, ${createHash("sha256").update(objectId).digest("hex")})`,
+        sql`(${JSON.stringify([nodeId, field, alias])}, ${commandId}, ${objectId}, ${createHash("sha256").update(objectId).digest("hex")})`,
       ];
     });
   });
   if (!candidates.length) return inProgress;
 
-  const delivered = await db.execute<{ field: string }>(sql`
-    WITH answer_targets(field, command_id, object_id, object_digest) AS (VALUES ${sql.join(candidates, sql`, `)})
-    SELECT DISTINCT target.field FROM answer_targets target
+  const delivered = await db.execute<{ binding: string }>(sql`
+    WITH answer_targets(binding, command_id, object_id, object_digest) AS (VALUES ${sql.join(candidates, sql`, `)})
+    SELECT DISTINCT target.binding FROM answer_targets target
     JOIN ${executionCommands} ON ${executionCommands.id} = target.command_id
     WHERE ${executionCommands.runId} = ${runId} AND ${executionCommands.state} = 'succeeded'
       AND (${executionCommands.payload}->'deliveredResourceDigests' @> jsonb_build_array(target.object_digest)
@@ -592,7 +594,7 @@ export async function readPackageAnswerDelivery(
         OR (${executionCommands.requestCanonicalJson}::jsonb #> '{payload,contentBlocks}')
           @> jsonb_build_array(jsonb_build_object('type', 'runtime_object', 'objectId', target.object_id)))
   `);
-  return delivered.rows.length === files.size ? "delivered" : inProgress;
+  return delivered.rows.length === expected.size ? "delivered" : inProgress;
 }
 
 export async function preparePackageAnswerMedia(

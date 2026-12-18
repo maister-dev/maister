@@ -1,5 +1,6 @@
 "use client";
 
+import type { BindingReview } from "@/lib/agents/binding-review";
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
@@ -65,6 +66,7 @@ export type AgentRecommendedView = {
 };
 
 export type AttachedAgentRow = {
+  review?: BindingReview;
   promptDiverged?: boolean;
   activity?: AgentActivitySummary;
   linkId: string;
@@ -117,6 +119,7 @@ export type AttachedAgentRow = {
 };
 
 export type AvailableAgentRow = {
+  review?: BindingReview;
   id: string;
   name: string;
   packageName: string;
@@ -513,6 +516,7 @@ export function AgentsAttachPanel({
                             sendJson(
                               `/api/projects/${slug}/agents/${row.agent.id}`,
                               "DELETE",
+                              { review: row.review },
                             ),
                           )
                         }
@@ -574,6 +578,7 @@ function rowFromAvailable(agent: AvailableAgentRow): AttachedAgentRow {
 
   return {
     linkId: "",
+    review: agent.review,
     enabled: true,
     runnerOverrideId: rec?.runner ?? null,
     branchBase: rec?.branchBase ?? null,

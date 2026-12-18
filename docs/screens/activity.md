@@ -122,6 +122,10 @@ stateDiagram-v2
   forever.
 - Liveness — `GET /api/attention/stream` (ADR-171).
 
+### External assistant handoff (API implemented, browser handoff designed)
+
+**Refresh activity** / **Обновить события**. On an invalid resume cursor, discard the old page and fetch a fresh authorized snapshot. Deduplicate by stable event ID. Preserve focus on the nearest visible item. Show connection-specific delivery separately from the source outcome. Use the native keyboard-accessible control, announce the outcome and return focus to the triggering element when dismissed.
+
 ## i18n
 
 `activityFeed` namespace (EN + RU). Deliberately **not** `nav.activity`, which is

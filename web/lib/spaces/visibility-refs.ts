@@ -25,7 +25,7 @@ function parsePositiveIntRevision(value: string | null): number | null {
 
 export async function evaluateVisibilityRefForViewer(
   tx: SpaceDb,
-  viewer: Pick<SessionUser, "id" | "role">,
+  viewer: Pick<SessionUser, "id" | "role"> & { knowledgeTokenId?: string },
   ref: SpaceDiscussionVisibilityRef,
 ): Promise<boolean> {
   if (ref.sourceKind === "board") {
@@ -50,19 +50,26 @@ export async function evaluateVisibilityRefForViewer(
     )
       return false;
 
-    const canRead = await evaluateSpaceReferenceAccess(tx, viewer, {
-      refKind: "knowledge",
-      projectId: ref.projectId,
-      targetId: ref.sourceId,
-      targetRevision: revision,
-    });
+    const canRead = await evaluateSpaceReferenceAccess(
+      tx,
+      viewer,
+      {
+        refKind: "knowledge",
+        projectId: ref.projectId,
+        targetId: ref.sourceId,
+        targetRevision: revision,
+      },
+      viewer.knowledgeTokenId,
+    );
 
     if (!canRead || !ref.knowledgeRestrictions) return canRead;
 
     try {
       await authorizeSourceRestrictions(
         tx,
-        { kind: "user", userId: viewer.id },
+        viewer.knowledgeTokenId
+          ? { kind: "token", tokenId: viewer.knowledgeTokenId }
+          : { kind: "user", userId: viewer.id },
         ref.knowledgeRestrictions,
         {
           visited: [],
@@ -102,19 +109,26 @@ export async function evaluateVisibilityRefForViewer(
     )
       return false;
 
-    const canRead = await evaluateSpaceReferenceAccess(tx, viewer, {
-      refKind: "knowledge",
-      projectId: null,
-      targetId: ref.sourceId,
-      targetRevision: revision,
-    });
+    const canRead = await evaluateSpaceReferenceAccess(
+      tx,
+      viewer,
+      {
+        refKind: "knowledge",
+        projectId: null,
+        targetId: ref.sourceId,
+        targetRevision: revision,
+      },
+      viewer.knowledgeTokenId,
+    );
 
     if (!canRead) return false;
 
     try {
       await authorizeSourceRestrictions(
         tx,
-        { kind: "user", userId: viewer.id },
+        viewer.knowledgeTokenId
+          ? { kind: "token", tokenId: viewer.knowledgeTokenId }
+          : { kind: "user", userId: viewer.id },
         ref.knowledgeRestrictions,
         {
           visited: [],
@@ -134,12 +148,17 @@ export async function evaluateVisibilityRefForViewer(
   }
 
   if (ref.sourceKind === "artifact") {
-    return evaluateSpaceReferenceAccess(tx, viewer, {
-      refKind: "artifact",
-      projectId: ref.projectId,
-      targetId: ref.sourceId,
-      targetRevision: parsePositiveIntRevision(ref.sourceRevision),
-    });
+    return evaluateSpaceReferenceAccess(
+      tx,
+      viewer,
+      {
+        refKind: "artifact",
+        projectId: ref.projectId,
+        targetId: ref.sourceId,
+        targetRevision: parsePositiveIntRevision(ref.sourceRevision),
+      },
+      viewer.knowledgeTokenId,
+    );
   }
 
   if (ref.sourceKind === "discussion") {
@@ -150,12 +169,17 @@ export async function evaluateVisibilityRefForViewer(
     )
       return false;
 
-    return evaluateSpaceReferenceAccess(tx, viewer, {
-      refKind: "discussion",
-      projectId: ref.projectId,
-      targetId: ref.sourceId,
-      targetRevision: null,
-    });
+    return evaluateSpaceReferenceAccess(
+      tx,
+      viewer,
+      {
+        refKind: "discussion",
+        projectId: ref.projectId,
+        targetId: ref.sourceId,
+        targetRevision: null,
+      },
+      viewer.knowledgeTokenId,
+    );
   }
 
   // ref.sourceKind === "reference"
@@ -166,12 +190,17 @@ export async function evaluateVisibilityRefForViewer(
       .where(eq(spaceReferences.id, ref.sourceId));
 
     if (spaceRef) {
-      return evaluateSpaceReferenceAccess(tx, viewer, {
-        refKind: spaceRef.refKind,
-        projectId: spaceRef.projectId,
-        targetId: spaceRef.targetId,
-        targetRevision: spaceRef.targetRevision,
-      });
+      return evaluateSpaceReferenceAccess(
+        tx,
+        viewer,
+        {
+          refKind: spaceRef.refKind,
+          projectId: spaceRef.projectId,
+          targetId: spaceRef.targetId,
+          targetRevision: spaceRef.targetRevision,
+        },
+        viewer.knowledgeTokenId,
+      );
     }
   }
 

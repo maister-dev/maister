@@ -426,6 +426,12 @@ rewrite project rows. The unique is what the protocol needs: a retry that races
 the first attempt hits it and reads the existing result, and reconciling an
 `admitted` or `unknown` operation is a lookup on the column.
 
+## Private selection (Implemented, T22) and publication (Designed, T23)
+
+Migration `0531` binds `librarian_task_selections` to one owner, conversation, segment, context epoch, original turn, card and native operation. The private row holds ordered source references and hashes of the destination, content and audience. Only updates pin a task ID, task revision, nullable statement revision and ordered manifest hash. Open selections expire through the bounded retention sweep. Rejection, supersession and reset remove their private references.
+
+T23 commits the retained project attachment IDs, ordered manifest digest and resulting task revision in the original native operation receipt. Reauthorize the destination on replay and compare the original request digest before considering source expiry. Scrub private references at expiry or clear while retaining the non-private receipt and request digest. No external operation can read the selection. For reset, clear and new publication, lock the owner conversation FOR UPDATE, revalidate segment and epoch, then lock selection, card or turn and sources in stable ID order before the [task edit locks](task-launch-domain.md). Race reset against publication, then expire the uncommitted selection and reclaim only its staging objects.
+
 ## Linked artifacts
 
 - [ADR-185](../decisions.md#adr-185) · [ADR-186](../decisions.md#adr-186) ·

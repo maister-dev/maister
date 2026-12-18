@@ -94,6 +94,19 @@ off autonomous completion for the project or platform. Both the Run page and the
 Desk display the engine's decision, and the regular
 [review and promotion controls](/guides/review-and-promote) remain available.
 
+## Check a CI signal from MCP
+
+Use the designated project **service** token with `waits:signal` in
+`project-integration`. Call `wait_callback_get` with the project slug,
+signal, ref and exact head SHA. When several waits match, use the original
+Run and wait IDs. Send `wait_signal` with a stable `operationKey` for that
+occurrence. Reuse the body and key after a timeout.
+
+Use `wait_status_get` with the returned `receiptId` to distinguish receipt
+from application, including after closure. For a separate gate verdict, use
+`gate_report` with `gates:report` and the exact attempt. Inspect the gate
+before inferring that the Flow can proceed.
+
 ## Recover from a pull request conflict
 
 In a workflow with autonomous completion, connect the PR wait's `conflict`

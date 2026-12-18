@@ -85,7 +85,7 @@ function toExtHitlDTO(
     schema:
       row.kind === "permission" || hiddenStructuredAsk
         ? null
-        : projectQuestionForm(row.kind, row.schema ?? null),
+        : projectQuestionForm(row.kind, row.schema ?? null, { includeMedia: true }),
     options: extractOptions(row.kind, row.schema),
     criticality: row.criticality ?? null,
     requestedAt: row.createdAt.toISOString(),
@@ -151,6 +151,7 @@ export async function GET(
           db,
           hitlRequestId: query.schemaRequestId,
           viewerUserId,
+          scratchAuthorId: personalHitlReader(ctx.actor) ? ctx.actor.ownerUserId : null,
         });
 
         const externallyVisible = rows.filter(

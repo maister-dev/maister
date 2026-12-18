@@ -48,6 +48,8 @@ export type SeedGraphRunOptions = {
   task?: Record<string, unknown>;
   /** Extra/override columns for the runs row. */
   run?: Record<string, unknown>;
+  /** Supply the historical INSERT for task schemas predating the current writer. */
+  insertTask?: (task: typeof schema.tasks.$inferInsert) => Promise<void>;
   /** Supply the historical INSERT when seeding a Run before current schema migrations. */
   insertRun?: (run: typeof schema.runs.$inferInsert) => Promise<void>;
   /** Legacy pre-M42 shape: runner triplet on the runs row, no run_sessions. */
@@ -142,7 +144,7 @@ export async function seedGraphRun(
       ? { enabledRevisionId: flowRevisionId }
       : {}),
   });
-  await db.insert(schema.tasks).values({
+  const task = {
     number: Math.trunc(Math.random() * 1e9) + 1,
     id: taskId,
     projectId,
@@ -150,7 +152,10 @@ export async function seedGraphRun(
     prompt: "p",
     flowId,
     ...options.task,
-  });
+  } satisfies typeof schema.tasks.$inferInsert;
+
+  if (options.insertTask) await options.insertTask(task);
+  else await db.insert(schema.tasks).values(task);
   const run = {
     id: runId,
     taskId,

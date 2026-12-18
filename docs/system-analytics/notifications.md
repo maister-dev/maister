@@ -17,7 +17,7 @@ Project- and run-scoped webhook behaviour is owned by
 ## Domain entities
 
 - **`notification_subscriptions`** (persisted) — per-user delivery intent:
-  which `attention.*` types, over which transport (`web_push | webhook`).
+  one Web Push intent or a separate [reviewed connection](external-signals-and-subscriptions.md#destination-review) for each webhook. Attention and reference filters have independent audiences.
   See the [ERD](../db/erd.dbml).
 - **`push_subscriptions`** (persisted) — a browser push endpoint and its keys,
   stored opaque and never parsed for routing.
@@ -152,6 +152,10 @@ flowchart TD
   and an actually-delivered push is therefore proven at the ledger by
   `IT-NTF-04`/`IT-NTF-05` rather than in a browser.
 
+### External assistant access (Designed)
+
+[ADR-250](../decisions/adr-250.md) separates each personal consent and target revision. Only eligible sources emit signed pointers. Query each connection independently after reconnect. Preserve Web Push, project callbacks, specialist assignments and the existing browser stream.
+
 ## Expectations
 
 - **NTF-01:** User-scoped events MUST ride the ADR-077 outbox; no second outbox, drainer or retry curve may be introduced.
@@ -161,11 +165,13 @@ flowchart TD
 - **NTF-05:** A push `410 Gone` (or `404`) MUST delete the subscription. A push rejected with any other 4xx except `408`/`429` MUST settle `dead` without retrying — the same request cannot succeed later. Every remaining failure, including `408`/`429`, MUST follow the existing retry curve.
 - **NTF-06:** Signing secrets MUST be stored as `env:NAME` references only, never as plaintext in a column, log or payload.
 - **NTF-07:** A personal token MUST be able to CRUD only its own owner's subscriptions; an unknown id MUST answer `404`, never `403`.
-- **NTF-08:** Notification triggers MUST be `decisions` deltas and digests only, and MUST NEVER be per-event by default. The delta rides two mechanisms that are not redundant: `run.needs_input` and `run.review_opened` (migration `0167`) wake the consumer immediately, and a `system_sweep` backstop re-derives the count per tick using the SAME delta function. The events give latency; the backstop gives completeness, because a decision also opens or closes for reasons with no domain write at all — a blocking relation added or removed moves the count and emits nothing. Because the two hold separate leases, the read-compare-publish MUST be atomic per owner — two events with different ids are two notifications, which no delivery-side idempotency can collapse. `createHitlRequest` MUST be the ONLY writer of `hitl_requests` and MUST emit in the same transaction as the row it inserts: a second writer is a decision nobody is told about, so the property is enforced by a test rather than by convention.
+- **NTF-08:** Attention triggers MUST be `decisions` deltas and digests only, and MUST NEVER be per-event by default. The delta rides two mechanisms that are not redundant: `run.needs_input` and `run.review_opened` (migration `0167`) wake the consumer immediately, and a `system_sweep` backstop re-derives the count per tick using the SAME delta function. The events give latency; the backstop gives completeness, because a decision also opens or closes for reasons with no domain write at all — a blocking relation added or removed moves the count and emits nothing. Because the two hold separate leases, the read-compare-publish MUST be atomic per owner — two events with different ids are two notifications, which no delivery-side idempotency can collapse. `createHitlRequest` MUST be the ONLY writer of `hitl_requests` and MUST emit in the same transaction as the row it inserts: a second writer is a decision nobody is told about, so the property is enforced by a test rather than by convention.
 - **NTF-09:** `decisions:read` and `notifications:subscriptions` MUST be absent from `AGENT_TOKEN_SCOPES` and `CROSS_PROJECT_AGENT_SCOPES`.
 - **NTF-10:** Missing VAPID configuration MUST degrade to "push unavailable" with a clear log line and MUST NEVER crash boot.
 - **NTF-11:** A push endpoint is a browser-supplied outbound destination and MUST be subject to the same ADR-077 egress policy as a webhook destination — refused at registration, and at SEND resolved and connected over a pinned agent so DNS rebinding cannot reach a private address. A refused destination settles `dead`, never retried.
-- **NTF-12:** Enabling a transport MUST create its delivery TARGET and the intent together, in one transaction — a `push_subscriptions` endpoint for `web_push`, an owner-scoped `webhook_subscriptions` row carrying the SAME `event_types` for `webhook`. Fan-out requires both halves and matches on the target, so an intent alone reports success and delivers nothing, and a target whose types differ silently overrides what the reader selected.
+- **NTF-12:** Enabling a transport MUST create its delivery TARGET and the intent together, in one transaction — a `push_subscriptions` endpoint for `web_push`, an owner-scoped `webhook_subscriptions` row carrying the SAME `event_types` for `webhook`. Personal fan-out requires the same connection, purpose, enabled intent and target revisions captured with the event.
+
+[Signed references](external-signals-and-subscriptions.md#signed-references) use independent filters. They never enroll a browser in event-by-event notifications or expand the four attention types.
 
 ## Edge cases
 

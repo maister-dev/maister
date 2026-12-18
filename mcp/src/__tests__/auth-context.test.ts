@@ -20,10 +20,10 @@ describe("httpAuthContext", () => {
     expect(resolveAuthHeader(ctx)).toBeNull();
   });
 
-  it("string[] (duplicate headers) → takes first element, resolveAuthHeader returns it", () => {
+  it("string[] (duplicate headers) → fails closed", () => {
     const ctx = httpAuthContext(["Bearer mai_first", "Bearer mai_second"]);
 
     expect(ctx.transport).toBe("http");
-    expect(resolveAuthHeader(ctx)).toBe("Bearer mai_first");
+    expect(resolveAuthHeader(ctx)).toBeNull();
   });
 });

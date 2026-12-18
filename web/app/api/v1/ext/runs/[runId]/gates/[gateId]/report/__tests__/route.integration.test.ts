@@ -521,6 +521,51 @@ describe("POST /api/v1/ext/runs/[runId]/gates/[gateId]/report (M16 §D)", () => 
     expect(rows[0]).toMatchObject({ result: "error", status_code: 422 });
   });
 
+  it("IT-EDGE-EXSG-02 serializes keyed reports and recovers the original artifact after settlement", async () => {
+    const { projectId, flowId, executorId } = await seedProject(
+      "keyed-" + randomUUID().slice(0, 8),
+    );
+    const runId = await seedRun(
+      projectId,
+      await seedTask(projectId, flowId),
+      flowId,
+      executorId,
+    );
+
+    await seedExternalGate(runId, "ci");
+    const token = await issueToken(
+      { projectId, name: "ci", scopes: ["gates:report"] },
+      db,
+    );
+    const submit = (status = "failed", key = "gate-key-2026") => {
+      const request = makeRequest(
+        runId,
+        "ci",
+        { status, commitSha: "commit" },
+        token.secret,
+      );
+
+      request.headers.set("Idempotency-Key", key);
+
+      return POST(request, ctx(runId, "ci"));
+    };
+    const [first, second] = await Promise.all([submit(), submit()]);
+
+    expect([first.status, second.status]).toEqual([200, 200]);
+    const original = await first.json();
+
+    expect(await second.json()).toEqual(original);
+    expect(first.headers.get("X-Maister-Operation-Id")).toBeTruthy();
+    expect(second.headers.get("X-Maister-Operation-Id")).toBe(
+      first.headers.get("X-Maister-Operation-Id"),
+    );
+    expect((await submit("passed")).status).toBe(409);
+    await pool.query("UPDATE runs SET status='Done' WHERE id=$1", [runId]);
+    expect(await (await submit()).json()).toEqual(original);
+    expect((await submit("failed", "fresh-after")).status).toBe(409);
+    expect(await getArtifacts(runId)).toHaveLength(1);
+  });
+
   it("success (status passed) → 200, gate flipped, test_report artifact, success audit", async () => {
     const { projectId, flowId, executorId } = await seedProject(
       `gr-ok-${randomUUID().slice(0, 8)}`,

@@ -1,9 +1,12 @@
 import "server-only";
 
+import type { Db as TransactionDb } from "@/lib/execution-host/db";
+
 import { randomUUID } from "node:crypto";
 
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
+import { z } from "zod";
 
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
@@ -56,24 +59,105 @@ export type AddTaskCommentResult = {
   mentionedAgents: MentionedAgentDTO[];
 };
 
+const mentionList = z.array(
+  z.object({
+    id: z.string(),
+    name: z.string(),
+    summonable: z.boolean(),
+  }),
+);
+
+/** Replay write-time summonability even after the agent schedule changes. */
+export async function readCommentEffect(
+  tx: TransactionDb,
+  taskId: string,
+  commentId: string,
+  projectId: string,
+): Promise<AddTaskCommentResult> {
+  const { taskActivity: activity, taskComments: comments } = schemaModule;
+  const [row] = await tx
+    .select({ comment: comments, payload: activity.payload })
+    .from(comments)
+    .innerJoin(
+      activity,
+      and(
+        eq(activity.taskId, comments.taskId),
+        eq(activity.eventKind, "comment_added"),
+        sql`${activity.payload}->>'commentId' = ${comments.id}`,
+      ),
+    )
+    .where(
+      and(
+        eq(comments.id, commentId),
+        eq(comments.taskId, taskId),
+        eq(comments.projectId, projectId),
+      ),
+    );
+
+  if (!row)
+    throw new MaisterError("PRECONDITION", "Comment receipt unavailable");
+
+  return {
+    comment: row.comment,
+    mentionedAgents: mentionList.parse(row.payload.mentionedAgents ?? []),
+  };
+}
+
+export function librarianCommentSource(id: string | null): {
+  via?: "librarian";
+} {
+  return id && !id.startsWith("ext:") ? { via: "librarian" } : {};
+}
+
 // ADR-078 D7: the full comment pipeline runs in ONE db.transaction — mention
 // expansion, comment insert, comment_added + task_mentioned activity,
 // subscription upserts (first reason wins), and inbox fanout excluding the
 // acting pair. No external side-effect ever runs inside the tx.
+type CommentInput = {
+  taskId: string;
+  body: string;
+  actor: SocialActor;
+  activityPayloadExtra?: Record<string, unknown>;
+  // ADR-156: the run that authored this comment, when one did. Without it
+  // `domain_events.run_id` is NULL for agent-authored `task.comment_added`
+  // and the agent-chain-depth walk has nothing to resolve — the cap would
+  // never bind on exactly the kind that drives the same-project loop.
+  producedByRunId?: string | null;
+  viaOperationId?: string;
+};
+
 export async function addTaskComment(
-  input: {
-    taskId: string;
-    body: string;
-    actor: SocialActor;
-    activityPayloadExtra?: Record<string, unknown>;
-    // ADR-156: the run that authored this comment, when one did. Without it
-    // `domain_events.run_id` is NULL for agent-authored `task.comment_added`
-    // and the agent-chain-depth walk has nothing to resolve — the cap would
-    // never bind on exactly the kind that drives the same-project loop.
-    producedByRunId?: string | null;
-    viaOperationId?: string;
-  },
+  input: CommentInput,
   db?: Db,
+): Promise<AddTaskCommentResult> {
+  return persistComment(input, db, async (tx, projectId) =>
+    expandMentions(
+      input.body,
+      tx,
+      await listMentionCandidateAgents(tx, projectId),
+    ),
+  );
+}
+
+// A reviewed excerpt must preserve exact text and never issue a mention or summon.
+export async function copyScratchExcerpt(
+  input: CommentInput,
+  db: TransactionDb,
+): Promise<AddTaskCommentResult> {
+  return persistComment(input, db, async () => ({
+    expanded: input.body,
+    mentioned: [],
+    mentionedAgents: [],
+  }));
+}
+
+async function persistComment(
+  input: CommentInput,
+  db: Db | undefined,
+  resolve: (
+    tx: TransactionDb,
+    projectId: string,
+  ) => ReturnType<typeof expandMentions>,
 ): Promise<AddTaskCommentResult> {
   const _db = (db ?? getDb()) as unknown as { transaction: any };
 
@@ -99,16 +183,9 @@ export async function addTaskComment(
       throw new MaisterError("PRECONDITION", `task not found: ${input.taskId}`);
     }
 
-    // (ADR-151) Agent candidates come from the ONE summonability query, inside
-    // this transaction, so the write-time flag and the stored body agree.
-    const agentCandidates = await listMentionCandidateAgents(
+    const { expanded, mentioned, mentionedAgents } = await resolve(
       tx,
       task.projectId,
-    );
-    const { expanded, mentioned, mentionedAgents } = await expandMentions(
-      input.body,
-      tx,
-      agentCandidates,
     );
     // A task mentioning itself stays an expanded link but produces no extra
     // activity/subscription/fanout — the comment itself already notifies.
@@ -126,7 +203,37 @@ export async function addTaskComment(
         viaOperationId: input.viaOperationId,
         body: expanded,
       })
+      .onConflictDoNothing({ target: taskComments.viaOperationId })
       .returning()) as TaskCommentRecord[];
+
+    if (!inserted.length) {
+      if (!input.viaOperationId)
+        throw new MaisterError("CONFLICT", "Comment insertion failed");
+      const [prior]: TaskCommentRecord[] = await tx
+        .select()
+        .from(taskComments)
+        .where(eq(taskComments.viaOperationId, input.viaOperationId));
+
+      if (
+        !prior ||
+        prior.taskId !== task.id ||
+        prior.actorType !== input.actor.type ||
+        prior.actorId !== input.actor.id ||
+        prior.body !== expanded
+      )
+        throw new MaisterError(
+          "CONFLICT",
+          "Comment operation does not match the stored effect",
+        );
+      const previous = await readCommentEffect(
+        tx,
+        task.id,
+        prior.id,
+        task.projectId,
+      );
+
+      return { ...previous, mentions: 0, fanout: 0 };
+    }
 
     const commentActivityId = await recordTaskActivity(tx, {
       taskId: task.id,
@@ -307,7 +414,7 @@ export async function toCommentDTOs(
     taskId: row.taskId,
     body: row.body,
     actor: actorDTO(row, labels),
-    ...(row.viaOperationId ? { via: "librarian" as const } : {}),
+    ...librarianCommentSource(row.viaOperationId),
     createdAt: row.createdAt,
   }));
 }

@@ -223,6 +223,7 @@ export async function POST(
             }
           : {
               kind: "api_token" as const,
+              publicCredential: ctx.actor.publicCredential,
               tokenId: ctx.actor.tokenId,
               projectId: ctx.projectId,
               label: ctx.actor.actorLabel,

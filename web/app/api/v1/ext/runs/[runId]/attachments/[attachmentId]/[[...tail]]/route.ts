@@ -14,7 +14,7 @@ export async function GET(
   { params }: { params: Promise<{ runId: string; attachmentId: string; tail?: string[] }> },
 ): Promise<Response> {
   const { runId, attachmentId, tail = [] } = await params;
-  return handleOwnedExt(request, { endpoint, method: "GET", scopeLabel: PERSONAL_MEDIA_READ_SCOPE },
+  return handleOwnedExt(request, { endpoint, method: "GET", scopeLabel: PERSONAL_MEDIA_READ_SCOPE, publicCredentials: ["P"] },
     async ({ actor }) => {
       if (tail.length === 2 && tail[0] === "representations" && (tail[1] === "original" || tail[1] === "preview"))
         return respondPersonalRunAttachment(getDb(), request, actor, runId, attachmentId, tail[1]);

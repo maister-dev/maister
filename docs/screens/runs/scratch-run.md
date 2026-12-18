@@ -39,6 +39,8 @@ moment.
 
 ## Roles & capabilities
 
+[Personal API launches](../../system-analytics/external-personal-workspaces.md#private-scratch) open the same private project dialog. A receipt identifies the Run even when session creation fails.
+
 | Role | Sees / does |
 | --- | --- |
 | Project viewer | Sees `project`-visible scratch run metadata and run-scoped diff where project membership permits run visibility; sees read-only `Project team` badge. For another user's `private` scratch, receives `404` / `notFound()`. |
@@ -292,6 +294,10 @@ The composer shows the active session’s horizontal context bar and compaction 
 Behavior lives in
 [`../../system-analytics/scratch-runs.md`](../../system-analytics/scratch-runs.md)
 and [`../../system-analytics/hitl.md`](../../system-analytics/hitl.md).
+
+### External assistant handoff (Designed)
+
+**Review what will be shared** / **Проверить доступ к материалам**. The author selects the output, destination and audience before copying or linking. Explain the difference between a retained copy and wider access to a live source. Peers cannot answer private author questions. Confirm discard against the current attempt. Use the native keyboard-accessible control, announce the outcome and return focus to the triggering element when dismissed.
 
 ## i18n
 

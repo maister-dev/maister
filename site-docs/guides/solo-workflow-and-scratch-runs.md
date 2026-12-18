@@ -89,6 +89,28 @@ You can mix both modes in the same repository: run Scratch chats for exploration
 - **Scratch Run queued instead of starting immediately** — Global concurrency (`MAISTER_MAX_CONCURRENT_RUNS`) is full; it starts automatically once an active slot frees up.
 - **Dirty parent repository refusal** — Commit or stash uncommitted edits in the local parent checkout, or run on a remote supervisor with its own host-owned repository cache.
 
+## Continue a private Scratch Run from MCP
+
+Use your personal token with `scratch:read`. Call `scratch_options` and
+`scratch_list`. With `scratch:start` and project launch rights, choose a
+runner and send up to 60,000 characters to `scratch_start`. External launch
+accepts text only. A 202 reserves a Run. Check `scratch_get` for its state.
+
+Use `scratch:message` and the latest `turnId` for `scratch_send`. Set
+`clientMessageId` and `operationKey` to the same new value. Reuse both after
+a timeout. Read delivery with `operation_get` and replies with
+`scratch_messages`. Wait with `scratch_wait` and refresh after cursor expiry.
+Dialogs sealed by a personal memory read stay in Web.
+
+For `scratch:control`, check the current attempt and revision. Stop and discard
+require confirmation. Recovery, branching and discard require a local
+path-backed workbench. Recovery and branching also require `scratch:start`
+and project launch rights. Branching requires repository file access.
+Before sharing, use `scratch_handoff_preview` with
+`scratch:share`, `tasks:read` and `tasks:update`. Verify the audience and
+confirm within five minutes. Copying selected messages also needs
+`comments:create`. Linking shares the entire conversation with the project.
+
 ## Related guides
 
 - [Quickstart](/quickstart)

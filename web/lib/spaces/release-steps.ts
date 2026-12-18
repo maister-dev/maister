@@ -36,14 +36,18 @@ import {
   readReleaseSet,
   releaseConflict,
 } from "./release-set";
+import { recordReleaseHold } from "./initiative-holds";
 import { releaseStepSummary } from "./release-step-store";
 import { RESTORE_PENDING } from "./release-step-contract";
 import { sealReleaseReviewBasis } from "./release-review-proof";
 import { readAuthorizedInitiativeAgreement } from "./evidence";
 import { readCurrentReleaseQualification } from "./release-qualification-evidence";
 
+import { classifyPublicCredential } from "@/lib/tokens/verify";
+import { lockPublicProjectAuthority } from "@/lib/tokens/public-project-authority";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import {
+  projectTokens,
   spaceIdempotencyRecords,
   spaceInitiatives,
   spaceReleaseClaims,
@@ -601,12 +605,45 @@ async function releaseClaim(
     .where(eq(spaceReleaseClaims.id, claim.id));
 }
 
+async function authorizeObserverToken(
+  tx: SpaceDb,
+  tokenId: string,
+  viewerId: string,
+  projectId: string,
+): Promise<void> {
+  const [row] = await tx
+    .select()
+    .from(projectTokens)
+    .where(eq(projectTokens.id, tokenId))
+    .for("share");
+  const kind = row && classifyPublicCredential(row);
+
+  if (
+    !row ||
+    row.owner_user_id !== viewerId ||
+    row.revoked_at ||
+    !row.scopes.includes("spaces:release:observe") ||
+    (row.expires_at && row.expires_at.getTime() <= Date.now())
+  )
+    throw spaceNotFound();
+  if (kind === "P") return;
+  if (kind !== "U") throw spaceNotFound();
+  await lockPublicProjectAuthority(
+    tx,
+    { kind, tokenId, ownerUserId: viewerId },
+    projectId,
+    ["spaces:release:observe"],
+    ["readRepoFiles"],
+  );
+}
+
 async function findObservationReplay(
   db: SpaceDb,
   stepId: string,
   key: string,
   viewerId: string,
   callback: ReleaseObservationInput,
+  tokenId?: string,
 ) {
   const [row] = await db
     .select()
@@ -615,6 +652,9 @@ async function findObservationReplay(
       and(
         eq(spaceReleaseObservations.releaseStepId, stepId),
         eq(spaceReleaseObservations.idempotencyKey, key),
+        tokenId
+          ? eq(spaceReleaseObservations.tokenId, tokenId)
+          : sql`${spaceReleaseObservations.tokenId} IS NULL`,
       ),
     );
 
@@ -663,12 +703,22 @@ async function reconcileObserved(
         );
 
     if (opts.key && opts.proof) {
+      if (opts.proof.tokenId)
+        await authorizeObserverToken(
+          tx,
+          opts.proof.tokenId,
+          viewer.id,
+          step.projectId,
+        );
+      if (registeredSpaceReleaseObserver(target) !== viewer.id)
+        throw spaceNotFound();
       const previous = await findObservationReplay(
         tx,
         stepId,
         opts.key,
         viewer.id,
         opts.proof.callback,
+        opts.proof.tokenId,
       );
 
       if (previous)
@@ -896,6 +946,7 @@ async function reconcileObserved(
       };
     }
 
+    if (observed) await recordReleaseHold(tx, releaseId);
     const status = safeToRetry ? (canAdvance ? "ready" : "held") : "unknown";
     const reason = safeToRetry
       ? canAdvance
@@ -1255,7 +1306,7 @@ export async function observeSpaceReleaseStep(
   releaseId: string,
   stepId: string,
   callback: ReleaseObservationInput,
-  key: string,
+  clientKey: string,
   tokenId?: string,
 ) {
   await readReleaseSet(db, viewer, releaseId);
@@ -1270,13 +1321,33 @@ export async function observeSpaceReleaseStep(
       "UNAUTHORIZED",
       "Only the enrolled release observer may report this installation",
     );
-  const existing = await findObservationReplay(
-    db,
-    stepId,
-    key,
-    viewer.id,
-    callback,
-  );
+  // Slash cannot occur in a client key. Keep historical unqualified rows immutable.
+  const key = tokenId
+    ? `external/${contentDigest([tokenId, stepId, clientKey])}`
+    : clientKey;
+  const existing = await db.transaction(async (tx) => {
+    if (tokenId)
+      await authorizeObserverToken(tx, tokenId, viewer.id, target.projectId);
+    const receipt = await findObservationReplay(
+      tx,
+      stepId,
+      key,
+      viewer.id,
+      callback,
+      tokenId,
+    );
+
+    if (receipt || !tokenId) return receipt;
+
+    return findObservationReplay(
+      tx,
+      stepId,
+      clientKey,
+      viewer.id,
+      callback,
+      tokenId,
+    );
+  });
 
   if (existing) {
     return {
@@ -1459,6 +1530,7 @@ export async function actOnReleaseSet(
             : {}),
         })
         .where(eq(spaceReleaseSets.id, releaseId));
+      await recordReleaseHold(tx, releaseId);
       if (action === "recheck") {
         await tx
           .update(spaceReleaseMatrixCells)

@@ -136,6 +136,7 @@ it("AC02 aborts an inconsistent upgrade, preserves real attachment provenance an
       run: {
         ...original.run,
         project_agent_profile: null,
+        agent_event_claim_id: null,
         ...memoryAuthoringRunDefaults,
       },
     },

@@ -2,8 +2,7 @@
 // Transport selection:
 //   --stdio  or  MCP_TRANSPORT=stdio  → StdioServerTransport (local, env token)
 //   default                            → StreamableHTTPServerTransport on :3001 (remote, per-request bearer)
-import { createServer } from "node:http";
-import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -14,33 +13,28 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import pino from "pino";
 
-import { isSpaceRepositoryTool } from "../../runtime/space-repository-tools";
 import { deliveryRequestPaths } from "../../runtime/execution-host-http-proof";
 import { facadeProbeHeader } from "../../runtime/execution-host-facade-probe";
 
-import { isKnowledgeTool } from "./knowledge-tools";
 import { httpAuthContext, type AuthContext } from "./auth";
-import { isLaunchAdmissionTool } from "./task-launch-tools";
+import { resolveToolset } from "./toolsets";
 import {
   dispatchTool,
-  isDelegationAdmissionTool,
   isToolInToolset,
   toolNamesForToolset,
   toolSpecForToolset,
 } from "./tools";
 
-const log = pino({
-  level: process.env.LOG_LEVEL ?? "info",
-  transport:
-    process.env.NODE_ENV !== "production"
-      ? { target: "pino-pretty", options: { colorize: true } }
-      : undefined,
-}).child({ service: "maister-mcp" });
+const output = process.env.NODE_ENV === "production"
+  ? pino.destination(2)
+  : pino.transport({ target: "pino-pretty", options: { colorize: true, destination: 2 } });
+const log = pino({ level: process.env.LOG_LEVEL ?? "info" }, output)
+  .child({ service: "maister-mcp" });
 
 const BASE_URL = process.env.MAISTER_API_BASE_URL ?? "http://localhost:3000";
 // Named company/librarian processes expose only their declared tool subset.
 // Current token, owner and action authority are still enforced by the routes.
-const TOOLSET = process.env.MAISTER_MCP_TOOLSET;
+const TOOLSET = resolveToolset(process.env.MAISTER_MCP_TOOLSET);
 const ASK_HUMAN_VERSION = process.env.MAISTER_SCOPED_ASK_VERSION;
 const NATIVE_ASK_OWNER = process.env.MAISTER_NATIVE_MEDIA_ASK_OWNER;
 const MEDIA_PUBLISHER = process.env.MAISTER_RUN_ATTACHMENT_PUBLISH;
@@ -51,7 +45,7 @@ const INSTALLATION_SCOPES = (
 
 // --- publish the canonical JSON Schemas and dispatch external facade tools ---
 
-function buildServer(transportType: "stdio" | "http"): Server {
+function buildServer(ctx: AuthContext): Server {
   const server = new Server(
     { name: "maister-mcp", version: "0.0.1" },
     { capabilities: { tools: {} } },
@@ -75,7 +69,7 @@ function buildServer(transportType: "stdio" | "http"): Server {
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
     const toolName = params.name;
 
-    if (transportType === "stdio" && process.env.MAISTER_MCP_FACADE_PROBE === "1" &&
+    if (ctx.transport === "stdio" && process.env.MAISTER_MCP_FACADE_PROBE === "1" &&
       toolName === "maister_internal_facade_probe") {
       const args = params.arguments;
       const refusal = { isError: true, content: [{ type: "text" as const, text: "Project façade verification failed" }] };
@@ -108,33 +102,12 @@ function buildServer(transportType: "stdio" | "http"): Server {
         ],
       };
     }
-    let ctx: AuthContext;
+    log.info({ transport: ctx.transport, tool: toolName }, "tool-invoke");
 
-    if (transportType === "stdio") {
-      ctx = {
-        transport: "stdio",
-        env: process.env as {
-          MAISTER_PROJECT_TOKEN?: string;
-          MAISTER_ACCESS_TOKEN?: string;
-        },
-      };
-    } else {
-      // Under Streamable-HTTP, headers are lowercased in the RequestInfo.
-      // extra.requestInfo?.headers is IsomorphicHeaders = Record<string, string | string[] | undefined>
-      const httpCtx = httpAuthContext(
-        extra.requestInfo?.headers["authorization"],
-      );
-
-      if (!httpCtx.inboundAuthorization) {
-        log.warn({ tool: toolName }, "rejected-no-bearer");
-      }
-
-      ctx = httpCtx;
-    }
-
-    log.info({ tool: toolName }, "tool-invoke");
-
+    let httpStatus: number | undefined;
+    let operationId: string | undefined;
     const result = await dispatchTool({
+      onResponse: (status, id) => { httpStatus = status; operationId = id; },
       name: toolName,
       args: params.arguments ?? {},
       ctx,
@@ -159,38 +132,63 @@ function buildServer(transportType: "stdio" | "http"): Server {
         },
         "tool-error",
       );
-
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text" as const,
-            text:
-              (toolName === "hitl_respond" ||
-                toolName === "ask_human" ||
-                isLaunchAdmissionTool(toolName) ||
-                isDelegationAdmissionTool(toolName) ||
-                isKnowledgeTool(toolName) ||
-                isSpaceRepositoryTool(toolName)) &&
-              result.publicBody
-                ? JSON.stringify(result.publicBody)
-                : (result.message ?? `Error ${result.status}`),
-          },
-        ],
-      };
     }
 
+    const payload = result.isError
+      ? result.publicBody ?? { code: result.code ?? "CONFIG", message: result.message }
+      : result;
     return {
-      content: [
-        {
-          type: "text" as const,
-          text: JSON.stringify(result),
-        },
-      ],
+      ...(result.isError ? { isError: true } : {}),
+      ...(httpStatus !== undefined ? { _meta: { httpStatus, ...(operationId && { operationId }) } } : {}),
+      content: [{ type: "text" as const, text: JSON.stringify(payload) }],
     };
   });
 
   return server;
+}
+
+async function handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const pathname = URL.parse(req.url ?? "", "http://localhost")?.pathname;
+  if (pathname === "/health" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json" }).end('{"status":"ok"}');
+    return;
+  }
+  if (pathname !== "/mcp") {
+    res.writeHead(404).end();
+    return;
+  }
+  if (req.method !== "POST") {
+    res.writeHead(405, { Allow: "POST" }).end();
+    return;
+  }
+  const ctx = httpAuthContext(req.headersDistinct.authorization);
+  if (!ctx.inboundAuthorization) {
+    res.writeHead(401, { "WWW-Authenticate": "Bearer" }).end();
+    return;
+  }
+
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  const server = buildServer(ctx);
+  const close = () => {
+    res.off("finish", close);
+    res.off("error", close);
+    res.off("close", close);
+    const reason = res.writableFinished ? "finished" : "disconnected";
+    log.info({ transport: "http", status: res.statusCode, reason }, "mcp-request-closed");
+    // The SDK closes the attached transport and aborts each in-flight handler.
+    void server.close().catch(() => log.error("mcp-transport-close-failed"));
+  };
+  res.once("finish", close);
+  res.once("close", close);
+  res.once("error", close);
+  try {
+    await server.connect(transport);
+    if (!res.destroyed) await transport.handleRequest(req, res);
+  } catch {
+    log.error({ transport: "http", stage: "handle" }, "mcp-request-failed");
+    if (!res.headersSent) res.writeHead(500).end();
+    else res.destroy();
+  }
 }
 
 // --- transport selection ---
@@ -199,7 +197,7 @@ const useStdio =
   process.argv.includes("--stdio") || process.env.MCP_TRANSPORT === "stdio";
 
 if (useStdio) {
-  const server = buildServer("stdio");
+  const server = buildServer({ transport: "stdio", env: process.env });
   const transport = new StdioServerTransport();
 
   await server.connect(transport);
@@ -207,27 +205,7 @@ if (useStdio) {
 } else {
   const MCP_PORT = parseInt(process.env.MCP_PORT ?? "3001", 10);
 
-  // Stateless Streamable-HTTP: every POST /mcp is self-contained.
-  // ADR-047: NEVER fall back to an env token under HTTP — if the bearer
-  // is missing the tool itself returns 401, the server never consults env.
-  const httpServer = createServer(async (req, res) => {
-    if (req.method === "POST" && req.url === "/mcp") {
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-      });
-      const server = buildServer("http");
-
-      await server.connect(transport);
-      await transport.handleRequest(req, res);
-    } else if (req.method === "GET" && req.url === "/health") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ status: "ok" }));
-    } else {
-      res.writeHead(404);
-      res.end();
-    }
-  });
-
+  const httpServer = createServer(handleHttp);
   httpServer.listen(MCP_PORT, "0.0.0.0", () => {
     log.info({ port: MCP_PORT }, "mcp-http-ready");
   });

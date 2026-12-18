@@ -1,5 +1,7 @@
 import "server-only";
 
+import { personalHitlReader } from "@/lib/runs/personal-hitl-reader";
+
 import type { DecisionItem } from "@/lib/queries/decisions";
 
 import { NextRequest, NextResponse } from "next/server";
@@ -8,7 +10,7 @@ import { requireActiveUserById } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { agentIncidentGroupDto } from "@/lib/runs/agent-incident-projection";
 import {
-  getDecisionsQueue,
+  computeDecisionsQueue,
   computeLegacyDecisionsQueue,
 } from "@/lib/queries/decisions";
 import { requirePersonalOrLibrarianActor } from "@/lib/tokens/personal-actor";
@@ -87,10 +89,15 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           },
           { status: 422 },
         );
+      const scope = {
+        companyIds: [],
+        recipient: { kind: "token" as const, tokenId: ctx.actor.tokenId },
+        scratchAuthorId: personalHitlReader(ctx.actor) ? owner.id : null,
+      };
       const queue =
         search.get("operationalGrouping") === "agent"
-          ? await getDecisionsQueue(owner.id, owner.role, { companyIds: [] })
-          : await computeLegacyDecisionsQueue(owner.id, owner.role);
+          ? await computeDecisionsQueue(owner.id, owner.role, scope, db)
+          : await computeLegacyDecisionsQueue(owner.id, owner.role, scope, db);
 
       // Project to exactly the documented ExtDecisionItem shape. The internal
       // item carries the whole source payload (`hitl`, `crashed`, …) — none of
@@ -112,6 +119,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
             kind: item.kind,
             projectId: item.projectId,
             projectSlug: item.projectSlug,
+            taskId: item.taskId,
             taskKey: item.taskKey,
             runId: item.runId,
             hitlRequestId:

@@ -1,5 +1,6 @@
 "use client";
 
+import type { BindingReview } from "@/lib/agents/binding-review";
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
 import type {
@@ -57,6 +58,7 @@ export async function sendJson(
   url: string,
   method: string,
   body?: unknown,
+  onCreated?: (review: BindingReview) => void,
 ): Promise<void> {
   const res = await fetch(url, {
     method,
@@ -71,6 +73,7 @@ export async function sendJson(
 
     throw new Error(payload?.message ?? `request failed: ${res.status}`);
   }
+  if (onCreated) onCreated((await res.json()).review);
 }
 
 let nextScheduleDraftUid = 0;
@@ -236,12 +239,22 @@ export function AttachEditModal({
     setBusy(true);
     setError(null);
     try {
+      let review = row.review;
+
       if (attachAgentId) {
-        await sendJson(`/api/projects/${slug}/agents`, "POST", {
-          agentId: attachAgentId,
-          enabled,
-          runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
-        });
+        await sendJson(
+          `/api/projects/${slug}/agents`,
+          "POST",
+          {
+            agentId: attachAgentId,
+            review,
+            enabled: false,
+            runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
+          },
+          (created) => {
+            review = created;
+          },
+        );
       }
 
       const policyOverride: ExecutionPolicyOverrideView | null =
@@ -253,6 +266,7 @@ export function AttachEditModal({
             };
 
       await sendJson(`/api/projects/${slug}/agents/${row.agent.id}`, "PATCH", {
+        review,
         enabled,
         runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
         branchBase: branchBase.trim() === "" ? null : branchBase.trim(),

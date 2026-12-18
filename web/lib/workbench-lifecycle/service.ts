@@ -258,6 +258,7 @@ export type RecordArchiveInput = {
 };
 
 export type RecordDropInput = {
+  onRemoved?: (tx: ExecutionDb) => Promise<void>;
   database?: NodePgDatabase<typeof schema>;
   runId: string;
   runKind: "flow" | "scratch" | "agent";
@@ -2802,7 +2803,11 @@ export async function stopWorkbenchRunForToken(
   args: { projectId: string; ownerUserId?: string | null },
   options?: WorkbenchLifecycleOptions,
 ): Promise<StopWorkbenchRunResult> {
-  const deps = depsFromOptions(options);
+  const deps =
+    options?.deps ??
+    (args.ownerUserId
+      ? workbenchLifecycleDepsForUser(args.ownerUserId)
+      : defaultWorkbenchLifecycleDeps());
   const ctx = await deps.loadContext(runId);
 
   // Token authority, no browser session: there is no viewer, so the ADR-160
@@ -2824,6 +2829,9 @@ export async function stopWorkbenchRunForToken(
   if (ctx.run.runKind === "flow" && ctx.run.parentRunId) {
     return cancelDelegatedFlowChild(runId, ctx, deps);
   }
+
+  if (ctx.run.runKind === "scratch" && !args.ownerUserId)
+    throw new MaisterError("PRECONDITION", "Scratch stop requires its author");
 
   return stopRunByKind(runId, ctx, deps);
 }
@@ -2997,6 +3005,12 @@ export function workbenchLifecycleDepsForUser(
 ): WorkbenchLifecycleDeps {
   return {
     ...defaultWorkbenchLifecycleDeps(),
+    stopScratchWorkbench: async (runId) => {
+      const { stopScratchWorkbench } =
+        await import("@/lib/scratch-runs/service");
+
+      return stopScratchWorkbench(runId, { userId });
+    },
     requireActiveSession: async () => {
       const { requireActiveUserById } = await import("@/lib/authz");
 
@@ -3430,6 +3444,7 @@ export async function recordDrop(args: RecordDropInput): Promise<void> {
         });
       }
     }
+    await args.onRemoved?.(tx as unknown as ExecutionDb);
     // Explicit removals bypass retention GC. Keep the verified removal claim retryable until its refs are gone.
     const removed = workspaceRows[0];
     if (
@@ -3557,6 +3572,7 @@ export async function recordProjectRunStopped(
 }
 
 export async function claimLifecycleOperation(args: {
+  onAdmission?: (tx: ExecutionDb) => Promise<void>;
   database?: NodePgDatabase<typeof schema>;
   runId: string;
   workspaceId: string;
@@ -3702,6 +3718,7 @@ export async function claimLifecycleOperation(args: {
       await lockScratchPublicationSource(tx, args.runId);
 
     if (args.replay) await args.replay.assertOwner(tx);
+    await args.onAdmission?.(tx as unknown as ExecutionDb);
     const attemptId = args.replay?.attemptId ?? randomUUID();
     const claimedAt = new Date();
     const leaseExpiresAt = new Date(

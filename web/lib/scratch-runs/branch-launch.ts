@@ -1,7 +1,7 @@
 import "server-only";
 
+import type { ScratchAdmission } from "./service";
 import { requireLocalProjectPath } from "@/lib/project-source";
-
 import type { ScratchBranchRequest } from "./branch-request";
 
 import { and, eq, isNull } from "drizzle-orm";
@@ -28,7 +28,14 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 
-type BranchInput = ScratchBranchRequest & { userId: string; requestId: string };
+type BranchInput = ScratchBranchRequest & {
+  userId: string;
+  requestId: string;
+  onAllocation?: (
+    tx: Parameters<ScratchAdmission>[0],
+    runId: string,
+  ) => Promise<void>;
+};
 const selectedCapabilities = z.object({
   selectedAgentDefinitionIds: z.array(z.string()).default([]),
   selectedRestrictionIds: z.array(z.string()).default([]),
@@ -155,6 +162,7 @@ export async function launchScratchBranch(
   const result = await launchCheckpointBranchUntilReady({
     userId: input.userId,
     uploadedFiles,
+    onAllocation: input.onAllocation,
     checkpointBranch: {
       sourceRunId: input.runId,
       sourceMessageId: input.messageId,

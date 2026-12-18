@@ -84,16 +84,21 @@ function projectRecommended(rec: unknown): Record<string, unknown> | null {
   };
 }
 
+export function agentIdentity<
+  T extends { id?: unknown; name?: unknown; triggers?: unknown },
+>(row: T) {
+  return { id: row.id, name: row.name, triggers: row.triggers };
+}
+
 // Explicit DTO projection — never serialize the raw row (repo rule).
 export function projectAgentSummary(
   row: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
-    id: row.id,
+    ...agentIdentity(row),
     packageName: row.packageName,
     versionLabel: row.versionLabel,
     origin: row.origin,
-    name: row.name,
     description: row.description,
     kind: row.kind ?? "code_delivery",
     completion: row.completionContract ?? null,
@@ -103,7 +108,6 @@ export function projectAgentSummary(
     workspace: row.workspace,
     workspaceRef: row.workspaceRef ?? null,
     mode: row.mode,
-    triggers: row.triggers,
     riskTier: row.riskTier,
     recommended: projectRecommended(row.recommended),
     flowRef: row.flowRef ?? null,

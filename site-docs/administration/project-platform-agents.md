@@ -164,6 +164,18 @@ declared kind and contract. Operational sessions keep standard tool approvals
 and isolation, and their validated result determines Done or failure regardless
 of workspace access. See [operational agents](/guides/operational-agents).
 
+## Check a launch from an integration
+
+Use a user token with `agents:read` and access to the repository. Start with
+`agent_list` and inspect the selected binding using `agent_get`. Check the
+project, package version, runner and any blockers with the person requesting
+the change. Give `agents:configure` only to a client that can edit bindings.
+
+For a manual Run, grant `agents:launch` and check `agent_preflight` with the
+current `effectiveRevision`. Follow `open_web` for protected choices. After
+`agent_launch`, use `runs:read` to check the attempt and its result separately.
+For retry and binding steps, see [Connect an external client](/administration/mcp-and-secrets).
+
 ## Related pages
 
 - [Scheduler and project automations](/administration/scheduler-and-automations)

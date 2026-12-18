@@ -6,7 +6,23 @@
 
 export const WEBHOOK_API_VERSION = 1 as const;
 
+export const referenceEvents = [
+  "task.changed",
+  "comment.created",
+  "clarification.changed",
+  "hitl.delivery_changed",
+  "schedule.changed",
+  "launch.changed",
+  "result.changed",
+  "initiative.hold_changed",
+] as const;
+export type ReferenceEvent = (typeof referenceEvents)[number];
+export function isReferenceEvent(value: string): value is ReferenceEvent {
+  return referenceEvents.some((type) => type === value);
+}
+
 export const WEBHOOK_EVENT_TYPES = [
+  ...referenceEvents,
   "run.started",
   "run.needs_input",
   "run.escalated",

@@ -78,6 +78,12 @@ stateDiagram-v2
 
 Behavior, locking, and error contracts live in [Multi-project Spaces analytics](../../system-analytics/multi-project-spaces.md), [Space discussions analytics](../../system-analytics/space-discussions.md), and [Coordinated release analytics](../../system-analytics/coordinated-release.md). Wire contracts live in [Web OpenAPI](../../api/web.openapi.yaml) (`spaces` tag), [External operations OpenAPI](../../api/external/operations.openapi.yaml) (external release observer intake), and [Space discussions AsyncAPI](../../api/async/space-discussions.asyncapi.yaml) (`/api/space-discussions/{discussionId}/stream` pointer-only SSE).
 
+[Personal Space operations](../../system-analytics/external-personal-workspaces.md#space-management) share these roles. A frozen Space directs the owner to Web recovery. Personal tokens cannot initiate that recovery.
+
+### External assistant handoff (Designed)
+
+**Review publication audience** / **Проверить получателей публикации**. Show affected projects, task statements, dependencies, scope generation and agreement revision. Require a new preview after any change. Use an authorized discussion entry for proposal edits. Display missing evidence and release holds independently of Run state. Use the native keyboard-accessible control, announce the outcome and return focus to the triggering element when dismissed.
+
 ## i18n
 
 Reads EN and RU messages from `web/messages/{en,ru}.json` under the `spaces`, `productWorkspace`, and `librarian` namespaces registered in `CLIENT_NAMESPACES` (`web/i18n/client-namespaces.ts`, ADR-225).

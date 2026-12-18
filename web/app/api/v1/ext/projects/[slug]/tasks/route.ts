@@ -5,51 +5,34 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 
 import { installationReadAdapter } from "@/lib/agents/installation-facade";
+import { createSelection } from "@/lib/librarian/task-selection";
 import { getDb } from "@/lib/db/client";
 import {
   librarianTaskLinks,
   librarianTurns,
   taskStatementRevisions,
 } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { listLaunchableFlowSummaries } from "@/lib/queries/project";
 import { recordTaskActivity } from "@/lib/social/activity";
-import {
-  renderStatementPrompt,
-  taskStatementSchema,
-} from "@/lib/tasks/statement";
-import { createTask } from "@/lib/services/tasks";
-import { taskSourceInputSchema } from "@/lib/tasks/external-source/validate";
+import { renderStatementPrompt } from "@/lib/tasks/statement";
+import { createTaskInTransaction, getTaskDTO } from "@/lib/services/tasks";
+import { postBodySchema } from "@/lib/tasks/external-create-schema";
+import { taskSnapshot } from "@/lib/tasks/external-list";
 import { listTaskDTOs } from "@/lib/services/tasks";
-import { tokenAuditIdentity } from "@/lib/tokens/audit";
-import {
-  handleExt,
-  httpStatusForExtCode,
-  recordRequiredTokenAudit,
-} from "@/lib/tokens/ext-handler";
+import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
+import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 import { resolveProducingRunId } from "@/lib/agents/chain-depth";
 import { socialActorForToken, actorUserIdForToken } from "@/lib/tokens/verify";
 
 const ENDPOINT_TASKS = "POST /api/v1/ext/projects/[slug]/tasks";
 const ENDPOINT_TASKS_GET = "GET /api/v1/ext/projects/[slug]/tasks";
 
-const postBodySchema = z
-  .object({
-    title: z.string().min(1),
-    prompt: z.string().min(1).optional(),
-    statement: taskStatementSchema.optional(),
-    // M34 (ADR-089): optional — simple-intent creation; the task classifies
-    // as `unconfigured` until triage (or a human) fills the flow.
-    flowId: z.string().min(1).optional(),
-    // ADR-206: structured external source identity, bound in the create tx.
-    source: taskSourceInputSchema.optional(),
-  })
-  .strict();
+const nativeBodySchema = postBodySchema.extend({
+  selection: createSelection.optional(),
+});
 
 type RouteParams = { params: Promise<{ slug: string }> };
-type TransactionalDb = {
-  transaction<T>(scope: (tx: unknown) => Promise<T>): Promise<T>;
-};
 
 export async function POST(
   req: NextRequest,
@@ -66,12 +49,13 @@ export async function POST(
       admitLibrarian: true,
       endpoint: ENDPOINT_TASKS,
       method: "POST",
+      checkPublicAction: true,
       successAuditInWork: true,
       idempotency: {
         kind: "task_create",
         target: { slug },
         parseBody: async (request) =>
-          postBodySchema.parse(await request.json()),
+          nativeBodySchema.parse(await request.json()),
       },
       db,
     },
@@ -80,7 +64,23 @@ export async function POST(
       let body: z.infer<typeof postBodySchema>;
 
       try {
-        body = postBodySchema.parse(await req.json());
+        const raw: unknown = await req.json();
+
+        if (ctx.actor.tokenKind === "librarian") {
+          const native = nativeBodySchema.parse(raw);
+
+          if (native.selection)
+            return NextResponse.json(
+              {
+                code: "PRECONDITION",
+                message:
+                  "Private files have not been published. Keep the draft and its selection.",
+                details: { reason: "task_attachment_publication_unavailable" },
+              },
+              { status: 409 },
+            );
+        }
+        body = postBodySchema.parse(raw);
       } catch (err) {
         return NextResponse.json(
           {
@@ -163,14 +163,36 @@ export async function POST(
         : {};
 
       try {
-        const { taskId, source } = await (db as TransactionalDb).transaction(
-          async (tx) => {
-            const created = await createTask(
+        return await projectWrite({
+          request: req,
+          context: ctx,
+          db,
+          body,
+          endpoint: ENDPOINT_TASKS,
+          kind: "extCreateTask",
+          destination: taskDestination(slug),
+          replay: async (tx, prior) => {
+            const task = await getTaskDTO(prior.nativeId, ctx.projectId, tx);
+
+            if (!task)
+              throw new MaisterError(
+                "CONFLICT",
+                "Original task no longer available",
+              );
+
+            return {
+              taskId: task.id,
+              ...(body.source ? { source: task.source } : {}),
+            };
+          },
+          apply: async (tx) => {
+            const created = await createTaskInTransaction(
               {
                 title: body.title,
-                prompt: body.statement
-                  ? renderStatementPrompt(body.statement)
-                  : body.prompt!,
+                prompt:
+                  librarian && body.statement
+                    ? renderStatementPrompt(body.statement)
+                    : body.prompt!,
                 flowId,
                 source: body.source,
               },
@@ -194,7 +216,7 @@ export async function POST(
             );
 
             if (librarian && body.statement && turn) {
-              const typedTx = tx as ReturnType<typeof getDb>;
+              const typedTx = tx;
 
               await typedTx.insert(taskStatementRevisions).values({
                 taskId: created.taskId,
@@ -224,37 +246,22 @@ export async function POST(
               });
             }
 
-            await recordRequiredTokenAudit(
-              {
-                ...tokenAuditIdentity(ctx.actor),
-                projectId: ctx.projectId,
-                scopeUsed: "tasks:create",
-                endpoint: ENDPOINT_TASKS,
-                method: "POST",
-                result: "ok",
-                statusCode: 201,
-                operationId: ctx.operationId,
-                operation: ctx.operationId
-                  ? {
-                      id: ctx.operationId,
-                      result: {
-                        statusCode: 201,
-                        body: { taskId: created.taskId, ...receipt },
-                      },
-                    }
-                  : undefined,
+            return {
+              body: {
+                taskId: created.taskId,
+                ...receipt,
+                ...(body.source ? { source: created.source } : {}),
               },
-              tx,
-            );
-
-            return created;
+              effect: {
+                nativeKind: "task",
+                nativeId: created.taskId,
+                httpStatus: 201,
+                status: "stored",
+                revision: librarian ? 1 : 0,
+              },
+            };
           },
-        );
-
-        return NextResponse.json(
-          { taskId, ...receipt, ...(body.source ? { source } : {}) },
-          { status: 201 },
-        );
+        });
       } catch (err) {
         if (isMaisterError(err)) {
           return NextResponse.json(
@@ -287,6 +294,14 @@ export async function GET(
       db,
     },
     async (ctx) => {
+      const params = req.nextUrl.searchParams;
+
+      if (
+        params.has("pagination") ||
+        params.has("cursor") ||
+        params.has("status")
+      )
+        return taskSnapshot(params, ctx.actor, ctx.projectId);
       const tasks = await listTaskDTOs(ctx.projectId, db);
 
       return NextResponse.json({ tasks }, { status: 200 });

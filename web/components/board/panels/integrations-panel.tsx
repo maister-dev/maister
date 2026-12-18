@@ -123,6 +123,29 @@ export interface TokenLabels {
   scopeTargetsLogs: string;
   scopeTargetsRestart: string;
   scopeTargetsRecover: string;
+  scopeAgentsRead: string;
+  scopeAgentsConfigure: string;
+  scopeAgentsLaunch: string;
+  scopeSchedulesManage: string;
+  scopeSchedulesTrigger: string;
+  scopeNotificationsEvents: string;
+  scopeScratchRead: string;
+  scopeScratchStart: string;
+  scopeScratchMessage: string;
+  scopeScratchControl: string;
+  scopeScratchShare: string;
+  scopeSpacesRead: string;
+  scopeSpacesManage: string;
+  scopeSpacesMembers: string;
+  scopeSpacesProjects: string;
+  scopeSpacesRelations: string;
+  scopeSpacesDiscuss: string;
+  scopeInitiativesRead: string;
+  scopeInitiativesPropose: string;
+  scopeInitiativesConfirm: string;
+  scopeInitiativesEvidence: string;
+  scopeInitiativesReview: string;
+  scopeSchedulesRead: string;
   scopeSpacesReleaseObserve: string;
   scopeAssignmentsCancel: string;
   scopeSpecialistsRead: string;
@@ -259,6 +282,52 @@ function scopeLabel(labels: TokenLabels, scope: string): string {
       return labels.scopeTargetsRestart;
     case "targets:recover":
       return labels.scopeTargetsRecover;
+    case "agents:read":
+      return labels.scopeAgentsRead;
+    case "agents:configure":
+      return labels.scopeAgentsConfigure;
+    case "agents:launch":
+      return labels.scopeAgentsLaunch;
+    case "schedules:manage":
+      return labels.scopeSchedulesManage;
+    case "schedules:trigger":
+      return labels.scopeSchedulesTrigger;
+    case "notifications:events":
+      return labels.scopeNotificationsEvents;
+    case "scratch:read":
+      return labels.scopeScratchRead;
+    case "scratch:start":
+      return labels.scopeScratchStart;
+    case "scratch:message":
+      return labels.scopeScratchMessage;
+    case "scratch:control":
+      return labels.scopeScratchControl;
+    case "scratch:share":
+      return labels.scopeScratchShare;
+    case "spaces:read":
+      return labels.scopeSpacesRead;
+    case "spaces:manage":
+      return labels.scopeSpacesManage;
+    case "spaces:members":
+      return labels.scopeSpacesMembers;
+    case "spaces:projects":
+      return labels.scopeSpacesProjects;
+    case "spaces:relations":
+      return labels.scopeSpacesRelations;
+    case "spaces:discuss":
+      return labels.scopeSpacesDiscuss;
+    case "initiatives:read":
+      return labels.scopeInitiativesRead;
+    case "initiatives:propose":
+      return labels.scopeInitiativesPropose;
+    case "initiatives:confirm":
+      return labels.scopeInitiativesConfirm;
+    case "initiatives:evidence":
+      return labels.scopeInitiativesEvidence;
+    case "initiatives:review":
+      return labels.scopeInitiativesReview;
+    case "schedules:read":
+      return labels.scopeSchedulesRead;
     case "spaces:release:observe":
       return labels.scopeSpacesReleaseObserve;
     case "knowledge:read":
@@ -291,8 +360,6 @@ function scopeLabel(labels: TokenLabels, scope: string): string {
 }
 
 function scopesLabel(labels: TokenLabels, scopes: string[]): string {
-  if (scopes.includes("*")) return labels.scopeAll;
-
   return scopes.map((scope) => scopeLabel(labels, scope)).join(", ");
 }
 
@@ -540,6 +607,29 @@ export async function IntegrationsPanel({
     scopeTargetsLogs: t("scopeTargetsLogs"),
     scopeTargetsRestart: t("scopeTargetsRestart"),
     scopeTargetsRecover: t("scopeTargetsRecover"),
+    scopeAgentsRead: t("scopeAgentsRead"),
+    scopeAgentsConfigure: t("scopeAgentsConfigure"),
+    scopeAgentsLaunch: t("scopeAgentsLaunch"),
+    scopeSchedulesManage: t("scopeSchedulesManage"),
+    scopeSchedulesTrigger: t("scopeSchedulesTrigger"),
+    scopeNotificationsEvents: t("scopeNotificationsEvents"),
+    scopeScratchRead: t("scopeScratchRead"),
+    scopeScratchStart: t("scopeScratchStart"),
+    scopeScratchMessage: t("scopeScratchMessage"),
+    scopeScratchControl: t("scopeScratchControl"),
+    scopeScratchShare: t("scopeScratchShare"),
+    scopeSpacesRead: t("scopeSpacesRead"),
+    scopeSpacesManage: t("scopeSpacesManage"),
+    scopeSpacesMembers: t("scopeSpacesMembers"),
+    scopeSpacesProjects: t("scopeSpacesProjects"),
+    scopeSpacesRelations: t("scopeSpacesRelations"),
+    scopeSpacesDiscuss: t("scopeSpacesDiscuss"),
+    scopeInitiativesRead: t("scopeInitiativesRead"),
+    scopeInitiativesPropose: t("scopeInitiativesPropose"),
+    scopeInitiativesConfirm: t("scopeInitiativesConfirm"),
+    scopeInitiativesEvidence: t("scopeInitiativesEvidence"),
+    scopeInitiativesReview: t("scopeInitiativesReview"),
+    scopeSchedulesRead: t("scopeSchedulesRead"),
     scopeSpacesReleaseObserve: t("scopeSpacesReleaseObserve"),
     scopeAssignmentsCancel: t("scopeAssignmentsCancel"),
     scopeSpecialistsRead: t("scopeSpecialistsRead"),

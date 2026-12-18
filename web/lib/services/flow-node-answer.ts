@@ -13,6 +13,7 @@ import { and, eq, sql } from "drizzle-orm";
 
 import { assertAgentQuestionResponse } from "./agent-question-response";
 import { claimStructuredAskMedia } from "./hitl-media-claim";
+import { acceptedAnswer } from "./hitl-answer-receipt";
 import {
   assertPersonalHumanAnswerAllowed,
   authorizePersonalHumanAnswerSource,
@@ -250,6 +251,7 @@ export async function answerFlowNodeQuestion(
         "This question's human assignment is closed or claimed by another responder",
       );
     await claimStructuredAskMedia(tx, question, attribution, canonical);
+    const receipt = acceptedAnswer();
     const [updated] = await tx
       .update(hitlRequests)
       .set({
@@ -257,7 +259,8 @@ export async function answerFlowNodeQuestion(
         additionalNote: note,
         answerAttribution: attribution,
         flowAnswerUserId: userId,
-        flowAnswerAcceptedAt: new Date(),
+        ...receipt,
+        flowAnswerAcceptedAt: receipt.answerAcceptedAt,
       })
       .where(eq(hitlRequests.id, questionId))
       .returning();

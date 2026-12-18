@@ -13,6 +13,11 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import { pgErrorOf } from "@/lib/db/pg-error";
+import {
+  lockAgentEventClaim,
+  linkEventTask,
+  type EventSource,
+} from "@/lib/agents/event-claims";
 import * as schemaModule from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { MaisterError } from "@/lib/errors";
@@ -67,10 +72,8 @@ export type CreateTaskInput = {
   // M34 (ADR-089): optional — a flowless task is a simple-intent task that
   // classifies as `unconfigured` until triage (or a human) fills the flow.
   flowId?: string | null;
-  // M39 (ADR-106): set ONLY for a task auto-created by an agent trigger. The
-  // pair is the (agent_id, trigger_event_id) idempotency claim — a concurrent
-  // at-least-once redelivery converges to ONE auto-task. Absent for a board
-  // task (which carries no trigger claim).
+  // ADR-248. Only a server-created carrier can have a scoped event claim.
+  agentTrigger?: EventSource["trigger"];
   agentId?: string | null;
   triggerEventId?: number | null;
   // ADR-206: optional structured external source, bound in the create tx.
@@ -100,10 +103,7 @@ type CreateTaskResult = {
   taskId: string;
   number: number;
   taskKey: string;
-  // M39 (ADR-106): true when a concurrent trigger redelivery lost the
-  // (agent_id, trigger_event_id) claim and this call REUSED the winner's task
-  // (no new row/event). Always false for a board task. Callers that launch a run
-  // off the auto-task use this to converge to the winner instead of double-launching.
+  // A replay reuses the original scoped carrier and emits no activity.
   deduped: boolean;
   // ADR-206: the normalized binding created with the task, or null.
   source: TaskSource | null;
@@ -141,6 +141,44 @@ async function writeTask(
   { flowId, source }: Awaited<ReturnType<typeof prepareTaskCreation>>,
 ): Promise<CreateTaskResult> {
   const taskId = randomUUID();
+  const claim =
+    input.agentId && input.agentTrigger
+      ? await lockAgentEventClaim(tx, {
+          projectId: ctx.projectId,
+          agentId: input.agentId,
+          trigger: input.agentTrigger,
+        })
+      : null;
+
+  if ((claim?.externalEventId ?? null) !== (input.triggerEventId ?? null))
+    throw new MaisterError("CONFLICT", "Missing or inconsistent carrier event");
+  if (claim?.taskId) {
+    const [original] = await tx
+      .select({ number: tasks.number, taskKey: projects.taskKey })
+      .from(tasks)
+      .innerJoin(projects, eq(tasks.projectId, projects.id))
+      .where(
+        and(
+          eq(tasks.id, claim.taskId),
+          eq(tasks.agentEventClaimId, claim.id),
+          eq(tasks.projectId, ctx.projectId),
+        ),
+      );
+
+    if (!original)
+      throw new MaisterError(
+        "CONFLICT",
+        "Original event carrier is unavailable",
+      );
+
+    return {
+      taskId: claim.taskId,
+      number: original.number,
+      taskKey: original.taskKey,
+      deduped: true,
+      source: null,
+    };
+  }
 
   // ADR-078 D1: number allocation and native effects share the caller's
   // transaction. NO KEY UPDATE serializes allocation without a lock upgrade
@@ -192,11 +230,7 @@ async function writeTask(
     "task number allocated",
   );
 
-  // M39 (ADR-106): onConflictDoNothing on the (agent_id, trigger_event_id)
-  // partial-unique converges a CONCURRENT trigger redelivery to one auto-task.
-  // Other unique violations must surface with their actual constraint. (The
-  // SEQUENTIAL redelivery is already short-circuited by launchAgentRun's run
-  // pre-check before createTask is reached.)
+  // Target only the scoped carrier index so unrelated conflicts stay visible.
   const inserted = await tx
     .insert(tasks)
     .values({
@@ -208,6 +242,7 @@ async function writeTask(
       flowId,
       agentId: input.agentId ?? null,
       triggerEventId: input.triggerEventId ?? null,
+      agentEventClaimId: claim?.id ?? null,
       createdByUserId: ctx.actorUserId ?? null,
       revision: ctx.librarianOperationId ? 1 : 0,
       statementRevision: ctx.librarianOperationId ? 1 : null,
@@ -221,8 +256,8 @@ async function writeTask(
       attemptNumber: 0,
     })
     .onConflictDoNothing({
-      target: [tasks.agentId, tasks.triggerEventId],
-      where: sql`${tasks.triggerEventId} IS NOT NULL`,
+      target: tasks.agentEventClaimId,
+      where: sql`${tasks.agentEventClaimId} IS NOT NULL`,
     })
     .returning({ id: tasks.id })
     .catch((error: unknown) => {
@@ -246,17 +281,14 @@ async function writeTask(
     });
 
   if (inserted.length === 0) {
-    if (input.agentId == null || input.triggerEventId == null) {
+    if (input.agentId == null || input.triggerEventId == null || !claim) {
       throw new MaisterError(
         "CONFLICT",
         "task trigger claim conflict without agent/trigger context",
         { details: { projectId: ctx.projectId, number: allocatedNumber } },
       );
     }
-    // Lost the (agent_id, trigger_event_id) claim to a concurrent redelivery —
-    // the winner already created the auto-task AND emitted task.created. Reuse
-    // it; do NOT re-emit activity/event/subscribe. (The allocated number is
-    // consumed — a rare KEY-N gap, acceptable.)
+    // Verify every scope dimension before returning an existing carrier.
     const existing = await tx
       .select({ id: tasks.id, number: tasks.number })
       .from(tasks)
@@ -264,6 +296,8 @@ async function writeTask(
         and(
           eq(tasks.agentId, input.agentId),
           eq(tasks.triggerEventId, input.triggerEventId),
+          eq(tasks.projectId, ctx.projectId),
+          eq(tasks.agentEventClaimId, claim.id),
         ),
       );
 
@@ -295,6 +329,7 @@ async function writeTask(
     });
   }
 
+  if (claim) await linkEventTask(tx, claim.id, taskId);
   await recordTaskActivity(tx, {
     taskId,
     projectId: ctx.projectId,
@@ -483,8 +518,15 @@ export async function listTaskDTOs(
     .where(eq(tasks.projectId, projectId))
     .orderBy(desc(tasks.createdAt));
 
+  return projectTaskRows(_db as QualificationDb, rows);
+}
+
+export async function projectTaskRows(
+  _db: QualificationDb,
+  rows: Task[],
+): Promise<TaskDTO[]> {
   const summaries = await getTaskQualificationSummaries(
-    _db as QualificationDb,
+    _db,
     rows.map((row: { id: string }) => row.id),
   );
 

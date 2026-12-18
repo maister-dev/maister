@@ -24,7 +24,7 @@ const endpoint = "/api/v1/ext/runs/[runId]/attachments";
 
 export async function GET(request: Request, { params }: { params: Promise<{ runId: string }> }) {
   const { runId } = await params;
-  return handleOwnedExt(request, { endpoint, method: "GET", scopeLabel: PERSONAL_MEDIA_READ_SCOPE },
+  return handleOwnedExt(request, { endpoint, method: "GET", scopeLabel: PERSONAL_MEDIA_READ_SCOPE, publicCredentials: ["P"] },
     ({ actor }) => listPersonalRunMedia(getDb(), request, actor, runId),
     (error) => isMaisterError(error) && error.details?.reason === "resource_unavailable"
       ? privateJson({ message: "not found" }, 404) : privateErrorResponse(error, endpoint));

@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
+
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -10,15 +12,12 @@ import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
   addTaskComment,
+  readCommentEffect,
   listTaskComments,
   toCommentDTOs,
 } from "@/lib/social/comments";
-import { tokenAuditIdentity } from "@/lib/tokens/audit";
-import {
-  handleExt,
-  httpStatusForExtCode,
-  recordRequiredTokenAudit,
-} from "@/lib/tokens/ext-handler";
+import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
+import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 import { socialActorForToken } from "@/lib/tokens/verify";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
@@ -41,9 +40,6 @@ const listQuerySchema = z.object({
 });
 
 type RouteParams = { params: Promise<{ slug: string; taskId: string }> };
-type TransactionalDb = {
-  transaction<T>(scope: (tx: unknown) => Promise<T>): Promise<T>;
-};
 
 // `taskId` ownership is re-validated against the token's project (existing
 // ext idiom — cross-project access hides existence with 404).
@@ -119,6 +115,7 @@ export async function POST(
       admitLibrarian: true,
       endpoint: ENDPOINT_COMMENTS_POST,
       method: "POST",
+      checkPublicAction: true,
       successAuditInWork: true,
       idempotency: {
         kind: "comment_create",
@@ -156,14 +153,45 @@ export async function POST(
       // comment-activity payload.
       const actor = socialActorForToken(ctx.actor);
 
-      try {
-        const added = await (db as TransactionalDb).transaction(async (tx) => {
+      const projectComment = async (
+        tx: Db,
+        result: Awaited<ReturnType<typeof addTaskComment>>,
+      ) => {
+        const [comment] = await toCommentDTOs([result.comment], tx);
+
+        return {
+          comment,
+          ...(result.mentionedAgents.length
+            ? { mentionedAgents: result.mentionedAgents }
+            : {}),
+        };
+      };
+
+      return projectWrite({
+        db,
+        request: req,
+        context: ctx,
+        endpoint: ENDPOINT_COMMENTS_POST,
+        kind: "extCreateTaskComment",
+        destination: taskDestination(slug, taskId) + "/comments",
+        body,
+        replay: async (tx, receipt) =>
+          projectComment(
+            tx,
+            await readCommentEffect(
+              tx,
+              taskId,
+              receipt.nativeId,
+              ctx.projectId,
+            ),
+          ),
+        apply: async (tx, claim) => {
           const result = await addTaskComment(
             {
               taskId,
               body: body.body,
               actor,
-              viaOperationId: ctx.operationId,
+              viaOperationId: claim?.nativeKey ?? ctx.operationId,
               // ADR-156: server-derived from the deterministic
               // `agent-run:<runId>` token name, never a request field — and
               // existence-checked, or a token outliving its run row FKs the
@@ -191,49 +219,24 @@ export async function POST(
             tx,
           );
 
-          const [comment] = await toCommentDTOs([result.comment], tx);
-          const response = {
-            comment,
-            ...(result.mentionedAgents.length > 0
-              ? { mentionedAgents: result.mentionedAgents }
-              : {}),
-          };
-
-          await recordRequiredTokenAudit(
-            {
-              ...tokenAuditIdentity(ctx.actor),
-              projectId: ctx.projectId,
-              scopeUsed: "comments:create",
-              endpoint: ENDPOINT_COMMENTS_POST,
-              method: "POST",
-              result: "ok",
-              statusCode: 201,
-              operationId: ctx.operationId,
-              operation: ctx.operationId
-                ? {
-                    id: ctx.operationId,
-                    result: { statusCode: 201, body: response },
-                  }
-                : undefined,
+          return {
+            body: await projectComment(tx, result),
+            effect: {
+              nativeKind: "comment",
+              nativeId: result.comment.id,
+              httpStatus: 201,
+              status: "stored",
             },
-            tx,
-          );
+          };
+        },
+      }).catch((error: unknown) => {
+        if (!isMaisterError(error)) throw error;
 
-          return response;
-        });
-
-        // (ADR-151) Same response contract as the session route — the
-        // assistant-over-MCP is a first-class author of summoning comments.
-        return NextResponse.json(added, { status: 201 });
-      } catch (err) {
-        if (isMaisterError(err)) {
-          return NextResponse.json(
-            { code: err.code, message: err.message },
-            { status: httpStatusForExtCode(err.code) },
-          );
-        }
-        throw err;
-      }
+        return NextResponse.json(
+          { code: error.code, message: error.message, details: error.details },
+          { status: httpStatusForExtCode(error.code) },
+        );
+      });
     },
   );
 }

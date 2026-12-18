@@ -422,6 +422,10 @@ memoized readers below.
 - **MEMO-04:** A session user row MUST be read at most once per render across `getSessionUser()` and the `jwt` callback, and on every call outside a render.
 - **MEMO-05:** A memoized list MUST be returned as a fresh array on every call, so a caller mutating its result cannot change another caller's result.
 
+### External assistant access (Designed)
+
+A public caller is classified from immutable verified bindings under the [external authority rules](external-operations.md). Issue exact grants only to eligible classes. Opt into the new setup contract explicitly, reject missing or empty selections there, and preserve stored grants and the separate Human switch. Recheck active membership and effective project action on replay. Never infer continuity from a shared user after token replacement.
+
 ## Expectations
 
 - Every protected app page and route handler MUST re-read the live `users` row before rendering; JWT claims (`role`, `mustChangePassword`) MUST NOT be treated as authority.
@@ -441,6 +445,7 @@ memoized readers below.
 - A personal token MUST be usable only while its `owner_user_id` resolves to a
   live `users` row with `account_status='active'` and
   `must_change_password=false`. (Implemented)
+- [External operation receipts](../decisions/adr-249.md) belong to the verified token ID. Receipt lookup requires the original scope and current project action, including any second project. A replacement PAT receives a separate namespace. Service tokens have no human owner. (Implemented)
 - Deleting a user MUST invalidate authority on the next server request because `getSessionUser()` cannot resolve the live `users` row.
 - A `project_tokens` row with a non-NULL `project_id` MUST NEVER be authorized
   against any other project; only NULL-`project_id` user tokens (RBAC re-checked
@@ -495,6 +500,12 @@ memoized readers below.
   the project is URL-addressed, or `MaisterError("UNAUTHORIZED", ...)` (403) with
   its own audit row when the cross-project target is named in the request body;
   neither response reveals which scopes the token holds. `(Implemented — ADR-156)`
+
+## Public token issuance
+
+Account creates a personal P token for the active user. Project Settings requires `editSettings` and issues U for the current user or S for the project. Both use the [same grant lists](../../web/types/token-scopes.ts) in the browser and at the write boundary. PATCH derives the credential class under the row lock. A rename leaves stored grants intact, including older wildcard grants. Replacing scopes drops the wildcard unless explicitly selected. Human response is a separate personal `humanHitl` choice.
+
+For POST send a non-empty `scopes` array. Clients that previously omitted it receive `422 CONFIG` and must select grants, for example `["tasks:read"]`. The ordinary JSON format accepts a literal `"*"` as explicit consent. The assistant format `application/vnd.maister.assistant-token.v1+json` requires named grants, a name and an explicit project kind for project issuance. Only `broadConsent: true` adds the wildcard there. Neither format derives exact grants from a wildcard. Runtime issuance remains separate. See the [request schemas](../api/web.openapi.yaml).
 
 ## Linked artifacts
 

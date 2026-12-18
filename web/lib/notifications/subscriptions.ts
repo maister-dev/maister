@@ -11,6 +11,7 @@ import "server-only";
  * API never confirms that another user's row exists.
  */
 
+import type { Db } from "@/lib/execution-host/db";
 import type {
   AttentionNotificationType,
   NotificationSubscriptionRow,
@@ -19,26 +20,19 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
   ATTENTION_NOTIFICATION_TYPES,
   notificationSubscriptions,
+  webhookSubscriptions,
   NOTIFICATION_TRANSPORTS,
   pushSubscriptions,
 } from "@/lib/db/schema";
-import {
-  createSubscription,
-  listSubscriptions,
-  type SubscriptionScope,
-  updateSubscription,
-} from "@/lib/webhooks/subscriptions";
+import { validatePersonalTarget } from "@/lib/webhooks/subscriptions";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
-
-// FIXME(any): dual drizzle-orm peer-dep variants, as elsewhere in lib/queries.
-type Db = any;
 
 const log = pino({
   name: "notifications-subscriptions",
@@ -71,11 +65,6 @@ export interface WebhookTargetInput {
   signingSecretRef: string;
 }
 
-/**
- * The name every personal target carries. A person does not name their own
- * notification endpoint — there is exactly one, and the admin surfaces that
- * would read a name never see a user-scoped row.
- */
 const PERSONAL_TARGET_NAME = "Personal notifications";
 
 const TYPE_SET: ReadonlySet<string> = new Set(ATTENTION_NOTIFICATION_TYPES);
@@ -216,17 +205,19 @@ export async function listNotificationSubscriptions(
   return rows.map(toDto);
 }
 
-/**
- * Upsert on `(owner, transport)`: one intent per transport, so a second POST for
- * the same transport REPLACES rather than conflicting. A reader toggling their
- * preferences should not have to discover whether a row already exists.
- */
+/** Only Web Push has a single intent across all browsers. */
 export async function upsertNotificationSubscription(
   ownerUserId: string,
   input: NotificationSubscriptionInput,
   db?: Db,
 ): Promise<NotificationSubscriptionDto> {
   const client: Db = db ?? getDb();
+
+  if (input.transport !== "web_push")
+    throw new MaisterError(
+      "CONFLICT",
+      "A reviewed personal destination is required",
+    );
   const [row] = (await client
     .insert(notificationSubscriptions)
     .values({
@@ -241,6 +232,7 @@ export async function upsertNotificationSubscription(
         notificationSubscriptions.ownerUserId,
         notificationSubscriptions.transport,
       ],
+      targetWhere: sql`transport='web_push'`,
       set: {
         eventTypes: input.eventTypes,
         enabled: input.enabled ?? true,
@@ -259,10 +251,6 @@ export async function upsertNotificationSubscription(
 
 /**
  * `NTF-07`: another owner's id is indistinguishable from a nonexistent one.
- *
- * A patch that LANDS on `webhook` writes the delivery target in the same
- * transaction, because an intent that survives an edit without one is the same
- * undeliverable row the create path used to produce.
  */
 export async function updateNotificationSubscription(
   ownerUserId: string,
@@ -273,26 +261,32 @@ export async function updateNotificationSubscription(
   const client: Db = db ?? getDb();
 
   return client.transaction(async (tx: Db) => {
-    const rows = (await tx
+    const owned = and(
+      eq(notificationSubscriptions.id, id),
+      eq(notificationSubscriptions.ownerUserId, ownerUserId),
+    );
+    const [row] = await tx
+      .select()
+      .from(notificationSubscriptions)
+      .where(owned)
+      .for("update");
+
+    if (!row) return null;
+    if (row.transport !== input.transport || row.transport !== "web_push")
+      throw new MaisterError(
+        "CONFLICT",
+        "Transport changes require a separate reviewed destination",
+      );
+    const rows = await tx
       .update(notificationSubscriptions)
       .set({
         eventTypes: input.eventTypes,
-        transport: input.transport,
         enabled: input.enabled ?? true,
         updatedAt: new Date(),
+        intentRevision: row.intentRevision + 1,
       })
-      .where(
-        and(
-          eq(notificationSubscriptions.id, id),
-          eq(notificationSubscriptions.ownerUserId, ownerUserId),
-        ),
-      )
-      .returning()) as NotificationSubscriptionRow[];
-
-    if (!rows[0]) return null;
-    if (input.transport === "webhook") {
-      await writeWebhookTarget(tx, ownerUserId, input);
-    }
+      .where(owned)
+      .returning();
 
     return toDto(rows[0]);
   });
@@ -304,17 +298,44 @@ export async function deleteNotificationSubscription(
   db?: Db,
 ): Promise<boolean> {
   const client: Db = db ?? getDb();
-  const rows = (await client
-    .delete(notificationSubscriptions)
-    .where(
-      and(
-        eq(notificationSubscriptions.id, id),
-        eq(notificationSubscriptions.ownerUserId, ownerUserId),
-      ),
-    )
-    .returning({ id: notificationSubscriptions.id })) as Array<{ id: string }>;
 
-  return rows.length > 0;
+  return client.transaction(async (tx) => {
+    const owned = and(
+      eq(notificationSubscriptions.ownerUserId, ownerUserId),
+      eq(notificationSubscriptions.id, id),
+    );
+    const [intent] = await tx
+      .select()
+      .from(notificationSubscriptions)
+      .where(owned)
+      .for("update");
+
+    if (!intent) return false;
+    if (intent.webhookSubscriptionId && intent.connectionId) {
+      await tx
+        .update(webhookSubscriptions)
+        .set({ enabled: false, updatedAt: new Date() })
+        .where(
+          and(
+            eq(webhookSubscriptions.ownerUserId, ownerUserId),
+            eq(webhookSubscriptions.id, intent.webhookSubscriptionId),
+            eq(webhookSubscriptions.purpose, intent.purpose),
+          ),
+        );
+      await cancelQueuedNotifications(tx, intent.connectionId);
+    }
+    await tx.delete(notificationSubscriptions).where(owned);
+
+    return true;
+  });
+}
+
+export async function cancelQueuedNotifications(
+  tx: Db,
+  connectionId: string,
+): Promise<void> {
+  await tx.execute(sql`UPDATE notification_delivery_receipts SET state='cancelled',reason='destination_changed',updated_at=now()
+    WHERE connection_id=${connectionId} AND state='queued'`);
 }
 
 export interface PushEndpointInput {
@@ -410,89 +431,83 @@ export async function enablePushForOwner(
   });
 }
 
-/**
- * The delivery TARGET a `webhook` intent names, written from the same input as
- * the intent itself.
- *
- * The HTTP fan-out matches on `webhook_subscriptions.event_types`, not on the
- * intent — so if the two were written separately they would be free to
- * disagree, and the caller's selected types would be silently overridden by
- * whatever the target happened to carry. One writer, one transaction, and the
- * question "which types does this person actually receive?" has one answer.
- *
- * ONE personal target per owner, updated in place rather than replaced: the
- * per-subscription delivery ledger is append-only audit, and a delete would
- * cascade it away on every settings change.
- */
-async function writeWebhookTarget(
-  tx: Db,
-  ownerUserId: string,
-  input: NotificationSubscriptionInput,
-): Promise<void> {
-  if (input.webhook === undefined) {
-    throw new MaisterError(
-      "CONFIG",
-      "transport 'webhook' requires a webhook target",
-    );
-  }
-
-  const scope: SubscriptionScope = { projectId: null, ownerUserId };
-  const [existing] = await listSubscriptions(scope, tx);
-  const enabled = input.enabled ?? true;
-
-  if (existing) {
-    await updateSubscription(
-      scope,
-      existing.id,
-      {
-        url: input.webhook.url,
-        signing_secret_ref: input.webhook.signingSecretRef,
-        event_types: [...input.eventTypes],
-        enabled,
-      },
-      tx,
-    );
-
-    return;
-  }
-
-  await createSubscription(
-    scope,
-    {
-      name: PERSONAL_TARGET_NAME,
-      url: input.webhook.url,
-      event_types: [...input.eventTypes],
-      signing_secret_ref: input.webhook.signingSecretRef,
-      enabled,
-    },
-    tx,
-  );
+export interface PersonalTarget {
+  webhook: WebhookTargetInput;
+  purpose: "attention" | "reference";
+  eventTypes: AttentionNotificationType[];
+  filters?: { events: string[]; projectIds: string[] };
+  issuerTokenId?: string;
+  enabled: boolean;
 }
 
-/**
- * The HTTP half of ADR-173's `web_push | webhook` axis, and the exact mirror of
- * `enablePushForOwner` above.
- *
- * A `webhook` intent names a transport whose target lives in
- * `webhook_subscriptions`, and only a row carrying `owner_user_id` is ever
- * paired with a user-scoped `attention.*` event (`subscriptionMatches`). No
- * production path wrote that column, so an accepted `webhook` intent answered
- * 201 and then delivered nothing, forever — an intent the engine could not
- * honour. Target and intent are therefore created TOGETHER, in one transaction,
- * for the same reason the push pair is.
- */
+export async function insertPersonalTarget(
+  tx: Db,
+  ownerUserId: string,
+  input: PersonalTarget,
+): Promise<NotificationSubscriptionRow> {
+  const { webhook, purpose, eventTypes, filters, enabled, issuerTokenId } =
+    input;
+
+  validatePersonalTarget(webhook);
+  const targetId = randomUUID();
+
+  await tx.insert(webhookSubscriptions).values({
+    id: targetId,
+    ownerUserId,
+    name: PERSONAL_TARGET_NAME,
+    ...webhook,
+    purpose,
+    eventTypes: filters?.events ?? eventTypes,
+    enabled,
+  });
+  const [intent] = await tx
+    .insert(notificationSubscriptions)
+    .values({
+      id: randomUUID(),
+      ownerUserId,
+      transport: "webhook",
+      webhookSubscriptionId: targetId,
+      connectionId: randomUUID(),
+      purpose,
+      eventTypes,
+      filters,
+      enabled,
+      issuerTokenId,
+    })
+    .returning();
+
+  log.info(
+    {
+      connectionId: intent.connectionId,
+      revision: intent.intentRevision,
+      purpose,
+    },
+    "personal destination paired",
+  );
+
+  return intent;
+}
+
 export async function enableWebhookForOwner(
   ownerUserId: string,
   input: NotificationSubscriptionInput,
-  db?: Db,
+  db: Db = getDb(),
 ): Promise<NotificationSubscriptionDto> {
-  const client: Db = db ?? getDb();
+  const { webhook } = input;
 
-  return client.transaction(async (tx: Db) => {
-    await writeWebhookTarget(tx, ownerUserId, input);
+  if (!webhook || input.transport !== "webhook")
+    throw new MaisterError("CONFIG", "Webhook destination required");
 
-    return upsertNotificationSubscription(ownerUserId, input, tx);
-  });
+  return db.transaction(async (tx) =>
+    toDto(
+      await insertPersonalTarget(tx, ownerUserId, {
+        webhook,
+        purpose: "attention",
+        eventTypes: input.eventTypes,
+        enabled: input.enabled ?? true,
+      }),
+    ),
+  );
 }
 
 export async function deletePushEndpoint(

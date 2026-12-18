@@ -178,7 +178,7 @@ They preserve this domain's existing code-delivery behavior.
   rich `ExecutionPolicy` axis model ([execution-policy.md](execution-policy.md)).
 - **Agent runs** (Implemented) — `runs` rows with `run_kind='agent'`, nullable
   `agent_id`, `trigger_source (manual|cron|domain_event|webhook|flow)`,
-  `trigger_event_id?` (claim key), `trigger_payload?` (≤ 32 KB). Budgeted by
+  `trigger_event_id?` (source number), `agent_event_claim_id?` (project claim), `trigger_payload?` (≤ 32 KB). Budgeted by
   `MAISTER_MAX_CONCURRENT_AGENTS` (default 3), separate from the flow/scratch pool.
   (Implemented — ADR-106) A with-`flow_ref` launch produces a `run_kind='flow'` run
   carrying `runs.agent_id` (the persona + policy source) — NOT a `run_kind='agent'`
@@ -372,7 +372,7 @@ flowchart TD
     CL -- claimed --> LA[launchAgentRun trigger_source=cron — gate re-checked]
     T --> PR[promoteNextPending kind=agent — recovery sweep]
     D([agent_triggers consumer batch]) --> M[match kind+project to event rows × links<br/>JOIN agents.enabled AND agent_project_links.enabled — skip self-actored events]
-    M --> INS{INSERT Pending run with agent_id + trigger_event_id<br/>ON CONFLICT DO NOTHING}
+    M --> INS{INSERT Pending run with scoped event claim if keyed<br/>ON CONFLICT DO NOTHING}
     INS -- conflict --> DUP[duplicate redelivery — exactly-one converges]
     INS -- inserted --> LB[tryStartRun trigger_source=domain_event]
 ```
@@ -380,9 +380,9 @@ flowchart TD
 **Binding telemetry and event ownership (Implemented, ADR-139).** Cron dispatch
 passes its `agentScheduleId` through the launch service and fences telemetry writes by
 the attempt marker. An event may match several bindings for one agent. The
-deterministic owner is the first enabled binding ordered by
-`agent_schedule_id ASC`; only that owner claims the existing
-`(agent_id, trigger_event_id)` run backstop. Every remaining match records a
+consumer handles an eligible directed mention first. Generic matches use
+`agent_schedule_id ASC`. The first eligible binding owns the [scoped event
+claim](../db/agents-domain.md#m-evt) across binding changes. Other matches record a
 safe suppressed/deduplicated outcome instead of falsely reporting a separate
 Run. The project Automations aggregate is read-only for these rows and links to
 the single Settings editor.
@@ -728,9 +728,8 @@ The reviewed company binding grants explicit installation reach as described in 
   revoked ephemeral tokens. *(Implemented — ADR-106.)*
 - A cron fire MUST be claimed by the atomic `UPDATE … SET next_fire_at = <next>
   WHERE id = ? AND next_fire_at <= now() RETURNING` (one winner, no backfill); an
-  event spawn MUST claim by inserting the `Pending` run with `(agent_id,
-  trigger_event_id)` under the partial UNIQUE index (duplicate redelivery
-  converges to one); the `agent_triggers` consumer MUST skip an event whose
+  event spawn MUST acquire the scoped claim before a task or initial Run.
+  Redelivery converges on the same effect. The `agent_triggers` consumer MUST skip an event whose
   `(actor_type, actor_id)` equals the matched agent.
 - A `none`/`repo_read` run MUST require a clean `statusPorcelain` baseline
   (`PRECONDITION` otherwise) unless `workspace_ref` resolves; the `readOnlySession`
@@ -990,6 +989,7 @@ single-active-run guards.
   `web/lib/context-mounts/service.ts`.
 - **Tasks surface:** [`tasks.md`](tasks.md) (simple-intent creation, verdict
   columns, `unconfigured`, card pre-launch editing).
+- [Public project agents](external-agents-and-schedules.md) cover discovery, reviewed bindings, launch, attempts and authorized retry.
 - **External surface:** [`external-operations.md`](external-operations.md) (triage
   + relations ops, agent tokens, MCP tools).
 - **HTTP:** [`../api/web.openapi.yaml`](../api/web.openapi.yaml) (admin catalog

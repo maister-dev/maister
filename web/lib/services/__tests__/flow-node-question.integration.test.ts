@@ -52,6 +52,7 @@ import {
   markResumed,
 } from "@/lib/runs/state-transitions";
 import { issueFlowQuestionNodeToken } from "@/lib/agents/tokens";
+import { issueUserAccessToken } from "@/lib/tokens/issue";
 import { captureFlowQuestionSource } from "@/lib/execution-host/flow-question-source";
 import { getLatestAssignment } from "@/lib/execution-host/assignments";
 import { markHostReadiness, retireHost } from "@/lib/execution-host/hosts";
@@ -123,7 +124,7 @@ function askRequest(body: unknown, secret?: string): NextRequest {
   });
 }
 
-it("CT-MQ-01 opens one v2 question with sealed author material on a supporting Flow host", async () => {
+it("IT-EXTH-02 / CT-MQ-01 opens one v2 question with sealed author material on a supporting Flow host", async () => {
   const fake = createFakeExecutionHost();
   const projectId = await seedProject(database.db);
   const runId = await seedRun(database.db, { projectId, runKind: "flow", status: "Running" });
@@ -230,13 +231,29 @@ it("CT-MQ-01 opens one v2 question with sealed author material on a supporting F
       await db.update(hitlRequests).set({ flowReconciledAt: new Date(0) }).where(eq(hitlRequests.id, receipt.questionId));
       await recoverFlowNodeQuestions(db, hosts);
       return (await db.select().from(hitlRequests).where(eq(hitlRequests.id, receipt.questionId)))[0]?.activationState;
-    }).toBe("active");
+    }, { timeout: 15_000 }).toBe("active");
     await db.transaction((tx) => settleFlowNodeQuestionWait(tx, runId, assignment.id));
     expect((await db.select().from(runs).where(eq(runs.id, runId)))[0]?.status).toBe("NeedsInputIdle");
     const [human] = await db.insert(users).values({
       email: "direct-flow-media@example.test", accountStatus: "active",
     }).returning();
     await db.insert(projectMembers).values({ projectId, userId: human.id, role: "member" });
+    const { GET: readQuestions } = await import("@/app/api/v1/ext/runs/[runId]/hitl/route");
+    type MediaScopes = Parameters<typeof issueUserAccessToken>[0]["scopes"];
+    const readAuthorMaterial = async (scopes: MediaScopes) => {
+      const personal = await issueUserAccessToken({ name: "Media viewer", ownerUserId: human.id, scopes }, db);
+      const result = await readQuestions(new NextRequest(`http://localhost/api/v1/ext/runs/${runId}/hitl`, {
+        headers: { authorization: "Bearer " + personal.secret },
+      }), { params: Promise.resolve({ runId }) });
+      expect(result.status, await result.clone().text()).toBe(200);
+      return (await result.json()).hitl[0].structuredAsk.sections[0].questions[0];
+    };
+    const grants: MediaScopes = ["hitl:read", "runs:media:read"];
+    expect(await readAuthorMaterial(["hitl:read"])).not.toHaveProperty("attachments");
+    expect(await readAuthorMaterial(grants)).toMatchObject({ attachments: [{ kind: "run_attachment", attachmentId }] });
+    await db.update(executionRuntimeObjects).set({ state: "missing" }).where(eq(executionRuntimeObjects.id, objectId));
+    expect(await readAuthorMaterial(grants)).not.toHaveProperty("attachments");
+    await db.update(executionRuntimeObjects).set({ state: "available" }).where(eq(executionRuntimeObjects.id, objectId));
     const bytes = Buffer.from('{"layout":"checkout"}');
     const owner = {
       runId, requestId: receipt.questionId, fieldId: "correction", userId: human.id,

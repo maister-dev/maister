@@ -276,12 +276,15 @@ export async function getActivityFeedPage(
   user: ActivityFeedUser,
   options: ActivityFeedOptions,
   cursor?: string,
+  reader?: ActivityReader,
 ): Promise<ActivityFeedPage> {
   if (!process.env.AUTH_SECRET)
     throw new MaisterError(
       "CONFIG",
       "AUTH_SECRET is required to sign activity cursors",
     );
+
+  if (reader) return readActivityFeed(reader, user, options, { cursor });
 
   return getDb().transaction(
     (transaction) => readActivityFeed(transaction, user, options, { cursor }),
@@ -372,6 +375,10 @@ async function readActivityFeed(
           .where(
             and(
               inArray(taskActivity.projectId, projectIds),
+              runIdVisibleToViewerSql(
+                sql`${taskActivity.payload}->>'runId'`,
+                user.id,
+              ),
               afterAnchor(
                 taskActivity.createdAt,
                 taskSortId,
@@ -661,4 +668,108 @@ async function readActivityFeed(
         : null,
     pageExpired: false,
   };
+}
+
+// Compute one order-independent fingerprint per source in the same MVCC
+// snapshot as the page. An updated delivery can move across either boundary.
+export async function activityVersion(
+  client: ActivityReader,
+  user: ActivityFeedUser,
+  ids: string[],
+  kind: ActivityFeedKind | null,
+): Promise<string> {
+  if (!ids.length) return createHash("sha256").update("empty").digest("hex");
+  const fingerprint = (columns: SQLWrapper[]) => ({
+    size: sql<string>`count(*)::text`,
+    value: sql<string>`sum(hashtextextended(row(${sql.join(columns, sql`,`)})::text,0))::text`,
+  });
+  const populations = await Promise.all([
+    !kind || TASK_ACTIVITY_EVENT_KINDS.some((k) => k === kind)
+      ? client
+          .select(
+            fingerprint([
+              taskActivity.id,
+              taskActivity.createdAt,
+              taskActivity.eventKind,
+              tasks.title,
+            ]),
+          )
+          .from(taskActivity)
+          .innerJoin(tasks, eq(tasks.id, taskActivity.taskId))
+          .where(
+            and(
+              inArray(taskActivity.projectId, ids),
+              runIdVisibleToViewerSql(
+                sql`${taskActivity.payload}->>'runId'`,
+                user.id,
+              ),
+              kind
+                ? eq(taskActivity.eventKind, kind as TaskActivityEventKind)
+                : undefined,
+            ),
+          )
+      : null,
+    !kind || ATTENTION_EVENT_KINDS.some((k) => k === kind)
+      ? client
+          .select(
+            fingerprint([
+              domainEvents.id,
+              domainEvents.occurredAt,
+              domainEvents.kind,
+              tasks.title,
+            ]),
+          )
+          .from(domainEvents)
+          .leftJoin(tasks, eq(tasks.id, domainEvents.taskId))
+          .where(
+            and(
+              inArray(domainEvents.projectId, ids),
+              humanActivityEventPredicate(),
+              inArray(
+                domainEvents.kind,
+                kind
+                  ? [kind as AttentionEventKind]
+                  : [...ATTENTION_EVENT_KINDS],
+              ),
+              runIdVisibleToViewerSql(domainEvents.runId, user.id),
+            ),
+          )
+      : null,
+    !kind || ACTIVITY_WEBHOOK_KINDS.some((k) => k === kind)
+      ? client
+          .select(
+            fingerprint([
+              webhookDeliveries.id,
+              webhookDeliveries.updatedAt,
+              webhookDeliveries.status,
+              webhookDeliveries.attemptCount,
+            ]),
+          )
+          .from(webhookDeliveries)
+          .innerJoin(
+            webhookEvents,
+            eq(webhookEvents.id, webhookDeliveries.eventId),
+          )
+          .innerJoin(
+            webhookSubscriptions,
+            eq(webhookSubscriptions.id, webhookDeliveries.subscriptionId),
+          )
+          .where(
+            and(
+              inArray(webhookEvents.projectId, ids),
+              runIdVisibleToViewerSql(webhookEvents.runId, user.id),
+              inArray(
+                webhookDeliveries.status,
+                kind === "webhook_delivered"
+                  ? ["delivered"]
+                  : kind === "webhook_dead"
+                    ? ["dead"]
+                    : ["delivered", "dead"],
+              ),
+            ),
+          )
+      : null,
+  ]);
+
+  return createHash("sha256").update(JSON.stringify(populations)).digest("hex");
 }

@@ -143,6 +143,91 @@ async function tokenRow(tokenId: string): Promise<Record<string, any>> {
 }
 
 describe("account personal API token routes", () => {
+  it("IT-EXTI-07 requires deliberate public scopes and preserves exact consent on a rename", async () => {
+    asSession(await seedUser());
+    const create = (input: Record<string, unknown>) => {
+      const request = accountRequest("POST", { name: "Assistant", ...input });
+
+      request.headers.set(
+        "origin",
+        new URL(process.env.AUTH_URL || request.url).origin,
+      );
+      request.headers.set(
+        "content-type",
+        "application/vnd.maister.assistant-token.v1+json",
+      );
+
+      return accountPost(request);
+    };
+
+    for (const scopes of [
+      undefined,
+      [],
+      ["*"],
+      ["librarian:cards"],
+      ["evaluations:result:submit"],
+      ["hitl:scratch:request"],
+      ["hitl:respond:human"],
+      ["gates:report"],
+      ["tasks:read", "tasks:read"],
+    ]) {
+      const denied = await create({ scopes, humanHitl: true });
+
+      expect(denied.status).toBe(422);
+      expect(await denied.json()).toMatchObject({ code: "CONFIG" });
+    }
+    expect(
+      (await accountPost(accountRequest("POST", { name: "Legacy" }))).status,
+    ).toBe(422);
+    const foreign = accountRequest("POST", {
+      name: "Foreign",
+      scopes: ["tasks:read"],
+    });
+
+    foreign.headers.set("origin", "https://untrusted.example");
+    expect((await accountPost(foreign)).status).toBe(403);
+    const granted = await create({
+      scopes: ["hitl:read", "spaces:release:observe", "schedules:read"],
+      humanHitl: true,
+      broadConsent: true,
+    });
+
+    expect(granted.status).toBe(201);
+    const token = await granted.json();
+
+    expect(token.scopes).toEqual([
+      "*",
+      "spaces:release:observe",
+      "schedules:read",
+      "hitl:respond:human",
+    ]);
+    const edit = async (patch: Record<string, unknown>) => {
+      const req = patchRequest(token.id, patch);
+
+      req.headers.set(
+        "origin",
+        new URL(process.env.AUTH_URL || req.url).origin,
+      );
+      req.headers.set(
+        "content-type",
+        "application/vnd.maister.assistant-token.v1+json",
+      );
+
+      return accountPatch(req, {
+        params: Promise.resolve({ tokenId: token.id }),
+      });
+    };
+
+    expect((await edit({ name: "Renamed" })).status).toBe(200);
+    expect((await tokenRow(token.id)).scopes).toEqual(token.scopes);
+    expect((await edit({ scopes: [], humanHitl: true })).status).toBe(422);
+    expect((await edit({ scopes: ["tasks:read"] })).status).toBe(200);
+    expect((await tokenRow(token.id)).scopes).toEqual([
+      "tasks:read",
+      "hitl:respond:human",
+    ]);
+    clearSession();
+  });
   it("creates a global personal token and lists it without reusable secret material", async () => {
     const userId = await seedUser();
 
@@ -237,7 +322,7 @@ describe("account personal API token routes", () => {
     asSession(ownerId);
 
     const createRes = await accountPost(
-      accountRequest("POST", { name: "Owner token" }),
+      accountRequest("POST", { name: "Owner token", scopes: ["tasks:read"] }),
     );
     const created = await createRes.json();
 
@@ -271,7 +356,7 @@ describe("account personal API token routes", () => {
     asSession(userId);
 
     const createRes = await accountPost(
-      accountRequest("POST", { name: "Global token" }),
+      accountRequest("POST", { name: "Global token", scopes: ["tasks:read"] }),
     );
     const created = await createRes.json();
 
@@ -355,7 +440,9 @@ describe("PATCH /api/account/tokens/[tokenId]", () => {
     asSession(userId);
 
     const created = await (
-      await accountPost(accountRequest("POST", { name: "Personal" }))
+      await accountPost(
+        accountRequest("POST", { name: "Personal", scopes: ["tasks:read"] }),
+      )
     ).json();
 
     const res = await accountPatch(patchRequest(created.id, {}), {
@@ -374,7 +461,9 @@ describe("PATCH /api/account/tokens/[tokenId]", () => {
     asSession(userId);
 
     const created = await (
-      await accountPost(accountRequest("POST", { name: "Personal" }))
+      await accountPost(
+        accountRequest("POST", { name: "Personal", scopes: ["tasks:read"] }),
+      )
     ).json();
 
     const patched = await accountPatch(

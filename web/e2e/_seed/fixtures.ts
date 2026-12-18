@@ -26,6 +26,7 @@ export type E2EProjectFixture = {
 // M34 platform-agents fixture (ADR-089): manual launch, flow binding,
 // repo_read quarantine.
 export type E2EPlatformAgentsFixture = E2EProjectFixture & {
+  scheduled: { projectId: string; projectSlug: string };
   helperAgentId: string;
   auditorAgentId: string;
   manualTaskId: string;

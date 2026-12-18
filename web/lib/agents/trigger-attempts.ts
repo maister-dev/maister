@@ -9,6 +9,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { retryDigest } from "./retry-guards";
+import { lockAgentEventClaim } from "./event-claims";
+
 import { captureTriggerBindingSnapshot } from "@/lib/agents/trigger-binding-snapshot";
 import { assertScheduledRequestMatches } from "@/lib/agents/scheduled-request-store";
 import { parseScheduledRequestSnapshot } from "@/lib/agents/scheduled-request";
@@ -64,6 +67,7 @@ async function insertClaim(
   now: Date,
   deliveryKey: string,
   eventId: number | null,
+  agentEventClaimId: string | null = null,
 ): Promise<AgentTriggerClaim> {
   const id = randomUUID();
   const [attempt] = await tx
@@ -89,6 +93,7 @@ async function insertClaim(
       deliveryKey,
       triggerSource: binding.triggerType === "cron" ? "cron" : "domain_event",
       triggerEventId: eventId,
+      agentEventClaimId,
       reservedRunId: randomUUID(),
       claimedAt: now,
       dueAt: new Date(now.getTime() + RECOVERY_GRACE_MS),
@@ -106,6 +111,38 @@ async function insertClaim(
   );
 
   return attempt;
+}
+
+/** Fire a reviewed project rule without moving the next automatic occurrence. */
+export async function claimManualCronAttempt(
+  tx: Db,
+  scheduleId: string,
+  projectId: string,
+  agentId: string,
+  operationId: string,
+) {
+  const now = new Date();
+  const [row] = await tx
+    .update(agentSchedules)
+    .set({
+      lastAttemptAt: now,
+      lastAttemptFence: sql`COALESCE(${agentSchedules.lastAttemptFence},0)+1`,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(agentSchedules.id, scheduleId),
+        eq(agentSchedules.projectId, projectId),
+        eq(agentSchedules.agentId, agentId),
+        eq(agentSchedules.triggerType, "cron"),
+        eq(agentSchedules.enabled, true),
+      ),
+    )
+    .returning();
+
+  if (!row) throw new MaisterError("CONFLICT", "No enabled cron schedule");
+
+  return insertClaim(tx, row, now, "manual:" + operationId, null);
 }
 
 export async function claimCronAgentAttempt(
@@ -193,6 +230,13 @@ export async function claimEventAgentAttempt(
 
       if (!stillMatches) return null;
     }
+    const claim = current.projectId
+      ? await lockAgentEventClaim(tx, {
+          projectId: current.projectId,
+          agentId: current.agentId,
+          trigger: { source: "domain_event", eventId },
+        })
+      : null;
     const deliveryKey = `event:${eventId}`;
     const [existing] = await tx
       .select()
@@ -206,6 +250,22 @@ export async function claimEventAgentAttempt(
       .limit(1);
 
     if (existing) {
+      // A crash may leave the generated task committed before the first Run.
+      // Only its original live binding may resume that reservation.
+      if (
+        claim?.taskId &&
+        !claim.runId &&
+        existing.agentEventClaimId === claim.id &&
+        !existing.originalRunId &&
+        !existing.runId &&
+        (existing.outcome === null || existing.outcome === "unknown") &&
+        existing.bindingSnapshot.version === 1 &&
+        current.triggerType === "event" &&
+        retryDigest(existing.bindingSnapshot) ===
+          retryDigest(await captureTriggerBindingSnapshot(tx, current))
+      ) {
+        return existing;
+      }
       if (
         existing.outcome === "launched" ||
         existing.outcome === "queued" ||
@@ -223,6 +283,22 @@ export async function claimEventAgentAttempt(
       }
 
       return null;
+    }
+    if (claim) {
+      const [prior] = await tx
+        .select({ id: agentTriggerAttempts.id })
+        .from(agentTriggerAttempts)
+        .where(eq(agentTriggerAttempts.agentEventClaimId, claim.id))
+        .limit(1);
+
+      if (prior || claim.runId) {
+        await tx
+          .update(agentSchedules)
+          .set({ lastOutcome: "deduplicated", updatedAt: now })
+          .where(eq(agentSchedules.id, scheduleId));
+
+        return null;
+      }
     }
     if (current.companyId !== null) {
       const event = (
@@ -248,7 +324,7 @@ export async function claimEventAgentAttempt(
       .where(eq(agentSchedules.id, scheduleId))
       .returning();
 
-    return insertClaim(tx, binding, now, deliveryKey, eventId);
+    return insertClaim(tx, binding, now, deliveryKey, eventId, claim?.id);
   });
 }
 
@@ -322,6 +398,12 @@ async function settleScopedAgentTriggerAttempt(
       .where(
         and(
           eq(runs.id, input.runId ?? attempt.reservedRunId),
+          attempt.agentEventClaimId && input.outcome !== "suppressed"
+            ? and(
+                eq(runs.agentEventClaimId, attempt.agentEventClaimId),
+                isNull(runs.retryOfRunId),
+              )
+            : undefined,
           triggerRunOwner(attempt),
           sql`COALESCE(${runs.sourceAgentId}, ${runs.agentId}) = ${attempt.sourceAgentId}`,
         ),
@@ -498,15 +580,16 @@ export async function reconcileAgentTriggerAttempts(
         and(
           triggerRunOwner(attempt),
           sql`COALESCE(${runs.sourceAgentId}, ${runs.agentId}) = ${attempt.sourceAgentId}`,
-          or(
-            eq(runs.id, attempt.reservedRunId),
-            attempt.companyId !== null || attempt.triggerEventId === null
-              ? sql`false`
-              : and(
-                  eq(runs.agentId, attempt.sourceAgentId),
+          attempt.companyId !== null || attempt.triggerEventId === null
+            ? eq(runs.id, attempt.reservedRunId)
+            : attempt.agentEventClaimId
+              ? and(
+                  eq(runs.agentEventClaimId, attempt.agentEventClaimId),
+                  eq(runs.triggerSource, "domain_event"),
                   eq(runs.triggerEventId, attempt.triggerEventId),
-                ),
-          ),
+                  isNull(runs.retryOfRunId),
+                )
+              : sql`false`,
         ),
       )
       .limit(1);

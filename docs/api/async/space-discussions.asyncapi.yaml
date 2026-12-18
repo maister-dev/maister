@@ -40,6 +40,29 @@ servers:
     protocol: http
     description: Local Next.js server.
 channels:
+  /api/v1/ext/space-discussions/{discussionId}/stream:
+    x-credential-classes: [P]
+    x-required-scope: spaces:discuss
+    description: |
+      Personal bearer only. Verify the current source before every frame.
+      Resume exclusively after Last-Event-ID, bound to viewer, filter and
+      scope. Reconcile by stable event ID. On reset fetch a new authorized
+      snapshot. Close on access loss without reporting hidden activity.
+    parameters:
+      discussionId: { schema: { type: string, minLength: 1, maxLength: 256 } }
+    bindings: { http: { type: response, method: GET } }
+    subscribe:
+      operationId: externalDiscussionPointers
+      message:
+        name: ExternalDiscussionPointer
+        payload:
+          type: object
+          additionalProperties: false
+          required: [type, cursor, eventId]
+          properties:
+            type: { type: string, enum: [changed, reset] }
+            cursor: { type: string, minLength: 1, maxLength: 2048 }
+            eventId: { type: string, minLength: 1, maxLength: 256 }
   /api/space-discussions/{discussionId}/stream:
     parameters:
       discussionId:

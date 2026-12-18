@@ -297,6 +297,20 @@ async function reserveWorkspaceFixture(options?: {
         : {}),
       ...(cutoff
         ? {
+            insertTask: async (task) => {
+              await testDb.pool.query(
+                `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id)
+                 VALUES ($1,$2,$3,$4,$5,$6)`,
+                [
+                  task.id,
+                  task.projectId,
+                  task.number,
+                  task.title,
+                  task.prompt,
+                  task.flowId,
+                ],
+              );
+            },
             insertRun: async (run) => {
               await testDb.pool.query(
                 `INSERT INTO runs

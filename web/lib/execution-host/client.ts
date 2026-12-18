@@ -279,7 +279,10 @@ export interface BoundClient {
   sessionsForRun(): Promise<SupervisorSessionRecord[]>;
   cancelPrompt(
     sessionId: HostSessionId | string,
-    options?: { assertCommit: (tx: Db) => Promise<void> },
+    options?: {
+      assertCommit: (tx: Db) => Promise<void>;
+      onIssued?: (tx: Db, commandId: string) => Promise<void>;
+    },
   ): Promise<{ cancelled: boolean }>;
   checkpoint(sessionId: HostSessionId | string): Promise<CheckpointResult>;
   prepareQuestionCheckpoint(
@@ -289,7 +292,10 @@ export interface BoundClient {
   ): Promise<{ commandId: string; deliver: () => Promise<void> }>;
   deleteSession(
     sessionId: HostSessionId | string,
-    options?: { assertCommit: (tx: Db) => Promise<void> },
+    options?: {
+      assertCommit: (tx: Db) => Promise<void>;
+      onIssued?: (tx: Db, commandId: string) => Promise<void>;
+    },
   ): Promise<{ outcome: DeleteSessionOutcome }>;
   reserveRuntimeObject(
     payload: ReserveRuntimeObjectPayload,
@@ -562,6 +568,7 @@ export function createExecutionHosts(
     type ImmediateOptions<TResult> = {
       targetSessionId?: string;
       assertCommit?: (tx: Db) => Promise<void>;
+      onIssued?: (tx: Db, commandId: string) => Promise<void>;
       onAck?: (
         tx: Db,
         result: TResult,
@@ -605,6 +612,8 @@ export function createExecutionHosts(
         send: (env) => send(env as CommandEnvelope<TPayload>),
         onAck: opts.onAck,
         onReject: opts.onReject,
+        retainForReceipt:
+          issued.row.kind === "session.cancel" && Boolean(opts.onIssued),
         deferBeforeSend: opts.deferBeforeSend,
         resultSummary: opts.resultSummary,
         logger,
@@ -626,7 +635,11 @@ export function createExecutionHosts(
         ? await db.transaction(async (tx) => {
             await assertCommit(tx);
 
-            return issueForSession(tx);
+            const command = await issueForSession(tx);
+
+            await opts.onIssued?.(tx, command.row.id);
+
+            return command;
           })
         : await issueForSession(db);
 
@@ -1175,7 +1188,11 @@ export function createExecutionHosts(
               env,
               timeoutFor("session.cancel"),
             ),
-          { targetSessionId: sessionId, assertCommit: options?.assertCommit },
+          {
+            targetSessionId: sessionId,
+            assertCommit: options?.assertCommit,
+            onIssued: options?.onIssued,
+          },
         );
       },
       async prepareQuestionCheckpoint(tx, sessionId, commandId) {
@@ -1305,8 +1322,12 @@ export function createExecutionHosts(
               asc(executionCommands.id),
             )
             .limit(1);
+          const command =
+            existing ?? (await issue(tx, kind, {}, sessionId)).row;
 
-          return existing ?? (await issue(tx, kind, {}, sessionId)).row;
+          await options?.onIssued?.(tx, command.id);
+
+          return command;
         });
 
         return deliverRetained({

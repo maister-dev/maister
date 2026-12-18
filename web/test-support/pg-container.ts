@@ -690,17 +690,17 @@ export async function declareCurrentTestDatabaseWriter(
   await declare(database.pool);
 }
 
-// Apply a single main-lineage migration by tag, one statement at a time. Suits
-// migrations whose statements are self-contained (no cross-statement temp-table
-// or session state) — used to advance a partially-migrated test database across
-// one specific migration, e.g. the 0119 experiment drop.
+// Preserve transaction-scoped locks and temporary tables across breakpoints.
+// A caller inside another transaction gets a savepoint.
 export async function applyMainMigration(
   db: NodePgDatabase,
   tag: string,
 ): Promise<void> {
-  for (const statement of await readMainMigrationStatements(tag)) {
-    await db.execute(sql.raw(statement));
-  }
+  const statements = await readMainMigrationStatements(tag);
+
+  await db.transaction(async (tx) => {
+    for (const statement of statements) await tx.execute(sql.raw(statement));
+  });
 }
 
 // Like `startMainPostgresTestDb`, but stops after `targetTag` instead of running

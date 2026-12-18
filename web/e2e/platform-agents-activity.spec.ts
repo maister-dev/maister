@@ -1,3 +1,4 @@
+import type { BindingReview } from "@/lib/agents/binding-review";
 import type { AgentRetryBatchResult } from "@/lib/agents/retry-batch-types";
 
 import { rm, mkdir, writeFile, cp } from "node:fs/promises";
@@ -1075,10 +1076,24 @@ test.describe("Agent execution visibility and retained history", () => {
     );
 
     expect(configured.status()).toBe(200);
+    const bindings = await page.request.get(`/api/projects/${slug}/agents`);
+
+    expect(bindings.status()).toBe(200);
+    const {
+      attached,
+    }: {
+      attached: { agent: { id: string }; review: BindingReview }[];
+    } = await bindings.json();
+    const binding = attached.find(({ agent }) => agent.id === qualifierId);
+
+    if (!binding?.review) throw new Error("Missing qualifier binding review");
     const automation = await page.request.patch(
       `/api/projects/${slug}/agents/${encodeURIComponent(qualifierId)}`,
       {
-        data: { configValues: { auto_enqueue: "always" } },
+        data: {
+          review: binding.review,
+          configValues: { auto_enqueue: "always" },
+        },
       },
     );
 

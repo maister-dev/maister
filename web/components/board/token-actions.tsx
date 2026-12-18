@@ -22,6 +22,7 @@ import { readApiError } from "@/lib/api-error";
 import {
   EXACT_ONLY_TOKEN_SCOPES,
   LIBRARIAN_ONLY_TOKEN_SCOPES,
+  PUBLIC_TOKEN_GRANTS,
   type LibrarianOnlyTokenScope,
   TOKEN_SCOPE_VALUES,
   type TokenScope,
@@ -253,6 +254,52 @@ function scopeText(labels: TokenLabels, scope: UserTokenScope): string {
       return labels.scopeTargetsRestart;
     case "targets:recover":
       return labels.scopeTargetsRecover;
+    case "agents:read":
+      return labels.scopeAgentsRead;
+    case "agents:configure":
+      return labels.scopeAgentsConfigure;
+    case "agents:launch":
+      return labels.scopeAgentsLaunch;
+    case "schedules:manage":
+      return labels.scopeSchedulesManage;
+    case "schedules:trigger":
+      return labels.scopeSchedulesTrigger;
+    case "notifications:events":
+      return labels.scopeNotificationsEvents;
+    case "scratch:read":
+      return labels.scopeScratchRead;
+    case "scratch:start":
+      return labels.scopeScratchStart;
+    case "scratch:message":
+      return labels.scopeScratchMessage;
+    case "scratch:control":
+      return labels.scopeScratchControl;
+    case "scratch:share":
+      return labels.scopeScratchShare;
+    case "spaces:read":
+      return labels.scopeSpacesRead;
+    case "spaces:manage":
+      return labels.scopeSpacesManage;
+    case "spaces:members":
+      return labels.scopeSpacesMembers;
+    case "spaces:projects":
+      return labels.scopeSpacesProjects;
+    case "spaces:relations":
+      return labels.scopeSpacesRelations;
+    case "spaces:discuss":
+      return labels.scopeSpacesDiscuss;
+    case "initiatives:read":
+      return labels.scopeInitiativesRead;
+    case "initiatives:propose":
+      return labels.scopeInitiativesPropose;
+    case "initiatives:confirm":
+      return labels.scopeInitiativesConfirm;
+    case "initiatives:evidence":
+      return labels.scopeInitiativesEvidence;
+    case "initiatives:review":
+      return labels.scopeInitiativesReview;
+    case "schedules:read":
+      return labels.scopeSchedulesRead;
     case "spaces:release:observe":
       return labels.scopeSpacesReleaseObserve;
     case "knowledge:read":
@@ -298,10 +345,9 @@ function splitScopeAxes(scopes: TokenScope[]): {
   };
 }
 
-function toggleTokenScope(
+export function toggleScope(
   scopes: TokenScope[],
   scope: TokenScope,
-  opts: { fallbackToWildcardWhenEmpty: boolean },
 ): TokenScope[] {
   const { broad, exact } = splitScopeAxes(scopes);
   let nextBroad = broad;
@@ -321,35 +367,19 @@ function toggleTokenScope(
       : [...withoutAll, scope];
   }
 
-  const next = [...nextBroad, ...nextExact];
-
-  if (next.length === 0 && opts.fallbackToWildcardWhenEmpty) return ["*"];
-
-  return next;
+  return [...nextBroad, ...nextExact];
 }
 
-export function toggleScope(
-  scopes: TokenScope[],
-  scope: TokenScope,
-): TokenScope[] {
-  return toggleTokenScope(scopes, scope, {
-    fallbackToWildcardWhenEmpty: true,
-  });
-}
+export const toggleScopeForEdit = toggleScope;
 
-// ADR-168 T5.3. Same toggle, ONE difference: an empty selection stays empty.
-// On the create form "no boxes ticked" defensibly means "default to full". On
-// the EDIT form it would silently grant `*` to the very token the user is
-// restricting — the exact opposite of the intent. Submit is disabled instead,
-// so the user picks a scope or revokes the token. Create-mode behaviour above
-// is deliberately untouched.
-export function toggleScopeForEdit(
-  scopes: TokenScope[],
-  scope: TokenScope,
-): TokenScope[] {
-  return toggleTokenScope(scopes, scope, {
-    fallbackToWildcardWhenEmpty: false,
-  });
+export function scopesChanged(
+  current: readonly string[],
+  stored: readonly string[],
+): boolean {
+  return (
+    current.length !== stored.length ||
+    current.some((scope) => !stored.includes(scope))
+  );
 }
 
 function toLocalInputValue(value: Date | null): string {
@@ -366,15 +396,16 @@ function toLocalInputValue(value: Date | null): string {
 function ScopeField({
   labels,
   value,
-  mode,
+  kind,
   onChange,
 }: {
   labels: TokenLabels;
   value: TokenScope[];
-  mode?: "create" | "edit";
+  kind: TokenListItem["kind"];
   onChange: (v: TokenScope[]) => void;
 }): ReactElement {
-  const toggle = mode === "edit" ? toggleScopeForEdit : toggleScope;
+  const available: readonly string[] =
+    PUBLIC_TOKEN_GRANTS[kind === "user" ? "U" : "S"];
 
   return (
     <fieldset className="flex flex-col gap-2">
@@ -382,14 +413,14 @@ function ScopeField({
         {labels.scopesLabel}
       </legend>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        {USER_TOKEN_SCOPE_VALUES.filter((scope) =>
-          scope !== "runs:media:read" && scope !== "hitl:attachments:upload"
+        {USER_TOKEN_SCOPE_VALUES.filter(
+          (scope) => scope === "*" || available.includes(scope),
         ).map((scope) => (
           <CheckboxField
             key={scope}
             className="flex min-h-9 items-center rounded-lg border border-line bg-paper px-3 py-2"
             isSelected={value.includes(scope)}
-            onChange={() => onChange(toggle(value, scope))}
+            onChange={() => onChange(toggleScope(value, scope))}
           >
             {scopeText(labels, scope)}
           </CheckboxField>
@@ -470,7 +501,7 @@ export function CreateTokenModal({
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<TokenKind>("project");
-  const [scopes, setScopes] = useState<TokenScope[]>(["*"]);
+  const [scopes, setScopes] = useState<TokenScope[]>(["tasks:read"]);
   const [expiresAt, setExpiresAt] = useState("");
   const [secret, setSecret] = useState<string | null>(null);
   const { busy, error, setError, run } = useAction();
@@ -478,7 +509,7 @@ export function CreateTokenModal({
   function reset(): void {
     setName("");
     setKind("project");
-    setScopes(["*"]);
+    setScopes(["tasks:read"]);
     setExpiresAt("");
     setSecret(null);
     setError(null);
@@ -494,6 +525,7 @@ export function CreateTokenModal({
   }
 
   async function submit(): Promise<void> {
+    if (!name.trim() || !scopes.length || busy) return;
     const { ok, data } = await run(`/api/projects/${slug}/tokens`, {
       method: "POST",
       body: JSON.stringify({
@@ -543,7 +575,7 @@ export function CreateTokenModal({
                   {labels.cancel}
                 </Button>
                 <Button
-                  disabled={busy || name.trim() === ""}
+                  disabled={busy || name.trim() === "" || !scopes.length}
                   size="sm"
                   type="button"
                   variant="primary"
@@ -573,9 +605,27 @@ export function CreateTokenModal({
                 label={labels.kindLabel}
                 labels={labels}
                 value={kind}
-                onChange={setKind}
+                onChange={(next) => {
+                  setKind(next);
+                  const allowed: readonly string[] =
+                    PUBLIC_TOKEN_GRANTS[next === "user" ? "U" : "S"];
+
+                  setScopes((current) =>
+                    current.filter((scope) => allowed.includes(scope)),
+                  );
+                }}
               />
-              <ScopeField labels={labels} value={scopes} onChange={setScopes} />
+              <ScopeField
+                kind={kind}
+                labels={labels}
+                value={scopes}
+                onChange={setScopes}
+              />
+              {!scopes.length ? (
+                <p aria-live="polite" className="text-amber">
+                  {labels.scopesRequired}
+                </p>
+              ) : null}
               <TextField
                 label={labels.expiresLabel}
                 type="datetime-local"
@@ -621,11 +671,12 @@ export function EditTokenModal({
   }
 
   async function submit(): Promise<void> {
+    if (!name.trim() || !scopes.length || busy) return;
     const { ok } = await run(`/api/projects/${slug}/tokens/${token.id}`, {
       method: "PATCH",
       body: JSON.stringify({
         name: name.trim(),
-        scopes,
+        ...(scopesChanged(scopes, token.scopes) ? { scopes } : {}),
         expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
       }),
     });
@@ -702,8 +753,8 @@ export function EditTokenModal({
             onChange={setName}
           />
           <ScopeField
+            kind={token.kind}
             labels={labels}
-            mode="edit"
             value={scopes}
             onChange={setScopes}
           />

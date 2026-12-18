@@ -6,9 +6,11 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { seedAgentTokenRunOwner } from "@/test-support/seed-token-run-owner";
+import { isMaisterError } from "@/lib/errors";
 import { closeDb, getDb } from "@/lib/db/client";
 import {
   agents,
+  domainEvents,
   projectMembers,
   projects,
   taskClarifications,
@@ -462,6 +464,102 @@ describe("user-origin task clarification", () => {
     ).toEqual({ kind: "skip" });
   });
 
+  async function addressedDecision() {
+    const seeded = await setup();
+    const { clarificationId } = await requestClarification({
+      taskId: seeded.taskId, requesterUserId: seeded.requesterId, request: request(seeded.recipientId),
+    }, db);
+    const issue = (ownerUserId: string) => issueToken({
+      projectId: null, name: "Answer " + randomUUID(), tokenKind: "user", ownerUserId,
+      scopes: ["decisions:read", "hitl:respond:human"],
+    }, db);
+    const recipient = await issue(seeded.recipientId);
+    const other = await issue(seeded.requesterId);
+    const { POST } = await import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/clarifications/[id]/answer/route");
+    const { GET } = await import("@/app/api/v1/ext/decisions/route");
+    const send = (secret: string, additionalNote = "keep", key = "answer-01", answer = "EU") =>
+      POST(new NextRequest("http://localhost/api/v1/ext/projects/clarifications/answer", {
+        method: "POST", headers: {
+          authorization: "Bearer " + secret, "content-type": "application/json",
+          "Idempotency-Key": key, "X-Maister-MCP-Profile": "personal-assistant",
+        }, body: JSON.stringify({ answer, additionalNote }),
+      }), { params: Promise.resolve({ slug: seeded.projectSlug, taskId: seeded.taskId, id: clarificationId }) });
+    const decisions = async (secret: string) => {
+      const result = await GET(new NextRequest("http://localhost/api/v1/ext/decisions", {
+        headers: { authorization: "Bearer " + secret },
+      }));
+      expect(result.status).toBe(200);
+      return (await result.json()).items;
+    };
+    return { ...seeded, recipient, other, issue, send, decisions, clarificationId };
+  }
+
+  it("IT-EXTH-04 discovers the addressed task and rechecks every attributed replay", async () => {
+    const row = await addressedDecision();
+    const secret = row.recipient.secret;
+    expect(await row.decisions(row.other.secret)).toEqual([]);
+    expect(await row.decisions(secret)).toEqual([expect.objectContaining({
+      taskId: row.taskId, clarificationId: row.clarificationId, nextAction: "answer",
+    })]);
+    expect((await row.send(row.other.secret)).status).toBe(403);
+    expect((await row.send(secret, "keep", "short")).status).toBe(422);
+    const first = await row.send(secret);
+    expect(first.status).toBe(200);
+    const receipt = await first.json();
+    expect(receipt).toMatchObject({
+      clarificationId: row.clarificationId, status: "answered", replayed: false,
+      attribution: { answeredVia: "personal_token", ownerUserId: row.recipientId },
+      answeredAt: expect.any(String),
+    });
+    expect(await (await row.send(secret, "keep", "answer-01", " EU ")).json())
+      .toEqual({ ...receipt, replayed: true });
+    expect((await row.send(secret, "other")).status).toBe(409);
+    expect((await row.send(secret, "keep", "answer-02")).status).toBe(409);
+    expect((await row.send(secret, "keep", "answer-01", "US")).status).toBe(409);
+    expect(await row.decisions(secret)).toEqual([]);
+    await db.update(projectMembers).set({ role: "viewer" }).where(eq(projectMembers.userId, row.recipientId));
+    expect((await row.send(secret)).status).toBe(404);
+  });
+
+  it.each(["personal", "session"])("IT-EDGE-EXTH-04 races a PAT with a %s answer under a real row lock", async (rival) => {
+    const row = await addressedDecision();
+    const second = await row.issue(row.recipientId);
+    const challenger = () => rival === "personal"
+      ? row.send(second.secret, "changed").then((response) => response.status)
+      : answerClarification({
+          recipientUserId: row.recipientId, taskId: row.taskId, clarificationId: row.clarificationId,
+          answer: "EU", additionalNote: "changed",
+        }, db).then(() => 200, (error: unknown) => {
+          if (isMaisterError(error) && error.code === "CONFLICT") return 409;
+          throw error;
+        });
+    expect(await countOpenBlockingClarifications(row.taskId, db)).toBe(1);
+    const attempts: Promise<number>[] = [];
+    try {
+      await db.transaction(async (tx) => {
+        await tx.select().from(taskClarifications).where(eq(taskClarifications.id, row.clarificationId)).for("update");
+        attempts.push(row.send(row.recipient.secret).then((response) => response.status));
+        const waiters = async () => (await db.execute(sql`SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname=current_database() AND wait_event_type='Lock'`)).rows[0].n;
+        await expect.poll(waiters).toBe(1);
+        attempts.push(challenger());
+        await expect.poll(waiters).toBe(2);
+      });
+    } finally {
+      await Promise.allSettled(attempts);
+    }
+    expect(await Promise.all(attempts)).toEqual([200, 409]);
+    expect((await row.send(second.secret)).status).toBe(409);
+    expect(await (await row.send(row.recipient.secret)).json()).toMatchObject({ replayed: true });
+    expect(await countOpenBlockingClarifications(row.taskId, db)).toBe(0);
+    const events = await db.select().from(domainEvents).where(eq(domainEvents.taskId, row.taskId));
+    expect(events.filter((event) => event.kind === "task.clarification_answered")).toHaveLength(1);
+    const [task] = await db.select().from(tasks).where(eq(tasks.id, row.taskId));
+    expect(task.prompt).toBe("Ship it");
+    expect((await getTaskClarificationProjection(db, row.taskId, task.prompt)).effectivePrompt)
+      .toContain('Answer: "EU"');
+  });
+
   it("IT-CLR-09: only the addressed human's global personal token with the exact scope answers", async () => {
     const seeded = await setup();
     const opened = await requestClarification(
@@ -557,7 +655,7 @@ describe("user-origin task clarification", () => {
     expect((await send(agent.secret)).status).toBe(403);
     expect((await send(librarian.secret)).status).toBe(403);
     expect((await send(valid.secret)).status).toBe(200);
-    expect((await send(valid.secret)).status).toBe(409);
+    expect((await send(valid.secret)).status).toBe(200);
     const [accepted] = await db
       .select()
       .from(taskClarifications)

@@ -59,13 +59,13 @@ it("fences simultaneous target, attachment and deployment-scope installation cla
   ]);
 });
 
-it("IT-CRL-02 IT-CRL-05 IT-CRL-06 IT-CRL-07 IT-CRL-08 IT-CRL-09 IT-CRL-10 IT-EDGE-CRL-01 IT-EDGE-CRL-02 IT-EDGE-CRL-03 IT-EDGE-CRL-04 IT-EDGE-CRL-05 allows one overlapping deployment lease and only reconciles its exact independent readback", async () => {
+it("IT-EDGE-EXSG-02 IT-CRL-02 IT-CRL-05 IT-CRL-06 IT-CRL-07 IT-CRL-08 IT-CRL-09 IT-CRL-10 IT-EDGE-CRL-01 IT-EDGE-CRL-02 IT-EDGE-CRL-03 IT-EDGE-CRL-04 IT-EDGE-CRL-05 allows one overlapping deployment lease and only reconciles its exact independent readback", async () => {
   const { randomUUID } = await import("node:crypto");
   const { and, eq } = await import("drizzle-orm");
   const { createServer } = await import("node:http");
   const { drizzle } = await import("drizzle-orm/node-postgres");
   const schema = await import("@/lib/db/schema");
-  const { seedProject, seedRun } =
+  const { seedProject, seedScratchRun } =
     await import("@/test-support/execution-host-seed");
   const {
     actOnReleaseSet,
@@ -85,8 +85,8 @@ it("IT-CRL-02 IT-CRL-05 IT-CRL-06 IT-CRL-07 IT-CRL-08 IT-CRL-09 IT-CRL-10 IT-EDG
   const { decideSpaceReview } = await import("../review");
   const { createSpaceReleaseSet, getSpaceReleaseSet, recordReleaseCheck } =
     await import("../release-set");
-  const { nativeCompatibilityPins, planReleaseMatrix } =
-    await import("../release-matrix");
+  const { releaseObservationFixture } =
+    await import("@/test-support/release-observation");
   const { listViewerRestoreTargets } = await import("../release-step-store");
   const db = drizzle(database.pool, { schema });
 
@@ -188,248 +188,18 @@ it("IT-CRL-02 IT-CRL-05 IT-CRL-06 IT-CRL-07 IT-CRL-08 IT-CRL-09 IT-CRL-10 IT-EDG
     },
   });
 
-  function observedChecks(
-    current: ReleaseTuple,
-    intended: ReleaseTuple,
-    executedAt = new Date(),
-    qualificationGeneration = 1,
-  ) {
-    return planReleaseMatrix(current, intended).cells.map((cell) => {
-      const { platform, pkg } = nativeCompatibilityPins(cell.combination)!;
-
-      return {
-        cell,
-        check: {
-          checkName: "native_package_compatibility",
-          combinationDigest: cell.combinationDigest,
-          platformSha: platform.commitSha,
-          packagePeeledSha: pkg.peeledSha,
-          materialDigest: pkg.materialDigest,
-          engineVersion: "3.15.0",
-          outcome: "passed" as const,
-          evidence: {
-            packageName: pkg.packageName!,
-            packageTag: pkg.packageTag!,
-            nativeInstallId: randomUUID(),
-          },
-          executedAt,
-          qualificationGeneration,
-        },
-      };
-    });
-  }
-
-  async function seedQualifiedMatrix(
-    releaseId: string,
-    current: ReleaseTuple = baselineTuple,
-    intended: ReleaseTuple = candidateTuple,
-  ): Promise<void> {
-    const cells = observedChecks(current, intended).map(({ cell, check }) => ({
-      cell: { ...cell, id: randomUUID() },
-      check,
-    }));
-
-    await db.insert(schema.spaceReleaseMatrixCells).values(
-      cells.map(({ cell }) => ({
-        ...cell,
-        releaseSetId: releaseId,
-        outcome: "passed" as const,
-      })),
-    );
-    await db.insert(schema.spaceReleaseChecks).values(
-      cells.map(({ cell, check }) => ({
-        ...check,
-        id: randomUUID(),
-        cellId: cell.id,
-      })),
-    );
-  }
-
-  async function readyRelease(suffix: string) {
-    const spaceId = randomUUID();
-    const discussionId = randomUUID();
-    const proposalId = randomUUID();
-    const messageId = randomUUID();
-    const initiativeId = randomUUID();
-    const targetId = randomUUID();
-    const releaseId = randomUUID();
-    const stepId = randomUUID();
-    const verificationTargetId = randomUUID();
-    const verificationStepId = randomUUID();
-
-    await db.insert(schema.spaces).values({
-      id: spaceId,
-      slug: `deployment-${suffix}`,
-      name: "Shared deploy",
-      createdByUserId: operator.id,
-    });
-    await db.insert(schema.spaceMembers).values([
-      { spaceId, userId: observer.id, role: "reader" },
-      { spaceId, userId: operator.id, role: "owner" },
-    ]);
-    await db.insert(schema.spaceProjects).values(
-      [projectId, packageProjectId].map((projectId) => ({
-        spaceId,
-        projectId,
-        addedInGeneration: 1,
-      })),
-    );
-    await db.insert(schema.spaceDiscussions).values({
-      id: discussionId,
-      scopeKind: "space",
-      spaceId,
-      title: "Deploy reviewed candidate",
-      createdByUserId: operator.id,
-    });
-    await db.insert(schema.spaceDiscussionMessages).values({
-      id: messageId,
-      discussionId,
-      seq: 1n,
-      role: "assistant",
-      body: "Deploy reviewed candidate",
-      scopeGeneration: 1,
-      contextEpoch: 1,
-    });
-    await db.insert(schema.spaceProposals).values({
-      id: proposalId,
-      spaceId,
-      discussionId,
-      coverageKind: "release_coupled",
-      proposedOwnerUserId: operator.id,
-      status: "confirmed",
-    });
-    await db.insert(schema.spaceProposalRevisions).values({
-      id: randomUUID(),
-      proposalId,
-      revision: 1,
-      scopeGeneration: 1,
-      sourceMessageId: messageId,
-      coverageKind: "release_coupled",
-      title: "Shared deployment",
-      outcomeSummary: "Verify installed platform",
-      criteria: [{ criterionId: "platform", summary: "Installed" }],
-      items: [
-        {
-          itemId: "deploy",
-          projectId,
-          title: "Deliver",
-          summary: "Observe platform",
-        },
-      ],
-      edges: [],
-      visibilityRefs: [],
-      payloadDigest: digest,
-    });
-    await db.insert(schema.spaceInitiatives).values({
-      id: initiativeId,
-      spaceId,
-      keySeq: 1,
-      title: "Shared deployment",
-      outcomeSummary: "Verify installed platform",
-      coverageKind: "release_coupled",
-      originDiscussionId: discussionId,
-      originMessageId: messageId,
-      ownerUserId: operator.id,
-    });
-    await db.insert(schema.spaceAgreementRevisions).values({
-      id: randomUUID(),
-      initiativeId,
-      agreementRevision: 1,
-      proposalId,
-      proposalRevision: 1,
-      coverageKind: "release_coupled",
-      participatingProjectIds: [projectId, packageProjectId],
-      criteria: [{ criterionId: "platform", summary: "Installed" }],
-      confirmedByUserId: operator.id,
-    });
-    const externalTarget = {
-      spaceId,
+  const { readyRelease, observedChecks, seedQualifiedMatrix } =
+    releaseObservationFixture(db, {
       projectId,
-      targetKind: "external_environment" as const,
-      environmentTier: "dev" as const,
-      canonicalTargetRef: "qualification-target",
-      deploymentScopeKey: scopeKey,
-      observerPrincipalId: observer.id,
-    };
-
-    await db.insert(schema.spaceReleaseTargets).values([
-      {
-        ...externalTarget,
-        id: targetId,
-        targetKey: "dev-stand",
-        displayName: "Dev stand",
-      },
-      {
-        ...externalTarget,
-        id: verificationTargetId,
-        targetKey: "dev-verify",
-        displayName: "Dev verification",
-      },
-    ]);
-    const requestedStep = {
-      targetId,
-      stepKind: "external_deploy" as const,
-      expectedRef: candidate,
-      expectedDigest: digest,
-    };
-    const verificationStep = {
-      ...requestedStep,
-      targetId: verificationTargetId,
-      stepKind: "joint_verify" as const,
-    };
-
-    await db.insert(schema.spaceReleaseSets).values({
-      id: releaseId,
-      spaceId,
-      initiativeId,
-      agreementRevision: 1,
-      environmentTier: "dev",
-      contractVersion: "v1",
+      packageProjectId,
+      observer,
+      operator,
       baselineTuple,
       candidateTuple,
-      tupleDigest: digest,
-      selectedOrder: [projectId],
-      requiredChecks: ["native_package_compatibility"],
-      requestedSteps: [requestedStep, verificationStep],
-      status: "qualified",
+      scopeKey,
+      candidate,
+      digest,
     });
-    await seedQualifiedMatrix(releaseId);
-    await db.insert(schema.spaceReleaseSteps).values([
-      {
-        id: stepId,
-        releaseSetId: releaseId,
-        spaceId,
-        projectId,
-        ...requestedStep,
-        stepOrder: 1,
-        status: "ready",
-      },
-      {
-        id: verificationStepId,
-        releaseSetId: releaseId,
-        spaceId,
-        projectId,
-        ...verificationStep,
-        stepOrder: 2,
-        status: "pending",
-      },
-    ]);
-    await db.insert(schema.spaceReleaseStepDependencies).values({
-      releaseSetId: releaseId,
-      stepId: verificationStepId,
-      dependsOnStepId: stepId,
-    });
-
-    return {
-      releaseId,
-      stepId,
-      spaceId,
-      initiativeId,
-      targetId,
-      verificationStepId,
-      agreementRevision: 1,
-    };
-  }
 
   try {
     const first = await readyRelease("first");
@@ -483,9 +253,10 @@ it("IT-CRL-02 IT-CRL-05 IT-CRL-06 IT-CRL-07 IT-CRL-08 IT-CRL-09 IT-CRL-10 IT-EDG
       taskId,
       state: "active",
     });
-    const sampleRun = await seedRun(database.db, {
+    const { runId: sampleRun } = await seedScratchRun(database.db, {
       projectId,
-      runKind: "scratch",
+      createdByUserId: observer.id,
+      visibility: "project",
       status: "Done",
     });
     const artifactId = randomUUID();
@@ -635,14 +406,33 @@ it("IT-CRL-02 IT-CRL-05 IT-CRL-06 IT-CRL-07 IT-CRL-08 IT-CRL-09 IT-CRL-10 IT-EDG
         stepId: winner.stepId,
       }),
     };
-    const observe = (key: string, payload: Record<string, unknown>) =>
+    const observerToken = (ownerUserId: string, boundProject: string | null) =>
+      issueToken(
+        {
+          tokenKind: "user",
+          ownerUserId,
+          projectId: boundProject,
+          name: "observer-" + randomUUID(),
+          scopes: ["spaces:release:observe"],
+        },
+        database.db,
+      );
+    const secondToken = await observerToken(observer.id, projectId);
+    const wrongProject = await observerToken(observer.id, packageProjectId);
+    const wrongPrincipal = await observerToken(operator.id, null);
+    const observe = (
+      key: string,
+      payload: Record<string, unknown>,
+      secret = token.secret,
+    ) =>
       observeRoute(
         new NextRequest(
           `http://localhost/api/v1/ext/spaces/${winner.spaceId}/release-steps/${winner.stepId}/observations`,
           {
             method: "POST",
             headers: {
-              authorization: `Bearer ${token.secret}`,
+              authorization: `Bearer ${secret}`,
+              "X-Maister-MCP-Profile": "personal-assistant",
               "idempotency-key": key,
               "content-type": "application/json",
             },
@@ -674,6 +464,34 @@ it("IT-CRL-02 IT-CRL-05 IT-CRL-06 IT-CRL-07 IT-CRL-08 IT-CRL-09 IT-CRL-10 IT-EDG
     });
     expect(await readConfirmedReleasePin(db, winner)).toBeNull();
 
+    expect(
+      (
+        await observe(
+          "negative-verdict-callback",
+          callback,
+          wrongProject.secret,
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await observe(
+          "negative-verdict-callback",
+          callback,
+          wrongPrincipal.secret,
+        )
+      ).status,
+    ).toBe(403);
+    const independent = await observe(
+      "negative-verdict-callback",
+      { ...callback, verdict: "failed" },
+      secondToken.secret,
+    );
+
+    expect(independent.status).toBe(201);
+    expect((await independent.json()).observationId).not.toBe(
+      negativeProof.observationId,
+    );
     const accepted = await observe("installed-callback", callback);
 
     expect(accepted.status).toBe(201);
@@ -684,6 +502,10 @@ it("IT-CRL-02 IT-CRL-05 IT-CRL-06 IT-CRL-07 IT-CRL-08 IT-CRL-09 IT-CRL-10 IT-EDG
       verdict: "verified",
       replayed: false,
     });
+    expect(
+      (await observe("installed-callback", callback, secondToken.secret))
+        .status,
+    ).toBe(409);
     const replay = await observe("installed-callback", callback);
 
     expect(replay.status).toBe(200);
@@ -777,6 +599,71 @@ it("IT-CRL-02 IT-CRL-05 IT-CRL-06 IT-CRL-07 IT-CRL-08 IT-CRL-09 IT-CRL-10 IT-EDG
       releaseSetId: winner.releaseId,
     });
     expect(ready?.reviewBasisId).not.toBe(pendingBasis);
+    // IT-EXPW-09 IT-EDGE-EXPW-12. A rolled-back expiry must remain eligible for a second worker.
+    const { sweepExpiredReleaseHolds } = await import("../initiative-holds");
+    const holds = async () =>
+      (
+        await database.pool.query(
+          "SELECT reason FROM initiative_hold_transitions WHERE review_basis_id=$1",
+          [ready!.reviewBasisId],
+        )
+      ).rows;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 121000);
+
+    try {
+      expect(await readConfirmedReleasePin(db, winner)).toBeNull();
+      expect(
+        await readSpaceReviewBasis(
+          db,
+          operator,
+          winner.spaceId,
+          winner.initiativeId,
+        ),
+      ).toMatchObject({ eligibleToDecide: false });
+      await expect(
+        db.transaction(async (tx) => {
+          expect(await sweepExpiredReleaseHolds(tx)).toBe(1);
+          throw new Error("interrupted expiry");
+        }),
+      ).rejects.toThrow("interrupted expiry");
+      expect(await holds()).toHaveLength(0);
+      await expect(
+        db.transaction(async (tx) => {
+          // A replacement owns the initiative lock. The concurrent expiry pass skips
+          // that row, then the same transaction sees only the replacement proof.
+          await tx
+            .select()
+            .from(schema.spaceInitiatives)
+            .where(eq(schema.spaceInitiatives.id, winner.initiativeId))
+            .for("update");
+          await tx.insert(schema.spaceReleaseObservations).values(
+            installed!.observations.map(({ proof }) => ({
+              ...proof,
+              id: randomUUID(),
+              idempotencyKey: null,
+              createdAt: new Date(now + 121000),
+              observedAt: new Date(now + 121000),
+            })),
+          );
+          expect(await sweepExpiredReleaseHolds(db)).toBe(0);
+          expect(await sweepExpiredReleaseHolds(tx)).toBe(0);
+          throw new Error("rollback replacement fixture");
+        }),
+      ).rejects.toThrow("rollback replacement fixture");
+      expect(
+        (
+          await Promise.all([
+            sweepExpiredReleaseHolds(db),
+            sweepExpiredReleaseHolds(db),
+          ])
+        ).sort(),
+      ).toEqual([0, 1]);
+      expect(await holds()).toEqual([{ reason: "release_unverified" }]);
+      expect(await sweepExpiredReleaseHolds(db)).toBe(0);
+    } finally {
+      clock.mockRestore();
+    }
     await expect(
       decideSpaceReview(
         db,

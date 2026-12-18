@@ -12,12 +12,13 @@
  * event reaching every reader, and scope matching in BOTH directions.
  */
 
-import { createHmac, randomUUID } from "node:crypto";
-import { createServer, type Server } from "node:http";
-import { type AddressInfo } from "node:net";
+import type { Db } from "@/lib/execution-host/db";
 
+import { readFile } from "node:fs/promises";
+import { createHmac, randomUUID } from "node:crypto";
+
+import { parse } from "yaml";
 import { sql } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
   afterEach,
@@ -28,6 +29,10 @@ import {
   it,
 } from "vitest";
 
+import {
+  startWebhookReceiver,
+  type HttpStub,
+} from "@/test-support/webhook-receiver";
 import { runWebhookDeliveryJob } from "@/lib/scheduler/handlers/webhook-delivery";
 // FIXME(any): drizzle-orm dual peer-dep variants — runtime works, the cast
 // silences the type-only clash (matches delivery.integration.test.ts).
@@ -44,61 +49,12 @@ const SECRET = "whsec_user_scoped_0123456789abcdef";
 const ENV_KEYS = ["WH_TEST_SECRET", "MAISTER_WEBHOOK_ALLOW_HOSTS"] as const;
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: Db;
 let savedEnv: Record<string, string | undefined> = {};
 let stub: HttpStub;
 
-interface CapturedRequest {
-  headers: Record<string, string>;
-  rawBody: string;
-}
-
-interface HttpStub {
-  url: string;
-  requests: CapturedRequest[];
-  setStatus(status: number): void;
-  close(): Promise<void>;
-}
-
-async function startStub(): Promise<HttpStub> {
-  let status = 200;
-  const requests: CapturedRequest[] = [];
-  const server: Server = createServer((req, res) => {
-    req.setEncoding("utf8");
-    let rawBody = "";
-
-    req.on("data", (c: string) => {
-      rawBody += c;
-    });
-    req.on("end", () => {
-      const headers: Record<string, string> = {};
-
-      for (const [k, v] of Object.entries(req.headers)) {
-        headers[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : (v ?? "");
-      }
-      requests.push({ headers, rawBody });
-      res.statusCode = status;
-      res.end("ok");
-    });
-  });
-
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-
-  return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/hook`,
-    requests,
-    setStatus(next) {
-      status = next;
-    },
-    close() {
-      return new Promise<void>((resolve, reject) =>
-        server.close((err) => (err ? reject(err) : resolve())),
-      );
-    },
-  };
-}
-
 interface SeededRun {
+  taskId: string;
   projectId: string;
   projectSlug: string;
   runId: string;
@@ -160,7 +116,7 @@ async function seedRun(): Promise<SeededRun> {
     parentRepoPath: `/tmp/${slug}`,
   });
 
-  return { projectId, projectSlug: slug, runId };
+  return { projectId, projectSlug: slug, runId, taskId };
 }
 
 async function seedUser(): Promise<string> {
@@ -190,10 +146,23 @@ async function seedSubscription(opts: {
     ownerUserId: opts.ownerUserId ?? null,
     name: `sub-${id.slice(0, 8)}`,
     url: stub.url,
-    eventTypes: opts.eventTypes ?? ["*"],
+    eventTypes: opts.ownerUserId
+      ? ["attention.digest"]
+      : (opts.eventTypes ?? ["*"]),
+    purpose: opts.ownerUserId ? "attention" : null,
     signingSecretRef: "env:WH_TEST_SECRET",
     enabled: true,
   });
+
+  if (opts.ownerUserId)
+    await db.insert(schema.notificationSubscriptions).values({
+      id: randomUUID(),
+      ownerUserId: opts.ownerUserId,
+      connectionId: randomUUID(),
+      webhookSubscriptionId: id,
+      transport: "webhook",
+      eventTypes: ["attention.digest"],
+    });
 
   return id;
 }
@@ -261,7 +230,7 @@ beforeEach(async () => {
   process.env.MAISTER_WEBHOOK_ALLOW_HOSTS = "127.0.0.1";
 
   await setWebhooksEnabled(true);
-  stub = await startStub();
+  stub = await startWebhookReceiver();
 });
 
 afterEach(async () => {
@@ -461,6 +430,112 @@ describe("IT-NTF-02 readers of the nullable columns", () => {
     expect((payload as { type: string }).type).toBe("attention.digest");
   });
 
+  it("IT-EDGE-EXSG-03 freezes recipients before fanout and cancels an obsolete delivery without redirecting it", async () => {
+    const { enableWebhookForOwner, deleteNotificationSubscription } =
+      await import("@/lib/notifications/subscriptions");
+    const owner = await seedUser();
+    const create = () =>
+      enableWebhookForOwner(
+        owner,
+        {
+          eventTypes: ["attention.digest"],
+          transport: "webhook",
+          webhook: { url: stub.url, signingSecretRef: "env:WH_TEST_SECRET" },
+        },
+        db,
+      );
+    const first = await create();
+    const event = await emitUserEvent(owner);
+
+    await create();
+    await deleteNotificationSubscription(owner, first.id, db);
+    await runWebhookDeliveryJob({ db });
+    expect(stub.requests).toHaveLength(0);
+    expect(
+      (
+        await db.execute(
+          sql`SELECT subscription_id,state FROM notification_delivery_receipts WHERE event_id=${event}`,
+        )
+      ).rows,
+    ).toEqual([{ subscription_id: first.id, state: "cancelled" }]);
+    await emitUserEvent(owner);
+    await runWebhookDeliveryJob({ db });
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it.each(["retarget", "disable"])(
+    "IT-EDGE-EXSG-03 rejects a stale retry after %s",
+    async (action) => {
+      const owner = await seedUser();
+      const id = await seedSubscription({ ownerUserId: owner });
+
+      stub.setStatus(500);
+      const eventId = await emitUserEvent(owner);
+
+      expect((await runWebhookDeliveryJob({ db })).failed).toBe(1);
+      if (action === "disable")
+        await db.execute(
+          sql`UPDATE webhook_subscriptions SET enabled=false WHERE id=${id}`,
+        );
+      else
+        await db.execute(
+          sql`UPDATE webhook_subscriptions SET url=url||'/changed' WHERE id=${id}`,
+        );
+      await db.execute(
+        sql`UPDATE webhook_deliveries SET next_attempt_at=now() WHERE event_id=${eventId}`,
+      );
+      await runWebhookDeliveryJob({ db });
+      expect(stub.requests).toHaveLength(1);
+      expect(
+        (
+          await db.execute(
+            sql`SELECT state FROM notification_delivery_receipts WHERE event_id=${eventId}`,
+          )
+        ).rows,
+      ).toEqual([{ state: "cancelled" }]);
+      const next = await emitUserEvent(owner);
+
+      await runWebhookDeliveryJob({ db });
+      expect(await deliveriesFor(next)).toHaveLength(0);
+      expect(stub.requests).toHaveLength(1);
+    },
+  );
+
+  it("IT-EDGE-EXSG-03 retains the original outcome after disconnect during a dispatched send", async () => {
+    const { deleteNotificationSubscription } =
+      await import("@/lib/notifications/subscriptions");
+    const owner = await seedUser();
+
+    await seedSubscription({ ownerUserId: owner });
+    const eventId = await emitUserEvent(owner);
+    const gate = stub.holdResponse();
+    const job = runWebhookDeliveryJob({ db });
+    const receipt = async () =>
+      (
+        await db.execute(
+          sql`SELECT subscription_id,state FROM notification_delivery_receipts WHERE event_id=${eventId}`,
+        )
+      ).rows[0];
+
+    try {
+      await Promise.race([gate.received, job]);
+      const dispatch = await receipt();
+
+      expect(dispatch.state).toBe("unknown");
+      await deleteNotificationSubscription(
+        owner,
+        String(dispatch.subscription_id),
+        db,
+      );
+      expect(await receipt()).toEqual(dispatch);
+    } finally {
+      gate.release();
+    }
+    await job;
+    expect((await receipt()).state).toBe("sent");
+    expect(stub.requests).toHaveLength(1);
+  });
+
   it("the drain pass signs and sends it like any other delivery", async () => {
     const owner = await seedUser();
 
@@ -599,4 +674,241 @@ describe("IT-NTF-03 scope matching through the engine", () => {
 
     expect(rows.map((r) => r.subscription_id)).toEqual([projectSub]);
   });
+});
+
+it("IT-EXSG-04 signs only eligible references, even beside wildcard targets and late subscribers", async () => {
+  const { issueUserAccessToken } = await import("@/lib/tokens/issue");
+  const { insertPersonalTarget } =
+    await import("@/lib/notifications/subscriptions");
+  const owner = await seedUser();
+  const { projectId, taskId } = await seedRun();
+
+  await db
+    .insert(fullSchema.projectMembers)
+    .values({ projectId, userId: owner, role: "viewer" });
+  const issuer = await issueUserAccessToken(
+    {
+      ownerUserId: owner,
+      name: "test",
+      scopes: [
+        "notifications:subscriptions",
+        "notifications:events",
+        "tasks:read",
+      ],
+    },
+    db,
+  );
+  const create = (key: string) =>
+    insertPersonalTarget(db, owner, {
+      purpose: "reference",
+      enabled: true,
+      issuerTokenId: issuer.tokenId,
+      webhook: { url: stub.url, signingSecretRef: "env:" + key },
+      eventTypes: [],
+      filters: {
+        events: ["task.changed", "comment.created"],
+        projectIds: [projectId],
+      },
+    });
+  const first = await create("WH_TEST_SECRET");
+
+  await create("WH_MISSING_TEST_SECRET");
+  await seedSubscription({ projectId });
+  await seedSubscription({});
+  await db.insert(fullSchema.webhookSubscriptions).values({
+    id: randomUUID(),
+    ownerUserId: owner,
+    name: "assignment",
+    eventTypes: ["*"],
+    url: stub.url,
+    signingSecretRef: "env:WH_TEST_SECRET",
+  });
+  const emit = () =>
+    db.execute(
+      sql`UPDATE tasks SET prompt='secret question with answer and attachments',revision=revision+1 WHERE id=${taskId}`,
+    );
+
+  await emit();
+  await create("WH_TEST_SECRET");
+  const summary = await runWebhookDeliveryJob({ db });
+
+  expect(summary.delivered).toBe(1);
+  expect(summary.failed).toBe(1);
+  expect(stub.requests).toHaveLength(1);
+  const { headers, rawBody } = stub.requests[0];
+  const pointer = JSON.parse(rawBody);
+
+  expect(pointer).toEqual({
+    apiVersion: 1,
+    id: expect.any(String),
+    type: "task.changed",
+    occurredAt: expect.any(String),
+    reference: expect.any(String),
+  });
+  expect(rawBody).not.toMatch(/secret|question|answer|attachment/u);
+  expect(rawBody).not.toContain(projectId);
+  expect(pointer.id).toEqual(headers["x-maister-event-id"]);
+  const [timestamp, signature] = headers["x-maister-signature"].split(",");
+  const delivery = headers["x-maister-delivery-id"];
+
+  expect(signature).toBe(
+    "v1=" +
+      createHmac("sha256", SECRET)
+        .update(timestamp.slice(2) + "." + delivery + "." + rawBody)
+        .digest("hex"),
+  );
+  expect(
+    (
+      await db.execute(
+        sql`SELECT subscription_id FROM notification_delivery_receipts WHERE delivery_id=${delivery}`,
+      )
+    ).rows,
+  ).toEqual([{ subscription_id: first.id }]);
+  stub.setStatus(500);
+  await emit();
+  await runWebhookDeliveryJob({ db });
+  expect(stub.requests).toHaveLength(3);
+  await db.execute(
+    sql`UPDATE webhook_deliveries SET next_attempt_at=CASE WHEN id IN (
+      SELECT delivery_id FROM notification_delivery_receipts
+      WHERE subscription_id=${first.id} AND state='queued'
+    ) THEN now()-interval '1 second' ELSE now()+interval '5 minutes' END
+    WHERE status='pending'`,
+  );
+  const hold = await testDatabase.pool.connect();
+
+  await hold.query("BEGIN");
+  const locked = await hold.query<{ blocker: number }>(
+    "SELECT pg_backend_pid() AS blocker FROM notification_delivery_receipts WHERE owner_user_id=$1 AND subscription_id=$2 AND state='queued' FOR UPDATE",
+    [owner, first.id],
+  );
+  const retrying = runWebhookDeliveryJob({ db });
+
+  try {
+    expect(locked.rowCount).toBe(1);
+    await expect
+      .poll(
+        async () =>
+          Number(
+            (
+              await testDatabase.pool.query(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%SELECT r.delivery_id FROM webhook_subscriptions%'",
+                [locked.rows[0].blocker],
+              )
+            ).rows[0].count,
+          ),
+        { timeout: 5000 },
+      )
+      .toBeGreaterThanOrEqual(1);
+    await db.execute(
+      sql`DELETE FROM project_members WHERE project_id=${projectId} AND user_id=${owner}`,
+    );
+  } finally {
+    await hold.query("ROLLBACK");
+    hold.release();
+    await retrying;
+  }
+  expect(stub.requests).toHaveLength(3);
+  await emit();
+  expect((await runWebhookDeliveryJob({ db })).delivered).toBe(0);
+});
+
+it("IT-EXSG-04 keeps both wire families in the webhook taxonomy", async () => {
+  const { WEBHOOK_EVENT_TYPES } = await import("@/lib/webhooks/taxonomy");
+  const contract = parse(
+    await readFile("../docs/api/async/outbound-webhooks.asyncapi.yaml", "utf8"),
+  );
+
+  expect(new Set(contract.components.schemas.WebhookEventType.enum)).toEqual(
+    new Set(WEBHOOK_EVENT_TYPES),
+  );
+  expect(WEBHOOK_EVENT_TYPES).toContain("initiative.hold_changed");
+});
+
+it("IT-EXSG-04 waits for the private Scratch owner and the personal API answer receipt", async () => {
+  const { issueUserAccessToken } = await import("@/lib/tokens/issue");
+  const { insertPersonalTarget } =
+    await import("@/lib/notifications/subscriptions");
+  const { projectId, runId } = await seedRun();
+  const owner = await seedUser(),
+    peer = await seedUser();
+
+  async function register(userId: string) {
+    await db
+      .insert(fullSchema.projectMembers)
+      .values({ projectId, userId, role: "member" });
+    const { tokenId } = await issueUserAccessToken(
+      {
+        ownerUserId: userId,
+        name: "events",
+        scopes: [
+          "notifications:subscriptions",
+          "notifications:events",
+          "hitl:read",
+          "runs:read",
+        ],
+      },
+      db,
+    );
+
+    await insertPersonalTarget(db, userId, {
+      purpose: "reference",
+      enabled: true,
+      issuerTokenId: tokenId,
+      webhook: { url: stub.url, signingSecretRef: "env:WH_TEST_SECRET" },
+      eventTypes: [],
+      filters: {
+        events: ["hitl.delivery_changed", "launch.changed"],
+        projectIds: [projectId],
+      },
+    });
+
+    return tokenId;
+  }
+  const issuer = await register(owner);
+
+  await register(peer);
+  const question = randomUUID(),
+    scratch = randomUUID();
+
+  await db.transaction(async (tx) => {
+    await tx.insert(fullSchema.runs).values({
+      id: scratch,
+      runKind: "scratch",
+      projectId,
+      flowVersion: "scratch",
+      status: "Running",
+      createdByUserId: owner,
+    });
+    await tx.insert(fullSchema.scratchRuns).values({
+      runId: scratch,
+      projectId,
+      initialPrompt: "private input",
+      baseBranch: "main",
+      baseCommit: "abc1234",
+      dialogStatus: "WaitingForUser",
+      createdByUserId: owner,
+      visibility: "private",
+    });
+    await tx.insert(fullSchema.hitlRequests).values({
+      id: question,
+      runId,
+      kind: "form",
+      stepId: "task",
+      prompt: "private question",
+    });
+    await tx.execute(
+      sql`UPDATE hitl_requests SET responded_at=now(),response='{"secret":true}' WHERE id=${question}`,
+    );
+    await tx.execute(sql`INSERT INTO hitl_api_answer_receipts(hitl_request_id,token_id,owner_user_id,credential_class,accepted_at,answer_digest)
+      VALUES(${question},${issuer},${owner},'P',now(),repeat('a',64))`);
+  });
+  const results =
+    await db.execute(sql`SELECT owner_user_id,event_type FROM notification_delivery_receipts
+    WHERE owner_user_id IN (${owner},${peer}) ORDER BY event_type`);
+
+  expect(results.rows).toEqual([
+    { owner_user_id: owner, event_type: "hitl.delivery_changed" },
+    { owner_user_id: owner, event_type: "launch.changed" },
+  ]);
 });

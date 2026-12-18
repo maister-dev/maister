@@ -93,6 +93,11 @@ beforeAll(async () => {
     maisterYamlPath: `/tmp/${SLUG}/maister.yaml`,
     taskKey: "EXT",
   });
+  await db.insert(schema.projectMembers).values({
+    projectId: fx.projectId,
+    userId: fx.ownerId,
+    role: "member",
+  });
   // ADR-112 (D9): a verdict flow must be launchable NOW (enablement + trust) —
   // a verdict on a non-launchable flow is refused at triage time (no silent
   // stall). Seed this fixture flow launchable so the verdict-success cases hold.

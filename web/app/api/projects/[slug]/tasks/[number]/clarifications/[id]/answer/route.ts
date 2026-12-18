@@ -53,7 +53,7 @@ export async function POST(
       additionalNote,
     });
 
-    return NextResponse.json(receipt);
+    return NextResponse.json({ clarificationId: receipt.clarificationId, status: receipt.status });
   } catch (err) {
     if (err instanceof z.ZodError) {
       return NextResponse.json(

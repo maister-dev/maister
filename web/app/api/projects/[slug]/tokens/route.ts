@@ -5,6 +5,10 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import {
+  issuanceFormat,
+  publicTokenGrants,
+} from "@/lib/tokens/public-issuance";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
@@ -21,11 +25,12 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-const postBodySchema = z.object({
-  name: z.string().min(1),
+const postBodySchema = z.strictObject({
+  name: z.string().trim().min(1).max(120),
   kind: z.enum(["project", "user"]).optional(),
-  scopes: z.array(z.enum(TOKEN_SCOPE_VALUES)).min(1).optional(),
-  expiresAt: z.string().datetime().optional(),
+  scopes: z.array(z.enum(TOKEN_SCOPE_VALUES)).optional(),
+  broadConsent: z.boolean().optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
 });
 
 function httpStatusForCode(code: string): number {
@@ -84,10 +89,13 @@ export async function POST(
 
   try {
     const user = await requireActiveSession();
+    const format = issuanceFormat(req);
     let body: z.infer<typeof postBodySchema>;
 
     try {
       body = postBodySchema.parse(await req.json());
+      if (format === "assistant" && !body.kind)
+        throw new MaisterError("CONFIG", "Assistant token kind required");
     } catch (err) {
       return errorResponse(
         new MaisterError(
@@ -118,7 +126,7 @@ export async function POST(
       name: body.name,
       tokenKind: body.kind ?? "project",
       ownerUserId: body.kind === "user" ? user.id : null,
-      scopes: body.scopes,
+      scopes: publicTokenGrants(body.kind === "user" ? "U" : "S", format, body),
       createdByUserId: user.id,
       expiresAt,
     });

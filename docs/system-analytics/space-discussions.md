@@ -50,6 +50,8 @@ stateDiagram-v2
 
 ## Process flows
 
+[Personal token access](external-personal-workspaces.md#scoped-product-discussions) reuses the native conversation, bind preview, turn and stream owners. It projects only authorized text and token-bound event pointers.
+
 Binding a private `unbound` discussion previews the exact transferable message set and newly admitted audience before committing under the discussion row lock (`A02`, `E03`).
 
 ```mermaid

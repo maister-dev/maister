@@ -352,11 +352,13 @@ export async function recoverAddressedScratchStop(db: Db): Promise<void> {
   );
   if (readyRows.length === 0) return;
 
-  const { stopScratchWorkbench } = await import("@/lib/scratch-runs/service");
+  const { stopCommittedAddressedScratchStop } = await import(
+    "@/lib/scratch-runs/service"
+  );
 
   for (const ready of readyRows) {
     try {
-      await stopScratchWorkbench(ready.runId, {
+      await stopCommittedAddressedScratchStop(ready.runId, {
         db,
         requestedBy: ready.userId ?? undefined,
         settleTimeoutMs: 5_000,
@@ -750,8 +752,8 @@ async function stopActiveScratchSlot(
     throw unavailableScratchRun();
   }
 
-  const { stopScratchWorkbench } = await import("@/lib/scratch-runs/service");
-  const res = await stopScratchWorkbench(runId, { db, requestedBy: internalGate.requestedBy });
+  const { stopScratchSlotAsAdmin } = await import("@/lib/scratch-runs/service");
+  const res = await stopScratchSlotAsAdmin(runId, db, internalGate.requestedBy);
 
   if (!res.stopped) throw stopSlotConflict(res.runStatus);
   if (res.runStatus !== "Review" && res.runStatus !== "Abandoned")

@@ -39,6 +39,7 @@ import {
   executionAssignments,
   executionCommands,
   gateResults,
+  hitlRequests,
   nodeAttempts,
   runs,
 } from "@/lib/db/schema";
@@ -122,12 +123,45 @@ export function startFlowContinuationWorker(input: {
             .where(
               and(
                 eq(runs.runKind, "flow"),
+                // Keep the partial index predicate visible above all recovery
+                // branches, including queued HITL delivery after a lost wake.
+                inArray(runs.status, [
+                  "Running",
+                  "NeedsInput",
+                  "NeedsInputIdle",
+                  "WaitingOnChildren",
+                ]),
                 cursor ? gt(runs.id, cursor) : undefined,
                 or(
                   isNull(runs.flowDriverToken),
                   lte(runs.flowDriverLeaseExpiresAt, sql`clock_timestamp()`),
                 ),
                 or(
+                  // Delivery committed before the Web process could wake the Flow.
+                  // Only the current waiting attempt can consume its own input.
+                  and(
+                    inArray(runs.status, ["NeedsInput", "Running"]),
+                    eq(executionAssignments.state, "active"),
+                    exists(tx.select({ id: hitlRequests.id }).from(hitlRequests)
+                      .innerJoin(nodeAttempts, and(
+                        eq(nodeAttempts.runId, hitlRequests.runId),
+                        eq(nodeAttempts.nodeId, hitlRequests.stepId),
+                      )).where(and(
+                        eq(hitlRequests.runId, runs.id), eq(hitlRequests.stepId, runs.currentStepId),
+                        eq(hitlRequests.continuationOutcome, "queued"),
+                        inArray(hitlRequests.kind, ["form", "human"]),
+                        isNotNull(hitlRequests.acceptedId), isNotNull(hitlRequests.respondedAt),
+                        isNull(hitlRequests.supersededAt), isNull(hitlRequests.flowNodeAttemptId),
+                        eq(nodeAttempts.status, "NeedsInput"),
+                        lte(nodeAttempts.startedAt, hitlRequests.createdAt),
+                        sql`NOT EXISTS (SELECT 1 FROM node_attempts n
+                          WHERE n.run_id=${nodeAttempts.runId} AND n.node_id=${nodeAttempts.nodeId}
+                            AND n.attempt>${nodeAttempts.attempt})`,
+                        sql`NOT EXISTS (SELECT 1 FROM hitl_requests h
+                          WHERE h.run_id=${hitlRequests.runId} AND h.step_id=${hitlRequests.stepId}
+                            AND h.created_at>${hitlRequests.createdAt})`,
+                      ))),
+                  ),
                   and(
                     or(
                       and(

@@ -411,6 +411,9 @@ export async function authorizeAgentPermissionResume(
       .update(hitlRequests)
       .set({
         response: { ...response, _agentResume: grant },
+        ...(item.pause?.kind === "agent_question" && item.hitl.acceptedId
+          ? { continuationOutcome: "continued" as const }
+          : {}),
         ...(item.kind === "result" || item.input
           ? { respondedAt: new Date() }
           : {}),

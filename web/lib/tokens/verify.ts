@@ -52,7 +52,27 @@ export class TokenAuthError extends Error {
   }
 }
 
+export type PublicCredential = "P" | "U" | "S";
+
+export function classifyPublicCredential(
+  row: typeof schemaModule.projectTokens.$inferSelect,
+): PublicCredential | undefined {
+  // Require SQL NULL for every binding. A partial projection proves nothing.
+  if (row.origin_kind !== null || row.bound_run_id !== null || row.agent_id !== null ||
+      row.knowledge_node_attempt_id !== null || row.company_id !== null ||
+      row.company_run_id !== null || row.installation_run_id !== null ||
+      row.librarian_turn_id !== null || row.space_discussion_turn_id !== null ||
+      !row.name || /^(agent|orchestrator)-run:/.test(row.name)) return undefined;
+  if (row.token_kind === "user" && row.owner_user_id) {
+    if (row.project_id === null) return "P";
+    if (row.project_id) return "U";
+  }
+  if (row.token_kind === "project" && row.project_id && row.owner_user_id === null) return "S";
+  return undefined;
+}
+
 export type TokenActor = {
+  publicCredential?: PublicCredential;
   tokenId: string;
   projectId: string | null;
   companyId?: string;
@@ -508,6 +528,7 @@ export async function verifyToken(
   }
 
   return {
+    publicCredential: classifyPublicCredential(row),
     tokenId: row.id,
     projectId: row.project_id ?? null,
     ...(companyId === null ? {} : { companyId }),

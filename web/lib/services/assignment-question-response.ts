@@ -61,6 +61,7 @@ import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { authorizePersonalHumanAnswerSource, assertPersonalHumanAnswerAllowed, lockPersonalHumanAnswer } from "@/lib/services/human-hitl-authority";
 import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
 import { claimStructuredAskMedia } from "@/lib/services/hitl-media-claim";
+import { acceptedAnswer } from "./hitl-answer-receipt";
 import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
 
 const log = pino({
@@ -437,6 +438,7 @@ async function persistAssignmentQuestionAnswer(
           response: input.response,
           additionalNote: input.additionalNote ?? null,
           answerAttribution,
+          ...acceptedAnswer(new Date(answer.acceptedAt)),
           respondedAt: new Date(answer.acceptedAt),
           specialistAnswerInputRevision: inputRevision,
           specialistAnswer: answer,

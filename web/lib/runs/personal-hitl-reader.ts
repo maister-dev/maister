@@ -13,6 +13,7 @@ export function personalHitlReader(
   actor: TokenActor,
 ): actor is TokenActor & { ownerUserId: string } {
   return (
+    actor.publicCredential === "P" &&
     actor.tokenKind === "user" &&
     actor.projectId === null &&
     actor.boundRunId === null &&

@@ -21,6 +21,7 @@ import {
   httpStatusForExtCode,
   recordRequiredTokenAudit,
 } from "@/lib/tokens/ext-handler";
+import { replayTaskSelection } from "@/lib/librarian/task-selection";
 import { actorUserIdForToken } from "@/lib/tokens/verify";
 
 const ENDPOINT = "POST /api/v1/ext/librarian/cards";
@@ -40,8 +41,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       idempotency: {
         kind: "card_propose",
         target: { route: "/api/v1/ext/librarian/cards" },
-        parseBody: async (request) =>
-          librarianCardProposalSchema.parse(await readVaultJson(request)),
+        parseBody: async (request, turnId) => {
+          const proposal = librarianCardProposalSchema.parse(
+            await readVaultJson(request),
+          );
+
+          return proposal.action === "task_files"
+            ? { proposal, turnId }
+            : proposal;
+        },
+        projectReplay: async (body, tokenId, operationId, original) =>
+          body && typeof body === "object" && "turnId" in body
+            ? replayTaskSelection(db, tokenId, operationId)
+            : original,
       },
       db,
     },
@@ -96,8 +108,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
             turnId: ctx.actor.librarianTurnId,
             tokenId: ctx.actor.tokenId,
             proposal,
-            recordCreated: async (tx, cardId) => {
-              const receipt = { cardId, status: "pending" };
+            operationId: ctx.operationId,
+            recordCreated: async (tx, cardId, selection) => {
+              const receipt = {
+                cardId,
+                status: selection ? "selected" : "pending",
+                selection,
+              };
 
               await recordRequiredTokenAudit(
                 {
@@ -124,7 +141,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         );
 
         return NextResponse.json(
-          { cardId: result.cardId, status: "pending" },
+          {
+            cardId: result.cardId,
+            status: result.selection ? "selected" : "pending",
+            selection: result.selection,
+          },
           { status: 201 },
         );
       } catch (err) {

@@ -21,6 +21,10 @@ import {
   runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
 import * as schema from "@/lib/db/schema";
+import {
+  assertScratchRunVisibleForActor,
+  isRunUnavailableError,
+} from "@/lib/scratch-runs/visibility";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 
 const log = pino({
@@ -424,10 +428,33 @@ export async function hasProjectActionInTx(
   return member !== undefined;
 }
 
+async function visibleSourceRun(
+  tx: SpaceDb,
+  runId: string,
+  userId: string,
+  tokenId?: string,
+) {
+  try {
+    await assertScratchRunVisibleForActor(tx, runId, userId);
+    if (tokenId) {
+      const protectedSource = await tx.execute(
+        sql`SELECT 1 FROM scratch_runs WHERE run_id=${runId} AND personal_memory_protected_at IS NOT NULL`,
+      );
+
+      if (protectedSource.rows.length) return false;
+    }
+
+    return true;
+  } catch (error) {
+    if (isRunUnavailableError(error)) return false;
+    throw error;
+  }
+}
 export async function evaluateSpaceReferenceAccess(
   tx: SpaceDb,
   viewer: Pick<SessionUser, "id" | "role">,
   ref: SpaceReferenceAccessInput,
+  tokenId?: string,
 ): Promise<boolean> {
   if (ref.refKind === "external") {
     return ref.projectId === null && isSpaceExternalReferenceUrl(ref.targetId);
@@ -485,10 +512,14 @@ export async function evaluateSpaceReferenceAccess(
 
     if (!canRead) return false;
 
+    if (!(await visibleSourceRun(tx, runRow.id, viewer.id, tokenId)))
+      return false;
     if (runRow.governed) {
       const readable = await readableKnowledgeRunIds(
         tx as unknown as SqlDatabase,
-        { kind: "user", userId: viewer.id },
+        tokenId
+          ? { kind: "token", tokenId }
+          : { kind: "user", userId: viewer.id },
         [runRow.id],
       );
 
@@ -535,10 +566,14 @@ export async function evaluateSpaceReferenceAccess(
 
     if (!canRead) return false;
 
+    if (!(await visibleSourceRun(tx, artRow.runId, viewer.id, tokenId)))
+      return false;
     if (artRow.governed) {
       const readable = await readableKnowledgeRunIds(
         tx as unknown as SqlDatabase,
-        { kind: "user", userId: viewer.id },
+        tokenId
+          ? { kind: "token", tokenId }
+          : { kind: "user", userId: viewer.id },
         [artRow.runId],
       );
 
@@ -557,7 +592,9 @@ export async function evaluateSpaceReferenceAccess(
 
   try {
     const kTx = tx as unknown as KnowledgeTransaction;
-    const principal = { kind: "user" as const, userId: viewer.id };
+    const principal = tokenId
+      ? { kind: "token" as const, tokenId }
+      : { kind: "user" as const, userId: viewer.id };
 
     if (ref.targetRevision !== null) {
       const rec = await authorizeKnowledgeRecordRead(

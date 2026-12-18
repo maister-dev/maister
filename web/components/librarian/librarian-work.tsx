@@ -115,6 +115,36 @@ function Card({
         <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-canvas p-2 text-xs">
           {card.effectPreview}
         </pre>
+      ) : card.action === "task_files" && card.files ? (
+        <div className="mt-2 space-y-1 break-words text-xs">
+          <p>
+            {t("cardFileAudience", {
+              project: card.target.slug,
+              count: Number(card.target.audience),
+            })}
+          </p>
+          <pre className="max-h-40 overflow-auto whitespace-pre-wrap">
+            {card.target.key
+              ? t("cardFileTask", {
+                  task: card.target.key,
+                  revision: Number(
+                    (card.payload.destination as { expectedRevision: number })
+                      .expectedRevision,
+                  ),
+                }) + "\n"
+              : null}
+            {card.proposedPrompt}
+          </pre>
+          <ol>
+            {card.files.map((file, index) => (
+              <li key={index}>
+                <bdi>{file.name}</bdi> · {file.mediaType} ·{" "}
+                {t("cardFileBytes", { size: file.sizeBytes })}
+              </li>
+            ))}
+          </ol>
+          <p role="status">{t("cardFilePrivate")}</p>
+        </div>
       ) : card.action === "statement_accept" ? (
         <StatementDiff card={card} />
       ) : card.action === "memory_suggest" ? (

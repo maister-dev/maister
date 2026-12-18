@@ -5,7 +5,10 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { hashPassword } from "@/lib/password";
-import { seedProject, seedRun } from "@/test-support/execution-host-seed";
+import {
+  seedProject,
+  seedScratchRun,
+} from "@/test-support/execution-host-seed";
 import {
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb as BrainTestDb,
@@ -662,9 +665,10 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
     const projectId = await seedProject(database.db, { slug: "ref-proj" });
 
     await addProjectMember(projectId, owner.id, "owner");
-    const runId = await seedRun(database.db, {
+    const { runId } = await seedScratchRun(database.db, {
       projectId,
-      runKind: "scratch",
+      createdByUserId: owner.id,
+      visibility: "project",
       status: "Done",
     });
 

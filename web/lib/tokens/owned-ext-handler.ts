@@ -6,6 +6,7 @@ import { NextResponse } from "next/server";
 
 import {
   authenticateExtRequest,
+  refusePublicProjectAction,
   recordRequiredTokenAudit,
 } from "./ext-handler";
 import { tokenAuditIdentity, bumpTokenLastUsed } from "./audit";
@@ -17,6 +18,7 @@ import { MaisterError } from "@/lib/errors";
 /** Ownership is resolved by the domain service; this context never fabricates a project identity. */
 export type OwnedExtCtx = Readonly<{ actor: TokenActor }>;
 export type OwnedExtOptions = Readonly<{
+  publicCredentials?: readonly NonNullable<TokenActor["publicCredential"]>[];
   scopeLabel: string;
   resolveScopeLabel?: (context: OwnedExtCtx) => Promise<string>;
   endpoint: string;
@@ -74,6 +76,12 @@ export async function handleOwnedExt(
       );
     if (options.resolveScopeLabel)
       scopeLabel = await options.resolveScopeLabel({ actor });
+    if (actor.projectId && (options.publicCredentials || request.headers.has("x-maister-mcp-profile"))) {
+      const denied = await refusePublicProjectAction(
+        actor, actor.projectId, { ...options, scopeLabel }, db,
+      );
+      if (denied) return denied;
+    }
     if (!tokenHasScope(actor.scopes, scopeLabel))
       throw new MaisterError(
         "UNAUTHORIZED",

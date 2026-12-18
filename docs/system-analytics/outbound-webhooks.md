@@ -24,6 +24,12 @@ D2 uses the existing run.failed webhook event. Public data stays exactly
 errorCode=CONFIG; internal reason/source fields are not added to the AsyncAPI
 envelope. One outbox record is inserted per migration CAS winner.
 
+## Personal delivery
+
+[Personal connections](external-signals-and-subscriptions.md#destination-review) use explicit eligible recipients captured with the outbox event. The drainer checks each paired intent and its destination revision immediately before dispatch. An unfinished dispatch stays unknown even after lease expiry. Only a known retryable outcome can reenter the queue. A new connection receives future events only.
+
+For [signed references](external-signals-and-subscriptions.md#signed-references), only the paired grant can redeem the pointer. The raw HTTP body excludes the project, Run and data blocks. A replay has an independent delivery ID and preserves event identity for consumer deduplication.
+
 ## Domain entities
 
 - **`webhook_subscriptions`** (Implemented) — one registered endpoint: `{ id,

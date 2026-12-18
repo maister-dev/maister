@@ -223,6 +223,12 @@ Behaviour: [`../../system-analytics/librarian-surface.md`](../../system-analytic
 (memory, reset, clear history). Routes:
 [`../../api/web.openapi.yaml`](../../api/web.openapi.yaml).
 
+### External assistant handoff (Designed)
+
+**Implemented selection.** The card shows file details and project audience. A selected card acknowledges the choice. Publication is on hold pending the shared project attachment service.
+
+**Include selected files in task** / **Добавить выбранные файлы в задачу**. Show the destination project, task revision, intended audience and validated selections from this turn. Show name, media type and size. An unambiguous explicit copy instruction counts as consent. Ask for clarification if ambiguous and require fresh consent after a change. On source loss, hold publication and keep the draft. A retained project copy survives private conversation cleanup. The dialog remains private. Use the native keyboard-accessible control, announce the outcome and return focus to the triggering element when dismissed.
+
 ## i18n
 
 `librarian` namespace in `web/messages/{en,ru}.json`, every key with distinct EN

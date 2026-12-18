@@ -8,7 +8,11 @@ import {
   agentsErrorResponse,
   projectAgentSummary,
 } from "@/lib/agents/admin-shared";
-import { attachAgent, getProjectAgentsView } from "@/lib/agents/project-links";
+import {
+  bindingReviewSchema,
+  readBindingImpact,
+} from "@/lib/agents/binding-review";
+import { attachAgent, reviewedProjectAgents } from "@/lib/agents/project-links";
 import {
   requireActiveSession,
   requireProjectAction,
@@ -29,6 +33,7 @@ const postBodySchema = z
       .min(1)
       .max(192)
       .regex(/^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$/),
+    review: bindingReviewSchema,
     enabled: z.boolean().optional(),
     runnerOverrideId: z.string().min(1).max(128).nullable().optional(),
   })
@@ -62,14 +67,18 @@ export async function GET(
     await requireProjectRole(project.id, "member");
     await requireProjectAction(project.id, "readRepoFiles");
 
-    const view = await getProjectAgentsView(project.id);
+    const view = await reviewedProjectAgents(project.id);
 
     return NextResponse.json({
       attached: view.attached.map((row) => ({
         ...row,
+        review: view.reviews.get(String(row.agent.id))?.guard,
         agent: projectAgentSummary(row.agent),
       })),
-      available: view.available.map(projectAgentSummary),
+      available: view.available.map((row) => ({
+        ...projectAgentSummary(row),
+        review: view.reviews.get(String(row.id))?.guard,
+      })),
     });
   } catch (err) {
     return agentsErrorResponse(err);
@@ -98,14 +107,22 @@ export async function POST(
       );
     }
 
-    const { linkId } = await attachAgent({
-      projectId: project.id,
-      agentId: parsed.data.agentId,
-      enabled: parsed.data.enabled,
-      runnerOverrideId: parsed.data.runnerOverrideId ?? null,
+    const target = { projectId: project.id, agentId: parsed.data.agentId };
+    const result = await getDb().transaction(async (tx) => {
+      const { linkId } = await attachAgent(
+        {
+          ...target,
+          review: parsed.data.review,
+          enabled: parsed.data.enabled,
+          runnerOverrideId: parsed.data.runnerOverrideId,
+        },
+        tx,
+      );
+
+      return { linkId, review: (await readBindingImpact(tx, target)).guard };
     });
 
-    return NextResponse.json({ ok: true, linkId }, { status: 201 });
+    return NextResponse.json({ ok: true, ...result }, { status: 201 });
   } catch (err) {
     if (err instanceof SyntaxError) {
       return agentsErrorResponse(

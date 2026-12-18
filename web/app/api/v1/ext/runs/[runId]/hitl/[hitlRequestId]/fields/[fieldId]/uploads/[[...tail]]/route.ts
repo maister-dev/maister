@@ -11,7 +11,7 @@ type Params = { params: Promise<{ runId: string; hitlRequestId: string; fieldId:
 async function upload(request: Request, { params }: Params): Promise<Response> {
   const { runId, hitlRequestId, fieldId, tail = [] } = await params;
   const db = getDb();
-  return handleOwnedExt(request, { endpoint, method: request.method, scopeLabel: PERSONAL_ANSWER_UPLOAD_SCOPE },
+  return handleOwnedExt(request, { endpoint, method: request.method, scopeLabel: PERSONAL_ANSWER_UPLOAD_SCOPE, publicCredentials: ["P"] },
     ({ actor }) => serveAuthorizedQuestionUpload(db, request, tail, async () => ({
       runId, requestId: hitlRequestId, fieldId, personalTokenId: actor.tokenId,
       userId: await db.transaction((tx) => lockPersonalMediaGrant(tx, actor.tokenId, PERSONAL_ANSWER_UPLOAD_SCOPE)),

@@ -3,9 +3,13 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 
+import { readableKnowledgeRunIds, runDisclosureGovernedSql } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
-import { librarianTurns, taskClarifications, tasks } from "@/lib/db/schema";
+import { hitlRequests, librarianTurns, runs, taskClarifications, tasks } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { projectStoredStructuredAskDisplay } from "@/lib/hitl-answer-view";
+import { structuredAskDeclaration } from "@/lib/structured-ask";
+import { tokenHasScope } from "@/lib/tokens/scopes";
 import {
   clarificationRequestSchema,
   requestClarification,
@@ -57,6 +61,9 @@ export async function GET(
           originKind: taskClarifications.originKind,
           question: taskClarifications.question,
           answer: taskClarifications.answer,
+          sourceId: runs.id,
+          governed: runDisclosureGovernedSql(runs),
+          storedSchema: hitlRequests.schema,
           reason: taskClarifications.reason,
           answerFormat: taskClarifications.answerFormat,
           requesterUserId: taskClarifications.requesterUserId,
@@ -68,10 +75,31 @@ export async function GET(
           createdAt: taskClarifications.createdAt,
         })
         .from(taskClarifications)
+        .leftJoin(hitlRequests, and(
+          eq(hitlRequests.id, taskClarifications.sourceHitlRequestId),
+          eq(hitlRequests.runId, taskClarifications.originRunId),
+          eq(hitlRequests.taskId, taskId),
+        ))
+        .leftJoin(runs, and(eq(runs.id, hitlRequests.runId), eq(runs.projectId, ctx.projectId)))
         .where(eq(taskClarifications.taskId, taskId))
         .orderBy(taskClarifications.seq);
 
-      return NextResponse.json({ items: rows });
+      const protectedIds = rows.flatMap(({ governed, sourceId }) => governed && sourceId ? [sourceId] : []);
+      const allowed = tokenHasScope(ctx.actor.scopes, "knowledge:read")
+        ? await readableKnowledgeRunIds(db, { kind: "token", tokenId: ctx.actor.tokenId }, protectedIds)
+        : new Set<string>();
+      const items = rows.flatMap(({ storedSchema, sourceId, governed, ...item }) => {
+        if (item.originKind === "user") return [item];
+        if (!sourceId || (governed && !allowed.has(sourceId))) return [];
+        const tagged = structuredAskDeclaration(storedSchema) !== undefined;
+        const hasAnswers = item.answer !== null && typeof item.answer === "object" && "answers" in item.answer;
+        const answer = tagged || hasAnswers
+          ? projectStoredStructuredAskDisplay(storedSchema, item.answer) ?? null
+          : storedSchema ? item.answer : null;
+        return [{ ...item, answer }];
+      });
+
+      return NextResponse.json({ items });
     },
   );
 }

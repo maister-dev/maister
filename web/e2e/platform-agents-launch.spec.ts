@@ -71,7 +71,8 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
   browser,
 }) => {
   test.setTimeout(180_000);
-  const fx = loadFixtures().byKey.platformAgents;
+  const { scheduled, helperAgentId } = loadFixtures().byKey.platformAgents;
+  const fx = { ...scheduled, helperAgentId };
   const endpoint = `/api/projects/${fx.projectSlug}/agents/${fx.helperAgentId}`;
   const detailUrl = `/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.helperAgentId)}`;
   const requestPrefix =
@@ -106,9 +107,14 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
     await open();
     await page.getByRole("button", { name: "+ cron", exact: true }).click();
     await page.getByRole("button", { name: "+ cron", exact: true }).click();
-    await page.getByRole("dialog").getByRole("button", {
-      name: "Every day at 09:00", exact: true,
-    }).nth(1).click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", {
+        name: "Every day at 09:00",
+        exact: true,
+      })
+      .nth(1)
+      .click();
     const fieldA = page
       .locator("article")
       .filter({ has: page.getByText("*/30 * * * *", { exact: true }) })
@@ -335,9 +341,10 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
     }
   } finally {
     await withE2EDb((pool) =>
-      pool.query("DELETE FROM agent_schedules WHERE agent_id=$1", [
-        fx.helperAgentId,
-      ]),
+      pool.query(
+        "DELETE FROM agent_schedules WHERE agent_id=$1 AND project_id=$2",
+        [fx.helperAgentId, fx.projectId],
+      ),
     );
   }
 });

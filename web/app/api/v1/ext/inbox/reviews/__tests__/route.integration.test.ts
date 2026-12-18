@@ -231,13 +231,13 @@ it("K11 K12 binds browser-compatible review results to global PAT scopes and the
       detail: { draftPath: "docs/review.md", contentFormat: "markdown" },
     });
     expect((await run("personal-knowledge", other.secret)).error).toBe(true);
-    for (const profile of [
-      "",
-      "unknown-profile",
-      "librarian",
-      "installation",
-      "vault",
-    ]) {
+    await expect(run("unknown-profile", personal.secret)).rejects.toMatchObject(
+      {
+        code: 1,
+        stderr: expect.stringContaining("Invalid MAISTER_MCP_TOOLSET"),
+      },
+    );
+    for (const profile of ["", "librarian", "installation", "vault"]) {
       const refused = await run(profile, personal.secret);
 
       expect(refused.error).toBe(true);

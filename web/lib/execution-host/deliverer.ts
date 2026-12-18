@@ -304,6 +304,7 @@ export type DeliverOptions<TResult> = {
   // kind that passes it also keeps an exhausted UNKNOWN outcome open for the
   // receipt fold instead of marking it failed — the effect may have happened.
   onReject?: (tx: Db, error: unknown) => Promise<void>;
+  retainForReceipt?: boolean;
   // The caller owns a durable continuation that can re-deliver this command ID.
   deferBeforeSend?: (error: unknown) => boolean;
   resultSummary?: (result: TResult) => Record<string, unknown> | null;
@@ -727,7 +728,10 @@ export async function deliverCommand<TResult>(
             cause: err, details: { reason: "delivery_deferred", commandId: opts.command.id },
           });
         }
-        if (opts.onReject && attempts >= opts.command.maxAttempts) {
+        if (
+          (opts.onReject || opts.retainForReceipt) &&
+          attempts >= opts.command.maxAttempts
+        ) {
           logger.warn(
             {
               commandId: opts.command.id,

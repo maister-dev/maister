@@ -14,6 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
 import pino from "pino";
+import { NextResponse } from "next/server";
 
 import { isProjectVisibleToActorInTx, spaceNotFound } from "./access";
 import { subscribeSpaceDiscussionWake } from "./discussion-wake";
@@ -21,6 +22,7 @@ import { readableProposalIds } from "./proposals";
 import { SPACE_SEQ_REGEX, spaceUuidSchema } from "./schemas";
 import { SPACE_LIBRARIAN_EVENT_RETENTION_DAYS } from "./types";
 
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import * as schema from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 
@@ -658,4 +660,44 @@ export async function* spaceDiscussionStreamFrames(input: {
       "space discussion stream closed",
     );
   }
+}
+
+/** Pull one frame at a time so a slow reader cannot queue stale grants. */
+export function discussionStreamResponse(
+  request: Request,
+  frames: (signal: AbortSignal) => AsyncGenerator<string>,
+) {
+  const cancellation = new AbortController();
+  const signal = streamAbortSignal(request.signal, cancellation.signal);
+  const encoder = new TextEncoder();
+  const iterator = frames(signal);
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const step = await iterator.next();
+
+        if (signal.aborted || step.done) {
+          controller.close();
+
+          return;
+        }
+        controller.enqueue(encoder.encode(step.value));
+      },
+      async cancel(reason: unknown) {
+        cancellation.abort(reason);
+        await iterator.return(undefined);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+
+  return new NextResponse(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "private, no-cache, no-store, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+      Vary: "Cookie, Authorization",
+    },
+  });
 }

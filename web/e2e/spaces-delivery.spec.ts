@@ -221,6 +221,10 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
   await expect(page.getByTestId("discussion-messages")).toContainText(note);
   await expect(contributions).toBeFocused();
   await expect(contributions.locator("..")).toHaveAttribute("open", "");
+  await page
+    .getByRole("button", { name: "Review task publication" })
+    .press("Enter");
+  await expect(page.getByTestId("publication-review")).toBeVisible();
   await page.getByRole("button", { name: "Confirm and create tasks" }).click();
   await expect(page).toHaveURL(
     new RegExp(`/product/spaces/${spaceId}/initiatives/`),
@@ -274,7 +278,7 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
   await expect(page).toHaveURL(new RegExp(`anchor=${messageId}`));
 });
 
-test("SPC-REVIEW accepts an independent export sample and reloads the receipt in a second context @product-browser", async ({
+test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads the receipt in a second context @product-browser", async ({
   page,
   browser,
   baseURL,
@@ -302,6 +306,10 @@ test("SPC-REVIEW accepts an independent export sample and reloads the receipt in
 
   await page.goto(`/product/discussions/${discussionId}`);
   await enterNativeTaskText(page, tasks);
+  await page
+    .getByRole("button", { name: "Review task publication" })
+    .press("Enter");
+  await expect(page.getByTestId("publication-review")).toBeVisible();
   await page.getByRole("button", { name: "Confirm and create tasks" }).click();
   await expect(page).toHaveURL(
     new RegExp(`/product/spaces/${spaceId}/initiatives/`),
@@ -453,6 +461,10 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
 
   await page.goto(`/product/discussions/${discussionId}`);
   await enterNativeTaskText(page, tasks);
+  await page
+    .getByRole("button", { name: "Review task publication" })
+    .press("Enter");
+  await expect(page.getByTestId("publication-review")).toBeVisible();
   await page.getByRole("button", { name: "Confirm and create tasks" }).click();
   await expect(page).toHaveURL(
     new RegExp(`/product/spaces/${spaceId}/initiatives/`),

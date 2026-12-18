@@ -99,6 +99,21 @@ Use the actual 64-hex digest from the delivery response. Keep the body at or und
 
 A `200` response queues delivery alone. It preserves delivery identity, Inbox read state, and any existing task reply without repeating specialist work or completing the assignment. A pending cycle or stale witness returns `409`: inspect the latest state before deciding to retry. Delivery replay cannot revive canceled or superseded work. If a replay response drops, check the same receipt; repeating an old witness cannot queue another cycle, even after an intervening delivery finishes.
 
+## Choose a webhook through MCP
+
+Use `agent_event_sources` with the agent ID, variant and, for project sources,
+`projectId`. Check the returned input schema before `agent_event_submit`.
+Keep the UTF-8 JSON body within 32 KiB. All variants require `agents:trigger`.
+
+- For `company_assignment` or `project_assignment`, use `personal-assistant`,
+  a global personal token and `assignments:submit`. Use `schemaVersion: 1` in
+  the payload. Replay the same `operationKey` and body to recover the
+  assignment. A coordinator may still be waiting for task qualification.
+- For `legacy_project_webhook`, use `project-integration` and a project service
+  token or a project-bound user with launch rights. Reuse the positive integer
+  `eventId` and payload. A 409 with `outcome: duplicate` gives the original
+  locator. If it is missing, reconcile the source before any new submission.
+
 ## Inspect and update working context
 
 With an active browser session and current assignment read authority, call `GET /api/specialist-assignments/{assignmentId}/context`. Pass `revision` to read retained history. Revision `0` means no recorded context exists; objective and constraints come from the current assignment input. Recorded revisions display exact input, original authors, and entry supersession. MAIster verifies access to every inherited source before returning context, including historical reads.

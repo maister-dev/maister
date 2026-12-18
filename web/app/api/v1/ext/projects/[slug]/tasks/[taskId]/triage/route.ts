@@ -1,7 +1,6 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { QueueWriteFields } from "@/lib/tasks/queue-fields";
 
 import { and, eq } from "drizzle-orm";
@@ -10,24 +9,21 @@ import { z } from "zod";
 
 import {
   prepareTaskQualification,
+  taskQualificationReceipt,
   type TaskQualificationAuthor,
 } from "@/lib/tasks/qualification";
 import { taskQualificationWriteSchema } from "@/lib/tasks/qualification-schema";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   applyTriageFlag,
   applyTriageVerdict,
   setTaskQueueFields,
   validateVerdictRefs,
 } from "@/lib/services/triage";
-import { tokenAuditIdentity } from "@/lib/tokens/audit";
-import {
-  handleExt,
-  httpStatusForExtCode,
-  recordRequiredTokenAudit,
-} from "@/lib/tokens/ext-handler";
+import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
+import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 import { socialActorForToken } from "@/lib/tokens/verify";
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/services/tasks.ts).
@@ -77,10 +73,6 @@ const postBodySchema = z
   });
 
 type RouteParams = { params: Promise<{ slug: string; taskId: string }> };
-type TransactionalDb = {
-  transaction<T>(scope: (tx: unknown) => Promise<T>): Promise<T>;
-};
-
 export async function POST(
   req: NextRequest,
   { params }: RouteParams,
@@ -95,6 +87,7 @@ export async function POST(
       scopeLabel: "tasks:triage",
       endpoint: ENDPOINT_TRIAGE,
       method: "POST",
+      checkPublicAction: true,
       successAuditInWork: true,
       db,
     },
@@ -113,6 +106,15 @@ export async function POST(
         );
       }
 
+      const write = {
+        context: ctx,
+        db,
+        request: req,
+        body,
+        endpoint: ENDPOINT_TRIAGE,
+        kind: "extTriageTask" as const,
+        destination: taskDestination(slug, taskId) + "/triage",
+      };
       // taskId ownership re-validated against the token's project (ext
       // idiom — cross-project access hides existence with 404).
       const taskRows = await (db as { select: any })
@@ -192,47 +194,71 @@ export async function POST(
               };
 
         try {
-          const prepared = await prepareTaskQualification(db as Db, {
-            projectId: ctx.projectId,
-            taskId,
-            author,
-            request: request.data,
-          });
-          const status = author.kind === "agent_run" ? 202 : 200;
-          const receipt = await (db as Db).transaction(async (tx) => {
-            const receipt = await prepared.apply(tx);
+          return await projectWrite({
+            ...write,
+            replay: async (tx, receipt) => {
+              const q = schemaModule.taskQualifications;
+              const [row] = await tx
+                .select()
+                .from(q)
+                .where(
+                  and(
+                    eq(q.id, receipt.nativeId),
+                    eq(q.projectId, ctx.projectId),
+                    eq(q.taskId, taskId),
+                  ),
+                );
 
-            if (body.priority !== undefined || body.confidence !== undefined)
-              await setTaskQueueFields(tx, {
+              if (!row)
+                throw new MaisterError(
+                  "CONFLICT",
+                  "Original qualification no longer available",
+                );
+
+              return taskQualificationReceipt(row);
+            },
+            prepare: async () => {
+              const prepared = await prepareTaskQualification(db as Db, {
                 projectId: ctx.projectId,
                 taskId,
-                actor: socialActorForToken(ctx.actor),
-                queueFields: {
-                  ...(body.priority !== undefined
-                    ? { priority: body.priority }
-                    : {}),
-                  ...(body.confidence !== undefined
-                    ? { triageConfidence: body.confidence }
-                    : {}),
-                },
+                author,
+                request: request.data,
               });
-            await recordRequiredTokenAudit(
-              {
-                ...tokenAuditIdentity(ctx.actor),
-                projectId: ctx.projectId,
-                scopeUsed: "tasks:triage",
-                endpoint: ENDPOINT_TRIAGE,
-                method: "POST",
-                result: "ok",
-                statusCode: status,
-              },
-              tx,
-            );
 
-            return receipt;
+              return async (tx) => {
+                const receipt = await prepared.apply(tx);
+
+                if (
+                  body.priority !== undefined ||
+                  body.confidence !== undefined
+                )
+                  await setTaskQueueFields(tx, {
+                    projectId: ctx.projectId,
+                    taskId,
+                    actor: socialActorForToken(ctx.actor),
+                    queueFields: {
+                      ...(body.priority !== undefined
+                        ? { priority: body.priority }
+                        : {}),
+                      ...(body.confidence !== undefined
+                        ? { triageConfidence: body.confidence }
+                        : {}),
+                    },
+                  });
+
+                return {
+                  body: receipt,
+                  effect: {
+                    nativeId: receipt.qualificationId,
+                    nativeKind: "qualification",
+                    status: "stored",
+                    httpStatus: author.kind === "agent_run" ? 202 : 200,
+                    revision: receipt.qualificationRevision,
+                  },
+                };
+              };
+            },
           });
-
-          return NextResponse.json(receipt, { status });
         } catch (error) {
           if (isMaisterError(error))
             return NextResponse.json(
@@ -265,19 +291,6 @@ export async function POST(
       // flow_id (the task ends with a non-null flow_id). `enqueue` + `flag` is
       // excluded by the mutual-exclusion above.
       const enqueue = body.enqueue === true;
-      const resolvableFlowId = body.flowId ?? taskRows[0].flowId ?? undefined;
-
-      if (enqueue && (flagged || resolvableFlowId === undefined)) {
-        return NextResponse.json(
-          {
-            code: "CONFIG",
-            message:
-              "enqueue requires a verdict that yields a flowId (in the body or the task's existing flow)",
-          },
-          { status: 422 },
-        );
-      }
-
       // ADR-121 (F6): priority/confidence ride alongside whichever triage action
       // the agent performs (flag / verdict / pure update) — never gated by `flag`.
       // `null` = explicit clear (priority → 'normal', confidence → NULL); absent =
@@ -289,101 +302,70 @@ export async function POST(
         queueFields.triageConfidence = body.confidence;
       }
 
-      const auditOk = (tx: unknown) =>
-        recordRequiredTokenAudit(
-          {
-            ...tokenAuditIdentity(ctx.actor),
-            projectId: ctx.projectId,
-            scopeUsed: "tasks:triage",
-            endpoint: ENDPOINT_TRIAGE,
-            method: "POST",
-            result: "ok",
-            statusCode: 200,
-          },
-          tx,
-        );
-
       try {
         const actor = socialActorForToken(ctx.actor);
 
-        if (flagged) {
-          await (db as TransactionalDb).transaction(async (tx) => {
-            await applyTriageFlag(tx, {
+        return await projectWrite({
+          ...write,
+          replay: async (_tx, receipt) => ({
+            ok: true,
+            ...(receipt.reason ? { triageStatus: receipt.reason } : {}),
+          }),
+          apply: async (tx) => {
+            const target = {
               taskId,
               projectId: ctx.projectId,
               actor,
               queueFields,
-            });
+            };
+            let triageStatus: string | undefined;
 
-            await auditOk(tx);
-          });
+            if (flagged) {
+              if (enqueue)
+                throw new MaisterError("CONFIG", "enqueue requires a verdict");
+              await applyTriageFlag(tx, target);
+              triageStatus = "flagged";
+            } else if (verdictFieldsPresent.length === 0 && !enqueue) {
+              await setTaskQueueFields(tx, target);
+            } else {
+              if (enqueue && !body.flowId && !taskRows[0].flowId)
+                throw new MaisterError(
+                  "CONFIG",
+                  "enqueue requires a verdict that yields a flowId (in the body or the task's existing flow)",
+                );
+              const verdict = await validateVerdictRefs(
+                ctx.projectId,
+                {
+                  flowId: body.flowId,
+                  runnerId: body.runnerId,
+                  baseBranch: body.baseBranch,
+                  targetBranch: body.targetBranch,
+                  promotionMode: body.promotionMode,
+                },
+                tx,
+              );
 
-          return NextResponse.json(
-            { ok: true, triageStatus: "flagged" },
-            { status: 200 },
-          );
-        }
+              await applyTriageVerdict(tx, { ...target, verdict, enqueue });
+              const [updated] = await tx
+                .select({ triageStatus: schemaModule.tasks.triageStatus })
+                .from(schemaModule.tasks)
+                .where(eq(schemaModule.tasks.id, taskId));
 
-        // ADR-121: a body carrying ONLY priority/confidence (no flag, no verdict
-        // field, no enqueue) is a pure queue-field update — it must NOT stamp
-        // 'triaged' or change launch_mode.
-        const isPureQueueUpdate = verdictFieldsPresent.length === 0 && !enqueue;
+              triageStatus = updated.triageStatus ?? undefined;
+            }
 
-        if (isPureQueueUpdate) {
-          await (db as TransactionalDb).transaction(async (tx) => {
-            await setTaskQueueFields(tx, {
-              taskId,
-              projectId: ctx.projectId,
-              actor,
-              queueFields,
-            });
-
-            await auditOk(tx);
-          });
-
-          return NextResponse.json({ ok: true }, { status: 200 });
-        }
-
-        // Narrow to verdict fields only — `enqueue` is not a verdict column
-        // and must not leak into the verdict / activity payload.
-        const verdict = {
-          flowId: body.flowId,
-          runnerId: body.runnerId,
-          baseBranch: body.baseBranch,
-          targetBranch: body.targetBranch,
-          promotionMode: body.promotionMode,
-        };
-
-        // Resolves a `flowId` given as a flow_ref_id to its `flows.id`; the
-        // RESOLVED verdict is what gets persisted and recorded in the activity.
-        const resolvedVerdict = await validateVerdictRefs(
-          ctx.projectId,
-          verdict,
-          db,
-        );
-
-        const triageStatus = await (db as TransactionalDb).transaction(
-          async (tx) => {
-            await applyTriageVerdict(tx, {
-              taskId,
-              projectId: ctx.projectId,
-              verdict: resolvedVerdict,
-              actor,
-              enqueue,
-              queueFields,
-            });
-
-            await auditOk(tx);
-            const [updated] = await (tx as ExecutionDb)
-              .select({ triageStatus: schemaModule.tasks.triageStatus })
-              .from(schemaModule.tasks)
-              .where(eq(schemaModule.tasks.id, taskId));
-
-            return updated.triageStatus;
+            return {
+              body: { ok: true, ...(triageStatus ? { triageStatus } : {}) },
+              effect: {
+                nativeKind: "task_triage",
+                nativeId: taskId,
+                httpStatus: 200,
+                status: "stored",
+                ...(triageStatus ? { reason: triageStatus } : {}),
+              },
+            };
           },
-        );
-
-        return NextResponse.json({ ok: true, triageStatus }, { status: 200 });
+        });
       } catch (err) {
         if (isMaisterError(err)) {
           return NextResponse.json(

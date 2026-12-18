@@ -6,6 +6,7 @@ import { sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { issueToken } from "@/lib/tokens/issue";
 import { getDb } from "@/lib/db/client";
 import { acceptAgentMessage } from "@/lib/agents/turns";
 import { issueLibrarianTurnToken } from "@/lib/librarian/authority";
@@ -81,6 +82,75 @@ function request(runId: string, token: string, key: string): NextRequest {
 }
 
 describe("librarian operator message", () => {
+  it.each(["flow", "agent"] as const)(
+    "IT-EXTI-06 replays a public %s outcome with one admission",
+    async (runKind) => {
+      const { projectId, userId } = await fixture();
+      const { secret } = await issueToken(
+        {
+          name: "personal",
+          projectId: null,
+          tokenKind: "user",
+          ownerUserId: userId,
+          scopes: ["runs:message"],
+        },
+        db,
+      );
+      const runId = await seedRun(db as unknown as NodePgDatabase, {
+        projectId,
+        runKind,
+        status: "NeedsInputIdle",
+      });
+
+      if (runKind === "agent")
+        await db.execute(
+          sql`UPDATE runs SET persistent=true WHERE id=${runId}`,
+        );
+      const send = () =>
+        post(request(runId, secret, "scratch-ask:collision"), {
+          params: Promise.resolve({ runId }),
+        });
+      const [first, retry] = await Promise.all([send(), send()]);
+
+      expect(first.status).toBe(202);
+      expect(retry.status).toBe(202);
+      const operation = first.headers.get("X-Maister-Operation-Id");
+
+      expect(operation).toBeTruthy();
+      expect(retry.headers.get("X-Maister-Operation-Id")).toBe(operation);
+      const body = await first.json();
+
+      expect(await retry.json()).toEqual(body);
+      expect(
+        (
+          await db.execute(
+            sql`SELECT id FROM run_messages WHERE run_id=${runId}`,
+          )
+        ).rows,
+      ).toHaveLength(0);
+      if (runKind === "flow") {
+        expect(body).toMatchObject({
+          runId,
+          outcome: "refused_requires_rework",
+        });
+      } else {
+        expect(body).toMatchObject({ runId, outcome: "queued" });
+        const rows = await db.execute(
+          sql`SELECT id, requested_by_user_id, logical_key FROM agent_turns WHERE run_id=${runId}`,
+        );
+
+        expect(rows.rows).toEqual([
+          {
+            id: body.messageId,
+            requested_by_user_id: userId,
+            logical_key: expect.stringMatching(
+              /^message:request:ext:[0-9a-f]{64}$/,
+            ),
+          },
+        ]);
+      }
+    },
+  );
   it("IT-LOP-10: a Flow returns a stable rework receipt and no run message", async () => {
     const owner = await fixture();
     const runId = await seedRun(db as unknown as NodePgDatabase, {
