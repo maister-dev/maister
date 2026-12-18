@@ -13,11 +13,18 @@ import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import {
+  holdOutboundCommandForReceipt,
+  recordOutboundPreflightRefusal,
+  wasProvenUnsent,
+} from "../outbound-command-continuity";
 import { MaisterError } from "@/lib/errors";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import {
+  casTransition,
   claimDelivering,
   failRetryable,
+  getCommand,
   insertCommand,
   loadOpenCommands,
   markAccepted,
@@ -912,5 +919,72 @@ describe("prompt receipt reconciliation", () => {
       result: terminalBody,
       lastError: null,
     });
+  });
+
+  it("outbound preflight refusal clears nextAttemptAt and cannot be clobbered by a concurrent holdOutboundCommandForReceipt", async () => {
+    const { runId, assignment } = await seedAssignment();
+    const row = await insertCommand(db, {
+      runId,
+      assignmentId: assignment.id,
+      hostId,
+      assignmentEpoch: assignment.epoch,
+      kind: "session.cancel",
+      payload: { reason: "outbound-preflight-refusal-race" },
+      maxAttempts: 3,
+    });
+
+    const claimed = await claimDelivering(db, row.id, 0, {
+      transportState: "dispatching",
+    });
+    expect(claimed.changed).toBe(true);
+    expect(claimed.row?.transportState).toBe("dispatching");
+
+    const now = new Date();
+    const retry = await casTransition(db, row.id, ["delivering"], 1, {
+      attempts: 2,
+      nextAttemptAt: new Date(now.getTime() + 30_000),
+      transportState: "dispatching",
+      deliveringSince: now,
+    });
+    expect(retry.changed).toBe(true);
+    const staleSnapshot = retry.row!;
+
+    await recordOutboundPreflightRefusal(
+      db,
+      staleSnapshot,
+      new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "The connector refused local admission before dispatch",
+        {
+          details: {
+            reason: "admission_refused",
+            operation: "stageCPrepare",
+            transport: "not_sent",
+          },
+        },
+      ),
+    );
+
+    const afterRefusal = await getCommand(db, row.id);
+    expect(afterRefusal).toMatchObject({
+      state: "delivering",
+      attempts: 2,
+      transportState: "not_sent",
+      nextAttemptAt: null,
+    });
+    expect(wasProvenUnsent(afterRefusal!)).toBe(true);
+
+    // Simulate a second replica holding a stale pre-refusal snapshot of the
+    // same delivering attempt and trying to park it in reconciliation_required.
+    await holdOutboundCommandForReceipt(db, staleSnapshot, now);
+
+    const afterRace = await getCommand(db, row.id);
+    expect(afterRace).toMatchObject({
+      state: "delivering",
+      attempts: 2,
+      transportState: "not_sent",
+      nextAttemptAt: null,
+    });
+    expect(wasProvenUnsent(afterRace!)).toBe(true);
   });
 });

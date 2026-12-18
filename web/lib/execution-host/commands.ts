@@ -5,7 +5,7 @@ import type { SessionCreateIntent } from "./create-intent";
 
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, gt, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, or, sql, type SQL } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import { RetainedWorkspaceReleaseSchema } from "./workspace-prepare-schema";
@@ -56,6 +56,7 @@ export type TransitionOptions = {
   logger?: Logger;
   now?: Date;
   transportState?: CommandTransportState;
+  where?: SQL;
 };
 
 export type TransitionResult = {
@@ -220,6 +221,7 @@ async function applyCommandTransition(
 
   if (attempts !== null)
     predicate.push(eq(executionCommands.attempts, attempts));
+  if (opts.where) predicate.push(opts.where);
 
   const rows = await db
     .update(executionCommands)
@@ -279,6 +281,7 @@ export async function claimDelivering(
       attempts: expectedAttempts + 1,
       deliveringSince: now,
       nextAttemptAt: null,
+      ...(opts.transportState ? { transportState: opts.transportState } : {}),
     },
     { ...opts, now },
   );

@@ -632,6 +632,9 @@ export async function recoverWorkspacePreparation(
   if (command.state === "queued") {
     const claim = await claimDelivering(db, command.id, command.attempts, {
       now: at,
+      ...(host.kind === "outbound"
+        ? { transportState: "dispatching" as const }
+        : {}),
     });
     if (!claim.changed || !claim.row) return false;
     delivery = claim.row;

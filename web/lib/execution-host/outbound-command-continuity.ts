@@ -1,10 +1,14 @@
 import "server-only";
 
 import type { ExecutionCommand } from "@/lib/db/schema";
+import type { MaisterError } from "@/lib/errors";
 import type { Db } from "./db";
 
-import type { MaisterError } from "@/lib/errors";
+import { sql } from "drizzle-orm";
+
 import { casTransition } from "./commands";
+
+import { executionCommands } from "@/lib/db/schema";
 
 export const OUTBOUND_RECEIPT_UNPROVEN = "command_receipt_continuity_unproven";
 
@@ -29,7 +33,12 @@ export async function holdOutboundCommandForReceipt(
     transportState: "reconciliation_required",
     nextAttemptAt: new Date(at.getTime() + 30_000),
     lastError: { details: { reason: OUTBOUND_RECEIPT_UNPROVEN } },
-  }, { now: at });
+  }, {
+    now: at,
+    // Never overwrite a concurrent preflight refusal that already proved this
+    // attempt never reached the host (NULL-safe for rows whose last_error is NULL).
+    where: sql`(${executionCommands.transportState} <> 'not_sent' OR ${executionCommands.lastError}->'details'->>'transport' IS DISTINCT FROM 'not_sent')`,
+  });
 }
 
 export async function recordOutboundPreflightRefusal(
@@ -46,6 +55,7 @@ export async function recordOutboundPreflightRefusal(
 
   await casTransition(db, command.id, ["delivering"], command.attempts, {
     transportState: "not_sent",
+    nextAttemptAt: null,
     lastError: { code: error.code, message: error.message, details: error.details },
   });
 }

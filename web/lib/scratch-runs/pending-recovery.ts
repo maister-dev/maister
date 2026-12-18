@@ -150,7 +150,11 @@ export function pendingScratchActionableSql(
           OR (
             cmd.state = 'delivering'
             AND (
-              cmd.transport_state IN ('not_sent', 'reconciliation_required')
+              cmd.transport_state = 'reconciliation_required'
+              OR (
+                cmd.transport_state = 'not_sent'
+                AND cmd.last_error->'details'->>'transport' = 'not_sent'
+              )
               OR coalesce(cmd.delivering_since, cmd.updated_at) <= ((${nowExpr})::timestamptz - interval '60 seconds')
             )
           )
@@ -831,10 +835,11 @@ async function recoverPendingScratchWorkspaceCommand(
           and(
             eq(executionCommands.state, "delivering"),
             or(
-              inArray(executionCommands.transportState, [
-                "not_sent",
-                "reconciliation_required",
-              ]),
+              eq(executionCommands.transportState, "reconciliation_required"),
+              and(
+                eq(executionCommands.transportState, "not_sent"),
+                sql`${executionCommands.lastError}->'details'->>'transport' = 'not_sent'`,
+              ),
               sql`coalesce(${executionCommands.deliveringSince}, ${executionCommands.updatedAt}) <= ((${nowExpr})::timestamptz - interval '60 seconds')`,
             ),
           ),

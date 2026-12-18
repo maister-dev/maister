@@ -24,6 +24,11 @@ import { MaisterError } from "@/lib/errors";
 import { failRetryable } from "@/lib/execution-host/commands";
 import { deliverCommand } from "@/lib/execution-host/deliverer";
 import { releaseGateChatRollback } from "@/lib/execution-host/gate-chat-workspace";
+import {
+  holdOutboundCommandForReceipt,
+  recordOutboundPreflightRefusal,
+} from "@/lib/execution-host/outbound-command-continuity";
+import { pendingScratchActionableSql } from "@/lib/scratch-runs/pending-recovery";
 import { readWorkspaceProjectBinding } from "@/lib/execution-host/project-binding-authority";
 import {
   compactConfigReceipts,
@@ -1254,5 +1259,82 @@ describe("Group B review regressions", () => {
     expect(canonical).toContain("op.state='cancelled' AND op.deadline_at<=clock_timestamp()");
     expect(canonical).toContain("'outcome','cancelled'");
     expect(migration).toContain(canonical.trimEnd());
+  });
+
+  it("Multi-replica outbound preflight refusal: pendingScratchActionableSql ignores unproven delivering/not_sent, refusal clears nextAttemptAt, and holdOutboundCommandForReceipt guards proven-unsent rows", async () => {
+    const dialect = new PgDialect();
+    const actionableQuery = dialect.sqlToQuery(pendingScratchActionableSql()).sql;
+    expect(actionableQuery).toContain(
+      "cmd.transport_state = 'reconciliation_required'",
+    );
+    expect(actionableQuery).toContain(
+      "cmd.transport_state = 'not_sent'",
+    );
+    expect(actionableQuery).toContain(
+      "cmd.last_error->'details'->>'transport' = 'not_sent'",
+    );
+    expect(actionableQuery).not.toContain(
+      "cmd.transport_state IN ('not_sent', 'reconciliation_required')",
+    );
+
+    const now = new Date();
+    const retryAt = new Date(now.getTime() + 30_000);
+    const dispatching = baseCommand({
+      kind: "workspace.prepare",
+      state: "delivering",
+      attempts: 2,
+      transportState: "dispatching",
+      nextAttemptAt: retryAt,
+      deliveringSince: now,
+    });
+    const recordedPatches: Array<{
+      patch: Record<string, unknown>;
+      whereSql: string;
+    }> = [];
+    const mockDb = {
+      update: vi.fn(() => ({
+        set: (patch: Record<string, unknown>) => ({
+          where: (condition: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+            recordedPatches.push({
+              patch,
+              whereSql: dialect.sqlToQuery(condition).sql,
+            });
+            return {
+              returning: async () => [{ ...dispatching, ...patch }],
+            };
+          },
+        }),
+      })),
+    };
+
+    const refusal = new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The connector refused local admission before dispatch",
+      {
+        details: {
+          reason: "admission_refused",
+          operation: "stageCPrepare",
+          transport: "not_sent",
+        },
+      },
+    );
+    await recordOutboundPreflightRefusal(mockDb as never, dispatching, refusal);
+    expect(recordedPatches[0]?.patch).toMatchObject({
+      transportState: "not_sent",
+      nextAttemptAt: null,
+      lastError: {
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { transport: "not_sent", reason: "admission_refused" },
+      },
+    });
+
+    await holdOutboundCommandForReceipt(mockDb as never, dispatching, now);
+    expect(recordedPatches[1]?.patch).toMatchObject({
+      transportState: "reconciliation_required",
+    });
+    expect(recordedPatches[1]?.whereSql).toContain("transport_state\" <> 'not_sent'");
+    expect(recordedPatches[1]?.whereSql).toContain(
+      "->'details'->>'transport' IS DISTINCT FROM 'not_sent'",
+    );
   });
 });
