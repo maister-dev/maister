@@ -7,8 +7,8 @@
 | AOR-01 | [Opt-In DSL, 3.18.0 Floor & Compile Rules](ai-output-repair.md#expectations) · J04 J06 (S13, S16) | T05 | UT-AOR-01 | Implemented |
 | AOR-02 | [Migration 0526 Constraints & Upgrade Proof](ai-output-repair.md#expectations) · J08 | T04 | IT-AOR-02 | Implemented |
 | AOR-03 | [Post-Action Session Continuity & Degraded Policy](ai-output-repair.md#expectations) · J06 J07 (S17, S21) | T06, T08 | IT-AOR-03 | Implemented |
-| AOR-04 | [Multi-Issue Collector, Classifier & Routing](ai-output-repair.md#expectations) · J01 (S11, S12) | T09 | UT-AOR-04 | Planned |
-| AOR-05 | [Redacted Prompt Builder & commentsVar Dedup](ai-output-repair.md#expectations) · J06 (S23) | T10, T11 | UT-AOR-05, IT-AOR-05 | Planned |
+| AOR-04 | [Multi-Issue Collector, Classifier & Routing](ai-output-repair.md#expectations) · J01 (S11, S12) | T09 | UT-AOR-04 | Implemented |
+| AOR-05 | [Redacted Prompt Builder & commentsVar Dedup](ai-output-repair.md#expectations) · J06 (S23) | T10, T11 | UT-AOR-05, IT-AOR-05 | Implemented |
 | AOR-06 | [authorizeOutputRepair CAS & Incarnation Invariant](ai-output-repair.md#expectations) · J08 | T12 | IT-AOR-06 | Planned |
 | AOR-07 | [Same-Attempt Tier 1 Live Reuse & Tier 2 Resume](ai-output-repair.md#expectations) · J01 J09 (S01, S02, S03) | T13, T16, T29 | IT-AOR-07, QL-AOR-07 | Planned |
 | AOR-08 | [Pre-Gate Validation Order & Exhaustion Routing](ai-output-repair.md#expectations) · J04 J05 (S14, S15) | T14, T16 | IT-AOR-08 | Planned |

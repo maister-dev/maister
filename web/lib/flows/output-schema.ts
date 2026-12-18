@@ -48,6 +48,15 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
 export type StructuredOutputFailureReason =
   "unsafe_key" | "depth_limit" | "key_limit" | "array_limit";
 
+export type StructuredOutputIssue = {
+  path: string;
+  code: "required" | "type" | "enum" | "structural" | "schema";
+  message: string;
+  reason?: StructuredOutputFailureReason;
+};
+
+export const DEFAULT_MAX_STRUCTURED_ISSUES = 25;
+
 type StructuralFailure = {
   message: string;
   reason: StructuredOutputFailureReason;
@@ -236,4 +245,247 @@ export function validateStructuredOutput(
   }
 
   return { ok: true };
+}
+
+function collectValueIssues(
+  value: unknown,
+  spec: ValueSpec,
+  fieldPath: string,
+  label: string,
+  issues: StructuredOutputIssue[],
+  scanCap: number,
+  state: { overflow: boolean },
+): void {
+  const push = (issue: StructuredOutputIssue): void => {
+    if (issues.length >= scanCap) {
+      state.overflow = true;
+
+      return;
+    }
+    issues.push(issue);
+  };
+
+  switch (spec.type) {
+    case "string":
+      if (typeof value !== "string") {
+        push({
+          path: fieldPath,
+          code: "type",
+          message: `field "${label}" must be a string`,
+        });
+      }
+      break;
+    case "number":
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        push({
+          path: fieldPath,
+          code: "type",
+          message: `field "${label}" must be a finite number`,
+        });
+      }
+      break;
+    case "boolean":
+      if (typeof value !== "boolean") {
+        push({
+          path: fieldPath,
+          code: "type",
+          message: `field "${label}" must be a boolean`,
+        });
+      }
+      break;
+    case "enum": {
+      if (typeof value !== "string") {
+        push({
+          path: fieldPath,
+          code: "type",
+          message: `field "${label}" must be a string`,
+        });
+        break;
+      }
+      const opts = spec.options ?? [];
+
+      if (!opts.includes(value)) {
+        push({
+          path: fieldPath,
+          code: "enum",
+          message: `field "${label}" must be one of [${opts.join(", ")}]`,
+        });
+      }
+      break;
+    }
+    case "array": {
+      if (!Array.isArray(value)) {
+        push({
+          path: fieldPath,
+          code: "type",
+          message: `field "${label}" must be an array`,
+        });
+        break;
+      }
+      const items = spec.items;
+
+      if (!items) break;
+      for (let i = 0; i < value.length; i += 1) {
+        if (state.overflow) break;
+        collectValueIssues(
+          value[i],
+          items,
+          `${fieldPath}[${i}]`,
+          `${label}[${i}]`,
+          issues,
+          scanCap,
+          state,
+        );
+      }
+      break;
+    }
+    case "object": {
+      if (!isPlainObject(value)) {
+        push({
+          path: fieldPath,
+          code: "type",
+          message: `field "${label}" must be an object`,
+        });
+        break;
+      }
+      for (const child of spec.fields ?? []) {
+        if (state.overflow) break;
+        collectFieldIssues(
+          value[child.name],
+          child,
+          `${fieldPath}.${child.name}`,
+          issues,
+          scanCap,
+          state,
+        );
+      }
+      break;
+    }
+    case "json":
+      break;
+  }
+}
+
+function collectFieldIssues(
+  value: unknown,
+  field: SchemaField,
+  fieldPath: string,
+  issues: StructuredOutputIssue[],
+  scanCap: number,
+  state: { overflow: boolean },
+): void {
+  const required = field.required ?? false;
+  const present =
+    field.type === "json"
+      ? value !== undefined
+      : value !== undefined && value !== null;
+
+  if (!present) {
+    if (required) {
+      if (issues.length >= scanCap) {
+        state.overflow = true;
+
+        return;
+      }
+      issues.push({
+        path: fieldPath,
+        code: "required",
+        message: `field "${field.name}" is required`,
+      });
+    }
+
+    return;
+  }
+
+  collectValueIssues(value, field, fieldPath, field.name, issues, scanCap, state);
+}
+
+/**
+ * ADR-247: bounded, deterministically sorted multi-issue variant of
+ * `validateStructuredOutput`. Leaves `validateStructuredOutput`'s single-error
+ * return message untouched for backward compatibility.
+ */
+export function validateStructuredOutputAll(
+  value: unknown,
+  schema: unknown,
+  maxIssues = DEFAULT_MAX_STRUCTURED_ISSUES,
+):
+  | { ok: true }
+  | { ok: false; issues: StructuredOutputIssue[]; truncated: boolean } {
+  const limit = Math.max(1, Math.floor(maxIssues));
+
+  if (!schema || typeof schema !== "object") {
+    return {
+      ok: false,
+      issues: [
+        { path: "$", code: "schema", message: "schema is missing or malformed" },
+      ],
+      truncated: false,
+    };
+  }
+  const rawFields = (schema as { fields?: unknown }).fields;
+
+  if (!Array.isArray(rawFields)) {
+    return {
+      ok: false,
+      issues: [
+        { path: "$", code: "schema", message: "schema.fields is not an array" },
+      ],
+      truncated: false,
+    };
+  }
+  if (!isPlainObject(value)) {
+    return {
+      ok: false,
+      issues: [
+        { path: "$", code: "type", message: "value must be a JSON object" },
+      ],
+      truncated: false,
+    };
+  }
+
+  const structural = checkStructure(value);
+
+  if (structural) {
+    return {
+      ok: false,
+      issues: [
+        {
+          path: "$",
+          code: "structural",
+          message: structural.message,
+          reason: structural.reason,
+        },
+      ],
+      truncated: false,
+    };
+  }
+
+  const issues: StructuredOutputIssue[] = [];
+  const state = { overflow: false };
+  const scanCap = Math.max(limit * 8, 200);
+  const sortedFields = [...(rawFields as FormSchema["fields"])].sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+
+  for (const field of sortedFields) {
+    if (state.overflow) break;
+    collectFieldIssues(value[field.name], field, field.name, issues, scanCap, state);
+  }
+
+  if (issues.length === 0) return { ok: true };
+
+  issues.sort(
+    (a, b) =>
+      a.path.localeCompare(b.path) ||
+      a.code.localeCompare(b.code) ||
+      a.message.localeCompare(b.message),
+  );
+  const truncated = state.overflow || issues.length > limit;
+
+  return {
+    ok: false,
+    issues: truncated ? issues.slice(0, limit) : issues,
+    truncated,
+  };
 }

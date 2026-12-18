@@ -69,6 +69,7 @@ import {
   requireRepositoryFlowRun,
 } from "./runner-core";
 import { compileManifest, resolveTransition } from "./compile";
+import { augmentLegacyMismatchPrompt } from "./repair-feedback";
 import { flowFormConsumerKinds } from "./form-consumers";
 import {
   transitionFailureReason,
@@ -2018,6 +2019,53 @@ async function executeNodeAction(
         inlineRequires(def),
       );
 
+      // ADR-247 (T11): legacy on_mismatch: retry AI nodes that declared
+      // commentsVar without referencing it in action.prompt receive one
+      // idempotent fenced feedback block with zero duplication when present.
+      let effectivePromptTemplate = inlineAugment.prompt;
+      let effectiveContext = context;
+      const legacyCommentsVar =
+        def.output?.result?.on_mismatch === "retry"
+          ? def.rework?.commentsVar
+          : undefined;
+      const rawLegacyFeedback = legacyCommentsVar
+        ? (context as unknown as Record<string, unknown>)[legacyCommentsVar]
+        : undefined;
+
+      if (
+        legacyCommentsVar &&
+        typeof rawLegacyFeedback === "string" &&
+        rawLegacyFeedback.trim().length > 0
+      ) {
+        const augmented = augmentLegacyMismatchPrompt({
+          promptTemplate: effectivePromptTemplate,
+          commentsVar: legacyCommentsVar,
+          feedback: rawLegacyFeedback,
+          nodeAttemptId: ctx.nodeAttemptId,
+          hostPaths: ctx.worktreePath ? [ctx.worktreePath] : undefined,
+        });
+
+        log.debug(
+          {
+            runId: loaded.run.id,
+            nodeId: node.id,
+            nodeAttemptId: ctx.nodeAttemptId,
+            commentsVar: legacyCommentsVar,
+            templateReadsVar: augmented.templateReadsVar,
+            appendedFallbackBlock: augmented.appended,
+            feedbackSha256: augmented.feedbackSha256,
+          },
+          "legacy on_mismatch feedback delivery evaluated",
+        );
+        if (augmented.appended) {
+          effectivePromptTemplate = augmented.template;
+          effectiveContext = {
+            ...context,
+            [legacyCommentsVar]: augmented.redactedFeedback,
+          } as ExecutionFlowContext;
+        }
+      }
+
       for (const skippedId of inlineAugment.skippedIds) {
         log.warn(
           { nodeId: node.id, artifactId: skippedId },
@@ -2067,10 +2115,11 @@ async function executeNodeAction(
             id: node.id,
             type: "agent",
             mode: "new-session",
-            prompt: inlineAugment.prompt,
+            prompt: effectivePromptTemplate,
           },
           {
             ...common,
+            context: effectiveContext,
             worktreePath: ctx.worktreePath,
             waitContentNodes: waitReferences.nodes,
             formAnswerBindings: def.input?.form_answers,

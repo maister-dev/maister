@@ -182,4 +182,263 @@ export interface EffectiveOutputRepairPolicy {
   onSessionUnavailable: OutputRepairSessionUnavailablePolicy;
   onExhaustion: OutputRepairExhaustionPolicy;
   source: "node" | "defaults" | "none";
+  disabledByCeiling?: boolean;
+}
+
+export interface OutputRepairPolicyLike {
+  enabled: boolean;
+  max_turns?: number;
+  on_session_unavailable?: OutputRepairSessionUnavailablePolicy;
+  on_exhaustion?: OutputRepairExhaustionPolicy;
+}
+
+export interface OutputRepairDeficiencyInput {
+  code: OutputDeficiencyCode;
+  summary: string;
+  fieldPath?: string;
+  artifactId?: string;
+  logicalPath?: string;
+  missingSections?: readonly string[];
+  errorCode?: string;
+}
+
+export interface ClassifiedOutputDeficiencies {
+  ok: boolean;
+  /** True only when at least one deficiency exists AND every single one is recoverable. */
+  recoverable: boolean;
+  primaryErrorCode: string | null;
+  deficiencyCodes: OutputDeficiencyCode[];
+  deficiencies: OutputRepairDeficiencyRecord[];
+  truncated: boolean;
+}
+
+export const OUTPUT_REPAIR_MAX_RECORDED_DEFICIENCIES = 25 as const;
+const MAX_MISSING_SECTIONS = 25;
+const MAX_SECTION_CHARS = 160;
+
+export const RECOVERABLE_DEFICIENCY_CODES: ReadonlySet<OutputDeficiencyCode> =
+  new Set<OutputDeficiencyCode>([
+    "structured_missing",
+    "structured_malformed",
+    "structured_too_large",
+    "structured_field_missing",
+    "structured_schema_violation",
+    "routing_value_invalid",
+    "plan_review_missing",
+    "plan_review_invalid",
+    "file_missing",
+    "file_empty",
+    "file_stale_unchanged",
+    "file_disappeared",
+    "file_missing_sections",
+    "file_invalid_encoding",
+    "file_too_large",
+    "changes_missing",
+  ]);
+
+export function isRecoverableDeficiency(code: OutputDeficiencyCode): boolean {
+  return RECOVERABLE_DEFICIENCY_CODES.has(code);
+}
+
+export function terminalErrorCodeForDeficiency(
+  code: OutputDeficiencyCode,
+): string {
+  switch (code) {
+    case "structured_missing":
+    case "structured_malformed":
+    case "structured_too_large":
+    case "structured_field_missing":
+    case "structured_schema_violation":
+    case "routing_value_invalid":
+    case "plan_review_invalid":
+    case "schema_unresolvable":
+    case "manifest_config_invalid":
+      return "CONFIG";
+    case "evidence_storage_unavailable":
+      return "EXECUTOR_UNAVAILABLE";
+    case "workspace_fenced":
+      return "FENCED";
+    case "context_exhausted":
+    case "max_output_tokens":
+      return "ACP_PROTOCOL";
+    default:
+      return "PRECONDITION";
+  }
+}
+
+export function truncateSummary(
+  text: string,
+  maxChars = OUTPUT_REPAIR_MAX_SUMMARY_CHARS,
+): string {
+  const singleLine = text.replace(/[\r\n\t\u0000-\u001f\u007f]+/g, " ").trim();
+
+  if (singleLine.length <= maxChars) return singleLine;
+  if (maxChars <= 1) return singleLine.slice(0, Math.max(0, maxChars));
+
+  return `${singleLine.slice(0, maxChars - 1)}…`;
+}
+
+export function compactDeficiencyRecord(
+  input: OutputRepairDeficiencyInput,
+): OutputRepairDeficiencyRecord {
+  const recoverable = isRecoverableDeficiency(input.code);
+  const errorCode = input.errorCode ?? terminalErrorCodeForDeficiency(input.code);
+
+  return {
+    code: input.code,
+    recoverable,
+    summary: truncateSummary(input.summary, OUTPUT_REPAIR_MAX_SUMMARY_CHARS),
+    ...(input.fieldPath ? { fieldPath: truncateSummary(input.fieldPath, 160) } : {}),
+    ...(input.artifactId ? { artifactId: truncateSummary(input.artifactId, 128) } : {}),
+    ...(input.logicalPath ? { logicalPath: truncateSummary(input.logicalPath, 256) } : {}),
+    ...(input.missingSections && input.missingSections.length > 0
+      ? {
+          missingSections: input.missingSections
+            .slice(0, MAX_MISSING_SECTIONS)
+            .map((s) => truncateSummary(s, MAX_SECTION_CHARS)),
+        }
+      : {}),
+    errorCode,
+  };
+}
+
+function compareDeficiencies(
+  a: OutputRepairDeficiencyRecord,
+  b: OutputRepairDeficiencyRecord,
+): number {
+  // Non-recoverable entries sort first so truncation never hides an abort cause.
+  if (a.recoverable !== b.recoverable) return a.recoverable ? 1 : -1;
+
+  return (
+    a.code.localeCompare(b.code) ||
+    (a.artifactId ?? "").localeCompare(b.artifactId ?? "") ||
+    (a.logicalPath ?? "").localeCompare(b.logicalPath ?? "") ||
+    (a.fieldPath ?? "").localeCompare(b.fieldPath ?? "") ||
+    a.summary.localeCompare(b.summary)
+  );
+}
+
+export function classifyOutputDeficiencies(
+  inputs: readonly OutputRepairDeficiencyInput[],
+  opts: { maxRecorded?: number } = {},
+): ClassifiedOutputDeficiencies {
+  if (inputs.length === 0) {
+    return {
+      ok: true,
+      recoverable: false,
+      primaryErrorCode: null,
+      deficiencyCodes: [],
+      deficiencies: [],
+      truncated: false,
+    };
+  }
+  const limit = Math.max(1, opts.maxRecorded ?? OUTPUT_REPAIR_MAX_RECORDED_DEFICIENCIES);
+  const compacted = inputs.map(compactDeficiencyRecord).sort(compareDeficiencies);
+  const recoverable = compacted.every((d) => d.recoverable);
+  const primary = compacted[0];
+  const primaryErrorCode =
+    primary.errorCode ?? terminalErrorCodeForDeficiency(primary.code);
+  const deficiencyCodes = [...new Set(compacted.map((d) => d.code))].sort();
+  const truncated = compacted.length > limit;
+
+  return {
+    ok: false,
+    recoverable,
+    primaryErrorCode,
+    deficiencyCodes,
+    deficiencies: truncated ? compacted.slice(0, limit) : compacted,
+    truncated,
+  };
+}
+
+export function toOriginalFailureSummary(
+  classified: ClassifiedOutputDeficiencies,
+  recordedAt: string,
+): OutputRepairFailureSummary {
+  const summary = truncateSummary(
+    classified.deficiencies.map((d) => `${d.code}: ${d.summary}`).join("; "),
+    OUTPUT_REPAIR_MAX_SUMMARY_CHARS,
+  );
+
+  return {
+    recordedAt,
+    errorCode: classified.primaryErrorCode ?? "PRECONDITION",
+    summary,
+    deficiencies: classified.deficiencies,
+    ...(classified.truncated ? { truncated: true } : {}),
+  };
+}
+
+export function classifyRoutingOutcome(input: {
+  decideFrom?: string;
+  outcome: string | undefined;
+  transitionKeys: readonly string[];
+}): OutputRepairDeficiencyRecord | null {
+  if (!input.decideFrom?.startsWith("output.") || input.outcome === undefined) {
+    return null;
+  }
+  if (input.transitionKeys.includes(input.outcome)) {
+    return null;
+  }
+  const fieldPath = input.decideFrom.slice("output.".length);
+
+  return compactDeficiencyRecord({
+    code: "routing_value_invalid",
+    fieldPath,
+    summary: `routing outcome "${input.outcome}" is not in declared transitions [${input.transitionKeys.join(", ")}]`,
+  });
+}
+
+export function resolveEffectiveRepairPolicy(input: {
+  isAiNode: boolean;
+  hasVerifiableOutput: boolean;
+  nodePolicy?: OutputRepairPolicyLike;
+  defaultsPolicy?: OutputRepairPolicyLike;
+  envCeiling: number;
+}): EffectiveOutputRepairPolicy {
+  const disabled = (
+    source: "node" | "defaults" | "none",
+    disabledByCeiling?: boolean,
+  ): EffectiveOutputRepairPolicy => ({
+    enabled: false,
+    maxTurns: 0,
+    onSessionUnavailable: "fail",
+    onExhaustion: "fail",
+    source,
+    ...(disabledByCeiling ? { disabledByCeiling: true } : {}),
+  });
+
+  if (!input.isAiNode) return disabled("none");
+
+  const source: "node" | "defaults" | "none" =
+    input.nodePolicy !== undefined
+      ? "node"
+      : input.defaultsPolicy !== undefined && input.hasVerifiableOutput
+        ? "defaults"
+        : "none";
+  const chosen =
+    source === "node"
+      ? input.nodePolicy
+      : source === "defaults"
+        ? input.defaultsPolicy
+        : undefined;
+
+  if (!chosen || !chosen.enabled) return disabled(source);
+
+  const ceiling = Math.max(
+    0,
+    Math.min(Math.floor(input.envCeiling), OUTPUT_REPAIR_HARD_MAX_TURNS),
+  );
+  const requested = chosen.max_turns ?? OUTPUT_REPAIR_DEFAULT_MAX_TURNS;
+  const maxTurns = Math.min(requested, ceiling);
+
+  if (maxTurns <= 0) return disabled(source, true);
+
+  return {
+    enabled: true,
+    maxTurns,
+    onSessionUnavailable: chosen.on_session_unavailable ?? "fail",
+    onExhaustion: chosen.on_exhaustion ?? "fail",
+    source,
+  };
 }

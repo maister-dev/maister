@@ -915,7 +915,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
 
 ### Phase 2: Multi-Deficiency Validation & Reliable Corrective Feedback (`T09–T11`)
 
-- [ ] **T09 — Add bounded multi-issue schema collector and deficiency classifier** (depends on T05)
+- [x] **T09 — Add bounded multi-issue schema collector and deficiency classifier** (depends on T05)
   - Requirements: `AOR-04`, `EDGE-AOV-06`
   - Add `validateStructuredOutputAll` (`maxIssues = 25`, deterministic sort, preserving `validateStructuredOutput` first-error `message`) in `web/lib/flows/output-schema.ts`. Create `web/lib/flows/graph/output-repair.ts` (`classifyOutputDeficiencies`, `resolveEffectiveRepairPolicy`, compact metadata serializer capping summaries at `160` chars, mixed-batch fail-closed rule, optional `required: false` behavior).
   - Files: `web/lib/flows/output-schema.ts`, `web/lib/flows/graph/output-repair.ts`, `web/lib/flows/graph/__tests__/output-repair-classify.test.ts`, `docs/system-analytics/ai-output-repair-traceability.md`.
@@ -924,7 +924,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: Pure module returns structured counts/codes; callers emit `DEBUG` (`deficiencyCount`, `truncated`, `deficiencyCodes`, `recoverable`) and `WARN` on non-recoverable abort (`LOG_LEVEL`).
   - Estimate: M
 
-- [ ] **T10 — Build deterministic redacted corrective prompt builder** (depends on T09)
+- [x] **T10 — Build deterministic redacted corrective prompt builder** (depends on T09)
   - Requirements: `AOR-05`
   - Create `web/lib/flows/graph/repair-feedback.ts` (`buildCorrectivePrompt()` → `{ deltaText, deltaSha256, fallbackText?, fallbackSha256?, truncated }`) using `runtime/evidence-redaction.ts` + `web/lib/execution-host/redact.ts`, stripping absolute host paths & `file:` URIs, capping `deltaText` (`16 KiB`) and `fallbackText` recap (`+16 KiB`), deterministic nonce fences (`attemptId + round`), explicit `stale_unchanged` explanation, and preserved-outputs list.
   - Files: `web/lib/flows/graph/repair-feedback.ts`, `web/lib/flows/graph/__tests__/repair-feedback.test.ts`.
@@ -933,7 +933,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `DEBUG` on truncation (`nodeId`, `round`, `originalBytes`, `cappedBytes`, `deltaSha256`, `hasFallback`); never log prompt text (`LOG_LEVEL`).
   - Estimate: M
 
-- [ ] **T11 — Wire automatic deduped feedback delivery for output.repair and legacy on_mismatch** (depends on T10)
+- [x] **T11 — Wire automatic deduped feedback delivery for output.repair and legacy on_mismatch** (depends on T10)
   - Requirements: `AOR-05`
   - Reuse `templateReadsTopLevelVar` (`compile.ts:307`) to append one idempotent fenced feedback block on legacy `on_mismatch: retry` AI attempts when `commentsVar` is absent/unreferenced (17 `maister-plugins` nodes), with zero duplication when referenced; wire `pendingPrompt.{deltaText,fallbackText}` hook for `output.repair`. Flip `AOR-05` → `Implemented`.
   - Files: `web/lib/flows/graph/runner-graph.ts`, `web/lib/flows/runner-agent.ts`, `web/lib/flows/graph/__tests__/repair-feedback.integration.test.ts`, `docs/system-analytics/ai-output-repair-traceability.md`.
