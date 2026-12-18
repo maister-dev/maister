@@ -8,6 +8,7 @@ import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disc
 import {
   executionAssignments,
   runs,
+  scratchRuns,
   scratchTurnInputCaptures,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -39,6 +40,7 @@ export async function lockPublicationOwner(
     })
     .from(scratchTurnInputCaptures)
     .innerJoin(runs, eq(runs.id, scratchTurnInputCaptures.runId))
+    .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
     .innerJoin(
       executionAssignments,
       and(
@@ -68,6 +70,8 @@ export async function lockPublicationOwner(
           "NeedsInputIdle",
           "HumanWorking",
         ]),
+        sql`${scratchRuns.dialogStatus} NOT IN ('Done', 'Abandoned', 'Crashed')`,
+        sql`(${scratchTurnInputCaptures.turnScopeKey} <> 'launch' OR ${scratchRuns.preCreateStage} = 'pending_inputs')`,
         eq(executionAssignments.state, "active"),
         isNull(executionAssignments.addressedStopRequestedAt),
       ),
@@ -117,12 +121,14 @@ export async function authorizePublicationOwner(
       );
     }
     const result = await tx.execute<{
+      role: string;
       account_status: string;
       must_change_password: boolean;
       package_status: string;
       lock_held: boolean;
     }>(sql`
-      SELECT u.account_status,
+      SELECT u.role,
+             u.account_status,
              u.must_change_password,
              lp.status AS package_status,
              coalesce(
@@ -155,6 +161,11 @@ export async function authorizePublicationOwner(
         "PASSWORD_CHANGE_REQUIRED",
         "Password change required before any action",
       );
+    }
+    if (row.role !== "member" && row.role !== "admin") {
+      throw new MaisterError("UNAUTHORIZED", "Requires global role: member", {
+        details: { reason: "launch_authority_revoked" },
+      });
     }
     if (row.package_status !== "active") {
       throw new MaisterError("PRECONDITION", "Local package is unavailable", {

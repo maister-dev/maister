@@ -271,6 +271,7 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     );
 
     expect(forgedRes.status).toBe(403);
+    expect(await forgedRes.json()).toMatchObject({ code: "UNAUTHORIZED" });
 
     const askPayload = JSON.stringify({
       requestKey: "forged-key-scope",
@@ -313,6 +314,9 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     );
 
     expect(forgedNullOriginRes.status).toBe(403);
+    expect(await forgedNullOriginRes.json()).toMatchObject({
+      code: "UNAUTHORIZED",
+    });
 
     const scratchRunId = randomUUID();
 
@@ -407,6 +411,41 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     );
 
     expect(validProductScratchRes.status).toBe(403);
+    expect(await validProductScratchRes.json()).toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+
+    // Positive control: a legitimate scratch_question token passes the endpoint's
+    // authz/scope gate (never returns 401/403).
+    const validScratchQuestion = generateToken();
+
+    await db.insert(schema.projectTokens).values({
+      id: randomUUID(),
+      project_id: projectId,
+      bound_run_id: scratchRunId,
+      owner_user_id: userId,
+      name: `valid-scratch-question-${randomUUID().slice(0, 8)}`,
+      token_kind: "project",
+      origin_kind: "scratch_question",
+      prefix: validScratchQuestion.prefix,
+      token_hash: validScratchQuestion.hash,
+      scopes: ["scratch:question"],
+      expires_at: new Date(Date.now() + 3_600_000),
+    });
+
+    const validScratchQuestionRes = await postScratchHumanAsks(
+      new NextRequest("http://localhost/api/v1/ext/scratch/human-asks", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${validScratchQuestion.secret}`,
+        },
+        body: askPayload,
+      }),
+    );
+
+    expect(validScratchQuestionRes.status).not.toBe(401);
+    expect(validScratchQuestionRes.status).not.toBe(403);
   });
 
   it("IT-SID-12: verifies >8 MiB workspace asset materialization within 64 MiB total, unchanged Ask/dialogue/workspace domain limits, and refusal after downgrade", async () => {
@@ -454,13 +493,21 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     expect(objectDigest(published.metadata.sha256!)).toMatch(/^sha-256=:/);
 
     // 64 MiB + 1 workspace total MUST be refused with launch_input_limit
-    expect(() =>
+    let captureError: unknown;
+
+    try {
       encodeWorkspaceInputCapture([
         { path: "flow/a.bin", bytes: Buffer.alloc(24 * 1024 * 1024, 1) },
         { path: "flow/b.bin", bytes: Buffer.alloc(24 * 1024 * 1024, 2) },
         { path: "flow/c.bin", bytes: Buffer.alloc(16 * 1024 * 1024 + 1, 3) },
-      ]),
-    ).toThrow(/Cannot capture the selected workspace inputs/);
+      ]);
+    } catch (err) {
+      captureError = err;
+    }
+    expect(captureError).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "launch_input_limit" },
+    });
 
     // 2. Unchanged non-Scratch domain limits hold strictly
     expect(MAX_OBJECT_RESPONSE_BYTES).toBe(8 * 1024 * 1024);
@@ -569,7 +616,7 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
           maxUploadBytes: 9 * 1024 * 1024,
         },
       ),
-    ).not.toBeNull();
+    ).toBe("multi_window_upload_unsupported");
     expect(
       placementUploadCapabilityRefusal(
         downgradedOutbound,
@@ -578,7 +625,7 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
           requireWorkspaceFileRef: true,
         },
       ),
-    ).not.toBeNull();
+    ).toBe("workspace_file_ref_unsupported");
     expect(
       placementUploadCapabilityRefusal(
         downgradedOutbound,
@@ -657,23 +704,34 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     if (!captureId) throw new Error("Expected a staged launch capture");
     const [{ itemId }] = uploadedItemIds;
 
-    // Simulate a downgraded peer transport refusing >8 MiB upload after launch acceptance
-    const reserve = vi.spyOn(fakeHost.transport, "reserveRuntimeObject").mockRejectedValueOnce(
-      new MaisterError("PRECONDITION", "Peer does not support multi-window uploads", {
-        details: { reason: "multi_window_upload_unsupported" },
-      }),
-    );
+    // Simulate a downgraded peer rejecting >8 MiB during uploadRuntimeObject AFTER
+    // reserveRuntimeObject has already persisted a pending runtime object row.
+    const upload = vi
+      .spyOn(fakeHost.transport, "uploadRuntimeObject")
+      .mockRejectedValueOnce(
+        new MaisterError(
+          "PRECONDITION",
+          "Peer does not support multi-window uploads",
+          {
+            details: { reason: "multi_window_upload_unsupported" },
+          },
+        ),
+      );
+    let deferred: boolean;
 
-    const deferred = await advancePendingScratchInputPublications(db, {
-      now: t0,
-      executionHosts: hosts,
-    });
+    try {
+      deferred = await advancePendingScratchInputPublications(db, {
+        now: t0,
+        executionHosts: hosts,
+      });
+      expect(deferred).toBe(true);
+      expect(upload).toHaveBeenCalledOnce();
+    } finally {
+      upload.mockRestore();
+    }
 
-    expect(deferred).toBe(true);
-    expect(reserve).toHaveBeenCalledOnce();
-    reserve.mockRestore();
-
-    // Same Run, same assignment, same capture stay preserved in `staged` with bytes intact (no host switch, no deletion)
+    // Same Run, same assignment, same capture stay preserved in `staged` with bytes intact
+    // and the reserved runtime object stays bound (`pending`) for reuse on reconnect.
     const [afterDowngradeRun] = await db
       .select()
       .from(schema.runs)
@@ -686,6 +744,10 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
       .select()
       .from(schema.scratchTurnInputCaptures)
       .where(eq(schema.scratchTurnInputCaptures.id, captureId));
+    const [afterDowngradeItem] = await db
+      .select()
+      .from(schema.scratchTurnInputItems)
+      .where(eq(schema.scratchTurnInputItems.id, itemId));
     const preservedBytes = await db
       .select()
       .from(schema.scratchTurnInputBytes)
@@ -695,9 +757,12 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
     expect(afterDowngradeRun?.executionAssignmentId).toBe(scratchAssignmentId);
     expect(afterDowngradeScratch?.preCreateStage).toBe("pending_inputs");
     expect(afterDowngradeCap?.state).toBe("staged");
+    expect(afterDowngradeItem?.runtimeObjectId).toBeTruthy();
     expect(preservedBytes.map(({ sha256 }) => sha256)).toEqual([published.metadata.sha256]);
+    const reservedObjectId = afterDowngradeItem!.runtimeObjectId!;
 
-    // Compatible peer reconnects after backoff: the SAME Run publishes and advances to ready_for_create
+    // Compatible peer reconnects after backoff: the SAME Run reuses the reserved object
+    // cleanly, publishes it, and advances to ready_for_create.
     const reconnected = await advancePendingScratchInputPublications(db, {
       now: new Date(afterDowngradeCap!.nextAttemptAt!.getTime() + 1_000),
       executionHosts: hosts,
@@ -712,6 +777,14 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
       .select()
       .from(schema.scratchTurnInputCaptures)
       .where(eq(schema.scratchTurnInputCaptures.id, captureId));
+    const [afterReconnectItem] = await db
+      .select()
+      .from(schema.scratchTurnInputItems)
+      .where(eq(schema.scratchTurnInputItems.id, itemId));
+    const [sealedObj] = await db
+      .select()
+      .from(schema.executionRuntimeObjects)
+      .where(eq(schema.executionRuntimeObjects.id, reservedObjectId));
     const retiredBytes = await db
       .select()
       .from(schema.scratchTurnInputBytes)
@@ -719,6 +792,8 @@ describe("T31 — IT-EDGE-SID-02 & IT-SID-12: Shared non-Scratch consumers, capa
 
     expect(afterReconnectScratch?.preCreateStage).toBe("ready_for_create");
     expect(afterReconnectCap?.state).toBe("published");
+    expect(afterReconnectItem?.runtimeObjectId).toBe(reservedObjectId);
+    expect(sealedObj?.state).toBe("available");
     expect(retiredBytes).toHaveLength(0);
   });
 });

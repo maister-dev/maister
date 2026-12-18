@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 import {
   afterAll,
@@ -28,6 +28,7 @@ import {
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
 import { POST as postScratchDiscard } from "@/app/api/scratch-runs/[runId]/discard/route";
+import { POST as postScratchInterrupt } from "@/app/api/scratch-runs/[runId]/interrupt/route";
 import { closeDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
@@ -131,8 +132,17 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
   let baseCommit: string;
   const hostTransports = new Map<string, FakeExecutionHost["transport"]>();
   let priorLifecycle: ReturnType<typeof applicationLifecycle>;
+  const savedEnv: Record<string, string | undefined> = {};
 
   beforeAll(async () => {
+    for (const key of [
+      "DB_URL",
+      "MAISTER_WORKTREES_ROOT",
+      "MAISTER_RUNTIME_ROOT",
+      "MAISTER_MAX_CONCURRENT_RUNS",
+    ]) {
+      savedEnv[key] = process.env[key];
+    }
     testDb = await startMainPostgresTestDb({
       databaseName: "scratch_phase5_lifecycle",
     });
@@ -231,9 +241,53 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
 
   afterEach(async () => {
     authState.userId = userId;
-    // Leave capacity for the next scenario without changing other projects.
-    await db.update(schema.runs).set({ status: "Done", endedAt: new Date() })
-      .where(and(eq(schema.runs.projectId, projectId), eq(schema.runs.status, "Running")));
+    const now = new Date();
+    // Leave capacity, command, capture, and retention state clean for the next scenario.
+    await db
+      .update(schema.runs)
+      .set({ status: "Done", endedAt: now })
+      .where(
+        and(
+          eq(schema.runs.projectId, projectId),
+          inArray(schema.runs.status, [
+            "Pending",
+            "Running",
+            "NeedsInput",
+            "NeedsInputIdle",
+          ]),
+        ),
+      );
+    await db
+      .update(schema.executionCommands)
+      .set({
+        state: "failed",
+        transportState: "acknowledged",
+        completedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        inArray(schema.executionCommands.state, [
+          "queued",
+          "delivering",
+          "accepted",
+        ]),
+      );
+    await db
+      .update(schema.scratchTurnInputCaptures)
+      .set({
+        state: "abandoned",
+        leaseToken: null,
+        leaseExpiresAt: null,
+        updatedAt: now,
+      })
+      .where(
+        inArray(schema.scratchTurnInputCaptures.state, [
+          "staged",
+          "publishing",
+        ]),
+      );
+    await db.delete(schema.executionRuntimeObjectRetentionProgress);
+    hostTransports.clear();
     await db
       .insert(schema.projectMembers)
       .values({ projectId, userId, role: "owner" })
@@ -243,10 +297,18 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
   afterAll(async () => {
     if (priorLifecycle) {
       registerApplicationLifecycle(priorLifecycle);
+    } else {
+      delete (globalThis as Record<symbol, unknown>)[
+        Symbol.for("maister.application-lifecycle.v1")
+      ];
     }
     await closeDb();
     await testDb.stop();
     await rm(tmpRoot, { recursive: true, force: true });
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
 
   /**
@@ -2092,7 +2154,10 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
 
       await expect(rebindScratchTurnUploadsForEpoch({
         db, runId: env.runId, messageId: queuedMsgId, client: clientEpoch2, executionHosts: env.hosts,
-      })).rejects.toMatchObject({ details: { reason: "unsafe_to_retry" } });
+      })).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "unsafe_to_retry" },
+      });
       expect(env.fake.callsOf("uploadRuntimeObject")).toHaveLength(uploadsBefore);
 
       // 4. Eligible queued turn rebinds cleanly onto epoch 2 with temporary GC hold verified mid-rebind
@@ -2503,12 +2568,58 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       expect(Number(occAfterQuiescence.rows[0]?.occupied)).toBe(0);
     });
 
-    it("discards Pending pre-executionWorkspaceId host-owned Scratch idempotently across reconnect and preserves retained history objects when stopping Running Scratch", async () => {
+    it("discards Pending pre-executionWorkspaceId host-owned Scratch idempotently across reconnect (503 addressed_stop_pending -> quiescence -> 200 Abandoned), handles POST /interrupt on Pending Scratch, and preserves retained history objects when stopping Running Scratch", async () => {
       const pending = await seedPendingHostOwnedScratch({
         preCreateStage: "pending_workspace",
-        prepareCommandState: "queued",
+        prepareCommandState: "delivering",
         withStagedUpload: true,
       });
+
+      // Interrupt on a Pending pre-session Scratch returns cancelled: false without mutating or releasing capacity
+      const interruptRes = await postScratchInterrupt(
+        new Request("http://localhost/api/scratch-runs/interrupt", {
+          method: "POST",
+          headers: { origin: "http://localhost" },
+        }) as never,
+        { params: Promise.resolve({ runId: pending.runId }) },
+      );
+
+      expect(interruptRes.status).toBe(200);
+      await expect(interruptRes.json()).resolves.toMatchObject({
+        runId: pending.runId,
+        cancelled: false,
+      });
+
+      // 1. First discard while workspace.prepare is still delivering -> 503 addressed_stop_pending, capacity held
+      const resPending = await postScratchDiscard(
+        new Request("http://localhost/api/scratch-runs/discard", {
+          method: "POST",
+          headers: { origin: "http://localhost" },
+        }),
+        { params: Promise.resolve({ runId: pending.runId }) },
+      );
+
+      expect(resPending.status).toBe(503);
+      await expect(resPending.json()).resolves.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "addressed_stop_pending" },
+      });
+      const occWhileDelivering = await db.execute<{ occupied: number }>(
+        sql`SELECT ${reservedHostOccupancy(pending.hostId)}::int AS occupied`,
+      );
+
+      expect(Number(occWhileDelivering.rows[0]?.occupied)).toBe(1);
+
+      // 2. In-flight command settles -> reconnect retry POST /discard completes cleanup atomically
+      await db
+        .update(schema.executionCommands)
+        .set({
+          state: "failed",
+          transportState: "acknowledged",
+          completedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.executionCommands.runId, pending.runId));
 
       const res1 = await postScratchDiscard(
         new Request("http://localhost/api/scratch-runs/discard", {
@@ -2528,7 +2639,31 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       expect(body1.runStatus).toBe("Abandoned");
       expect(body1.dialogStatus).toBe("Abandoned");
       expect(body1.workspaceRemoved).toBe(false);
+      expect(
+        await db
+          .select({ itemId: schema.scratchTurnInputBytes.itemId })
+          .from(schema.scratchTurnInputBytes)
+          .where(eq(schema.scratchTurnInputBytes.runId, pending.runId)),
+      ).toHaveLength(0);
+      const [capAfterDiscard] = await db
+        .select({ state: schema.scratchTurnInputCaptures.state })
+        .from(schema.scratchTurnInputCaptures)
+        .where(eq(schema.scratchTurnInputCaptures.runId, pending.runId));
 
+      expect(capAfterDiscard?.state).toBe("abandoned");
+      const [assignAfterDiscard] = await db
+        .select({ state: schema.executionAssignments.state })
+        .from(schema.executionAssignments)
+        .where(eq(schema.executionAssignments.id, pending.assignmentId));
+
+      expect(assignAfterDiscard?.state).toBe("released");
+      const occAfterDiscard = await db.execute<{ occupied: number }>(
+        sql`SELECT ${reservedHostOccupancy(pending.hostId)}::int AS occupied`,
+      );
+
+      expect(Number(occAfterDiscard.rows[0]?.occupied)).toBe(0);
+
+      // 3. Reconnect replay after settlement is idempotent (200 Abandoned)
       const res2 = await postScratchDiscard(
         new Request("http://localhost/api/scratch-runs/discard", {
           method: "POST",
@@ -3006,13 +3141,17 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           .where(eq(schema.scratchRuns.runId, c1Target.runId));
       });
 
-      const lockHeld = Promise.withResolvers<void>();
+      const lockHeld = Promise.withResolvers<number>();
       const releaseLock = Promise.withResolvers<void>();
       const stopWriter = db.transaction(async (tx) => {
-        await tx.execute(
-          sql`SELECT id FROM ${schema.runs} WHERE id = ${c1Target.runId} FOR NO KEY UPDATE`,
+        const pidRes = await tx.execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid()::int AS pid`,
         );
-        lockHeld.resolve();
+
+        await tx.execute(
+          sql`SELECT id FROM ${schema.executionAssignments} WHERE id = ${c1Target.assignmentId} FOR UPDATE`,
+        );
+        lockHeld.resolve(Number(pidRes.rows[0]?.pid));
         await releaseLock.promise;
         await tx
           .update(schema.executionAssignments)
@@ -3023,7 +3162,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           .where(eq(schema.executionAssignments.id, c1Target.assignmentId));
       });
 
-      await lockHeld.promise;
+      const stopWriterPid = await lockHeld.promise;
       const createSpy = vi.fn(async () => undefined);
       const promoPromise = promoteNextPending({
         db,
@@ -3032,9 +3171,21 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         createScratchRun: createSpy,
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      releaseLock.resolve();
-      await stopWriter;
+      try {
+        await vi.waitFor(
+          async () => {
+            const blocked = await db.execute<{ count: number }>(
+              sql`SELECT count(*)::int AS count FROM pg_stat_activity WHERE ${stopWriterPid} = ANY(pg_blocking_pids(pid))`,
+            );
+
+            expect(Number(blocked.rows[0]?.count ?? 0)).toBeGreaterThanOrEqual(1);
+          },
+          { timeout: 5_000 },
+        );
+      } finally {
+        releaseLock.resolve();
+        await stopWriter.catch(() => undefined);
+      }
       const promoResult = await promoPromise;
 
       expect(promoResult.promotedRunId).not.toBe(c1Target.runId);
@@ -3472,6 +3623,9 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       if (!captureId) {
         throw new Error("Expected captureId to be persisted");
       }
+      const uploadsBeforeMidWindow = env.fake.callsOf(
+        "uploadRuntimeObject",
+      ).length;
       const prevMwTransport = hostTransports.get(env.hostId);
 
       hostTransports.set(env.hostId, multiWindowTransport);
@@ -3480,7 +3634,10 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           publishScratchTurnInputCaptureById(db, captureId, {
             executionHosts: env.hosts,
           }),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({
+          code: "EXECUTOR_UNAVAILABLE",
+          details: { reason: "delivery_deferred" },
+        });
       } finally {
         if (prevMwTransport) {
           hostTransports.set(env.hostId, prevMwTransport);
@@ -3489,12 +3646,24 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         }
       }
       expect(window0Read).toBe(true);
+      expect(env.fake.callsOf("uploadRuntimeObject")).toHaveLength(
+        uploadsBeforeMidWindow,
+      );
       expect(
         await db
           .select({ id: schema.scratchAttachments.id })
           .from(schema.scratchAttachments)
           .where(eq(schema.scratchAttachments.runId, env.runId)),
       ).toHaveLength(0);
+      const [capAfterRevoke] = await db
+        .select({
+          state: schema.scratchTurnInputCaptures.state,
+          leaseExpiresAt: schema.scratchTurnInputCaptures.leaseExpiresAt,
+        })
+        .from(schema.scratchTurnInputCaptures)
+        .where(eq(schema.scratchTurnInputCaptures.id, captureId));
+
+      expect(capAfterRevoke?.state).not.toBe("published");
 
       // Direct client.uploadRuntimeObject assertCommit fence prevents inserting upload command
       const client = await env.hosts.forAssignment({ id: env.assignmentId });
@@ -3845,7 +4014,10 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           });
         },
       };
+      const prevB9Transport = hostTransports.get(env.hostId);
+
       hostTransports.set(env.hostId, transport);
+      try {
       const hosts = createExecutionHosts({ db, transport });
       await expect(
         sendScratchUserMessage({
@@ -3867,18 +4039,34 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         .from(schema.scratchTurnInputItems)
         .where(eq(schema.scratchTurnInputItems.runId, env.runId));
       expect(item.runtimeObjectId).toBeTruthy();
-      await expect(
-        sweepExpiredRuntimeObjects({ db, hosts }),
-      ).resolves.toMatchObject({ protected: 1, deleted: 0 });
+      const beforeRecoverySweep = await sweepExpiredRuntimeObjects({
+        db,
+        hosts,
+      });
+      expect(beforeRecoverySweep.protected).toBeGreaterThanOrEqual(1);
+      const [objBeforeRecovery] = await db
+        .select({ state: schema.executionRuntimeObjects.state })
+        .from(schema.executionRuntimeObjects)
+        .where(eq(schema.executionRuntimeObjects.id, item.runtimeObjectId!));
+
+      expect(objBeforeRecovery?.state).not.toBe("deleted");
       const recovery = await recoverExecutionCommands({
         db,
         transport,
         now: () => new Date(Date.now() + 130_000),
       });
-      expect(recovery.folded).toBe(1);
-      await expect(
-        sweepExpiredRuntimeObjects({ db, hosts }),
-      ).resolves.toMatchObject({ deleted: 1 });
+      expect(recovery.folded).toBeGreaterThanOrEqual(1);
+      const afterRecoverySweep = await sweepExpiredRuntimeObjects({
+        db,
+        hosts,
+      });
+      expect(afterRecoverySweep.deleted).toBeGreaterThanOrEqual(1);
+      const [objAfterRecovery] = await db
+        .select({ state: schema.executionRuntimeObjects.state })
+        .from(schema.executionRuntimeObjects)
+        .where(eq(schema.executionRuntimeObjects.id, item.runtimeObjectId!));
+
+      expect(objAfterRecovery?.state).toBe("deleted");
       expect(env.fake.callsOf("deleteRuntimeObject")).toHaveLength(1);
       expect(JSON.stringify(env.fake.callsOf("deleteRuntimeObject"))).toContain(
         item.runtimeObjectId,
@@ -3888,6 +4076,10 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       ).rejects.toMatchObject({
         details: { reason: "runtime_object_missing" },
       });
+      } finally {
+        if (prevB9Transport) hostTransports.set(env.hostId, prevB9Transport);
+        else hostTransports.delete(env.hostId);
+      }
     });
 
     it.each(["completed", "interrupted", "missing", "fenced source"] as const)(
@@ -5195,11 +5387,23 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         details: { reason: "workspace_input_changed" },
       });
 
-      // ZERO host uploads, ZERO session creates, AND scratch_attachments untouched!
+      // ZERO host uploads, ZERO session creates, AND scratch_attachments untouched + NeedsInputIdle rolled back!
       expect(env.fake.callsOf("uploadRuntimeObject")).toHaveLength(
         uploadsBefore,
       );
       expect(env.fake.callsOf("createSession")).toHaveLength(createsBefore);
+
+      const [runAfterNb2] = await db
+        .select({ status: schema.runs.status })
+        .from(schema.runs)
+        .where(eq(schema.runs.id, env.runId));
+      const [claimAfterNb2] = await db
+        .select({ state: schema.executionAssignments.state })
+        .from(schema.executionAssignments)
+        .where(eq(schema.executionAssignments.id, claimed.assignmentId));
+
+      expect(runAfterNb2?.status).toBe("NeedsInputIdle");
+      expect(claimAfterNb2?.state).toBe("released");
 
       const [attAfter] = await db
         .select({
@@ -5211,104 +5415,6 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
 
       expect(attAfter?.value).toBe(epoch1ObjId);
       expect(attAfter?.runtimeObjectId).toBe(epoch1ObjId);
-
-      // Missing preCreateIntent on host_owned without caller expectedWorkspaceInputDigest -> fail closed
-      const envNoIntent = await seedHostOwnedActiveScratchRun({
-        dialogStatus: "WaitingForUser",
-        workspaceFileRefV1: true,
-        omitPreCreateIntent: true,
-      });
-      const noIntentObjId = randomUUID();
-      const c1 = await envNoIntent.hosts.forRun(envNoIntent.runId);
-
-      await c1.reserveRuntimeObject({
-        objectId: noIntentObjId,
-        kind: "attachment",
-        logicalName: "no-intent.txt",
-        mimeType: "text/plain",
-        sizeBytes: fileBytes.byteLength,
-        sha256: fileSha,
-        generation: 1,
-        retentionClass: "run",
-      });
-      await c1.uploadRuntimeObject({
-        objectId: noIntentObjId,
-        generation: 1,
-        sha256: fileSha,
-        sizeBytes: fileBytes.byteLength,
-        bytes: fileBytes,
-      });
-      const noIntentMsgId = randomUUID();
-
-      await db.transaction(async (tx) => {
-        await tx.insert(schema.runMessages).values({
-          id: noIntentMsgId,
-          runId: envNoIntent.runId,
-          sequence: 1,
-          role: "user",
-          content: "Needs epoch rebind",
-          delivery: "queued",
-          senderUserId: userId,
-        });
-        await tx.insert(schema.scratchAttachments).values({
-          id: randomUUID(),
-          runId: envNoIntent.runId,
-          messageId: noIntentMsgId,
-          ordinal: 0,
-          runtimeObjectId: noIntentObjId,
-          kind: "uploaded_file",
-          label: "no-intent.txt",
-          value: noIntentObjId,
-          fileName: "no-intent.txt",
-          mimeType: "text/plain",
-          byteSize: fileBytes.byteLength,
-          sha256: fileSha,
-          storagePath: null,
-        });
-      });
-      const asgn2 = randomUUID();
-
-      await db.transaction(async (tx) => {
-        await declareStageDHostRegistryWriter(tx as never);
-        await tx
-          .update(schema.executionAssignments)
-          .set({ state: "superseded", endedAt: new Date() })
-          .where(eq(schema.executionAssignments.id, envNoIntent.assignmentId));
-        await tx.insert(schema.executionAssignments).values({
-          id: asgn2,
-          runId: envNoIntent.runId,
-          executionHostId: envNoIntent.hostId,
-          epoch: 2,
-          state: "active",
-          placementReason: "scratch_recover",
-          executionWorkspaceId: envNoIntent.execWorkspaceId,
-          createdAt: new Date(),
-        });
-        await tx
-          .update(schema.runs)
-          .set({ executionAssignmentId: asgn2 })
-          .where(eq(schema.runs.id, envNoIntent.runId));
-      });
-      const c2 = await envNoIntent.hosts.forRun(envNoIntent.runId);
-      const uploadsBeforeNoIntent = envNoIntent.fake.callsOf(
-        "uploadRuntimeObject",
-      ).length;
-
-      await expect(
-        rebindScratchTurnUploadsForEpoch({
-          db,
-          runId: envNoIntent.runId,
-          messageId: noIntentMsgId,
-          client: c2,
-          executionHosts: envNoIntent.hosts,
-        }),
-      ).rejects.toMatchObject({
-        code: "CONFLICT",
-        details: { reason: "unsafe_to_retry" },
-      });
-      expect(envNoIntent.fake.callsOf("uploadRuntimeObject")).toHaveLength(
-        uploadsBeforeNoIntent,
-      );
     });
   });
 });

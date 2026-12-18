@@ -7,6 +7,7 @@ import type { SQL } from "drizzle-orm";
 import {
   and,
   asc,
+  desc,
   eq,
   inArray,
   isNotNull,
@@ -121,7 +122,24 @@ const noPendingStop = sql`NOT EXISTS (
  * (queued workspace command, pending input capture publication, or a failed
  * workspace preparation command requiring terminal refusal settlement).
  */
-export function pendingScratchActionableSql(nowExpr: SQL = sql`clock_timestamp()`): SQL {
+export function pendingScratchActionableSql(
+  nowExpr: SQL = sql`clock_timestamp()`,
+  opts: Readonly<{ includeInputCaptures?: boolean }> = {},
+): SQL {
+  const includeInputCaptures = opts.includeInputCaptures ?? true;
+  const inputCapturesClause = includeInputCaptures
+    ? sql`OR EXISTS (
+      SELECT 1 FROM ${scratchTurnInputCaptures} turn_cap
+      WHERE turn_cap.run_id = ${runs.id}
+        AND turn_cap.turn_scope_key = 'launch'
+        AND ${scratchRuns.preCreateStage} = 'pending_inputs'
+        AND (${scratchRuns.preCreateLeaseExpiresAt} IS NULL OR ${scratchRuns.preCreateLeaseExpiresAt} <= ${nowExpr})
+        AND turn_cap.state IN ('staged', 'publishing')
+        AND (turn_cap.lease_expires_at IS NULL OR turn_cap.lease_expires_at <= ${nowExpr})
+        AND (turn_cap.next_attempt_at IS NULL OR turn_cap.next_attempt_at <= ${nowExpr})
+    )`
+    : sql``;
+
   return sql`(${noPendingStop} AND (
     EXISTS (
       SELECT 1 FROM ${executionCommands} cmd
@@ -167,16 +185,8 @@ export function pendingScratchActionableSql(nowExpr: SQL = sql`clock_timestamp()
         AND failed_cmd.kind IN ('workspace.prepare','workspace.materialize','workspace.run')
         AND failed_cmd.state = 'failed'
     )
-    OR EXISTS (
-      SELECT 1 FROM ${scratchTurnInputCaptures} turn_cap
-      WHERE turn_cap.run_id = ${runs.id}
-        AND turn_cap.turn_scope_key = 'launch'
-        AND ${scratchRuns.preCreateStage} = 'pending_inputs'
-        AND (${scratchRuns.preCreateLeaseExpiresAt} IS NULL OR ${scratchRuns.preCreateLeaseExpiresAt} <= ${nowExpr})
-        AND turn_cap.state IN ('staged', 'publishing')
-        AND (turn_cap.lease_expires_at IS NULL OR turn_cap.lease_expires_at <= ${nowExpr})
-        AND (turn_cap.next_attempt_at IS NULL OR turn_cap.next_attempt_at <= ${nowExpr})
-    ) OR ${refusedLaunchInputSql()})
+    ${inputCapturesClause}
+    OR ${refusedLaunchInputSql()})
   )`;
 }
 
@@ -234,14 +244,6 @@ export async function settlePendingScratchPreCreateTerminal(args: {
     const expectedStatus = "Pending";
     if (!run || run.status !== expectedStatus) {
       return { settled: false as const, reason: "not_pending" as const };
-    }
-
-    if (run.executionAssignmentId) {
-      const [stopped] = await tx.select({ id: executionAssignments.id })
-        .from(executionAssignments)
-        .where(and(eq(executionAssignments.id, run.executionAssignmentId),
-          isNotNull(executionAssignments.addressedStopRequestedAt)));
-      if (stopped) return { settled: false, reason: "uncertain_external_effect" } as const;
     }
 
     const [scratch] = await tx
@@ -424,10 +426,47 @@ export async function settlePendingScratchPreCreateTerminal(args: {
       }
     }
 
-    const [publishing] = await tx.select({ id: scratchTurnInputCaptures.id }).from(scratchTurnInputCaptures)
-      .where(and(eq(scratchTurnInputCaptures.runId, args.runId), eq(scratchTurnInputCaptures.state, "publishing"),
-        sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`)).limit(1);
-    if (publishing) return { settled: false, reason: "uncertain_external_effect" } as const;
+    const [publishing] = await tx
+      .select({
+        id: scratchTurnInputCaptures.id,
+        leaseExpiresAt: scratchTurnInputCaptures.leaseExpiresAt,
+      })
+      .from(scratchTurnInputCaptures)
+      .where(
+        and(
+          eq(scratchTurnInputCaptures.runId, args.runId),
+          eq(scratchTurnInputCaptures.state, "publishing"),
+          sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`,
+        ),
+      )
+      .orderBy(desc(scratchTurnInputCaptures.leaseExpiresAt))
+      .limit(1);
+
+    if (publishing) {
+      const nextAttempts = scratch.preCreateAttempts + 1;
+      const backoffAtMs =
+        now.getTime() + computePreCreateBackoffMs(nextAttempts, args.jitterRatio);
+      const nextAt =
+        publishing.leaseExpiresAt !== null
+          ? new Date(
+              Math.min(publishing.leaseExpiresAt.getTime(), backoffAtMs),
+            )
+          : new Date(backoffAtMs);
+
+      await tx
+        .update(scratchRuns)
+        .set({
+          preCreateAttempts: sql`${scratchRuns.preCreateAttempts} + 1`,
+          preCreateNextAttemptAt: nextAt,
+          updatedAt: now,
+        })
+        .where(eq(scratchRuns.runId, args.runId));
+
+      return {
+        settled: false as const,
+        reason: "uncertain_external_effect" as const,
+      };
+    }
     const updatedRun = await tx
       .update(runs)
       .set({
@@ -716,20 +755,30 @@ export async function reconcileExpiredPendingScratchDeadlines(
     for (const row of expired) {
       seenIds.push(row.runId);
       if (handled >= limit) break;
-      const result = await settlePendingScratchPreCreateTerminal({
-        db,
-        runId: row.runId,
-        expectedStage: row.stage as
-          "pending_workspace" | "pending_inputs" | "ready_for_create",
-        errorCode: "EXECUTOR_UNAVAILABLE",
-        reason: "pre_create_deadline_exceeded",
-        now,
-        jitterRatio: opts.jitterRatio,
-        executionHosts: opts.executionHosts,
-      });
+      try {
+        const result = await settlePendingScratchPreCreateTerminal({
+          db,
+          runId: row.runId,
+          expectedStage: row.stage as
+            "pending_workspace" | "pending_inputs" | "ready_for_create",
+          errorCode: "EXECUTOR_UNAVAILABLE",
+          reason: "pre_create_deadline_exceeded",
+          now,
+          jitterRatio: opts.jitterRatio,
+          executionHosts: opts.executionHosts,
+        });
 
-      if (result.settled || result.reason === "quarantined_fenced") {
-        handled += 1;
+        if (result.settled || result.reason === "quarantined_fenced") {
+          handled += 1;
+        }
+      } catch (error) {
+        log.warn(
+          {
+            runId: row.runId,
+            code: isMaisterError(error) ? error.code : "CRASH",
+          },
+          "expired pending scratch deadline settlement failed",
+        );
       }
     }
 
@@ -877,8 +926,105 @@ export async function recoverLocalPendingScratchRuns(
         continue;
       try {
         // Publication alone advances pending_inputs. Recovery never infers a
-        // successful publish from an absent, blocked or abandoned capture.
+        // successful publish from an absent, blocked or abandoned capture, and
+        // never terminates/releases a local-upload Run while upload commands
+        // are still unconfirmed.
         if (row.stage === "pending_inputs" || row.deadlineExpired) {
+          const uploadUncertainty = await db.transaction(async (tx) => {
+            const uncertainRows = await tx
+              .select({
+                id: executionCommands.id,
+                state: executionCommands.state,
+                transportState: executionCommands.transportState,
+              })
+              .from(executionCommands)
+              .where(
+                and(
+                  eq(executionCommands.runId, row.runId),
+                  eq(
+                    executionCommands.executionAssignmentId,
+                    row.assignmentId!,
+                  ),
+                  inArray(executionCommands.kind, [
+                    "runtime_object.reserve",
+                    "runtime_object.upload",
+                  ]),
+                  sql`${executionCommands.attempts} > 0`,
+                  or(
+                    inArray(executionCommands.state, [
+                      "queued",
+                      "delivering",
+                      "accepted",
+                      "fenced",
+                    ]),
+                    inArray(executionCommands.transportState, [
+                      "unknown",
+                      "reconciliation_required",
+                    ]),
+                  ),
+                ),
+              );
+
+            const openOrUnconfirmed = uncertainRows.find(
+              (cmd) =>
+                cmd.state !== "fenced" &&
+                (cmd.state === "queued" ||
+                  cmd.state === "delivering" ||
+                  cmd.state === "accepted" ||
+                  cmd.transportState === "unknown" ||
+                  cmd.transportState === "reconciliation_required"),
+            );
+
+            if (openOrUnconfirmed) {
+              return "defer" as const;
+            }
+
+            const fencedUnconfirmed = uncertainRows.find(
+              (cmd) =>
+                cmd.state === "fenced" && cmd.transportState !== "acknowledged",
+            );
+
+            if (fencedUnconfirmed) {
+              const now = opts.now ?? new Date();
+
+              await tx
+                .update(scratchRuns)
+                .set({
+                  preCreateStage: "blocked",
+                  preCreateLeaseToken: null,
+                  preCreateLeaseExpiresAt: null,
+                  preCreateNextAttemptAt: null,
+                  errorCode: "CONFLICT",
+                  errorMessage: "unsafe_to_retry",
+                  errorMetadata: {
+                    reason: "unsafe_to_retry",
+                    stage: row.stage,
+                    quarantinedCommandId: fencedUnconfirmed.id,
+                    quarantinedReason: "fenced_command_unconfirmed",
+                  },
+                  updatedAt: now,
+                })
+                .where(
+                  and(
+                    eq(scratchRuns.runId, row.runId),
+                    eq(scratchRuns.preCreateStage, row.stage!),
+                  ),
+                );
+
+              return "quarantined" as const;
+            }
+
+            return "clear" as const;
+          });
+
+          if (uploadUncertainty === "defer") {
+            continue;
+          }
+          if (uploadUncertainty === "quarantined") {
+            recovered += 1;
+            continue;
+          }
+
           const { markScratchCrashed } =
             await import("@/lib/scratch-runs/service");
           const { applied } = await markScratchCrashed({
@@ -1024,7 +1170,7 @@ export async function advancePendingScratchWorkPass(
             SELECT 1 FROM ${executionCommands} sc
             WHERE sc.run_id = ${runs.id} AND sc.kind = 'session.create'
           )`,
-          pendingScratchActionableSql(nowExpr),
+          pendingScratchActionableSql(nowExpr, { includeInputCaptures: false }),
           seenIds.length > 0 ? notInArray(runs.id, seenIds) : undefined,
         ),
       )

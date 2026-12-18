@@ -321,7 +321,13 @@ it("branches the frozen pre-request workspace and conversation into one independ
     .where(eq(schema.executionHosts.id, host.id))
     .returning();
   primeResolverForTests(qualified);
-  onTestFinished(() => primeResolverForTests(host));
+  onTestFinished(async () => {
+    await db
+      .update(schema.executionHosts)
+      .set({ capabilities: host.capabilities })
+      .where(eq(schema.executionHosts.id, host.id));
+    primeResolverForTests(host);
+  });
   const source = await launch({
     body: {
       ...launchBody(),
@@ -2335,6 +2341,7 @@ describe("Addressed Scratch preparation", () => {
     };
     const first = await seedReadyProjectSupervisor(db, scope);
     const second = await seedReadyProjectSupervisor(db, scope);
+    const seededHostIds = [first.hostId, second.hostId];
     const heads: string[] = [];
     let onObserve: ((hostId: string) => void) | null = null;
     let pauseObserve: Promise<void> | null = null;
@@ -2430,6 +2437,7 @@ describe("Addressed Scratch preparation", () => {
 
       // An Auto selection can lose runner evidence between its base observation and slot reservation.
       const stale = await seedReadyProjectSupervisor(db, scope);
+      seededHostIds.push(stale.hostId);
       const staged = launch();
       const staleObserved = Promise.withResolvers<void>();
       const releaseStale = Promise.withResolvers<void>();
@@ -2448,6 +2456,7 @@ describe("Addressed Scratch preparation", () => {
           .where(eq(schema.executionHostProjectReadiness.hostId, stale.hostId));
       });
       const replacement = await seedReadyProjectSupervisor(db, scope);
+      seededHostIds.push(replacement.hostId);
 
       pauseObserve = null;
       onObserve = null;
@@ -2471,6 +2480,19 @@ describe("Addressed Scratch preparation", () => {
         .update(schema.runs)
         .set({ status: "Abandoned", endedAt: new Date() })
         .where(eq(schema.runs.status, "Pending"));
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(schema.executionHostProjectGrants)
+          .set({ revokedAt: new Date() })
+          .where(
+            inArray(schema.executionHostProjectGrants.hostId, seededHostIds),
+          );
+        await tx
+          .update(schema.executionHosts)
+          .set({ retiredAt: new Date(), updatedAt: new Date() })
+          .where(inArray(schema.executionHosts.id, seededHostIds));
+      });
       await db
         .update(schema.projects)
         .set({
@@ -2608,6 +2630,8 @@ describe("Addressed Scratch preparation", () => {
     vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
     resetResolverForTests();
 
+    let acceptedRunId: string | null = null;
+
     try {
       const selectedHosts = createExecutionHosts({
         db,
@@ -2653,6 +2677,7 @@ describe("Addressed Scratch preparation", () => {
 
       while (!step.done) step = await supportedGen.next();
       const accepted = step.value;
+      acceptedRunId = accepted.runId;
 
       expect(accepted.status.runStatus).toBe("Pending");
 
@@ -2664,6 +2689,12 @@ describe("Addressed Scratch preparation", () => {
       expect(stagedBytes).toHaveLength(1);
       expect(stagedBytes[0]?.bytes.byteLength).toBe(sampleUpload.byteSize);
     } finally {
+      if (acceptedRunId) {
+        await db
+          .update(schema.runs)
+          .set({ status: "Abandoned", endedAt: new Date() })
+          .where(eq(schema.runs.id, acceptedRunId));
+      }
       unsupportedDiscovery.mockRestore();
       vi.unstubAllEnvs();
       resetResolverForTests();
@@ -2690,12 +2721,14 @@ describe("Addressed Scratch preparation", () => {
       .onConflictDoNothing();
 
     const privateBranch = `maister/private-scratch/secret-${randomUUID().slice(0, 8)}`;
+    const archiveBranch = `maister/archive/old-${randomUUID().slice(0, 8)}`;
     const ownedPrivateBranch = `feature/owned-priv-${randomUUID().slice(0, 8)}`;
     const privateOwnerRunId = randomUUID();
     const repo = join(tmpRoot, "repo");
     const mainCommit = (await git(repo, "rev-parse", "main")).trim();
 
     await git(repo, "branch", privateBranch, "main");
+    await git(repo, "branch", archiveBranch, "main");
     await git(repo, "branch", ownedPrivateBranch, "main");
 
     const hostRecord = await db.query.executionHosts.findFirst({
@@ -2780,23 +2813,31 @@ describe("Addressed Scratch preparation", () => {
         },
       });
 
-      // 1. Managed private namespace submitted directly for a project-visible launch -> rejected BEFORE supervisor probe.
-      const managedPrivGen = launchScratchRunStaged(
-        {
-          body: {
-            ...launchBody(),
-            baseBranch: privateBranch,
-            visibility: "project",
+      // 1. Managed private and archive namespaces submitted directly -> rejected BEFORE supervisor probe
+      //    for BOTH project-visible and private launches.
+      for (const [branch, visibility] of [
+        [privateBranch, "project"],
+        [privateBranch, "private"],
+        [archiveBranch, "project"],
+        [archiveBranch, "private"],
+      ] as const) {
+        const managedGen = launchScratchRunStaged(
+          {
+            body: {
+              ...launchBody(),
+              baseBranch: branch,
+              visibility,
+            },
+            userId: USER_ID,
           },
-          userId: USER_ID,
-        },
-        { executionHosts: selectedHosts },
-      );
+          { executionHosts: selectedHosts },
+        );
 
-      await expect(managedPrivGen.next()).rejects.toMatchObject({
-        code: "PRECONDITION",
-        details: { reason: "project_git_source_unavailable" },
-      });
+        await expect(managedGen.next()).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "project_git_source_unavailable" },
+        });
+      }
       expect(observeCalls).toBe(0);
 
       // 2. Private-Run-owned branch submitted directly for a project-visible launch -> rejected BEFORE probe (even by owner!).
@@ -2871,7 +2912,7 @@ describe("Addressed Scratch preparation", () => {
     }
   });
 
-  it("B5: direct-default addressed admission rejects when selected runner is disabled after precondition yield", async () => {
+  it("B5: direct-default addressed admission rejects when selected runner is disabled before durable commit / precondition yield", async () => {
     await db
       .insert(schema.projectMembers)
       .values({ projectId, userId: USER_ID, role: "admin" })
@@ -3183,7 +3224,7 @@ it("IT-EDGE-SID-07(a): post-commit AbortController.abort() after persistScratchR
   const controller = new AbortController();
   const gen = launchScratchRunStaged(
     {
-      body: { ...launchBody(), prompt: "" },
+      body: { ...launchBody(), prompt: "persist initial prompt after abort" },
       userId: USER_ID,
     },
     { signal: controller.signal, executionHosts: hosts },
@@ -3199,6 +3240,7 @@ it("IT-EDGE-SID-07(a): post-commit AbortController.abort() after persistScratchR
     step = await gen.next();
   }
 
+  expect(controller.signal.aborted).toBe(true);
   const { runId } = step.value;
   const [row] = await db
     .select({

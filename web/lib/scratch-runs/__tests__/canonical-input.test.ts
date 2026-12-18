@@ -16,6 +16,7 @@ import {
   SCRATCH_MAX_ATTACHMENT_VALUE_LENGTH,
   SCRATCH_MAX_JSON_BODY_BYTES,
   SCRATCH_MAX_METADATA_ATTACHMENTS,
+  SCRATCH_MAX_MIME_TYPE_LENGTH,
   SCRATCH_MAX_MULTIPART_BODY_BYTES,
   SCRATCH_MAX_ORIGINAL_FILENAME_LENGTH,
   SCRATCH_MAX_PROMPT_LENGTH,
@@ -27,17 +28,21 @@ import {
   assertScratchMessageIdempotencyKeys,
   compareScratchLaunchReplay,
   compareScratchMessageReplay,
+  computeLegacyLaunchKeyDigest,
   computeScratchLaunchRequestDigest,
   computeScratchMessageRequestDigest,
   computeScratchTurnManifestDigest,
   normalizeScratchTurnInputs,
+  normalizeScratchUploadMimeType,
   sanitizeScratchUploadFileName,
 } from "@/lib/scratch-runs/canonical-input";
+import { normalizeAddressedScratchSourceBranch } from "@/lib/scratch-runs/project-git-visibility";
 import { parseScratchRequest } from "@/lib/scratch-runs/request";
 import {
   scratchLaunchInputSchema,
   scratchMessageInputSchema,
 } from "@/lib/scratch-runs/types";
+import { throwScratchFileCapabilityRefusal } from "@/lib/scratch-runs/workspace-files";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -93,11 +98,10 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
     // Exact boundary passes for launch
     const maxAttachments = Array.from(
       { length: SCRATCH_MAX_METADATA_ATTACHMENTS },
-      (_, idx) => ({
+      () => ({
         kind: "text_note" as const,
         label: "L".repeat(SCRATCH_MAX_ATTACHMENT_LABEL_LENGTH),
         value: "V".repeat(SCRATCH_MAX_ATTACHMENT_VALUE_LENGTH),
-        ...(idx === -1 ? {} : {}),
       }),
     );
     const launchOk = scratchLaunchInputSchema.parse(
@@ -299,13 +303,23 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
         launchKey: randomUUID(),
         requestId: randomUUID(),
       }),
-    ).toThrow(MaisterError);
+    ).toThrow(
+      expect.objectContaining({
+        code: "CONFIG",
+        details: { reason: "validation_error" },
+      }),
+    );
     expect(() =>
       assertScratchMessageIdempotencyKeys({
         requestId: randomUUID(),
         viaOperationId: "scratch-ask:123",
       }),
-    ).toThrow(MaisterError);
+    ).toThrow(
+      expect.objectContaining({
+        code: "CONFIG",
+        details: { reason: "validation_error" },
+      }),
+    );
   });
 
   it("validates actual post-arrayBuffer byte lengths (not spoofed file.size) for 25 MiB per-file and 100 MiB total limits", async () => {
@@ -463,9 +477,7 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
     ]);
     expect(normalized[2]).toMatchObject({
       kind: "uploaded_file",
-      fileName: "My-Notes-1-.txt".replace(/-+$/g, "")
-        ? "My-Notes-1-.txt"
-        : expect.any(String),
+      fileName: "My-Notes-1-.txt",
       originalFileName: "My Notes (1).txt",
       byteSize: 5,
     });
@@ -523,6 +535,86 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
     });
 
     expect(dChangedFileBytes).not.toBe(d1);
+
+    // Sensitivity across effectiveVisibility, originalFileName, mimeType, and sourceProvenance
+    expect(
+      computeScratchLaunchRequestDigest({
+        body: launchBody,
+        effectiveVisibility: "project",
+        uploadedFiles: [fileA],
+      }),
+    ).not.toBe(d1);
+    expect(
+      computeScratchLaunchRequestDigest({
+        body: launchBody,
+        effectiveVisibility: "private",
+        uploadedFiles: [{ ...fileA, fileName: "My Notes (2).txt" }],
+      }),
+    ).not.toBe(d1);
+    expect(
+      computeScratchLaunchRequestDigest({
+        body: launchBody,
+        effectiveVisibility: "private",
+        uploadedFiles: [{ ...fileA, mimeType: "text/markdown" }],
+      }),
+    ).not.toBe(d1);
+    expect(
+      computeScratchLaunchRequestDigest({
+        body: launchBody,
+        effectiveVisibility: "private",
+        uploadedFiles: [
+          {
+            ...fileA,
+            sourceProvenance: {
+              kind: "live_preview_capture",
+              version: 1,
+              surface: "preview",
+              viewport: { width: 1280, height: 720 },
+            } as unknown as import("@/lib/product-workspace/live-preview-capture").LivePreviewCapture,
+          },
+        ],
+      }),
+    ).not.toBe(d1);
+
+    // Pre-0507 legacy launchKey digest compatibility and storedDigest: null conflict
+    const legacyDigest = computeLegacyLaunchKeyDigest({
+      body: { projectId: launchBody.projectId, prompt: launchBody.prompt },
+      uploadedFiles: [fileA],
+    });
+
+    expect(legacyDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(
+      compareScratchLaunchReplay({
+        keyKind: "launch_key",
+        storedDigest: legacyDigest,
+        incomingDigest: d1,
+        legacyDigests: [legacyDigest],
+      }),
+    ).toBe("legacy_match");
+    expect(() =>
+      compareScratchLaunchReplay({
+        keyKind: "launch_key",
+        storedDigest: null,
+        incomingDigest: d1,
+        legacyDigests: [legacyDigest],
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "CONFLICT",
+        details: { reason: "launch_key_conflict" },
+      }),
+    );
+    expect(() =>
+      compareScratchMessageReplay({
+        storedDigest: null,
+        incomingDigest: d1,
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "CONFLICT",
+        details: { reason: "request_id_conflict" },
+      }),
+    );
 
     // Replay match vs sanitized CONFLICT reason
     expect(
@@ -672,7 +764,26 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
       errors.push(err);
     }
 
-    expect(errors).toHaveLength(4);
+    try {
+      compareScratchLaunchReplay({
+        keyKind: "request_id",
+        storedDigest: hashCanary,
+        incomingDigest: "a".repeat(64),
+      });
+    } catch (err) {
+      errors.push(err);
+    }
+
+    try {
+      compareScratchMessageReplay({
+        storedDigest: hashCanary,
+        incomingDigest: "b".repeat(64),
+      });
+    } catch (err) {
+      errors.push(err);
+    }
+
+    expect(errors).toHaveLength(6);
     for (const err of errors) {
       expect(err).toBeInstanceOf(MaisterError);
       const msg = (err as MaisterError).message;
@@ -807,7 +918,12 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
         projectRepoPath: "/tmp/repo",
         worktreePath: "/tmp/wt",
       }),
-    ).toThrow(MaisterError);
+    ).toThrow(
+      expect.objectContaining({
+        code: "PRECONDITION",
+        details: { reason: "invalid_file_reference" },
+      }),
+    );
 
     expect(
       resolveScratchAttachmentPath({
@@ -834,5 +950,156 @@ describe("UT-SID-09 canonical Scratch input validation, limits, replay digests, 
         });
       }
     }
+  });
+
+  it("enforces direct normalizeScratchTurnInputs limits and upload MIME type bounds", () => {
+    expect(() =>
+      normalizeScratchTurnInputs({
+        attachments: Array.from(
+          { length: SCRATCH_MAX_METADATA_ATTACHMENTS + 1 },
+          (_, i) => ({ kind: "text_note" as const, value: `n-${i}` }),
+        ),
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "PRECONDITION",
+        details: { reason: "file_limit_exceeded" },
+      }),
+    );
+
+    expect(() =>
+      normalizeScratchTurnInputs({
+        uploadedFiles: Array.from(
+          { length: SCRATCH_MAX_UPLOAD_FILES + 1 },
+          (_, i) => ({
+            fileName: `f-${i}.txt`,
+            mimeType: "text/plain",
+            byteSize: 1,
+            bytes: new Uint8Array([1]),
+          }),
+        ),
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "PRECONDITION",
+        details: { reason: "file_limit_exceeded" },
+      }),
+    );
+
+    expect(() =>
+      normalizeScratchTurnInputs({
+        uploadedFiles: [
+          {
+            fileName: "huge.bin",
+            mimeType: "application/octet-stream",
+            byteSize: 1,
+            bytes: new Uint8Array(SCRATCH_MAX_UPLOAD_FILE_BYTES + 1),
+          },
+        ],
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "PRECONDITION",
+        details: { reason: "file_limit_exceeded" },
+      }),
+    );
+
+    const chunk21 = new Uint8Array(21 * 1024 * 1024);
+
+    expect(() =>
+      normalizeScratchTurnInputs({
+        uploadedFiles: Array.from({ length: 5 }, (_, i) => ({
+          fileName: `part-${i}.bin`,
+          mimeType: "application/octet-stream",
+          byteSize: chunk21.byteLength,
+          bytes: chunk21,
+        })),
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "PRECONDITION",
+        details: { reason: "file_limit_exceeded" },
+      }),
+    );
+
+    expect(normalizeScratchUploadMimeType("")).toBe("application/octet-stream");
+    expect(
+      normalizeScratchUploadMimeType("a".repeat(SCRATCH_MAX_MIME_TYPE_LENGTH)),
+    ).toHaveLength(SCRATCH_MAX_MIME_TYPE_LENGTH);
+    for (const badMime of [
+      "a".repeat(SCRATCH_MAX_MIME_TYPE_LENGTH + 1),
+      "text/plain\nX-Injected: 1",
+      "text/plain\u0000",
+    ]) {
+      expect(() => normalizeScratchUploadMimeType(badMime)).toThrow(
+        expect.objectContaining({
+          code: "CONFIG",
+          details: { reason: "validation_error" },
+        }),
+      );
+    }
+  });
+
+  it("preserves capability refusal reasons in workspace-files and forwards workspace_file_ref_unsupported", async () => {
+    const silentLog = pino({ enabled: false });
+
+    expect(() =>
+      throwScratchFileCapabilityRefusal("workspace_file_ref_unsupported"),
+    ).toThrow(
+      expect.objectContaining({
+        code: "PRECONDITION",
+        details: { reason: "workspace_file_ref_unsupported" },
+      }),
+    );
+    expect(() =>
+      throwScratchFileCapabilityRefusal("outbound_lease_inactive"),
+    ).toThrow(
+      expect.objectContaining({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "outbound_lease_inactive" },
+      }),
+    );
+    expect(() =>
+      throwScratchFileCapabilityRefusal("evidence_stale_or_missing"),
+    ).toThrow(
+      expect.objectContaining({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "evidence_stale_or_missing" },
+      }),
+    );
+
+    let thrown: unknown;
+
+    try {
+      throwScratchFileCapabilityRefusal("workspace_file_ref_unsupported");
+    } catch (err) {
+      thrown = err;
+    }
+    const res = scratchRouteErrorResponse(thrown, {
+      log: silentLog,
+      route: "POST /api/scratch-runs/[runId]/messages",
+    });
+
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "workspace_file_ref_unsupported" },
+    });
+  });
+
+  it("rejects remotes/ shorthand, case variants of HEAD/refs, and 64-hex SHA-256 OIDs in normalizeAddressedScratchSourceBranch", () => {
+    expect(normalizeAddressedScratchSourceBranch("main")).toBe("main");
+    expect(normalizeAddressedScratchSourceBranch("REFS/HEADS/main")).toBe(
+      "main",
+    );
+    expect(normalizeAddressedScratchSourceBranch("head")).toBeNull();
+    expect(normalizeAddressedScratchSourceBranch("REFS/tags/v1")).toBeNull();
+    expect(
+      normalizeAddressedScratchSourceBranch(
+        "remotes/origin/maister/private-scratch/abc",
+      ),
+    ).toBeNull();
+    expect(normalizeAddressedScratchSourceBranch("a".repeat(40))).toBeNull();
+    expect(normalizeAddressedScratchSourceBranch("a".repeat(64))).toBeNull();
   });
 });

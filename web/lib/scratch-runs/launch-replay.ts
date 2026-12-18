@@ -5,7 +5,7 @@ import type { ScratchCheckpointBranch } from "./branch-history";
 import type { ScratchLaunchInput, ScratchUploadedFileInput } from "./types";
 import type { ScratchVisibility } from "./visibility-contract";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { runs, scratchRuns, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -32,7 +32,7 @@ export function scratchLaunchIdentity(
   uploadedFiles: readonly ScratchUploadedFileInput[],
   branchSource: ScratchCheckpointBranch | undefined,
 ): LaunchIdentity {
-  const launchKey = body.launchKey;
+  const launchKey = body.launchKey?.toLowerCase();
   const launchRequestId = body.requestId;
 
   assertScratchLaunchIdempotencyKeys({ launchKey, requestId: launchRequestId });
@@ -127,7 +127,7 @@ export async function findScratchLaunchReplay(
       and(
         launchRequestId
           ? eq(scratchRuns.launchRequestId, launchRequestId)
-          : eq(scratchRuns.launchKey, key),
+          : sql`lower(${scratchRuns.launchKey}) = ${key.toLowerCase()}`,
         eq(scratchRuns.projectId, projectId),
         eq(scratchRuns.createdByUserId, userId),
       ),

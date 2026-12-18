@@ -26,6 +26,7 @@ export const SCRATCH_MAX_ATTACHMENT_VALUE_LENGTH = 20_000;
 export const SCRATCH_MAX_PROMPT_LENGTH = 60_000;
 export const SCRATCH_MAX_SAFE_FILENAME_LENGTH = 160;
 export const SCRATCH_MAX_ORIGINAL_FILENAME_LENGTH = 255;
+export const SCRATCH_MAX_MIME_TYPE_LENGTH = 255;
 export const SCRATCH_MAX_TOTAL_TURN_ITEMS =
   SCRATCH_MAX_METADATA_ATTACHMENTS + SCRATCH_MAX_UPLOAD_FILES;
 
@@ -109,6 +110,30 @@ export function sanitizeScratchUploadFileName(fileName: string): string {
 }
 
 /**
+ * Validate and normalize an uploaded file's MIME type so it satisfies
+ * downstream runtime-object and prompt-block schemas (`1..255` non-control chars).
+ */
+export function normalizeScratchUploadMimeType(
+  mimeType: string | null | undefined,
+): string {
+  const trimmed = (mimeType ?? "").trim();
+
+  if (trimmed.length === 0) {
+    return "application/octet-stream";
+  }
+  if (
+    CONTROL_CHARS_RE.test(trimmed) ||
+    trimmed.length > SCRATCH_MAX_MIME_TYPE_LENGTH
+  ) {
+    throw new MaisterError("CONFIG", "Invalid upload media type", {
+      details: { reason: "validation_error" },
+    });
+  }
+
+  return trimmed;
+}
+
+/**
  * Normalize Scratch turn inputs into deterministic ordinal order (metadata
  * first in caller order, then uploaded files in caller order), enforcing exact
  * count, per-file, aggregate byte, and filename boundaries from actual bytes.
@@ -139,10 +164,12 @@ export function normalizeScratchTurnInputs(args: {
   let ordinal = 0;
 
   for (const attachment of metadata) {
+    const trimmedLabel = attachment.label?.trim();
+
     items.push({
       ordinal,
       kind: attachment.kind,
-      label: attachment.label ?? null,
+      label: trimmedLabel && trimmedLabel.length > 0 ? trimmedLabel : null,
       value: attachment.value,
     });
     ordinal += 1;
@@ -170,6 +197,7 @@ export function normalizeScratchTurnInputs(args: {
     }
 
     const safeName = sanitizeScratchUploadFileName(file.fileName);
+    const normalizedMimeType = normalizeScratchUploadMimeType(file.mimeType);
     const sha256 = createHash("sha256").update(file.bytes).digest("hex");
 
     items.push({
@@ -177,7 +205,7 @@ export function normalizeScratchTurnInputs(args: {
       kind: "uploaded_file",
       fileName: safeName,
       originalFileName: file.fileName,
-      mimeType: file.mimeType || "application/octet-stream",
+      mimeType: normalizedMimeType,
       byteSize: actualByteSize,
       sha256,
       sourceProvenance: file.sourceProvenance ?? null,

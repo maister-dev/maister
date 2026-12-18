@@ -15,7 +15,10 @@ import { scratchRelativePath } from "./workspace-files";
 import { SCRATCH_UPLOAD_PREFIX } from "../../../runtime/passive-media-profile";
 
 import { MaisterError } from "@/lib/errors";
-import { sanitizeScratchUploadFileName } from "@/lib/scratch-runs/canonical-input";
+import {
+  normalizeScratchUploadMimeType,
+  sanitizeScratchUploadFileName,
+} from "@/lib/scratch-runs/canonical-input";
 
 function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
@@ -147,7 +150,7 @@ export function uploadedFileMetadata(args: {
     // resolves it to a private ACP file URI at prompt execution time.
     value: args.objectId,
     fileName: safeFileName,
-    mimeType: args.file.mimeType || "application/octet-stream",
+    mimeType: normalizeScratchUploadMimeType(args.file.mimeType),
     byteSize: args.file.byteSize,
     sha256: createHash("sha256").update(args.file.bytes).digest("hex"),
     storagePath: null,
@@ -160,9 +163,11 @@ export function uploadedFileMetadata(args: {
 export function metadataAttachmentRow(
   attachment: ScratchAttachmentInput,
 ): StoredScratchAttachment {
+  const trimmedLabel = attachment.label?.trim();
+
   return {
     kind: attachment.kind,
-    label: attachment.label ?? null,
+    label: trimmedLabel && trimmedLabel.length > 0 ? trimmedLabel : null,
     value: attachment.value,
     fileName: null,
     mimeType: null,
@@ -210,6 +215,22 @@ export function promptAttachmentOrder<
   ];
 }
 
+const MAX_PROMPT_BLOCK_NAME_LENGTH = 255;
+
+function clampPromptBlockName(
+  primary: string | null | undefined,
+  fallback: string,
+): string {
+  const trimmedPrimary = primary?.trim();
+  const candidate =
+    trimmedPrimary && trimmedPrimary.length > 0
+      ? trimmedPrimary
+      : fallback.trim();
+  const clamped = candidate.slice(0, MAX_PROMPT_BLOCK_NAME_LENGTH);
+
+  return clamped.length > 0 ? clamped : "file";
+}
+
 export function scratchPromptContentBlocks(
   text: string,
   attachments: readonly StoredScratchAttachment[],
@@ -224,7 +245,10 @@ export function scratchPromptContentBlocks(
       links.push({
         type: "runtime_object",
         objectId: attachment.value,
-        name: attachment.fileName ?? attachment.label ?? "file",
+        name: clampPromptBlockName(
+          attachment.fileName ?? attachment.label,
+          "file",
+        ),
         ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
       });
     } else if (attachment.kind === "file_path") {
@@ -242,13 +266,19 @@ export function scratchPromptContentBlocks(
           type: "workspace_file_ref",
           relativePath: normalized,
           ordinal,
-          name: attachment.label ?? path.posix.basename(normalized),
+          name: clampPromptBlockName(
+            attachment.label,
+            path.posix.basename(normalized),
+          ),
         });
       } else {
         links.push({
           type: "resource_link",
           uri: pathToFileURL(attachment.value).href,
-          name: attachment.label ?? path.basename(attachment.value),
+          name: clampPromptBlockName(
+            attachment.label,
+            path.basename(attachment.value),
+          ),
         });
       }
     }

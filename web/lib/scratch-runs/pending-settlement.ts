@@ -3,7 +3,7 @@ import "server-only";
 import type { BoundClient, ExecutionHosts } from "@/lib/execution-host/client";
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -41,7 +41,10 @@ export async function abandonActiveScratchCapturesInTx(
   now: Date = new Date(),
 ): Promise<AbandonedProvisionalObjectBatch[]> {
   const activeCaptures = await tx
-    .select()
+    .select({
+      capture: scratchTurnInputCaptures,
+      leaseActive: sql<boolean>`${scratchTurnInputCaptures.state} = 'publishing' AND ${scratchTurnInputCaptures.leaseExpiresAt} IS NOT NULL AND ${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`,
+    })
     .from(scratchTurnInputCaptures)
     .where(
       and(
@@ -51,7 +54,7 @@ export async function abandonActiveScratchCapturesInTx(
     )
     .for("update");
 
-  if (activeCaptures.some((cap) => cap.state === "publishing" && cap.leaseExpiresAt && cap.leaseExpiresAt > now))
+  if (activeCaptures.some((row) => row.leaseActive))
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Scratch is waiting for an active input publisher", {
       details: { reason: "addressed_stop_pending" },
     });
@@ -59,7 +62,7 @@ export async function abandonActiveScratchCapturesInTx(
   return retireScratchCapturesInTx(
     tx,
     runId,
-    activeCaptures,
+    activeCaptures.map((row) => row.capture),
     "abandoned",
     reasonCode,
     now,
@@ -272,7 +275,9 @@ export async function settleScratchTerminalInTx(
     args.now,
   );
 
-  await releaseAssignmentForRun(tx, args.runId, args.releaseReason);
+  await releaseAssignmentForRun(tx, args.runId, args.releaseReason, {
+    now: args.now,
+  });
 
   return abandonedBatches;
 }

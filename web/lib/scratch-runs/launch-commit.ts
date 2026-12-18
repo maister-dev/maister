@@ -336,6 +336,30 @@ export async function prepareHostOwnedScratchSetup(
   };
 }
 
+function postgresJsonbTextByteLength(value: unknown): number {
+  if (value === null || typeof value !== "object") {
+    return Buffer.byteLength(JSON.stringify(value) ?? "null", "utf8");
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return 2;
+    let total = 2 + (value.length - 1) * 2;
+    for (const item of value) {
+      total += postgresJsonbTextByteLength(item === undefined ? null : item);
+    }
+    return total;
+  }
+  const entries = Object.entries(value as Record<string, unknown>).filter(
+    ([, v]) => v !== undefined,
+  );
+  if (entries.length === 0) return 2;
+  let total = 2 + (entries.length - 1) * 2;
+  for (const [k, v] of entries) {
+    total += Buffer.byteLength(JSON.stringify(k), "utf8") + 2;
+    total += postgresJsonbTextByteLength(v);
+  }
+  return total;
+}
+
 export function buildScratchPreCreateIntent(args: {
   runId: string;
   projectId: string;
@@ -407,7 +431,7 @@ export function buildScratchPreCreateIntent(args: {
   };
 
   if (
-    Buffer.byteLength(JSON.stringify(intent), "utf8") >
+    postgresJsonbTextByteLength(intent) >
     SCRATCH_MAX_PRE_CREATE_INTENT_BYTES
   ) {
     throw new MaisterError(
@@ -890,7 +914,11 @@ export async function persistScratchTurnInputCaptureInTx(
       byteValues.push({
         itemId,
         runId: args.runId,
-        bytes: Buffer.from(item.bytes),
+        bytes: Buffer.from(
+          item.bytes.buffer,
+          item.bytes.byteOffset,
+          item.bytes.byteLength,
+        ),
         sha256: item.sha256,
         createdAt: now,
       });

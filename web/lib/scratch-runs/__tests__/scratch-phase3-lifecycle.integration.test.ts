@@ -426,7 +426,7 @@ async function startHarness(
       vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "4");
       vi.stubEnv("MAISTER_API_BASE_URL", "http://127.0.0.1:3000");
     } else {
-      delete process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", undefined as unknown as string);
     }
     resetRegistrarStateForTests();
     resetResolverForTests();
@@ -466,11 +466,11 @@ async function startHarness(
         startCanonicalProjectionWorker();
       },
       async restartSupervisor() {
-        // Send real SIGTERM so supervisor drains & terminates its host-owned
-        // ACP children and durably writes session.exited before exiting, then
-        // restart on the exact same runtimeRoot/stateDir/port.
-        process.kill(supervisor.pid, "SIGTERM");
-        await supervisor.exited;
+        // Use supervisor.stop() (SIGTERM + owned-group cleanup) so supervisor
+        // drains & terminates its host-owned ACP children and durably writes
+        // session.exited before exiting, then restart on the exact same
+        // runtimeRoot/stateDir/port.
+        await supervisor.stop();
         supervisor = await startRealSupervisor({
           ...supervisor.options,
           logFile: supervisor.logFile,
@@ -480,34 +480,34 @@ async function startHarness(
         await ensureLocalExecutionDataPlane({ db });
       },
       async stop() {
-        await stopCanonicalProjectionWorker();
-        await stopRuntimeEventConsumers();
-        resetRegistrarStateForTests();
-        resetResolverForTests();
-        process.kill(supervisor.pid, "SIGTERM");
-        await Promise.race([
-          supervisor.exited,
-          new Promise((r) => setTimeout(r, 5_000)),
-        ]);
-        await supervisor.kill().catch(() => undefined);
-        await db.transaction(async (tx) => {
-          await declareExecutionHostRegistryWriter(tx);
-          await tx
-            .update(schema.executionHosts)
-            .set({ retiredAt: new Date(), updatedAt: new Date() })
-            .where(eq(schema.executionHosts.id, hostId));
-        });
-        vi.unstubAllEnvs();
-        // Prune any worktrees created under MAISTER_WORKTREES_ROOT before removing repoDir
-        // so vitest-worktree-root.setup.ts teardown sees no dangling worktree entries.
-        if (mode === "L" && worktreeRoot) {
-          await rm(join(worktreeRoot, projectSlug), {
-            recursive: true,
-            force: true,
-          }).catch(() => undefined);
-          await git(repoDir, "worktree", "prune").catch(() => undefined);
+        try {
+          await stopCanonicalProjectionWorker().catch(() => undefined);
+          await stopRuntimeEventConsumers().catch(() => undefined);
+          resetRegistrarStateForTests();
+          resetResolverForTests();
+          await supervisor.stop().catch(() => supervisor.kill().catch(() => undefined));
+        } finally {
+          await db
+            .transaction(async (tx) => {
+              await declareExecutionHostRegistryWriter(tx);
+              await tx
+                .update(schema.executionHosts)
+                .set({ retiredAt: new Date(), updatedAt: new Date() })
+                .where(eq(schema.executionHosts.id, hostId));
+            })
+            .catch(() => undefined);
+          vi.unstubAllEnvs();
+          // Prune any worktrees created under MAISTER_WORKTREES_ROOT before removing repoDir
+          // so vitest-worktree-root.setup.ts teardown sees no dangling worktree entries.
+          if (mode === "L" && worktreeRoot) {
+            await rm(join(worktreeRoot, projectSlug), {
+              recursive: true,
+              force: true,
+            }).catch(() => undefined);
+            await git(repoDir, "worktree", "prune").catch(() => undefined);
+          }
+          await rm(root, { recursive: true, force: true }).catch(() => undefined);
         }
-        await rm(root, { recursive: true, force: true });
       },
     };
   }
@@ -557,7 +557,7 @@ async function startHarness(
   ]);
 
   vi.stubEnv("AUTH_URL", ENROLL_ORIGIN);
-  delete process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", undefined as unknown as string);
   vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
 
   let gateway = createExecutionHostWssGateway(db);
@@ -579,6 +579,40 @@ async function startHarness(
 
   const servers: Server[] = [];
   const openSockets = new Set<Socket>();
+  let workload: { child: ChildProcess; stop: () => Promise<void> } | null = null;
+  let connector: { proc: ChildProcess; stop: () => Promise<void> } | null = null;
+  let enrolledHostId: string | null = null;
+
+  const cleanupOutbound = async () => {
+    await stopCanonicalProjectionWorker().catch(() => undefined);
+    await stopRuntimeEventConsumers().catch(() => undefined);
+    await gateway.shutdown().catch(() => undefined);
+    if (connector) await connector.stop().catch(() => undefined);
+    if (workload) await workload.stop().catch(() => undefined);
+    for (const s of openSockets) s.destroy();
+    for (const srv of servers) {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+    if (enrolledHostId) {
+      const hostToRetire = enrolledHostId;
+      await db
+        .transaction(async (tx) => {
+          await declareExecutionHostRegistryWriter(tx);
+          await tx
+            .update(schema.executionHosts)
+            .set({ retiredAt: new Date(), updatedAt: new Date() })
+            .where(eq(schema.executionHosts.id, hostToRetire));
+        })
+        .catch(() => undefined);
+    }
+    resetRegistrarStateForTests();
+    resetResolverForTests();
+    vi.unstubAllEnvs();
+    await rm(socketDir, { recursive: true, force: true }).catch(() => undefined);
+    await rm(root, { recursive: true, force: true }).catch(() => undefined);
+  };
+
+  try {
 
   const tls = httpsServer(
     { cert: await readFile(certFile), key: await readFile(keyFile) },
@@ -811,7 +845,7 @@ async function startHarness(
     return { child, stop };
   };
 
-  let workload = await spawnWorkload();
+  workload = await spawnWorkload();
 
   // Issue invitation & enroll connector via real CLI
   const { body: invite } = await issueInvitation(db, userId, {
@@ -856,6 +890,7 @@ async function startHarness(
   const enrollResult = await enrollProc;
   const enrollReceipt = JSON.parse(enrollResult.stdout) as { hostId: string };
   const hostId = enrollReceipt.hostId;
+  enrolledHostId = hostId;
 
   // Start real connector daemon (spawnable/restartable for supervisor-host restarts)
   let connectorOut = "";
@@ -890,7 +925,7 @@ async function startHarness(
     };
     return { proc, stop };
   };
-  let connector = spawnConnector();
+  connector = spawnConnector();
 
   const expectedDeliveryMode = mode === "W" ? "wss" : "httpsPoll";
 
@@ -1126,8 +1161,8 @@ async function startHarness(
       // Supervisor-host restart: stop both connector and workload daemon, keep
       // durable state dirs, restart workload + connector so the host reconnects
       // with its new bootId and replays durable runtime events.
-      await connector.stop();
-      await workload.stop();
+      await connector?.stop();
+      await workload?.stop();
       workload = await spawnWorkload();
       connector = spawnConnector();
       await vi.waitFor(
@@ -1152,22 +1187,13 @@ async function startHarness(
       await setFixtureReadinessForCurrentLease();
     },
     async stop() {
-      await stopCanonicalProjectionWorker();
-      await stopRuntimeEventConsumers();
-      await gateway.shutdown();
-      await connector.stop();
-      await workload.stop();
-      for (const s of openSockets) s.destroy();
-      for (const srv of servers) {
-        await new Promise<void>((resolve) => srv.close(() => resolve()));
-      }
-      resetRegistrarStateForTests();
-      resetResolverForTests();
-      vi.unstubAllEnvs();
-      await rm(socketDir, { recursive: true, force: true });
-      await rm(root, { recursive: true, force: true });
+      await cleanupOutbound();
     },
   };
+  } catch (err) {
+    await cleanupOutbound();
+    throw err;
+  }
 }
 
 let database: StartedPostgresTestDb;
@@ -1229,7 +1255,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       verifyRetainedFlowSync(harness, SUPERVISOR_DIR), 180_000);
 
     if (outbound) it(
-      "IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-12 steers a busy Scratch turn with a file on its pathless project owner",
+      "IT-RPW-10 IT-RPW-12 steers a busy Scratch turn with a file on its pathless project owner",
       async () => {
         const { db, projectId, runnerId, userId, supervisorRuntimeRoot, hostId } =
           harness;
@@ -1248,6 +1274,8 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         );
         const logPath = join(supervisorRuntimeRoot, "busy-steer.jsonl");
         let runId: string | undefined;
+        let adapterPid: number | undefined;
+        let adapterReleased = false;
         try {
           await writeFile(
             wrapper,
@@ -1294,6 +1322,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             },
             { timeout: 30000, interval: 200 },
           );
+          adapterPid = adapter;
           const text = "Please check the attached file on the same turn.";
           const reply = await sendScratchUserMessage({
             runId: current,
@@ -1334,6 +1363,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             ]),
           });
           process.kill(adapter, "SIGUSR1");
+          adapterReleased = true;
           await harness.waitForWaitingForUser(current);
           const calls = await readInvocations(logPath);
           expect(
@@ -1343,8 +1373,19 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             1,
           );
         } finally {
-          await writeFile(wrapper, original);
-          if (runId) await stopScratchWorkbench(runId, { db, requestedBy: userId });
+          if (adapterPid && !adapterReleased) {
+            try {
+              process.kill(adapterPid, "SIGUSR1");
+            } catch {
+              // Adapter already exited.
+            }
+          }
+          await writeFile(wrapper, original).catch(() => undefined);
+          if (runId) {
+            await stopScratchWorkbench(runId, { db, requestedBy: userId }).catch(
+              () => undefined,
+            );
+          }
         }
       },
       120_000,
@@ -1372,8 +1413,15 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       // Recovery below requires a real foreign Run and the original invocation counts.
       const createdRuns: string[] = [];
       try {
-        const beforeInit = (await readInvocations(harness.invocationLog)).filter(
+        const beforeInvocations = await readInvocations(harness.invocationLog);
+        const beforeInit = beforeInvocations.filter(
           (r) => r.method === "session/prompt",
+        ).length;
+        const beforeNew = beforeInvocations.filter(
+          (r) => r.method === "session/new",
+        ).length;
+        const beforeMcp = beforeInvocations.filter((r) =>
+          r.method.startsWith("scratch-mcp/"),
         ).length;
         const initReply = `REPLY-INIT-${mode}`;
         const run1Id = await consumeLaunchGenerator(
@@ -1577,10 +1625,14 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         });
         await harness.waitForWaitingForUser(run2Id, postSupFollowUp);
         const invocations = await readInvocations(harness.invocationLog);
-        expect(invocations.filter((r) => r.method === "session/new")).toHaveLength(2);
+        expect(invocations.filter((r) => r.method === "session/new")).toHaveLength(beforeNew + 2);
         expect(invocations.filter((r) => r.method === "session/prompt")).toHaveLength(beforeInit + 6);
-        expect(invocations.filter((r) => r.method.startsWith("scratch-mcp/")).map((r) => r.method))
-          .toEqual(["scratch-mcp/new", "scratch-mcp/resume"]);
+        expect(
+          invocations
+            .filter((r) => r.method.startsWith("scratch-mcp/"))
+            .slice(beforeMcp)
+            .map((r) => r.method),
+        ).toEqual(["scratch-mcp/new", "scratch-mcp/resume"]);
       } finally {
         for (const id of createdRuns) {
           await stopScratchWorkbench(id, { db, requestedBy: harness.userId }).catch(() => undefined);
@@ -1609,33 +1661,120 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             userId,
           }),
         );
-        await harness.waitForWaitingForUser(runId, "CRED-L-INIT");
-        const activeTokens = await db
-          .select()
-          .from(schema.projectTokens)
-          .where(
-            and(
-              eq(schema.projectTokens.bound_run_id, runId),
-              isNull(schema.projectTokens.revoked_at),
-            ),
+        try {
+          await harness.waitForWaitingForUser(runId, "CRED-L-INIT");
+          const activeTokens = await db
+            .select()
+            .from(schema.projectTokens)
+            .where(
+              and(
+                eq(schema.projectTokens.bound_run_id, runId),
+                isNull(schema.projectTokens.revoked_at),
+              ),
+            );
+          expect(activeTokens).toHaveLength(2);
+          const qTok = activeTokens.find(
+            (t) => t.origin_kind === "scratch_question",
           );
-        const qTok = activeTokens.find(
-          (t) => t.origin_kind === "scratch_question",
-        );
-        const kTok = activeTokens.find(
-          (t) => t.origin_kind === "scratch_knowledge",
-        );
-        expect(qTok).toBeDefined();
-        expect(kTok).toBeDefined();
-        await db.transaction(async (tx) => {
-          expect(
-            (await lockCurrentNativeKnowledgeToken(tx as never, qTok!.id)).id,
-          ).toBe(qTok!.id);
-          expect(
-            (await lockCurrentNativeKnowledgeToken(tx as never, kTok!.id)).id,
-          ).toBe(kTok!.id);
-        });
-        await stopScratchWorkbench(runId, { db, requestedBy: harness.userId });
+          const kTok = activeTokens.find(
+            (t) => t.origin_kind === "scratch_knowledge",
+          );
+          expect(qTok).toBeDefined();
+          expect(kTok).toBeDefined();
+          await db.transaction(async (tx) => {
+            expect(
+              (await lockCurrentNativeKnowledgeToken(tx as never, qTok!.id)).id,
+            ).toBe(qTok!.id);
+            expect(
+              (await lockCurrentNativeKnowledgeToken(tx as never, kTok!.id)).id,
+            ).toBe(kTok!.id);
+          });
+
+          // Restart supervisor so the local Run crashes, then recover and assert rotation.
+          await harness.restartSupervisor();
+          await vi.waitFor(
+            async () => {
+              const activeIncarnations = await db
+                .select({ id: schema.runSessionIncarnations.id })
+                .from(schema.runSessionIncarnations)
+                .where(
+                  and(
+                    eq(schema.runSessionIncarnations.runId, runId),
+                    sql`${schema.runSessionIncarnations.state} IN ('created', 'active')`,
+                  ),
+                );
+              const current = await readScratchState(db, runId);
+              if (
+                activeIncarnations.length === 0 &&
+                current.scratch?.dialogStatus !== "Crashed"
+              ) {
+                await runReconcileSweep({
+                  db: db as never,
+                  executionHosts: createExecutionHosts({ db }),
+                  now: () => new Date(Date.now() + 10 * 60_000),
+                });
+              }
+              expect(activeIncarnations).toHaveLength(0);
+              const updated = await readScratchState(db, runId);
+              expect(updated.run?.status).toBe("Crashed");
+              expect(updated.scratch?.dialogStatus).toBe("Crashed");
+            },
+            { timeout: 30_000, interval: 250 },
+          );
+
+          const recoverOrigin = process.env.AUTH_URL || "http://localhost";
+          const recoverRes = await postRecover(
+            new NextRequest(
+              `${recoverOrigin}/api/scratch-runs/${runId}/recover`,
+              {
+                method: "POST",
+                headers: {
+                  origin: recoverOrigin,
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({ prompt: fixturePrompt("CRED-L-RECOVER") }),
+              },
+            ),
+            { params: Promise.resolve({ runId }) },
+          );
+          expect(recoverRes.status).toBe(202);
+          await harness.waitForWaitingForUser(runId, "CRED-L-RECOVER");
+
+          const allTokens = await db
+            .select()
+            .from(schema.projectTokens)
+            .where(eq(schema.projectTokens.bound_run_id, runId));
+          const priorQ = allTokens.find((t) => t.id === qTok!.id);
+          const priorK = allTokens.find((t) => t.id === kTok!.id);
+          expect(priorQ?.revoked_at).not.toBeNull();
+          expect(priorK?.revoked_at).not.toBeNull();
+
+          const recoveredTokens = allTokens.filter((t) => t.revoked_at === null);
+          expect(recoveredTokens).toHaveLength(2);
+          const nextQ = recoveredTokens.find(
+            (t) => t.origin_kind === "scratch_question",
+          );
+          const nextK = recoveredTokens.find(
+            (t) => t.origin_kind === "scratch_knowledge",
+          );
+          expect(nextQ).toBeDefined();
+          expect(nextK).toBeDefined();
+          expect(nextQ!.id).not.toBe(qTok!.id);
+          expect(nextK!.id).not.toBe(kTok!.id);
+          await db.transaction(async (tx) => {
+            expect(
+              (await lockCurrentNativeKnowledgeToken(tx as never, nextQ!.id)).id,
+            ).toBe(nextQ!.id);
+            expect(
+              (await lockCurrentNativeKnowledgeToken(tx as never, nextK!.id)).id,
+            ).toBe(nextK!.id);
+          });
+        } finally {
+          await stopScratchWorkbench(runId, {
+            db,
+            requestedBy: harness.userId,
+          }).catch(() => undefined);
+        }
         return;
       }
 
@@ -1726,6 +1865,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
               isNull(schema.projectTokens.revoked_at),
             ),
           );
+        expect(winningTokens).toHaveLength(2);
         const qTok = winningTokens.find(
           (t) => t.origin_kind === "scratch_question",
         );
@@ -1758,8 +1898,9 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       }
     }, 90_000);
 
-    if (mode !== "L") it("refuses a project-visible launch on a private managed branch", async () => {
+    it("refuses a project-visible launch on a private managed branch", async () => {
       const { projectId, userId, runnerId, privateBranch } = harness;
+      const beforeRuns = await countProjectRuns();
       await expect(
         consumeLaunchGenerator(
           launchScratchRunStaged({
@@ -1776,8 +1917,10 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
           }),
         ),
       ).rejects.toMatchObject({
-        code: expect.stringMatching(/^(PRECONDITION|EXECUTOR_UNAVAILABLE)$/u),
+        code: "PRECONDITION",
+        details: { reason: "project_git_source_unavailable" },
       });
+      expect(await countProjectRuns()).toBe(beforeRuns);
     }, 60_000);
 
     async function countProjectRuns(): Promise<number> {
@@ -1819,7 +1962,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             }),
           ),
         ).rejects.toMatchObject({
-          code: expect.stringMatching(/^(FORBIDDEN|UNAUTHORIZED)$/u),
+          code: "UNAUTHORIZED",
         });
         expect(await countProjectRuns()).toBe(beforeRuns);
       } finally {
@@ -1858,7 +2001,8 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             }),
           ),
         ).rejects.toMatchObject({
-          code: expect.stringMatching(/^(PRECONDITION|EXECUTOR_UNAVAILABLE)$/u),
+          code: "EXECUTOR_UNAVAILABLE",
+          message: expect.stringMatching(/ACP runner .*(disabled|not ready|missing)/u),
         });
         expect(await countProjectRuns()).toBe(beforeRuns);
       } finally {
@@ -1894,6 +2038,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         });
 
         // Second launch must be refused while slot 1/1 is occupied
+        const beforeBlockedRuns = await countProjectRuns();
         await expect(
           consumeLaunchGenerator(
             launchScratchRunStaged({
@@ -1910,8 +2055,10 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
             }),
           ),
         ).rejects.toMatchObject({
-          code: expect.stringMatching(/^(CONFLICT|EXECUTOR_UNAVAILABLE)$/u),
+          code: "CONFLICT",
+          message: expect.stringMatching(/capacity is full/u),
         });
+        expect(await countProjectRuns()).toBe(beforeBlockedRuns);
 
         // Stop the first Run -> releases assignment & Scratch capacity
         await stopScratchWorkbench(blockingRunId, { db, requestedBy: harness.userId });

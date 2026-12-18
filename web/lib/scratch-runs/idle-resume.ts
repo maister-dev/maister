@@ -400,7 +400,7 @@ export async function driveScratchIdleResume(args: {
         db,
         questionRebind,
         "idle_prepare_failed",
-        { preserveAvailable: isTransientRebindFailure(error) },
+        { preserveAvailable: false },
       );
       await rollbackScratchClaim(
         db,
@@ -453,7 +453,7 @@ export async function driveScratchIdleResume(args: {
       db,
       questionRebind,
       "idle_create_failed",
-      { preserveAvailable: isTransientRebindFailure(error) },
+      { preserveAvailable: false },
     );
     throw error;
   }

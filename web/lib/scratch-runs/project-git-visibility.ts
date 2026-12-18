@@ -26,7 +26,7 @@ const log = pino({
 
 export const PRIVATE_SCRATCH_BRANCH_PREFIX = "maister/private-scratch/";
 export const ARCHIVE_BRANCH_PREFIX = "maister/archive/";
-const RAW_COMMIT_OID = /^[0-9a-f]{40}$/iu;
+const RAW_COMMIT_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
 
 /** A project Git destination has no personal Scratch reader. */
 export async function scratchGitIsShared(
@@ -64,13 +64,16 @@ export function normalizeAddressedScratchSourceBranch(
 ): string | null {
   const trimmed = ref.trim();
   if (trimmed.length === 0 || trimmed !== ref) return null;
-  const branch = trimmed.startsWith("refs/heads/")
+  const lower = trimmed.toLowerCase();
+  const branch = lower.startsWith("refs/heads/")
     ? trimmed.slice("refs/heads/".length)
     : trimmed;
+  const branchLower = branch.toLowerCase();
   if (
     branch.length === 0 ||
-    branch === "HEAD" ||
-    branch.startsWith("refs/") ||
+    branchLower === "head" ||
+    branchLower.startsWith("refs/") ||
+    branchLower.startsWith("remotes/") ||
     RAW_COMMIT_OID.test(branch)
   ) {
     return null;
@@ -160,8 +163,10 @@ function stripBranchRefPrefix(ref: string): string {
   if (lower.startsWith("refs/heads/")) {
     return ref.slice("refs/heads/".length);
   }
-  if (lower.startsWith("refs/remotes/")) {
-    const afterRemotes = ref.slice("refs/remotes/".length);
+  if (lower.startsWith("refs/remotes/") || lower.startsWith("remotes/")) {
+    const afterRemotes = lower.startsWith("refs/remotes/")
+      ? ref.slice("refs/remotes/".length)
+      : ref.slice("remotes/".length);
     const slash = afterRemotes.indexOf("/");
 
     return slash === -1 ? "" : afterRemotes.slice(slash + 1);
@@ -183,14 +188,18 @@ function branchCanBeRead(branch: string, access: BranchAccess): boolean {
   if (normalized.length === 0) return false;
   if (!branchNameAllowed(normalized, access)) return false;
 
-  // Short remote-tracking names (`<remote>/<branch>`) must not bypass private
-  // or managed branch filters when callers pass remote refs without `refs/remotes/`.
-  const slash = normalized.indexOf("/");
+  // Short remote-tracking names (`<remote>/<branch>`) and multi-slash remote
+  // names (`refs/remotes/team/origin/<branch>` or `remotes/origin/<branch>`)
+  // must not bypass private or managed branch filters.
+  let slash = normalized.indexOf("/");
 
-  if (slash > 0) {
+  while (slash > 0) {
     const withoutRemote = normalized.slice(slash + 1);
 
-    if (!branchNameAllowed(withoutRemote, access)) return false;
+    if (withoutRemote.length > 0 && !branchNameAllowed(withoutRemote, access)) {
+      return false;
+    }
+    slash = normalized.indexOf("/", slash + 1);
   }
 
   return true;
@@ -275,7 +284,7 @@ export async function resolveVisibleProjectBase(
     containsCommit: commit,
   });
   const access = await readScratchBranchAccess(project);
-  const localName = ref.replace(/^(?:refs\/)?(?:heads|tags)\//u, "");
+  const localName = ref.replace(/^(?:refs\/)?(?:heads|tags)\//iu, "");
 
   if (!branchCanBeRead(localName, access)) unavailableBase(project);
   if (containingBranches.some((branch) => branchCanBeRead(branch, access)))

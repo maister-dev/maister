@@ -148,7 +148,9 @@ export type ScratchDetail = {
       reason?:
         | "prompt_terminal_conflict"
         | "scratch_dispatch_unknown"
-        | import("../../../runtime/acp-context-failure").AcpContextFailureReason;
+        | "pre_create_deadline_exceeded"
+        | import("../../../runtime/acp-context-failure").AcpContextFailureReason
+        | (string & {});
       causeCode?: string;
     } | null;
   };
@@ -252,6 +254,7 @@ export const SCRATCH_ERROR_REASON_KEYS: Readonly<Record<string, string>> = {
     "errors.linked_task_requires_project_visibility",
   private_scratch_managed_branch: "errors.private_scratch_managed_branch",
   project_git_source_unavailable: "errors.project_git_source_unavailable",
+  pre_create_deadline_exceeded: "errors.pre_create_deadline_exceeded",
 };
 
 export function errorText(payload: ApiError | null): string {
@@ -270,14 +273,13 @@ export function pendingStartupStage(args: {
   preCreateStage?: ScratchPreCreateStage | null;
   errorCode?: string | null;
 }): ScratchStartupStage | null {
-  const isPreSessionPending =
-    args.runStatus === "Pending" ||
-    args.preCreateStage === "pending_workspace" ||
-    args.preCreateStage === "pending_inputs" ||
-    args.preCreateStage === "ready_for_create" ||
-    args.preCreateStage === "claimed_for_create";
-
-  if (!isPreSessionPending && args.dialogStatus !== "Starting") {
+  if (
+    args.dialogStatus !== "Starting" ||
+    args.runStatus === "Failed" ||
+    args.runStatus === "Crashed" ||
+    args.runStatus === "Done" ||
+    args.runStatus === "Abandoned"
+  ) {
     return null;
   }
 
@@ -334,10 +336,6 @@ export function recoverErrorText(payload: ApiError | null): string {
     payload?.code !== "CONFLICT" ||
     payload.details?.reason !== "scratch_not_recoverable"
   ) {
-    if (payload?.code === "CONFLICT" && payload.details?.reason === "busy") {
-      return "errorGeneric";
-    }
-
     return errorText(payload);
   }
   if (payload.details.status === "Failed") return "recoverRefused.Failed";

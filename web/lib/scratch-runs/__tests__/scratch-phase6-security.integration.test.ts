@@ -26,6 +26,8 @@ import { CAPABILITY_EVIDENCE_VERSION } from "../../../../runtime/structured-ask-
 import { closeDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { MaisterError } from "@/lib/errors";
+import { advancePendingScratchInputPublications } from "@/lib/scratch-runs/input-publication";
 import {
   authorizeRuntimeObjectActor,
   authorizeRuntimeObjectContentActor,
@@ -654,6 +656,18 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         .where(eq(schema.executionRuntimeObjects.id, seeded.committedObjId));
 
       expect(retained?.state).toBe("available");
+
+      const [provisional] = await db
+        .select()
+        .from(schema.executionRuntimeObjects)
+        .where(eq(schema.executionRuntimeObjects.id, seeded.provisionalObjId));
+      const [retiredItem] = await db
+        .select()
+        .from(schema.scratchTurnInputItems)
+        .where(eq(schema.scratchTurnInputItems.id, item!.id));
+
+      expect(provisional?.state).toBe("deleted");
+      expect(retiredItem?.publicationState).toBe("failed");
     } finally {
       await worker.stop();
     }
@@ -916,7 +930,35 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
 
     assertNoCanary("POST /api/scratch-runs 400 body", launchText);
 
-    // 1b. Real failing launch past schema validation (single requestId, real CANARY_PROMPT)
+    // 1a-ii. Traversal CANARY_PATH past Zod schema validation (single requestId)
+    const traversalForm = new FormData();
+
+    traversalForm.set(
+      "payload",
+      JSON.stringify({
+        projectId,
+        baseBranch: "main",
+        runnerId: runnerRow.id,
+        prompt: CANARY_PROMPT,
+        requestId: randomUUID(),
+        attachments: [{ kind: "file_path", value: `../${CANARY_PATH}` }],
+      }),
+    );
+    const traversalRes = await postScratchRuns(
+      new NextRequest("http://localhost/api/scratch-runs", {
+        method: "POST",
+        headers: { origin: "http://localhost" },
+        body: traversalForm,
+      }),
+    );
+
+    expect(traversalRes.status).toBe(400);
+    assertNoCanary(
+      "POST /api/scratch-runs traversal 400 body",
+      await traversalRes.text(),
+    );
+
+    // 1b. Real failing launch past schema validation (single requestId, real CANARY_PROMPT & CANARY_PATH)
     const failingForm = new FormData();
 
     failingForm.set(
@@ -929,6 +971,11 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         requestId: randomUUID(),
         placement: { kind: "pinned", executionHostId: randomUUID() },
         attachments: [
+          {
+            kind: "file_path",
+            label: CANARY_FILENAME,
+            value: CANARY_PATH,
+          },
           {
             kind: "issue_url",
             label: CANARY_FILENAME,
@@ -999,9 +1046,18 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         })
         .where(eq(schema.executionHosts.id, outbound.hostId));
     });
+    let failReserveCanary = false;
     outboundTransports.set(outbound.hostId, {
       ...outboundFake.transport,
       observeWorkspaceRevision: async () => baseCommit,
+      reserveRuntimeObject: async (...args) => {
+        if (failReserveCanary) {
+          throw new Error(
+            `outbound reserve failure ${CANARY_FILENAME} ${CANARY_PATH} ${CANARY_URI}`,
+          );
+        }
+        return outboundFake.transport.reserveRuntimeObject(...args);
+      },
     });
     let launchedRunId: string | null = null;
 
@@ -1023,6 +1079,16 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
               kind: "text_note",
               label: CANARY_FILENAME,
               value: CANARY_BODY,
+            },
+            {
+              kind: "file_path",
+              label: CANARY_FILENAME,
+              value: CANARY_PATH,
+            },
+            {
+              kind: "issue_url",
+              label: CANARY_FILENAME,
+              value: CANARY_URI,
             },
           ],
         }),
@@ -1049,6 +1115,48 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
 
       expect(runIdMatch?.[1]).toBeTruthy();
       launchedRunId = runIdMatch![1];
+
+      // Exercise follow-up message route with all canaries (refused while starting)
+      const followUpForm = new FormData();
+
+      followUpForm.set(
+        "payload",
+        JSON.stringify({
+          content: CANARY_PROMPT,
+          attachments: [
+            { kind: "file_path", label: CANARY_FILENAME, value: CANARY_PATH },
+            { kind: "issue_url", label: CANARY_FILENAME, value: CANARY_URI },
+          ],
+        }),
+      );
+      followUpForm.append(
+        "files",
+        new File([CANARY_BODY], CANARY_FILENAME, { type: "text/plain" }),
+      );
+      const followUpRes = await postScratchMessages(
+        new NextRequest(
+          `http://localhost/api/scratch-runs/${launchedRunId}/messages`,
+          {
+            method: "POST",
+            headers: { origin: "http://localhost" },
+            body: followUpForm,
+          },
+        ),
+        { params: Promise.resolve({ runId: launchedRunId }) },
+      );
+
+      expect(followUpRes.status).toBeGreaterThanOrEqual(400);
+      assertNoCanary(
+        "POST /api/scratch-runs/[runId]/messages error body",
+        await followUpRes.text(),
+      );
+
+      // Exercise upload publication failure path to ensure publication logs never leak canaries
+      failReserveCanary = true;
+      await advancePendingScratchInputPublications(db, {
+        now: new Date(Date.now() + 120_000),
+      }).catch(() => undefined);
+      failReserveCanary = false;
 
       const streamAbort = new AbortController();
       const liveStreamRes = await getRunStream(
@@ -1100,10 +1208,21 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         }
       } finally {
         outboundTransports.delete(outbound.hostId);
+        await db.transaction(async (tx) => {
+          await declareStageDHostRegistryWriter(tx as never);
+          await tx
+            .update(schema.executionHostProjectGrants)
+            .set({ revokedAt: new Date() })
+            .where(eq(schema.executionHostProjectGrants.hostId, outbound.hostId));
+          await tx
+            .update(schema.executionHosts)
+            .set({ retiredAt: new Date(), updatedAt: new Date() })
+            .where(eq(schema.executionHosts.id, outbound.hostId));
+        });
       }
     }
 
-    // 2. Unhandled internal error containing all canaries MUST NOT leak into logs or HTTP body
+    // 2. Unhandled internal error and MaisterError containing all canaries MUST NOT leak into logs or HTTP body
     const pinoMod = await import("pino");
     const testLog = pinoMod.default({ name: "canary-test", level: "debug" });
     const crashRes = scratchRouteErrorResponse(
@@ -1115,6 +1234,26 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
 
     expect(crashRes.status).toBe(500);
     assertNoCanary("scratchRouteErrorResponse 500 body", await crashRes.text());
+
+    const typedRes = scratchRouteErrorResponse(
+      new MaisterError("PRECONDITION", "Cannot read attachment", {
+        details: {
+          reason: "invalid_file_reference",
+          path: CANARY_PATH,
+          fileName: CANARY_FILENAME,
+          sha256: CANARY_SHA256,
+          uri: CANARY_URI,
+          prompt: CANARY_PROMPT,
+        },
+      }),
+      { log: testLog, route: "POST /api/scratch-runs" },
+    );
+
+    expect(typedRes.status).toBe(409);
+    assertNoCanary(
+      "scratchRouteErrorResponse MaisterError 409 body",
+      await typedRes.text(),
+    );
 
     // 2b. SSE launch error frame carrying canaries in details MUST strip them
     const sseFrame = formatScratchLaunchErrorFrame(
@@ -1159,7 +1298,13 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
       runnerId: runnerRow.id,
       slots: 1,
     });
-    const revoked = await seedReadyProjectSupervisor(db, {
+    const grantRevoked = await seedReadyProjectSupervisor(db, {
+      projectId,
+      adminId,
+      runnerId: runnerRow.id,
+      slots: 1,
+    });
+    const credentialRevoked = await seedReadyProjectSupervisor(db, {
       projectId,
       adminId,
       runnerId: runnerRow.id,
@@ -1174,24 +1319,60 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
 
     await db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx as never);
+      // Soft-revoke project grant while keeping grant row and enrollment credential active
+      await tx
+        .update(schema.executionHostProjectGrants)
+        .set({ revokedAt: new Date() })
+        .where(
+          eq(schema.executionHostProjectGrants.hostId, grantRevoked.hostId),
+        );
+      // Revoke enrollment credential while keeping project grant row active
       await tx
         .update(schema.executionHostEnrollments)
         .set({ credentialRevokedAt: new Date() })
-        .where(eq(schema.executionHostEnrollments.hostId, revoked.hostId));
-      await tx
-        .delete(schema.executionHostProjectGrants)
-        .where(eq(schema.executionHostProjectGrants.hostId, revoked.hostId));
+        .where(
+          eq(
+            schema.executionHostEnrollments.hostId,
+            credentialRevoked.hostId,
+          ),
+        );
       await tx
         .update(schema.executionHosts)
         .set({ retiredAt: new Date() })
         .where(eq(schema.executionHosts.id, retired.hostId));
     });
 
+    const probedTransportHosts: string[] = [];
+    const trackedHostIds = [
+      foreign.hostId,
+      grantRevoked.hostId,
+      credentialRevoked.hostId,
+      retired.hostId,
+    ];
+    for (const trackedId of trackedHostIds) {
+      outboundTransports.set(
+        trackedId,
+        new Proxy({} as ExecutionHostTransport, {
+          get(_target, prop) {
+            return () => {
+              probedTransportHosts.push(`${trackedId}:${String(prop)}`);
+              throw new Error(
+                `Unexpected outbound transport call ${String(prop)} on ineligible host ${trackedId}`,
+              );
+            };
+          },
+        }),
+      );
+    }
+
+    const beforeLocalCalls = fakeHost.calls.length;
+
     try {
       const candidates = [
         ["unknown", randomUUID()],
         ["foreign", foreign.hostId],
-        ["revoked", revoked.hostId],
+        ["grant_revoked", grantRevoked.hostId],
+        ["credential_revoked", credentialRevoked.hostId],
         ["retired", retired.hostId],
         ["out_of_scope_local", localHostId],
       ] as const;
@@ -1240,7 +1421,12 @@ describe("T30 — IT-EDGE-SID-10: Privacy canaries, provisional object concealme
         });
         expect(entry.body, entry.label).toBe(baseline.body);
       }
+      expect(probedTransportHosts).toEqual([]);
+      expect(fakeHost.calls.length).toBe(beforeLocalCalls);
     } finally {
+      for (const trackedId of trackedHostIds) {
+        outboundTransports.delete(trackedId);
+      }
       await db
         .delete(schema.projects)
         .where(eq(schema.projects.id, otherProjectId));

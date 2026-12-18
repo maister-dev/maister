@@ -33,7 +33,11 @@ import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
 import { evaluateRuntimeObjectHold } from "@/lib/execution-host/runtime-object-holds";
 import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
-import { readLaunchStream } from "@/lib/runs/launch-progress";
+import {
+  formatScratchLaunchErrorFrame,
+  readLaunchStream,
+  sanitizeScratchLaunchError,
+} from "@/lib/runs/launch-progress";
 import { runReconcileSweep } from "@/lib/reconcile";
 import {
   applicationLifecycle,
@@ -47,6 +51,7 @@ import {
 import { dispatchOwnedScratchCreate } from "@/lib/scratch-runs/owned-create-dispatch";
 import { recoverLocalPendingScratchRuns } from "@/lib/scratch-runs/pending-recovery";
 import {
+  SCRATCH_LAUNCH_REQUEST_LOCK_SEED,
   launchScratchRun,
   launchScratchRunStaged,
 } from "@/lib/scratch-runs/service";
@@ -64,37 +69,18 @@ import {
 } from "@/test-support/pg-container";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 
-async function recordLegacyMediaEvidence(
-  db: Db,
-  hostId: string,
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    await declareStageDHostRegistryWriter(tx);
-    const lease = await readActiveDeliveryLease(tx, hostId);
+const APPLICATION_LIFECYCLE_SYMBOL = Symbol.for(
+  "maister.application-lifecycle.v1",
+);
 
-    if (!lease?.observationId)
-      throw new Error("Expected a live supervisor observation");
-    await tx
-      .update(schema.executionHosts)
-      .set({
-        capabilities: {
-          capabilityEvidence: {
-            evidenceVersion: CAPABILITY_EVIDENCE_VERSION,
-            sourceMode: "outbound",
-            bootId: lease.bootId,
-            storeId: lease.storeId,
-            observationId: lease.observationId,
-            deliveryGeneration: lease.generation.toString(),
-            credentialGeneration: lease.credentialGeneration.toString(),
-            sessionId: lease.sessionId,
-            mode: lease.mode,
-            effectiveProfileDigest: executionProfileDigest(lease),
-            observedAt: new Date().toISOString(),
-          },
-        },
-      })
-      .where(eq(schema.executionHosts.id, hostId));
-  });
+function restoreApplicationLifecycle(
+  prior: ReturnType<typeof applicationLifecycle>,
+): void {
+  if (prior) {
+    registerApplicationLifecycle(prior);
+  } else {
+    delete (globalThis as Record<symbol, unknown>)[APPLICATION_LIFECYCLE_SYMBOL];
+  }
 }
 
 const authState = vi.hoisted(() => ({ userId: "" }));
@@ -117,8 +103,17 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
   let fake: FakeExecutionHost;
   let hosts: ExecutionHosts;
   let baseCommit: string;
+  const savedEnv: Record<string, string | undefined> = {};
 
   beforeAll(async () => {
+    for (const key of [
+      "DB_URL",
+      "MAISTER_WORKTREES_ROOT",
+      "MAISTER_RUNTIME_ROOT",
+      "MAISTER_MAX_CONCURRENT_RUNS",
+    ]) {
+      savedEnv[key] = process.env[key];
+    }
     testDb = await startMainPostgresTestDb({
       databaseName: "scratch_phase4_resources",
     });
@@ -212,6 +207,10 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     await closeDb().catch(() => undefined);
     await testDb?.stop();
     if (tmpRoot) await rm(tmpRoot, { recursive: true, force: true });
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
 
   it("IT-SID-09(a) & IT-EDGE-SID-06: commits local launch requestId/launchKey atomically with turn captures, deduplicates concurrent retries, rejects changed content/order with sanitized 409, and cascades cleanly on delete", async () => {
@@ -402,6 +401,13 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       code: "CONFLICT",
       details: { reason: "request_id_conflict" },
     });
+    const conflictSerialized = JSON.stringify(conflictJson);
+
+    expect(conflictSerialized).not.toContain(
+      "Changed prompt under same requestId",
+    );
+    expect(conflictSerialized).not.toContain("report.txt");
+    expect(conflictSerialized).not.toContain("phase4-secret-payload-content");
 
     // 4. launchKey + requestId combined -> 400 CONFIG
     const bothReq = new Request("http://localhost:3000/api/scratch-runs", {
@@ -420,6 +426,10 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     const bothRes = await postScratchRuns(bothReq);
 
     expect(bothRes.status).toBe(400);
+    await expect(bothRes.json()).resolves.toMatchObject({
+      code: "CONFIG",
+      details: { reason: "validation_error" },
+    });
 
     // 5. launchKey changed content -> 409 launch_key_conflict
     const launchKey = randomUUID();
@@ -553,10 +563,28 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       code: "CONFLICT",
       details: { reason: "request_id_conflict" },
     });
+    const sanitizedFrame = formatScratchLaunchErrorFrame(
+      sanitizeScratchLaunchError(
+        errB as Parameters<typeof sanitizeScratchLaunchError>[0],
+      ),
+    );
+    expect(sanitizedFrame).not.toContain("conflicting prompt");
+    const errorStreamRes = new Response(sanitizedFrame, {
+      headers: { "content-type": "text/event-stream" },
+    });
+    const { error: streamedErr } = await readLaunchStream(
+      errorStreamRes,
+      () => {},
+    );
+    expect(streamedErr).toMatchObject({
+      code: "CONFLICT",
+      reason: "request_id_conflict",
+    });
+    expect(JSON.stringify(streamedErr)).not.toContain("conflicting prompt");
     expect(keyed.runId).toBeTruthy();
   });
 
-  it("IT-SID-09(b): addressed launch commits Pending staged capture/bytes atomically, filters placement by upload size capability without leaking bytes to losing candidates, and advances Pending workspace -> pending_inputs", async () => {
+  it("IT-SID-09(b): addressed launch commits Pending staged capture/bytes atomically in pending_workspace and filters placement by upload size capability without leaking bytes to losing candidates", async () => {
     const remoteProjectId = randomUUID();
 
     await db.insert(schema.projects).values({
@@ -579,7 +607,6 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       runnerId: runnerRow.id,
       slots: 2,
     });
-    await recordLegacyMediaEvidence(db, hostSingleWindow.hostId);
     const hostMultiWindow = await seedReadyProjectSupervisor(db, {
       projectId: remoteProjectId,
       adminId: userId,
@@ -684,8 +711,20 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     });
 
     const observedHosts: string[] = [];
+    let placementReserveCalls = 0;
+    let placementUploadCalls = 0;
     const outboundFakeTransport = {
       ...hosts.transport,
+      reserveRuntimeObject: async (...args: Parameters<typeof hosts.transport.reserveRuntimeObject>) => {
+        placementReserveCalls += 1;
+
+        return hosts.transport.reserveRuntimeObject(...args);
+      },
+      uploadRuntimeObject: async (...args: Parameters<typeof hosts.transport.uploadRuntimeObject>) => {
+        placementUploadCalls += 1;
+
+        return hosts.transport.uploadRuntimeObject(...args);
+      },
       observeWorkspaceRevision: async (hostKey: string) => {
         observedHosts.push(hostKey);
 
@@ -772,6 +811,9 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
 
       expect(launched.status.runStatus).toBe("Pending");
       expect(launched.status.dialogStatus).toBe("Starting");
+      expect(placementReserveCalls).toBe(0);
+      expect(placementUploadCalls).toBe(0);
+      expect(observedHosts).not.toContain(hostSingleWindow.hostKey);
 
       // Selected assignment belongs to hostMultiWindow; losing host never saw any upload bytes
       const [assignment] = await db
@@ -843,19 +885,21 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
 
       expect(replayed.runId).toBe(launched.runId);
 
-      // preCreateIntent binds turnInputManifestDigest separately from setupDigest
+      // preCreateIntent binds turnInputManifestDigest separately from setupDigest and enters pending_workspace
       const [sr] = await db
-        .select({ preCreateIntent: schema.scratchRuns.preCreateIntent })
+        .select({
+          preCreateStage: schema.scratchRuns.preCreateStage,
+          preCreateIntent: schema.scratchRuns.preCreateIntent,
+        })
         .from(schema.scratchRuns)
         .where(eq(schema.scratchRuns.runId, launched.runId));
       const intentObj = sr?.preCreateIntent as Record<string, unknown> | null;
 
+      expect(sr?.preCreateStage).toBe("pending_workspace");
       expect(intentObj?.turnInputManifestDigest).toBe(capture!.manifestDigest);
       expect(intentObj?.setupDigest).not.toBe(capture!.manifestDigest);
     } finally {
-      if (priorLifecycle) {
-        registerApplicationLifecycle(priorLifecycle);
-      }
+      restoreApplicationLifecycle(priorLifecycle);
       const remRuns = await db
         .select({ id: schema.runs.id })
         .from(schema.runs)
@@ -1254,16 +1298,41 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         ),
       ).toBe("referenced_attachment");
 
-      // A sweep that read the old deadline must not abandon a new publisher's bytes.
-      await abandonScratchTurnInputCapture(db, abortedCapture!.id, "blocked", "transfer_interrupted", {
-        executionHosts: outboundHosts,
-      });
-      expect(await db.select().from(schema.scratchTurnInputBytes)
-        .where(eq(schema.scratchTurnInputBytes.runId, abortedLaunch.runId))).toHaveLength(1);
-      await db.update(schema.scratchTurnInputCaptures)
+      // A sweep that read an expired deadline must not abandon an active publisher's bytes.
+      const sweepTime = new Date(Date.now() + 60_000);
+      await db
+        .update(schema.scratchTurnInputCaptures)
+        .set({
+          deadlineAt: new Date(sweepTime.getTime() - 10_000),
+          leaseExpiresAt: new Date(sweepTime.getTime() + 60_000),
+        })
+        .where(eq(schema.scratchTurnInputCaptures.id, abortedCapture!.id));
+      const skippedByActiveLease = await abandonScratchTurnInputCapture(
+        db,
+        abortedCapture!.id,
+        "blocked",
+        "transfer_interrupted",
+        {
+          executionHosts: outboundHosts,
+          onlyIfExpired: true,
+          expiredBefore: sweepTime,
+        },
+      );
+      expect(skippedByActiveLease).toBe(false);
+      expect(
+        await db
+          .select()
+          .from(schema.scratchTurnInputBytes)
+          .where(eq(schema.scratchTurnInputBytes.runId, abortedLaunch.runId)),
+      ).toHaveLength(1);
+      await db
+        .update(schema.scratchTurnInputCaptures)
         .set({ leaseExpiresAt: new Date(Date.now() - 1000) })
         .where(eq(schema.scratchTurnInputCaptures.id, abortedCapture!.id));
-      await abandonScratchTurnInputCapture(
+      const deletesBeforeAbandon = outboundFake.callsOf(
+        "deleteRuntimeObject",
+      ).length;
+      const abandoned = await abandonScratchTurnInputCapture(
         db,
         abortedCapture!.id,
         "abandoned",
@@ -1271,22 +1340,37 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         { executionHosts: outboundHosts },
       );
 
+      expect(abandoned).toBe(true);
       expect(
         await db
           .select()
           .from(schema.scratchTurnInputBytes)
           .where(eq(schema.scratchTurnInputBytes.runId, abortedLaunch.runId)),
       ).toEqual([]);
-      // Provisional hold is released after abandonment (no longer referenced_attachment)
+      // Re-fetch runtime object row and verify provisional hold is released + host delete invoked
+      const [abortedObjAfter] = await db
+        .select()
+        .from(schema.executionRuntimeObjects)
+        .where(
+          eq(schema.executionRuntimeObjects.id, abortedItem!.runtimeObjectId!),
+        );
+
       expect(
         await db.transaction((tx) =>
-          evaluateRuntimeObjectHold(tx, abortedObj!),
+          evaluateRuntimeObjectHold(tx, abortedObjAfter!),
         ),
-      ).not.toBe("referenced_attachment");
+      ).toBeNull();
+      const deleteCallsAfter = outboundFake
+        .callsOf("deleteRuntimeObject")
+        .slice(deletesBeforeAbandon);
+
+      expect(
+        deleteCallsAfter.some(
+          (c) => c.args?.[0] === abortedItem!.runtimeObjectId,
+        ),
+      ).toBe(true);
     } finally {
-      if (priorLifecycle) {
-        registerApplicationLifecycle(priorLifecycle);
-      }
+      restoreApplicationLifecycle(priorLifecycle);
       const remRuns = await db
         .select({ id: schema.runs.id })
         .from(schema.runs)
@@ -1304,28 +1388,105 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     }
   });
 
-  it("hands delayed publication failure to the local recovery owner after takeover", async () => {
+  it("hands delayed publication lost-response failure to the local recovery owner and delivers the uploaded turn", async () => {
     const original = publication.publishScratchTurnInputCaptureById;
-    const takeover = vi.spyOn(publication, "publishScratchTurnInputCaptureById")
+    const takeover = vi
+      .spyOn(publication, "publishScratchTurnInputCaptureById")
       .mockImplementationOnce(async (...args) => {
         const successor = await original(...args);
         expect(successor.outcome).toBe("published");
         throw new Error("late upload failure");
       });
     try {
-      const launch = await launchScratchRun({
-        body: { projectId, baseBranch: "main", runnerId: runnerRow.id, reasoningEffort: "high",
-          prompt: "Inspect this attachment", attachments: [] },
-        userId,
-        uploadedFiles: [{ fileName: "turn.txt", mimeType: "text/plain", byteSize: 4, bytes: Buffer.from("turn") }],
-      }, { executionHosts: hosts });
-      await recoverLocalPendingScratchRuns(db, { executionHosts: hosts });
-      const [owner] = await db.select().from(schema.executionAssignments)
+      const launch = await launchScratchRun(
+        {
+          body: {
+            projectId,
+            baseBranch: "main",
+            runnerId: runnerRow.id,
+            reasoningEffort: "high",
+            prompt: "Inspect this attachment",
+            attachments: [],
+          },
+          userId,
+          uploadedFiles: [
+            {
+              fileName: "turn.txt",
+              mimeType: "text/plain",
+              byteSize: 4,
+              bytes: Buffer.from("turn"),
+            },
+          ],
+        },
+        { executionHosts: hosts },
+      );
+
+      expect(takeover).toHaveBeenCalledTimes(1);
+      expect(launch.status).toMatchObject({
+        runStatus: "Running",
+        dialogStatus: "Starting",
+      });
+      expect(
+        await db
+          .select()
+          .from(schema.executionCommands)
+          .where(
+            and(
+              eq(schema.executionCommands.runId, launch.runId),
+              eq(schema.executionCommands.kind, "session.create"),
+            ),
+          ),
+      ).toHaveLength(0);
+
+      const promptsBeforeRecovery = fake.callsOf("sendPrompt").length;
+      const recoveredCount = await recoverLocalPendingScratchRuns(db, {
+        executionHosts: hosts,
+      });
+
+      expect(recoveredCount).toBe(1);
+
+      const [owner] = await db
+        .select()
+        .from(schema.executionAssignments)
         .where(eq(schema.executionAssignments.runId, launch.runId));
+
       expect(owner.state).toBe("active");
-      expect(await db.select().from(schema.executionCommands)
-        .where(and(eq(schema.executionCommands.runId, launch.runId),
-          eq(schema.executionCommands.kind, "session.create")))).toHaveLength(1);
+      expect(
+        await db
+          .select()
+          .from(schema.executionCommands)
+          .where(
+            and(
+              eq(schema.executionCommands.runId, launch.runId),
+              eq(schema.executionCommands.kind, "session.create"),
+            ),
+          ),
+      ).toHaveLength(1);
+
+      await vi.waitFor(async () => {
+        const [sr] = await db
+          .select({ dialogStatus: schema.scratchRuns.dialogStatus })
+          .from(schema.scratchRuns)
+          .where(eq(schema.scratchRuns.runId, launch.runId));
+
+        expect(sr?.dialogStatus).toBe("WaitingForUser");
+      });
+
+      const recoveredPrompt = fake
+        .callsOf("sendPrompt")
+        .slice(promptsBeforeRecovery)
+        .find((c) => c.envelope?.fence.runId === launch.runId);
+      const blocks = (
+        recoveredPrompt?.envelope?.payload as {
+          contentBlocks?: Array<{ type: string; name?: string }>;
+        }
+      )?.contentBlocks;
+
+      expect(blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: "runtime_object", name: "turn.txt" }),
+        ]),
+      );
     } finally {
       takeover.mockRestore();
     }
@@ -1575,7 +1736,9 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     },
   );
 
-  it("IT-EDGE-SID-07: rolls back cancellation while waiting for the launch receipt lock", async () => {
+  it("IT-SID-09(pre-commit-abort): rolls back cancellation while waiting for the launch receipt lock and cleans up worktree, branch, and DB state", async () => {
+    const worktreesBefore = (await git(repoPath, "worktree", "list", "--porcelain")).trim();
+    const branchesBefore = (await git(repoPath, "branch", "--list")).trim();
     const requestId = randomUUID();
     const controller = new AbortController();
     const generator = localUploadLaunch(requestId, controller.signal);
@@ -1590,7 +1753,7 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       const key = JSON.stringify([projectId, userId, requestId]);
 
       await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 297312))`,
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, ${SCRATCH_LAUNCH_REQUEST_LOCK_SEED}))`,
       );
       pending = generator.next();
       await vi.waitFor(
@@ -1612,9 +1775,21 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
         .from(schema.scratchRuns)
         .where(eq(schema.scratchRuns.launchRequestId, requestId)),
     ).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(schema.scratchTurnInputCaptures)
+        .where(eq(schema.scratchTurnInputCaptures.requestId, requestId)),
+    ).toEqual([]);
+    expect((await git(repoPath, "worktree", "list", "--porcelain")).trim()).toBe(
+      worktreesBefore,
+    );
+    expect((await git(repoPath, "branch", "--list")).trim()).toBe(
+      branchesBefore,
+    );
   });
 
-  it("IT-SID-10(b): validates idle local files against their original workspace and repository roots without sending a turn", async () => {
+  it("IT-SID-10(b-local): validates idle local files against their original workspace and repository roots without sending a turn", async () => {
     const prompts = fake.callsOf("sendPrompt").length;
     const launch = await launchScratchRun(
       {
@@ -1646,7 +1821,7 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
     });
   });
 
-  it("IT-SID-10(b): carries remote-only workspace_file_ref with worktreePath: null, enforces workspaceFileRefV1 capability, rejects invalid paths cleanly, and validates path-only idle metadata without prompting", async () => {
+  it("IT-SID-10(b-remote): carries remote-only workspace_file_ref with worktreePath: null, enforces workspaceFileRefV1 capability, rejects invalid paths cleanly, and validates path-only idle metadata without prompting", async () => {
     const remoteProjectId = randomUUID();
 
     await db.insert(schema.projects).values({
@@ -1669,7 +1844,6 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
       runnerId: runnerRow.id,
       slots: 2,
     });
-    await recordLegacyMediaEvidence(db, hostLegacy.hostId);
     const hostModern = await seedReadyProjectSupervisor(db, {
       projectId: remoteProjectId,
       adminId: userId,
@@ -2081,9 +2255,7 @@ describe("Phase 4 — Durable Scratch Launch Resources (T22–T24)", () => {
 
       expect(idleScratch?.dialogStatus).toBe("WaitingForUser");
     } finally {
-      if (priorLifecycle) {
-        registerApplicationLifecycle(priorLifecycle);
-      }
+      restoreApplicationLifecycle(priorLifecycle);
       const remRuns = await db
         .select({ id: schema.runs.id })
         .from(schema.runs)

@@ -196,7 +196,7 @@ async function claimCaptureLease(
   foregroundLeaseToken?: string,
 ): Promise<PublicationClaim | null> {
   const nowExpr = now ? sql`${now}` : sql`clock_timestamp()`;
-  const leaseExpiresAt = sql`clock_timestamp() + ${SCRATCH_INPUT_PUBLICATION_LEASE_MS} * interval '1 millisecond'`;
+  const leaseExpiresAt = sql`(${nowExpr})::timestamptz + ${SCRATCH_INPUT_PUBLICATION_LEASE_MS} * interval '1 millisecond'`;
 
   return db.transaction(async (tx) => {
     const [source] = await tx
@@ -251,7 +251,12 @@ async function claimCaptureLease(
                 eq(scratchRuns.preCreateLeaseToken, foregroundLeaseToken),
                 sql`${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()`,
               )
-            : undefined,
+            : cap.turnScopeKey === "launch"
+              ? or(
+                  isNull(scratchRuns.preCreateLeaseExpiresAt),
+                  sql`${scratchRuns.preCreateLeaseExpiresAt} <= ${nowExpr}`,
+                )
+              : undefined,
         ),
       )
       .limit(1);
@@ -427,11 +432,33 @@ export async function publishScratchTurnInputCaptureById(
     return { outcome: "skipped", reason: "not_claimable" };
   }
 
+  let threw = false;
+
   try {
     return await publishClaimedCapture(db, claimed, opts);
+  } catch (err) {
+    threw = true;
+    throw err;
   } finally {
-    // A stopped publisher cannot link any further inputs. Yield only its own
-    // lease. Stop still waits for the physical reserve and upload receipts.
+    // A stopped, inactive, blocked, or failed publisher cannot link any further
+    // inputs. Yield only its own lease immediately so Stop/settlement never
+    // deadlocks waiting out the 2-minute lease TTL. Stop still waits for any
+    // physical reserve/upload receipts.
+    const forceExpireOnExit = threw;
+    const launchBlockedOrFenced =
+      claimed.capture.turnScopeKey === "launch"
+        ? sql`OR EXISTS (SELECT 1 FROM ${scratchRuns} sr
+            WHERE sr.run_id = ${claimed.capture.runId}
+              AND (
+                sr.pre_create_stage = 'blocked'
+                ${
+                  opts.foregroundLeaseToken
+                    ? sql`OR sr.pre_create_lease_token IS DISTINCT FROM ${opts.foregroundLeaseToken}`
+                    : sql``
+                }
+              ))`
+        : sql``;
+
     await db
       .update(scratchTurnInputCaptures)
       .set({ leaseExpiresAt: sql`clock_timestamp()` })
@@ -440,8 +467,14 @@ export async function publishScratchTurnInputCaptureById(
           eq(scratchTurnInputCaptures.id, captureId),
           eq(scratchTurnInputCaptures.state, "publishing"),
           eq(scratchTurnInputCaptures.leaseToken, claimed.leaseToken),
-          sql`EXISTS (SELECT 1 FROM ${executionAssignments} a
-          WHERE a.id = ${claimed.assignmentId} AND a.addressed_stop_requested_at IS NOT NULL)`,
+          forceExpireOnExit
+            ? undefined
+            : sql`(
+                EXISTS (SELECT 1 FROM ${executionAssignments} a
+                  WHERE a.id = ${claimed.assignmentId}
+                    AND (a.addressed_stop_requested_at IS NOT NULL OR a.state <> 'active'))
+                ${launchBlockedOrFenced}
+              )`,
         ),
       );
   }
@@ -811,6 +844,7 @@ async function publishClaimedCapture(
           actorUserId: owner.createdByUserId ?? owner.capture.actorUserId,
         },
       );
+      const step2NowExpr = opts.now ? sql`${opts.now}` : sql`clock_timestamp()`;
       const [advanced] = await tx
         .update(scratchRuns)
         .set({
@@ -820,7 +854,10 @@ async function publishClaimedCapture(
             ? {
                 preCreateLeaseExpiresAt: sql`clock_timestamp() + ${SCRATCH_PRE_CREATE_LEASE_MS} * interval '1 millisecond'`,
               }
-            : {}),
+            : {
+                preCreateLeaseToken: null,
+                preCreateLeaseExpiresAt: null,
+              }),
           updatedAt: doneAt,
         })
         .where(
@@ -835,7 +872,10 @@ async function publishClaimedCapture(
                   ),
                   sql`${scratchRuns.preCreateLeaseExpiresAt} > clock_timestamp()`,
                 )
-              : undefined,
+              : or(
+                  isNull(scratchRuns.preCreateLeaseExpiresAt),
+                  sql`${scratchRuns.preCreateLeaseExpiresAt} <= ${step2NowExpr}`,
+                ),
           ),
         )
         .returning({ runId: scratchRuns.runId });
@@ -894,13 +934,17 @@ export async function abandonScratchTurnInputCapture(
     onlyIfExpired?: boolean;
     preserveAvailable?: boolean;
   }> = {},
-): Promise<void> {
+): Promise<boolean> {
   const now = opts.now ?? new Date();
+  const leaseCheckNowExpr = opts.expiredBefore
+    ? sql`${opts.expiredBefore}`
+    : sql`clock_timestamp()`;
   const expiredExpr = opts.expiredBefore
     ? expiredCapture(sql`${opts.expiredBefore}`)
     : opts.onlyIfExpired
       ? expiredCapture(sql`clock_timestamp()`)
       : undefined;
+  let updated = false;
   const batches = await db.transaction(async (tx) => {
     const [source] = await tx
       .select({ runId: scratchTurnInputCaptures.runId })
@@ -909,24 +953,32 @@ export async function abandonScratchTurnInputCapture(
 
     if (!source) return [];
     await lockScratchRunRows(tx, source.runId);
-    if (
-      opts.expectedLeaseToken &&
-      !(await lockPublicationOwner(tx, captureId, opts.expectedLeaseToken))
-    )
-      return [];
+    // When `expectedLeaseToken` is supplied, matching `(id, state='publishing',
+    // leaseToken=expectedLeaseToken)` under the Run lock already proves no
+    // successor has claimed the capture — even if the Run has since been
+    // stopped, parked, fenced, or marked terminal. Only preservation to
+    // `staged` requires an active unstopped publication owner.
     const [cap] = await tx
       .select()
       .from(scratchTurnInputCaptures)
       .where(
         and(
           eq(scratchTurnInputCaptures.id, captureId),
-          inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
+          opts.expectedLeaseToken
+            ? and(
+                eq(scratchTurnInputCaptures.state, "publishing"),
+                eq(
+                  scratchTurnInputCaptures.leaseToken,
+                  opts.expectedLeaseToken,
+                ),
+              )
+            : inArray(scratchTurnInputCaptures.state, ["staged", "publishing"]),
           expiredExpr,
           opts.expectedLeaseToken
             ? undefined
             : or(
                 isNull(scratchTurnInputCaptures.leaseExpiresAt),
-                sql`${scratchTurnInputCaptures.leaseExpiresAt} <= clock_timestamp()`,
+                sql`${scratchTurnInputCaptures.leaseExpiresAt} <= ${leaseCheckNowExpr}`,
               ),
         ),
       )
@@ -937,7 +989,10 @@ export async function abandonScratchTurnInputCapture(
     if (
       opts.preserveAvailable === true &&
       cap.executionAssignmentId !== null &&
-      cap.assignmentEpoch !== null
+      cap.assignmentEpoch !== null &&
+      (!opts.expectedLeaseToken ||
+        (await lockPublicationOwner(tx, captureId, opts.expectedLeaseToken)) !==
+          undefined)
     ) {
       const items = await tx
         .select({
@@ -993,11 +1048,14 @@ export async function abandonScratchTurnInputCapture(
               updatedAt: opts.now ?? sql`clock_timestamp()`,
             })
             .where(eq(scratchTurnInputCaptures.id, cap.id));
+          updated = true;
 
           return [];
         }
       }
     }
+
+    updated = true;
 
     return retireScratchCapturesInTx(
       tx,
@@ -1010,6 +1068,8 @@ export async function abandonScratchTurnInputCapture(
   });
 
   await cleanupAbandonedProvisionalObjects(db, batches, opts);
+
+  return updated;
 }
 
 function expiredCapture(nowExpr: SQL = sql`clock_timestamp()`) {
@@ -1023,7 +1083,7 @@ function expiredCapture(nowExpr: SQL = sql`clock_timestamp()`) {
 }
 
 /** Foreground sends and rebinds can be interrupted while the launch queue is empty. */
-export async function expireOrphanedScratchCaptures(db: Db): Promise<void> {
+export async function expireOrphanedScratchCaptures(db: Db): Promise<number> {
   const expired = await db
     .select({ id: scratchTurnInputCaptures.id })
     .from(scratchTurnInputCaptures)
@@ -1046,15 +1106,31 @@ export async function expireOrphanedScratchCaptures(db: Db): Promise<void> {
     )
     .limit(SCRATCH_INPUT_PUBLICATION_BATCH_LIMIT);
 
+  let retired = 0;
+
   for (const { id } of expired) {
-    await abandonScratchTurnInputCapture(
-      db,
-      id,
-      "abandoned",
-      "input_publication_expired",
-      { onlyIfExpired: true },
-    );
+    try {
+      const abandoned = await abandonScratchTurnInputCapture(
+        db,
+        id,
+        "abandoned",
+        "input_publication_expired",
+        { onlyIfExpired: true },
+      );
+
+      if (abandoned) retired += 1;
+    } catch (err) {
+      log.warn(
+        {
+          captureId: id,
+          code: isMaisterError(err) ? err.code : "CRASH",
+        },
+        "failed to expire orphaned scratch capture",
+      );
+    }
   }
+
+  return retired;
 }
 
 /**
@@ -1140,7 +1216,7 @@ export async function advancePendingScratchInputPublications(
       if (processed >= limit) break;
 
       if (row.isExpired) {
-        await abandonScratchTurnInputCapture(
+        const abandoned = await abandonScratchTurnInputCapture(
           db,
           row.captureId,
           "blocked",
@@ -1152,8 +1228,10 @@ export async function advancePendingScratchInputPublications(
               : { onlyIfExpired: true }),
           },
         );
-        progressed = true;
-        processed += 1;
+        if (abandoned) {
+          progressed = true;
+          processed += 1;
+        }
         continue;
       }
 
@@ -1204,7 +1282,7 @@ export async function advancePendingScratchInputPublications(
             },
             "scratch input publication refused",
           );
-          await abandonScratchTurnInputCapture(
+          const abandoned = await abandonScratchTurnInputCapture(
             db,
             row.captureId,
             "blocked",
@@ -1215,8 +1293,10 @@ export async function advancePendingScratchInputPublications(
               expectedLeaseToken: leaseToken,
             },
           );
-          progressed = true;
-          processed += 1;
+          if (abandoned) {
+            progressed = true;
+            processed += 1;
+          }
           continue;
         }
 

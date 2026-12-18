@@ -4,16 +4,21 @@ import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import type { projects } from "@/lib/db/schema";
 
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import {
+  executionHostCredentials,
+  executionHostDelivery,
   executionHostEnrollments,
+  executionHostObservations,
   executionHostPressure,
+  executionHostProjectGrants,
   executionHosts,
+  users,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
-import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { getHostByKey } from "@/lib/execution-host/hosts";
 import {
   assertPinnedHostInProjectScope,
@@ -25,7 +30,6 @@ import {
   selectedEndpointAllowsProject,
 } from "@/lib/execution-host/selected-endpoint";
 import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
-import { filterVisibleProjectBranchNames } from "@/lib/scratch-runs/project-git-visibility";
 import {
   launchSourceHostIds,
   readLaunchSourceHost,
@@ -39,7 +43,9 @@ export type ScratchPlacementProject = Pick<
   | "executionHostAutoPlacement"
   | "executionHostPreferenceRevision"
   | "executionHostSourceRevision"
->;
+> & {
+  sourceKind?: (typeof projects.$inferSelect)["sourceKind"];
+};
 
 export type ScratchEffectivePlacementMode =
   | "local_direct"
@@ -86,6 +92,8 @@ function isDefaultDirectHost(
     return project.defaultExecutionHostId === host.id;
   }
   if (project.executionHostAutoPlacement) return false;
+  if (project.sourceKind === "remote") return false;
+
   const selectedEndpoint = configuredSelectedExecutionEndpoint();
 
   return (
@@ -177,6 +185,9 @@ export async function resolveScratchEffectivePlacement(
         addressed: true,
       };
     }
+    if (project.sourceKind === "remote") {
+      throw ineligibleHostError();
+    }
     if (usesHostWorkspacePreparation(host)) {
       const endpoint = configuredExecutionEndpointForHost(host.hostKey);
       const useDirectDefaultPolicy =
@@ -222,6 +233,15 @@ export async function resolveScratchEffectivePlacement(
         addressed: true,
       };
     }
+    if (project.sourceKind === "remote") {
+      return {
+        mode: "project_default_outbound",
+        policy: null,
+        inherited: true,
+        targetHostId: null,
+        addressed: true,
+      };
+    }
     if (host && usesHostWorkspacePreparation(host)) {
       return {
         mode: "project_default_direct",
@@ -247,6 +267,16 @@ export async function resolveScratchEffectivePlacement(
       policy: null,
       inherited: true,
       targetHostId: project.defaultExecutionHostId,
+      addressed: true,
+    };
+  }
+
+  if (project.sourceKind === "remote") {
+    return {
+      mode: "auto_any_eligible",
+      policy: { kind: "anyEligible" },
+      inherited: true,
+      targetHostId: null,
       addressed: true,
     };
   }
@@ -288,48 +318,6 @@ export async function resolveScratchEffectivePlacement(
     targetHostId: null,
     addressed: false,
   };
-}
-
-/**
- * Resolve the effective Scratch launch placement policy from an optional caller
- * override and the project's default preference.
- */
-export async function resolveScratchPlacementPolicy(
-  db: Db,
-  project: ScratchPlacementProject,
-  requestedPlacement?: TaskLaunchPlacementPolicy,
-): Promise<ResolvedScratchPlacementPolicy> {
-  const effective = await resolveScratchEffectivePlacement(
-    db,
-    project,
-    requestedPlacement,
-  );
-
-  return {
-    policy: effective.policy,
-    inherited: effective.inherited,
-    ...(effective.pinnedLocalHostId
-      ? { pinnedLocalHostId: effective.pinnedLocalHostId }
-      : {}),
-  };
-}
-
-/**
- * Filter addressed supervisor refs (`refs/heads/...`) using the shared
- * managed/private Scratch branch visibility policy.
- */
-export async function filterAddressedScratchBranches(
-  db: Db,
-  projectId: string,
-  refs: readonly string[],
-  viewerUserId: string | null = null,
-): Promise<string[]> {
-  return filterVisibleProjectBranchNames({
-    db,
-    projectId,
-    viewerUserId,
-    refs,
-  });
 }
 
 export type ScratchPlacementCandidateOption = Readonly<{
@@ -390,9 +378,10 @@ export async function resolveScratchLaunchPlacementOptions(
     project,
     requestedPlacement,
   );
+  const isRemoteSource = project.sourceKind === "remote";
   const [enrolledHosts, directIds] = await Promise.all([
     listAllEnrolledLaunchChoices(db, project, actorId),
-    eligibleDirectHostIds(db, project.id),
+    isRemoteSource ? Promise.resolve([]) : eligibleDirectHostIds(db, project.id),
   ]);
 
   let branchHostId: string | null = null;
@@ -453,57 +442,147 @@ export async function resolveScratchLaunchPlacementOptions(
   const candidateHosts = candidateIds.flatMap((id) => {
     const host = hostById.get(id);
 
-    return host && !host.retiredAt ? [host] : [];
+    if (!host || host.retiredAt) return [];
+    if (isRemoteSource && host.kind !== "outbound") return [];
+
+    return [host];
   });
+  const outboundHostIds = candidateHosts
+    .filter((host) => host.kind === "outbound")
+    .map((host) => host.id);
+  const [activeLeaseRows, appliedGrantRows] =
+    outboundHostIds.length > 0
+      ? await Promise.all([
+          db
+            .select({
+              hostId: executionHostDelivery.hostId,
+              sessionId: executionHostDelivery.sessionId,
+              generation: executionHostDelivery.generation,
+              credentialGeneration: executionHostDelivery.credentialGeneration,
+              bootId: executionHostDelivery.bootId,
+              attachmentId: executionHostDelivery.attachmentId,
+              gatewayId: executionHostDelivery.gatewayId,
+              mode: executionHostDelivery.mode,
+              successorPublicKey: executionHostDelivery.successorPublicKey,
+              effectiveOperations: executionHostDelivery.effectiveOperations,
+              storeId: executionHostEnrollments.storeId,
+              observationId: executionHostObservations.observationId,
+            })
+            .from(executionHostDelivery)
+            .innerJoin(
+              executionHostEnrollments,
+              eq(executionHostEnrollments.hostId, executionHostDelivery.hostId),
+            )
+            .innerJoin(
+              executionHostCredentials,
+              and(
+                eq(
+                  executionHostCredentials.hostId,
+                  executionHostDelivery.hostId,
+                ),
+                eq(
+                  executionHostCredentials.generation,
+                  executionHostDelivery.credentialGeneration,
+                ),
+              ),
+            )
+            .leftJoin(
+              executionHostObservations,
+              eq(
+                executionHostObservations.hostId,
+                executionHostDelivery.hostId,
+              ),
+            )
+            .leftJoin(users, eq(users.id, executionHostEnrollments.ownerUserId))
+            .where(
+              and(
+                inArray(executionHostDelivery.hostId, outboundHostIds),
+                isNull(executionHostDelivery.closedAt),
+                isNull(executionHostEnrollments.credentialRevokedAt),
+                eq(executionHostCredentials.state, "active"),
+                or(
+                  isNull(executionHostEnrollments.ownerUserId),
+                  eq(users.accountStatus, "active"),
+                ),
+                sql`${executionHostDelivery.expiresAt} > statement_timestamp()`,
+              ),
+            ),
+          db
+            .select({
+              hostId: executionHostProjectGrants.hostId,
+              bindingAckGeneration:
+                executionHostProjectGrants.bindingAckGeneration,
+            })
+            .from(executionHostProjectGrants)
+            .where(
+              and(
+                eq(executionHostProjectGrants.projectId, project.id),
+                inArray(executionHostProjectGrants.hostId, outboundHostIds),
+                isNull(executionHostProjectGrants.revokedAt),
+                eq(executionHostProjectGrants.bindingAckAction, "install"),
+              ),
+            ),
+        ])
+      : [[], []];
+  const activeLeaseByHostId = new Map<string, ActiveDeliveryLease>(
+    activeLeaseRows.map((row) => [row.hostId, row]),
+  );
+  const appliedBindingGenByHostId = new Map<string, bigint | null>(
+    appliedGrantRows.map((row) => [row.hostId, row.bindingAckGeneration]),
+  );
   const choices = candidateHosts.map(({ id, displayName }) => ({
     id,
     displayName,
   }));
 
-  const candidates: ScratchPlacementCandidateOption[] = await Promise.all(
-    candidateHosts.map(
-      async (host): Promise<ScratchPlacementCandidateOption> => {
-        const outbound = host.kind === "outbound";
-        const lease = outbound
-          ? await readActiveDeliveryLease(db, host.id)
-          : null;
-        const direct = outbound
-          ? null
-          : configuredExecutionEndpointForHost(host.hostKey);
-        const directReady =
-          !outbound &&
-          direct !== null &&
-          !direct.draining &&
-          host.readiness === "ready" &&
-          usesHostWorkspacePreparation(host) &&
-          (direct.maxConcurrentRuns !== undefined ||
-            isDefaultDirectHost(project, host));
-        const outboundReady =
-          outbound && Boolean(lease) && !drainingHostIds.has(host.id);
+  const candidates: ScratchPlacementCandidateOption[] = candidateHosts.map(
+    (host): ScratchPlacementCandidateOption => {
+      const outbound = host.kind === "outbound";
+      const lease = outbound ? (activeLeaseByHostId.get(host.id) ?? null) : null;
+      const direct = outbound
+        ? null
+        : configuredExecutionEndpointForHost(host.hostKey);
+      const directReady =
+        !outbound &&
+        !isRemoteSource &&
+        direct !== null &&
+        !direct.draining &&
+        host.readiness === "ready" &&
+        usesHostWorkspacePreparation(host) &&
+        (direct.maxConcurrentRuns !== undefined ||
+          isDefaultDirectHost(project, host));
+      const appliedAckGen = appliedBindingGenByHostId.get(host.id);
+      const outboundReady =
+        outbound &&
+        lease !== null &&
+        !drainingHostIds.has(host.id) &&
+        appliedAckGen !== undefined &&
+        appliedAckGen !== null &&
+        appliedAckGen === lease.generation &&
+        lease.effectiveOperations.includes("resolveWorkspaceRevision");
 
-        return {
-          id: host.id,
-          label: host.displayName,
-          transport: outbound
-            ? lease?.mode === "httpsPoll"
-              ? "outbound_https"
-              : "outbound_wss"
-            : usesHostWorkspacePreparation(host)
-              ? "addressed_direct"
-              : "local_direct",
-          ready:
-            !pressuredHostIds.has(host.id) &&
-            (outbound ? outboundReady : directReady),
-          supportsUploads: evaluateHostCapability(host, lease, {
-            kind: "data_plane_media",
-          }).allowed,
-          supportsWorkspaceFileRef: evaluateHostCapability(host, lease, {
-            kind: "data_plane_media",
-            requireWorkspaceFileRef: true,
-          }).allowed,
-        };
-      },
-    ),
+      return {
+        id: host.id,
+        label: host.displayName,
+        transport: outbound
+          ? lease?.mode === "httpsPoll"
+            ? "outbound_https"
+            : "outbound_wss"
+          : usesHostWorkspacePreparation(host)
+            ? "addressed_direct"
+            : "local_direct",
+        ready:
+          !pressuredHostIds.has(host.id) &&
+          (outbound ? outboundReady : directReady),
+        supportsUploads: evaluateHostCapability(host, lease, {
+          kind: "data_plane_media",
+        }).allowed,
+        supportsWorkspaceFileRef: evaluateHostCapability(host, lease, {
+          kind: "data_plane_media",
+          requireWorkspaceFileRef: true,
+        }).allowed,
+      };
+    },
   );
 
   const projectDefault: "inherit" | "anyEligible" | "pinned" =

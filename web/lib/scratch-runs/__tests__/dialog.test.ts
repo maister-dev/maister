@@ -126,15 +126,39 @@ describe("recoverErrorText", () => {
     expect(recoverErrorText(refusal("NeedsInput"))).toBe("recoverRefused.Live");
   });
 
-  it("falls back to the generic copy for every other error", () => {
+  it("delegates allowlisted reasons to errorText and falls back to generic copy for unknown reasons", () => {
     expect(recoverErrorText(null)).toBe("errorGeneric");
     expect(
       recoverErrorText({ code: "CONFLICT", details: { reason: "busy" } }),
-    ).toBe("errorGeneric");
+    ).toBe("errors.busy");
+    expect(
+      recoverErrorText({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "host_unavailable" },
+      }),
+    ).toBe("errors.host_unavailable");
+    expect(
+      recoverErrorText({
+        code: "CONFLICT",
+        details: { reason: "unsafe_to_retry" },
+      }),
+    ).toBe("errors.unsafe_to_retry");
+    expect(
+      recoverErrorText({
+        code: "UNAUTHORIZED",
+        details: { reason: "sender_grant_revoked" },
+      }),
+    ).toBe("errors.sender_grant_revoked");
     expect(
       recoverErrorText({
         code: "PRECONDITION",
         details: { reason: "scratch_not_recoverable", status: "Failed" },
+      }),
+    ).toBe("errorGeneric");
+    expect(
+      recoverErrorText({
+        code: "CONFLICT",
+        details: { reason: "unrecognized_reason" },
       }),
     ).toBe("errorGeneric");
   });
@@ -198,9 +222,10 @@ describe("errorText", () => {
         "errors.linked_task_requires_project_visibility",
       private_scratch_managed_branch: "errors.private_scratch_managed_branch",
       project_git_source_unavailable: "errors.project_git_source_unavailable",
+      pre_create_deadline_exceeded: "errors.pre_create_deadline_exceeded",
     };
 
-    expect(Object.keys(SCRATCH_ERROR_REASON_KEYS)).toHaveLength(43);
+    expect(Object.keys(SCRATCH_ERROR_REASON_KEYS)).toHaveLength(44);
     expect(SCRATCH_ERROR_REASON_KEYS).toEqual(expected);
 
     const enErrors = enMessages.scratch.errors as Record<string, string>;
@@ -336,43 +361,65 @@ describe("pendingStartupStage", () => {
     ).toBe("starting_session");
   });
 
-  it("returns null for terminal and non-Starting dialog statuses", () => {
+  it("returns null for terminal and non-Starting dialog statuses across all preCreateStage values", () => {
+    const allPreCreateStages = [
+      null,
+      "pending_workspace",
+      "pending_inputs",
+      "ready_for_create",
+      "claimed_for_create",
+      "create_issued",
+      "blocked",
+    ] as const;
+
     for (const dialogStatus of [
       "Review",
       "Crashed",
       "Done",
       "Abandoned",
     ] as const) {
-      expect(
-        pendingStartupStage({
-          runStatus: dialogStatus,
-          dialogStatus,
-          preCreateStage: null,
-        }),
-      ).toBeNull();
-      expect(
-        pendingStartupStage({
-          runStatus: dialogStatus,
-          dialogStatus,
-          preCreateStage: "blocked",
-          errorCode: "PRECONDITION",
-        }),
-      ).toBeNull();
-      expect(
-        pendingStartupStage({
-          runStatus: dialogStatus,
-          dialogStatus,
-          preCreateStage: "create_issued",
-        }),
-      ).toBeNull();
+      for (const preCreateStage of allPreCreateStages) {
+        expect(
+          pendingStartupStage({
+            runStatus: dialogStatus,
+            dialogStatus,
+            preCreateStage,
+            errorCode: preCreateStage === "blocked" ? "PRECONDITION" : null,
+          }),
+        ).toBeNull();
+      }
     }
-    expect(
-      pendingStartupStage({
-        runStatus: "Running",
-        dialogStatus: "WaitingForUser",
-        preCreateStage: "create_issued",
-      }),
-    ).toBeNull();
+    for (const dialogStatus of [
+      "WaitingForUser",
+      "Running",
+      "NeedsInput",
+    ] as const) {
+      for (const preCreateStage of allPreCreateStages) {
+        expect(
+          pendingStartupStage({
+            runStatus: "Running",
+            dialogStatus,
+            preCreateStage,
+          }),
+        ).toBeNull();
+      }
+    }
+    for (const terminalRunStatus of [
+      "Failed",
+      "Crashed",
+      "Done",
+      "Abandoned",
+    ] as const) {
+      for (const preCreateStage of allPreCreateStages) {
+        expect(
+          pendingStartupStage({
+            runStatus: terminalRunStatus,
+            dialogStatus: "Starting",
+            preCreateStage,
+          }),
+        ).toBeNull();
+      }
+    }
   });
 });
 

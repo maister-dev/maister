@@ -13,6 +13,7 @@ import {
   readBoundedFormData,
 } from "@/lib/http/bounded-multipart";
 import {
+  normalizeScratchUploadMimeType,
   SCRATCH_MAX_JSON_BODY_BYTES,
   SCRATCH_MAX_MULTIPART_BODY_BYTES,
   SCRATCH_MAX_UPLOAD_FILE_BYTES,
@@ -149,8 +150,9 @@ async function readAndValidateUploadedFiles(
       );
     }
 
-    // Validate filename before buffering bytes; never echo the raw filename.
+    // Validate filename and media type before buffering bytes; never echo raw values.
     sanitizeScratchUploadFileName(file.name);
+    const mimeType = normalizeScratchUploadMimeType(file.type);
 
     const bytes = new Uint8Array(await file.arrayBuffer());
     const actualByteSize = bytes.byteLength;
@@ -186,7 +188,7 @@ async function readAndValidateUploadedFiles(
 
     uploaded.push({
       fileName: file.name,
-      mimeType: file.type || "application/octet-stream",
+      mimeType,
       byteSize: actualByteSize,
       bytes,
     });

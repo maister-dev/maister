@@ -1,12 +1,10 @@
 // ADR-245: Durable Scratch Run input delivery, placement, dispatch, and
 // settlement integration suite (registered in laneSuites.web).
-// Phase 0 RED witnesses are marked `it.fails(...)` and promoted to normal
-// `it(...)` cases carrying `IT-SID-*` / `IT-EDGE-SID-*` titles in Phases 3–5.
 
 import { createHash, randomUUID } from "node:crypto";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../../runtime/object-integrity";
 import { WORKSPACE_TERMINAL_EVENT } from "../../../../runtime/workspace-prepare";
@@ -72,10 +70,9 @@ import {
   applicationLifecycle,
   registerApplicationLifecycle,
 } from "@/lib/server-lifecycle";
-import {
-  filterAddressedScratchBranches,
-  resolveScratchLaunchPlacementOptions,
-} from "@/lib/scratch-runs/placement";
+import { pgErrorOf } from "@/lib/db/pg-error";
+import { launchBranches } from "@/lib/execution-host/project-repository-view";
+import { resolveScratchLaunchPlacementOptions } from "@/lib/scratch-runs/placement";
 import {
   scratchLaunchInputSchema,
   scratchMessageInputSchema,
@@ -189,54 +186,23 @@ beforeAll(async () => {
   });
 });
 
+afterEach(() => {
+  fake?.setPromptBehavior(async () => ({ stopReason: "end_turn", meta: null }));
+  vi.unstubAllEnvs();
+});
+
 afterAll(async () => {
-  if (priorLifecycle) registerApplicationLifecycle(priorLifecycle);
+  if (priorLifecycle) {
+    registerApplicationLifecycle(priorLifecycle);
+  } else {
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for("maister.application-lifecycle.v1")
+    ];
+  }
   await testDb?.stop();
 });
 
-describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
-  it("baseline control: validates ordinary scratch launch input and persists scratch_runs", async () => {
-    const parsed = scratchLaunchInputSchema.parse({
-      projectId,
-      baseBranch: "main",
-      prompt: "Inspect README.md",
-    });
-
-    expect(parsed.projectId).toBe(projectId);
-    expect(safeUploadFileName("notes.md")).toBe("notes.md");
-
-    const runId = randomUUID();
-
-    await testDb.db.transaction(async (tx) => {
-      await tx.insert(schema.runs).values({
-        id: runId,
-        projectId,
-        runKind: "scratch",
-        flowVersion: "scratch",
-        flowRevision: "manual",
-        status: "Running",
-        createdByUserId: userId,
-      });
-      await tx.insert(schema.scratchRuns).values({
-        runId,
-        projectId,
-        initialPrompt: "Inspect README.md",
-        baseBranch: "main",
-        baseCommit: "a".repeat(40),
-        dialogStatus: "Starting",
-        createdByUserId: userId,
-      });
-    });
-
-    const [row] = await testDb.db
-      .select({ dialogStatus: schema.scratchRuns.dialogStatus })
-      .from(schema.scratchRuns)
-      .where(eq(schema.scratchRuns.runId, runId));
-
-    expect(row?.dialogStatus).toBe("Starting");
-    await testDb.db.delete(schema.runs).where(eq(schema.runs.id, runId));
-  });
-
+describe("Scratch input delivery — placement, pre-create dispatch, epoch rebind, and request-id deduplication", () => {
   // T16/T21: placement validation & requestId / launchKey mutual exclusion
   it("IT-SID-07(a): scratchLaunchInputSchema accepts taskLaunchPlacementSchema placement, rejects malformed placement, accepts requestId, and rejects launchKey + requestId", () => {
     const parsedAny = scratchLaunchInputSchema.parse({
@@ -394,20 +360,114 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       expect(explicitAuto.effectivePolicy).toEqual({ kind: "anyEligible" });
       expect(explicitAuto.usesAddressedCatalog).toBe(true);
 
-      // Addressed ref filtering removes private scratch & archive branches while keeping feature branches
-      const visibleBranches = await filterAddressedScratchBranches(
-        testDb.db as never,
-        remoteProjectId,
-        [
-          "refs/heads/main",
-          "refs/heads/feature/remote-only-branch",
-          "refs/heads/maister/private-scratch/secret-run-id",
-          "refs/heads/maister/archive/old-run",
-        ],
-        null,
-      );
+      // Addressed branch discovery via production `launchBranches` filters out
+      // another user's private Scratch branch and archive branches while keeping feature branches
+      const otherUserId = randomUUID();
+      const privateRunId = randomUUID();
+      const privateCustomBranch = `scratch/other-user-${privateRunId.slice(0, 8)}`;
 
-      expect(visibleBranches).toEqual(["main", "feature/remote-only-branch"]);
+      await testDb.db.insert(schema.users).values({
+        id: otherUserId,
+        email: `other-sid07b-${otherUserId.slice(0, 8)}@example.test`,
+        name: "Other Member",
+        role: "member",
+        accountStatus: "active",
+        mustChangePassword: false,
+      });
+      await testDb.db.insert(schema.projectMembers).values({
+        projectId: remoteProjectId,
+        userId: otherUserId,
+        role: "member",
+      });
+      await testDb.db.transaction(async (tx) => {
+        const privateAssignmentId = randomUUID();
+        await declareStageDHostRegistryWriter(tx);
+        await tx.insert(schema.runs).values({
+          id: privateRunId,
+          projectId: remoteProjectId,
+          runKind: "scratch",
+          flowVersion: "scratch",
+          flowRevision: "manual",
+          status: "Done",
+          createdByUserId: otherUserId,
+        });
+        await tx.insert(schema.executionAssignments).values({
+          id: privateAssignmentId,
+          runId: privateRunId,
+          executionHostId: hostId,
+          epoch: 1,
+          state: "released",
+          placementReason: "launch",
+          releasedReason: "run_terminal",
+          endedAt: new Date(),
+        });
+        await tx.insert(schema.scratchRuns).values({
+          runId: privateRunId,
+          projectId: remoteProjectId,
+          initialPrompt: "private work",
+          baseBranch: "main",
+          baseCommit: "a".repeat(40),
+          dialogStatus: "Done",
+          visibility: "private",
+          createdByUserId: otherUserId,
+        });
+        await tx.insert(schema.workspaces).values({
+          id: randomUUID(),
+          projectId: remoteProjectId,
+          runId: privateRunId,
+          branch: privateCustomBranch,
+          ownershipKind: "host_owned",
+          executionHostId: hostId,
+          preparationAssignmentId: privateAssignmentId,
+          workspaceGeneration: 1,
+          workspaceInputDigest: "b".repeat(64),
+        });
+      });
+
+      const outFake = createFakeExecutionHost({
+        hostKey: seeded.hostKey,
+        bootId: seeded.bootId,
+      });
+
+      outboundTransports.set(hostId, {
+        ...outFake.transport,
+        listWorkspaceSourceRefs: async () => ({
+          refs: [
+            "refs/heads/main",
+            "refs/heads/feature/remote-only-branch",
+            `refs/heads/${privateCustomBranch}`,
+            "refs/heads/maister/private-scratch/secret-run-id",
+            "refs/heads/maister/archive/old-run",
+          ],
+          defaultRef: "main",
+          nextCursor: null,
+        }),
+      });
+      try {
+        const discovered = await launchBranches(testDb.db as never, {
+          projectId: remoteProjectId,
+          actorId: userId,
+          hostId,
+          repoPath: null,
+          addressed: true,
+        });
+
+        expect(discovered.branches).toEqual([
+          "main",
+          "feature/remote-only-branch",
+        ]);
+      } finally {
+        outboundTransports.delete(hostId);
+        await testDb.db
+          .delete(schema.runs)
+          .where(eq(schema.runs.id, privateRunId));
+        await testDb.db
+          .delete(schema.projectMembers)
+          .where(eq(schema.projectMembers.userId, otherUserId));
+        await testDb.db
+          .delete(schema.users)
+          .where(eq(schema.users.id, otherUserId));
+      }
     } finally {
       await testDb.db
         .delete(schema.projects)
@@ -943,7 +1003,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         testDb.db.transaction((tx) =>
           assertScratchCapacityAvailableInTransaction(tx),
         ),
-      ).rejects.toThrow(MaisterError);
+      ).rejects.toMatchObject({ code: "CONFLICT" });
 
       // 2. Race two C1 promoters on the SAME lone Pending Scratch Run at cap=1:
       //    exactly one winner, ZERO runFlow calls, exactly ONE createScratchRun call.
@@ -971,8 +1031,9 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         }),
       ]);
 
-      // Flush microtask dispatch queue
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await vi.waitFor(() => {
+        expect(createScratchCalls).toHaveLength(1);
+      });
 
       const winners = [r1.promotedRunId, r2.promotedRunId].filter(Boolean);
 
@@ -1271,7 +1332,10 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       expect(seenPrompts[0]).toContain("First remote turn after empty launch");
       expect(seenPrompts[1]).toContain("Second remote follow-up turn");
 
-      // Remote file_path attachment on pathless workspace fails cleanly with typed PRECONDITION (never TypeError)
+      // Remote file_path attachment on pathless workspace preserves evaluateHostCapability's
+      // typed refusal reason (evidence_stale_or_missing -> EXECUTOR_UNAVAILABLE when default fake
+      // lacks capabilityEvidence; workspace_file_ref_unsupported -> PRECONDITION when fresh
+      // capabilityEvidence is present without workspaceFileRefV1).
       await expect(
         sendScratchUserMessage({
           runId,
@@ -1283,9 +1347,55 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           executionHosts: hosts,
         }),
       ).rejects.toMatchObject({
-        code: "PRECONDITION",
-        details: { reason: "workspace_protocol_unsupported" },
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "evidence_stale_or_missing" },
       });
+
+      const [beforeHost] = await testDb.db
+        .select({
+          capabilities: schema.executionHosts.capabilities,
+          lastBootId: schema.executionHosts.lastBootId,
+        })
+        .from(schema.executionHosts)
+        .where(eq(schema.executionHosts.id, hostRow.id));
+
+      await testDb.db
+        .update(schema.executionHosts)
+        .set({
+          capabilities: {
+            ...(beforeHost?.capabilities as Record<string, unknown>),
+            workspaceFileRefV1: false,
+            capabilityEvidence: {
+              evidenceVersion: 1,
+              sourceMode: "direct",
+              bootId: beforeHost?.lastBootId ?? fake.identity.bootId,
+              storeId: null,
+              observedAt: new Date().toISOString(),
+            },
+          },
+        })
+        .where(eq(schema.executionHosts.id, hostRow.id));
+      try {
+        await expect(
+          sendScratchUserMessage({
+            runId,
+            body: {
+              content: "Attach file",
+              attachments: [{ kind: "file_path", value: "README.md" }],
+            },
+            operatorUserId: userId,
+            executionHosts: hosts,
+          }),
+        ).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "workspace_file_ref_unsupported" },
+        });
+      } finally {
+        await testDb.db
+          .update(schema.executionHosts)
+          .set({ capabilities: beforeHost?.capabilities ?? {} })
+          .where(eq(schema.executionHosts.id, hostRow.id));
+      }
 
       // Sanitized SSE launch error frames must NEVER leak raw err.message / paths / filenames
       const canaryPath = "/Users/secret/canary-9999.pdf";
@@ -1856,7 +1966,10 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
             leaseToken: failLease,
             executionHosts: hosts,
           }),
-        ).rejects.toThrow(MaisterError);
+        ).rejects.toMatchObject({
+          code: "ACP_PROTOCOL",
+          message: "transient prompt outage",
+        });
       } finally {
         fake.setPromptBehavior(async () => ({
           stopReason: "end_turn",
@@ -3073,6 +3186,9 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         };
       });
 
+      const reservesBeforeTamper = fake.callsOf("reserveRuntimeObject").length;
+      const uploadsBeforeTamper = fake.callsOf("uploadRuntimeObject").length;
+
       await recoverExpiredScratchPreCreateClaims(testDb.db as never, {
         executionHosts: hosts,
         runId: runIdPromptTamper,
@@ -3082,12 +3198,21 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         runId: runIdSetupTamper,
       });
 
+      expect(fake.callsOf("reserveRuntimeObject")).toHaveLength(
+        reservesBeforeTamper,
+      );
+      expect(fake.callsOf("uploadRuntimeObject")).toHaveLength(
+        uploadsBeforeTamper,
+      );
+
       for (const tamperedRunId of [runIdPromptTamper, runIdSetupTamper]) {
         const [row] = await testDb.db
           .select({
             runStatus: schema.runs.status,
             dialogStatus: schema.scratchRuns.dialogStatus,
             preCreateStage: schema.scratchRuns.preCreateStage,
+            errorCode: schema.scratchRuns.errorCode,
+            errorMetadata: schema.scratchRuns.errorMetadata,
           })
           .from(schema.runs)
           .innerJoin(
@@ -3096,10 +3221,14 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
           )
           .where(eq(schema.runs.id, tamperedRunId));
 
-        expect(row).toEqual({
+        expect(row).toMatchObject({
           runStatus: "Failed",
           dialogStatus: "Crashed",
           preCreateStage: "blocked",
+          errorCode: "CONFLICT",
+          errorMetadata: expect.objectContaining({
+            reason: "unsafe_to_retry",
+          }),
         });
         expect(
           fake
@@ -3275,7 +3404,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         testDb.db.transaction((tx) =>
           assertScratchCapacityAvailableInTransaction(tx),
         ),
-      ).rejects.toThrow(MaisterError);
+      ).rejects.toMatchObject({ code: "CONFLICT" });
 
       const settledCount = await reconcileExpiredPendingScratchDeadlines(
         testDb.db as never,
@@ -3461,8 +3590,9 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     };
   }
 
-  it("C10: accepts ACK-sealed pending runtime objects, bumps attemptCount on tombstone retry, and preserves available object on transient failure", async () => {
+  it("IT-SID-11(rebind-objects): accepts ACK-sealed pending runtime objects, bumps attemptCount on tombstone retry, and preserves available object on transient failure", async () => {
     const env = await seedTwoEpochScratchRun();
+    try {
     const bytes = Buffer.from("c10-rebind-payload", "utf8");
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const srcObjId = randomUUID();
@@ -3870,13 +4000,21 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       .where(eq(schema.executionRuntimeObjects.id, preservedObjId));
 
     expect(preservedObj?.state).toBe("available");
+    } finally {
+      await testDb.db
+        .update(schema.runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(eq(schema.runs.id, env.runId));
+    }
   });
 
-  it("C11: enforces permission resume restrictions and admits checkpoint-interrupted scratch-ask rebind", async () => {
+  it("IT-SID-11(permission-rebind): enforces permission resume restrictions and admits checkpoint-interrupted scratch-ask rebind", async () => {
     const env = await seedTwoEpochScratchRun({
       releaseReason: "checkpointed",
       incarnationState: "checkpointed",
     });
+    const cleanupRunIds = [env.runId];
+    try {
     const bytes = Buffer.from("c11-ask-answer", "utf8");
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const askObjId = randomUUID();
@@ -4071,6 +4209,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       releaseReason: "crashed",
       incarnationState: "checkpointed",
     });
+    cleanupRunIds.push(crashedEnv.runId);
     const crashed = await resumeAfterPermission(crashedEnv);
     const { messageId: crashedMsgId } = await makeMsgWithCmd(
       {},
@@ -4225,9 +4364,15 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     expect(reboundAsk).not.toBeNull();
     expect(reboundAsk?.attachments).toHaveLength(1);
     expect(reboundAsk?.attachments[0]?.value).not.toBe(askObjId);
+    } finally {
+      await testDb.db
+        .update(schema.runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(inArray(schema.runs.id, cleanupRunIds));
+    }
   });
 
-  it("C12: turn upload rebind authorizes run_messages.senderUserId (revoked sender fails; removed creator with authorized sender succeeds)", async () => {
+  it("IT-SID-11(sender-authority): turn upload rebind authorizes run_messages.senderUserId (revoked sender fails; removed creator with authorized sender succeeds)", async () => {
     const creatorId = randomUUID();
     const senderId = randomUUID();
 
@@ -4337,9 +4482,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         revokedErr = err;
       }
       expect(revokedErr).toBeInstanceOf(MaisterError);
-      expect(["UNAUTHORIZED", "PRECONDITION"]).toContain(
-        (revokedErr as MaisterError).code,
-      );
+      expect(revokedErr).toMatchObject({ code: "UNAUTHORIZED" });
       expect((revokedErr as MaisterError).details?.reason).not.toBe(
         "runtime_object_missing",
       );
@@ -4382,8 +4525,13 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
     }
   });
 
-  it("M13: deduplicates concurrent mixed-case requestId, replays after host loss, and enforces local-package (project_id IS NULL) requestId replay/conflict", async () => {
+  it("IT-SID-11(request-id-dedup): deduplicates concurrent mixed-case requestId, replays after host loss, and enforces local-package (project_id IS NULL) requestId replay/conflict", async () => {
     const m13ProjectId = randomUUID();
+    const pkgRun1 = randomUUID();
+    const pkgRun2 = randomUUID();
+    const pkgHostSessionId = `pkg-sess-${randomUUID().slice(0, 8)}`;
+    let launchedRunId: string | null = null;
+    let seededHostId: string | null = null;
 
     await testDb.db.insert(schema.projects).values({
       id: m13ProjectId,
@@ -4394,6 +4542,7 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       mainBranch: "main",
       taskKey: "M13",
     });
+    try {
     await testDb.db.insert(schema.projectMembers).values({
       projectId: m13ProjectId,
       userId,
@@ -4405,15 +4554,26 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       runnerId: runnerRow.id,
       slots: 2,
     });
+    seededHostId = seeded.hostId;
     const outFake = createFakeExecutionHost({
       hostKey: seeded.hostKey,
       bootId: seeded.bootId,
     });
     const baseCommit = "9".repeat(40);
+    let observeArrivals = 0;
+    const bothObserved = Promise.withResolvers<void>();
 
     outboundTransports.set(seeded.hostId, {
       ...outFake.transport,
-      observeWorkspaceRevision: async () => baseCommit,
+      observeWorkspaceRevision: async () => {
+        observeArrivals += 1;
+        if (observeArrivals >= 2) {
+          bothObserved.resolve();
+        }
+        await bothObserved.promise;
+
+        return baseCommit;
+      },
     });
     await testDb.db
       .insert(schema.platformRuntimeSettings)
@@ -4447,6 +4607,8 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       }),
     ]);
 
+    launchedRunId = resLower.runId;
+    expect(observeArrivals).toBe(2);
     expect(resUpper.runId).toBe(resLower.runId);
     await expect(
       launchScratchRun({
@@ -4483,12 +4645,9 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
 
     // 3. project_id IS NULL (local-package) requestId replay/conflict & unique index enforcement
     const pkgId = randomUUID();
-    const pkgRun1 = randomUUID();
-    const pkgRun2 = randomUUID();
     const pkgLaunchReqId = randomUUID();
     const pkgDigest = "e".repeat(64);
     const now = new Date();
-    const pkgHostSessionId = `pkg-sess-${randomUUID().slice(0, 8)}`;
     const pkgAcpSessionId = `pkg-acp-${randomUUID().slice(0, 8)}`;
     const pkgSessionId = randomUUID();
 
@@ -4586,8 +4745,10 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       status: "Running",
       createdByUserId: userId,
     });
-    await expect(
-      testDb.db.insert(schema.scratchRuns).values({
+    let dupErr: unknown;
+
+    try {
+      await testDb.db.insert(schema.scratchRuns).values({
         runId: pkgRun2,
         projectId: null,
         localPackageId: pkgId,
@@ -4603,8 +4764,15 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
         workMode: "auto",
         reasoningEffort: "high",
         planMode: "off",
-      }),
-    ).rejects.toThrow();
+      });
+      expect.unreachable("expected unique constraint violation");
+    } catch (err) {
+      dupErr = err;
+    }
+    expect(pgErrorOf(dupErr)).toMatchObject({
+      code: "23505",
+      constraint: "scratch_runs_launch_request_local_pkg_uq",
+    });
 
     // Message requestId replay & conflict on project_id IS NULL Scratch run
     const msgReqId = randomUUID();
@@ -4646,9 +4814,22 @@ describe("Scratch input delivery — baseline & Phase 0 RED witnesses", () => {
       details: { reason: "request_id_conflict" },
     });
 
-    await testDb.db
-      .update(schema.runs)
-      .set({ status: "Done", endedAt: new Date() })
-      .where(sql`${schema.runs.id} IN (${resLower.runId}, ${pkgRun1}, ${pkgRun2})`);
+    } finally {
+      if (seededHostId) outboundTransports.delete(seededHostId);
+      fake.sessions.delete(pkgHostSessionId);
+      const runIds = [
+        ...(launchedRunId ? [launchedRunId] : []),
+        pkgRun1,
+        pkgRun2,
+      ];
+      await testDb.db
+        .update(schema.runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(inArray(schema.runs.id, runIds));
+      await testDb.db
+        .update(schema.projects)
+        .set({ archivedAt: new Date() })
+        .where(eq(schema.projects.id, m13ProjectId));
+    }
   });
 });

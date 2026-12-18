@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
 import type { ScratchCapabilityProfile, ScratchRun } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import {
@@ -13,17 +14,27 @@ import type { ScratchCreateContinuation } from "./create-continuation";
 
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 import { and, eq } from "drizzle-orm";
 import pino from "pino";
 
 import { assertScratchCreateContinuation } from "./create-continuation";
 import {
+  abandonScratchQuestionRebind,
   commitScratchQuestionRebind,
   type ScratchQuestionRebind,
 } from "./epoch-rebind";
-import { scratchQuestionFacade } from "./question-facade";
-import { issueScratchKnowledgeFacade } from "./knowledge-credential";
+import {
+  issueScratchQuestionFacadeInTx,
+  prepareScratchQuestionFacade,
+  type PreparedScratchQuestionFacade,
+} from "./question-facade";
+import {
+  issueScratchKnowledgeFacadeInTx,
+  prepareScratchKnowledgeFacade,
+  type PreparedScratchKnowledgeFacade,
+} from "./knowledge-credential";
 
 import {
   mergeRunnerAdapterLaunch,
@@ -47,7 +58,11 @@ import {
   parseScratchPreCreateIntent,
   verifyCurrentScratchSetup,
 } from "@/lib/scratch-runs/launch-commit";
-import { productScratchFacade } from "@/lib/product-workspace/scratch-publication-capability";
+import {
+  issueProductScratchFacadeInTx,
+  prepareProductScratchFacade,
+  type PreparedProductScratchFacade,
+} from "@/lib/product-workspace/scratch-publication-capability";
 import { assertProductScratchSourceAccess } from "@/lib/product-workspace/scratch-source";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { scratchStepId } from "@/lib/scratch-runs/launch";
@@ -367,7 +382,7 @@ function selectedIds(value: unknown): string[] {
 }
 
 /** Local launches retain the exact selection and profile digest instead of a host setup. */
-export async function restoreLocalMcp(
+async function restoreLocalMcp(
   db: ExecutionDb,
   scratch: ScratchRun,
   saved: ScratchCapabilityProfile,
@@ -478,22 +493,46 @@ export async function respawnScratchSession(args: {
       throw new MaisterError("CONFLICT", "The Scratch recovery settings changed", {
         details: { reason: "unsafe_to_retry" },
       });
+    const resolvedAdapter: AdapterId = (
+      ADAPTER_IDS as readonly string[]
+    ).includes(rows.runnerSnapshot.adapter)
+      ? (rows.runnerSnapshot.adapter as AdapterId)
+      : rows.executor.agent;
+    const setupAdapter: AdapterId | null = (
+      ADAPTER_IDS as readonly string[]
+    ).includes(rows.runnerSnapshot.adapter)
+      ? (rows.runnerSnapshot.adapter as AdapterId)
+      : null;
+
+    let preparedProjectMcpServers: AgentMcpServer[] = [];
+    let preparedFacades: {
+      product: PreparedProductScratchFacade | null;
+      question: PreparedScratchQuestionFacade | null;
+      knowledge: PreparedScratchKnowledgeFacade | null;
+    } = {
+      product: null,
+      question: null,
+      knowledge: null,
+    };
+    let payloadPrepared = false;
+
     const session = await execution.client.createOwnedSession(
       owner,
       async () => {
         let capabilityBundle:
           | { profileObjectId: string; instructionsObjectId: string }
           | undefined;
-        let projectMcpServers: Awaited<
-          ReturnType<typeof gateAndOverlayMcpServers>
-        >["mcpServers"] = [];
+        let projectMcpServers: AgentMcpServer[] = [];
         let addressedClaudePermissions:
           | { allow?: string[]; deny?: string[] }
           | undefined;
 
         if (!setup && rows.profile?.materializedPath) {
           projectMcpServers = await restoreLocalMcp(
-            db as unknown as ExecutionDb, rows.scratch, rows.profile, rows.executor.agent,
+            db as unknown as ExecutionDb,
+            rows.scratch,
+            rows.profile,
+            resolvedAdapter,
           );
           capabilityBundle = await publishCapabilityBundle({
             client: execution.client,
@@ -518,11 +557,6 @@ export async function respawnScratchSession(args: {
             },
             setup.addressedCapability.capabilityContent,
           );
-          const adapter: AdapterId | null = (
-            ADAPTER_IDS as readonly string[]
-          ).includes(rows.runnerSnapshot.adapter)
-            ? (rows.runnerSnapshot.adapter as AdapterId)
-            : null;
           if (rows.scratch.projectId) {
             const gated = await gateAndOverlayMcpServers({
               db: db as never,
@@ -537,7 +571,7 @@ export async function respawnScratchSession(args: {
               ),
               mcpServers: setup.addressedCapability.mcpServers,
               execTrust: "trusted",
-              adapter,
+              adapter: setupAdapter,
             });
             projectMcpServers = gated.mcpServers;
           }
@@ -545,32 +579,34 @@ export async function respawnScratchSession(args: {
             setup.addressedCapability.claudePermissions;
         }
 
-        const facade = rows.scratch.launchKey
-          ? await productScratchFacade(
-              db as unknown as ExecutionDb,
-              execution.client,
-            )
-          : null;
-        const ask = rows.scratch.projectId
-          ? await scratchQuestionFacade(
-              db as unknown as ExecutionDb,
-              execution.client,
-              rows.runnerSnapshot,
-            )
-          : null;
-        const knowledge = await issueScratchKnowledgeFacade(
-          db as unknown as ExecutionDb,
-          execution.client,
-        );
-        const allMcpServers = [
-          ...projectMcpServers,
-          ...(facade ? [facade] : []),
-          ...(ask ? [ask] : []),
-          ...(knowledge ? [knowledge] : []),
-        ];
+        preparedProjectMcpServers = [...projectMcpServers];
+        // Prepare facade credentials in memory ONLY; revoke/insert strictly
+        // inside `bindCredentials(tx)` so failed/fenced admissions never leak
+        // unrevoked tokens.
+        preparedFacades = {
+          product: rows.scratch.launchKey
+            ? await prepareProductScratchFacade(
+                db as unknown as ExecutionDb,
+                execution.client,
+              )
+            : null,
+          question: rows.scratch.projectId
+            ? await prepareScratchQuestionFacade(
+                db as unknown as ExecutionDb,
+                execution.client,
+              )
+            : null,
+          knowledge: await prepareScratchKnowledgeFacade(
+            db as unknown as ExecutionDb,
+            execution.client,
+          ),
+        };
+        payloadPrepared = true;
 
         return {
-          ...(allMcpServers.length > 0 ? { mcpServers: allMcpServers } : {}),
+          ...(projectMcpServers.length > 0
+            ? { mcpServers: projectMcpServers }
+            : {}),
           ...(addressedClaudePermissions
             ? { claudePermissions: addressedClaudePermissions }
             : {}),
@@ -598,13 +634,100 @@ export async function respawnScratchSession(args: {
             continuation,
           );
           if (setup) {
-            const current = await verifyCurrentScratchSetup(tx, runId, args.assignmentId);
+            const current = await verifyCurrentScratchSetup(
+              tx,
+              runId,
+              args.assignmentId,
+            );
             if (current.intentDigest !== setup.intentDigest)
-              throw new MaisterError("CONFLICT", "The Scratch recovery setup changed before admission", {
-                details: { reason: "unsafe_to_retry" },
+              throw new MaisterError(
+                "CONFLICT",
+                "The Scratch recovery setup changed before admission",
+                {
+                  details: { reason: "unsafe_to_retry" },
+                },
+              );
+            if (payloadPrepared && rows.scratch.projectId) {
+              const rechecked = await gateAndOverlayMcpServers({
+                db: tx as never,
+                projectId: rows.scratch.projectId,
+                runId,
+                supported: current.addressedCapability.supportedMcps.map(
+                  (entry) => ({
+                    kind: "mcp" as const,
+                    capabilityRefId: entry.capabilityRefId,
+                    source: entry.source,
+                  }),
+                ),
+                mcpServers: current.addressedCapability.mcpServers,
+                execTrust: "trusted",
+                adapter: setupAdapter,
               });
+              if (
+                !isDeepStrictEqual(
+                  rechecked.mcpServers,
+                  preparedProjectMcpServers,
+                )
+              ) {
+                throw new MaisterError(
+                  "CONFLICT",
+                  "The Scratch MCP configuration changed before admission",
+                  { details: { reason: "unsafe_to_retry" } },
+                );
+              }
+            }
+          } else if (payloadPrepared && rows.profile?.materializedPath) {
+            const recheckedLocal = await restoreLocalMcp(
+              tx,
+              rows.scratch,
+              rows.profile,
+              resolvedAdapter,
+            );
+            if (
+              !isDeepStrictEqual(recheckedLocal, preparedProjectMcpServers)
+            ) {
+              throw new MaisterError(
+                "CONFLICT",
+                "The Scratch MCP configuration changed before admission",
+                { details: { reason: "unsafe_to_retry" } },
+              );
+            }
           }
           await args.recordSuccessAudit?.(tx);
+        },
+        bindCredentials: async (tx) => {
+          const issuedServers: AgentMcpServer[] = [];
+
+          if (preparedFacades.product) {
+            const server = await issueProductScratchFacadeInTx(
+              tx,
+              execution.client,
+              preparedFacades.product,
+            );
+
+            if (server) issuedServers.push(server);
+          }
+          if (preparedFacades.question) {
+            const server = await issueScratchQuestionFacadeInTx(
+              tx,
+              execution.client,
+              preparedFacades.question,
+              rows.runnerSnapshot,
+            );
+
+            if (server) issuedServers.push(server);
+          }
+          if (preparedFacades.knowledge) {
+            const server = await issueScratchKnowledgeFacadeInTx(
+              tx,
+              execution.client,
+              preparedFacades.knowledge,
+            );
+
+            if (server) issuedServers.push(server);
+          }
+
+          return issuedServers;
         },
         // assertCommit also runs for lookups and retries. Publish answer
         // objects exactly once, in the transaction issuing the new create.
@@ -634,6 +757,14 @@ export async function respawnScratchSession(args: {
     if (isFencedError(err)) {
       log.warn({ runId, assignmentId: args.assignmentId }, "driver-yielded");
       throw err;
+    }
+    if (args.questionRebind) {
+      await abandonScratchQuestionRebind(
+        db as unknown as ExecutionDb,
+        args.questionRebind,
+        "idle_create_failed",
+        { preserveAvailable: false },
+      ).catch(() => undefined);
     }
     await rollbackScratchClaim(
       db,

@@ -42,6 +42,7 @@ import {
   assertScratchPublicationOwner,
   SCRATCH_INPUT_PUBLICATION_LEASE_MS,
 } from "@/lib/scratch-runs/input-publication";
+import { publicationFenced } from "@/lib/scratch-runs/publication-owner";
 import {
   parseScratchPreCreateIntent,
   SCRATCH_PRE_CREATE_DEADLINE_MS,
@@ -133,24 +134,53 @@ async function assertWorkspaceEvidenceUnchanged(
     expectedWorkspaceInputDigest?: string | null;
   },
 ): Promise<{ workspaceId: string | null; actorUserId: string }> {
+  const [assignmentRow] = await db
+    .select({
+      projectId: runs.projectId,
+      localPackageId: runs.localPackageId,
+      createdByUserId: runs.createdByUserId,
+      executionAssignmentId: runs.executionAssignmentId,
+      assignmentEpoch: executionAssignments.epoch,
+      assignmentState: executionAssignments.state,
+      stoppedAt: executionAssignments.addressedStopRequestedAt,
+    })
+    .from(runs)
+    .innerJoin(
+      executionAssignments,
+      eq(executionAssignments.id, runs.executionAssignmentId),
+    )
+    .where(eq(runs.id, args.runId))
+    .limit(1);
+
+  if (
+    !assignmentRow ||
+    assignmentRow.executionAssignmentId !== args.client.assignment.id ||
+    assignmentRow.assignmentEpoch !== args.client.assignment.epoch ||
+    assignmentRow.assignmentState !== "active" ||
+    assignmentRow.stoppedAt !== null
+  ) {
+    throw publicationFenced();
+  }
+
   const [sender] = await db
-    .select({ id: runMessages.senderUserId, projectId: runs.projectId, localPackageId: runs.localPackageId,
-      createdByUserId: runs.createdByUserId })
+    .select({ id: runMessages.senderUserId })
     .from(runMessages)
-    .innerJoin(runs, eq(runs.id, runMessages.runId))
-    .innerJoin(executionAssignments, eq(executionAssignments.id, runs.executionAssignmentId))
-    .where(and(eq(runMessages.id, args.messageId), eq(runs.id, args.runId),
-      eq(executionAssignments.id, args.client.assignment.id),
-      eq(executionAssignments.epoch, args.client.assignment.epoch),
-      eq(executionAssignments.state, "active"), sql`${executionAssignments.addressedStopRequestedAt} IS NULL`));
+    .where(
+      and(
+        eq(runMessages.id, args.messageId),
+        eq(runMessages.runId, args.runId),
+      ),
+    )
+    .limit(1);
+
   if (!sender?.id)
-    throw new MaisterError("UNAUTHORIZED", "The original Scratch sender or assignment is unavailable",
+    throw new MaisterError("UNAUTHORIZED", "The original Scratch sender is unavailable",
       { details: { reason: "sender_grant_revoked" } });
-  if (sender.projectId) {
+  if (assignmentRow.projectId) {
     await authorizeProjectScratchRun(db, args.runId, sender.id, "operateScratchRun");
     await authorizeRunsKnowledgeDisclosure(db, { kind: "user", userId: sender.id }, [args.runId]);
   } else {
-    await assertLocalPackageAssistantActor(sender, sender.id, { requireLock: true }, db);
+    await assertLocalPackageAssistantActor(assignmentRow, sender.id, { requireLock: true }, db);
   }
   const [workspace] = await db
     .select({
@@ -179,7 +209,7 @@ async function assertWorkspaceEvidenceUnchanged(
     });
   }
 
-  if (sender.projectId && (!workspace || workspace.removedAt))
+  if (assignmentRow.projectId && (!workspace || workspace.removedAt))
     throw new MaisterError("CONFLICT", "Missing original Scratch workspace",
       { details: { reason: "workspace_input_changed" } });
   if (workspace?.ownershipKind === "host_owned") {
@@ -261,9 +291,11 @@ async function assertWorkspaceEvidenceUnchanged(
 async function hasCheckpointedPermission(
   db: Db,
   runId: string,
+  messageId: string,
   commandId: string,
   successorId: string,
   issuedCreateId?: string,
+  requireUnrespondedForCommand = true,
 ): Promise<boolean> {
   const [held] = await db
     .select({ id: hitlRequests.id })
@@ -299,7 +331,7 @@ async function hasCheckpointedPermission(
             WHERE issued.id = ${issuedCreateId} AND issued.run_id = ${runs.id}
               AND issued.kind = 'session.create' AND issued.state = 'queued' AND issued.attempts = 0
               AND issued.execution_assignment_id = ${successorId}
-              AND issued.create_intent->'continuation'->>'sourceMessageId' = ${executionCommands.ownerRef}->>'messageId'
+              AND issued.create_intent->'continuation'->>'sourceMessageId' = ${messageId}
           )`,
             )
           : eq(scratchRuns.dialogStatus, "NeedsInput"),
@@ -307,9 +339,12 @@ async function hasCheckpointedPermission(
         eq(runs.executionAssignmentId, successorId),
         sql`${runs.checkpointAt} IS NOT NULL`,
         eq(hitlRequests.kind, "permission"),
-        sql`${hitlRequests.schema}->>'supervisorSessionId' = ${executionCommands.targetSessionId}
-        AND ${hitlRequests.response} IS NOT NULL AND ${hitlRequests.respondedAt} IS NULL
-        AND ${hitlRequests.supersededAt} IS NULL`,
+        requireUnrespondedForCommand
+          ? sql`${hitlRequests.schema}->>'supervisorSessionId' = ${executionCommands.targetSessionId}
+            AND ${hitlRequests.response} IS NOT NULL AND ${hitlRequests.respondedAt} IS NULL
+            AND ${hitlRequests.supersededAt} IS NULL`
+          : sql`${hitlRequests.schema}->>'supervisorSessionId' = ${executionCommands.targetSessionId}
+            AND ${hitlRequests.response} IS NOT NULL`,
       sql`EXISTS (SELECT 1 FROM execution_assignments successor
         WHERE successor.id = ${runs.executionAssignmentId} AND successor.run_id = ${runs.id}
           AND successor.state = 'active' AND successor.placement_reason = 'resume'
@@ -487,6 +522,8 @@ export async function assertScratchTurnProvenUnsent(
     return !completedEvent;
   };
 
+  const targetedUncertainCommands: (typeof commands)[number][] = [];
+
   for (const cmd of commands) {
     let targeted = commandTargetsMessage(cmd, messageId);
 
@@ -564,8 +601,20 @@ export async function assertScratchTurnProvenUnsent(
       cmd.transportState === "reconciliation_required";
 
     if (uncertain) {
+      targetedUncertainCommands.push(cmd);
+    }
+  }
+
+  if (targetedUncertainCommands.length > 0) {
+    const latestEpoch = Math.max(
+      ...targetedUncertainCommands.map((cmd) => cmd.assignmentEpoch),
+    );
+    let latestHasActivePermission = false;
+
+    for (const cmd of targetedUncertainCommands) {
       const receiptPhase = (cmd.receiptEvidence as { phase?: string } | null)
         ?.phase;
+      const isLatestEpoch = cmd.assignmentEpoch === latestEpoch;
 
       if (
         opts.permissionResumeAssignmentId &&
@@ -583,9 +632,11 @@ export async function assertScratchTurnProvenUnsent(
         (await hasCheckpointedPermission(
           db,
           runId,
+          messageId,
           cmd.id,
           opts.permissionResumeAssignmentId,
           opts.issuedCreateId,
+          isLatestEpoch,
         )) &&
         (await hasCheckpointedPromptInterruptionEvidence({
           id: cmd.id,
@@ -595,8 +646,17 @@ export async function assertScratchTurnProvenUnsent(
           targetSessionId: cmd.targetSessionId,
         }))
       ) {
+        if (isLatestEpoch) latestHasActivePermission = true;
         continue;
       }
+      throw new MaisterError(
+        "CONFLICT",
+        "Scratch turn delivery state is uncertain; refusing epoch rebind",
+        { details: { reason: "unsafe_to_retry" } },
+      );
+    }
+
+    if (!latestHasActivePermission) {
       throw new MaisterError(
         "CONFLICT",
         "Scratch turn delivery state is uncertain; refusing epoch rebind",
@@ -1272,11 +1332,7 @@ export async function rebindScratchTurnUploadsForEpoch(
           .where(eq(runs.id, runId));
 
         if (lockedRun?.executionAssignmentId !== client.assignment.id) {
-          throw new MaisterError(
-            "CONFLICT",
-            "Scratch execution assignment changed during epoch rebind",
-            { details: { reason: "pending_recovery" } },
-          );
+          throw publicationFenced();
         }
 
         await assertScratchPublicationOwner(
@@ -1356,16 +1412,15 @@ export async function commitScratchQuestionRebind(
 ): Promise<void> {
   const { operationId, client, messageId, attachments, leases } = rebind;
   const { runId, id: assignmentId, epoch: assignmentEpoch } = client.assignment;
+  for (const lease of leases) {
+    await assertScratchPublicationOwner(tx, lease.captureId, lease.leaseToken);
+  }
   if (leases.length) await assertRebindAuthority(tx, rebind, issuedCreateId);
   const [source] = await tx
     .select({ operationId: runMessages.viaOperationId })
     .from(runMessages)
     .where(and(eq(runMessages.id, messageId), eq(runMessages.runId, runId)))
     .for("update");
-
-  for (const lease of leases) {
-    await assertScratchPublicationOwner(tx, lease.captureId, lease.leaseToken);
-  }
   const current = await readScratchQuestionMediaForPrompt(tx, {
     runId,
     assignmentId,

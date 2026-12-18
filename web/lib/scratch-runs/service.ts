@@ -1,5 +1,6 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
+
+import { requireLocalProjectPath } from "@/lib/project-source";
 
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { LocalScratchLaunch } from "./launch-commit";
@@ -75,7 +76,10 @@ import { scratchQuestionFacade } from "./question-facade";
 import { issueScratchKnowledgeFacade } from "./knowledge-credential";
 
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
-import { requireScratchFileSupport } from "./workspace-files";
+import {
+  requireScratchFileSupport,
+  throwScratchFileCapabilityRefusal,
+} from "./workspace-files";
 
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { canSteerPrompt } from "@/lib/execution-host/steer-admission";
@@ -1102,6 +1106,14 @@ export async function markScratchCrashed(args: {
     args.terminal === "failed"
       ? "Scratch run failed"
       : "Scratch run terminated unexpectedly";
+  const rawErrReason =
+    isMaisterError(args.err) && typeof args.err.details?.reason === "string"
+      ? args.err.details.reason
+      : null;
+  const safePreCreateReason =
+    rawErrReason && /^[a-z0-9_]{1,128}$/i.test(rawErrReason)
+      ? rawErrReason
+      : null;
   const endedAt = new Date();
   const scratchUpdate: Record<string, unknown> = {
     dialogStatus: "Crashed",
@@ -1113,6 +1125,14 @@ export async function markScratchCrashed(args: {
           preCreateStage: "blocked",
           preCreateLeaseToken: null,
           preCreateLeaseExpiresAt: null,
+          ...(safePreCreateReason
+            ? {
+                errorMetadata: {
+                  reason: safePreCreateReason,
+                  stage: args.preCreateFence.mode,
+                },
+              }
+            : {}),
         }
       : {
           preCreateStage: sql`CASE WHEN ${scratchRuns.preCreateStage} IN ('pending_workspace','pending_inputs','ready_for_create','claimed_for_create') THEN 'blocked' ELSE ${scratchRuns.preCreateStage} END`,
@@ -1538,6 +1558,14 @@ function isDefinitiveLocalPreCreateError(err: unknown): boolean {
   );
 }
 
+type LocalLaunchPreCreateReleaseOutcome =
+  | "retained"
+  | "terminated"
+  | "create_issued"
+  | "unowned";
+
+export const SCRATCH_LAUNCH_REQUEST_LOCK_SEED = 297312;
+
 async function releaseLocalLaunchPreCreate(args: {
   db: Db;
   hosts: ExecutionHosts;
@@ -1548,7 +1576,7 @@ async function releaseLocalLaunchPreCreate(args: {
   localLeaseToken: string;
   createLeaseToken: string | null;
   err: unknown;
-}): Promise<void> {
+}): Promise<LocalLaunchPreCreateReleaseOutcome> {
   const { db, runId, err } = args;
 
   if (isDefinitiveLocalPreCreateError(err)) {
@@ -1587,6 +1615,9 @@ async function releaseLocalLaunchPreCreate(args: {
       .from(scratchRuns)
       .where(eq(scratchRuns.runId, runId));
 
+    if (cur?.stage === "create_issued") {
+      return "create_issued";
+    }
     if (
       cur?.token === activeToken &&
       (cur.stage === "pending_inputs" ||
@@ -1602,13 +1633,24 @@ async function releaseLocalLaunchPreCreate(args: {
         preCreateFence: { mode: cur.stage, leaseToken: activeToken },
         err,
       });
+
+      return "terminated";
     }
 
-    return;
+    return "unowned";
   }
 
-  const released = await db.transaction(async (tx: Db) => {
+  const releaseOutcome = await db.transaction(async (tx: Db) => {
     await lockScratchRunRows(tx, runId);
+    const [currentStage] = await tx
+      .select({ stage: scratchRuns.preCreateStage })
+      .from(scratchRuns)
+      .where(eq(scratchRuns.runId, runId));
+
+    if (currentStage?.stage === "create_issued") {
+      return "create_issued" as const;
+    }
+
     const now = new Date();
     let changed = false;
 
@@ -1675,10 +1717,14 @@ async function releaseLocalLaunchPreCreate(args: {
           )
           .returning({ runId: scratchRuns.runId });
 
-    return changed || Boolean(row);
+    return changed || Boolean(row)
+      ? ("retained" as const)
+      : ("unowned" as const);
   });
 
-  if (released) runEventWakeBus.wakeProjection();
+  if (releaseOutcome === "retained") runEventWakeBus.wakeProjection();
+
+  return releaseOutcome;
 }
 
 // Phase 6 (FR-F1/F2): the staged launch. Runs every precondition up to the
@@ -2100,7 +2146,7 @@ export async function* launchScratchRunStaged(
         ]);
 
         await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 297312))`,
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, ${SCRATCH_LAUNCH_REQUEST_LOCK_SEED}))`,
         );
         const existing = await replay(tx);
 
@@ -2120,18 +2166,18 @@ export async function* launchScratchRunStaged(
             "UNAUTHORIZED",
             "Follow-up source access changed",
           );
+      } else if (
+        !(await lockProjectWriteGrant(tx, project.id, args.userId, [
+          "launchRun",
+        ]))
+      ) {
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Project launch authority changed",
+        );
       }
       await assertScratchCapacityAvailableInTransaction(tx);
       if (!localMaterialization) {
-        if (
-          !(await lockProjectWriteGrant(tx, project.id, args.userId, [
-            "launchRun",
-          ]))
-        )
-          throw new MaisterError(
-            "UNAUTHORIZED",
-            "Project launch authority changed",
-          );
         await assertAddressedScratchBaseVisible({
           db: tx,
           projectId: project.id,
@@ -2571,7 +2617,7 @@ export async function* launchScratchRunStaged(
           workspaceDigest: contentDigest({
             baseCommit,
             worktreePath,
-            parentRepoPath: project.repoPath,
+            parentRepoPath: localRepoPath(),
             materializedPath: materialized.rootPath,
             adapterLaunch,
           }),
@@ -2581,7 +2627,7 @@ export async function* launchScratchRunStaged(
             {
               ownershipKind: "local",
               worktreePath,
-              parentRepoPath: project.repoPath,
+              parentRepoPath: localRepoPath(),
               removedAt: null,
             },
             runId,
@@ -2737,7 +2783,7 @@ export async function* launchScratchRunStaged(
           runId,
           branchContext,
           worktreePath,
-          projectRepoPath: project.repoPath,
+          projectRepoPath: localRepoPath(),
         });
       // ADR-179 (D17): scratch takes the SAME shared gate as the flow node and the
       // standalone agent. It did not before — `materializeCapabilityProfile`'s
@@ -2801,7 +2847,7 @@ export async function* launchScratchRunStaged(
           {
             ownershipKind: "local",
             worktreePath,
-            parentRepoPath: project.repoPath,
+            parentRepoPath: localRepoPath(),
             removedAt: null,
           },
           runId,
@@ -2887,7 +2933,7 @@ export async function* launchScratchRunStaged(
                         ? {
                             root: "repo" as const,
                             relativePath: path
-                              .relative(project.repoPath, attachment.value)
+                              .relative(localRepoPath(), attachment.value)
                               .split(path.sep)
                               .join("/"),
                           }
@@ -3096,6 +3142,24 @@ export async function* launchScratchRunStaged(
     // another owner — the run and its dialog are that owner's to settle; write
     // nothing.
     if (isYieldedScratchTurn(err)) {
+      if (
+        localLeaseToken &&
+        !initialPromptStarted &&
+        launchCaptureId &&
+        captureLeaseToken
+      ) {
+        await db
+          .update(scratchTurnInputCaptures)
+          .set({ leaseExpiresAt: sql`clock_timestamp()` })
+          .where(
+            and(
+              eq(scratchTurnInputCaptures.id, launchCaptureId),
+              eq(scratchTurnInputCaptures.state, "publishing"),
+              eq(scratchTurnInputCaptures.leaseToken, captureLeaseToken),
+            ),
+          )
+          .catch(() => undefined);
+      }
       log.warn(
         {
           runId,
@@ -3157,7 +3221,7 @@ export async function* launchScratchRunStaged(
     // The leased owner fences pre-create failures. In particular, a stale
     // foreground publisher cannot terminate a successor after takeover.
     if (localLeaseToken && !initialPromptStarted) {
-      await releaseLocalLaunchPreCreate({
+      const releaseOutcome = await releaseLocalLaunchPreCreate({
         db,
         hosts,
         runId,
@@ -3175,10 +3239,74 @@ export async function* launchScratchRunStaged(
           },
           "failed to release local scratch pre-create lease",
         );
+
+        return "unowned" as const;
       });
+
+      if (releaseOutcome === "retained") {
+        log.warn(
+          { runId, code: isMaisterError(err) ? err.code : "CRASH" },
+          "local scratch launch retained for fenced recovery",
+        );
+        const [current] = await db
+          .select({
+            runStatus: runs.status,
+            dialogStatus: scratchRuns.dialogStatus,
+          })
+          .from(runs)
+          .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
+          .where(eq(runs.id, runId))
+          .limit(1);
+
+        return launchResponse({
+          runId,
+          projectId: project.id,
+          name,
+          runStatus: current?.runStatus ?? "Running",
+          dialogStatus: current?.dialogStatus ?? "Starting",
+          branchName: branch,
+          baseBranch: args.body.baseBranch,
+          baseCommit,
+          targetBranch: args.body.baseBranch,
+          workMode: policy.workMode,
+          reasoningEffort: policy.reasoningEffort,
+          planMode: policy.planMode,
+          visibility: effectiveVisibility,
+        });
+      }
+      if (releaseOutcome === "create_issued") {
+        log.warn(
+          { runId, code: isMaisterError(err) ? err.code : "CRASH" },
+          "local scratch launch failed after session.create admission",
+        );
+        await markScratchCrashed({
+          db,
+          runId,
+          expectedAssignmentId: launchAssignmentId ?? undefined,
+          executionHosts: hosts,
+          preCreateFence: { mode: "create_failed", leaseToken: null },
+          err,
+        }).catch((markErr) =>
+          log.error(
+            {
+              runId,
+              markErr:
+                markErr instanceof Error ? markErr.message : String(markErr),
+            },
+            "failed to mark post-admission local scratch run crashed",
+          ),
+        );
+        throw err;
+      }
       log.warn(
-        { runId, code: isMaisterError(err) ? err.code : "CRASH" },
-        "local scratch launch retained for fenced recovery",
+        {
+          runId,
+          code: isMaisterError(err) ? err.code : "CRASH",
+          outcome: releaseOutcome,
+        },
+        releaseOutcome === "terminated"
+          ? "local scratch launch refused before session creation"
+          : "local scratch launch lost pre-create ownership",
       );
       throw err;
     }
@@ -4648,6 +4776,22 @@ export async function dispatchQueuedScratchMessages(
           .where(eq(scratchRuns.runId, runId));
 
         if (waiting?.dialogStatus !== "WaitingForUser") return;
+        const [head] = await tx
+          .select({ id: runMessages.id })
+          .from(runMessages)
+          .where(
+            and(
+              eq(runMessages.runId, runId),
+              eq(runMessages.delivery, "queued"),
+            ),
+          )
+          .orderBy(
+            sql`CASE WHEN ${runMessages.viaOperationId} LIKE 'scratch-ask:%' THEN 0 ELSE 1 END`,
+            asc(runMessages.sequence),
+          )
+          .limit(1);
+
+        if (head?.id !== queued.id) return;
         await tx
           .update(scratchRuns)
           .set(blocked.values)
@@ -4713,9 +4857,18 @@ export async function dispatchQueuedScratchMessages(
       : null;
   } catch (err) {
     if (opts.signal?.aborted) {
+      await cleanupUncommittedQuestionRebinds(
+        "queued_bind_aborted",
+        true,
+      ).catch(() => undefined);
+
       return { dispatched: false };
     }
     if (isYieldedScratchTurn(err)) {
+      await cleanupUncommittedQuestionRebinds(
+        "queued_bind_yielded",
+        true,
+      ).catch(() => undefined);
       log.warn(
         {
           runId,
@@ -5196,6 +5349,15 @@ async function appendScratchUserMessage(args: {
     userId: string | null;
     bundle: AmbientMemoryBundle | null;
   };
+  loadAmbientContext?: (ctx: {
+    actorUserId: string;
+    projectId: string | null;
+    brainContext: typeof runs.$inferSelect.brainContext;
+    messageId: string;
+  }) => Promise<{
+    userId: string | null;
+    bundle: AmbientMemoryBundle | null;
+  }>;
   preparePrompt: (
     input: Readonly<{
       messageId: string;
@@ -5386,7 +5548,7 @@ async function appendScratchUserMessage(args: {
   };
   const preSession = await loadActiveRunSession(args.db, args.runId);
 
-  assertMessageAdmissible(
+  const preArm = assertMessageAdmissible(
     preRows.run,
     preRows.scratch,
     preSession?.hostSessionId ?? null,
@@ -5444,11 +5606,7 @@ async function appendScratchUserMessage(args: {
       });
 
       if (!wfrDecision.allowed) {
-        throw new MaisterError(
-          "PRECONDITION",
-          "Selected supervisor preparation requires staged workspace attachments",
-          { details: { reason: "workspace_protocol_unsupported" } },
-        );
+        throwScratchFileCapabilityRefusal(wfrDecision.reason);
       }
     }
   }
@@ -5596,15 +5754,26 @@ async function appendScratchUserMessage(args: {
       await args.onBeforeCommitAfterUpload();
     }
 
+    const resolvedAmbient =
+      args.ambientContext ??
+      (preArm === "prompt" && args.loadAmbientContext
+        ? await args.loadAmbientContext({
+            actorUserId,
+            projectId: run.projectId ?? null,
+            brainContext: run.brainContext ?? null,
+            messageId,
+          })
+        : undefined);
+
     await prepareScratchPromptAuthoring(args.db, args.runId);
 
     const committed = await args.db.transaction(async (tx: Db) => {
       await lockScratchRunRows(tx, args.runId);
 
-      if (args.ambientContext?.userId) {
+      if (resolvedAmbient?.userId) {
         await authorizeRunsKnowledgeDisclosure(
           tx,
-          { kind: "user", userId: args.ambientContext.userId },
+          { kind: "user", userId: resolvedAmbient.userId },
           [args.runId],
         );
       }
@@ -5727,7 +5896,7 @@ async function appendScratchUserMessage(args: {
         delivery,
         ...(steer ? { steerCommandId: steer.commandId } : {}),
         viaOperationId: args.viaOperationId,
-        senderUserId: args.ambientContext?.userId ?? actorUserId,
+        senderUserId: resolvedAmbient?.userId ?? actorUserId,
       });
       const now = new Date();
 
@@ -5812,7 +5981,7 @@ async function appendScratchUserMessage(args: {
             resumeStartedAt: now,
           })
           .where(eq(runs.id, args.runId));
-        const ambient = args.ambientContext;
+        const ambient = resolvedAmbient;
         const ambientSnapshotId =
           ambient?.bundle &&
           (await persistScratchAmbientSnapshotInTx(tx, {
@@ -5925,38 +6094,37 @@ export async function sendScratchUserMessage(args: {
 }): Promise<ScratchMessageResponse> {
   const db = getDb() as Db;
   const messageId = randomUUID();
-  const [runMeta] = await db
-    .select({
-      projectId: runs.projectId,
-      brainContext: runs.brainContext,
-    })
-    .from(runs)
-    .where(eq(runs.id, args.runId));
-  const projectSlug = runMeta?.projectId
-    ? ((
-        await db
-          .select({ slug: projects.slug })
-          .from(projects)
-          .where(eq(projects.id, runMeta.projectId))
-      )[0]?.slug ?? null)
-    : null;
-  const ambientUserId =
-    args.operatorUserId ?? (await requireActiveSession()).id;
-  const ambientBundle = await assembleScratchAmbientContext({
-    db,
-    runId: args.runId,
-    projectId: runMeta?.projectId ?? null,
-    projectSlug,
-    brainContext: runMeta?.brainContext ?? null,
-    userId: ambientUserId,
-    queryText: args.body.content,
-    scratchMessageId: messageId,
-    scratchTurnSeq: 0,
-    persistSnapshot: false,
-  });
   const appended = await appendScratchUserMessage({
     messageId,
-    ambientContext: { userId: ambientUserId, bundle: ambientBundle },
+    loadAmbientContext: async ({
+      actorUserId,
+      projectId,
+      brainContext,
+      messageId: resolvedMessageId,
+    }) => {
+      const projectSlug = projectId
+        ? ((
+            await db
+              .select({ slug: projects.slug })
+              .from(projects)
+              .where(eq(projects.id, projectId))
+          )[0]?.slug ?? null)
+        : null;
+      const ambientBundle = await assembleScratchAmbientContext({
+        db,
+        runId: args.runId,
+        projectId,
+        projectSlug,
+        brainContext,
+        userId: actorUserId,
+        queryText: args.body.content,
+        scratchMessageId: resolvedMessageId,
+        scratchTurnSeq: 0,
+        persistSnapshot: false,
+      });
+
+      return { userId: actorUserId, bundle: ambientBundle };
+    },
     preparePrompt: ({
       messageId,
       sequence,

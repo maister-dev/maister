@@ -8,6 +8,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { ScratchCreateOwner } from "@/lib/execution-host/create-owner-contract";
 
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
@@ -49,7 +50,6 @@ import {
   prepareProductScratchFacade,
   type PreparedProductScratchFacade,
 } from "@/lib/product-workspace/scratch-publication-capability";
-import { requireScratchFileSupport } from "./workspace-files";
 
 import {
   assertProductScratchSourceAccess,
@@ -540,8 +540,10 @@ export async function prepareOwnedScratchCreate(
       uploadedFiles.length > 0
         ? Math.max(...uploadedFiles.map((att) => att.byteSize ?? 0))
         : 0;
-    const hasFilePathAttachment = storedAttachments.some(
-      (att) => att.kind === "file_path",
+    const requiresWorkspaceFileRef = storedAttachments.some(
+      (att) =>
+        att.kind === "file_path" &&
+        (!intent.local || !path.isAbsolute(att.value)),
     );
     const capabilityRequest = {
       kind: "data_plane_media" as const,
@@ -549,9 +551,7 @@ export async function prepareOwnedScratchCreate(
       maxUploadBytes > MAX_OBJECT_RESPONSE_BYTES
         ? { requireMultiWindowUpload: true }
         : {}),
-      ...(!intent.local && hasFilePathAttachment
-        ? { requireWorkspaceFileRef: true }
-        : {}),
+      ...(requiresWorkspaceFileRef ? { requireWorkspaceFileRef: true } : {}),
     };
 
     assertCreateCapability = async (tx: Db): Promise<void> => {
@@ -878,12 +878,6 @@ export async function prepareOwnedScratchCreate(
             },
           );
           if (!admitted) {
-            if (!intent.local)
-              await requireScratchFileSupport(
-                tx,
-                client.host.id,
-                storedAttachments,
-              );
             await assertActiveScratchPreCreateLease(tx, leaseCheck);
             await assertCreateCapability(tx);
             const [locked] = await tx
@@ -1060,6 +1054,22 @@ export async function prepareOwnedScratchCreate(
     ) {
       return { outcome: "pending", reason: "pre_create_retryable" };
     }
+    const errReason =
+      isMaisterError(err) && typeof err.details?.reason === "string"
+        ? err.details.reason
+        : null;
+    const isDefinitivePreAdmissionRefusal =
+      !admitted &&
+      isMaisterError(err) &&
+      (err.code === "UNAUTHORIZED" ||
+        err.code === "ACCOUNT_INACTIVE" ||
+        err.code === "PASSWORD_CHANGE_REQUIRED" ||
+        err.code === "CONFIG" ||
+        (err.code === "PRECONDITION" &&
+          (errReason === null ||
+            !TRANSIENT_PRECONDITION_REASONS.has(errReason))) ||
+        (err.code === "CONFLICT" && errReason === "unsafe_to_retry"));
+
     const blocked = await blockPreCreateRun({
       db,
       runId,
@@ -1067,24 +1077,20 @@ export async function prepareOwnedScratchCreate(
       leaseToken: activeLeaseToken,
       fenceMode: admitted ? "create_failed" : "claimed_for_create",
       err,
-      terminal:
-        isMaisterError(err) &&
-        err.code === "CONFLICT" &&
-        err.details?.reason === "unsafe_to_retry"
-          ? "failed"
-          : "crashed",
+      terminal: isDefinitivePreAdmissionRefusal ? "failed" : "crashed",
     });
 
     if (!blocked && !admitted) {
       return { outcome: "skipped", reason: "lease_mismatch" };
     }
-    if (
-      !admitted &&
-      isMaisterError(err) &&
-      err.code === "CONFLICT" &&
-      err.details?.reason === "unsafe_to_retry"
-    ) {
-      return { outcome: "blocked", reason: "pre_create_intent_invalid" };
+    if (isDefinitivePreAdmissionRefusal) {
+      return {
+        outcome: "blocked",
+        reason:
+          errReason === "unsafe_to_retry"
+            ? "pre_create_intent_invalid"
+            : (errReason ?? "pre_create_refused"),
+      };
     }
     throw err;
   }
@@ -1208,6 +1214,7 @@ export async function recoverExpiredScratchPreCreateClaims(
     runId?: string;
     limit?: number;
     now?: Date;
+    signal?: AbortSignal;
   } = {},
 ): Promise<number> {
   const now = opts.now ?? new Date();
@@ -1251,6 +1258,7 @@ export async function recoverExpiredScratchPreCreateClaims(
   let recovered = 0;
 
   for (const item of candidates) {
+    if (opts.signal?.aborted) break;
     const decision = await db.transaction(async (tx) => {
       // Canonical `runs -> scratch_runs -> execution_assignments` lock order.
       const [liveRun] = await tx
@@ -1431,7 +1439,7 @@ export async function recoverExpiredScratchPreCreateClaims(
         err: new MaisterError(
           "EXECUTOR_UNAVAILABLE",
           "Scratch pre-create deadline exceeded",
-          { details: { reason: "pending_recovery" } },
+          { details: { reason: "pre_create_deadline_exceeded" } },
         ),
         terminal: "failed",
       });
