@@ -433,8 +433,15 @@ This lineage reserves `0508` for execution command requests and `0509` for Scrat
 For [ADR-245](decisions/adr-245.md), take a coordinated pre-upgrade backup of
 PostgreSQL, supervisor SQLite/WAL, connector identity, and runtime/workspace
 storage, then drain and stop older Web writers before applying migrations `0506`
-through `0523` (`0523` enforces `maister.scratch_input_delivery_writer = 'v1'` via
+through `0524` (`0523` enforces `maister.scratch_input_delivery_writer = 'v1'` via
 `guard_scratch_input_delivery_writer()` triggers on new-contract rows/columns).
+Keep the intermediate migrations for upgrades from populated databases on this
+lineage. Rehearse the full pending chain on a restored copy to size the maintenance
+window. Migration `0520` replaces a CHECK on `execution_runtime_objects`,
+scans existing rows and builds an index. Drizzle runs pending migrations in one
+transaction, so the exclusive table lock persists through commit. A separate
+validation statement in that transaction would retain the lock.
+
 Upgrade all Web replicas before accepting new work, then upgrade workload and
 connector pairs together. Direct Web requests use
 `x-maister-capability-profile: 2`. For project Git recovery the direct request also sends `x-maister-workspace-git-recovery: 1`. Enrolled peers must negotiate `workspace.git.recovery.v1` independently for those actions. For Scratch, enrolled peers negotiate

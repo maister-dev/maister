@@ -3,6 +3,7 @@ import "server-only";
 import type { QuestionUploadParams } from "@/lib/services/structured-ask-upload-http";
 
 import { privateJson, readPrivateJson } from "@/lib/api/private-json";
+import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { getDb } from "@/lib/db/client";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import {
@@ -32,7 +33,7 @@ export async function GET(
     const wake = runEventWakeBus.wait(
       owner.runId,
       2_500,
-      AbortSignal.any([subscription.signal, request.signal]),
+      streamAbortSignal(subscription.signal, request.signal),
     );
     try {
       const draft = await readStructuredAskUpload(db, owner);

@@ -55,7 +55,7 @@ import {
   readStagedBranchUploads,
   type ScratchCheckpointBranch,
 } from "./branch-history";
-import { scratchBranchRequestDigest } from "./branch-request";
+import { findScratchLaunchReplay, scratchLaunchIdentity } from "./launch-replay";
 import {
   assembleScratchTurnPrompt,
   resolveScratchWorkspaceSkillsPrompt,
@@ -130,12 +130,8 @@ import {
   publishScratchTurnInputCaptureById,
 } from "@/lib/scratch-runs/input-publication";
 import {
-  assertScratchLaunchIdempotencyKeys,
   assertScratchMessageIdempotencyKeys,
-  compareScratchLaunchReplay,
   compareScratchMessageReplay,
-  computeLegacyLaunchKeyDigest,
-  computeScratchLaunchRequestDigest,
   computeScratchMessageRequestDigest,
   computeScratchTurnManifestDigest,
   normalizeScratchTurnInputs,
@@ -1730,109 +1726,15 @@ export async function* launchScratchRunStaged(
   const effectiveVisibility: ScratchVisibility =
     args.body.visibility ?? (args.body.linkedTaskId ? "project" : "private");
 
-  const launchKey = args.body.launchKey;
-  const launchRequestId = args.body.requestId;
-
-  assertScratchLaunchIdempotencyKeys({ launchKey, requestId: launchRequestId });
   const branchSource = args.checkpointBranch;
-
-  if (branchSource && !launchKey)
-    throw new MaisterError("CONFIG", "Branch launch requires a request ID");
-
-  if (args.body.productSource && !launchKey)
-    throw new MaisterError("CONFIG", "Product source requires a launch intent");
-
   const uploadedFiles = args.uploadedFiles ?? [];
-  const { visibility: requestedVisibility, ...originalBody } = args.body;
-  const canonicalLaunchDigest =
-    !branchSource && (launchKey || launchRequestId)
-      ? computeScratchLaunchRequestDigest({
-          body: args.body,
-          effectiveVisibility,
-          uploadedFiles,
-        })
-      : null;
-  const legacyLaunchDigests =
-    !branchSource && launchKey
-      ? [
-          computeLegacyLaunchKeyDigest({
-            body: { ...originalBody, visibility: effectiveVisibility },
-            uploadedFiles,
-          }),
-          ...(requestedVisibility !== "private"
-            ? [
-                computeLegacyLaunchKeyDigest({
-                  body: originalBody,
-                  uploadedFiles,
-                }),
-              ]
-            : []),
-        ]
-      : [];
-  const launchDigest = branchSource
-    ? scratchBranchRequestDigest({
-        runId: branchSource.sourceRunId,
-        messageId: branchSource.sourceMessageId,
-        attachmentIds: branchSource.attachmentIds,
-        content: args.body.prompt,
-      })
-    : launchKey
-      ? canonicalLaunchDigest
-      : null;
-  const launchRequestDigest = launchRequestId ? canonicalLaunchDigest : null;
+  const identity = scratchLaunchIdentity(args.body, effectiveVisibility, uploadedFiles, branchSource);
+  const { launchKey, launchRequestId, launchDigest, launchRequestDigest } = identity;
 
   async function replay(tx: Db): Promise<ScratchRunResponse | null> {
-    if (!launchKey && !launchRequestId) return null;
-    const keyKind = launchRequestId ? "request_id" : "launch_key";
-    const [receipt] = await tx
-      .select({
-        runId: scratchRuns.runId,
-        name: scratchRuns.name,
-        dialogStatus: scratchRuns.dialogStatus,
-        runStatus: runs.status,
-        digest: launchRequestId
-          ? scratchRuns.launchRequestDigest
-          : scratchRuns.launchDigest,
-        branch: workspaces.branch,
-        baseBranch: scratchRuns.baseBranch,
-        baseCommit: scratchRuns.baseCommit,
-        targetBranch: scratchRuns.targetBranch,
-        workMode: scratchRuns.workMode,
-        reasoningEffort: scratchRuns.reasoningEffort,
-        planMode: scratchRuns.planMode,
-        visibility: scratchRuns.visibility,
-      })
-      .from(scratchRuns)
-      .innerJoin(runs, eq(runs.id, scratchRuns.runId))
-      .leftJoin(workspaces, eq(workspaces.runId, scratchRuns.runId))
-      .where(
-        and(
-          launchRequestId
-            ? eq(scratchRuns.launchRequestId, launchRequestId)
-            : eq(scratchRuns.launchKey, launchKey),
-          eq(scratchRuns.projectId, project.id),
-          eq(scratchRuns.createdByUserId, args.userId),
-        ),
-      )
-      .orderBy(desc(workspaces.createdAt))
-      .limit(1);
-
-    if (!receipt) return null;
-
-    const matchKind = compareScratchLaunchReplay({
-      keyKind,
-      storedDigest: receipt.digest,
-      incomingDigest:
-        (launchRequestId ? launchRequestDigest : launchDigest) ?? "",
-      legacyDigests: keyKind === "launch_key" ? legacyLaunchDigests : undefined,
-    });
-
-    if (args.body.productSource || branchSource)
-      await authorizeRunsKnowledgeDisclosure(
-        tx,
-        { kind: "user", userId: args.userId },
-        [receipt.runId],
-      );
+    const match = await findScratchLaunchReplay(tx, project.id, args.userId, identity);
+    if (!match) return null;
+    const { receipt, keyKind, matchKind } = match;
     log.debug(
       {
         runId: receipt.runId,

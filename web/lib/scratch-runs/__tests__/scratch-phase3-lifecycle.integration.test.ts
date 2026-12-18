@@ -7,7 +7,7 @@ import type { RealSupervisor } from "@/test-support/real-supervisor";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as httpServer } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import { createRequire } from "node:module";
@@ -21,20 +21,9 @@ import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { verifyRetainedFlowDisposal, verifyRetainedFlowSync } from "@/lib/execution-host/__tests__/retained-flow-workspaces";
 import { sourceLocatorDigest } from "@/lib/project-source";
 import { installLocalPullRequestProvider } from "../../../../supervisor/test/fixtures/local-pr-provider";
-import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
-import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
-import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
-import { publishUserWorkspaceMedia, readPublishedRunMedia } from "@/lib/services/workspace-media";
-import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
-import * as workspacePreparation from "@/lib/execution-host/workspace-preparation";
-import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
-import * as captureOwnership from "@/lib/execution-host/workspace-retained-capture";
-import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
-import { recoverAddressedSyncResolvers } from "@/lib/runs/sync-addressed-resolver";
-import { syncRunTarget } from "@/lib/runs/sync-target";
-import { seedRun } from "@/test-support/execution-host-seed";
 import { GET as getLaunchOptions } from "@/app/api/scratch-runs/launch-options/route";
 import { POST as postRecover } from "@/app/api/scratch-runs/[runId]/recover/route";
 import { POST as challengeRoute } from "@/app/api/execution-host/v1/challenge/route";
@@ -54,7 +43,6 @@ import {
 } from "@/app/api/projects/[slug]/settings/execution-host/v2/route";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { lockCurrentNativeKnowledgeToken } from "@/lib/brain/knowledge-token-lock";
-import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { closeDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import {
@@ -77,7 +65,6 @@ import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness
 import { executionProfileDigest } from "@/lib/execution-host/project-run-readiness";
 import { createOutboundExecutionHostTransport } from "@/lib/execution-host/transports/outbound";
 import { createExecutionHostWssGateway } from "@/lib/execution-host/transports/wss-gateway";
-import { archiveExpiredAddressedWorkbench } from "@/lib/workbench-lifecycle/service";
 import { runReconcileSweep } from "@/lib/reconcile";
 import { promoteNextPending } from "@/lib/scheduler";
 import {
@@ -1199,7 +1186,7 @@ afterAll(async () => {
 });
 
 describe.each<TransportMode>(["L", "D", "W", "H"])(
-  "Gate 3 Phase 3 lifecycle matrix — transport %s",
+  "Scratch and retained workspace lifecycle — transport %s",
   (mode) => {
     let harness: TransportHarness;
 
@@ -1235,334 +1222,11 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       });
     }, 60_000);
 
-    if (outbound) it("IT-RPC-12 IT-EDGE-RPC-08 applies only the original physical disposal receipt", async () => {
-      const { db, hostId, projectId, userId, repoDir, supervisorRuntimeRoot } = harness;
-      const [host] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
-      for (const allocation of ["readOnlyCheckout", "emptyDirectory", "ownWorktree"] as const) {
-        const runId = await seedRun(db, { projectId, runKind: "flow", status: "Pending", createdByUserId: userId });
-        const commit = await git(repoDir, "rev-parse", "HEAD");
-        const inputDigest = "a".repeat(64);
-        await db.transaction(async (tx) => {
-          const assignment = await mintAssignment(tx, { runId, hostId, reason: "launch" });
-          await workspacePreparation.reserveHostWorkspace(tx, { host, assignment }, {
-            projectId, branch: "retained-" + allocation, baseBranch: "main",
-            baseCommit: allocation === "emptyDirectory" ? null : commit,
-          }, allocation === "emptyDirectory" ? { mode: allocation, inputDigest }
-            : { mode: allocation, repositoryId: projectId, commit, inputDigest });
-        });
-        await advanceAddressedWorkspaceAdmission(db, runId);
-        const prepare = await vi.waitFor(async () => {
-          const [step] = await listCommandsForRun(db, runId);
-          expect(step).toMatchObject({ kind: "workspace.prepare", state: "succeeded" });
-          return step;
-        }, { timeout: 15_000, interval: 250 });
-        const checkout = join(supervisorRuntimeRoot, ".maister", "managed-workspaces", "runs",
-          workspaceEvidenceDigest([runId, prepare.id]));
-        const stopped = allocation === "ownWorktree";
-        if (stopped) await claimAddressedRunStop(db, runId, userId);
-        const now = new Date();
-        const id = await db.transaction(async (tx) => {
-          await tx.update(schema.runs).set({ status: "Done", endedAt: now }).where(eq(schema.runs.id, runId));
-          await releaseAssignmentForRun(tx, runId, stopped ? "stopped" : "run_terminal");
-          const [workspace] = await tx.update(schema.workspaces).set({ scheduledRemovalAt: now })
-            .where(eq(schema.workspaces.runId, runId)).returning({ id: schema.workspaces.id });
-          return workspace.id;
-        });
-        const dispose = () => archiveExpiredAddressedWorkbench(db, id, now);
-        let retainedId: string | undefined;
-        const bytes = Buffer.from("the original retained evidence\n");
-        if (allocation === "ownWorktree") {
-          // IT-RPC-08. Lose the acknowledgement after a real seal, before publication.
-          await writeFile(join(checkout, "evidence.txt"), bytes);
-          const [source] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, id));
-          const page = await workspacePreparation.readAddressedWorkspaceChangePreview(db, source, {
-            mode: "changes", base: commit,
-          });
-          const declaration = {
-            name: "evidence.txt", intentKey: randomUUID(),
-            source: { kind: "workspace_capture", workspaceId: id, path: "evidence.txt",
-              witness: page.sourceWitness, side: "worktree" },
-          } as const;
-          const reconcile = async () => {
-            const now = new Date(Date.now() + 6 * 60_000);
-            const result = await recoverExecutionCommands({ db, now: () => now });
-            expect(result.errors).toEqual([]);
-          };
-          const publisher = randomUUID();
-          await db.insert(schema.users).values({
-            id: publisher, email: publisher + "@maister.local", role: "member", accountStatus: "active",
-          });
-          const grant = () => db.insert(schema.projectMembers).values({ projectId, userId: publisher, role: "admin" });
-          const revoke = () => db.delete(schema.projectMembers).where(eq(schema.projectMembers.userId, publisher));
-          await grant();
-          const staleIntent = randomUUID();
-          const lostRejection = vi.spyOn(captureOwnership, "recordCaptureRejection").mockResolvedValueOnce();
-          try {
-            await expect(publishUserWorkspaceMedia(db, {
-              runId, userId: publisher, declaration: { ...declaration, intentKey: staleIntent,
-                source: { ...declaration.source, witness: "b".repeat(64) } },
-              signal: AbortSignal.timeout(30_000),
-            })).rejects.toMatchObject({ code: "CONFLICT" });
-          } finally {
-            lostRejection.mockRestore();
-          }
-          await expect(dispose()).rejects.toMatchObject({ code: "CONFLICT" });
-          await revoke();
-          await reconcile();
-          const pendingClaims = () => db.select().from(schema.retainedWorkspaceCaptures)
-            .where(eq(schema.retainedWorkspaceCaptures.runId, runId));
-          expect(await pendingClaims()).toMatchObject([{ state: "failed", settledAt: expect.any(Date) }]);
-          await grant();
-          const unsent = vi.spyOn(workspacePreparation, "captureAddressedWorkspaceAttachment")
-            .mockRejectedValueOnce(new Error("interrupted before dispatch"));
-          try {
-            await expect(publishUserWorkspaceMedia(db, {
-              runId, userId: publisher, declaration: { ...declaration, intentKey: randomUUID() },
-              signal: AbortSignal.timeout(30_000),
-            })).rejects.toThrow("interrupted before dispatch");
-          } finally {
-            unsent.mockRestore();
-          }
-          await revoke();
-          await reconcile();
-          const abandoned = await pendingClaims();
-          expect(abandoned).toHaveLength(2);
-          expect(abandoned.every((claim) => claim.state === "failed")).toBe(true);
-          const rejectedIntent = randomUUID();
-          await expect(publishUserWorkspaceMedia(db, {
-            runId, userId, declaration: { ...declaration, intentKey: rejectedIntent,
-              source: { ...declaration.source, witness: "b".repeat(64) } },
-            signal: AbortSignal.timeout(30_000),
-          })).rejects.toMatchObject({ code: "CONFLICT" });
-          const rejected = (await pendingClaims()).find((entry) =>
-            !abandoned.some((other) => other.commandId === entry.commandId));
-          expect(rejected).toMatchObject({ state: "failed", settledAt: expect.any(Date) });
-          const publish = () => publishUserWorkspaceMedia(db, {
-            runId, userId, declaration, signal: AbortSignal.timeout(30_000),
-          });
-          const seal = workspacePreparation.captureAddressedWorkspaceAttachment;
-          const lost = new Error("lost original capture acknowledgement");
-          await grant();
-          const revokedIntent = { ...declaration, intentKey: randomUUID() };
-          const memberPublish = () => publishUserWorkspaceMedia(db, {
-            runId, userId: publisher, declaration: revokedIntent, signal: AbortSignal.timeout(30_000),
-          });
-          const missing = vi.spyOn(workspacePreparation, "captureAddressedWorkspaceAttachment")
-            .mockImplementationOnce(async (...args) => {
-              await seal(...args);
-              throw lost;
-            });
-          try {
-            await expect(memberPublish()).rejects.toBe(lost);
-          } finally {
-            missing.mockRestore();
-          }
-          await revoke();
-          const unpublished = (await pendingClaims()).find((claim) => !claim.settledAt)!;
-          await vi.waitFor(async () => {
-            const [object] = await db.select().from(schema.executionRuntimeObjects)
-              .where(eq(schema.executionRuntimeObjects.id, unpublished.objectId));
-            expect(object.state).toBe("available");
-          }, { timeout: 20_000, interval: 250 });
-          await reconcile();
-          expect((await pendingClaims()).find((claim) => claim.commandId === unpublished.commandId))
-            .toMatchObject({ state: "failed", settledAt: expect.any(Date) });
-          const [unshared] = await db.select().from(schema.mediaPublications)
-            .where(eq(schema.mediaPublications.id, unpublished.publicationId));
-          expect(unshared).toMatchObject({ state: "pending", objectId: null });
-          await expect(memberPublish()).rejects.toMatchObject({ code: "PRECONDITION" });
-          await expect(readPublishedRunMedia(db, { runId, userId, attachmentId: unpublished.publicationId }))
-            .rejects.toMatchObject({ code: "PRECONDITION" });
-          const intercept = vi.spyOn(workspacePreparation, "captureAddressedWorkspaceAttachment")
-            .mockImplementationOnce(async (...args) => {
-              await seal(...args);
-              throw lost;
-            });
-          try {
-            await expect(publish()).rejects.toBe(lost);
-          } finally {
-            intercept.mockRestore();
-          }
-          const claims = async () => (await pendingClaims()).filter((claim) => claim.state !== "failed");
-          const [first] = await claims();
-          expect(first).toMatchObject({ workspaceId: id, actorUserId: userId, settledAt: null });
-          await expect(dispose()).rejects.toMatchObject({ code: "CONFLICT" });
-          expect(await readFile(join(checkout, "evidence.txt"))).toEqual(bytes);
-          await writeFile(join(checkout, "evidence.txt"), "different after seal\n");
-          await vi.waitFor(async () => {
-            const [object] = await db.select().from(schema.executionRuntimeObjects)
-              .where(eq(schema.executionRuntimeObjects.id, first.objectId));
-            expect(object.state).toBe("available");
-          }, { timeout: 20_000, interval: 250 });
-          await reconcile();
-          expect(await claims()).toMatchObject([{ commandId: first.commandId, state: "sealed" }]);
-          const recovered = await publish();
-          retainedId = recovered.publication.id;
-          expect(recovered).toMatchObject({ replayed: true, publication: {
-            id: first.publicationId, objectId: first.objectId, state: "available",
-          } });
-          expect((await publish()).publication.id).toBe(retainedId);
-          expect(await claims()).toMatchObject([{ commandId: first.commandId, state: "sealed" }]);
-        }
-        const outcome = allocation === "ownWorktree" ? "snapshot_created" : "not_needed";
-        expect(await dispose()).toMatchObject({ workspaceRemoved: true, preservationOutcome: outcome, idempotent: false });
-        await expect(stat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
-        expect(await dispose()).toMatchObject({ idempotent: true, preservationOutcome: outcome });
-        if (retainedId) {
-          const attachment = await readPublishedRunMedia(db, { runId, userId, attachmentId: retainedId });
-          const result = await readRuntimeObjectContent({
-            db, runId, objectId: attachment.objectId,
-            authorizeWindow: () => db.transaction(attachment.authorize),
-          });
-          expect(Buffer.from(result.content.bytes)).toEqual(bytes);
-        }
-        const [workspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, id));
-        const disposition = allocation === "ownWorktree" ? "archive" :
-          allocation === "readOnlyCheckout" ? "clean_verified" : "empty_verified";
-        const commands = await listCommandsForRun(db, runId);
-        const preserved = commands.filter((item) => item.kind === "workspace.preserve");
-        expect(preserved).toHaveLength(1);
-        expect(workspace.archivedCommit).toEqual(disposition === "archive" ? expect.stringMatching(/^[a-f0-9]{40}$/) : null);
-        expect(commands.filter((item) => item.kind === "workspace.release")).toMatchObject([{
-          executionHostId: hostId, state: "succeeded", result: {
-            disposition, dispositionId: preserved[0].id, proof: preserved[0].result?.proof, removed: true,
-            gitRegistration: allocation === "emptyDirectory" ? "never_registered" : "removed",
-          },
-        }]);
-      }
-    }, 150_000);
+    if (outbound) it("IT-RPC-12 IT-EDGE-RPC-08 applies only the original physical disposal receipt", () =>
+      verifyRetainedFlowDisposal(harness), 150_000);
 
-    if (outbound) it("IT-RPC-12 IT-EDGE-RPC-08 syncs a retained Flow on its original host after reconnect", async () => {
-      const { db, hostId, projectId, userId, repoDir, supervisorRuntimeRoot } = harness;
-      const [host] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
-      const runId = await seedRun(db, { projectId, runKind: "flow", status: "Pending", createdByUserId: userId });
-      const commit = await git(repoDir, "rev-parse", "HEAD");
-      const owner = await db.transaction(async (tx) => {
-        const assignment = await mintAssignment(tx, { runId, hostId, reason: "launch" });
-        await workspacePreparation.reserveHostWorkspace(tx, { host, assignment }, {
-          projectId, branch: "retained-sync", baseBranch: "main", targetBranch: "main", baseCommit: commit,
-        }, { mode: "ownWorktree", repositoryId: projectId, commit, inputDigest: "a".repeat(64) });
-        return assignment;
-      });
-      for (const kind of ["workspace.prepare", "workspace.materialize"] as const) {
-        await advanceAddressedWorkspaceAdmission(db, runId);
-        await vi.waitFor(async () => {
-          const command = (await listCommandsForRun(db, runId)).find((item) => item.kind === kind);
-          expect(command, kind + JSON.stringify(command?.lastError)).toMatchObject({ state: "succeeded" });
-        }, { timeout: 15_000, interval: 250 });
-      }
-      const [prepare] = await listCommandsForRun(db, runId);
-      const checkout = join(supervisorRuntimeRoot, ".maister", "managed-workspaces", "runs",
-        workspaceEvidenceDigest([runId, prepare.id]));
-      expect(await git(checkout, "rev-parse", "HEAD")).toBe(commit);
-      await db.transaction(async (tx) => {
-        await tx.update(schema.runs).set({ status: "Review", reviewEnteredAt: new Date() }).where(eq(schema.runs.id, runId));
-        await releaseAssignmentForRun(tx, runId, "run_terminal");
-      });
-      await harness.restartWeb();
-      await git(repoDir, "commit", "--allow-empty", "-m", "Advance the sync target");
-      const request = { db, runId, actor: { type: "user", id: userId }, push: false, strategy: "merge" } as const;
-      const observe = workspacePreparation.readAddressedWorkspacePublicationTarget;
-      const movement = vi.spyOn(workspacePreparation, "readAddressedWorkspacePublicationTarget")
-        .mockImplementationOnce(async (...args) => {
-          const pinned = await observe(...args);
-          await git(repoDir, "commit", "--allow-empty", "-m", "Advance after preflight");
-          return pinned;
-        });
-      try {
-        await expect(syncRunTarget({ ...request, agent: false, strategy: "rebase" })).rejects
-          .toMatchObject({ details: { reason: "target_ref_changed" } });
-        expect(await git(checkout, "rev-parse", "HEAD")).toBe(commit);
-      } finally {
-        movement.mockRestore();
-      }
-      const target = await git(repoDir, "rev-parse", "HEAD");
-      expect(await syncRunTarget({ ...request, agent: false })).toMatchObject({ outcome: "synced", pushed: false });
-      expect(await git(checkout, "rev-parse", "HEAD^2")).toBe(target);
-      expect((await listCommandsForRun(db, runId)).filter((item) => item.kind === "workspace.sync"))
-        .toMatchObject(["failed", "succeeded"].map((state) => ({
-          executionAssignmentId: owner.id, executionHostId: hostId, state,
-        })));
-      await db.update(schema.workspaces).set({ publishedBranch: "main", publishedRemote: "origin", publishedAt: new Date() })
-        .where(eq(schema.workspaces.runId, runId));
-      await expect(syncRunTarget({ ...request, push: true, agent: false })).rejects
-        .toMatchObject({ details: { reason: "source_ref_unapproved" } });
-      expect(await git(repoDir, "rev-parse", "HEAD")).toBe(target);
-      await db.update(schema.workspaces).set({ publishedBranch: null, publishedRemote: null, publishedAt: null })
-        .where(eq(schema.workspaces.runId, runId));
-      for (const [path, content] of [[checkout, "local"], [repoDir, "upstream"]] as const) {
-        await writeFile(join(path, "README.md"), content + "\n");
-        await git(path, "add", "--", "README.md");
-        await git(path, "commit", "-m", content);
-      }
-      const local = await git(checkout, "rev-parse", "HEAD");
-      const resolver = { ...request, runnerId: harness.runnerId, agent: true,
-        schedule: () => { /* Simulate loss of the worker before the ACP turn. */ } };
-      await db.transaction(async (tx) => {
-        // Keep the automatic lease refresher from repairing the old direct-only advertisement during the Git probe.
-        await tx.execute(sql`CREATE FUNCTION fixture_stale_resolver() RETURNS trigger LANGUAGE plpgsql AS $$
-          BEGIN
-            NEW.capabilities := (NEW.capabilities - 'capabilityEvidence') || '{"workspaceSyncResolver":1}'::jsonb;
-            RETURN NEW;
-          END $$`);
-        await tx.execute(sql`CREATE TRIGGER fixture_stale_resolver BEFORE UPDATE OF capabilities ON execution_hosts
-          FOR EACH ROW EXECUTE FUNCTION fixture_stale_resolver()`);
-        await declareStageDHostRegistryWriter(tx);
-        await tx.update(schema.executionHosts).set({
-          capabilities: sql`${schema.executionHosts.capabilities}`,
-        }).where(eq(schema.executionHosts.id, hostId));
-      });
-      try {
-        await expect(syncRunTarget(resolver)).rejects.toMatchObject({ details: { reason: "workspace_protocol_unsupported" } });
-      } finally {
-        await db.execute(sql`DROP TRIGGER fixture_stale_resolver ON execution_hosts`);
-        await db.execute(sql`DROP FUNCTION fixture_stale_resolver()`);
-      }
-      expect(await git(checkout, "rev-parse", "HEAD")).toBe(local);
-      expect(await git(checkout, "status", "--porcelain")).toBe("");
-      expect((await listCommandsForRun(db, runId)).some((step) => step.payload.resolverProbeId)).toBe(false);
-      await harness.restartSupervisor();
-      await vi.waitFor(async () => {
-        const [current] = await db.select().from(schema.executionHosts).where(eq(schema.executionHosts.id, hostId));
-        expect(current.capabilities.workspaceSyncResolver).toBe(1);
-        expect(current.capabilities.capabilityEvidence).toBeDefined();
-      }, { timeout: 15_000, interval: 250 });
-      const wrapper = join(supervisorRuntimeRoot, "bin", "claude-agent-acp");
-      const original = await readFile(wrapper, "utf8");
-      try {
-        const fixture = join(SUPERVISOR_DIR, "test", "fixtures", "mock-acp-resolve-retained-merge.mjs");
-        await writeFile(wrapper, `#!/bin/sh\nexec '${process.execPath}' '${fixture}' --leave-staged "$@"\n`);
-        const refused = await syncRunTarget({ ...resolver, schedule: undefined });
-        await vi.waitFor(async () => {
-          const [attempt] = await db.select().from(schema.runSyncAttempts)
-            .where(eq(schema.runSyncAttempts.id, refused.attemptId));
-          expect(attempt).toMatchObject({ phase: "aborted", mode: "agent", pushed: false, errorCode: "CONFLICT" });
-        }, { timeout: 35_000, interval: 500 });
-        expect(await git(checkout, "rev-parse", "HEAD")).toBe(local);
-        expect(await git(checkout, "status", "--porcelain")).toBe("");
-        expect((await listCommandsForRun(db, runId)).filter((item) => item.result?.resolverSettlement === "aborted"))
-          .toMatchObject([{ executionHostId: hostId, state: "succeeded" }]);
-        await writeFile(wrapper, `#!/bin/sh\nexec '${process.execPath}' '${fixture}' "$@"\n`);
-        const admitted = await syncRunTarget(resolver);
-        expect(admitted.outcome).toBe("agent_launched");
-        await harness.restartWeb();
-        expect(await recoverAddressedSyncResolvers(db, createExecutionHosts({ db }), runId)).toBe(1);
-        await vi.waitFor(async () => {
-          const [attempt] = await db.select().from(schema.runSyncAttempts)
-            .where(eq(schema.runSyncAttempts.id, admitted.attemptId));
-          const steps = await listCommandsForRun(db, runId);
-          expect(attempt, JSON.stringify(steps.map((item) => [item.kind, item.state, item.lastError])))
-            .toMatchObject({ phase: "succeeded", mode: "agent", pushed: false });
-        }, { timeout: 35_000, interval: 500 });
-        expect(await readFile(join(checkout, "README.md"), "utf8")).toBe("both changes retained\n");
-        expect((await listCommandsForRun(db, runId)).filter((step) => step.kind === "session.prompt"))
-          .toMatchObject([
-            { executionHostId: hostId, state: "succeeded" }, { executionHostId: hostId, state: "succeeded" },
-          ]);
-      } finally {
-        await writeFile(wrapper, original);
-      }
-    }, 180_000);
+    if (outbound) it("IT-RPC-12 IT-EDGE-RPC-08 syncs a retained Flow on its original host after reconnect", () =>
+      verifyRetainedFlowSync(harness, SUPERVISOR_DIR), 180_000);
 
     if (outbound) it(
       "IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-12 steers a busy Scratch turn with a file on its pathless project owner",
@@ -1686,11 +1350,8 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       120_000,
     );
 
-    it("IT-RPW-12 Scenarios 1–5: launch-options, initial turn, empty launch + 1st & 2nd subsequent text turns, Web restart restore, and supervisor restart restore", async () => {
-      const { db, projectId, userId, runnerId, featureBranch, privateBranch } =
-        harness;
-
-      // 1a. Real launch-options route (must NOT touch local Web Git on D/W/H)
+    it("IT-RPW-12 lists eligible launch branches and excludes the private branch", async () => {
+      const { projectId, featureBranch, privateBranch } = harness;
       const optRes = await getLaunchOptions(
         new NextRequest(
           `http://localhost/api/scratch-runs/launch-options?projectId=${projectId}`,
@@ -1704,8 +1365,11 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       expect(optBody.branches).toContain("main");
       expect(optBody.branches).toContain(featureBranch);
       expect(optBody.branches).not.toContain(privateBranch);
+    }, 60_000);
 
-      // 1b. Scenario 1: Initial prompt -> assistant response
+    it("IT-RPW-12 isolates the first launch and restores a second conversation across Web and supervisor restarts", async () => {
+      const { db, projectId, userId, runnerId } = harness;
+      // Recovery below requires a real foreign Run and the original invocation counts.
       const createdRuns: string[] = [];
       try {
         const beforeInit = (await readInvocations(harness.invocationLog)).filter(
@@ -1746,7 +1410,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         expect(afterInit).toBe(beforeInit + 1);
         await stopScratchWorkbench(run1Id, { db, requestedBy: harness.userId });
 
-        // 2 & 3. Scenarios 2 & 3: Empty launch -> WaitingForUser -> 1st user message -> response -> 2nd user message -> response
+        // Start the second Run empty and complete two user turns.
         const mcpId = "scratch-recovery";
         const material = {
           transport: "stdio" as const, command: process.execPath,
@@ -1803,7 +1467,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         ).length;
         expect(afterTurn2).toBe(afterInit + 2);
 
-        // 4. Scenario 4: Restore after Web restart (fresh gateway/consumers/projector)
+        // Restore after Web restart (fresh gateway/consumers/projector)
         await harness.restartWeb();
         const webRestartReply = `REPLY-WEB-RESTART-${mode}`;
         await sendScratchUserMessage({
@@ -1813,7 +1477,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         });
         await harness.waitForWaitingForUser(run2Id, webRestartReply);
 
-        // 5. Scenario 5: Restore after supervisor restart
+        // Restore after supervisor restart
         await harness.restartSupervisor();
         await vi.waitFor(
           async () => {
@@ -1926,7 +1590,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
     // Keep each operation's deadline independent of the whole journey budget.
     }, mode === "H" ? 180_000 : 120_000);
 
-    it("Scenario 6: Credential usability after takeover / recovery", async () => {
+    it("keeps credentials usable after takeover and recovery", async () => {
       const { db, projectId, userId, runnerId } = harness;
 
       if (!harness.isRemote) {
@@ -2094,40 +1758,37 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
       }
     }, 90_000);
 
-    it("Scenario 7 & 8: Revoked authorization before first effect, private source refusal, and terminal assignment & capacity release", async () => {
-      const { db, projectId, userId, runnerId, privateBranch } = harness;
+    if (mode !== "L") it("refuses a project-visible launch on a private managed branch", async () => {
+      const { projectId, userId, runnerId, privateBranch } = harness;
+      await expect(
+        consumeLaunchGenerator(
+          launchScratchRunStaged({
+            body: {
+              projectId,
+              prompt: "should be refused",
+              baseBranch: privateBranch,
+              visibility: "project",
+              runnerId,
+              reasoningEffort: "high",
+              attachments: [],
+            },
+            userId,
+          }),
+        ),
+      ).rejects.toMatchObject({
+        code: expect.stringMatching(/^(PRECONDITION|EXECUTOR_UNAVAILABLE)$/u),
+      });
+    }, 60_000);
 
-      // 7a. Private managed branch submitted directly for project-visible Run is refused
-      if (harness.isRemote) {
-        await expect(
-          consumeLaunchGenerator(
-            launchScratchRunStaged({
-              body: {
-                projectId,
-                prompt: "should be refused",
-                baseBranch: privateBranch,
-                visibility: "project",
-                runnerId,
-                reasoningEffort: "high",
-                attachments: [],
-              },
-              userId,
-            }),
-          ),
-        ).rejects.toMatchObject({
-          code: expect.stringMatching(/^(PRECONDITION|EXECUTOR_UNAVAILABLE)$/u),
-        });
-      }
+    async function countProjectRuns(): Promise<number> {
+      const { db, projectId } = harness;
+      return (await db.select({ id: schema.runs.id }).from(schema.runs)
+        .where(eq(schema.runs.projectId, projectId))).length;
+    }
 
-      // 7b. Revoking project membership rejects admission before any Run is created
-      const countRuns = async () =>
-        (
-          await db
-            .select({ id: schema.runs.id })
-            .from(schema.runs)
-            .where(eq(schema.runs.projectId, projectId))
-        ).length;
-      const beforeRuns = await countRuns();
+    it("rejects admission after membership revocation before creating a Run", async () => {
+      const { db, projectId, userId, runnerId } = harness;
+      const beforeRuns = await countProjectRuns();
 
       await db
         .delete(schema.projectMembers)
@@ -2160,7 +1821,7 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         ).rejects.toMatchObject({
           code: expect.stringMatching(/^(FORBIDDEN|UNAUTHORIZED)$/u),
         });
-        expect(await countRuns()).toBe(beforeRuns);
+        expect(await countProjectRuns()).toBe(beforeRuns);
       } finally {
         await db
           .update(schema.users)
@@ -2171,8 +1832,11 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
           .values({ projectId, userId, role: "admin" })
           .onConflictDoNothing();
       }
+    }, 60_000);
 
-      // 7c. Disabling runner rejects admission before any Run/command effect
+    it("rejects a disabled runner before creating a Run", async () => {
+      const { db, projectId, userId, runnerId } = harness;
+      const beforeRuns = await countProjectRuns();
       await db
         .update(schema.platformAcpRunners)
         .set({ enabled: false })
@@ -2196,15 +1860,17 @@ describe.each<TransportMode>(["L", "D", "W", "H"])(
         ).rejects.toMatchObject({
           code: expect.stringMatching(/^(PRECONDITION|EXECUTOR_UNAVAILABLE)$/u),
         });
-        expect(await countRuns()).toBe(beforeRuns);
+        expect(await countProjectRuns()).toBe(beforeRuns);
       } finally {
         await db
           .update(schema.platformAcpRunners)
           .set({ enabled: true })
           .where(eq(schema.platformAcpRunners.id, runnerId));
       }
+    }, 60_000);
 
-      // 8. Scenario 8: Terminal assignment & capacity release under 1-slot capacity
+    it("releases the assignment and admits a replacement after the only slot drains", async () => {
+      const { db, projectId, userId, runnerId } = harness;
       vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "1");
       const capRuns: string[] = [];
       try {

@@ -953,6 +953,29 @@ it("DB-SID-05 upgrades populated pre-0507 scratch_runs and scratch_attachments c
         ),
       );
 
+      // A newly added column must not slip through either side of the FK cleanup exemption.
+      const { rows: [guard] } = await fixture.pool.query<{ prosrc: string }>(
+        "SELECT prosrc FROM pg_proc WHERE oid='public.guard_scratch_input_delivery_writer()'::regprocedure",
+      );
+      for (const [table, cleared] of [
+        ["scratch_turn_input_captures", ["execution_assignment_id", "assignment_epoch", "workspace_id", "workspace_generation"]],
+        ["scratch_turn_input_items", ["runtime_object_id", "runtime_object_generation"]],
+      ] as const) {
+        const { rows } = await fixture.pool.query<{ column_name: string }>(
+          `SELECT column_name FROM information_schema.columns
+            WHERE table_schema='public' AND table_name=$1 AND column_name <> ALL($2::text[])`,
+          [table, cleared],
+        );
+        const columns = rows.map(({ column_name }) => column_name).sort();
+        expect(columns.length).toBeGreaterThan(0);
+        const branch = guard.prosrc.split(`TG_TABLE_NAME = '${table}'`)[1].split("ELSIF TG_TABLE_NAME")[0];
+        const comparisons = [...branch.matchAll(/ROW\(([^)]+)\)/gu)];
+        expect(comparisons).toHaveLength(2);
+        for (const [index, side] of ["NEW", "OLD"].entries())
+          expect(comparisons[index][1].split(",").map((field) => field.trim()).sort(), table)
+            .toEqual(columns.map((column) => `${side}.${column}`));
+      }
+
       // ON DELETE SET NULL from an un-capable connection MUST succeed and clear paired generation/epoch columns
       const setNullRunId = randomUUID();
       const setNullAssignId = randomUUID();
