@@ -14,16 +14,15 @@ import {
   readProjectStatus,
 } from "@/lib/execution-host/project-operations";
 import { reconcileProjectOperation } from "@/lib/execution-host/project-operation-recovery";
-import {
-  assertInteractiveLaunchOrigin,
-  readInteractiveLaunchPreview,
-} from "@/lib/tasks/launch-http";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import {
   projectBindingRouteAuthority,
   type ProjectBindingRouteContext,
 } from "../../settings/execution-host/v2/authority";
 
 const route = "/api/projects/{slug}/remotes/managed";
+const INTERACTIVE_BODY_MAX_BYTES = 65_536;
 export async function GET(
   request: Request,
   { params }: ProjectBindingRouteContext,
@@ -58,7 +57,7 @@ export async function PATCH(
     const id = await replaceProjectSource(
       db,
       owner,
-      await readInteractiveLaunchPreview(request),
+      await readBoundedJson(request, INTERACTIVE_BODY_MAX_BYTES),
     );
     await reconcileProjectOperation(db, id);
     return privateJson(await readProjectStatus(db, owner, id), 202);
@@ -75,11 +74,11 @@ export async function POST(
     assertInteractiveLaunchOrigin(request);
     const owner = await projectBindingRouteAuthority(params, request);
     const parsed = managedRemoteDecision.safeParse(
-      await readInteractiveLaunchPreview(request),
+      await readBoundedJson(request, INTERACTIVE_BODY_MAX_BYTES),
     );
     if (!parsed.success)
       throw new MaisterError(
-        "PRECONDITION",
+        "CONFIG",
         "Provide a reviewed managed checkout decision",
         { details: { reason: "invalid_project_request" } },
       );

@@ -121,7 +121,9 @@ export function CloneErrorBlock({
 
 export function NewProjectForm({
   remote,
-}: { remote?: RemoteOptions } = {}): ReactElement {
+}: {
+  remote?: RemoteOptions;
+}): ReactElement {
   const t = useTranslations("projects");
   const router = useRouter();
 
@@ -206,6 +208,10 @@ export function NewProjectForm({
   // entered. Host SSH keys / credential helper are the recommended path.
   const urlHasCreds = /:\/\/[^/@\s]+:[^/@\s]+@/.test(repoUrl);
 
+  const showRemoteTab = Boolean(
+    remote && (remote.hosts.length > 0 || Boolean(remote.intent)),
+  );
+
   return (
     <div className="flex flex-col gap-3.5">
       <Tabs
@@ -215,7 +221,9 @@ export function NewProjectForm({
           { key: "clone", label: t("modeClone") },
           { key: "existing", label: t("modeExisting") },
           { key: "new", label: t("modeNew") },
-          ...(remote ? [{ key: "remote", label: t("remote.mode") }] : []),
+          ...(showRemoteTab
+            ? [{ key: "remote", label: t("remote.mode") }]
+            : []),
         ]}
         layout="fill"
         mode="radio"
@@ -223,7 +231,7 @@ export function NewProjectForm({
         onSelect={(key) => setMode(key as Mode)}
       />
 
-      {mode === "remote" && remote ? (
+      {mode === "remote" && showRemoteTab && remote ? (
         <RemoteRegistration {...remote} />
       ) : (
         <form

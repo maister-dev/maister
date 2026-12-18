@@ -47,12 +47,12 @@ export type ReviewPanelDiff = {
 };
 
 export type ReviewPanelConflict = {
-  kind?: "merge" | "rebase";
+  kind?: "merge" | "rebase" | "sync";
   parentRepoPath: string;
   displayParentRepoPath?: string | null;
   targetBranch: string;
   runBranch: string;
-  command: string;
+  command?: string | null;
 };
 
 export type ReviewPanelLabels = {
@@ -426,18 +426,31 @@ export function ReviewPanel({
 
       if (
         data?.code === "CONFLICT" &&
-        (reason === "merge_conflict" || reason === "rebase_conflict")
+        (reason === "merge_conflict" ||
+          reason === "rebase_conflict" ||
+          reason === "sync_conflict")
       ) {
+        const hasLocalRepo = Boolean(parentRepoPath);
+
         setConflictState({
-          kind: reason === "rebase_conflict" ? "rebase" : "merge",
+          kind:
+            reason === "sync_conflict"
+              ? "sync"
+              : reason === "rebase_conflict"
+                ? "rebase"
+                : "merge",
           displayParentRepoPath,
           parentRepoPath: parentRepoPath ?? "",
           targetBranch: body.targetBranch ?? "",
           runBranch,
           command:
-            reason === "rebase_conflict"
-              ? `git rebase ${body.targetBranch}`
-              : `git merge --no-ff ${runBranch}`,
+            reason === "sync_conflict" && !hasLocalRepo
+              ? null
+              : reason === "rebase_conflict" ||
+                  (reason === "sync_conflict" &&
+                    (mode === "rebase_merge" || mode === "ai_rebase_merge"))
+                ? `git rebase ${body.targetBranch ?? ""}`.trim()
+                : `git merge --no-ff ${runBranch}`,
         });
 
         return;
@@ -602,14 +615,17 @@ export function ReviewPanel({
           role="alert"
         >
           <p className="mb-2 font-mono text-[11px] font-bold text-danger">
-            {t(
-              conflictState.kind === "rebase"
-                ? "rebaseConflictTitle"
-                : "conflictTitle",
-            )}
+            {conflictState.kind === "sync"
+              ? tGit("sync_conflict")
+              : t(
+                  conflictState.kind === "rebase"
+                    ? "rebaseConflictTitle"
+                    : "conflictTitle",
+                )}
           </p>
           <dl className="grid gap-1.5 font-mono text-[10.5px] text-ink-2">
-            {conflictState.kind !== "rebase" && conflictState.parentRepoPath ? (
+            {(conflictState.kind ?? "merge") === "merge" &&
+            conflictState.parentRepoPath ? (
               <div className="break-all">
                 <dt className="inline text-mute">{t("conflictRepo")}: </dt>
                 <dd className="inline">
@@ -618,18 +634,22 @@ export function ReviewPanel({
                 </dd>
               </div>
             ) : null}
-            <div className="break-all">
-              <dt className="inline text-mute">{t("conflictTarget")}: </dt>
-              <dd className="inline">{conflictState.targetBranch}</dd>
-            </div>
+            {conflictState.targetBranch ? (
+              <div className="break-all">
+                <dt className="inline text-mute">{t("conflictTarget")}: </dt>
+                <dd className="inline">{conflictState.targetBranch}</dd>
+              </div>
+            ) : null}
             <div className="break-all">
               <dt className="inline text-mute">{t("conflictRunBranch")}: </dt>
               <dd className="inline">{conflictState.runBranch}</dd>
             </div>
-            <div className="break-all">
-              <dt className="inline text-mute">{t("conflictCommand")}: </dt>
-              <dd className="inline font-bold">{conflictState.command}</dd>
-            </div>
+            {conflictState.command ? (
+              <div className="break-all">
+                <dt className="inline text-mute">{t("conflictCommand")}: </dt>
+                <dd className="inline font-bold">{conflictState.command}</dd>
+              </div>
+            ) : null}
           </dl>
           {sync && !syncClaimed && updateHref ? (
             <Link

@@ -6,10 +6,11 @@ import { InvalidRecording, recordingMediaTypeForPath, validateRecording } from "
 import { and, eq } from "drizzle-orm";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
-import { bindArtifactSource } from "@/lib/runs/artifact-source";
-import { requireActiveSession } from "@/lib/authz";
+import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
+import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
-import { artifactInstances } from "@/lib/db/schema";
+import { artifactInstances, runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
   mediaPreviewResponse,
@@ -23,6 +24,65 @@ import {
   getRuntimeObjectForRun,
   readRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
+import { bindArtifactSource } from "@/lib/runs/artifact-source";
+import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
+
+async function authorizeRunForRepresentation(
+  db: ReturnType<typeof getDb>,
+  runId: string,
+  userId: string,
+): Promise<boolean> {
+  const [run] = await db
+    .select({
+      id: runs.id,
+      projectId: runs.projectId,
+      companyId: runs.companyId,
+      localPackageId: runs.localPackageId,
+      createdByUserId: runs.createdByUserId,
+      runKind: runs.runKind,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
+
+  if (!run || run.runKind === "librarian" || run.runKind === "space_librarian")
+    return false;
+
+  if (run.projectId) {
+    if (run.runKind === "scratch") {
+      await authorizeProjectScratchRun(db, runId, userId, "readRepoFiles", {
+        authMode: "session",
+      });
+    } else {
+      await requireProjectAction(run.projectId, "readRepoFiles");
+    }
+    await assertRunKnowledgeDisclosure(db, { kind: "user", userId }, runId);
+
+    return true;
+  }
+
+  if (run.companyId) {
+    await assertCompanyRunReadAccess(db, userId, runId);
+
+    return true;
+  }
+
+  if (run.localPackageId) {
+    try {
+      await assertLocalPackageAssistantActor(run, userId, {
+        requireLock: false,
+      });
+      await assertRunKnowledgeDisclosure(db, { kind: "user", userId }, runId);
+    } catch (error) {
+      if (isMaisterError(error) && error.code === "UNAUTHORIZED") return false;
+      throw error;
+    }
+
+    return true;
+  }
+
+  return false;
+}
 
 export async function GET(
   request: Request,
@@ -32,6 +92,8 @@ export async function GET(
     const { runId, artifactId } = await params;
     const user = await requireActiveSession();
     const db = getDb();
+    if (!(await authorizeRunForRepresentation(db, runId, user.id)))
+      return privateJson({ message: "not found" }, 404);
     const [artifact] = await db
       .select()
       .from(artifactInstances)
@@ -125,6 +187,7 @@ export async function GET(
         "runtime_object_missing",
         "source_access_revoked",
         "resource_unavailable",
+        "run_unavailable",
       ].includes(String(error.details?.reason))
     )
       return privateJson({ message: "not found" }, 404);

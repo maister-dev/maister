@@ -24,6 +24,8 @@ const notFoundReasons = new Set([
   "company_grant_unavailable",
   "stand_target_unavailable",
   "stand_operation_unavailable",
+  "source_not_visible",
+  "project_not_found",
 ]);
 const tooLargeReasons = new Set([
   "knowledge_body_too_large",

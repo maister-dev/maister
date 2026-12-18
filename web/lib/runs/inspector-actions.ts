@@ -58,6 +58,7 @@ export interface InspectorActionPolicyInput {
   hasWorkspace: boolean;
   workspaceRemoved: boolean;
   workspaceArchived: boolean;
+  addressedWorkspace?: boolean;
   recoverable: boolean;
   canPromote: boolean;
   reviewReady: boolean;
@@ -167,6 +168,7 @@ export function deriveInspectorActions(
     hasWorkspace: input.hasWorkspace,
     workspaceRemoved: input.workspaceRemoved,
     workspaceArchived: input.workspaceArchived,
+    addressedWorkspace: input.addressedWorkspace,
     claimOwnerUserId: input.reworkClaimOwnerUserId ?? null,
     viewerUserId: input.viewerUserId ?? null,
   });

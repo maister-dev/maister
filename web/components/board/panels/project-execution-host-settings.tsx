@@ -76,7 +76,9 @@ export function ProjectExecutionHostSettings({
               label={t("defaultPlacement")}
               options={[
                 { value: "inherit", label: t("inherit") },
-                { value: "anyEligible", label: t("automatic") },
+                ...(choices.length > 0 || saved === "anyEligible"
+                  ? [{ value: "anyEligible", label: t("automatic") }]
+                  : []),
                 ...choices,
                 ...(pinned && !choices.some(({ value }) => value === pinned)
                   ? [
@@ -109,7 +111,12 @@ export function ProjectExecutionHostSettings({
               {t("save")}
             </Button>
           </div>
-          {repository ? (
+          {repository &&
+          !(
+            repository.reason === "portable_source_required" &&
+            snapshot.body.bindings.length === 0 &&
+            snapshot.body.directHosts.length === 0
+          ) ? (
             <div className="mt-4" id={sourceId}>
               {repository.reason ? (
                 <p className="text-sm text-mute">

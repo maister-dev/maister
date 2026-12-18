@@ -543,40 +543,44 @@ export function ManagedRemotesControl({
                               >
                                 {t("git.managed.pull")}
                               </Button>
-                              <Button
-                                disabled={busy}
-                                size="sm"
-                                type="button"
-                                variant="secondary"
-                                onClick={() =>
-                                  void runReviewedMutation({
-                                    action: "push",
-                                    remoteId: remote.name,
-                                    snapshot: inspection.snapshot,
-                                    expectedHead: inspection.observed,
-                                  })
-                                }
-                              >
-                                {t("git.push")}
-                              </Button>
-                              <Button
-                                disabled={busy}
-                                size="sm"
-                                type="button"
-                                variant="secondary"
-                                onClick={() =>
-                                  void runReviewedMutation({
-                                    action: "upstream",
-                                    remoteId: remote.name,
-                                    snapshot: inspection.snapshot,
-                                    expectedHead: inspection.observed,
-                                    upstream: inspection.branch,
-                                  })
-                                }
-                              >
-                                {t("git.managed.setUpstream")}
-                              </Button>
                             </>
+                          ) : null}
+                          {isInspected ? (
+                            <Button
+                              disabled={busy}
+                              size="sm"
+                              type="button"
+                              variant="secondary"
+                              onClick={() =>
+                                void runReviewedMutation({
+                                  action: "push",
+                                  remoteId: remote.name,
+                                  snapshot: inspection.snapshot,
+                                  expectedHead: inspection.observed,
+                                })
+                              }
+                            >
+                              {t("git.push")}
+                            </Button>
+                          ) : null}
+                          {isInspected && inspection.observed ? (
+                            <Button
+                              disabled={busy}
+                              size="sm"
+                              type="button"
+                              variant="secondary"
+                              onClick={() =>
+                                void runReviewedMutation({
+                                  action: "upstream",
+                                  remoteId: remote.name,
+                                  snapshot: inspection.snapshot,
+                                  expectedHead: inspection.observed,
+                                  upstream: inspection.branch,
+                                })
+                              }
+                            >
+                              {t("git.managed.setUpstream")}
+                            </Button>
                           ) : null}
                           {remote.name !== "origin" ? (
                             <>

@@ -229,6 +229,7 @@ import {
   buildRunSyncPanelData,
   loadLatestRunSyncAttempt,
 } from "@/lib/runs/sync-panel-data";
+import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { gitPanelHref } from "@/lib/workbench-git/panel-link";
 import {
   deliveryPolicyFromLegacyPromotionMode,
@@ -1220,21 +1221,40 @@ export default async function RunDetailLayout({
     // real target + worktree are known (never for the legacy-relaunch fallback).
     if (
       reviewData &&
-      !detail.addressedCheckout && detail.parentRepoPath !== null &&
       reviewData.promotionMode !== "publish_branch" &&
       !reviewData.legacyNeedsRelaunch &&
       reviewData.targetBranch
     ) {
-      syncPanel = await buildRunSyncPanelData({
-        parentRepoPath: detail.parentRepoPath,
-        branch: detail.branch,
-        targetBranch: reviewData.targetBranch,
-        syncRunnerId: detail.syncRunnerId,
-        inProgress:
-          syncAttempt && !syncAttempt.settled
-            ? { phase: syncAttempt.phase }
-            : null,
-      });
+      const inProgress =
+        syncAttempt && !syncAttempt.settled
+          ? { phase: syncAttempt.phase }
+          : null;
+
+      if (!detail.addressedCheckout && detail.parentRepoPath !== null) {
+        syncPanel = await buildRunSyncPanelData({
+          parentRepoPath: detail.parentRepoPath,
+          branch: detail.branch,
+          targetBranch: reviewData.targetBranch,
+          syncRunnerId: detail.syncRunnerId,
+          inProgress,
+        });
+      } else if (detail.addressedCheckout) {
+        const catalog = await loadAddressedRunnerCatalog(getDb()).catch(
+          () => [],
+        );
+
+        syncPanel = {
+          aheadBehind: null,
+          sync: {
+            runnerOptions: catalog.map((entry) => ({
+              id: entry.id,
+              label: `${entry.adapter} · ${entry.model}`,
+            })),
+            defaultRunnerId: detail.syncRunnerId,
+            inProgress,
+          },
+        };
+      }
     }
   }
 
@@ -1702,6 +1722,9 @@ export default async function RunDetailLayout({
     hasWorkspace: detail.lifecycleFacts.hasWorkspace,
     workspaceRemoved: detail.pruned,
     workspaceArchived: detail.archived,
+    addressedWorkspace: Boolean(
+      detail.addressedCheckout || detail.lifecycleFacts.addressedWorkspace,
+    ),
     recoverable: detail.recoverable,
     canPromote: canAct && showReview,
     reviewReady: reviewReadiness?.readiness === "ready",
