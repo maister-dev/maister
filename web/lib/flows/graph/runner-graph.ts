@@ -47,7 +47,11 @@ import path from "node:path";
 import { and, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import pino from "pino";
 
-import { buildContext, buildCompanyContext } from "../context";
+import {
+  applyFreshAttemptContextFilter,
+  buildContext,
+  buildCompanyContext,
+} from "../context";
 import { hookEnvDefaults, resolveHooksConfig } from "../hooks-config";
 import { bindExecution, releaseKeptSession, runAgentStep } from "../runner-agent";
 import { runCliStep } from "../runner-cli";
@@ -226,6 +230,10 @@ import { restoreInterruptedWorkspace } from "@/lib/runs/interrupt-workspace";
 import { applyNodeRestartCheckpoint } from "@/lib/runs/node-restart-checkpoint";
 import { taskLaunchClarificationsForRun } from "@/lib/tasks/launch-execution-input";
 import { resolveNodeResumeSessionId } from "@/lib/runs/node-resume-session";
+import {
+  evaluateTargetSessionEligibility,
+  resolveRunnerReworkSessionPolicy,
+} from "@/lib/runs/rework-session-eligibility";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { staleSessionBinding } from "@/lib/execution-host/session-binding";
 import {
@@ -446,6 +454,8 @@ type NodeResult = StepResult & {
   acpSessionId?: string;
   decision?: string;
   workspacePolicy?: string;
+  // ADR-247: optional per-rework session policy submitted by the operator.
+  sessionPolicy?: SessionPolicy;
   // M30 (ADR-081): the dispatch requested a resume but fell back to a fresh
   // session (gone/unresumable prior session).
   sessionFallback?: boolean;
@@ -1217,6 +1227,12 @@ export async function runReviewHuman(
         ? policyParsed.data
         : (allowedPolicies[0] ?? "keep");
 
+    const rawSessionPolicy = existing.sessionPolicy;
+    const sessionPolicy: SessionPolicy | undefined =
+      rawSessionPolicy === "resume" || rawSessionPolicy === "new_session"
+        ? rawSessionPolicy
+        : undefined;
+
     return {
       ok: true,
       stdout: "",
@@ -1225,6 +1241,7 @@ export async function runReviewHuman(
       needsInput: false,
       decision,
       workspacePolicy,
+      ...(sessionPolicy ? { sessionPolicy } : {}),
     };
   }
 
@@ -3482,6 +3499,8 @@ export async function runGraph(
   // finished `gate-*` / `*-verify-*` substep session out of the node's dispatch
   // structurally rather than by filtering. An absent handle already degrades
   // observably through `setSessionFallback`; no second fallback is added.
+  let pendingFreshAttemptExcludeNodeId: string | null =
+    restoredFinish?.freshAttemptExcludeNodeId ?? null;
   let pendingSessionPolicy: { nodeId: string; policy: SessionPolicy } | null =
     restoredFinish?.sessionPolicy && restoredFinish.targetNodeId
       ? {
@@ -3798,6 +3817,10 @@ export async function runGraph(
           clarifications: clarificationContext?.clarifications,
           db,
           brain: lastBrain,
+          excludeNodeId:
+            pendingFreshAttemptExcludeNodeId === currentNodeId
+              ? currentNodeId
+              : null,
         }).catch((err) =>
           log2.debug(
             { err: asError(err).message },
@@ -4076,9 +4099,33 @@ export async function runGraph(
               ? await latestAttemptForNode(runId, node.id, db)
               : null;
 
+          if (appendSessionPolicy === "resume" && !isCrashResume) {
+            const eligibility = await evaluateTargetSessionEligibility(db, {
+              runId,
+              targetNodeId: node.id,
+              declaredSessionName,
+              delivery,
+              targetRunner: nodeRunnerSnapshot,
+              targetFallbackAgent: nodeExecutor.agent,
+            });
+            if (!eligibility.eligible && eligibility.reason !== "no_prior_session") {
+              exhaustedSessionFallback = true;
+              appendSessionPolicy = "new_session";
+              log2.warn(
+                {
+                  runId,
+                  targetNodeId: node.id,
+                  reason: eligibility.reason,
+                  sessionFallback: true,
+                },
+                "rework target session lost eligibility at execution time — falling back to new_session",
+              );
+            }
+          }
           if (
             prior?.errorReason === "context_exhausted" &&
-            prior.acpSessionId
+            prior.acpSessionId &&
+            appendSessionPolicy === "resume"
           ) {
             exhaustedSessionFallback = true;
             appendSessionPolicy = "new_session";
@@ -4140,9 +4187,17 @@ export async function runGraph(
             db: tx,
           });
 
+          const hasSharedNamedHandle =
+            !startsFresh &&
+            nodeSessionName === declaredSessionName &&
+            usesNamedSession &&
+            Boolean(nodeSession?.acpSessionId);
+
           if (
             exhaustedSessionFallback ||
-            (appendSessionPolicy === "resume" && !attemptResumeSessionId)
+            (appendSessionPolicy === "resume" &&
+              !attemptResumeSessionId &&
+              !hasSharedNamedHandle)
           )
             await setSessionFallback(row.id, tx);
 
@@ -4519,6 +4574,14 @@ export async function runGraph(
         break;
       }
 
+      const contextAttempts = applyFreshAttemptContextFilter(
+        attempts,
+        pendingFreshAttemptExcludeNodeId === node.id ? node.id : null,
+      );
+      if (pendingFreshAttemptExcludeNodeId === node.id) {
+        pendingFreshAttemptExcludeNodeId = null;
+      }
+
       const context: ExecutionFlowContext = isCompanyFlowRun(loaded)
         ? buildCompanyContext({
             run: loaded.run,
@@ -4533,7 +4596,7 @@ export async function runGraph(
                 loaded.companyContext.input.snapshot.objectiveInput,
             },
             executor: nodeExecutor,
-            nodeAttempts: attempts,
+            nodeAttempts: contextAttempts,
             extraVars: {
               ...declaredCommentsVars,
               ...(pendingInjectedVars ?? {}),
@@ -4548,7 +4611,7 @@ export async function runGraph(
             run: loaded.run,
             // M42 (ADR-114): `{{ executor.* }}` reflects the node's session runner.
             executor: nodeExecutor,
-            nodeAttempts: attempts,
+            nodeAttempts: contextAttempts,
             projectSlug: loaded.projectSlug,
             extraVars: {
               ...declaredCommentsVars,
@@ -8123,7 +8186,12 @@ export async function runGraph(
           const targetAttempt = target
             ? await latestAttemptForNode(runId, target, db)
             : null;
-          const checkpointRef = targetAttempt?.checkpointRef ?? null;
+          const checkpointRef =
+            addressedProject && target
+              ? await verifiedAttemptCheckpoint(db, runId, target)
+                  .then((v) => v.ref)
+                  .catch(() => targetAttempt?.checkpointRef ?? null)
+              : (targetAttempt?.checkpointRef ?? null);
 
           if (!checkpointRef && !addressedProject) {
             requireFlowWorktree(worktreePath);
@@ -8219,9 +8287,13 @@ export async function runGraph(
             }
           }
 
-          // M30 (ADR-081): resolve the rework session policy for the TARGET's
-          // next attempt — rework-transition > target node > flow defaults >
-          // engine default `resume`.
+          // M30 (ADR-081) + ADR-247: resolve the rework session policy for the
+          // TARGET's next attempt, honoring persisted operator override, `rewind`
+          // 3.18.0 default, and `fresh-attempt` forced `new_session`.
+          const effectiveWorkspacePolicy = appliedWorkspacePolicy(
+            chosenPolicy,
+            chosenPolicyDegradedToKeep,
+          );
           if (target) {
             const targetDef = graph.nodes.get(target)?.source.node as
               { session_policy?: SessionPolicy } | undefined;
@@ -8234,15 +8306,58 @@ export async function runGraph(
                 }
               ).defaults?.session_policy,
             });
+            const [latestGateHitl] = (await tx
+              .select({
+                id: hitlRequests.id,
+                sessionPolicy: hitlRequests.sessionPolicy,
+              })
+              .from(hitlRequests)
+              .where(
+                and(
+                  eq(hitlRequests.runId, runId),
+                  eq(hitlRequests.stepId, node.id),
+                  eq(hitlRequests.kind, "human"),
+                ),
+              )
+              .orderBy(desc(hitlRequests.createdAt))
+              .limit(1)) as Array<{
+              id: string;
+              sessionPolicy: SessionPolicy | null;
+            }>;
+            const persistedSessionPolicy =
+              latestGateHitl?.sessionPolicy ?? result.sessionPolicy ?? null;
+            const effective = resolveRunnerReworkSessionPolicy({
+              persistedSessionPolicy,
+              workspacePolicy: effectiveWorkspacePolicy,
+              resolved,
+              engineMin: loaded.manifest.compat?.engine_min ?? null,
+            });
 
-            pendingSessionPolicy = { nodeId: target, policy: resolved.policy };
+            pendingSessionPolicy = { nodeId: target, policy: effective.policy };
+            if (effectiveWorkspacePolicy === "fresh-attempt") {
+              pendingFreshAttemptExcludeNodeId = target;
+              await tx
+                .update(artifactInstances)
+                .set({ validity: "stale" })
+                .where(
+                  and(
+                    eq(artifactInstances.runId, runId),
+                    eq(artifactInstances.nodeId, target),
+                    eq(artifactInstances.validity, "current"),
+                  ),
+                );
+            }
             log2.info(
               {
-                nodeId: target,
-                resolved: resolved.policy,
-                source: resolved.source,
+                runId,
+                hitlRequestId: latestGateHitl?.id ?? null,
+                targetNodeId: target,
+                workspacePolicy: effectiveWorkspacePolicy,
+                sessionPolicy: effective.policy,
+                policySource: effective.source,
+                fullRework: effectiveWorkspacePolicy === "fresh-attempt",
               },
-              "[session-policy] resolved for rework re-entry",
+              "hitl.rework_session_selected",
             );
           }
 
@@ -8393,6 +8508,9 @@ export async function runGraph(
               targetNodeId: target ?? null,
               injectedVars: pendingInjectedVars ?? {},
               sessionPolicy: pendingSessionPolicy?.policy ?? null,
+              ...(pendingFreshAttemptExcludeNodeId
+                ? { freshAttemptExcludeNodeId: pendingFreshAttemptExcludeNodeId }
+                : {}),
               autoRetry: false,
               ...(prConflict ? { prConflict } : {}),
             });

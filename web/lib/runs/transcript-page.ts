@@ -10,6 +10,7 @@ import type { FlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import type { ContextSnapshot } from "./context-snapshot";
 
 import { sql } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
 import { loadTranscriptMemoryForViewer } from "@/lib/brain/injected-memory-read";
@@ -90,6 +91,11 @@ type Metadata = Position & {
   wireBytes: number;
   projectionToolKey?: string | null;
 };
+
+const log = pino({
+  name: "transcript-page",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export const TRANSCRIPT_PAGE_BYTES = 380 * 1024;
 // Preview SQL limits the total extracted text to 1,504 characters. This bound
@@ -172,7 +178,14 @@ export async function readTranscriptPage(
   )
     throw invalid("invalid_query");
   const node = query.node ?? null;
+  const requestedAttemptId = query.attemptId;
   const runScope = query.scope === "run";
+
+  if (
+    requestedAttemptId !== undefined &&
+    (requestedAttemptId.length === 0 || requestedAttemptId.length > 192)
+  )
+    throw invalid("invalid_attempt");
 
   if (
     query.scope !== undefined &&
@@ -194,7 +207,11 @@ export async function readTranscriptPage(
     if (!loaded.compatible) incompatibility = loaded.incompatibility;
     else if (!compileManifest(loaded.manifest).nodes.has(node))
       throw invalid("invalid_node");
-  } else if (access.run.runKind === "flow" && !runScope)
+  } else if (
+    access.run.runKind === "flow" &&
+    !runScope &&
+    requestedAttemptId === undefined
+  )
     throw invalid("node_required");
   const db = getDb();
   const projection = await projectCapturedHead(runId, query.through);
@@ -232,6 +249,17 @@ export async function readTranscriptPage(
       "UNAUTHORIZED",
       "Transcript requires repository read access",
     );
+
+  log.debug(
+    {
+      runId,
+      node,
+      attemptId: page.attemptId,
+      attemptCount: page.attemptId ? 1 : 0,
+      messageCount: messages.length,
+    },
+    "transcript-page read",
+  );
 
   const enriched = { ...page, messages };
   return Buffer.byteLength(JSON.stringify(enriched), "utf8") <= TRANSCRIPT_PAGE_BYTES ? enriched : page;
@@ -314,12 +342,22 @@ async function readWindow(
   },
 ): Promise<TranscriptPage> {
   const { userId, runId, node, query, limit } = input;
-  const attempts = node
-    ? await db.execute<{ id: string }>(
-        sql`SELECT id FROM node_attempts WHERE run_id=${runId} AND node_id=${node} ORDER BY attempt DESC LIMIT 1`,
-      )
-    : null;
-  const attemptId = attempts?.rows[0]?.id ?? null;
+  let attemptId: string | null = null;
+
+  if (query.attemptId !== undefined) {
+    const match = await db.execute<{ id: string }>(
+      sql`SELECT id FROM node_attempts WHERE id=${query.attemptId} AND run_id=${runId} ${node ? sql`AND node_id=${node}` : sql``} LIMIT 1`,
+    );
+
+    if (!match.rows[0]) throw invalid("invalid_attempt");
+    attemptId = match.rows[0].id;
+  } else if (node) {
+    const attempts = await db.execute<{ id: string }>(
+      sql`SELECT id FROM node_attempts WHERE run_id=${runId} AND node_id=${node} ORDER BY attempt DESC LIMIT 1`,
+    );
+
+    attemptId = attempts.rows[0]?.id ?? null;
+  }
   const empty: TranscriptPage = { ...input.empty, attemptId };
   // Decode even empty scopes so a stale attempt can never masquerade as empty history.
   const beforePosition =
@@ -344,7 +382,7 @@ async function readWindow(
 
     return empty;
   }
-  const scope = sql`run_id=${runId} ${node ? sql`AND node_attempt_id=${attemptId}` : sql``}`;
+  const scope = sql`run_id=${runId} ${attemptId !== null ? sql`AND node_attempt_id=${attemptId}` : sql``}`;
   const cursorIds = [
     ...new Set(
       [beforePosition, afterPosition, lowerPosition, upperPosition].flatMap(

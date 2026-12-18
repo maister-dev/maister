@@ -41,6 +41,7 @@ import {
   AttemptFailure,
   type AttemptFailureLabels,
 } from "@/components/runs/attempt-failure";
+import { OutputRepairSummary } from "@/components/runs/output-repair-summary";
 
 export interface FlowRunCenterLabels {
   failure: AttemptFailureLabels;
@@ -262,6 +263,14 @@ function AttemptRows({
               labels={labels.failure}
               status={attempt.status}
             />
+            {attempt.outputRepair ? (
+              <OutputRepairSummary
+                outputRepair={attempt.outputRepair}
+                sessionFallback={attempt.sessionFallback}
+                sessionPolicy={attempt.sessionPolicy}
+                workspacePolicy={attempt.workspacePolicy}
+              />
+            ) : null}
             {attempt.resolvedPrompt ? (
               <AttemptPrompt labels={labels} text={attempt.resolvedPrompt} />
             ) : null}

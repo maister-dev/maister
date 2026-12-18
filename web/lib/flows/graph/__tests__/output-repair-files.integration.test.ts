@@ -16,6 +16,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { closeDb } from "@/lib/db/client";
 import type { Db } from "@/lib/execution-host/db";
+import { asAssignmentId, asCommandId } from "@/lib/execution-host/types";
 import { MaisterError } from "@/lib/errors";
 import { runFlow } from "@/lib/flows/runner";
 import {
@@ -208,10 +209,10 @@ async function attachHostOwnedRun(input: {
   const assignmentEpoch = assignment!.epoch;
 
   const adopted = await fake.transport.adoptWorkspace({
-    command: { id: randomUUID(), kind: "workspace.adopt", issuedAt: new Date().toISOString() },
+    command: { id: asCommandId(randomUUID()), kind: "workspace.adopt", issuedAt: new Date().toISOString() },
     fence: {
       hostKey: fake.identity.hostKey,
-      assignmentId,
+      assignmentId: asAssignmentId(assignmentId),
       assignmentEpoch,
       runId: seeded.runId,
     },

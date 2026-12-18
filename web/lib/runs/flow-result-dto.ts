@@ -279,6 +279,24 @@ function timelineEntry(entry: TimelineEntry): FlowResultTimelineEntryDto {
     decision: entry.decision,
     reworkFromNode: entry.reworkFromNode,
     autoRetry: entry.autoRetry,
+    ...(entry.workspacePolicy !== undefined
+      ? { workspacePolicy: entry.workspacePolicy }
+      : {}),
+    ...(entry.sessionPolicy !== undefined
+      ? { sessionPolicy: entry.sessionPolicy }
+      : {}),
+    ...(entry.sessionFallback !== undefined
+      ? { sessionFallback: entry.sessionFallback }
+      : {}),
+    ...(entry.checkpointRef !== undefined
+      ? { checkpointRef: entry.checkpointRef }
+      : {}),
+    ...(entry.actionPromptOrdinal !== undefined
+      ? { actionPromptOrdinal: entry.actionPromptOrdinal }
+      : {}),
+    ...(entry.outputRepair !== undefined
+      ? { outputRepair: entry.outputRepair }
+      : {}),
     startedAt: entry.startedAt,
     endedAt: entry.endedAt,
     durationMs: entry.durationMs,

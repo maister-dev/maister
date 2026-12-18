@@ -1056,7 +1056,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
 
 ### Phase 5: Human Gate Session Selection, Full Rework, Run UI & Flow Studio (`T22–T26`)
 
-- [ ] **T22 — Build shared target-session eligibility resolver & POST review-feedback-preview projection** (depends on T05)
+- [x] **T22 — Build shared target-session eligibility resolver & POST review-feedback-preview projection** (depends on T05)
   - Requirements: `RWS-01`, `RWS-02`, `RWS-05`, `EDGE-RWS-01`, `EDGE-RWS-02`, `EDGE-RWS-03`, `EDGE-RWS-05`
   - Create `web/lib/runs/rework-session-eligibility.ts` (ownership, first-visit isolation, `host_owned` Gate Chat boundary, `context_exhausted`, `max_output_tokens` hint, `resolveResumeAction`, `allow_session_override` lock, `fresh-attempt` lock, `rewind` default).
   - Extend `POST .../review-feedback-preview` (web & ext, `operationId: previewRunReviewFeedback`, **POST-only**, server-derived locators) and `web/lib/review-comments/feedback-packet.ts`, computing `confirmationFingerprint` via `getWorkspaceReviewFingerprint` + `verifiedAttemptCheckpoint` on `host_owned`.
@@ -1066,7 +1066,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `DEBUG` `hitl.rework_eligibility.resolved` (`runId`, `hitlRequestId`, `targetNodeId`, `eligible`, `reason`, `resolvedPolicy`, `source`, `locked`); `WARN` on missing runner metadata (`LOG_LEVEL`).
   - Estimate: M
 
-- [ ] **T23 — Wire sessionPolicy & full rework (fresh-attempt) across HITL, MCP, Librarian, context & runner** (depends on T04, T22)
+- [x] **T23 — Wire sessionPolicy & full rework (fresh-attempt) across HITL, MCP, Librarian, context & runner** (depends on T04, T22)
   - Requirements: `RWS-01`, `RWS-03`, `RWS-04`, `RWS-05`, `RWS-09`, `EDGE-RWS-01`, `EDGE-RWS-02`, `EDGE-RWS-03`, `EDGE-RWS-04`, `EDGE-RWS-05`, `EDGE-RWS-06`
   - Update `hitl-validate.ts`, `web/lib/services/hitl.ts` (persist `session_policy`, keep `requireNoLiveGateChatTurn`, move `requireReviewPreviewFingerprints` **after** same-payload idempotency check, verify `verifiedAttemptCheckpoint` on `host_owned` destructive policies), web & ext `/respond`, `mcp/src/tools.ts`, and `web/lib/librarian/card-decisions.ts`.
   - Update `runner-graph.ts` & `web/lib/flows/context.ts` (`reduceLedger`): honor `sessionPolicy`, revalidate eligibility at execution time (`sessionFallback: true` + `WARN` on downgrade), apply `< 3.18.0` vs `>= 3.18.0` omitted-`sessionPolicy` rule on `rewind`, and on `fresh-attempt` filter `target`'s prior attempts out of `reduceLedger`, mark prior `current` artifacts `stale`/`superseded`, call `applyGraphWorkspacePolicy("fresh-attempt", ...)` (`workspace.restore` `policy: "fresh-attempt"`), and start `new_session`.
@@ -1076,7 +1076,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `INFO` `hitl.rework_session_selected` (`targetNodeId`, `workspacePolicy`, `sessionPolicy`, `policySource`, `fullRework`); `WARN` on runtime downgrade or `409` stale fingerprint; `DEBUG` on idempotent replay (`LOG_LEVEL`).
   - Estimate: L
 
-- [ ] **T24 — Update Human Gate rework UI (pickers & fingerprint-bound confirmation)** (depends on T23)
+- [x] **T24 — Update Human Gate rework UI (pickers & fingerprint-bound confirmation)** (depends on T23)
   - Requirements: `RWS-06`
   - Replace hardcoded `workspacePolicies[0]` in `run-hitl-response.tsx` (and `hitl-decision-controls.tsx`, `hitl-card.tsx`, `hitl-task-card.tsx`) with workspace picker (`keep`, `rewind-to-node-checkpoint`, `fresh-attempt` "Full rework — discards changes since the last attempt of `<target>`"), conditional session picker, lock/ineligibility badges (`aria-describedby`), stale-context warning, and destructive confirmation bound to `confirmationFingerprint` (re-fetching preview on `409`).
   - Files: `web/components/board/{run-hitl-response,hitl-decision-controls}.tsx`, `web/components/inbox/{hitl-card,hitl-task-card}.tsx`, `web/components/board/__tests__/run-hitl-response.test.ts`.
@@ -1085,7 +1085,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: No console secrets in client components; rely on server `INFO`/`WARN` logs (`T22–T23`) and optional `DEBUG` UI trace on `409` refresh (`LOG_LEVEL`).
   - Estimate: M
 
-- [ ] **T25 — Expose repair progress, history & session metadata in Run UI** (depends on T15, T23)
+- [x] **T25 — Expose repair progress, history & session metadata in Run UI** (depends on T15, T23)
   - Requirements: `RWS-07`
   - Extend `getRunTimeline` (`web/lib/queries/run.ts`) with `workspacePolicy`, `sessionPolicy`, `sessionFallback`, `checkpointRef`, `actionPromptOrdinal`, and `outputRepair` (never `outputRepairSnapshot`). Add optional `attemptId` filter in `web/lib/runs/transcript-page.ts`. Render `Repair 1 of 2` (`aria-live="polite"`), expandable repair history, and transcript badges over existing `RunWorkbenchStreamProvider` (zero polling). Flip `RWS-07` → `Implemented`.
   - Files: `web/lib/queries/run.ts`, `web/lib/runs/transcript-page.ts`, `web/components/runs/{flow-run-center,flow-node-details,attempt-failure,node-transcript-panel,run-transcript-history,terminal-cause-notice}.tsx`, `web/components/runs/__tests__/output-repair-view.dom.test.ts`, `docs/system-analytics/ai-output-repair-traceability.md`.
@@ -1094,7 +1094,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `DEBUG` in `getRunTimeline` & `transcript-page.ts` (`runId`, `attemptCount`, `hasOutputRepair`, `LOG_LEVEL`); zero raw prompt/snapshot payloads.
   - Estimate: M
 
-- [ ] **T26 — Add Flow Studio authoring controls, EN/RU localization & accessibility audit** (depends on T20, T24, T25)
+- [x] **T26 — Add Flow Studio authoring controls, EN/RU localization & accessibility audit** (depends on T20, T24, T25)
   - Requirements: `RWS-08`
   - Extend `node-side-form.tsx`, `flow-metadata-form.tsx`, `web/lib/flows/editor/{node-form,manifest-normalize,validation,yaml-sync}.ts`, and `web/lib/flows/authored-lint.ts` (incl. AI `output.produces` with `path`, `allow_empty`, `required_sections` when `engine_min >= 3.18.0`, `output.repair`, `output.changes`, `session_policy`, `allow_session_override`, `defaults.*`), keeping YAML serialization strictly sparse. Add matching EN/RU keys in `web/messages/{en,ru}.json` and update `web/i18n/client-namespaces.ts`. Flip `RWS-08` → `Implemented`.
   - Files: `web/components/flows/node-form/{node-side-form,flow-metadata-form}.tsx`, `web/lib/flows/editor/{node-form,manifest-normalize,validation,yaml-sync}.ts`, `web/lib/flows/authored-lint.ts`, `web/messages/{en,ru}.json`, `web/i18n/client-namespaces.ts`, `web/lib/flows/editor/__tests__/output-repair-roundtrip.test.ts`, `docs/system-analytics/ai-output-repair-traceability.md`.

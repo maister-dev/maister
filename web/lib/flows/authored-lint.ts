@@ -3,9 +3,21 @@ import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
 import { linter } from "@codemirror/lint";
+import pino from "pino";
 import { parse as parseYaml, YAMLParseError } from "yaml";
 
-import { flowYamlV1Schema } from "@/lib/config.schema";
+import { flowYamlV1Schema, type NodeDef } from "@/lib/config.schema";
+import { verifyOutputRepairAndFreshAttempt } from "@/lib/flows/graph/compile";
+import {
+  firstOutputRepairFeature,
+  manifestSupportsOutputRepair,
+  OUTPUT_REPAIR_ENGINE_MIN,
+} from "@/lib/flows/graph/output-repair";
+
+const log = pino({
+  name: "authored-lint",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export type LintDiagnostic = {
   from: number;
@@ -87,7 +99,62 @@ export function flowYamlDiagnostics(text: string): LintDiagnostic[] {
   const result = flowYamlV1Schema.safeParse(parsed);
 
   if (result.success) {
-    return [];
+    const manifest = result.data;
+    const diagnostics: LintDiagnostic[] = [];
+    const errorCodes: string[] = [];
+    const feature = firstOutputRepairFeature(manifest);
+
+    if (feature && !manifestSupportsOutputRepair(manifest.compat?.engine_min)) {
+      errorCodes.push("output_repair_engine_min");
+      diagnostics.push({
+        from: 0,
+        to: text.length,
+        severity: "error",
+        message: `${feature} requires compat.engine_min >= "${OUTPUT_REPAIR_ENGINE_MIN}"`,
+      });
+    }
+
+    const nodes = (manifest.nodes ?? []) as NodeDef[];
+    const nodesById = new Map<string, NodeDef>(nodes.map((n) => [n.id, n]));
+
+    for (const node of nodes) {
+      try {
+        verifyOutputRepairAndFreshAttempt(
+          node,
+          nodesById,
+          manifest.defaults?.output_repair,
+          manifest.execution?.workspace,
+          manifest.name,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const ruleCode =
+          err &&
+          typeof err === "object" &&
+          "details" in err &&
+          err.details &&
+          typeof (err.details as Record<string, unknown>).ruleCode === "string"
+            ? ((err.details as Record<string, unknown>).ruleCode as string)
+            : "CONFIG";
+
+        errorCodes.push(ruleCode);
+        diagnostics.push({
+          from: 0,
+          to: text.length,
+          severity: "error",
+          message,
+        });
+      }
+    }
+
+    if (diagnostics.length > 0) {
+      log.debug(
+        { diagnosticCount: diagnostics.length, errorCodes },
+        "authored-lint diagnostics emitted",
+      );
+    }
+
+    return diagnostics;
   }
 
   return result.error.issues.map((issue) => {

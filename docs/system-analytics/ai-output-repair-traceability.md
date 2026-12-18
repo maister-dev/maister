@@ -36,18 +36,18 @@
 | EDGE-AOV-04 | [Edge cases](ai-output-verification.md#edge-cases) · J08 J09 (S27) | T18, T21 | IT-EDGE-AOV-04 | Implemented |
 | EDGE-AOV-05 | [Edge cases](ai-output-verification.md#edge-cases) · J04 | T05, T20 | UT-EDGE-AOV-05 | Implemented |
 | EDGE-AOV-06 | [Edge cases](ai-output-verification.md#edge-cases) · J04 | T09, T18 | IT-EDGE-AOV-06 | Implemented |
-| RWS-01 | [Precedence, Override Lock & keep Default](rework-session-selection.md#expectations) · J07 (S17, S18) | T22, T23 | IT-RWS-01 | Planned |
-| RWS-02 | [Eligibility Resolver & POST Preview Fingerprint](rework-session-selection.md#expectations) · J07 | T22 | IT-RWS-02 | Planned |
-| RWS-03 | [sessionPolicy Across Web/Ext/MCP/Librarian](rework-session-selection.md#expectations) · J07 (S18) | T23 | IT-RWS-03 | Planned |
-| RWS-04 | [Full Rework fresh-attempt & Context Isolation](rework-session-selection.md#expectations) · J07 (S19) | T23 | IT-RWS-04 | Planned |
-| RWS-05 | [Rewind Session Defaults & 3.18.0 Compat](rework-session-selection.md#expectations) · J07 (S19) | T22, T23 | IT-RWS-05 | Planned |
+| RWS-01 | [Precedence, Override Lock & keep Default](rework-session-selection.md#expectations) · J07 (S17, S18) | T22, T23 | IT-RWS-01 | Implemented |
+| RWS-02 | [Eligibility Resolver & POST Preview Fingerprint](rework-session-selection.md#expectations) · J07 | T22 | IT-RWS-02 | Implemented |
+| RWS-03 | [sessionPolicy Across Web/Ext/MCP/Librarian](rework-session-selection.md#expectations) · J07 (S18) | T23 | IT-RWS-03 | Implemented |
+| RWS-04 | [Full Rework fresh-attempt & Context Isolation](rework-session-selection.md#expectations) · J07 (S19) | T23 | IT-RWS-04 | Implemented |
+| RWS-05 | [Rewind Session Defaults & 3.18.0 Compat](rework-session-selection.md#expectations) · J07 (S19) | T22, T23 | IT-RWS-05 | Implemented |
 | RWS-06 | [Human Gate Pickers & Confirmation Dialog](rework-session-selection.md#expectations) · J07 J10 (S18, S19) | T24, T27 | UT-RWS-06, E2E-RWS-06 | Planned |
-| RWS-07 | [Run UI Repair Visibility & Zero Polling](rework-session-selection.md#expectations) · J10 | T25 | UT-RWS-07 | Planned |
-| RWS-08 | [Flow Studio Sparse YAML, EN/RU & a11y](rework-session-selection.md#expectations) · J10 | T26 | UT-RWS-08 | Planned |
+| RWS-07 | [Run UI Repair Visibility & Zero Polling](rework-session-selection.md#expectations) · J10 | T25 | UT-RWS-07 | Implemented |
+| RWS-08 | [Flow Studio Sparse YAML, EN/RU & a11y](rework-session-selection.md#expectations) · J10 | T26 | UT-RWS-08 | Implemented |
 | RWS-09 | [49-Flow Plugin Backward Compatibility](rework-session-selection.md#expectations) · J06 (S16) | T05, T23, T27 | IT-RWS-09 | Planned |
-| EDGE-RWS-01 | [Edge cases](rework-session-selection.md#edge-cases) · J07 (S20) | T22, T23 | IT-EDGE-RWS-01 | Planned |
-| EDGE-RWS-02 | [Edge cases](rework-session-selection.md#edge-cases) · J07 (S21, S22) | T22, T23 | IT-EDGE-RWS-02 | Planned |
-| EDGE-RWS-03 | [Edge cases](rework-session-selection.md#edge-cases) · J07 (S19) | T22, T23 | IT-EDGE-RWS-03 | Planned |
-| EDGE-RWS-04 | [Edge cases](rework-session-selection.md#edge-cases) · J07 | T23 | IT-EDGE-RWS-04 | Planned |
-| EDGE-RWS-05 | [Edge cases](rework-session-selection.md#edge-cases) · J07 | T22, T23 | IT-EDGE-RWS-05 | Planned |
-| EDGE-RWS-06 | [Edge cases](rework-session-selection.md#edge-cases) · J07 | T05, T23 | IT-EDGE-RWS-06 | Planned |
+| EDGE-RWS-01 | [Edge cases](rework-session-selection.md#edge-cases) · J07 (S20) | T22, T23 | IT-EDGE-RWS-01 | Implemented |
+| EDGE-RWS-02 | [Edge cases](rework-session-selection.md#edge-cases) · J07 (S21, S22) | T22, T23 | IT-EDGE-RWS-02 | Implemented |
+| EDGE-RWS-03 | [Edge cases](rework-session-selection.md#edge-cases) · J07 (S19) | T22, T23 | IT-EDGE-RWS-03 | Implemented |
+| EDGE-RWS-04 | [Edge cases](rework-session-selection.md#edge-cases) · J07 | T23 | IT-EDGE-RWS-04 | Implemented |
+| EDGE-RWS-05 | [Edge cases](rework-session-selection.md#edge-cases) · J07 | T22, T23 | IT-EDGE-RWS-05 | Implemented |
+| EDGE-RWS-06 | [Edge cases](rework-session-selection.md#edge-cases) · J07 | T05, T23 | IT-EDGE-RWS-06 | Implemented |

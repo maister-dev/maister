@@ -17,6 +17,7 @@ import {
 import { isPublicChangePath } from "../../runtime/workspace-change-preview";
 import { declaredWorkloadArtifacts } from "@/lib/flows/addressed-workload-input";
 import { verifyOutputRepairAndFreshAttempt } from "@/lib/flows/graph/compile";
+import { firstOutputRepairFeature as findFirstOutputRepairFeature } from "@/lib/flows/graph/output-repair";
 import { transitionNodeId } from "@/lib/flows/graph/transition-target";
 import { waitTransitionError } from "@/lib/waits/manifest";
 import { compileWaitPayloadSchema } from "@/lib/waits/payload-schema";
@@ -2035,35 +2036,10 @@ function firstOutputRepairFeature(
   manifest: FlowYamlV1,
   nodes: NodeDef[],
 ): string | null {
-  if (manifest.defaults?.output_repair !== undefined) {
-    return "defaults.output_repair";
-  }
-  for (const n of nodes) {
-    if (n.output?.repair !== undefined) return `node "${n.id}" output.repair`;
-    if (n.output?.changes !== undefined) return `node "${n.id}" output.changes`;
-    if (n.rework?.allow_session_override !== undefined) {
-      return `node "${n.id}" rework.allow_session_override`;
-    }
-    const isAi =
-      n.type === "ai_coding" || n.type === "judge" || n.type === "orchestrator";
-
-    for (const p of n.output?.produces ?? []) {
-      if (p.allow_empty !== undefined) {
-        return `node "${n.id}" produces "${p.id}" allow_empty`;
-      }
-      if (p.required_sections !== undefined) {
-        return `node "${n.id}" produces "${p.id}" required_sections`;
-      }
-      if (p.root !== undefined) {
-        return `node "${n.id}" produces "${p.id}" root`;
-      }
-      if (isAi && p.path !== undefined && p.visual_evidence === undefined) {
-        return `node "${n.id}" produces "${p.id}" path`;
-      }
-    }
-  }
-
-  return null;
+  return findFirstOutputRepairFeature({
+    defaults: manifest.defaults,
+    nodes,
+  });
 }
 
 // Validates artifact-level invariants (rules 1-5, M12). Called only when

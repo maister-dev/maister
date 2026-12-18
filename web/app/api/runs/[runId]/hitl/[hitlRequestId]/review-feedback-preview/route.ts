@@ -71,8 +71,15 @@ function errorResponse(
 
   if (unavailable) return unavailable;
   if (isMaisterError(err)) {
+    const reason =
+      typeof err.details?.reason === "string" ? err.details.reason : undefined;
+
     return NextResponse.json(
-      { code: err.code, message: err.message },
+      {
+        code: err.code,
+        message: err.message,
+        ...(reason ? { details: { reason } } : {}),
+      },
       { status: statusForCode(err.code) },
     );
   }

@@ -51,6 +51,13 @@ import {
   type BudgetRestartPreview,
 } from "@/lib/tasks/launch-budget-restart-contract";
 import { useOptionalFeedback } from "@/components/feedback/feedback-provider";
+import type { SessionPolicy, WorkspacePolicy } from "@/lib/config.schema";
+import type { ReworkTargetPreview } from "@/lib/runs/rework-session-types";
+import {
+  ReworkPolicyPickers,
+  resolveInitialSessionPolicyForPreview,
+  shouldRefreshPreviewOnRespondError,
+} from "@/components/board/rework-policy-pickers";
 import {
   isStaleViewErrorCode,
   resolveHitlErrorMessage,
@@ -72,11 +79,15 @@ type ReviewFeedbackPreview = {
     gateChatMessageCount: number;
     payload: string;
   };
+  reworkTargets?: ReworkTargetPreview[];
+  confirmationFingerprint?: string;
 };
 
 type PendingReviewRework = {
   response: Record<string, unknown>;
   preview: ReviewFeedbackPreview;
+  workspacePolicy: WorkspacePolicy;
+  sessionPolicy: SessionPolicy;
 };
 
 function HitlResponseStatus({
@@ -321,6 +332,9 @@ function LegacyRunHitlResponse({
   const [comments, setComments] = useState("");
   const [pendingReviewRework, setPendingReviewRework] =
     useState<PendingReviewRework | null>(null);
+  const [selectedWorkspacePolicyState, setSelectedWorkspacePolicyState] =
+    useState<{ requestKey: string; policy: WorkspacePolicy } | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [budgetParkMode, setBudgetParkMode] =
     useState<BudgetBreachParkMode>("snapshot");
   const [budgetBranchName, setBudgetBranchName] = useState("");
@@ -417,6 +431,30 @@ function LegacyRunHitlResponse({
             reconciling: !canReplaySubmittedAnswer,
           });
         }
+        const isReviewReworkPayload =
+          typeof payload.reviewSourceFingerprint === "string" &&
+          payload.response !== null &&
+          typeof payload.response === "object" &&
+          !Array.isArray(payload.response);
+
+        if (
+          shouldRefreshPreviewOnRespondError(
+            res.status,
+            data?.details?.reason,
+            data?.code,
+            isReviewReworkPayload,
+          )
+        ) {
+          const { confirmationFingerprint: _drop, ...baseResponse } =
+            payload.response as Record<string, unknown>;
+          void _drop;
+          reportError(data ?? {}, submissionId);
+          void previewReviewRework(baseResponse, {
+            preserveError: true,
+          });
+
+          return;
+        }
         reportError(data ?? {}, submissionId);
 
         return;
@@ -482,10 +520,18 @@ function LegacyRunHitlResponse({
 
   async function previewReviewRework(
     response: Record<string, unknown>,
+    opts: { preserveError?: boolean; explicitSessionPolicy?: SessionPolicy } = {},
   ): Promise<void> {
     setBusyRequestKey(requestKey);
     setResponseSlow(false);
-    setError(null);
+    setPreviewError(null);
+    if (!opts.preserveError) setError(null);
+
+    const requestedWorkspace = (
+      typeof response.workspacePolicy === "string"
+        ? response.workspacePolicy
+        : "keep"
+    ) as WorkspacePolicy;
 
     try {
       const res = await fetch(
@@ -497,30 +543,96 @@ function LegacyRunHitlResponse({
         },
       );
       const body = (await res.json().catch(() => null)) as
-        (ReviewFeedbackPreview & { code?: string }) | null;
+        (ReviewFeedbackPreview & {
+          code?: string;
+          details?: { reason?: string };
+        }) | null;
 
       if (!res.ok || body === null || !("feedback" in body)) {
-        reportError(body ?? {});
+        if (pendingReviewRework) {
+          const msg = resolveHitlErrorMessage({
+            code: body?.code,
+            details: body?.details,
+            surface,
+          });
+          setPreviewError(t(msg.key, msg.values));
+        } else {
+          reportError(body ?? {});
+        }
 
         return;
       }
 
-      setPendingReviewRework({ response, preview: body });
+      const target = body.reworkTargets?.find(
+        (item) => item.targetNodeId === body.feedback.target.nodeId,
+      );
+      const sessionPolicy =
+        opts.explicitSessionPolicy ??
+        resolveInitialSessionPolicyForPreview(target, requestedWorkspace);
+
+      setPendingReviewRework({
+        response,
+        preview: body,
+        workspacePolicy: requestedWorkspace,
+        sessionPolicy,
+      });
     } catch {
-      setError(errorMessage("EXECUTOR_UNAVAILABLE"));
+      if (pendingReviewRework) {
+        setPreviewError(errorMessage("EXECUTOR_UNAVAILABLE"));
+      } else {
+        setError(errorMessage("EXECUTOR_UNAVAILABLE"));
+      }
     } finally {
       setBusyRequestKey((current) => (current === requestKey ? null : current));
     }
   }
 
+  function handlePreviewWorkspaceChange(nextPolicy: WorkspacePolicy): void {
+    if (!pendingReviewRework) return;
+    const target = pendingReviewRework.preview.reworkTargets?.find(
+      (item) =>
+        item.targetNodeId === pendingReviewRework.preview.feedback.target.nodeId,
+    );
+    const nextSession = resolveInitialSessionPolicyForPreview(target, nextPolicy);
+
+    setSelectedWorkspacePolicyState({ requestKey, policy: nextPolicy });
+    void previewReviewRework({
+      ...pendingReviewRework.response,
+      workspacePolicy: nextPolicy,
+      sessionPolicy: nextSession,
+    });
+  }
+
+  function handlePreviewSessionChange(nextSession: SessionPolicy): void {
+    if (!pendingReviewRework) return;
+    void previewReviewRework(
+      {
+        ...pendingReviewRework.response,
+        workspacePolicy: pendingReviewRework.workspacePolicy,
+        sessionPolicy: nextSession,
+      },
+      { explicitSessionPolicy: nextSession },
+    );
+  }
+
   function confirmReviewRework(): void {
     if (pendingReviewRework === null) return;
 
-    const { preview, response } = pendingReviewRework;
+    const { preview, response, workspacePolicy, sessionPolicy } =
+      pendingReviewRework;
+    const payloadResponse: Record<string, unknown> = {
+      ...response,
+      workspacePolicy,
+      sessionPolicy,
+      ...(workspacePolicy !== "keep" && preview.confirmationFingerprint
+        ? { confirmationFingerprint: preview.confirmationFingerprint }
+        : {}),
+    };
 
     setPendingReviewRework(null);
+    setPreviewError(null);
     void post({
-      response,
+      response: payloadResponse,
       reviewSourceFingerprint: preview.reviewSource.fingerprint,
       reviewFeedbackFingerprint: preview.feedback.fingerprint,
     });
@@ -607,10 +719,15 @@ function LegacyRunHitlResponse({
       response.comments = trimmed;
     }
 
-    const policies = reviewSchema?.workspacePolicies ?? [];
+    const policies = (reviewSchema?.workspacePolicies ?? []) as WorkspacePolicy[];
+    const chosenWorkspace: WorkspacePolicy =
+      selectedWorkspacePolicyState?.requestKey === requestKey &&
+      policies.includes(selectedWorkspacePolicyState.policy)
+        ? selectedWorkspacePolicyState.policy
+        : (policies[0] ?? "keep");
 
     if (isReworkDecision(decision)) {
-      response.workspacePolicy = policies[0] ?? "keep";
+      response.workspacePolicy = chosenWorkspace;
     }
 
     if (isReworkDecision(decision)) {
@@ -938,6 +1055,31 @@ function LegacyRunHitlResponse({
       planDecisionPosition={planDecisionPosition}
       reviewCounts={reviewCounts}
       reviewSchema={reviewSchema}
+      reworkControls={
+        reviewSchema && (reviewSchema.workspacePolicies?.length ?? 0) > 1 ? (
+          <ReworkPolicyPickers
+            allowedWorkspacePolicies={
+              reviewSchema.workspacePolicies as WorkspacePolicy[]
+            }
+            disabled={disabled || isStored}
+            sessionPolicy="new_session"
+            showSessionPicker={false}
+            targetNodeId={reviewSchema.reworkTargets?.[0] ?? ""}
+            workspacePolicy={
+              selectedWorkspacePolicyState?.requestKey === requestKey &&
+              (reviewSchema.workspacePolicies as WorkspacePolicy[]).includes(
+                selectedWorkspacePolicyState.policy,
+              )
+                ? selectedWorkspacePolicyState.policy
+                : ((reviewSchema.workspacePolicies?.[0] ??
+                    "keep") as WorkspacePolicy)
+            }
+            onWorkspacePolicyChange={(policy) =>
+              setSelectedWorkspacePolicyState({ requestKey, policy })
+            }
+          />
+        ) : undefined
+      }
       runId={runId}
       schema={schema}
       onBudgetAbandon={handleBudgetAbandon}
@@ -1210,13 +1352,53 @@ function LegacyRunHitlResponse({
             <pre className="max-h-64 overflow-auto rounded-lg border border-line bg-ivory p-3 whitespace-pre-wrap font-mono text-[11px] leading-[1.5] text-ink-2">
               {pendingReviewRework.preview.feedback.payload}
             </pre>
+            {(() => {
+              const target = pendingReviewRework.preview.reworkTargets?.find(
+                (item) =>
+                  item.targetNodeId ===
+                  pendingReviewRework.preview.feedback.target.nodeId,
+              );
+              const allowed =
+                target?.allowedWorkspacePolicies ??
+                ((reviewSchema?.workspacePolicies ?? [
+                  pendingReviewRework.workspacePolicy,
+                ]) as WorkspacePolicy[]);
+
+              return (
+                <ReworkPolicyPickers
+                  allowedWorkspacePolicies={allowed}
+                  disabled={busy}
+                  sessionPolicy={pendingReviewRework.sessionPolicy}
+                  showSessionPicker={Boolean(target)}
+                  targetNodeId={
+                    pendingReviewRework.preview.feedback.target.nodeId
+                  }
+                  targetPreview={target}
+                  workspacePolicy={pendingReviewRework.workspacePolicy}
+                  onSessionPolicyChange={handlePreviewSessionChange}
+                  onWorkspacePolicyChange={handlePreviewWorkspaceChange}
+                />
+              );
+            })()}
+            {previewError ? (
+              <p
+                className="text-xs text-danger"
+                data-testid="review-feedback-preview-error"
+                role="alert"
+              >
+                {previewError}
+              </p>
+            ) : null}
             <div className="flex items-center justify-end gap-2">
               <Button
                 disabled={busy}
                 size="sm"
                 type="button"
                 variant="secondary"
-                onClick={() => setPendingReviewRework(null)}
+                onClick={() => {
+                  setPreviewError(null);
+                  setPendingReviewRework(null);
+                }}
               >
                 {t("reviewPreviewCancel")}
               </Button>
@@ -1225,10 +1407,16 @@ function LegacyRunHitlResponse({
                 disabled={busy}
                 size="sm"
                 type="button"
-                variant="primary"
+                variant={
+                  pendingReviewRework.workspacePolicy !== "keep"
+                    ? "danger-soft"
+                    : "primary"
+                }
                 onClick={confirmReviewRework}
               >
-                {t("reviewPreviewConfirm")}
+                {pendingReviewRework.workspacePolicy !== "keep"
+                  ? t("reviewPreviewConfirmDestructive")
+                  : t("reviewPreviewConfirm")}
               </Button>
             </div>
           </div>

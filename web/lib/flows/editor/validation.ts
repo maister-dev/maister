@@ -5,6 +5,12 @@ import {
   validateGateDraft,
   validateNodeDraft,
 } from "@/lib/flows/editor/node-form";
+import { verifyOutputRepairAndFreshAttempt } from "@/lib/flows/graph/compile";
+import {
+  firstOutputRepairFeature,
+  manifestSupportsOutputRepair,
+  OUTPUT_REPAIR_ENGINE_MIN,
+} from "@/lib/flows/graph/output-repair";
 
 export type EditorIssue = {
   nodeId: string;
@@ -35,7 +41,34 @@ export function validateEditorManifest(
 ): EditorValidationResult {
   const issues: EditorIssue[] = [];
 
+  const feature = firstOutputRepairFeature(manifest);
+
+  if (feature && !manifestSupportsOutputRepair(manifest.compat?.engine_min)) {
+    issues.push({
+      nodeId: manifest.nodes?.[0]?.id ?? "",
+      path: "compat.engine_min",
+      message: `${feature} requires compat.engine_min >= "${OUTPUT_REPAIR_ENGINE_MIN}"`,
+    });
+  }
+
+  const nodesById = new Map((manifest.nodes ?? []).map((n) => [n.id, n]));
+
   for (const node of manifest.nodes ?? []) {
+    try {
+      verifyOutputRepairAndFreshAttempt(
+        node,
+        nodesById,
+        manifest.defaults?.output_repair,
+        manifest.execution?.workspace,
+        manifest.name,
+      );
+    } catch (err) {
+      issues.push({
+        nodeId: node.id,
+        path: "output",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
     const nodeResult = validateNodeDraft(node);
 
     if (!nodeResult.ok) {

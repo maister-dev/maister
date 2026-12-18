@@ -57,11 +57,16 @@ type ReviewSchemaLike = {
   gateAttempt?: number;
 };
 
+import type { SessionPolicy } from "@/lib/config.schema";
+
 export type ResolvedReviewDecision = {
   decision: string;
   // Set only when the decision routes to a rework target.
   workspacePolicy?: string;
   reworkTarget?: string;
+  // ADR-247: optional per-rework session policy and preview confirmation digest.
+  sessionPolicy?: SessionPolicy;
+  confirmationFingerprint?: string;
   // M17 ADR-054: responder self-reported confidence in [0,1].
   confidence?: number;
 };
@@ -254,6 +259,36 @@ export function validateReviewDecision(
     };
   }
 
+  const rawSessionPolicy = response.sessionPolicy;
+  let sessionPolicy: SessionPolicy | undefined;
+
+  if (rawSessionPolicy !== undefined) {
+    if (rawSessionPolicy !== "resume" && rawSessionPolicy !== "new_session") {
+      return {
+        ok: false,
+        message: "sessionPolicy must be one of [resume, new_session]",
+      };
+    }
+    sessionPolicy = rawSessionPolicy;
+  }
+
+  const rawConfirmationFp = response.confirmationFingerprint;
+  let confirmationFingerprint: string | undefined;
+
+  if (rawConfirmationFp !== undefined) {
+    if (
+      typeof rawConfirmationFp !== "string" ||
+      !/^[a-f0-9]{64}$/.test(rawConfirmationFp)
+    ) {
+      return {
+        ok: false,
+        message:
+          "confirmationFingerprint must be a 64-character lowercase hex SHA-256 digest",
+      };
+    }
+    confirmationFingerprint = rawConfirmationFp;
+  }
+
   // Rework decision: a submitted workspacePolicy must be allowed; an omitted
   // policy defaults to the first declared (typically `keep`).
   const policies = s.workspacePolicies ?? [];
@@ -272,6 +307,8 @@ export function validateReviewDecision(
       decision,
       workspacePolicy: submitted,
       reworkTarget: target,
+      ...(sessionPolicy ? { sessionPolicy } : {}),
+      ...(confirmationFingerprint ? { confirmationFingerprint } : {}),
       confidence,
     };
   }
@@ -281,6 +318,8 @@ export function validateReviewDecision(
     decision,
     workspacePolicy: policies[0] ?? "keep",
     reworkTarget: target,
+    ...(sessionPolicy ? { sessionPolicy } : {}),
+    ...(confirmationFingerprint ? { confirmationFingerprint } : {}),
     confidence,
   };
 }
@@ -300,6 +339,10 @@ export function assertReviewDecision(
     decision: result.decision,
     workspacePolicy: result.workspacePolicy,
     reworkTarget: result.reworkTarget,
+    ...(result.sessionPolicy ? { sessionPolicy: result.sessionPolicy } : {}),
+    ...(result.confirmationFingerprint
+      ? { confirmationFingerprint: result.confirmationFingerprint }
+      : {}),
     confidence: result.confidence,
   };
 }

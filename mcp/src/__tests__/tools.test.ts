@@ -1639,6 +1639,74 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     });
   });
 
+  it("IT-RWS-03: hitl_review_preview and hitl_respond forward sessionPolicy and confirmationFingerprint inside response", async () => {
+    const fp = "a".repeat(64);
+    mockOnce(
+      {
+        reviewSourceFingerprint: `sha256:${"1".repeat(64)}`,
+        reviewFeedbackFingerprint: `sha256:${"2".repeat(64)}`,
+        confirmationFingerprint: fp,
+        reworkTargets: [],
+      },
+      200,
+    );
+    await dispatchTool({
+      name: "hitl_review_preview",
+      args: {
+        runId: "run-1",
+        hitlRequestId: "hitl-1",
+        response: {
+          decision: "rework",
+          comments: "Redo",
+          workspacePolicy: "rewind-to-node-checkpoint",
+          sessionPolicy: "new_session",
+        },
+      },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+    expect(parsedBody(lastRequest().init)).toEqual({
+      response: {
+        decision: "rework",
+        comments: "Redo",
+        workspacePolicy: "rewind-to-node-checkpoint",
+        sessionPolicy: "new_session",
+      },
+    });
+
+    fetchSpy.mockClear();
+    mockOnce({ ok: true, runStatus: "NeedsInput", sessionPolicy: "new_session" }, 200);
+    await dispatchTool({
+      name: "hitl_respond",
+      args: {
+        runId: "run-1",
+        hitlRequestId: "hitl-1",
+        response: {
+          decision: "rework",
+          comments: "Redo",
+          workspacePolicy: "rewind-to-node-checkpoint",
+          sessionPolicy: "new_session",
+          confirmationFingerprint: fp,
+        },
+        reviewSourceFingerprint: `sha256:${"1".repeat(64)}`,
+        reviewFeedbackFingerprint: `sha256:${"2".repeat(64)}`,
+      },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+    expect(parsedBody(lastRequest().init)).toEqual({
+      response: {
+        decision: "rework",
+        comments: "Redo",
+        workspacePolicy: "rewind-to-node-checkpoint",
+        sessionPolicy: "new_session",
+        confirmationFingerprint: fp,
+      },
+      reviewSourceFingerprint: `sha256:${"1".repeat(64)}`,
+      reviewFeedbackFingerprint: `sha256:${"2".repeat(64)}`,
+    });
+  });
+
   it("comment_list → GET /api/v1/ext/projects/{slug}/tasks/{taskId}/comments with paging query", async () => {
     mockOnce({ comments: [] }, 200);
 

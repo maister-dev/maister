@@ -51240,6 +51240,9 @@ components:
         - structured_ask_option_unavailable
         - human_hitl_session_only
         - review_workspace_dirty
+        - session_policy_locked
+        - workspace_checkpoint_unknown
+        - stale_review_preview_fingerprint
       description: |
         `agent_session_ended` is deprecated: it has no producer since
         2026-09-26 (a dead session answers 409 `session_ended`) and stays in the

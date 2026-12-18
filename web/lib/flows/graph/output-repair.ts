@@ -9,6 +9,8 @@
  * `node_attempts.output_repair_snapshot` (never projected into client DTOs).
  */
 
+import { semverGte } from "../semver";
+
 export const OUTPUT_REPAIR_ENGINE_MIN = "3.18.0" as const;
 export const OUTPUT_REPAIR_SCHEMA_VERSION = 1 as const;
 export const OUTPUT_REPAIR_DEFAULT_MAX_TURNS = 2 as const;
@@ -134,7 +136,112 @@ export interface NodeAttemptOutputRepair {
   disposition?: string;
 }
 
+export function manifestSupportsOutputRepair(
+  engineMin: string | null | undefined,
+): boolean {
+  return (
+    typeof engineMin === "string" &&
+    semverGte(engineMin, OUTPUT_REPAIR_ENGINE_MIN)
+  );
+}
+
+/**
+ * Returns the first ADR-247 feature declared in a manifest (requiring
+ * `compat.engine_min >= "3.18.0"`), or `null` when none are present.
+ * Shared between `web/lib/config.ts` and client-safe Flow Studio linters.
+ */
+export function firstOutputRepairFeature(manifest: {
+  defaults?: { output_repair?: unknown };
+  nodes?: ReadonlyArray<{
+    id: string;
+    type?: string;
+    output?: {
+      repair?: unknown;
+      changes?: unknown;
+      produces?: ReadonlyArray<{
+        id?: string;
+        allow_empty?: unknown;
+        required_sections?: unknown;
+        root?: unknown;
+        path?: unknown;
+        visual_evidence?: unknown;
+      }>;
+    };
+    rework?: { allow_session_override?: unknown };
+  }>;
+}): string | null {
+  if (manifest.defaults?.output_repair !== undefined) {
+    return "defaults.output_repair";
+  }
+  for (const n of manifest.nodes ?? []) {
+    if (n.output?.repair !== undefined) return `node "${n.id}" output.repair`;
+    if (n.output?.changes !== undefined) return `node "${n.id}" output.changes`;
+    if (n.rework?.allow_session_override !== undefined) {
+      return `node "${n.id}" rework.allow_session_override`;
+    }
+    const isAi =
+      n.type === "ai_coding" || n.type === "judge" || n.type === "orchestrator";
+
+    for (const p of n.output?.produces ?? []) {
+      const pid = p.id ?? "";
+
+      if (p.allow_empty !== undefined) {
+        return `node "${n.id}" produces "${pid}" allow_empty`;
+      }
+      if (p.required_sections !== undefined) {
+        return `node "${n.id}" produces "${pid}" required_sections`;
+      }
+      if (p.root !== undefined) {
+        return `node "${n.id}" produces "${pid}" root`;
+      }
+      if (isAi && p.path !== undefined && p.visual_evidence === undefined) {
+        return `node "${n.id}" produces "${pid}" path`;
+      }
+    }
+  }
+
+  return null;
+}
+
 export type NodeAttemptOutputRepairPublic = NodeAttemptOutputRepair;
+
+/**
+ * Project persisted `node_attempts.output_repair` into the strictly allow-listed
+ * public DTO shape, never forwarding `outputRepairSnapshot` or private fields.
+ */
+export function toPublicOutputRepair(
+  raw: unknown,
+): NodeAttemptOutputRepairPublic | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const value = raw as Record<string, unknown>;
+
+  if (value.schemaVersion !== 1 || typeof value.status !== "string") {
+    return null;
+  }
+  if (
+    typeof value.maxTurns !== "number" ||
+    typeof value.usedTurns !== "number" ||
+    value.originalFailure === null ||
+    typeof value.originalFailure !== "object" ||
+    !Array.isArray(value.rounds)
+  ) {
+    return null;
+  }
+
+  return {
+    schemaVersion: 1,
+    status: value.status as OutputRepairStatus,
+    maxTurns: value.maxTurns,
+    usedTurns: value.usedTurns,
+    originalFailure: value.originalFailure as OutputRepairFailureSummary,
+    rounds: value.rounds as OutputRepairRound[],
+    ...(typeof value.disposition === "string"
+      ? { disposition: value.disposition }
+      : {}),
+  };
+}
 
 export interface OutputRepairWorkspaceBaselineEntry {
   present: boolean;

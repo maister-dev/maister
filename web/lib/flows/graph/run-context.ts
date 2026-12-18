@@ -13,7 +13,11 @@ import { promisify } from "node:util";
 
 import pino from "pino";
 
-import { DEFAULT_OUTPUT_TRUNCATION, reduceLedger } from "../context";
+import {
+  applyFreshAttemptContextFilter,
+  DEFAULT_OUTPUT_TRUNCATION,
+  reduceLedger,
+} from "../context";
 
 import { getGateResultsForRun } from "./gate-store";
 import { getNodeAttemptsForRun } from "./ledger";
@@ -155,6 +159,8 @@ export async function writeRunContext(args: {
   // ADR-122: the already-recalled ambient brain projection (or undefined).
   // buildRunContext receives it as plain data — it never recalls/embeds.
   brain?: BrainAmbientEntry[];
+  // ADR-247: exclude a rework target's prior attempts during `fresh-attempt`.
+  excludeNodeId?: string | null;
 }): Promise<void> {
   const {
     runId,
@@ -166,12 +172,17 @@ export async function writeRunContext(args: {
     brain,
     resultContract,
     knowledgeAccess,
+    excludeNodeId,
   } = args;
 
-  const [nodeAttempts, gateResults] = await Promise.all([
+  const [rawNodeAttempts, gateResults] = await Promise.all([
     getNodeAttemptsForRun(runId, db),
     getGateResultsForRun(runId, db),
   ]);
+  const nodeAttempts = applyFreshAttemptContextFilter(
+    rawNodeAttempts,
+    excludeNodeId,
+  );
 
   const ctx = buildRunContext({
     resultContract,

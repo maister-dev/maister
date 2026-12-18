@@ -4,6 +4,8 @@ import type { RunPeekNode } from "@/lib/runs/peek-types";
 
 import { useTranslations } from "next-intl";
 
+import { OutputRepairSummary } from "@/components/runs/output-repair-summary";
+
 export function FlowNodeDetails({ node }: { node: RunPeekNode }): ReactNode {
   const t = useTranslations("runPeek");
   const statusT = useTranslations("run.nodeStatus");
@@ -26,6 +28,11 @@ export function FlowNodeDetails({ node }: { node: RunPeekNode }): ReactNode {
           <dt>{t("failure")}</dt>
           <dd>{node.failure}</dd>
         </>
+      ) : null}
+      {node.outputRepair ? (
+        <div className="pt-1">
+          <OutputRepairSummary outputRepair={node.outputRepair} />
+        </div>
       ) : null}
     </dl>
   );

@@ -31,6 +31,20 @@ function truncateOutput(s: string | null, cap: number): string {
   return s.slice(0, cap);
 }
 
+/**
+ * ADR-247 (RWS-04): exclude the rework target's prior attempts when executing a
+ * `fresh-attempt` ("Full rework") so its prompt and blackboard see earlier nodes
+ * and `commentsVar` without stale results from its discarded attempts.
+ */
+export function applyFreshAttemptContextFilter(
+  nodeAttempts: NodeAttemptRow[],
+  excludeNodeId: string | null | undefined,
+): NodeAttemptRow[] {
+  if (!excludeNodeId) return nodeAttempts;
+
+  return nodeAttempts.filter((na) => na.nodeId !== excludeNodeId);
+}
+
 export function reduceLedger(
   nodeAttempts: NodeAttemptRow[],
   cap: number,

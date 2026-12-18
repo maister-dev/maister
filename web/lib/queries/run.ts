@@ -107,6 +107,10 @@ import {
 import { resolveNodeRecoverInfo } from "@/lib/flows/graph/current-node-kind";
 import { resolveNodeResumeSessionId } from "@/lib/runs/node-resume-session";
 import {
+  toPublicOutputRepair,
+  type NodeAttemptOutputRepairPublic,
+} from "@/lib/flows/graph/output-repair";
+import {
   HOST_PRESSURED_REASON,
   localHostPressuredSince,
 } from "@/lib/execution-host/host-pressure";
@@ -1652,6 +1656,12 @@ export interface TimelineEntry {
   resolvedPrompt: string | null;
   // M30 (ADR-080): true when this attempt was auto-scheduled by retry_policy.
   autoRetry: boolean;
+  workspacePolicy?: NodeAttempt["workspacePolicy"];
+  sessionPolicy?: NodeAttempt["sessionPolicy"];
+  sessionFallback?: boolean;
+  checkpointRef?: string | null;
+  actionPromptOrdinal?: number;
+  outputRepair?: NodeAttemptOutputRepairPublic | null;
   startedAt: string;
   endedAt: string | null;
   durationMs: number | null;
@@ -1844,6 +1854,12 @@ async function readRunTimeline(runId: string): Promise<RunTimeline> {
       exitCode: nodeAttempts.exitCode,
       decision: nodeAttempts.decision,
       autoRetry: nodeAttempts.autoRetry,
+      workspacePolicy: nodeAttempts.workspacePolicy,
+      sessionPolicy: nodeAttempts.sessionPolicy,
+      sessionFallback: nodeAttempts.sessionFallback,
+      checkpointRef: nodeAttempts.checkpointRef,
+      actionPromptOrdinal: nodeAttempts.actionPromptOrdinal,
+      outputRepair: nodeAttempts.outputRepair,
       reworkFromNode: nodeAttempts.reworkFromNode,
       acpSessionId: nodeAttempts.acpSessionId,
       resolvedPrompt: nodeAttempts.resolvedPrompt,
@@ -1974,6 +1990,12 @@ async function readRunTimeline(runId: string): Promise<RunTimeline> {
     acpSessionId: r.acpSessionId,
     resolvedPrompt: r.resolvedPrompt,
     autoRetry: r.autoRetry ?? false,
+    workspacePolicy: r.workspacePolicy ?? null,
+    sessionPolicy: r.sessionPolicy ?? null,
+    sessionFallback: r.sessionFallback ?? false,
+    checkpointRef: r.checkpointRef ?? null,
+    actionPromptOrdinal: r.actionPromptOrdinal ?? 0,
+    outputRepair: toPublicOutputRepair(r.outputRepair),
     startedAt: r.startedAt.toISOString(),
     endedAt: r.endedAt ? r.endedAt.toISOString() : null,
     durationMs: durationMs({ startedAt: r.startedAt, endedAt: r.endedAt }),
@@ -2012,7 +2034,12 @@ async function readRunTimeline(runId: string): Promise<RunTimeline> {
   }));
 
   log.debug(
-    { runId, assignmentEventCount: events.length },
+    {
+      runId,
+      attemptCount: entries.length,
+      hasOutputRepair: entries.some((entry) => entry.outputRepair != null),
+      assignmentEventCount: events.length,
+    },
     "[FIX:M13] assignment timeline events loaded",
   );
 

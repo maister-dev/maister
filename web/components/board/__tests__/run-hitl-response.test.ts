@@ -22,6 +22,12 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { RunHitlResponse } from "@/components/board/run-hitl-response";
+import {
+  ReworkPolicyPickers,
+  resolveInitialSessionPolicyForPreview,
+  shouldRefreshPreviewOnRespondError,
+} from "@/components/board/rework-policy-pickers";
+import type { ReworkTargetPreview } from "@/lib/runs/rework-session-types";
 
 type ResponseProps = Parameters<typeof RunHitlResponse>[0];
 
@@ -281,5 +287,138 @@ describe("RunHitlResponse — node interrupt wiring (ADR-161)", () => {
 
     expect(html).toContain("hitl-json-response");
     expect(html).not.toContain("nodeInterrupt.restartNode");
+  });
+});
+
+describe("UT-RWS-06 — Human Gate rework workspace and session pickers", () => {
+  const baseTarget: ReworkTargetPreview = {
+    targetNodeId: "implement",
+    allowedWorkspacePolicies: [
+      "keep",
+      "rewind-to-node-checkpoint",
+      "fresh-attempt",
+    ],
+    resolvedSessionPolicy: "resume",
+    policySource: "engine-default",
+    sessionLocked: false,
+    allowSessionOverride: false,
+    defaultSessionPolicyByWorkspace: {
+      keep: "resume",
+      "rewind-to-node-checkpoint": "new_session",
+      "fresh-attempt": "new_session",
+    },
+    eligibility: { eligible: true, reason: "ok", sourceNodeId: "implement" },
+    hasVerifiedCheckpoint: true,
+  };
+
+  it("UT-RWS-06 resolves defaults per workspace policy and renders workspace picker only when multiple policies exist", () => {
+    expect(resolveInitialSessionPolicyForPreview(baseTarget, "keep")).toBe(
+      "resume",
+    );
+    expect(
+      resolveInitialSessionPolicyForPreview(
+        baseTarget,
+        "rewind-to-node-checkpoint",
+      ),
+    ).toBe("new_session");
+    expect(
+      resolveInitialSessionPolicyForPreview(baseTarget, "fresh-attempt"),
+    ).toBe("new_session");
+
+    const singlePolicyHtml = render();
+    expect(singlePolicyHtml).not.toContain("rework-policy-pickers");
+
+    const multiPolicyHtml = render({
+      schema: {
+        ...REVIEW_SCHEMA,
+        workspacePolicies: [
+          "keep",
+          "rewind-to-node-checkpoint",
+          "fresh-attempt",
+        ],
+      },
+    });
+    expect(multiPolicyHtml).toContain("rework-workspace-policy-keep");
+    expect(multiPolicyHtml).toContain(
+      "rework-workspace-policy-rewind-to-node-checkpoint",
+    );
+    expect(multiPolicyHtml).toContain("rework-workspace-policy-fresh-attempt");
+    expect(multiPolicyHtml).toContain("run.reworkWorkspaceFreshAttempt");
+  });
+
+  it("UT-RWS-06 renders locked new_session, ineligible badge with aria-describedby, stale-context warning, and 409 refresh guard", () => {
+    const lockedHtml = renderToStaticMarkup(
+      createElement(ReworkPolicyPickers, {
+        targetNodeId: "implement",
+        allowedWorkspacePolicies: ["keep", "fresh-attempt"],
+        workspacePolicy: "fresh-attempt",
+        sessionPolicy: "new_session",
+        targetPreview: baseTarget,
+        onWorkspacePolicyChange: () => {},
+        onSessionPolicyChange: () => {},
+      }),
+    );
+    expect(lockedHtml).toContain('data-testid="rework-session-badge"');
+    expect(lockedHtml).toContain("run.reworkSessionLockedFreshAttempt");
+    expect(lockedHtml).toContain("aria-describedby=");
+    expect(lockedHtml).toMatch(/rework-session-policy-resume[^>]*disabled=""/);
+
+    const ineligibleHtml = renderToStaticMarkup(
+      createElement(ReworkPolicyPickers, {
+        targetNodeId: "implement",
+        allowedWorkspacePolicies: ["keep"],
+        workspacePolicy: "keep",
+        sessionPolicy: "new_session",
+        targetPreview: {
+          ...baseTarget,
+          eligibility: { eligible: false, reason: "context_exhausted" },
+        },
+        onWorkspacePolicyChange: () => {},
+        onSessionPolicyChange: () => {},
+      }),
+    );
+    expect(ineligibleHtml).toContain("run.reworkEligibilityContextExhausted");
+    expect(ineligibleHtml).toMatch(
+      /rework-session-policy-resume[^>]*disabled=""/,
+    );
+
+    const staleHtml = renderToStaticMarkup(
+      createElement(ReworkPolicyPickers, {
+        targetNodeId: "implement",
+        allowedWorkspacePolicies: ["keep", "rewind-to-node-checkpoint"],
+        workspacePolicy: "rewind-to-node-checkpoint",
+        sessionPolicy: "resume",
+        targetPreview: baseTarget,
+        onWorkspacePolicyChange: () => {},
+        onSessionPolicyChange: () => {},
+      }),
+    );
+    expect(staleHtml).toContain('data-testid="rework-stale-context-warning"');
+    expect(staleHtml).toContain("run.reworkStaleContextWarning");
+
+    expect(
+      shouldRefreshPreviewOnRespondError(
+        409,
+        "stale_review_preview_fingerprint",
+        "CONFLICT",
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      shouldRefreshPreviewOnRespondError(
+        409,
+        "session_policy_locked",
+        "CONFLICT",
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldRefreshPreviewOnRespondError(
+        409,
+        "stale_review_preview_fingerprint",
+        "CONFLICT",
+        false,
+      ),
+    ).toBe(false);
   });
 });

@@ -41,6 +41,8 @@ import { StringListField } from "@/components/flows/node-form/string-list-field"
 import { WaitFields } from "@/components/flows/node-form/wait-fields";
 import { FIELD_LABEL_CLASS, fieldRecipe } from "@/components/ui/primitives";
 import { blankDecide } from "@/lib/flows/editor/node-form";
+import { compactSparseOutput } from "@/lib/flows/editor/manifest-normalize";
+import { manifestSupportsOutputRepair } from "@/lib/flows/graph/output-repair";
 import {
   resolveFreeTextSourceKind,
   sourcePatchFromSelection,
@@ -111,6 +113,23 @@ export type NodeSideFormLabels = {
   reworkWorkspacePolicies: string;
   reworkMaxLoops: string;
   reworkCommentsVar: string;
+  reworkSessionPolicy?: string;
+  reworkAllowSessionOverride?: string;
+  nodeSessionPolicy?: string;
+  outputRepair?: string;
+  outputRepairMode?: string;
+  outputRepairMaxTurns?: string;
+  outputRepairOnSessionUnavailable?: string;
+  outputRepairOnExhaustion?: string;
+  outputChangesRequired?: string;
+  outputProduces?: string;
+  outputProducesAdd?: string;
+  outputProducesRemove?: string;
+  outputProducesId?: string;
+  outputProducesKind?: string;
+  outputProducesPath?: string;
+  outputProducesAllowEmpty?: string;
+  outputProducesRequiredSections?: string;
   transitionOutcome: string;
   transitionTarget: string;
   addTransition: string;
@@ -370,6 +389,7 @@ export function NodeSideForm({
   labels,
   participantSources = [],
   sessionNames = [],
+  engineMin,
   schemaFiles,
   promptCatalog,
   promptAdapter,
@@ -390,6 +410,8 @@ export function NodeSideForm({
   // the runner-bearing node's session selector. Empty → only the implicit
   // `default` (the empty option) is offered.
   sessionNames?: string[];
+  // ADR-247: pinned compat.engine_min for gating 3.18.0 authoring controls.
+  engineMin?: string;
   schemaFiles?: SchemaRefFile[];
   // The `/`-autosuggest capability catalog for the action.prompt composer
   // (editor mount). Absent → the read-only viewer degrades to a plain textarea.
@@ -523,13 +545,73 @@ export function NodeSideForm({
   };
   const setAction = (key: string, value: unknown): void =>
     emit({ ...n, action: { ...action, [key]: value } });
-  const setRework = (patch: Rec): void =>
-    emit({ ...n, rework: { ...rework, ...patch } });
+  const setRework = (patch: Rec): void => {
+    const next: Rec = { ...rework, ...patch };
+
+    for (const key of Object.keys(next)) {
+      if (next[key] === undefined) delete next[key];
+    }
+    if (Object.keys(next).length === 0) {
+      const rest = { ...n };
+
+      delete rest.rework;
+      emit(rest);
+
+      return;
+    }
+    emit({ ...n, rework: next });
+  };
+  const setOutput = (nextOutput: Rec | undefined): void => {
+    const compacted = compactSparseOutput(nextOutput);
+
+    if (!compacted) {
+      const rest = { ...n };
+
+      delete rest.output;
+      emit(rest);
+
+      return;
+    }
+    emit({ ...n, output: compacted });
+  };
   const setResult = (patch: Rec): void =>
-    emit({
-      ...n,
-      output: { ...asRec(n.output), result: { ...result, ...patch } },
+    setOutput({ ...asRec(n.output), result: { ...result, ...patch } });
+  const isAiOutputType =
+    type === "ai_coding" || type === "judge" || type === "orchestrator";
+  const supportsRepair318 = manifestSupportsOutputRepair(engineMin);
+  const repair = asRec(asRec(n.output).repair);
+  const changes = asRec(asRec(n.output).changes);
+  const produces = Array.isArray(asRec(n.output).produces)
+    ? (asRec(n.output).produces as Rec[])
+    : [];
+  const setRepair = (patch: Rec): void =>
+    setOutput({ ...asRec(n.output), repair: { ...repair, ...patch } });
+  const setChangesRequired = (required: boolean): void =>
+    setOutput({
+      ...asRec(n.output),
+      changes: required ? { ...changes, required: true } : undefined,
     });
+  const setProducesAt = (index: number, patch: Rec): void => {
+    const next = produces.map((item, i) => {
+      if (i !== index) return item;
+      const merged: Rec = { ...item, ...patch };
+
+      for (const k of Object.keys(merged)) {
+        if (merged[k] === undefined || merged[k] === "") delete merged[k];
+      }
+      if (merged.allow_empty === true) delete merged.allow_empty;
+      if (
+        Array.isArray(merged.required_sections) &&
+        merged.required_sections.length === 0
+      ) {
+        delete merged.required_sections;
+      }
+
+      return merged;
+    });
+
+    setOutput({ ...asRec(n.output), produces: next });
+  };
   const setGate = (index: number, next: GateDraft): void => {
     const nextGates = gates.map((g, i) => (i === index ? next : g));
 
@@ -1584,6 +1666,47 @@ export function NodeSideForm({
           value={str(rework.commentsVar)}
           onChange={(v) => setRework({ commentsVar: v || undefined })}
         />
+        <NodeTargetField
+          label={labels.reworkSessionPolicy ?? "Rework session policy"}
+          options={["resume", "new_session"]}
+          readOnly={readOnly}
+          testid="node-rework-session-policy"
+          value={str(rework.session_policy)}
+          onChange={(v) => setRework({ session_policy: v || undefined })}
+        />
+        {supportsRepair318 || rework.allow_session_override === true ? (
+          <CheckboxField
+            disabled={readOnly}
+            isSelected={rework.allow_session_override === true}
+            testId="node-rework-allow-session-override"
+            onChange={(checked) =>
+              setRework({
+                allow_session_override: checked ? true : undefined,
+              })
+            }
+          >
+            {labels.reworkAllowSessionOverride ?? "Allow reviewer session override"}
+          </CheckboxField>
+        ) : null}
+        {isAiOutputType ? (
+          <NodeTargetField
+            label={labels.nodeSessionPolicy ?? "Node session policy"}
+            options={["resume", "new_session"]}
+            readOnly={readOnly}
+            testid="node-session-policy"
+            value={str(n.session_policy)}
+            onChange={(v) => {
+              if (!v) {
+                const rest = { ...n };
+
+                delete rest.session_policy;
+                emit(rest);
+              } else {
+                emit({ ...n, session_policy: v });
+              }
+            }}
+          />
+        ) : null}
       </section>
 
       <section className="grid gap-2">
@@ -1607,6 +1730,189 @@ export function NodeSideForm({
         >
           {labels.outputRequired}
         </CheckboxField>
+        {isAiOutputType &&
+        (supportsRepair318 ||
+          n.output !== undefined &&
+            (asRec(n.output).repair !== undefined ||
+              asRec(n.output).changes !== undefined ||
+              produces.length > 0)) ? (
+          <div className="mt-1 grid gap-2 border-t border-line pt-2">
+            <h4 className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-ink-2">
+              {labels.outputRepair ?? "Output repair (3.18+)"}
+            </h4>
+            <NodeTargetField
+              label={labels.outputRepairMode ?? "Repair mode"}
+              options={["enabled", "disabled"]}
+              readOnly={readOnly}
+              testid="node-output-repair-enabled"
+              value={
+                repair.enabled === true
+                  ? "enabled"
+                  : repair.enabled === false
+                    ? "disabled"
+                    : ""
+              }
+              onChange={(v) =>
+                setRepair({
+                  enabled:
+                    v === "enabled" ? true : v === "disabled" ? false : undefined,
+                })
+              }
+            />
+            {repair.enabled !== false ? (
+              <div className="grid gap-2">
+                <TextField
+                  label={labels.outputRepairMaxTurns ?? "Max repair turns (1–5)"}
+                  readOnly={readOnly}
+                  size="sm"
+                  testId="node-output-repair-max-turns"
+                  type="number"
+                  value={str(repair.max_turns)}
+                  onChange={(v) =>
+                    setRepair({
+                      max_turns: v === "" ? undefined : Number(v),
+                    })
+                  }
+                />
+                <NodeTargetField
+                  label={
+                    labels.outputRepairOnSessionUnavailable ??
+                    "On session unavailable"
+                  }
+                  options={["fail", "new_session"]}
+                  readOnly={readOnly}
+                  testid="node-output-repair-on-session-unavailable"
+                  value={str(repair.on_session_unavailable)}
+                  onChange={(v) =>
+                    setRepair({ on_session_unavailable: v || undefined })
+                  }
+                />
+                <NodeTargetField
+                  label={labels.outputRepairOnExhaustion ?? "On exhaustion"}
+                  options={["fail", "on_mismatch"]}
+                  readOnly={readOnly}
+                  testid="node-output-repair-on-exhaustion"
+                  value={str(repair.on_exhaustion)}
+                  onChange={(v) => setRepair({ on_exhaustion: v || undefined })}
+                />
+              </div>
+            ) : null}
+            <CheckboxField
+              disabled={readOnly}
+              isSelected={changes.required === true}
+              testId="node-output-changes-required"
+              onChange={setChangesRequired}
+            >
+              {labels.outputChangesRequired ?? "Require repository changes"}
+            </CheckboxField>
+
+            {supportsRepair318 ? (
+              <div className="grid gap-2 border-t border-line pt-2" data-testid="node-output-produces">
+                <div className="flex items-center justify-between gap-2">
+                  <span className={FIELD_LABEL_CLASS}>
+                    {labels.outputProduces ?? "Declared file outputs"}
+                  </span>
+                  {!readOnly ? (
+                    <Button
+                      data-testid="node-output-produces-add"
+                      size="sm"
+                      type="button"
+                      variant="secondary"
+                      onClick={() =>
+                        setOutput({
+                          ...asRec(n.output),
+                          produces: [
+                            ...produces,
+                            {
+                              id: `file_${produces.length + 1}`,
+                              kind: "generic_file",
+                              path: "",
+                            },
+                          ],
+                        })
+                      }
+                    >
+                      {labels.outputProducesAdd ?? "Add file"}
+                    </Button>
+                  ) : null}
+                </div>
+                {produces.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="grid gap-1.5 rounded border border-line bg-ivory p-2"
+                    data-testid={`node-output-produce-${idx}`}
+                  >
+                    <TextField
+                      label={labels.outputProducesId ?? "Artifact ID"}
+                      readOnly={readOnly}
+                      size="sm"
+                      testId={`node-output-produce-${idx}-id`}
+                      value={str(item.id)}
+                      onChange={(v) => setProducesAt(idx, { id: v })}
+                    />
+                    <TextField
+                      label={labels.outputProducesKind ?? "Kind"}
+                      readOnly={readOnly}
+                      size="sm"
+                      testId={`node-output-produce-${idx}-kind`}
+                      value={str(item.kind)}
+                      onChange={(v) => setProducesAt(idx, { kind: v })}
+                    />
+                    <TextField
+                      label={labels.outputProducesPath ?? "Logical path"}
+                      readOnly={readOnly}
+                      size="sm"
+                      testId={`node-output-produce-${idx}-path`}
+                      value={str(item.path)}
+                      onChange={(v) => setProducesAt(idx, { path: v })}
+                    />
+                    <CheckboxField
+                      disabled={readOnly}
+                      isSelected={item.allow_empty !== false}
+                      testId={`node-output-produce-${idx}-allow-empty`}
+                      onChange={(checked) =>
+                        setProducesAt(idx, {
+                          allow_empty: checked ? undefined : false,
+                        })
+                      }
+                    >
+                      {labels.outputProducesAllowEmpty ?? "Allow empty file"}
+                    </CheckboxField>
+                    <StringListField
+                      label={
+                        labels.outputProducesRequiredSections ??
+                        "Required Markdown sections"
+                      }
+                      labels={labels.stringList}
+                      readOnly={readOnly}
+                      testid={`node-output-produce-${idx}-required-sections`}
+                      values={strList(item.required_sections)}
+                      onChange={(next) =>
+                        setProducesAt(idx, { required_sections: next })
+                      }
+                    />
+                    {!readOnly ? (
+                      <Button
+                        data-testid={`node-output-produce-${idx}-remove`}
+                        size="sm"
+                        type="button"
+                        variant="secondary"
+                        onClick={() =>
+                          setOutput({
+                            ...asRec(n.output),
+                            produces: produces.filter((_, j) => j !== idx),
+                          })
+                        }
+                      >
+                        {labels.outputProducesRemove ?? "Remove file"}
+                      </Button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       {onPresentationChange ? (

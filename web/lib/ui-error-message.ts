@@ -39,6 +39,9 @@ const REASON_CODES: Record<HitlRespondReason, string> = {
   structured_ask_option_unavailable: "NEEDS_INPUT",
   human_hitl_session_only: "UNAUTHORIZED",
   review_workspace_dirty: "PRECONDITION",
+  session_policy_locked: "CONFLICT",
+  workspace_checkpoint_unknown: "PRECONDITION",
+  stale_review_preview_fingerprint: "CONFLICT",
 };
 
 export function resolveHitlErrorMessage(input: {

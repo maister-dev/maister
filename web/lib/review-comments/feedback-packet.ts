@@ -25,6 +25,12 @@ import {
   readReviewSource,
   type ReviewSource,
 } from "@/lib/runs/review-source";
+import {
+  computeConfirmationFingerprint,
+  resolveReworkTargetsForHitl,
+  type ReworkTargetPreview,
+} from "@/lib/runs/rework-session-eligibility";
+import type { WorkspacePolicy } from "@/lib/config.schema";
 import { resolveBaseRef } from "@/lib/worktree";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -61,6 +67,8 @@ export interface ReviewFeedbackPacket {
 export interface ReviewFeedbackPreview {
   reviewSource: Pick<ReviewSource, "scope" | "baseCommit" | "fingerprint">;
   feedback: ReviewFeedbackPacket;
+  reworkTargets?: ReworkTargetPreview[];
+  confirmationFingerprint?: string;
 }
 
 type ReviewGateRow = {
@@ -349,8 +357,56 @@ export async function buildReviewFeedbackPreview(input: {
   hitlRequestId: string;
   response: unknown;
 }): Promise<ReviewFeedbackPreview> {
+  const gate = await loadReviewGate(input.db, input.runId, input.hitlRequestId);
+  const resolved = assertReviewDecision(input.response, gate.schema);
+  const selectedWorkspacePolicy = (resolved.workspacePolicy ?? "keep") as WorkspacePolicy;
   const reviewSource = await readCurrentReviewSource(input.db, input.runId);
   const feedback = await buildReviewFeedbackPacket(input);
+  const { reworkTargets, checkpointsByTarget, isHostOwned } =
+    await resolveReworkTargetsForHitl(input.db, {
+      runId: input.runId,
+      hitlRequestId: input.hitlRequestId,
+      gateStepId: gate.stepId,
+      gateSchema: gate.schema,
+      selectedWorkspacePolicy,
+    });
+  const selectedTarget = reworkTargets.find(
+    (t) => t.targetNodeId === feedback.target.nodeId,
+  );
+
+  if (
+    isHostOwned &&
+    selectedWorkspacePolicy !== "keep" &&
+    selectedTarget &&
+    !selectedTarget.hasVerifiedCheckpoint
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "The last executable attempt has no verified checkpoint",
+      {
+        details: {
+          reason: "workspace_checkpoint_unknown",
+          runId: input.runId,
+          nodeId: selectedTarget.targetNodeId,
+        },
+      },
+    );
+  }
+
+  const confirmationFingerprint = selectedTarget
+    ? computeConfirmationFingerprint({
+        reviewSourceFingerprint: reviewSource.fingerprint,
+        verifiedCheckpointRef:
+          checkpointsByTarget.get(selectedTarget.targetNodeId) ?? null,
+        targetNodeId: selectedTarget.targetNodeId,
+        workspacePolicy: selectedWorkspacePolicy,
+        sessionPolicy:
+          resolved.sessionPolicy ??
+          selectedTarget.defaultSessionPolicyByWorkspace[selectedWorkspacePolicy] ??
+          "new_session",
+        eligibilityReason: selectedTarget.eligibility.reason,
+      })
+    : undefined;
 
   return {
     reviewSource: {
@@ -359,6 +415,8 @@ export async function buildReviewFeedbackPreview(input: {
       fingerprint: reviewSource.fingerprint,
     },
     feedback,
+    ...(reworkTargets.length > 0 ? { reworkTargets } : {}),
+    ...(confirmationFingerprint ? { confirmationFingerprint } : {}),
   };
 }
 
