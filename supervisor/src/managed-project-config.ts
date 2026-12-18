@@ -10,6 +10,7 @@ import pino from "pino";
 import { canonicalCommandJson } from "../../runtime/command-json";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
+  cleanupStagedProjectResult,
   gitPolicy,
   stageProjectResult,
   verifyEffectiveSource,
@@ -128,10 +129,12 @@ async function publishConfig(
   if (head !== claim.expectedHead && (!replay || head !== next.commit)) stale();
   const currentTree = await git(["write-tree"]);
   if (currentTree !== next.tree) {
+    const timeout = () =>
+      Math.min(30_000, Math.max(1, Date.parse(claim.deadline) - Date.now()));
     if (
       head !== claim.expectedHead ||
       currentTree !== (await git(["rev-parse", head + "^{tree}"])) ||
-      claim.indexDigest !== (await managedIndexDigest(path)) ||
+      claim.indexDigest !== (await managedIndexDigest(path, timeout())) ||
       (await fileIdentity(path, git)) !== previous ||
       (await git([
         "status",
@@ -144,7 +147,7 @@ async function publishConfig(
     if (
       (await git(["symbolic-ref", "HEAD"])) !== branch ||
       (await git(["rev-parse", "HEAD"])) !== claim.expectedHead ||
-      claim.indexDigest !== (await managedIndexDigest(path))
+      claim.indexDigest !== (await managedIndexDigest(path, timeout()))
     )
       stale();
     // A two-tree update refuses unrelated changes and leaves other paths alone.
@@ -179,7 +182,10 @@ async function publishConfig(
     base: claim.expectedHead,
     configRevision: claim.configRevision,
     projectionDigest: claim.projection.sha256,
-    indexDigest: await managedIndexDigest(path),
+    indexDigest: await managedIndexDigest(
+      path,
+      Math.min(30_000, Math.max(1, Date.parse(claim.deadline) - Date.now())),
+    ),
   };
 }
 
@@ -234,95 +240,110 @@ export async function applyManagedConfig(
       .toString("utf8")
       .trim();
   };
-  return withSqliteFileLock(join(locks, basename(dirname(path))), async () => {
-    const pending = receipts.lookup(claim);
-    if (
-      pending &&
-      pending.phase !== "accepted" &&
-      pending.phase !== "indeterminate"
-    )
-      return pending;
-    try {
+  return withSqliteFileLock(
+    join(locks, basename(dirname(path))),
+    async () => {
+      const pending = receipts.lookup(claim);
       if (
-        !(await realDirectory(path)) ||
-        !(await realDirectory(join(path, ".git"))) ||
-        !(await verifyEffectiveSource(path, locator))
+        pending &&
+        pending.phase !== "accepted" &&
+        pending.phase !== "indeterminate"
       )
-        stale();
-      if ("projection" in claim) {
-        const attributes = await git([
-          "check-attr",
-          "-z",
-          "filter",
-          "working-tree-encoding",
-          "ident",
-          "eol",
-          "--",
-          filename,
-        ]);
-        const values = attributes.split("\0").filter((_, i) => i % 3 === 2);
+        return pending;
+      try {
         if (
-          values.length !== 4 ||
-          values.some((value) => value !== "unspecified" && value !== "unset")
+          !(await realDirectory(path)) ||
+          !(await realDirectory(join(path, ".git"))) ||
+          !(await verifyEffectiveSource(path, locator))
         )
           stale();
-      }
-      const snapshot = await checkoutSnapshot(path, git, locator, branch);
-      let result;
-      if ("projection" in claim) {
-        result = await publishConfig(
+        if ("projection" in claim) {
+          const attributes = await git([
+            "check-attr",
+            "-z",
+            "filter",
+            "working-tree-encoding",
+            "ident",
+            "eol",
+            "--",
+            filename,
+          ]);
+          const values = attributes.split("\0").filter((_, i) => i % 3 === 2);
+          if (
+            values.length !== 4 ||
+            values.some((value) => value !== "unspecified" && value !== "unset")
+          )
+            stale();
+        }
+        const snapshot = await checkoutSnapshot(
           path,
-          root,
-          branch,
-          claim,
-          git,
-          admission.kind === "replay",
-        );
-      } else {
-        if (snapshot.head !== claim.commit || !snapshot.clean) stale();
-        await recordProjectEffect(root, { kind: "config_push", claim });
-        const observed = await pushConfigHead(
           git,
           locator,
           branch,
-          claim.commit,
-          claim.expectedRemote,
+          Math.min(30_000, Math.max(1, Date.parse(claim.deadline) - Date.now())),
         );
-        result = {
-          commit: claim.commit,
-          observed,
-          decisionId: claim.decisionId,
-        };
+        let result;
+        if ("projection" in claim) {
+          result = await publishConfig(
+            path,
+            root,
+            branch,
+            claim,
+            git,
+            admission.kind === "replay",
+          );
+        } else {
+          if (snapshot.head !== claim.commit || !snapshot.clean) stale();
+          await recordProjectEffect(root, { kind: "config_push", claim });
+          const observed = await pushConfigHead(
+            git,
+            locator,
+            branch,
+            claim.commit,
+            claim.expectedRemote,
+          );
+          result = {
+            commit: claim.commit,
+            observed,
+            decisionId: claim.decisionId,
+          };
+        }
+        receipts.requireWriter(claim);
+        const object = await stageProjectResult(
+          state,
+          Buffer.from(canonicalCommandJson({ ...fields, branch, ...result })),
+        );
+        log.info(
+          {
+            ...fields,
+            phase: "verified",
+            ...("projection" in claim
+              ? { configRevision: claim.configRevision }
+              : { remoteObservation: "matched" }),
+            effect: "projection" in claim ? "commit" : "push",
+          },
+          "managed configuration verified",
+        );
+        try {
+          return receipts.complete(claim, object);
+        } catch (error) {
+          await cleanupStagedProjectResult(state, object.objectId);
+          throw error;
+        }
+      } catch (error) {
+        log.warn(
+          { ...fields, code: (error as NodeJS.ErrnoException).code },
+          "configuration effect requires verification",
+        );
+        if (error instanceof SupervisorError && error.code === "CONFLICT")
+          return receipts.reject(claim, {
+            status: 409,
+            code: "CONFLICT",
+            reason: "non_run_operation_conflict",
+          });
+        return receipts.markIndeterminate(claim);
       }
-      receipts.requireWriter(claim);
-      const object = await stageProjectResult(
-        state,
-        Buffer.from(canonicalCommandJson({ ...fields, branch, ...result })),
-      );
-      log.info(
-        {
-          ...fields,
-          phase: "verified",
-          ...("projection" in claim
-            ? { configRevision: claim.configRevision }
-            : { remoteObservation: "matched" }),
-          effect: "projection" in claim ? "commit" : "push",
-        },
-        "managed configuration verified",
-      );
-      return receipts.complete(claim, object);
-    } catch (error) {
-      log.warn(
-        { ...fields, code: (error as NodeJS.ErrnoException).code },
-        "configuration effect requires verification",
-      );
-      if (error instanceof SupervisorError && error.code === "CONFLICT")
-        return receipts.reject(claim, {
-          status: 409,
-          code: "CONFLICT",
-          reason: "non_run_operation_conflict",
-        });
-      return receipts.markIndeterminate(claim);
-    }
-  });
+    },
+    Math.max(0, Date.parse(claim.deadline) - Date.now()),
+  );
 }

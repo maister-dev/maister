@@ -1501,22 +1501,12 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           commandEvents.set(transition.phase, event);
         };
 
-        if (transition.phase !== "accepted") {
-          try {
-            persist();
-          } catch (error) {
-            cleanupPromptCommand();
-            throw error;
-          }
-        } else {
-          persist();
-        }
+        persist();
       },
       afterReceipt: (transition) => {
         const event = commandEvents.get(transition.phase);
 
         if (!event) {
-          if (transition.phase !== "accepted") cleanupPromptCommand();
           throw new Error(
             `canonical command event was not persisted for ${envelope.command.id}`,
           );
@@ -1531,33 +1521,19 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
 
           return;
         }
-        try {
-          emitCommandEvent(entry, event, true);
-        } finally {
-          cleanupPromptCommand();
-        }
+        emitCommandEvent(entry, event, true);
       },
+      onFinally: cleanupPromptCommand,
       run: async () => {
         try {
           return await args.execute();
         } finally {
-          try {
-            if (
-              entry.record.outputTeardownStarted ||
-              entry.child.exitCode !== null ||
-              entry.child.signalCode !== null
-            ) {
-              await entry.record.outputDrained;
-            }
-          } finally {
-            // Two microtasks ensure `completeAsync` has resumed and executed
-            // `writeReceipt` synchronously first; if `writeReceipt` threw
-            // before `persistReceipt`, this still releases turn views.
-            queueMicrotask(() => {
-              queueMicrotask(() => {
-                cleanupPromptCommand();
-              });
-            });
+          if (
+            entry.record.outputTeardownStarted ||
+            entry.child.exitCode !== null ||
+            entry.child.signalCode !== null
+          ) {
+            await entry.record.outputDrained;
           }
         }
       },
@@ -3395,6 +3371,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
               throw new SupervisorError(
                 "PRECONDITION",
                 "Publication has no approved project binding",
+                { details: { reason: "source_ref_unapproved" } },
               );
             await ownedWorkspaceSourceGit({
               state: hostState,
@@ -3413,6 +3390,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
               throw new SupervisorError(
                 "FENCED",
                 "Publication project binding changed",
+                { details: { reason: "source_ref_unapproved" } },
               );
           };
           if (opts.workspaceSources) await verify();

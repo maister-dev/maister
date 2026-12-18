@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import type { ExecutionHostControl } from "../../../runtime/execution-host-control";
 import { deliveryProofBytes } from "../../../runtime/execution-host-http-proof";
+import { buildDiscoveryPreview } from "../../../runtime/execution-host-registration";
 import { LOCAL_SLOT_CLAIMS_CAPABILITY, readSlotReleaseRequest } from "../../../runtime/execution-host-slot-claims";
 import { createLocalSlotAdmission } from "../connector/slot-admission";
 import { readConnectorState, readLocalSlotClaims, saveConnectorState } from "../connector/state";
@@ -125,9 +126,69 @@ it("retains the accepted assignment across connector reattachment and only reuse
         error: { status: 409, code: "PRECONDITION", reason: "project_binding_required" },
       },
     });
+    const projects = async () => (await readLocalSlotClaims(directory, hostId)).projects ?? [];
+    const inspection = {
+      operation: "inspectRegistrationSource",
+      arguments: [{
+        ...operation, intentId: "inspect", previewRevision: 1, step: "preview",
+        actorId: "actor", consentEpoch: 1, authorityDigest: "e".repeat(64),
+        locator: "https://git.example.org/team/main.git", deadline: project.arguments[0].deadline,
+      }],
+    } satisfies ExecutionHostControl;
+    const inspect = await successor(inspection, signal);
+    if (!inspect) throw new Error("Missing inspection reservation");
+    await inspect({ status: 409, body: { status: 409, code: "CONFLICT", reason: "non_run_operation_conflict" } });
+    await inspect({ status: 503, body: { status: 503, code: "EXECUTOR_UNAVAILABLE", reason: "effect_unconfirmed" } });
+    await expect(inspect({ status: 413, body: { statusCode: 413, message: "Request too large" } })).resolves.toBeUndefined();
+    expect(await projects()).toHaveLength(1);
+    await inspect({ status: 503, body: { status: 503, code: "EXECUTOR_UNAVAILABLE", reason: "source_unavailable" } });
+    expect(await projects()).toEqual([]);
+    for (const outcome of [
+      { status: 413, body: { status: 413, code: "PRECONDITION", reason: "source_limit_exceeded" } },
+      { status: 422, body: { status: 422, code: "CONFIG", reason: "source_manifest_invalid" } },
+      { status: 200, body: buildDiscoveryPreview("inspect", 1, "refs/heads/main", "f".repeat(40)) },
+    ]) {
+      const release = await successor(inspection, signal);
+      if (!release) throw new Error("Missing inspection reservation");
+      await release(outcome);
+      expect(await projects()).toEqual([]);
+    }
+    for (const refusal of [
+      { status: 400, code: "PRECONDITION", reason: "invalid_project_request" },
+      { status: 403, code: "UNAUTHORIZED", reason: "source_access_revoked" },
+      { status: 409, code: "PRECONDITION", reason: "project_binding_required" },
+      { status: 409, code: "CONFLICT", reason: "non_run_operation_conflict" },
+    ]) {
+      const release = await successor(project, signal);
+      if (!release) throw new Error("Missing project reservation");
+      const result = { status: refusal.status, body: refusal };
+      await release(result, async () => ({ status: 200, body: { ...operation, phase: "indeterminate" } }));
+      expect(await projects()).toHaveLength(1);
+      await expect(release({ status: 202, body: { ...operation, operationId: randomUUID(), phase: "retired" } })).rejects.toThrow("Mismatched");
+      await release(result, async (key) => {
+        expect(key).toEqual({ ...operation, ownerId: "a", purpose: "remote_mutation", authorityDigest: "e".repeat(64) });
+        return { status: 200, body: { ...operation, phase: "rejected", error: {
+          status: 503, code: "EXECUTOR_UNAVAILABLE", reason: "source_unavailable",
+        } } };
+      });
+      expect(await projects()).toEqual([]);
+    }
     await successor(start(next), signal);
     expect(await readLocalSlotClaims(directory, hostId)).toMatchObject({ held: [next] });
     await saveConnectorState(directory, { ...await readConnectorState(directory), paused: true });
+    await expect(gate("3")(inspection, signal)).rejects.toThrow("paused new work");
+    await expect(gate("3")(project, signal)).rejects.toThrow("paused new work");
+    await expect(
+      gate("3")(
+        {
+          operation: "checkProjectRunner",
+          arguments: [{ projectId: "a" } as never],
+        },
+        signal,
+      ),
+    ).rejects.toThrow("paused new work");
+    await expect(gate("3")({ ...project, arguments: [{ ...project.arguments[0], hostId: randomUUID() }] }, signal)).rejects.toThrow("another enrollment");
+    await expect(gate("3")({ ...project, arguments: [{ ...project.arguments[0], storeId: randomUUID() }] }, signal)).rejects.toThrow("another enrollment");
     await expect(gate("3")(start(randomUUID()), signal)).rejects.toThrow("paused new work");
     await gate("3")(start(next), signal);
   } finally {

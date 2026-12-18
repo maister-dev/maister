@@ -1006,7 +1006,8 @@ async function writeAllToHandle(
   while (written < chunk.byteLength) {
     const res = await handle.write(chunk, written, chunk.byteLength - written);
 
-    if (res.bytesWritten === 0) throw invalidFileRefError();
+    if (res.bytesWritten === 0)
+      throw storageUnavailableError("Turn workspace view storage made no progress");
     written += res.bytesWritten;
   }
 }
@@ -1208,6 +1209,9 @@ export class TurnWorkspaceViewStore {
         typeof parsed.viewPath === "string" &&
         typeof parsed.sha256 === "string" &&
         typeof parsed.relativePath === "string" &&
+        typeof parsed.byteSize === "number" &&
+        Number.isSafeInteger(parsed.byteSize) &&
+        parsed.byteSize >= 0 &&
         isUnderRoot(viewsRootReal, metaFileReal) &&
         isUnderRoot(filesRootReal, path.resolve(parsed.viewPath))
       ) {

@@ -418,10 +418,12 @@ async function resolveOwnedDirt(
     return verified;
   const moved =
     owned.replayingClaim && choice === "commit" && state.head === snapshot;
+  const partialDiscard =
+    owned.replayingClaim && choice === "discard" && state.head === expectedHead;
   if (
     (state.head !== expectedHead && !moved) ||
-    state.tree !== expectedTree ||
-    state.indexDigest !== proof.indexDigest
+    (!partialDiscard && state.tree !== expectedTree) ||
+    (!moved && !partialDiscard && state.indexDigest !== proof.indexDigest)
   )
     throw invalidCheckpoint();
   if (choice === "proceed") return verified;
@@ -509,6 +511,7 @@ export async function resolveOwnedCheckpoint(
       WorkspaceRestoreRequest["owner"],
       "runId" | "assignmentId" | "assignmentEpoch"
     >;
+    requireCheckpointCommit?: boolean;
   }>,
 ): Promise<{ snapshot: string; result: WorkspaceGitCheckpointResult }> {
   const { state, git, handle, generation, checkpointId, owner } = input;
@@ -541,7 +544,13 @@ export async function resolveOwnedCheckpoint(
     git,
     checkpointRef(handle, generation, checkpointId),
   );
-  if (!snapshot || snapshot !== evidence?.checkpointCommit) throw invalidCheckpoint();
+  if (
+    !snapshot ||
+    ((evidence?.checkpointCommit !== undefined ||
+      input.requireCheckpointCommit) &&
+      snapshot !== evidence?.checkpointCommit)
+  )
+    throw invalidCheckpoint();
   const tree = await executeWorkspaceGit([
     ...git,
     "rev-parse",
@@ -636,6 +645,7 @@ export async function restoreOwnedWorkspace(
   const { snapshot, result: expected } = await resolveOwnedCheckpoint({
     ...input,
     ...request.payload,
+    requireCheckpointCommit: Boolean(request.payload.recovery),
     git,
     owner: request.owner,
   });

@@ -281,6 +281,7 @@ export class CommandReceipts {
     persistReceipt?: (transition: ReceiptTransition) => void;
     afterReceipt?: (transition: ReceiptTransition) => void;
     admission: ReceiptAdmission;
+    onFinally?: () => void;
     run: () => Promise<CommandOutcome>;
   }): Promise<ExecutedCommand> {
     const { envelope } = args;
@@ -335,7 +336,7 @@ export class CommandReceipts {
     } satisfies CommandOutcome;
 
     this.writeReceipt(envelope, "accepted", accepted, receivedAt, args);
-    const completion = this.completeAsync(args, receivedAt);
+    const completion = this.completeAsync(args, receivedAt).finally(args.onFinally);
 
     this.inflight.set(commandId, completion);
     void completion

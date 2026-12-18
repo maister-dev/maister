@@ -10,6 +10,7 @@ import {
   mkdir,
   readFile,
   rename,
+  rm,
   writeFile,
   unlink,
 } from "node:fs/promises";
@@ -29,6 +30,7 @@ import {
   completedFingerprint,
   inspectSetupFiles,
 } from "./workspace-flow-setup";
+import { workspaceShellLaunch } from "./workspace-platform";
 import { executeWorkspaceWorkloadProcess } from "./workspace-workload-process";
 import { SupervisorError } from "./types";
 
@@ -40,7 +42,12 @@ function invalid(): never {
 }
 
 function readFiles(bytes: Buffer, scriptDigest: string) {
-  const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    invalid();
+  }
   if (!Array.isArray(parsed) || parsed.length > WORKSPACE_INPUT_MAX_FILES)
     invalid();
   const files = parsed.map((value: unknown) => {
@@ -81,7 +88,12 @@ async function reconcileSetupWriter(
   if (!info.isFile() || info.size > 65536) invalid();
   const metadata = await readFile(owner, "utf8");
   if (metadata.startsWith("{")) {
-    const writer = readProjectSetup(JSON.parse(metadata));
+    let writer: ProjectSetup | undefined;
+    try {
+      writer = readProjectSetup(JSON.parse(metadata));
+    } catch {
+      throw new SupervisorError("PRECONDITION", "Unresolved dependency setup");
+    }
     if (
       writer.physicalKey === claim.physicalKey &&
       writer.storeId === claim.storeId &&
@@ -129,6 +141,7 @@ export async function applyProjectSetup(
       const marker = await completedFingerprint(generation);
       if (marker && marker !== (await inspectSetupFiles(cwd)).fingerprint)
         invalid();
+      const shellBinary = workspaceShellLaunch("./setup.sh").binary;
       const previous = receipts.acceptSetup(claim);
       if (previous) return previous;
       const complete = () =>
@@ -138,9 +151,26 @@ export async function applyProjectSetup(
           sha256: createHash("sha256").digest("hex"),
         });
       if (marker) return complete();
+      const rejectSetup = async (renameDir: boolean) => {
+        if (renameDir) {
+          await rename(cwd, join(generation, "failed-" + claim.operationId));
+        } else {
+          await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
+        }
+        const failure = receipts.reject(claim, {
+          code: "PRECONDITION",
+          status: 409,
+          reason: "host_setup_unverified",
+        });
+        await unlink(owner).catch(() => undefined);
+        return failure;
+      };
       // Exclusive creation survives process death. A missing verified receipt
       // never authorizes a second process, even for a changed generation.
+      let executed = false;
       try {
+        const remaining = Date.parse(claim.deadline) - Date.now();
+        if (remaining <= 0) return rejectSetup(false);
         await writeFile(owner, JSON.stringify(claim), {
           flag: "wx",
           mode: 0o600,
@@ -155,28 +185,30 @@ export async function applyProjectSetup(
             flag: "wx",
           });
         }
-        const remaining = Date.parse(claim.deadline) - Date.now();
-        if (remaining <= 0) invalid();
+        const launchRemaining = Date.parse(claim.deadline) - Date.now();
+        if (launchRemaining <= 0) return rejectSetup(false);
         const result = await executeWorkspaceWorkloadProcess({
           cwd,
-          launch: { binary: "/bin/sh", arguments: ["./setup.sh"] },
-          timeoutMs: Math.min(remaining, 60000),
-          signal: AbortSignal.timeout(remaining),
+          launch: { binary: shellBinary, arguments: ["./setup.sh"] },
+          timeoutMs: Math.min(launchRemaining, 60000),
+          signal: AbortSignal.timeout(launchRemaining),
           answerFiles: {},
-          register: () => receipts.requireSetup(claim),
+          register: () => {
+            receipts.requireSetup(claim);
+            executed = true;
+          },
         });
         if (!result.retired) return receipts.markIndeterminate(claim);
-        if (result.processOutcome !== "exited" || result.exitCode !== 0) {
-          await rename(cwd, join(generation, "failed-" + claim.operationId));
-          const failure = receipts.reject(claim, {
-            code: "PRECONDITION",
-            status: 409,
-            reason: "host_setup_unverified",
-          });
-          await unlink(owner);
-          return failure;
+        if (result.processOutcome !== "exited" || result.exitCode !== 0)
+          return rejectSetup(true);
+        let fingerprint: string;
+        try {
+          ({ fingerprint } = await inspectSetupFiles(cwd));
+        } catch (error) {
+          if (error instanceof SupervisorError && error.code === "PRECONDITION")
+            return rejectSetup(true);
+          throw error;
         }
-        const { fingerprint } = await inspectSetupFiles(cwd);
         await writeFile(join(generation, "complete"), fingerprint, {
           flag: "wx",
           mode: 0o400,
@@ -186,10 +218,13 @@ export async function applyProjectSetup(
         await unlink(owner);
         return receipt;
       } catch (error) {
+        if (!executed && error instanceof SupervisorError)
+          return rejectSetup(false);
         if (receipts.lookup(claim)?.phase === "accepted")
           receipts.markIndeterminate(claim);
         throw error;
       }
     },
+    Math.max(0, Date.parse(claim.deadline) - Date.now()),
   );
 }

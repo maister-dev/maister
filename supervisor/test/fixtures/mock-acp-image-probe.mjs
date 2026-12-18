@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
-import { serveAgent } from "../../../test/fixtures/acp-agent-app.mjs";
+import { serveAgent } from "./acp-agent-app.mjs";
 
 const args = new Set(process.argv.slice(2));
 const imageSupported = !args.has("--no-image");

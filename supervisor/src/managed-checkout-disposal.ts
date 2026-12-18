@@ -131,8 +131,14 @@ export async function disposeManagedCheckout(
       moved = !!(await realDirectory(retired));
       const approved = await verifiedMarker(marker, claim);
       if (!moved && !approved) {
-        if (!(await preserved(path, owner, claim)))
-          return receipts.reject(claim, rejected);
+        // No destructive effect has started. A nonzero Git exit (e.g. no
+        // configured origin) is a failed proof, not an uncertain removal.
+        const verified = await preserved(path, owner, claim).catch((error: unknown) => {
+          if (error instanceof Error && "code" in error && typeof error.code === "number")
+            return false;
+          throw error;
+        });
+        if (!verified) return receipts.reject(claim, rejected);
         receipts.requireDisposal(claim);
         await rename(path, retired);
         moved = true;
@@ -155,6 +161,9 @@ export async function disposeManagedCheckout(
         objectId: claim.operationId,
         byteLength: 0,
         sha256: createHash("sha256").digest("hex"),
+      });
+      await rm(marker, { force: true }).catch((error: NodeJS.ErrnoException) => {
+        log.warn({ ...fields, code: error.code }, "managed checkout marker cleanup failed");
       });
       log.info(
         { ...fields, phase: receipt.phase },

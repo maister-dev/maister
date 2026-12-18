@@ -371,7 +371,19 @@ export async function executeWorkloadControl(
     query.once("error", reject);
     query.end(body);
   });
-  if (settle) await settle(result);
+  if (settle) {
+    await settle(result, (settlement) =>
+      executeWorkloadControl(
+        { operation: "settleProjectOperation", arguments: [settlement] },
+        connection,
+        hostKey,
+        webOrigin,
+        undefined,
+        undefined,
+        effectiveOperations,
+      ).catch(() => ({ status: 503, body: null })),
+    );
+  }
   return result;
 }
 
@@ -722,6 +734,7 @@ export function bindWorkloadControl(
           !permitsExecutionHostControl(lease.effectiveOperations, command.payload)
         )
           throw new Error("Execution host read is outside the active scope");
+        const serverClock = objectData ? await clock : undefined;
         const isObjectCommand =
           command.payload.operation === "openRuntimeObjectContent" ||
           command.payload.operation === "uploadRuntimeObject";
@@ -745,7 +758,6 @@ export function bindWorkloadControl(
           throw new Error("Missing matching data ticket");
         if (offer && offer.payload.operation !== command.payload.operation)
           throw new Error("Object transfer offer does not match its command");
-        const serverClock = objectData ? await clock : undefined;
         if (firstWindowOffer) {
           activeWindowUpload = windowUploads.begin(firstWindowOffer, lease);
         }

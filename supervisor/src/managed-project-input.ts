@@ -20,13 +20,22 @@ export async function readProjectInput(
   );
   try {
     const stat = await handle.stat();
+    if (!stat.isFile() || stat.size !== descriptor.byteLength)
+      throw new SupervisorError("CONFLICT", "Managed project input changed");
     const bytes = Buffer.alloc(descriptor.byteLength);
-    if (
-      !stat.isFile() ||
-      stat.size !== descriptor.byteLength ||
-      (await handle.read(bytes)).bytesRead !== bytes.length ||
-      createHash("sha256").update(bytes).digest("hex") !== descriptor.sha256
-    )
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset,
+      );
+      if (bytesRead === 0)
+        throw new SupervisorError("CONFLICT", "Managed project input changed");
+      offset += bytesRead;
+    }
+    if (createHash("sha256").update(bytes).digest("hex") !== descriptor.sha256)
       throw new SupervisorError("CONFLICT", "Managed project input changed");
     return bytes;
   } finally {

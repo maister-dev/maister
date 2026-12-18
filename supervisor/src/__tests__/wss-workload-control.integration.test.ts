@@ -1,7 +1,6 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
@@ -17,7 +16,6 @@ import {
   createProjectChecks,
   verifyProjectObservation,
 } from "../../../runtime/project-checks";
-import { registrationSource } from "../../../scripts/test-git-source";
 import * as prAdapters from "../../../runtime/pull-request";
 import { deliveryRequestPaths } from "../../../runtime/execution-host-http-proof";
 import { runHttpsControlChannel } from "../connector/poll-channel";
@@ -49,6 +47,7 @@ import { reviewedArchive } from "./_fixtures/mcp-distribution";
 import { prepareMcpDistribution } from "../mcp-distribution";
 import { bindWorkloadControl } from "../connector/read-dispatch";
 import { assertConnectorPreparationCapacity, saveConnectorState } from "../connector/state";
+import { WORKSPACE_PR_WRITE_TIMEOUT_MS } from "../workspace-publication";
 
 import {
   bootHost,
@@ -60,11 +59,111 @@ import {
 
 const exec = promisify(execFile);
 
+async function tlsGitSource(
+  root: string,
+  repo: string,
+  home: string,
+  cert: string,
+  key: string,
+  writes: { receivePacks: number },
+) {
+  const remote = "team/registration-wss.git";
+  await mkdir(join(root, "team"), { recursive: true });
+  execFileSync("git", ["clone", "--bare", "--quiet", repo, join(root, remote)]);
+  execFileSync("git", [
+    "-C",
+    join(root, remote),
+    "config",
+    "http.receivepack",
+    "true",
+  ]);
+  const head = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+  const server = createHttpsServer(
+    { cert: await readFile(cert), key: await readFile(key) },
+    async (req, res) => {
+      try {
+        const url = new URL(req.url ?? "/", "https://127.0.0.1");
+        const receiving = url.pathname === `/${remote}/git-receive-pack`;
+        if (
+          !(
+            (req.method === "GET" &&
+              url.pathname === `/${remote}/info/refs` &&
+              (url.search === "?service=git-upload-pack" ||
+                url.search === "?service=git-receive-pack")) ||
+            (req.method === "POST" &&
+              (url.pathname === `/${remote}/git-upload-pack` || receiving))
+          )
+        ) {
+          res.writeHead(404).end();
+          return;
+        }
+        if (receiving) writes.receivePacks++;
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const body = Buffer.concat(chunks);
+        const response = execFileSync("git", ["http-backend"], {
+          input: body,
+          maxBuffer: 64 * 1024 * 1024,
+          env: {
+            ...process.env,
+            GIT_HTTP_EXPORT_ALL: "1",
+            GIT_PROJECT_ROOT: root,
+            PATH_INFO: url.pathname,
+            REQUEST_METHOD: req.method,
+            QUERY_STRING: url.search.slice(1),
+            CONTENT_TYPE: req.headers["content-type"],
+            CONTENT_LENGTH: String(body.byteLength),
+          },
+        });
+        const end = response.indexOf("\r\n\r\n");
+        if (end < 0) throw new Error("Missing git http-backend CGI header boundary");
+        for (const line of response.subarray(0, end).toString().split("\r\n")) {
+          const i = line.indexOf(":");
+          if (i <= 0) throw new Error("Invalid git http-backend CGI header");
+          const name = line.slice(0, i);
+          const value = line.slice(i + 1).trim();
+          if (name.toLowerCase() === "status") {
+            const status = /^([1-5]\d{2})(?: |$)/u.exec(value);
+            if (!status) throw new Error("Invalid git http-backend status");
+            res.statusCode = Number(status[1]);
+          } else {
+            res.setHeader(name, value);
+          }
+        }
+        res.end(response.subarray(end + 4));
+      } catch (error) {
+        if (res.headersSent) {
+          res.destroy(error instanceof Error ? error : new Error("Git backend failed"));
+          return;
+        }
+        res.writeHead(500).end("Git fixture backend failed");
+      }
+    },
+  );
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw new Error("Expected loopback HTTPS git server");
+  const locator = "https://127.0.0.1:" + address.port + "/" + remote;
+  execFileSync("git", [
+    "config",
+    "--file",
+    join(home, ".gitconfig"),
+    "http." + locator + ".sslCAInfo",
+    cert,
+  ]);
+  return { locator, head, server };
+}
+
 async function pollWorkloadOnce(
   root: string,
   hostKey: string,
   effectiveOperations: readonly string[],
   payload: unknown,
+  admitLocalSlot: () => Promise<void> = async () => {},
 ) {
   const trust = getCACertificates("default");
   const cert = await readFile(join(root, "loopback.crt"), "utf8");
@@ -110,8 +209,7 @@ async function pollWorkloadOnce(
       heartbeatInterval: 10_000,
       effectiveOperations,
       signal: AbortSignal.any([stop.signal, AbortSignal.timeout(8_000)]),
-      admitLocalSlot: async () =>
-        assertConnectorPreparationCapacity(join(root, "connector"), 1),
+      admitLocalSlot,
     });
     expect(replies).toMatchObject([{ correlationId }]);
     return replies[0].payload.result;
@@ -195,104 +293,112 @@ async function verifyPollFaultRecovery(
 
 it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 IT-RPC-03 IT-EDGE-RPC-02 recovers a discarded WSS acceptance on reconnect and emits one completion", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-wss-"));
-  const repository = join(root, "fixture-repository");
-  await exec("git", ["init", "-b", "main", repository]);
-  await writeFile(join(repository, "tracked.txt"), "original text\n", "utf8");
-  await exec("git", ["add", "tracked.txt"], { cwd: repository });
-  await exec(
-    "git",
-    [
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.test",
-      "commit",
-      "-m",
-      "fixture",
-    ],
-    { cwd: repository },
-  );
-  const commit = (
-    await exec("git", ["rev-parse", "HEAD"], { cwd: repository })
-  ).stdout.trim();
-  vi.stubEnv(
-    "MAISTER_WORKSPACE_REPOSITORIES",
-    JSON.stringify({ fixture: repository }),
-  );
-  const host = await bootHost({
-    runtimeRoot: root,
-    fixtureArgs: [
-      "--hang",
-      "--hang-permission",
-      "--lines",
-      "1",
-      "--steering",
-      "--invocation-log",
-      join(root, "steers.log"),
-    ],
-  });
-  const privateSocket = join(root, "workload.sock");
-  const connectorState = join(root, "connector");
-  await mkdir(connectorState, { mode: 0o700 });
-  await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
   type HeldReply = { drop?: () => void };
-  let nextReply: HeldReply | undefined;
   const wssReply: HeldReply = {};
   const pollReply: HeldReply = {};
-  const ipc = createServer((socket) => {
-    if (nextReply) {
-      const held = nextReply;
-      nextReply = undefined;
-      const target = new URL(host.url);
-      const upstream = createConnection({ host: target.hostname, port: Number(target.port) });
-      socket.pipe(upstream);
-      upstream.once("data", () => {
-        upstream.destroy();
-        held.drop = () => socket.destroy();
-      });
-      return;
-    }
-    host.app.server.emit("connection", socket);
-  });
-  const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
-  const lease = {
-    sessionId: randomUUID(),
-    generation: "1",
-    effectiveOperations: [
-      "prepareMcp",
-      "mcp.prepare.v1",
-      "capabilities",
-      "createSession",
-      "startPrompt",
-      "steer",
-      "session.steer.v1",
-      "deliverInput",
-      "deleteSession",
-      "listSessionsForRun",
-      "retireCommand",
-      "cancelPrompt",
-      "getCommandReceipt",
-      "sendWorkspacePreparation",
-      "sendWorkspaceMaterialization",
-      "sendWorkspaceWorkload",
-      "workspace.workload.answer-files.v1",
-      "cancelWorkspaceWorkload",
-      "reserveRuntimeObject",
-      "deleteRuntimeObject",
-      "getWorkspaceCommandReceipt",
-      "getWorkspaceStatus",
-      "getWorkspacePublicationTarget",
-      "getWorkspacePullRequest",
-      "getWorkspaceDiff",
-      "getWorkspaceLog",
-      "streamRuntimeEvents",
-      "acknowledgeRuntimeEvents",
-    ],
-  };
   let manager: WebSocket | undefined;
   let connector: WebSocket | undefined;
-  vi.stubEnv("MAISTER_WORKLOAD_SOCKET", privateSocket);
+  let hostRef: Awaited<ReturnType<typeof bootHost>> | undefined;
+  let serverRef: WebSocketServer | undefined;
+  let ipcRef: ReturnType<typeof createServer> | undefined;
   try {
+    const repository = join(root, "fixture-repository");
+    await exec("git", ["init", "-b", "main", repository]);
+    await writeFile(join(repository, "tracked.txt"), "original text\n", "utf8");
+    await exec("git", ["add", "tracked.txt"], { cwd: repository });
+    await exec(
+      "git",
+      [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "commit",
+        "-m",
+        "fixture",
+      ],
+      { cwd: repository },
+    );
+    const commit = (
+      await exec("git", ["rev-parse", "HEAD"], { cwd: repository })
+    ).stdout.trim();
+    vi.stubEnv(
+      "MAISTER_WORKSPACE_REPOSITORIES",
+      JSON.stringify({ fixture: repository }),
+    );
+    const host = await bootHost({
+      runtimeRoot: root,
+      fixtureArgs: [
+        "--hang",
+        "--hang-permission",
+        "--lines",
+        "1",
+        "--steering",
+        "--invocation-log",
+        join(root, "steers.log"),
+      ],
+    });
+    hostRef = host;
+    const privateSocket = join(root, "workload.sock");
+    const connectorState = join(root, "connector");
+    await mkdir(connectorState, { mode: 0o700 });
+    await saveConnectorState(connectorState, { version: 1, slots: 1, paused: false });
+    let nextReply: HeldReply | undefined;
+    const ipc = createServer((socket) => {
+      socket.on("error", () => {});
+      if (nextReply) {
+        const held = nextReply;
+        nextReply = undefined;
+        const target = new URL(host.url);
+        const upstream = createConnection({ host: target.hostname, port: Number(target.port) });
+        upstream.on("error", () => {});
+        socket.pipe(upstream);
+        upstream.once("data", () => {
+          upstream.destroy();
+          held.drop = () => socket.destroy();
+        });
+        return;
+      }
+      host.app.server.emit("connection", socket);
+    });
+    ipcRef = ipc;
+    const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    serverRef = server;
+    const lease = {
+      sessionId: randomUUID(),
+      generation: "1",
+      effectiveOperations: [
+        "prepareMcp",
+        "mcp.prepare.v1",
+        "capabilities",
+        "createSession",
+        "startPrompt",
+        "steer",
+        "session.steer.v1",
+        "deliverInput",
+        "deleteSession",
+        "listSessionsForRun",
+        "retireCommand",
+        "cancelPrompt",
+        "getCommandReceipt",
+        "sendWorkspacePreparation",
+        "sendWorkspaceMaterialization",
+        "sendWorkspaceWorkload",
+        "workspace.workload.answer-files.v1",
+        "cancelWorkspaceWorkload",
+        "reserveRuntimeObject",
+        "deleteRuntimeObject",
+        "getWorkspaceCommandReceipt",
+        "getWorkspaceStatus",
+        "getWorkspacePublicationTarget",
+        "getWorkspacePullRequest",
+        "getWorkspaceDiff",
+        "getWorkspaceLog",
+        "streamRuntimeEvents",
+        "acknowledgeRuntimeEvents",
+      ],
+    };
+    vi.stubEnv("MAISTER_WORKLOAD_SOCKET", privateSocket);
     ipc.listen(privateSocket);
     await once(ipc, "listening");
     if (!server.address()) await once(server, "listening");
@@ -478,6 +584,7 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
         host.hostState.hostKey,
         qualified.effectiveOperations,
         payload,
+        () => assertConnectorPreparationCapacity(connectorState, 1),
       );
     const pollMcp = () =>
       poll({
@@ -506,23 +613,31 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
       body: { cacheHit: true, artifactDigest: distribution.artifactDigest },
     });
     expect(
-      (
-        await initialize({
-          ...prepareServer,
-          payload: { ...prepareServer.payload, artifactDigest: "0".repeat(64) },
-        })
-      ).status,
-    ).toBe(409);
+      await initialize({
+        ...prepareServer,
+        payload: { ...prepareServer.payload, artifactDigest: "0".repeat(64) },
+      }),
+    ).toMatchObject({
+      status: 409,
+      body: {
+        code: "PRECONDITION",
+        details: { reason: "command_invariant_conflict" },
+      },
+    });
     vi.stubEnv("MAISTER_MCP_ALLOWED_DIGESTS", "");
-    expect((await pollMcp()).status).toBe(409);
+    expect(await pollMcp()).toMatchObject({
+      status: 409,
+      body: { code: "PRECONDITION", details: { reason: "mcp_distribution_untrusted" } },
+    });
     expect(
-      (
-        await initialize({
-          ...prepareServer,
-          command: { ...prepareServer.command, id: randomUUID() },
-        })
-      ).status,
-    ).toBe(409);
+      await initialize({
+        ...prepareServer,
+        command: { ...prepareServer.command, id: randomUUID() },
+      }),
+    ).toMatchObject({
+      status: 409,
+      body: { code: "PRECONDITION", details: { reason: "mcp_distribution_untrusted" } },
+    });
     const [revoked] = await exchange(original, lease, {
       operation: "createSession",
       arguments: [
@@ -537,9 +652,10 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
         ),
       ],
     });
-    expect(readWssReply(decodeControlJson(revoked)).payload.result.status).toBe(
-      409,
-    );
+    expect(readWssReply(decodeControlJson(revoked)).payload.result).toMatchObject({
+      status: 409,
+      body: { code: "PRECONDITION", details: { reason: "mcp_distribution_untrusted" } },
+    });
     const create = {
       operation: "createSession",
       arguments: [await createEnvelope(host, { runId })],
@@ -1195,68 +1311,75 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
     pollReply.drop?.();
     manager?.terminate();
     connector?.terminate();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await new Promise<void>((resolve) => ipc.close(() => resolve()));
-    await host.stop();
+    if (serverRef) await new Promise<void>((resolve) => serverRef!.close(() => resolve()));
+    if (ipcRef) await new Promise<void>((resolve) => ipcRef!.close(() => resolve()));
+    await hostRef?.stop();
     await cleanupRuntimeRoot(root);
   }
 }, 20_000);
 
 it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one enrolled Git push and the retained wait over WSS and HTTPS", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-publish-"));
-  const repo = join(root, "seed");
-  const key = join(root, "loopback.key");
-  const cert = join(root, "loopback.crt");
-  await exec("git", ["init", "-q", "-b", "main", repo]);
-  await exec("git", [
-    "-C",
-    repo,
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.test",
-    "commit",
-    "--allow-empty",
-    "-qm",
-    "base",
-  ]);
-  await exec("openssl", [
-    "req",
-    "-x509",
-    "-newkey",
-    "rsa:2048",
-    "-nodes",
-    "-days",
-    "1",
-    "-keyout",
-    key,
-    "-out",
-    cert,
-    "-subj",
-    "/CN=127.0.0.1",
-    "-addext",
-    "subjectAltName=IP:127.0.0.1",
-  ]);
-  const writes = { receivePacks: 0 };
-  const source = await registrationSource(
-    root,
-    repo,
-    root,
-    cert,
-    key,
-    "wss",
-    writes,
-  );
-  vi.stubEnv("HOME", root);
-  const host = await bootHost({ runtimeRoot: root, enrolledWorkload: true });
-  const hostKey = host.hostState.hostKey;
-  const ipc = createServer((socket) =>
-    host.app.server.emit("connection", socket),
-  );
-  const channel = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  let sourceRef: Awaited<ReturnType<typeof tlsGitSource>> | undefined;
+  let hostRef: Awaited<ReturnType<typeof bootHost>> | undefined;
+  let ipcRef: ReturnType<typeof createServer> | undefined;
+  let channelRef: WebSocketServer | undefined;
   let socket: WebSocket | undefined;
   let peer: WebSocket | undefined;
   try {
+    const repo = join(root, "seed");
+    const key = join(root, "loopback.key");
+    const cert = join(root, "loopback.crt");
+    await exec("git", ["init", "-q", "-b", "main", repo]);
+    await exec("git", [
+      "-C",
+      repo,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "base",
+    ]);
+    await exec("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+    ]);
+    const writes = { receivePacks: 0 };
+    const source = await tlsGitSource(
+      root,
+      repo,
+      root,
+      cert,
+      key,
+      writes,
+    );
+    sourceRef = source;
+    vi.stubEnv("HOME", root);
+    const host = await bootHost({ runtimeRoot: root, enrolledWorkload: true });
+    hostRef = host;
+    const hostKey = host.hostState.hostKey;
+    const ipc = createServer((sock) =>
+      host.app.server.emit("connection", sock),
+    );
+    ipcRef = ipc;
+    const channel = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    channelRef = channel;
     const path = join(root, "workload.sock");
     ipc.listen(path);
     await once(ipc, "listening");
@@ -1395,7 +1518,10 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
       operation: "workspacePublication",
       arguments: [handle, push],
     };
-    await wss(effect);
+    expect(await wss(effect)).toMatchObject({
+      status: 200,
+      body: { remoteHeadSha: source.head },
+    });
     expect(
       await poll({
         operation: "getCommandReceipt",
@@ -1424,7 +1550,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     let intercepted = false;
     const budget = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-      if (!intercepted && ms === 16_000) {
+      if (!intercepted && ms === WORKSPACE_PR_WRITE_TIMEOUT_MS) {
         intercepted = true;
         return write.signal;
       }
@@ -1508,7 +1634,10 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
     });
     expect(
       await poll(observe({ ...wait, workspaceGeneration: generation + 1 })),
-    ).toMatchObject({ status: 409 });
+    ).toMatchObject({
+      status: 409,
+      body: { code: "FENCED", details: { reason: "assignment_fenced" } },
+    });
     const checksBinding = {
       ...binding,
       projectId: "checks",
@@ -1698,7 +1827,10 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
       status: 200,
       body: { headSha: source.head },
     });
-    expect(await poll(inspectAs(owner))).toMatchObject({ status: 409 });
+    expect(await poll(inspectAs(owner))).toMatchObject({
+      status: 409,
+      body: { code: "FENCED", details: { reason: "assignment_fenced" } },
+    });
     const checkout = host.hostState.getWorkspace(handle);
     if (!checkout) throw new Error("Missing retained checkout on B");
     const note = join(checkout.realPath, "recovery-note.txt");
@@ -1847,7 +1979,10 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
     await vi.waitFor(
       async () => {
         expect(await wss(receipt(wrong))).toMatchObject({
-          body: { phase: "rejected" },
+          body: {
+            phase: "rejected",
+            refusal: { details: { reason: "workspace_checkpoint_unknown" } },
+          },
         });
       },
       { timeout: 5000 },
@@ -1892,108 +2027,119 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
           envelope("workspace.publication", resumed, push.payload),
         ],
       }),
-    ).toMatchObject({ status: 409 });
+    ).toMatchObject({
+      status: 409,
+      body: { code: "PRECONDITION", details: { reason: "source_ref_unapproved" } },
+    });
     expect(writes.receivePacks).toBe(2);
   } finally {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     socket?.terminate();
     peer?.terminate();
-    await new Promise<void>((resolve) => channel.close(() => resolve()));
-    await new Promise<void>((resolve) => ipc.close(() => resolve()));
-    await host.stop();
-    source.server.closeAllConnections();
-    await new Promise<void>((resolve) => source.server.close(() => resolve()));
+    if (channelRef) await new Promise<void>((resolve) => channelRef!.close(() => resolve()));
+    if (ipcRef) await new Promise<void>((resolve) => ipcRef!.close(() => resolve()));
+    await hostRef?.stop();
+    if (sourceRef) {
+      sourceRef.server.closeAllConnections();
+      await new Promise<void>((resolve) => sourceRef!.server.close(() => resolve()));
+    }
     await cleanupRuntimeRoot(root);
   }
 }, 25_000);
 
 it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one workload PUT and survive mid-transfer window failure without closing control WSS", async () => {
   const root = await mkdtemp(join(tmpdir(), "eh-wss-mw-"));
-  const host = await bootHost({ runtimeRoot: root });
-  const privateSocket = join(root, "workload.sock");
-  const ipc = createServer((socket) => {
-    host.app.server.emit("connection", socket);
-  });
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const certFile = join(root, "cert.pem");
-  const keyFile = join(root, "key.pem");
-  await exec("openssl", [
-    "req",
-    "-x509",
-    "-newkey",
-    "rsa:2048",
-    "-nodes",
-    "-days",
-    "1",
-    "-subj",
-    "/CN=127.0.0.1",
-    "-addext",
-    "subjectAltName=IP:127.0.0.1",
-    "-keyout",
-    keyFile,
-    "-out",
-    certFile,
-  ]);
-  const [cert, key] = await Promise.all([readFile(certFile), readFile(keyFile)]);
   const previousCas = getCACertificates("default");
-  setDefaultCACertificates([...previousCas, cert]);
-  const httpsServer = createHttpsServer({ cert, key });
-  const controlWss = new WebSocketServer({ noServer: true });
-  const dataWss = new WebSocketServer({
-    noServer: true,
-    handleProtocols: (protocols) =>
-      protocols.has(OBJECT_DATA_PROTOCOL) ? OBJECT_DATA_PROTOCOL : false,
-  });
-
-  const activeDataTickets = new Map<
-    string,
-    { offer: ObjectWindowOffer; bytes: Uint8Array; corruptByte?: boolean }
-  >();
-  httpsServer.on("upgrade", (req, socket, head) => {
-    const auth = readObjectWindowWssAuthorization(req.headers.authorization);
-    if (auth) {
-      const ticket = activeDataTickets.get(auth.id);
-      if (
-        !ticket ||
-        !verifyObjectWindowWssAuthorization(ticket.offer, auth.signature, publicKey)
-      ) {
-        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
-        socket.destroy();
-        return;
-      }
-      activeDataTickets.delete(auth.id);
-      dataWss.handleUpgrade(req, socket, head, (ws) => {
-        const toSend = ticket.corruptByte
-          ? Buffer.from(ticket.bytes.map((b, i) => (i === 0 ? b ^ 0xff : b)))
-          : ticket.bytes;
-        for (const chunk of objectDataFrames(toSend)) {
-          ws.send(chunk);
-        }
-        ws.close(1000);
-      });
-      return;
-    }
-    controlWss.handleUpgrade(req, socket, head, (ws) => {
-      controlWss.emit("connection", ws, req);
-    });
-  });
-
-  const lease = {
-    sessionId: randomUUID(),
-    generation: "1",
-    effectiveOperations: [
-      "health",
-      "reserveRuntimeObject",
-      "uploadRuntimeObject",
-      MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
-    ],
-  };
-
-  vi.stubEnv("MAISTER_WORKLOAD_SOCKET", privateSocket);
+  let hostRef: Awaited<ReturnType<typeof bootHost>> | undefined;
+  let ipcRef: ReturnType<typeof createServer> | undefined;
+  let httpsServerRef: ReturnType<typeof createHttpsServer> | undefined;
   let manager: WebSocket | undefined;
   let connector: WebSocket | undefined;
   try {
+    const host = await bootHost({ runtimeRoot: root });
+    hostRef = host;
+    const privateSocket = join(root, "workload.sock");
+    const ipc = createServer((socket) => {
+      host.app.server.emit("connection", socket);
+    });
+    ipcRef = ipc;
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const certFile = join(root, "cert.pem");
+    const keyFile = join(root, "key.pem");
+    await exec("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+      "-keyout",
+      keyFile,
+      "-out",
+      certFile,
+    ]);
+    const [cert, key] = await Promise.all([readFile(certFile), readFile(keyFile)]);
+    setDefaultCACertificates([...previousCas, cert]);
+    const httpsServer = createHttpsServer({ cert, key });
+    httpsServerRef = httpsServer;
+    const controlWss = new WebSocketServer({ noServer: true });
+    const dataWss = new WebSocketServer({
+      noServer: true,
+      handleProtocols: (protocols) =>
+        protocols.has(OBJECT_DATA_PROTOCOL) ? OBJECT_DATA_PROTOCOL : false,
+    });
+
+    const activeDataTickets = new Map<
+      string,
+      { offer: ObjectWindowOffer; bytes: Uint8Array; corruptByte?: boolean }
+    >();
+    httpsServer.on("upgrade", (req, socket, head) => {
+      const auth = readObjectWindowWssAuthorization(req.headers.authorization);
+      if (auth) {
+        const ticket = activeDataTickets.get(auth.id);
+        if (
+          !ticket ||
+          !verifyObjectWindowWssAuthorization(ticket.offer, auth.signature, publicKey)
+        ) {
+          socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        activeDataTickets.delete(auth.id);
+        dataWss.handleUpgrade(req, socket, head, (ws) => {
+          const toSend = ticket.corruptByte
+            ? Buffer.from(ticket.bytes.map((b, i) => (i === 0 ? b ^ 0xff : b)))
+            : ticket.bytes;
+          for (const chunk of objectDataFrames(toSend)) {
+            ws.send(chunk);
+          }
+          ws.close(1000);
+        });
+        return;
+      }
+      controlWss.handleUpgrade(req, socket, head, (ws) => {
+        controlWss.emit("connection", ws, req);
+      });
+    });
+
+    const lease = {
+      sessionId: randomUUID(),
+      generation: "1",
+      effectiveOperations: [
+        "health",
+        "reserveRuntimeObject",
+        "uploadRuntimeObject",
+        MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY,
+      ],
+    };
+
+    vi.stubEnv("MAISTER_WORKLOAD_SOCKET", privateSocket);
     ipc.listen(privateSocket);
     await once(ipc, "listening");
     httpsServer.listen(0, "127.0.0.1");
@@ -2056,8 +2202,20 @@ it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one
       const buffered = bufferedAcks.get(key);
       if (buffered && buffered.length > 0) return Promise.resolve(buffered.shift()!);
       return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error(`Timed out waiting for window_ack ${key}`));
+        }, 15_000);
         const list = incomingAcks.get(key) ?? [];
-        list.push({ resolve, reject });
+        list.push({
+          resolve: (ack) => {
+            clearTimeout(timer);
+            resolve(ack);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
         incomingAcks.set(key, list);
       });
     }
@@ -2065,7 +2223,20 @@ it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one
     async function sendCommand(payload: Record<string, unknown>, correlationId = randomUUID()) {
       if (closedError) throw closedError;
       const replyPromise = new Promise<ReturnType<typeof readWssReply>>((resolve, reject) => {
-        incomingReplies.set(correlationId, { resolve, reject });
+        const timer = setTimeout(() => {
+          incomingReplies.delete(correlationId);
+          reject(new Error(`Timed out waiting for WSS reply ${correlationId} (${String(payload.operation)})`));
+        }, 15_000);
+        incomingReplies.set(correlationId, {
+          resolve: (reply) => {
+            clearTimeout(timer);
+            resolve(reply);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
       });
       manager!.send(
         JSON.stringify({
@@ -2183,10 +2354,14 @@ it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one
         }),
       );
 
+      void replyPromise.catch(() => undefined);
       for (let i = 0; i < windows.length; i++) {
         const ack = await waitAck(correlationId, i);
         if (corruptWindowIndex === i) {
-          expect(ack.payload.status).toBe("failed");
+          expect(ack.payload).toMatchObject({
+            status: "failed",
+            reason: "window_integrity_mismatch",
+          });
           break;
         }
         expect(ack.payload.status).toBe("accepted");
@@ -2246,9 +2421,12 @@ it("IT-SID-05(a): WSS multi-window uploads stream 0B, 8MiB+1, and 25MiB into one
     vi.unstubAllEnvs();
     manager?.terminate();
     connector?.terminate();
-    await new Promise<void>((resolve) => httpsServer.close(() => resolve()));
-    await new Promise<void>((resolve) => ipc.close(() => resolve()));
-    await host.stop();
+    if (httpsServerRef) {
+      httpsServerRef.closeAllConnections();
+      await new Promise<void>((resolve) => httpsServerRef!.close(() => resolve()));
+    }
+    if (ipcRef) await new Promise<void>((resolve) => ipcRef!.close(() => resolve()));
+    await hostRef?.stop();
     await cleanupRuntimeRoot(root);
   }
 }, 45_000);

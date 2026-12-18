@@ -86,13 +86,30 @@ const binding = {
   ref: "refs/heads/main",
 } as const;
 
-it.each([27,28])("IT-RPS-07 installs independent receipts on fresh and populated v%d stores without changing the binding or Run fence", async (version) => {
+it.each([
+  { label: "v27 (missing receipts and file_roots)", version: 27, dropReceipts: true, dropFileRoots: true },
+  { label: "v28 lineage A (missing file_roots)", version: 28, dropReceipts: false, dropFileRoots: true },
+  { label: "v28 lineage B (missing receipts)", version: 28, dropReceipts: true, dropFileRoots: false },
+])("IT-RPS-07 installs independent receipts and file_roots on populated $label without changing the binding or Run fence", async ({ version, dropReceipts, dropFileRoots }) => {
   const stateDir = await mkdtemp(join(tmpdir(), "maister-project-upgrade-"));
   try {
     const original = openHostState({ stateDir });
     const storeId = original.storeId;
     original.setFence("retained", "assignment", 7);
     original.applyProjectBinding(binding);
+    original.insertWorkspace({
+      id: "ws-pre-upgrade",
+      runId: "retained",
+      projectSlug: "project-a",
+      kind: "directory",
+      path: join(stateDir, "pre-upgrade-ws"),
+      realPath: join(stateDir, "pre-upgrade-ws"),
+      repoPath: null,
+      runDir: join(stateDir, "runs", "retained"),
+      contextMounts: null,
+      adoptedAt: new Date().toISOString(),
+      releasedAt: null,
+    });
     original.close();
     using db = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
     const inventory = () =>
@@ -105,16 +122,33 @@ it.each([27,28])("IT-RPS-07 installs independent receipts on fresh and populated
       { name: "managed_project_checkouts" },
       { name: "non_run_command_receipts" },
     ];
-    expect.soft(inventory()).toEqual(expected);
-    db.exec(
-      `DROP TABLE IF EXISTS managed_project_checkouts; DROP TABLE IF EXISTS non_run_command_receipts; PRAGMA user_version=${version}`,
-    );
+    expect(inventory()).toEqual(expected);
+    if (dropReceipts) {
+      db.exec(
+        "DROP TABLE IF EXISTS managed_project_checkouts; DROP TABLE IF EXISTS non_run_command_receipts;",
+      );
+    }
+    if (dropFileRoots) {
+      db.exec("ALTER TABLE workspaces DROP COLUMN file_roots;");
+    }
+    db.exec(`PRAGMA user_version=${version}`);
     const current = openHostState({ stateDir });
     try {
       expect(current.storeId).toBe(storeId);
       expect(current.getProjectRepository("project-a")).toBe(binding.locator);
       expect(current.getFence("retained")).toMatchObject({ epoch: 7 });
       expect(inventory()).toEqual(expected);
+      expect(
+        db
+          .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name='file_roots'")
+          .get(),
+      ).toBeTruthy();
+      expect(
+        db
+          .prepare("SELECT file_roots FROM workspaces WHERE id=?")
+          .get("ws-pre-upgrade"),
+      ).toEqual({ file_roots: null });
+      expect(current.getWorkspace("ws-pre-upgrade")?.fileRoots).toBeUndefined();
       expect(db.prepare("PRAGMA user_version").get()).toMatchObject({
         user_version: 29,
       });
@@ -633,7 +667,14 @@ it.each(["wss", "httpsPoll"] as const)(
       const absent = await exchange(close);
       expect(absent).toMatchObject({
         status: 200,
-        body: { phase: "rejected" },
+        body: {
+          phase: "rejected",
+          error: {
+            status: 503,
+            code: "EXECUTOR_UNAVAILABLE",
+            reason: "source_unavailable",
+          },
+        },
       });
       await workload.stop();
       workload = await boot();
@@ -772,6 +813,8 @@ it.each(["wss", "httpsPoll"] as const)(
         expect(fetches).toBe(settled);
         return first;
       };
+      // ls-remote's HEAD pattern also matches additional refs ending in /HEAD.
+      git("-C", repo, "update-ref", "refs/heads/test/HEAD", expectedHead);
       expect(await inspect(randomUUID())).toMatchObject({
         status: 200,
         body: {
@@ -901,6 +944,68 @@ it.each(["wss", "httpsPoll"] as const)(
           arguments: ["admin", { ...selection, base: expectedHead }],
         }),
       ).toEqual([]);
+      // T12-4: colon-containing filenames and non-UTF-8 commit subjects/patches must not 403.
+      const latin1Blob = execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], {
+        input: Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]),
+        encoding: "utf8",
+      }).trim();
+      const latin1Tree = execFileSync("git", ["-C", repo, "mktree"], {
+        input: `100644 blob ${latin1Blob}\ttime:01.txt\n`,
+        encoding: "utf8",
+      }).trim();
+      const latin1Commit = execFileSync(
+        "git",
+        ["-C", repo, "commit-tree", latin1Tree, "-p", expectedHead],
+        {
+          input: Buffer.from([0x72, 0x65, 0x6c, 0x65, 0x61, 0x73, 0x65, 0x20, 0xff, 0xfe, 0x0a]),
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+        },
+      ).trim();
+      git("-C", repo, "update-ref", "refs/heads/colon-latin1", latin1Commit);
+      const latin1Selection = {
+        ...selection,
+        ref: "refs/heads/colon-latin1",
+        commit: latin1Commit,
+      };
+      const latin1Page = async (read: RepositoryRead) => {
+        const parsed = readRepositoryPage(await browse(read));
+        expect(parsed.commit).toBe(latin1Commit);
+        return JSON.parse((await download(parsed.entries)).toString());
+      };
+      expect(
+        await latin1Page({
+          operation: "listRepositoryTree",
+          arguments: ["admin", latin1Selection],
+        }),
+      ).toContainEqual(
+        expect.objectContaining({ name: "time:01.txt", kind: "blob" }),
+      );
+      expect(
+        await latin1Page({
+          operation: "readRepositoryHistory",
+          arguments: ["admin", latin1Selection],
+        }),
+      ).toContainEqual(
+        expect.objectContaining({
+          commit: latin1Commit,
+          subject: expect.stringContaining("release"),
+        }),
+      );
+      expect(
+        await latin1Page({
+          operation: "readRepositoryDiff",
+          arguments: ["admin", { ...latin1Selection, base: expectedHead }],
+        }),
+      ).toContainEqual(
+        expect.objectContaining({ path: "time:01.txt" }),
+      );
       const file = { ...selection, path: "manifest", offset: 0, size: 3 };
       const blob = (query: RepositoryBlob) =>
         exchange({
@@ -928,15 +1033,19 @@ it.each(["wss", "httpsPoll"] as const)(
         size: 8,
       };
 
+      const accessRevoked = {
+        status: 403,
+        body: {
+          status: 403,
+          code: "UNAUTHORIZED",
+          reason: "source_access_revoked",
+        },
+      };
       expect(
-        (await blob({ ...rest, projectId: "another-project" })).status,
-      ).toBeGreaterThanOrEqual(400);
-      expect(
-        (await blob({ ...rest, etag: "other" })).status,
-      ).toBeGreaterThanOrEqual(400);
-      expect(
-        (await blob({ ...rest, offset: 4 })).status,
-      ).toBeGreaterThanOrEqual(400);
+        await blob({ ...rest, projectId: "another-project" }),
+      ).toEqual(accessRevoked);
+      expect(await blob({ ...rest, etag: "other" })).toEqual(accessRevoked);
+      expect(await blob({ ...rest, offset: 4 })).toEqual(accessRevoked);
       expect(
         (
           await download(readRepositoryRange((await blob(rest)).body))
@@ -948,21 +1057,19 @@ it.each(["wss", "httpsPoll"] as const)(
         commit: git("-C", repo, "rev-parse", "HEAD~"),
       };
 
-      expect((await blob(linked)).status).toBeGreaterThanOrEqual(400);
+      expect(await blob(linked)).toEqual(accessRevoked);
       expect(
-        (await blob({ ...file, commit: "f".repeat(40) })).status,
-      ).toBeGreaterThanOrEqual(400);
+        await blob({ ...file, commit: "f".repeat(40) }),
+      ).toEqual(accessRevoked);
       expect(
-        (await blob({ ...file, grantRevision: "7" })).status,
-      ).toBeGreaterThanOrEqual(400);
+        await blob({ ...file, grantRevision: "7" }),
+      ).toEqual(accessRevoked);
       expect(
-        (
-          await exchange({
-            operation: "listRepositoryTree",
-            arguments: ["admin", { ...selection, cursor: "foreign" }],
-          })
-        ).status,
-      ).toBeGreaterThanOrEqual(400);
+        await exchange({
+          operation: "listRepositoryTree",
+          arguments: ["admin", { ...selection, cursor: "foreign" }],
+        }),
+      ).toEqual(accessRevoked);
       let writerFence = 1;
       const manage = async (change: RemoteChange) => {
         const payload = {
@@ -1064,7 +1171,14 @@ it.each(["wss", "httpsPoll"] as const)(
           expectedHead,
           snapshot: preview.snapshot,
         }),
-      ).toMatchObject({ phase: "rejected" });
+      ).toMatchObject({
+        phase: "rejected",
+        error: {
+          status: 409,
+          code: "CONFLICT",
+          reason: "non_run_operation_conflict",
+        },
+      });
       const replaced = await manage({
         action: "replace",
         remoteId: "mirror",
@@ -1089,7 +1203,14 @@ it.each(["wss", "httpsPoll"] as const)(
           snapshot: removed.snapshot,
           locator: mirror,
         }),
-      ).toMatchObject({ phase: "rejected" });
+      ).toMatchObject({
+        phase: "rejected",
+        error: {
+          status: 409,
+          code: "CONFLICT",
+          reason: "non_run_operation_conflict",
+        },
+      });
       git("-C", path, "branch", "-m", "main");
       const observed = git("-C", repo, "rev-parse", "HEAD");
       const refreshed = await manage({
@@ -1344,7 +1465,14 @@ it.each(["wss", "httpsPoll"] as const)(
       const failed = await exchange(crashed);
       expect(failed).toMatchObject({
         status: 202,
-        body: { phase: "rejected" },
+        body: {
+          phase: "rejected",
+          error: {
+            status: 409,
+            code: "PRECONDITION",
+            reason: "host_setup_unverified",
+          },
+        },
       });
       expect(await exchange(crashed)).toEqual(failed);
       expect(await readFile(witness, "utf8")).toBe(prepared + "crash\n");
@@ -1396,7 +1524,14 @@ it.each(["wss", "httpsPoll"] as const)(
       await upload(outdated.arguments[0].operationId);
       expect(await exchange(outdated)).toMatchObject({
         status: 202,
-        body: { phase: "rejected" },
+        body: {
+          phase: "rejected",
+          error: {
+            status: 409,
+            code: "CONFLICT",
+            reason: "non_run_operation_conflict",
+          },
+        },
       });
       expect(git("-C", path, "rev-parse", "HEAD")).toBe(local);
       git("-C", path, "restore", "--staged", "another");
@@ -1580,7 +1715,14 @@ it.each(["wss", "httpsPoll"] as const)(
       await writeFile(join(path, "new-file"), "preserve");
       expect(await exchange(staleRemoval)).toMatchObject({
         status: 202,
-        body: { phase: "rejected" },
+        body: {
+          phase: "rejected",
+          error: {
+            status: 409,
+            code: "CONFLICT",
+            reason: "non_run_operation_conflict",
+          },
+        },
       });
       expect(await readFile(join(path, "new-file"), "utf8")).toBe("preserve");
       await rm(join(path, "new-file"));
@@ -1624,13 +1766,13 @@ it.each(["wss", "httpsPoll"] as const)(
       ws?.close();
       server.closeAllConnections();
       server.close();
+      await poll?.catch(() => undefined);
       ipc.close();
       await workload.stop();
       vi.useRealTimers();
       vi.unstubAllEnvs();
       setDefaultCACertificates(trust);
       await rm(root, { recursive: true, force: true });
-      await poll;
     }
   },
   40000,
@@ -1655,12 +1797,52 @@ it("IT-EDGE-RPS-04 refuses unapproved discovery and limits a private receipt loo
         correlationId: randomUUID(),
         payload: { operation, arguments: [input] },
       });
+    const baseDiscovery = {
+      operationId: randomUUID(),
+      hostId: claim.hostId,
+      storeId: state.storeId,
+      intentId: "intent-1",
+      actorId: "actor-1",
+      previewRevision: 1,
+      consentEpoch: 0,
+      step: "preview" as const,
+      authorityDigest: "f".repeat(64),
+      deadline: claim.deadline,
+    };
+    const discoveryWith = (locator: string) => ({
+      ...baseDiscovery,
+      locator,
+      requestDigest: discoveryDigest({ ...baseDiscovery, locator }),
+    });
+    expect(() =>
+      frame("inspectRegistrationSource", discoveryWith("/private")),
+    ).toThrow("Invalid project inspection scope");
+    expect(() =>
+      frame("inspectRegistrationSource", discoveryWith("file:///tmp/repo.git")),
+    ).toThrow("Invalid project inspection scope");
+    expect(() =>
+      frame(
+        "inspectRegistrationSource",
+        discoveryWith("https://git.example.test/team/main.git"),
+      ),
+    ).not.toThrow();
+    const unapprovedRemote = {
+      ...claim,
+      action: "replace" as const,
+      remoteId: "mirror",
+      expectedHead: claim.expectedHead,
+      snapshot: "d".repeat(64),
+      locator: "/private",
+    };
+    expect(() =>
+      frame("manageProjectRemotes", {
+        ...unapprovedRemote,
+        requestDigest: projectOperationDigest(unapprovedRemote),
+      }),
+    ).toThrow("Invalid managed remote change");
     expect(() =>
       frame("manageProjectRemotes", { ...claim, intentId: "unapproved" }),
-    ).toThrow();
-    expect(() =>
-      frame("inspectRegistrationSource", { ...claim, locator: "/private" }),
-    ).toThrow();
+    ).toThrow("Invalid project acquisition claim");
     const command = frame("manageProjectRemotes", claim);
     expect(
       permitsExecutionHostControl(["manageProjectRemotes"], command.payload),
@@ -1688,9 +1870,15 @@ it("IT-EDGE-RPS-04 refuses unapproved discovery and limits a private receipt loo
       body: { details: { reason: "host_identity_mismatch" } },
     });
     expect(
-      (await read({ ...lookup, requestDigest: "e".repeat(64) }, state.hostKey))
-        .status,
-    ).toBe(409);
+      await read({ ...lookup, requestDigest: "e".repeat(64) }, state.hostKey),
+    ).toEqual({
+      status: 409,
+      body: {
+        status: 409,
+        code: "CONFLICT",
+        reason: "non_run_operation_conflict",
+      },
+    });
   } finally {
     const closed = once(ipc, "close");
     ipc.close();

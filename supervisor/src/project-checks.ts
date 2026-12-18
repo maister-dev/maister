@@ -33,7 +33,7 @@ function boundLocator(state: HostState, input: ProjectChecks): string {
     !source ||
     normalizePublicationOrigin(source) !== input.repoIdentity ||
     remaining <= 0 ||
-    remaining > 30_000
+    remaining > 60_000
   )
     throw new SupervisorError(
       "PRECONDITION",
@@ -50,7 +50,7 @@ export async function observeProjectChecks(
   const remoteUrl = boundLocator(state, input);
   const provider = detectProvider(remoteUrl);
   const signal = AbortSignal.timeout(
-    Math.max(1, Date.parse(input.deadline) - Date.now()),
+    Math.min(30_000, Math.max(1, Date.parse(input.deadline) - Date.now())),
   );
   const verify = () => {
     if (signal.aborted || boundLocator(state, input) !== remoteUrl)
@@ -72,6 +72,10 @@ export async function observeProjectChecks(
     );
     if (current.kind === "skip" && current.rateLimited)
       throw new ProviderRateLimited();
+    if (current.kind === "skip" && current.transient)
+      throw new ProviderUnavailable(
+        "The provider pull request observation is temporarily unavailable",
+      );
     if (
       current.kind !== "state" ||
       !current.headSha ||
@@ -166,3 +170,4 @@ export async function observeProjectChecks(
 }
 
 export class ProviderRateLimited extends Error {}
+export class ProviderUnavailable extends Error {}

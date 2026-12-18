@@ -357,10 +357,26 @@ async function startMockHttpsGateway(input: {
               windowSha256: p.windowSha256,
               objectSha256: p.objectSha256,
             });
+            const incomingRange =
+              typeof req.headers.range === "string" ? req.headers.range : null;
+            const incomingIfMatch =
+              typeof req.headers["if-match"] === "string"
+                ? req.headers["if-match"]
+                : null;
+            if (
+              incomingRange !== headers.range ||
+              incomingIfMatch !== headers.etag
+            ) {
+              res
+                .writeHead(416, { "content-type": "application/json" })
+                .end(JSON.stringify({ reason: "range_outside_transfer" }));
+
+              return;
+            }
             const authorized = verifyObjectWindowDownload(
               ticket.offer,
-              headers.range,
-              headers.etag,
+              incomingRange,
+              incomingIfMatch,
               req.headers.authorization ?? null,
               publicKey,
             );
@@ -1248,6 +1264,15 @@ describe("HTTPS-poll multi-window upload connector", () => {
     const putSeen = deferred();
 
     await startMockWorkload((req, res) => {
+      if (req.url === "/health" && req.method === "GET") {
+        const body = Buffer.from(JSON.stringify({ ok: true }));
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "content-length": String(body.byteLength),
+        });
+        res.end(body);
+        return;
+      }
       if (req.method === "PUT") {
         putSeen.resolve();
         const body = Buffer.from(
@@ -1270,6 +1295,7 @@ describe("HTTPS-poll multi-window upload connector", () => {
 
     const abort = new AbortController();
     const now = new Date();
+    let channelError: unknown;
     const channel = runHttpsControlChannel({
       origin: gateway.origin,
       hostKey,
@@ -1280,6 +1306,8 @@ describe("HTTPS-poll multi-window upload connector", () => {
       effectiveOperations: DEFAULT_OPERATIONS,
       signal: abort.signal,
       admitLocalSlot: async () => {},
+    }).catch((err) => {
+      channelError = err;
     });
     const releaseTail = deferred();
 
@@ -1337,11 +1365,28 @@ describe("HTTPS-poll multi-window upload connector", () => {
             a.payload.status === "failed",
         ),
       ).toHaveLength(0);
+
+      const healthId = randomUUID();
+      gateway.pushFrames([
+        {
+          kind: "command",
+          sessionId: scope.sessionId,
+          generation: scope.generation,
+          correlationId: healthId,
+          payload: { operation: "health", arguments: [] },
+        },
+      ]);
+      const healthReply = await gateway.waitForReply(healthId);
+      expect(healthReply.payload.result).toEqual({
+        status: 200,
+        body: { ok: true },
+      });
     } finally {
       releaseTail.resolve();
       abort.abort();
-      await channel.catch(() => {});
+      await channel;
     }
+    expect(channelError).toBeUndefined();
   });
 
   it("respects skewed serverTime in both directions and rejects invalid serverTime fail-closed", async () => {
@@ -1592,11 +1637,13 @@ describe("HTTPS-poll multi-window upload connector", () => {
         },
       }),
     ).rejects.toThrow("window_attempt_expired");
+    await closedPut.promise;
 
     // Sub-case 3: when > 20s remain in attemptDeadlineMs, the timer is capped at MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS (20s).
     closedPut = deferred();
     endedPut = deferred();
     clockMs = startMs;
+    let ackSent = false;
     const scheduledDelays: number[] = [];
     const timerScheduled = deferred();
     const realSetTimeout = globalThis.setTimeout;
@@ -1605,10 +1652,7 @@ describe("HTTPS-poll multi-window upload connector", () => {
       delay?: number,
       ...args: unknown[]
     ) => {
-      if (
-        typeof delay === "number" &&
-        delay === MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS
-      ) {
+      if (ackSent && typeof delay === "number") {
         scheduledDelays.push(delay);
         timerScheduled.resolve();
       }
@@ -1636,14 +1680,16 @@ describe("HTTPS-poll multi-window upload connector", () => {
       nextWindowOffer: () => new Promise(() => {}),
       sendWindowAck: async () => {
         clockMs = startMs + 60_000;
+        ackSent = true;
       },
     });
 
     await timerScheduled.promise;
     spy.mockRestore();
-    connAbort.abort();
-    await expect(uploadPromise).rejects.toThrow();
-    expect(scheduledDelays).toEqual([20_000]);
+    connAbort.abort(new Error("test_connection_aborted"));
+    await expect(uploadPromise).rejects.toThrow("test_connection_aborted");
+    await closedPut.promise;
+    expect(scheduledDelays).toEqual([MULTI_WINDOW_FINAL_REPLY_DEADLINE_MS]);
   });
 
   it("rejects duplicate, trailing, and mismatched pendingWindowOffer protocol errors without emitting a 502 reply", async () => {
@@ -1725,5 +1771,98 @@ describe("HTTPS-poll multi-window upload connector", () => {
 
       return [fx.makeOffer(0).offer, mismatched];
     }, /window offer does not match its command/i);
+  });
+
+  it("omits Range header on 0-byte window download and ignores stale windowIndex > 0 offers interleaved in HTTPS poll batch", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const hostKey = "host-zero-stale-key";
+    const scope: ExecutionDeliveryScope = {
+      sessionId: randomUUID(),
+      generation: "1",
+    };
+    const gateway = await startMockHttpsGateway({ scope, publicKey });
+    let observedRangeHeader: string | undefined = "sentinel";
+
+    await startMockWorkload((req, res) => {
+      if (req.method === "PUT") {
+        const body = Buffer.from(
+          JSON.stringify({ objectId: "zero-ok", state: "available" }),
+        );
+        req.once("end", () => {
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "content-length": String(body.byteLength),
+          });
+          res.end(body);
+        });
+        req.resume();
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const abort = new AbortController();
+    const now = new Date();
+    let channelError: unknown;
+    const channel = runHttpsControlChannel({
+      origin: gateway.origin,
+      hostKey,
+      scope,
+      privateKey,
+      serverTime: now.toISOString(),
+      heartbeatInterval: 60_000,
+      effectiveOperations: DEFAULT_OPERATIONS,
+      signal: abort.signal,
+      admitLocalSlot: async () => {},
+    }).catch((err) => {
+      channelError = err;
+    });
+
+    try {
+      const fx = buildUploadFixture({
+        scope,
+        hostKey,
+        bytes: Buffer.alloc(0),
+        expiresAt: new Date(now.getTime() + 15_000).toISOString(),
+      });
+      const w0 = fx.makeOffer(0);
+      const staleFx = buildUploadFixture({
+        scope,
+        hostKey,
+        bytes: Buffer.alloc(MAX_OBJECT_RESPONSE_BYTES + 16, 0xaa),
+        expiresAt: new Date(now.getTime() + 15_000).toISOString(),
+      });
+      const staleW1 = staleFx.makeOffer(1);
+
+      gateway.registerTicket({
+        offer: w0.offer,
+        bytes: w0.slice,
+        generation: 1,
+        onServe: async ({ req, res, headers }) => {
+          observedRangeHeader = req.headers.range;
+          res.writeHead(200, {
+            etag: headers.etag,
+            "content-type": "application/octet-stream",
+            "content-length": "0",
+            "content-digest": headers.contentDigest,
+            "repr-digest": headers.reprDigest,
+          });
+          res.end();
+        },
+      });
+      // Interleave a stale windowIndex=1 offer between w0 (windowIndex=0) and its paired command.
+      gateway.pushFrames([w0.offer, staleW1.offer, fx.uploadFrame]);
+      const reply = await gateway.waitForReply(fx.correlationId);
+
+      expect(observedRangeHeader).toBeUndefined();
+      expect(reply.payload.result).toEqual({
+        status: 200,
+        body: { objectId: "zero-ok", state: "available" },
+      });
+    } finally {
+      abort.abort();
+      await channel;
+    }
+    expect(channelError).toBeUndefined();
   });
 });

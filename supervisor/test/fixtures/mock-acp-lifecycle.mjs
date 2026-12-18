@@ -206,7 +206,13 @@ async function checkScratchMcp(request, phase) {
   ]);
   const client = new Client({ name: "scratch-recovery-child", version: "1.0.0" });
   try {
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [fixture] }));
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [fixture],
+        env: { ...process.env },
+      }),
+    );
     const result = await client.callTool({ name: "check_recovery", arguments: {} });
     if (result.isError || result.content[0]?.text !== "available")
       throw new Error("The Scratch MCP tool was unavailable");

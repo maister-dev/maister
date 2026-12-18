@@ -36,9 +36,15 @@ export async function applyProjectMcpProbe(
       "MCP probe requires a persistent host store",
     );
   const bytes = await readProjectInput(state.stateDirReal, claim.projection);
-  const target = McpProbeRequestSchema.parse(
-    JSON.parse(bytes.toString("utf8")),
-  );
+  let target;
+  try {
+    target = McpProbeRequestSchema.parse(JSON.parse(bytes.toString("utf8")));
+  } catch {
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Invalid MCP probe configuration",
+    );
+  }
   if (target.transport !== claim.transport)
     throw new SupervisorError("PRECONDITION", "MCP transport changed");
   assertCurrent();
@@ -50,6 +56,7 @@ export async function applyProjectMcpProbe(
       code: "PRECONDITION",
       reason: "mcp_probe_failed",
     });
+  let probing = false;
   try {
     const server = target.distribution
       ? await workloadMcpServer(
@@ -59,13 +66,16 @@ export async function applyProjectMcpProbe(
         )
       : target;
     assertCurrent();
+    probing = true;
     const result = await probeMcpServer(server, {
+      requireChildExit: true,
       timeoutMs: Math.min(
         8000,
         Math.max(1, Date.parse(claim.deadline) - Date.now()),
       ),
     });
     if (!result.ok) return reject();
+    assertCurrent();
     return ledger.complete(claim, {
       objectId: claim.operationId,
       byteLength: 0,
@@ -74,6 +84,16 @@ export async function applyProjectMcpProbe(
   } catch (error) {
     if (error instanceof SupervisorError && error.code === "PRECONDITION")
       return reject();
+    if (
+      !probing &&
+      error instanceof SupervisorError &&
+      error.code === "EXECUTOR_UNAVAILABLE"
+    )
+      return ledger.reject(claim, {
+        status: 503,
+        code: "EXECUTOR_UNAVAILABLE",
+        reason: "source_unavailable",
+      });
     if (ledger.lookup(claim)?.phase === "accepted")
       ledger.markIndeterminate(claim);
     throw error;

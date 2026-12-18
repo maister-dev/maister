@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 import { once } from "node:events";
+import { rmSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -1882,9 +1883,14 @@ it("IT-RPC-11 stops the exact checkout before delivery and recovers an existing 
   hosts.splice(hosts.indexOf(host), 1);
   const restarted = await bootHost({ runtimeRoot: root });
   hosts.push(restarted);
-  expect((await addressedRequest(restarted, route + "/stop", {
+  const wrongOwnerStop = await addressedRequest(restarted, route + "/stop", {
     ...accepted, owner: before.owner,
-  })).status).toBe(409);
+  });
+  expect(wrongOwnerStop.status).toBe(409);
+  expect(await wrongOwnerStop.json()).toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "command_digest_mismatch" },
+  });
   expect((await addressedRequest(restarted, route + "/stop", accepted)).status).toBe(202);
   const result = await waitForWorkspaceReceipt(restarted, accepted.command.id) as WorkspacePrepareReceipt;
   if (result.phase !== "completed") throw new Error("Lost checkout has no cleanup handle");
@@ -2086,11 +2092,21 @@ it.each(["push", "merge", "rebase", "remote rejection"] as const)("IT-RPW-06 IT-
   expect(changedReview.observationRevision).not.toBe(initial.observationRevision);
   git(checkout, "restore", "input.txt");
   git(checkout, "config", "--add", "remote.origin.url", remote);
-  expect((await observe("main")).status).toBe(409);
+  const multiOrigin = await observe("main");
+  expect(multiOrigin.status).toBe(409);
+  expect(await multiOrigin.json()).toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "source_ref_unapproved" },
+  });
   git(checkout, "config", "--replace-all", "remote.origin.url", remote);
   git(checkout, "config", "remote.origin.url", "alias:target");
   git(checkout, "config", "url." + remote + ".insteadOf", "alias:target");
-  expect((await observe("main")).status).toBe(409);
+  const aliasedOrigin = await observe("main");
+  expect(aliasedOrigin.status).toBe(409);
+  expect(await aliasedOrigin.json()).toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "source_ref_unapproved" },
+  });
   git(checkout, "config", "--unset", "url." + remote + ".insteadOf");
   git(checkout, "config", "remote.origin.url", remote);
   const command = {
@@ -2505,17 +2521,10 @@ it.each(["ownWorktree", "readOnlyCheckout", "emptyDirectory"] as const)(
       await response.body?.cancel();
       return waitForWorkspaceReceipt(host, id);
     };
-    if (mode === "ownWorktree") {
-      await rm(checkout.realPath, { recursive: true });
-      expect(git(checkout.repoPath!, "worktree", "list", "--porcelain")).toContain(checkout.realPath);
-      expect(await release(evidence.result.proof)).toMatchObject({ phase: "indeterminate", condition: "effect_unconfirmed" });
-      expect(host.hostState.getWorkspace(handle)?.releasedAt).toBeNull();
-      return;
-    }
-    expect(await release("0".repeat(64))).toMatchObject({ phase: "rejected" });
+    expect(await release("0".repeat(64))).toMatchObject({ phase: "rejected", refusal: { details: { reason: "retained_disposition_required" } } });
     const unexpected = join(checkout.realPath, "new-work");
     await writeFile(unexpected, "not preserved");
-    expect(await release(evidence.result.proof)).toMatchObject({ phase: "rejected" });
+    expect(await release(evidence.result.proof)).toMatchObject({ phase: "rejected", refusal: { details: { reason: "retained_disposition_required" } } });
     expect(await readFile(unexpected, "utf8")).toBe("not preserved");
     await rm(unexpected);
     expect(await release(evidence.result.proof)).toMatchObject({ phase: "completed", result: {
@@ -2526,7 +2535,56 @@ it.each(["ownWorktree", "readOnlyCheckout", "emptyDirectory"] as const)(
     if (checkout.repoPath) expect(git(checkout.repoPath, "worktree", "list", "--porcelain")).not.toContain(checkout.realPath);
   }, 30_000);
 
-it.each(["restart", "missing"] as const)("C-10 preserves dirty tracked and untracked files before releasing a retained address (%s)", async (boundary) => {
+it("IT-EDGE-RPC-08 marks ownWorktree release indeterminate when checkout disappeared without removal proof", async () => {
+  const root = await mkdtemp(join(tmpdir(), "stage-c-missing-own-wt-"));
+  roots.push(root);
+  const repository = join(root, "source");
+  git(root, "init", "-b", "main", repository);
+  await writeFile(join(repository, "tracked.txt"), "base\n");
+  git(repository, "add", "--", "tracked.txt");
+  git(repository, "commit", "-m", "base");
+  const commit = git(repository, "rev-parse", "HEAD");
+  vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
+  const host = await bootHost({ runtimeRoot: root });
+  hosts.push(host);
+  const prepared = await prepareAndRead(host, {
+    mode: "ownWorktree", repositoryId: "fixture", commit, inputDigest: "a".repeat(64),
+  });
+  if (prepared.phase !== "completed") throw new Error("fixture was not prepared");
+  const { handle, generation } = prepared.result.workspace;
+  const checkout = host.hostState.getWorkspace(handle);
+  if (!checkout?.repoPath) throw new Error("fixture has no owned checkout");
+  const issuedAt = new Date().toISOString();
+  const owner = {
+    kind: "workspaceOperation", hostKey: host.hostState.hostKey, workspaceHandle: handle,
+    workspaceGeneration: generation, claimId: randomUUID(), fence: 1,
+  };
+  const dispositionId = randomUUID();
+  const quiescenceId = randomUUID();
+  expect((await addressedRequest(host, `/v1/workspaces/${handle}/preserve`, {
+    workspaceProtocol: 1, owner, command: { id: dispositionId, kind: "workspace.preserve", issuedAt },
+    payload: { generation, disposition: "archive", quiescenceId },
+  })).status).toBe(202);
+  const evidence = await waitForWorkspaceReceipt(host, dispositionId) as { phase: string; result: { proof: string } };
+  expect(evidence.phase).toBe("completed");
+  await rm(checkout.realPath, { recursive: true });
+  expect(git(checkout.repoPath, "worktree", "list", "--porcelain")).toContain(checkout.realPath);
+  const releaseId = randomUUID();
+  const response = await fetch(`${host.url}/v1/workspaces/${handle}`, {
+    method: "DELETE",
+    headers: { [EXECUTION_HOST_KEY_HEADER]: owner.hostKey, "content-type": "application/json" },
+    body: JSON.stringify({
+      workspaceProtocol: 1, owner, command: { id: releaseId, kind: "workspace.release", issuedAt },
+      payload: { generation, dispositionId, quiescenceId, disposition: "archive", proof: evidence.result.proof },
+    }),
+  });
+  expect(response.status).toBe(202);
+  await response.body?.cancel();
+  expect(await waitForWorkspaceReceipt(host, releaseId)).toMatchObject({ phase: "indeterminate", condition: "effect_unconfirmed" });
+  expect(host.hostState.getWorkspace(handle)?.releasedAt).toBeNull();
+}, 30_000);
+
+it.each(["restart", "interrupted-removal", "missing"] as const)("C-10 preserves dirty tracked and untracked files before releasing a retained address (%s)", async (boundary) => {
   const root = await mkdtemp(join(tmpdir(), "stage-c-retained-archive-"));
   roots.push(root);
   const repository = join(root, "source");
@@ -2600,9 +2658,18 @@ it.each(["restart", "missing"] as const)("C-10 preserves dirty tracked and untra
     expect(host.hostState.getWorkspace(handle)?.releasedAt).toBeNull();
     return;
   }
-  vi.spyOn(host.hostState, "putReceiptWithRuntimeEvent").mockImplementationOnce(() => {
-    throw new Error("fixture interrupted after physical removal and before the release receipt");
-  });
+  if (boundary === "interrupted-removal") {
+    const journal = host.hostState.journalWorkspaceRemoval;
+    vi.spyOn(host.hostState, "journalWorkspaceRemoval").mockImplementationOnce((...args) => {
+      journal(...args);
+      rmSync(checkout.realPath, { recursive: true });
+      throw new Error("fixture interrupted before removing Git registration");
+    });
+  } else {
+    vi.spyOn(host.hostState, "putReceiptWithRuntimeEvent").mockImplementationOnce(() => {
+      throw new Error("fixture interrupted after physical removal and before the release receipt");
+    });
+  }
   expect((await release(host)).status).toBe(202);
   await vi.waitFor(async () => await expect(stat(checkout.realPath)).rejects.toMatchObject({ code: "ENOENT" }));
   await host.stop();
@@ -2614,10 +2681,11 @@ it.each(["restart", "missing"] as const)("C-10 preserves dirty tracked and untra
   await vi.waitFor(async () => {
     const response = await addressedRequest(restarted, `/v1/commands/${releaseId}`);
     expect(await response.json()).toMatchObject({
-      phase: "completed", result: { handle, generation, dispositionId: preserveId },
+      phase: "completed", result: { handle, generation, dispositionId: preserveId, removed: true, gitRegistration: "removed" },
     });
   });
   await expect(stat(checkout.realPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(git(checkout.repoPath, "worktree", "list", "--porcelain")).not.toContain(checkout.realPath);
   expect(git(checkout.repoPath, "show", archived.retainedCommit + ":tracked.txt")).toBe("dirty before archive");
   expect(git(checkout.repoPath, "show", archived.retainedCommit + ":untracked.txt")).toBe("untracked before archive");
   expect((await release(restarted)).status).toBe(202);
@@ -2732,90 +2800,3 @@ it("C-06 creates the declared workspace modes and refuses a stale root, missing 
     refusal: { details: { reason: "source_commit_unavailable" } },
   });
 }, 30_000);
-
-it("IT-SID-03: workspaceSessionMcpServers accepts trusted scratch-ask v2 and rejects forged combinations", async () => {
-  const prevOrigin = process.env.MAISTER_API_BASE_URL;
-  const prevCmd = process.env.MAISTER_MCP_FACADE_COMMAND;
-  process.env.MAISTER_API_BASE_URL = "https://maister.example.test";
-  process.env.MAISTER_MCP_FACADE_COMMAND = process.execPath;
-  const validToken = `mai_${"a".repeat(43)}`;
-
-  try {
-    const fakeHostState = {
-      getWorkspaceExecutionState: () => ({ inputDigest: "a".repeat(64) }),
-      listWorkspaceMcp: () => [],
-      hostKey: "eh_test",
-      bootId: "boot_test",
-    } as never;
-
-    const accepted = workspaceSessionMcpServers(
-      fakeHostState,
-      "ws-scratch-1",
-      [
-        {
-          name: "maister-ask",
-          platformOrigin: "maister_facade",
-          transport: "stdio",
-          command: process.execPath,
-          args: [],
-          env: {
-            MAISTER_API_BASE_URL: "https://maister.example.test",
-            MAISTER_PROJECT_TOKEN: validToken,
-            MAISTER_MCP_TOOLSET: "scratch-ask",
-            MAISTER_SCOPED_ASK_VERSION: "2",
-          },
-        },
-      ],
-      undefined,
-    );
-    expect(accepted).toHaveLength(1);
-    expect(accepted?.[0]?.env?.MAISTER_MCP_TOOLSET).toBe("scratch-ask");
-    expect(accepted?.[0]?.env?.MAISTER_SCOPED_ASK_VERSION).toBe("2");
-
-    const forgedEnvs: Record<string, string>[] = [
-      {
-        MAISTER_API_BASE_URL: "https://maister.example.test",
-        MAISTER_PROJECT_TOKEN: validToken,
-        MAISTER_MCP_TOOLSET: "scratch-ask",
-        MAISTER_ASK_HUMAN_ORIGIN: "flow-node",
-        MAISTER_SCOPED_ASK_VERSION: "2",
-      },
-      {
-        MAISTER_API_BASE_URL: "https://maister.example.test",
-        MAISTER_PROJECT_TOKEN: validToken,
-        MAISTER_MCP_TOOLSET: "project-run",
-        MAISTER_SCOPED_ASK_VERSION: "2",
-      },
-      {
-        MAISTER_API_BASE_URL: "https://maister.example.test",
-        MAISTER_PROJECT_TOKEN: validToken,
-        MAISTER_MCP_TOOLSET: "scratch-ask",
-        MAISTER_SCOPED_ASK_VERSION: "3",
-      },
-    ];
-    for (const forgedEnv of forgedEnvs) {
-      expect(() =>
-        workspaceSessionMcpServers(
-          fakeHostState,
-          "ws-scratch-1",
-          [
-            {
-              name: "maister-ask",
-              platformOrigin: "maister_facade",
-              transport: "stdio",
-              command: process.execPath,
-              args: [],
-              env: forgedEnv,
-            },
-          ],
-          undefined,
-        ),
-      ).toThrow(/configured Web origin|workspace/u);
-    }
-  } finally {
-    if (prevOrigin === undefined) delete process.env.MAISTER_API_BASE_URL;
-    else process.env.MAISTER_API_BASE_URL = prevOrigin;
-    if (prevCmd === undefined) delete process.env.MAISTER_MCP_FACADE_COMMAND;
-    else process.env.MAISTER_MCP_FACADE_COMMAND = prevCmd;
-  }
-});

@@ -227,6 +227,19 @@ export async function readDeclaredResult(
       error.details?.reason === "runtime_object_missing"
     )
       return { kind: "absent" };
+    const causeCode =
+      error instanceof Error &&
+      error.cause &&
+      typeof error.cause === "object" &&
+      "code" in error.cause
+        ? (error.cause as NodeJS.ErrnoException).code
+        : (error as NodeJS.ErrnoException)?.code;
+    if (
+      causeCode === "ENOTDIR" ||
+      causeCode === "EACCES" ||
+      causeCode === "EISDIR"
+    )
+      return { kind: "invalid" };
     throw error;
   } finally {
     await output?.file.close();

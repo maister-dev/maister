@@ -27,6 +27,7 @@ type SyncInput = Readonly<{
   assignmentId: string;
   assignmentEpoch: number;
   assertOwner: () => void;
+  verifyBinding?: () => void;
 }>;
 
 type SyncPublication = NonNullable<WorkspaceSyncRequest["payload"]["publish"]>;
@@ -303,9 +304,12 @@ export async function syncOwnedWorkspace(
       await executeWorkspaceGit([...git, "update-ref", candidateRef, head, "0".repeat(head.length)]);
     const firstPublication = publish && !recorded ? publish : null;
     const verified = await result(head, firstPublication
-      ? () => executeWorkspaceGit([...git, "push", "--no-follow-tags", "--recurse-submodules=no",
-          `--force-with-lease=${firstPublication.targetRef}:${firstPublication.priorTarget ?? ""}`,
-          "--", source, `${head}:${firstPublication.targetRef}`])
+      ? () => {
+          input.verifyBinding?.();
+          return executeWorkspaceGit([...git, "push", "--no-follow-tags", "--recurse-submodules=no",
+            `--force-with-lease=${firstPublication.targetRef}:${firstPublication.priorTarget ?? ""}`,
+            "--", source, `${head}:${firstPublication.targetRef}`]);
+        }
       : undefined);
     return { ...verified, resolverSettlement: "verified" };
   }
@@ -399,12 +403,16 @@ export async function syncOwnedWorkspace(
   if (!recorded && (await observeWorkspaceTarget(source, expected.targetRef, git)) !== target)
     throw syncConflict("target_ref_changed", "The exact sync target changed before application");
   assertOwner();
+  input.verifyBinding?.();
   const confirmed = await result(candidate, firstPublication
-    ? () => executeWorkspaceGit([
-        ...git, "push", "--no-follow-tags", "--recurse-submodules=no",
-        `--force-with-lease=${firstPublication.targetRef}:${firstPublication.priorTarget ?? ""}`,
-        "--", source, `${candidate}:${firstPublication.targetRef}`,
-      ])
+    ? () => {
+        input.verifyBinding?.();
+        return executeWorkspaceGit([
+          ...git, "push", "--no-follow-tags", "--recurse-submodules=no",
+          `--force-with-lease=${firstPublication.targetRef}:${firstPublication.priorTarget ?? ""}`,
+          "--", source, `${candidate}:${firstPublication.targetRef}`,
+        ]);
+      }
     : undefined);
   if (candidate !== expected.head) {
     assertOwner();

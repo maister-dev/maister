@@ -39,6 +39,7 @@ export type ProbeOptions = {
   timeoutMs?: number;
   requiredTools?: readonly string[];
   projectFacadeProof?: Readonly<{ proof: Record<string, unknown>; authorization: string; challenge: string }>;
+  requireChildExit?: boolean;
   // Test seam: inject a transport (e.g. to spy on close for the deferred-release
   // regression) instead of building the real SDK transport from the request.
   createTransport?: (req: McpProbeRequest) => Transport;
@@ -104,7 +105,27 @@ export async function probeMcpServer(
     { capabilities: {} },
   );
   const startedAt = Date.now();
+  let stdioChildObserved = false;
+  let stdioClosed = false;
+  let resolveStdioClosed: (() => void) | undefined;
+  const stdioClosedPromise = new Promise<void>((resolve) => {
+    resolveStdioClosed = resolve;
+  });
+  if (transport instanceof StdioClientTransport) {
+    const existingOnClose = transport.onclose;
+    transport.onclose = () => {
+      stdioClosed = true;
+      resolveStdioClosed?.();
+      existingOnClose?.();
+    };
+    const origStart = transport.start.bind(transport);
+    transport.start = async () => {
+      await origStart();
+      if (transport.pid !== null) stdioChildObserved = true;
+    };
+  }
 
+  let result: McpProbeResult;
   try {
     const connect = client.connect(transport);
 
@@ -130,28 +151,36 @@ export async function probeMcpServer(
 
     const info = client.getServerVersion();
 
-    return {
+    result = {
       ok: true,
       latencyMs: Date.now() - startedAt,
       serverInfo: info ? { name: info.name, version: info.version } : null,
     };
   } catch (err) {
-    return { ok: false, reason: errorMessage(err) };
-  } finally {
-    // The SDK may return from close immediately after sending SIGKILL.
-    // A scoped receipt must wait for positive evidence that the child exited.
-    if (transport instanceof StdioClientTransport && transport.pid) {
-      const previous = transport.onclose;
-      const closed = new Promise<void>((resolve) => {
-        transport.onclose = () => {
-          resolve();
-          previous?.();
-        };
-      });
+    result = { ok: false, reason: errorMessage(err) };
+  }
+
+  // The SDK may return from close immediately after sending SIGKILL, or clear
+  // `_process` early when malformed stdout triggers an internal close.
+  let closeError: unknown;
+  try {
+    if (
+      transport instanceof StdioClientTransport &&
+      (stdioChildObserved || transport.pid !== null)
+    ) {
       await transport.close();
-      await withTimeout(2_000, closed);
+      if (!stdioClosed) {
+        await withTimeout(2_000, stdioClosedPromise);
+      }
     } else {
       await transport.close();
     }
+  } catch (err) {
+    closeError = err;
   }
+  if (closeError !== undefined) {
+    if (opts.requireChildExit) throw closeError;
+    return { ok: false, reason: errorMessage(closeError) };
+  }
+  return result;
 }

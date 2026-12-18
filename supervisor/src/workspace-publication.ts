@@ -25,6 +25,8 @@ import {
 import { SupervisorError } from "./types";
 import { executeWorkspaceGit } from "./workspace-source";
 
+export const WORKSPACE_PR_WRITE_TIMEOUT_MS = 16_000;
+
 type PublicationWorkspace = WorkspaceRow & {
   approved?: Readonly<{ source: string; verify: () => Promise<void> }>;
 };
@@ -344,7 +346,9 @@ export async function openWorkspacePullRequest(
     );
 
   // Keep a read-only confirmation window inside the 30-second outbound request.
-  const writeSignal = AbortSignal.timeout(handle.approved ? 16_000 : 38_000);
+  const writeSignal = AbortSignal.timeout(
+    handle.approved ? WORKSPACE_PR_WRITE_TIMEOUT_MS : 38_000,
+  );
   const signal = handle.approved ? AbortSignal.timeout(28_000) : writeSignal;
   const observeExactSource = async () => {
     const target = await readPublicationTarget(

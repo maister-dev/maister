@@ -40,8 +40,10 @@ export async function realDirectory(path: string): Promise<string | null> {
 
 export async function privateDirectory(parent: string, name: string): Promise<string> {
   const path = join(parent, name);
+  if (!isUnderRoot(parent, path))
+    throw workspaceRefused("workspace directory escaped its private root");
   await mkdir(path, { recursive: true, mode: 0o700 });
-  if (!isUnderRoot(parent, path) || !(await realDirectory(path)))
+  if (!(await realDirectory(path)))
     throw workspaceRefused("workspace directory escaped its private root");
 
   return path;

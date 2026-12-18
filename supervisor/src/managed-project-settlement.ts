@@ -9,6 +9,7 @@ import { canonicalCommandJson } from "../../runtime/command-json";
 import { isAcquisition } from "../../runtime/execution-host-project-operation";
 import { readProjectEffect } from "./managed-project-effect";
 import {
+  cleanupStagedProjectResult,
   gitPolicy,
   stageProjectResult,
   verifyEffectiveSource,
@@ -17,6 +18,7 @@ import {
   checkoutSnapshot,
   completedRemoteChange,
   observe,
+  remoteAddress,
 } from "./managed-remote";
 import { privateDirectory, realDirectory } from "./prepare-owned-workspace";
 import { withSqliteFileLock } from "./sqlite-file-lock";
@@ -25,6 +27,12 @@ import {
   executeWorkspaceGitBytes,
 } from "./workspace-source";
 import { SupervisorError } from "./types";
+
+const effectUnconfirmed = {
+  status: 503,
+  code: "EXECUTOR_UNAVAILABLE",
+  reason: "effect_unconfirmed",
+} as const;
 
 /** Verify an existing outcome even after expiry. No checkout, ref or network writes. */
 export async function settleProjectOperation(
@@ -37,8 +45,39 @@ export async function settleProjectOperation(
     return prior;
   const root = state.stateDirReal;
   if (!root) return prior;
-  const effect = await readProjectEffect(root, key);
-  if (!effect) return prior;
+  const locks = await privateDirectory(root, "project-locks");
+  let effect = await readProjectEffect(root, key);
+  if (!effect) {
+    if (
+      key.purpose !== "remote_mutation" &&
+      key.purpose !== "config_commit" &&
+      key.purpose !== "config_push"
+    )
+      return prior;
+    const info = store.settlementInfo(key);
+    if (!info?.expired) return prior;
+    const settleWithoutEffect = async (): Promise<ProjectReceipt> => {
+      const pending = store.lookup(key);
+      if (
+        pending &&
+        pending.phase !== "accepted" &&
+        pending.phase !== "indeterminate"
+      )
+        return pending;
+      const lateEffect = await readProjectEffect(root, key);
+      if (lateEffect) return prior;
+      if (!store.settlementInfo(key)?.expired) return prior;
+      return store.reject(key, effectUnconfirmed);
+    };
+    if (info.checkoutPath) {
+      return withSqliteFileLock(
+        join(locks, basename(dirname(info.checkoutPath))),
+        settleWithoutEffect,
+        5000,
+      );
+    }
+    return settleWithoutEffect();
+  }
   const { claim } = effect;
   if (
     effect.kind !== key.purpose ||
@@ -50,7 +89,6 @@ export async function settleProjectOperation(
       "Project settlement identity changed",
     );
   const { path, branch, locator } = store.settlementCheckout(claim);
-  const locks = await privateDirectory(root, "project-locks");
   return withSqliteFileLock(
     join(locks, basename(dirname(path))),
     async () => {
@@ -61,6 +99,7 @@ export async function settleProjectOperation(
         pending.phase !== "accepted"
       )
         return pending;
+      const expired = store.settlementInfo(key)?.expired ?? false;
       const git = async (args: string[]) => {
         store.settlementCheckout(claim);
         return executeWorkspaceGit(
@@ -68,13 +107,24 @@ export async function settleProjectOperation(
           5000,
         );
       };
-      if (
-        !(await realDirectory(path)) ||
-        !(await realDirectory(join(path, ".git"))) ||
-        !(await verifyEffectiveSource(path, locator))
-      )
+      const hasCheckout =
+        (await realDirectory(path)) && (await realDirectory(join(path, ".git")));
+      if (!hasCheckout) {
+        if (expired && effect.kind === "remote_mutation" && isAcquisition(effect.claim))
+          return store.reject(key, effectUnconfirmed);
         return prior;
-      const current = await checkoutSnapshot(path, git, locator, branch);
+      }
+      if (!(await verifyEffectiveSource(path, locator))) return prior;
+      if (effect.kind === "remote_mutation" && isAcquisition(effect.claim)) {
+        const hasBranch = Boolean(
+          await git(["for-each-ref", "--format=%(objectname)", branch]),
+        );
+        if (!hasBranch) {
+          if (expired) return store.reject(key, effectUnconfirmed);
+          return prior;
+        }
+      }
+      const current = await checkoutSnapshot(path, git, locator, branch, 5000);
       let result;
       if (effect.kind === "config_commit") {
         const request = effect.claim;
@@ -91,8 +141,16 @@ export async function settleProjectOperation(
           ])) !== "maister.yaml" ||
           (await git(["hash-object", "--no-filters", "--", "maister.yaml"])) !==
             (await git(["rev-parse", "HEAD:maister.yaml"]))
-        )
+        ) {
+          if (
+            expired &&
+            current.head === request.expectedHead &&
+            current.clean &&
+            current.indexDigest === request.indexDigest
+          )
+            return store.reject(key, effectUnconfirmed);
           return prior;
+        }
         const blob = await executeWorkspaceGitBytes(
           [
             ...gitPolicy,
@@ -121,11 +179,12 @@ export async function settleProjectOperation(
         };
       } else if (effect.kind === "config_push") {
         const request = effect.claim;
-        if (
-          current.head !== request.commit ||
-          (await observe(git, locator, branch)) !== request.commit
-        )
+        const observed = await observe(git, locator, branch).catch(() => undefined);
+        if (current.head !== request.commit || observed !== request.commit) {
+          if (expired && observed === request.expectedRemote)
+            return store.reject(key, effectUnconfirmed);
           return prior;
+        }
         result = {
           branch,
           commit: request.commit,
@@ -135,14 +194,25 @@ export async function settleProjectOperation(
       } else if (isAcquisition(effect.claim)) {
         const tracking =
           "refs/remotes/origin/" + branch.slice("refs/heads/".length);
+        const trackingHead = await git([
+          "for-each-ref",
+          "--format=%(objectname)",
+          tracking,
+        ]);
         if (
           !current.clean ||
-          current.head !== effect.claim.expectedHead ||
-          (await git(["rev-parse", "--verify", tracking + "^{commit}"])) !==
-            current.head
-        )
+          trackingHead !== effect.claim.expectedHead ||
+          (effect.claim.fence === 1 && current.head !== effect.claim.expectedHead)
+        ) {
+          if (expired && trackingHead !== effect.claim.expectedHead && current.clean)
+            return store.reject(key, effectUnconfirmed);
           return prior;
-        result = { head: current.head, branch, observed: current.head };
+        }
+        result = {
+          head: current.head,
+          branch,
+          observed: effect.claim.expectedHead,
+        };
       } else {
         if (!effect.before) return prior;
         result = await completedRemoteChange(
@@ -151,7 +221,22 @@ export async function settleProjectOperation(
           effect.before,
           current,
         );
-        if (!result) return prior;
+        if (!result) {
+          if (expired && current.snapshot === effect.before.snapshot) {
+            if (effect.claim.action === "push") {
+              const observed = await observe(
+                git,
+                await remoteAddress(git, effect.claim.remoteId),
+                effect.claim.branch,
+              ).catch(() => undefined);
+              if (observed === effect.claim.expectedHead)
+                return store.reject(key, effectUnconfirmed);
+            } else {
+              return store.reject(key, effectUnconfirmed);
+            }
+          }
+          return prior;
+        }
       }
       store.settlementCheckout(claim);
       const object = await stageProjectResult(
@@ -166,7 +251,12 @@ export async function settleProjectOperation(
           }),
         ),
       );
-      return store.complete(claim, object);
+      try {
+        return store.complete(claim, object);
+      } catch (error) {
+        await cleanupStagedProjectResult(state, object.objectId);
+        throw error;
+      }
     },
     5000,
   );

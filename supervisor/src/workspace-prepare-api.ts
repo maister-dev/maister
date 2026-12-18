@@ -646,6 +646,12 @@ export function registerWorkspacePreparation(args: {
             | { workspaceProcess?: unknown; workspaceProcessRetired?: unknown }
             | undefined)
         : undefined;
+    const removalEvidence =
+      request.command.kind === "workspace.release"
+        ? (state.getReceipt(row.commandId)?.body as
+            | { removalProof?: string }
+            | undefined)
+        : undefined;
     persistTerminal(
       {
         ...row,
@@ -655,6 +661,9 @@ export function registerWorkspacePreparation(args: {
           sourceDigest: effect.sourceDigest,
           ...(checkpoint?.checkpointCommit
             ? { checkpointCommit: checkpoint.checkpointCommit }
+            : {}),
+          ...(removalEvidence?.removalProof
+            ? { removalProof: removalEvidence.removalProof }
             : {}),
           ...("recovery" in request.payload &&
           request.payload.recovery?.action === "gate_chat_baseline"
@@ -746,6 +755,7 @@ export function registerWorkspacePreparation(args: {
 
     if (
       existing &&
+      !effect.preparationStop &&
       (!reconcile || historical?.sourceDigest !== undefined) &&
       historical?.sourceDigest !== sourceDigest
     )
@@ -1442,7 +1452,19 @@ export function registerWorkspacePreparation(args: {
       request: parsed.data,
       binding: { operationId: WORKSPACE_CHECKPOINT_OPERATION, target: { kind: "workspace", handle: handle.data, generation: parsed.data.payload.generation } },
       sourceDigest: null,
-      run: (assertOwner) => checkpointOwnedWorkspace({ state, handle: handle.data, assertOwner }, parsed.data),
+      async run(assertOwner) {
+        const dirtyResolution = parsed.data.payload.recovery?.action === "dirty_resolution";
+        const replayingClaim =
+          dirtyResolution &&
+          state.getWorkspaceExecutionState(handle.data)?.operationClaimId === parsed.data.command.id;
+        try {
+          return await checkpointOwnedWorkspace({ state, handle: handle.data, assertOwner }, parsed.data);
+        } catch (cause) {
+          if (!replayingClaim || cause instanceof WorkspaceGitEffectUnconfirmed) throw cause;
+          // Once a dirty_resolution may have reached Git, refusal cannot release its writer fence.
+          throw new WorkspaceGitEffectUnconfirmed("Retained dirty resolution could not prove its exact resulting tree", { cause });
+        }
+      },
     });
   });
 
@@ -1495,7 +1517,9 @@ export function registerWorkspacePreparation(args: {
             if (sources.get(remoteId) !== source ||
                 sources.revision?.(remoteId) !== request.payload.grantRevision ||
                 (sources.revision && (!request.payload.grantRevision || !request.payload.reviewDigest)))
-              throw new SupervisorError("FENCED","The reviewed publication binding changed");
+              throw new SupervisorError("FENCED", "The reviewed publication binding changed", {
+                details: { reason: "source_ref_unapproved" },
+              });
           };
           verifyBinding();
           const input = {
@@ -1522,6 +1546,7 @@ export function registerWorkspacePreparation(args: {
     const request = parsed.data;
     const { workspaceHandle: handle, workspaceGeneration: generation } = request.owner;
     const source = sources.get(request.payload.expected.remoteId);
+    const sourceRevision = sources.revision?.(request.payload.expected.remoteId);
     return admit(reply, {
       request,
       binding: { operationId: WORKSPACE_SYNC_OPERATION, target: { kind: "workspace", handle, generation } },
@@ -1533,10 +1558,21 @@ export function registerWorkspacePreparation(args: {
           throw new SupervisorError("PRECONDITION", "The sync source or checkout is unavailable", {
             details: { reason: "source_ref_unapproved" },
           });
-        assertOwner();
+        const verifyBinding = () => {
+          assertOwner();
+          const { remoteId } = request.payload.expected;
+          if (
+            sources.get(remoteId) !== source ||
+            sources.revision?.(remoteId) !== sourceRevision
+          )
+            throw new SupervisorError("FENCED", "The reviewed sync binding changed", {
+              details: { reason: "source_ref_unapproved" },
+            });
+        };
+        verifyBinding();
         return syncOwnedWorkspace({
           state, runtimeRoot, source, runId: workspace.runId,
-          assignmentId: fence.assignmentId, assignmentEpoch: fence.epoch, assertOwner,
+          assignmentId: fence.assignmentId, assignmentEpoch: fence.epoch, assertOwner, verifyBinding,
         }, request);
       },
     });
@@ -1625,6 +1661,7 @@ export function registerWorkspacePreparation(args: {
       const {
         workspacePhase,
         checkpointCommit: _checkpointCommit,
+        removalProof: _removalProof,
         gateChatPauseId: _gateChatPauseId,
         workspaceTarget: _workspaceTarget,
         workspaceProcess: _workspaceProcess,

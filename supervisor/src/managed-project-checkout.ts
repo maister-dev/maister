@@ -6,7 +6,7 @@ import type {
 import type { HostState } from "./host-state";
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import pino from "pino";
@@ -18,22 +18,23 @@ import { executeWorkspaceGit } from "./workspace-source";
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import { isAcquisition } from "../../runtime/execution-host-project-operation";
 import { recordProjectEffect } from "./managed-project-effect";
-import { runRemoteChange } from "./managed-remote";
+import { gitPolicy, runRemoteChange } from "./managed-remote";
 import { SupervisorError } from "./types";
 
 const log = pino({ name: "managed-project-checkout" });
-export const gitPolicy = [
-  "-c",
-  "protocol.allow=never",
-  "-c",
-  "protocol.https.allow=always",
-  "-c",
-  "protocol.ssh.allow=always",
-  "-c",
-  "fetch.fsckObjects=true",
-  "-c",
-  "maintenance.auto=false",
-];
+export { gitPolicy };
+
+export async function cleanupStagedProjectResult(
+  state: HostState,
+  objectId: string,
+): Promise<void> {
+  if (!state.stateDirReal) return;
+  const spool = await privateDirectory(state.stateDirReal, "project-results").catch(
+    () => null,
+  );
+  if (!spool) return;
+  await rm(join(spool, objectId), { force: true }).catch(() => undefined);
+}
 
 export async function stageProjectResult(
   state: HostState,
@@ -227,20 +228,25 @@ export async function acquireManagedCheckout(
             claim.remoteId === "origin" &&
             result.clean &&
             result.observed === result.head;
-          return receipts.complete(
-            claim,
-            object,
-            preserved
-              ? {
-                  branch,
-                  grantRevision,
-                  sourceRevision,
-                  checkoutGeneration,
-                  fence,
-                  snapshot: result.snapshot,
-                }
-              : undefined,
-          );
+          try {
+            return receipts.complete(
+              claim,
+              object,
+              preserved
+                ? {
+                    branch,
+                    grantRevision,
+                    sourceRevision,
+                    checkoutGeneration,
+                    fence,
+                    snapshot: result.snapshot,
+                  }
+                : undefined,
+            );
+          } catch (error) {
+            await cleanupStagedProjectResult(state, object.objectId);
+            throw error;
+          }
         }
         const branch = claim.branch.slice("refs/heads/".length);
         const tracking = "refs/remotes/origin/" + branch;
@@ -253,7 +259,9 @@ export async function acquireManagedCheckout(
             "--get-all",
             "remote.origin.url",
           ])) !== locator ||
-          (await git(["remote", "get-url", "origin"])) !== locator
+          (await git(["remote", "get-url", "--all", "origin"])) !== locator ||
+          (await git(["remote", "get-url", "--push", "--all", "origin"])) !==
+            locator
         ) {
           return receipts.reject(claim, {
             status: 422,
@@ -308,6 +316,17 @@ export async function acquireManagedCheckout(
             "--",
           ]);
         const head = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
+        const dirty = await git([
+          "status",
+          "--porcelain=v1",
+          "--untracked-files=all",
+          "--ignore-submodules=none",
+        ]);
+        if (dirty || (claim.fence === 1 && head !== observed))
+          throw new SupervisorError(
+            "PRECONDITION",
+            "Managed checkout state could not be verified",
+          );
         const object = await stageProjectResult(
           state,
           Buffer.from(
@@ -322,7 +341,13 @@ export async function acquireManagedCheckout(
             }),
           ),
         );
-        const receipt = receipts.complete(claim, object);
+        let receipt: ProjectReceipt;
+        try {
+          receipt = receipts.complete(claim, object);
+        } catch (error) {
+          await cleanupStagedProjectResult(state, object.objectId);
+          throw error;
+        }
         log.info(
           { ...fields, phase: receipt.phase },
           "managed checkout acquired",

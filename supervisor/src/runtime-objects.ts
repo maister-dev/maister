@@ -1345,7 +1345,15 @@ export class RuntimeObjectRegistry {
           { details: { reason: "runtime_object_missing" } },
         );
       }
-      throw objectIntegrityError();
+      if (code === "ELOOP") {
+        throw objectIntegrityError();
+      }
+      this.state.reportRuntimeStorageFailure(error);
+      throw new SupervisorError(
+        "EXECUTOR_UNAVAILABLE",
+        "runtime object storage is temporarily unavailable",
+        { details: { reason: "runtime_storage_unavailable" }, cause: error },
+      );
     } finally {
       await fh?.close().catch(() => {});
     }

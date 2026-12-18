@@ -7,6 +7,10 @@ import type { ExecutionHostControl } from "../../../runtime/execution-host-contr
 import type { ExecutionDeliveryScope } from "../../../runtime/execution-host-http-proof";
 
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
+import type {
+  ProjectReceipt,
+  ProjectSettlement as ProjectSettlementKey,
+} from "../../../runtime/execution-host-project-operation";
 import {
   projectLookup,
   readProjectReceipt,
@@ -32,11 +36,89 @@ import {
   saveLocalSlotClaims,
 } from "./state";
 
-type ProjectSettlement = (result: ExecutionHostReadResult) => Promise<void>;
+type ProjectReceiptLookup = (
+  key: ProjectSettlementKey,
+) => Promise<ExecutionHostReadResult>;
+type ProjectSettlement = (
+  result: ExecutionHostReadResult,
+  settleMissing?: ProjectReceiptLookup,
+) => Promise<void>;
 export type SlotAdmission = (
   command: ExecutionHostControl,
   signal: AbortSignal,
 ) => Promise<void | ProjectSettlement>;
+
+function projectSettlementKey(
+  command: ExecutionHostControl,
+): ProjectSettlementKey | undefined {
+  switch (command.operation) {
+    case "inspectRegistrationSource": {
+      const arg = command.arguments[0];
+      return {
+        ...projectLookup(arg),
+        purpose: "registration_inspect",
+        ownerId: arg.intentId,
+        authorityDigest: arg.authorityDigest,
+      };
+    }
+    case "manageProjectRemotes": {
+      const arg = command.arguments[0];
+      return {
+        ...projectLookup(arg),
+        purpose: "remote_mutation",
+        ownerId: arg.projectId,
+        authorityDigest: arg.authorityDigest,
+      };
+    }
+    case "disposeProjectCheckout": {
+      const arg = command.arguments[0];
+      return {
+        ...projectLookup(arg),
+        purpose: "checkout_disposal",
+        ownerId: arg.projectId,
+        authorityDigest: arg.authorityDigest,
+      };
+    }
+    case "probeProjectMcp": {
+      const arg = command.arguments[0];
+      return {
+        ...projectLookup(arg),
+        purpose: "mcp_probe",
+        ownerId: arg.projectId,
+        authorityDigest: arg.authorityDigest,
+      };
+    }
+    case "runProjectSetup": {
+      const arg = command.arguments[0];
+      return {
+        ...projectLookup(arg),
+        purpose: "dependency_setup",
+        ownerId: arg.projectId,
+        authorityDigest: arg.authorityDigest,
+      };
+    }
+    case "persistProjectConfig": {
+      const arg = command.arguments[0];
+      return {
+        ...projectLookup(arg),
+        purpose: "config_commit",
+        ownerId: arg.projectId,
+        authorityDigest: arg.authorityDigest,
+      };
+    }
+    case "pushProjectConfig": {
+      const arg = command.arguments[0];
+      return {
+        ...projectLookup(arg),
+        purpose: "config_push",
+        ownerId: arg.projectId,
+        authorityDigest: arg.authorityDigest,
+      };
+    }
+    default:
+      return undefined;
+  }
+}
 
 type CapacityScope = ExecutionDeliveryScope &
   Readonly<{
@@ -226,35 +308,50 @@ export function createLocalSlotAdmission(
         state.unpaired
       )
         throw new Error("Project claim belongs to another enrollment");
-      if (
-        command.operation === "manageProjectRemotes" ||
-        command.operation === "disposeProjectCheckout" ||
-        command.operation === "probeProjectMcp" ||
-        command.operation === "runProjectSetup" ||
-        command.operation === "persistProjectConfig" ||
-        command.operation === "pushProjectConfig" ||
-        command.operation === "inspectRegistrationSource"
-      )
+      const settlementKey = projectSettlementKey(command);
+      if (settlementKey)
         await acquire(
           { kind: "project", id: digest, storeId: key.storeId },
           signal,
         );
-      return async (result: ExecutionHostReadResult) => {
+      return async (
+        result: ExecutionHostReadResult,
+        settleMissing?: ProjectReceiptLookup,
+      ) => {
         const inspection = command.operation === "inspectRegistrationSource";
-        if (
-          result.status >= 300 &&
-          (!inspection || ![413, 422].includes(result.status))
-        )
-          return;
-        const receipt = !inspection
-          ? readProjectReceipt(result.body)
-          : result.status === 200
-            ? discoveryReceipt(key, readDiscoveryPreview(result.body))
-            : readProjectReceipt({
-                ...key,
-                phase: "rejected",
-                error: result.body,
-              });
+        let receipt: ProjectReceipt | undefined;
+        if (result.status < 300) {
+          receipt = !inspection
+            ? readProjectReceipt(result.body)
+            : result.status === 200
+              ? discoveryReceipt(key, readDiscoveryPreview(result.body))
+              : undefined;
+        } else if (inspection && [413, 422, 503].includes(result.status)) {
+          let parsed: ProjectReceipt | undefined;
+          try {
+            parsed = readProjectReceipt({
+              ...key,
+              phase: "rejected",
+              error: result.body,
+            });
+          } catch {
+            // Non-ProjectFailure framework bodies (e.g. Fastify 413) settle via lookup below.
+          }
+          if (
+            parsed?.phase === "rejected" &&
+            parsed.error.status === result.status
+          ) {
+            if (parsed.error.reason === "effect_unconfirmed") return;
+            receipt = parsed;
+          }
+        }
+        if (!receipt && result.status >= 300) {
+          if (!settlementKey || !settleMissing) return;
+          const settled = await settleMissing(settlementKey);
+          if (settled.status >= 300) return;
+          receipt = readProjectReceipt(settled.body);
+        }
+        if (!receipt) return;
         if (
           workspaceEvidenceDigest([
             "project-slot.v1",

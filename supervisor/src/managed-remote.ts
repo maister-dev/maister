@@ -19,10 +19,38 @@ import { executeWorkspaceGitBytes } from "./workspace-source";
 type Git = (args: string[]) => Promise<string>;
 type ManagedChange = Exclude<ProjectMutation, ProjectFetch>;
 
+export const gitPolicy = [
+  "-c",
+  "protocol.allow=never",
+  "-c",
+  "protocol.https.allow=always",
+  "-c",
+  "protocol.ssh.allow=always",
+  "-c",
+  "fetch.fsckObjects=true",
+  "-c",
+  "maintenance.auto=false",
+];
+
 function stale(): never {
   throw new SupervisorError("CONFLICT", "The reviewed Git state has changed");
 }
-async function remoteAddress(git: Git, name: string) {
+function unverified(): never {
+  throw new SupervisorError(
+    "PRECONDITION",
+    "Post-mutation Git state could not be verified",
+  );
+}
+async function verifyAfterMutation<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof SupervisorError && error.code === "CONFLICT")
+      unverified();
+    throw error;
+  }
+}
+export async function remoteAddress(git: Git, name: string) {
   if (!validRemoteName(name)) stale();
   const raw = await git([
     "config",
@@ -50,10 +78,13 @@ export async function observe(
   if (name !== ref || extra.length || !GIT_OBJECT_ID.test(head)) stale();
   return head;
 }
-export async function managedIndexDigest(path: string): Promise<string> {
+export async function managedIndexDigest(
+  path: string,
+  timeout?: number,
+): Promise<string> {
   const bytes = await executeWorkspaceGitBytes(
-    ["-C", path, "ls-files", "--stage", "-z"],
-    { maxBuffer: 16 * 1024 * 1024 },
+    [...gitPolicy, "--no-optional-locks", "-C", path, "ls-files", "--stage", "-z"],
+    { maxBuffer: 16 * 1024 * 1024, ...(timeout !== undefined ? { timeout } : {}) },
   );
   return createHash("sha256")
     .update("managed-index.v2\0")
@@ -66,6 +97,7 @@ export async function checkoutSnapshot(
   git: Git,
   origin: string,
   branch: string,
+  timeout?: number,
 ) {
   if ((await git(["symbolic-ref", "HEAD"])) !== branch) stale();
   const head = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -78,7 +110,7 @@ export async function checkoutSnapshot(
     "--untracked-files=all",
     "--ignore-submodules=none",
   ]));
-  const indexDigest = await managedIndexDigest(path);
+  const indexDigest = await managedIndexDigest(path, timeout);
   const names = (await git(["remote"])).split("\n").sort();
   if (!names.includes("origin") || names.length > 32) stale();
   const remotes = [];
@@ -252,10 +284,18 @@ export async function runRemoteChange(
   claim: ManagedChange,
 ) {
   const { remoteId, expectedHead, branch } = claim;
-  const before = await checkoutSnapshot(path, git, origin, branch);
+  const remainingTimeout = () =>
+    Math.min(30_000, Math.max(1, Date.parse(claim.deadline) - Date.now()));
+  const before = await checkoutSnapshot(
+    path,
+    git,
+    origin,
+    branch,
+    remainingTimeout(),
+  );
   const found = before.remotes.find((remote) => remote.name === remoteId);
   const changed = async (observed: string | null) => ({
-    ...(await checkoutSnapshot(path, git, origin, branch)),
+    ...(await checkoutSnapshot(path, git, origin, branch, remainingTimeout())),
     observed,
     action: claim.action,
   });
@@ -300,8 +340,10 @@ export async function runRemoteChange(
         remoteId,
         claim.locator,
       ]);
-      if ((await remoteAddress(git, remoteId)) !== claim.locator) stale();
-      return changed(before.head);
+      return verifyAfterMutation(async () => {
+        if ((await remoteAddress(git, remoteId)) !== claim.locator) unverified();
+        return changed(before.head);
+      });
     }
     case "remove":
       if (
@@ -312,27 +354,30 @@ export async function runRemoteChange(
       )
         stale();
       await git(["remote", "remove", remoteId]);
-      if ((await git(["remote"])).split("\n").includes(remoteId)) stale();
-      return changed(before.head);
+      return verifyAfterMutation(async () => {
+        if ((await git(["remote"])).split("\n").includes(remoteId)) unverified();
+        return changed(before.head);
+      });
   }
   if (!found) stale();
   const locator = await remoteAddress(git, remoteId);
   const target = claim.action === "upstream" ? claim.upstream : branch;
   const observed = await observe(git, locator, target);
-  if (claim.action === "push")
-    return changed(
-      await pushObservedHead(
-        git,
-        locator,
-        remoteId,
-        target,
-        before,
-        expectedHead,
-        observed,
-      ),
+  if (claim.action === "push") {
+    const published = await pushObservedHead(
+      git,
+      locator,
+      remoteId,
+      target,
+      before,
+      expectedHead,
+      observed,
     );
+    return verifyAfterMutation(() => changed(published));
+  }
   if (observed !== expectedHead) stale();
   if (!observed) stale();
+  if (claim.action === "pull" && !before.clean) stale();
   const tracking = await refresh(git, locator, remoteId, target, observed);
   if (claim.action === "upstream") {
     await git([
@@ -340,18 +385,20 @@ export async function runRemoteChange(
       "--set-upstream-to=" + tracking,
       branch.slice("refs/heads/".length),
     ]);
-    const result = await changed(observed);
-    if (result.upstream !== tracking) stale();
-    return result;
+    return verifyAfterMutation(async () => {
+      const result = await changed(observed);
+      if (result.upstream !== tracking) unverified();
+      return result;
+    });
   }
   if (claim.action === "pull") {
-    if (
-      !before.clean ||
-      (await git(["merge-base", before.head, observed])) !== before.head
-    )
+    if ((await git(["merge-base", before.head, observed])) !== before.head)
       stale();
     await git(["merge", "--ff-only", "--no-edit", observed]);
-    if ((await git(["rev-parse", "HEAD"])) !== observed) stale();
+    return verifyAfterMutation(async () => {
+      if ((await git(["rev-parse", "HEAD"])) !== observed) unverified();
+      return changed(observed);
+    });
   }
-  return changed(observed);
+  return verifyAfterMutation(() => changed(observed));
 }

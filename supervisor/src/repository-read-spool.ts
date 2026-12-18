@@ -91,12 +91,33 @@ export function registerRepositoryReads(
     return privateDirectory(state.stateDirReal, "repository-read-results");
   };
 
-  async function purge(now: number) {
-    for (const [id, file] of held)
-      if (file.expires <= now) {
+  let purging = Promise.resolve();
+  async function evictEntry(id: string, file: Held): Promise<boolean> {
+    try {
+      await unlink(file.path);
+      held.delete(id);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         held.delete(id);
-        await unlink(file.path);
+        return true;
       }
+      app.log.warn(
+        { objectId: id, code: (error as NodeJS.ErrnoException).code },
+        "Repository read spool unlink failed",
+      );
+      return false;
+    }
+  }
+  function purge(now: number): Promise<void> {
+    purging = purging.then(async () => {
+      for (const [id, file] of [...held.entries()]) {
+        if (file.expires <= now) {
+          await evictEntry(id, file);
+        }
+      }
+    });
+    return purging;
   }
   let timer: NodeJS.Timeout | undefined;
 
@@ -132,15 +153,23 @@ export function registerRepositoryReads(
     const { objectId } = pins;
     const path = join(await root(), objectId);
 
-    if (
+    await purge(Date.now());
+    const overCapacity = () =>
       held.size >= 256 ||
       [...held.values()].reduce(
         (n, v) => n + v.pins.byteLength,
         pins.byteLength,
       ) >
-        256 * 1024 * 1024
-    )
-      limit();
+        256 * 1024 * 1024;
+    if (overCapacity()) {
+      for (const [id, entry] of [...held.entries()]) {
+        if (entry.next >= entry.pins.byteLength) {
+          await evictEntry(id, entry);
+          if (!overCapacity()) break;
+        }
+      }
+    }
+    if (overCapacity()) limit();
     const file = {
       scope: request,
       path,
@@ -345,7 +374,15 @@ export function registerRepositoryReads(
     if (held.get(window.objectId) !== file || sha256(bytes) !== window.sha256)
       denied();
     approvedSource(state, q);
-    held.set(window.objectId, { ...file, next: window.offset + window.length });
+    const next = window.offset + window.length;
+    held.set(window.objectId, {
+      ...file,
+      next,
+      expires:
+        next >= file.pins.byteLength
+          ? Math.min(file.expires, Date.now() + 30_000)
+          : file.expires,
+    });
 
     return bytes;
   };

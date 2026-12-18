@@ -30,6 +30,18 @@ const stdio = (mode: string): McpProbeRequest => ({
 });
 
 describe("probeMcpServer", () => {
+  it("reports a failed transport close to facade callers as an unsuccessful probe", async () => {
+    const transport = buildMcpTransport(stdio("ok"));
+    const close = transport.close.bind(transport);
+    vi.spyOn(transport, "close").mockImplementation(async () => {
+      await close();
+      throw new Error("failed close");
+    });
+    await expect(probeMcpServer(stdio("ok"), {
+      createTransport: () => transport,
+    })).resolves.toMatchObject({ ok: false, reason: expect.stringMatching(/clos/i) });
+  });
+
   it("completes the initialize handshake and returns serverInfo (happy path)", async () => {
     const result = await probeMcpServer(stdio("ok"), { timeoutMs: 8_000 });
 

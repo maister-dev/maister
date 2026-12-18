@@ -14,7 +14,7 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
-import { normalizePublicationOrigin } from "../../runtime/workspace-publication";
+import { matchesPublicationPullRequest, normalizePublicationOrigin } from "../../runtime/workspace-publication";
 import { selectPrAdapter } from "../../runtime/pull-request";
 import { getPrState } from "../../runtime/pull-request-state";
 import { detectProvider } from "../../runtime/repository-url";
@@ -190,15 +190,7 @@ export async function readOwnedPublicationTarget(
 
 function matchesProviderPullRequest(source: string, url: string, number: number): boolean {
   const repoIdentity = normalizePublicationOrigin(source);
-  const repository = repoIdentity && URL.parse(`https://${repoIdentity}`);
-  const pr = URL.parse(url);
-  return !!repository && !!pr && pr.protocol === "https:" &&
-    !pr.username && !pr.password && !pr.search && !pr.hash &&
-    url.length <= 2048 && pr.host === repository.host &&
-    pr.origin + pr.pathname === url &&
-    ["/pull/", "/pulls/", "/-/merge_requests/"].some((path) => pr.pathname === repository.pathname + path + number) &&
-    Number.isSafeInteger(number) && number > 0 &&
-    pr.pathname.split("/").at(-1) === String(number);
+  return repoIdentity !== null && matchesPublicationPullRequest(repoIdentity, url, number);
 }
 
 export async function readOwnedWorkspacePullRequest(

@@ -1467,8 +1467,11 @@ describe("runtime object crash-gap recovery", () => {
       const commandId = randomUUID();
       const headers = uploadHeaders(fence, commandId);
 
-      // Send only the first half of the declared body, then destroy the raw TCP socket!
+      // Send only the first half of the declared body, prove concurrent resume/delete
+      // is refused while the writer is active, then destroy the raw TCP socket!
       const url = new URL(`${host.url}/runtime-objects/${objectId}/content`);
+      let concurrentStatus = 0;
+      let concurrentBody: unknown;
       await new Promise<void>((resolve, reject) => {
         const req = request({
           hostname: url.hostname,
@@ -1480,10 +1483,41 @@ describe("runtime object crash-gap recovery", () => {
         req.on("error", () => resolve());
         req.on("close", () => resolve());
         req.write(payload.subarray(0, Math.floor(payload.byteLength / 2)));
-        void waitFor(() => existsSync(partial)).then(
-          () => req.destroy(),
-          reject,
-        );
+        void waitFor(() => existsSync(partial))
+          .then(async () => {
+            if (action === "delete") {
+              const racingDelete = await postJson(
+                `${host.url}/runtime-objects/${objectId}`,
+                envelope(
+                  "runtime_object.delete",
+                  fence,
+                  { generation: 1 },
+                  randomUUID(),
+                ),
+                "DELETE",
+              );
+              concurrentStatus = racingDelete.status;
+              concurrentBody = racingDelete.body;
+            } else {
+              const racingUpload = await upload(
+                host,
+                objectId,
+                uploadHeaders(fence, randomUUID()),
+              );
+              concurrentStatus = racingUpload.status;
+              concurrentBody = await racingUpload.json();
+            }
+            req.destroy();
+          })
+          .catch((err) => {
+            req.destroy();
+            reject(err);
+          });
+      });
+      expect(concurrentStatus).toBe(409);
+      expect(concurrentBody).toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "command_in_progress" },
       });
 
       // The partial can disappear before the in-flight receipt owner is released.
@@ -1531,7 +1565,11 @@ describe("runtime object crash-gap recovery", () => {
           writtenBytes: 0,
         });
         const stale = await upload(host, objectId, headers);
-        expect(stale.ok).toBe(false);
+        expect(stale.status).toBe(409);
+        expect(await stale.json()).toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "runtime_object_missing" },
+        });
         expect(host.hostState.getRuntimeObject(objectId)?.state).toBe(
           "deleted",
         );
@@ -1552,6 +1590,8 @@ describe("runtime object crash-gap recovery", () => {
 
   it("IT-SID-05(f): complete-length SHA-256 mismatch terminally rejects the receipt", async () => {
     const { host, fence, objectId } = await reservedHost();
+    const row = host.hostState.getRuntimeObject(objectId)!;
+    const partial = `${row.privatePath}.1.partial`;
     const commandId = randomUUID();
     const headers = uploadHeaders(fence, commandId);
     const corrupted = Buffer.from(payload);
@@ -1563,12 +1603,25 @@ describe("runtime object crash-gap recovery", () => {
       body: corrupted,
     });
     expect(first.status).toBe(409);
+    expect(await first.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "runtime_object_integrity_mismatch" },
+    });
     expect(host.hostState.getReceipt(commandId)?.phase).toBe("rejected");
+    expect(await exists(partial)).toBe(false);
+    expect(await exists(row.privatePath)).toBe(false);
+    expect(
+      host.hostState.getRuntimeFile(`object:${objectId}`)?.writtenBytes,
+    ).toBe(0);
 
     // Replay under the same commandId stays terminally rejected
     const replay = await upload(host, objectId, headers);
     expect(replay.status).toBe(409);
     expect(replay.headers.get("x-maister-command-replayed")).toBe("true");
+    expect(await replay.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "runtime_object_integrity_mismatch" },
+    });
   });
 
   it("IT-SID-05(g): crash after atomic rename before SQLite seal reconciles to available and completes the accepted receipt on restart", async () => {

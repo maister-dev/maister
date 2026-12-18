@@ -41,6 +41,7 @@ import {
   readProjectSettlement,
 } from "../../runtime/execution-host-project-operation";
 
+import { RepositoryReadFailure } from "./repository-read";
 import { registerRepositoryReads } from "./repository-read-spool";
 import { applyProjectMcpProbe } from "./project-mcp-probe";
 import { applyProjectSetup } from "./project-dependency-setup";
@@ -59,6 +60,19 @@ const conflict = {
   code: "CONFLICT",
   reason: "non_run_operation_conflict",
 };
+
+function refuseRepositoryRead(
+  reply: FastifyReply,
+  error: RepositoryReadFailure,
+) {
+  if (error.reason === "source_limit_exceeded")
+    return reply
+      .code(413)
+      .send({ status: 413, code: "PRECONDITION", reason: error.reason });
+  return reply
+    .code(403)
+    .send({ status: 403, code: "UNAUTHORIZED", reason: error.reason });
+}
 
 function refuse(reply: FastifyReply, error: unknown) {
   if (!(error instanceof SupervisorError)) throw error;
@@ -154,7 +168,14 @@ export function registerProjectOperations(
             ttlSeconds,
           }),
         );
-        const descriptor = await stageModels(probe, bytes);
+        let descriptor;
+        try {
+          descriptor = await stageModels(probe, bytes);
+        } catch (error) {
+          if (error instanceof RepositoryReadFailure)
+            return refuseRepositoryRead(reply, error);
+          throw error;
+        }
         if (approved(scope) !== profile) return reply.code(409).send(conflict);
         return reply.send({ models: descriptor, revision });
       },
@@ -180,6 +201,7 @@ export function registerProjectOperations(
       if (
         window.objectId !== request.params.objectId ||
         window.storeId !== state.storeId ||
+        !(Date.parse(window.expiresAt) > Date.now()) ||
         (window.offset !== 0 && window.direction !== "fromHost") ||
         (window.direction === "fromHost") !== (request.method === "GET")
       )
@@ -190,7 +212,14 @@ export function registerProjectOperations(
         byteLength: window.length,
       };
       if (window.direction === "fromHost") {
-        const snapshot = await readRepositoryWindow(window);
+        let snapshot: Buffer | null;
+        try {
+          snapshot = await readRepositoryWindow(window);
+        } catch (error) {
+          if (error instanceof RepositoryReadFailure)
+            return refuseRepositoryRead(reply, error);
+          throw error;
+        }
 
         if (snapshot)
           return reply.type("application/octet-stream").send(snapshot);
@@ -203,17 +232,35 @@ export function registerProjectOperations(
           await privateDirectory(state.stateDirReal, "project-results"),
           object.objectId,
         );
-        const file = await open(
-          path,
-          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-        );
+        let file;
+        try {
+          file = await open(
+            path,
+            constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+          );
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === "ENOENT" || code === "ELOOP")
+            return reply.code(409).send(conflict);
+          throw error;
+        }
         try {
           const stat = await file.stat();
           if (!stat.isFile() || stat.size !== object.byteLength)
             return reply.code(409).send(conflict);
           const bytes = Buffer.alloc(object.byteLength);
+          let read = 0;
+          while (read < bytes.length) {
+            const { bytesRead } = await file.read(
+              bytes,
+              read,
+              bytes.length - read,
+              read,
+            );
+            if (bytesRead === 0) return reply.code(409).send(conflict);
+            read += bytesRead;
+          }
           if (
-            (await file.read(bytes)).bytesRead !== bytes.length ||
             createHash("sha256").update(bytes).digest("hex") !== object.sha256
           )
             return reply.code(409).send(conflict);

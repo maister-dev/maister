@@ -10,7 +10,7 @@ import {
   projectTransferAuthorization,
   projectTransferPath,
 } from "../../../runtime/project-transfer";
-import { objectDigest } from "../../../runtime/object-integrity";
+import { objectDigest, parseObjectContentLength, parseObjectDigest } from "../../../runtime/object-integrity";
 
 function checked(bytes: Buffer, w: TransferWindow): Buffer {
   if (
@@ -104,6 +104,7 @@ export async function transferProjectWindow(
     url.protocol !== "https:" ||
     window.sessionId !== scope.sessionId ||
     window.generation !== scope.generation ||
+    !Number.isFinite(remaining) ||
     remaining <= 0
   )
     throw new Error("Project transfer is outside the active delivery session");
@@ -141,9 +142,9 @@ export async function transferProjectWindow(
     });
     if (
       response.status !== 200 ||
-      response.headers.get("content-length") !== String(window.length) ||
-      response.headers.get("content-digest") !== digest ||
-      response.headers.has("content-encoding") ||
+      parseObjectContentLength(response.headers.get("content-length")) !== window.length ||
+      parseObjectDigest(response.headers.get("content-digest")) !== window.sha256 ||
+      ![null, "identity"].includes(response.headers.get("content-encoding")) ||
       !response.body
     ) {
       await response.body?.cancel();

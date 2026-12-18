@@ -390,11 +390,10 @@ export async function runHttpsControlChannel(
           if (windowUploads.deliver(offer, windowScope)) {
             continue;
           }
+          if (offer.payload.windowIndex !== 0) continue;
           if (pendingWindowOffer || transfer)
             throw new Error("HTTPS window offer has no paired command");
-          if (offer.payload.windowIndex === 0) {
-            pendingWindowOffer = offer;
-          }
+          pendingWindowOffer = offer;
           continue;
         }
         if (

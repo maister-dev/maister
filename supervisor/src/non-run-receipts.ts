@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS managed_project_checkouts (
   created_at TEXT NOT NULL, removed_at TEXT, PRIMARY KEY (project_id,checkout_generation)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS managed_project_current ON managed_project_checkouts(project_id) WHERE removed_at IS NULL;
+CREATE INDEX IF NOT EXISTS non_run_command_receipts_active ON non_run_command_receipts(host_id, store_id) WHERE retired_at IS NULL;
 `;
 
 type StoredReceipt = {
@@ -735,6 +736,40 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         object.byteLength,
       );
   }
+  function settlementInfo(key: ProjectSettlement): {
+    expired: boolean;
+    checkoutPath: string | null;
+  } | null {
+    const row = db
+      .prepare(
+        "SELECT expires_at, purpose, authority_digest, project_id, registration_intent_id FROM non_run_command_receipts WHERE operation_id=?",
+      )
+      .get(key.operationId) as
+      | {
+          expires_at: string;
+          purpose: string;
+          authority_digest: string;
+          project_id: string | null;
+          registration_intent_id: string | null;
+        }
+      | undefined;
+    if (!row) return null;
+    if (
+      row.purpose !== key.purpose ||
+      row.authority_digest !== key.authorityDigest ||
+      (row.project_id ?? row.registration_intent_id) !== key.ownerId
+    )
+      conflict();
+    const checkout = db
+      .prepare(
+        "SELECT real_path FROM managed_project_checkouts WHERE writer_claim_id=? AND removed_at IS NULL",
+      )
+      .get(key.operationId) as { real_path: string } | undefined;
+    return {
+      expired: now().toISOString() >= row.expires_at,
+      checkoutPath: checkout?.real_path ?? null,
+    };
+  }
   function retiredProjectInput(key: ProjectLookup): boolean {
     const row = load(key);
     return (
@@ -768,6 +803,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     },
     lookup,
     settleMissing,
+    settlementInfo,
     retire,
     requireWriter,
     settlementCheckout(claim: Writer): Checkout {

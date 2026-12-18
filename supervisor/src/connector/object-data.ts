@@ -1087,9 +1087,10 @@ async function writeWorkloadUpload(
     request.once("finish", resolveDelivered);
     source.once("error", onWriteError);
     checked.once("error", onWriteError);
-    // Flush headers immediately so early 409 / replayed 200 responses arrive
-    // before a 64 KiB body chunk fills the Unix-domain socket send buffer.
-    request.flushHeaders();
+    // Flush headers immediately for non-empty uploads so early 409 / replayed 200
+    // responses arrive before a 64 KiB body chunk fills the UDS send buffer.
+    // For 0-byte uploads, defer sending PUT until the verified empty window ends `checked`.
+    if (sizeBytes > 0) request.flushHeaders();
     source.pipe(checked).pipe(request);
   });
 }

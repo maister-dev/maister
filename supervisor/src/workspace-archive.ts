@@ -267,7 +267,15 @@ export async function releaseArchivedWorkspace(
     const exists = await present(workspace.realPath);
     const registration = workspace.repoPath ? await registered(workspace) : false;
     const journal = input.state.getReceipt(request.command.id)?.body as { removalProof?: unknown } | undefined;
-    if ((!exists && journal?.removalProof !== proof) || (workspace.repoPath && exists !== registration))
+    const finishingJournaledRemoval =
+      Boolean(workspace.repoPath) &&
+      !exists &&
+      registration &&
+      journal?.removalProof === proof;
+    if (
+      (!exists && journal?.removalProof !== proof) ||
+      (workspace.repoPath && exists !== registration && !finishingJournaledRemoval)
+    )
       throw new UnprovenWorkspaceRemoval("Workspace registration and recorded removal do not agree");
     if (archive.disposition === "archive") await verifyArchive(workspace, archive);
     else if (exists) {
@@ -281,6 +289,9 @@ export async function releaseArchivedWorkspace(
         await executeWorkspaceGit(["--no-replace-objects", "-C", workspace.repoPath, "worktree", "remove",
           "--force", "--", workspace.realPath]);
       else await rmdir(workspace.realPath);
+    } else if (finishingJournaledRemoval && workspace.repoPath) {
+      input.assertOwner();
+      await executeWorkspaceGit(["--no-replace-objects", "-C", workspace.repoPath, "worktree", "prune"]);
     }
     input.assertOwner();
     if (await present(workspace.realPath) || (workspace.repoPath && await registered(workspace)))

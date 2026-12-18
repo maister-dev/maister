@@ -14,7 +14,6 @@ import {
   workspaceEvidenceDigest,
 } from "../../runtime/workspace-prepare";
 import { repositoryBlobLimit } from "../../runtime/repository-read";
-import { isSafeWorkspaceRelativeFilePath } from "../../runtime/repository-path";
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
 
 import {
@@ -86,6 +85,14 @@ async function gitBytes(
     throw error;
   }
 }
+function isSafeGitTreePath(path: string): boolean {
+  return (
+    path.length > 0 &&
+    path.length <= 4096 &&
+    !/[\\\u0000-\u001f\u007f\ufffd]/u.test(path) &&
+    path.split("/").every((part) => part && part !== "." && part !== "..")
+  );
+}
 async function gitText(path: string, args: string[]) {
   const bytes = await gitBytes(path, args);
   const raw = bytes.toString("utf8");
@@ -94,19 +101,28 @@ async function gitText(path: string, args: string[]) {
 
   return raw;
 }
-async function requireAncestor(repo: string, commit: string, head: string) {
-  if (commit === head) return;
+async function gitLossyText(path: string, args: string[]) {
+  const bytes = await gitBytes(path, args);
+
+  return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+async function isAncestor(repo: string, commit: string, head: string) {
+  if (commit === head) return true;
   try {
     await gitBytes(repo, ["merge-base", "--is-ancestor", commit, head]);
+    return true;
   } catch (error) {
     if (
       error instanceof Error &&
       "code" in error &&
       typeof error.code === "number"
     )
-      denied();
+      return false;
     throw error;
   }
+}
+async function requireAncestor(repo: string, commit: string, head: string) {
+  if (!(await isAncestor(repo, commit, head))) denied();
 }
 
 type Entry = Readonly<{ name: string; kind: "tree" | "blob"; oid: string }>;
@@ -115,7 +131,7 @@ async function tree(
   treeish: string,
   leaf?: string,
 ): Promise<Entry[]> {
-  const output = await gitText(repo, [
+  const output = await gitLossyText(repo, [
     "ls-tree",
     "-z",
     treeish,
@@ -132,13 +148,9 @@ async function tree(
       const name = line.slice(tab + 1);
 
       if (mode === "120000" || mode === "160000") return [];
-      if (
-        tab < 0 ||
-        !GIT_OBJECT_ID.test(oid) ||
-        !isSafeWorkspaceRelativeFilePath(name) ||
-        (kind !== "tree" && kind !== "blob")
-      )
+      if (tab < 0 || !GIT_OBJECT_ID.test(oid) || (kind !== "tree" && kind !== "blob"))
         denied();
+      if (!isSafeGitTreePath(name)) return [];
 
       return [{ name, kind, oid }];
     });
@@ -173,13 +185,8 @@ async function blob(repo: string, q: RepositoryBlob) {
 }
 
 async function tags(repo: string, q: RepositoryBrowse) {
-  const raw = await gitText(repo, ["ls-remote", "--tags", "origin"]);
-  const ancestors = new Set(
-    (await gitText(repo, ["rev-list", q.commit, "--"])).split("\n"),
-  );
-
-  // A tag is a label on already visible history. It cannot authorize a commit.
-  return raw
+  const raw = await gitLossyText(repo, ["ls-remote", "--tags", "origin"]);
+  const candidates = raw
     .split("\n")
     .filter(Boolean)
     .flatMap((line) => {
@@ -187,18 +194,76 @@ async function tags(repo: string, q: RepositoryBrowse) {
       const name = ref?.replace(/^refs\/tags\//u, "").replace(/\^\{\}$/u, "");
 
       return name &&
-        isWorkspaceSourceRef("refs/heads/" + name) &&
-        ancestors.has(commit)
+        commit &&
+        GIT_OBJECT_ID.test(commit) &&
+        isWorkspaceSourceRef("refs/heads/" + name)
         ? [{ name, commit }]
         : [];
     });
+  const uniqueCommits = [...new Set(candidates.map((c) => c.commit))];
+  const ancestors = new Set<string>();
+  const batchSize = 8;
+  for (let i = 0; i < uniqueCommits.length; i += batchSize) {
+    const batch = uniqueCommits.slice(i, i + batchSize);
+    const checks = await Promise.all(
+      batch.map(async (commit) => ({
+        commit,
+        ok: await isAncestor(repo, commit, q.commit),
+      })),
+    );
+    for (const check of checks) if (check.ok) ancestors.add(check.commit);
+  }
+
+  // A tag is a label on already visible history. It cannot authorize a commit.
+  return candidates.filter((entry) => ancestors.has(entry.commit));
+}
+async function historyPage(
+  repo: string,
+  request: Exclude<RepositoryRead, { operation: "readRepositoryBlob" }>,
+) {
+  const { cursor, ...selection } = request.arguments[1];
+  const fingerprint = workspaceEvidenceDigest([request.operation, selection]);
+  const after = cursor ? Number(cursor.split(".")[1]) : 0;
+  const at = (index: number) => fingerprint + "." + index;
+
+  if (
+    cursor &&
+    (!Number.isSafeInteger(after) || after <= 0 || cursor !== at(after))
+  )
+    denied();
+  const paths = selection.path ? [selection.path] : [];
+  const history = await gitLossyText(repo, [
+    "log",
+    "--no-show-signature",
+    `--skip=${after}`,
+    `--max-count=${pageLimit + 1}`,
+    "--format=%H%x00%ct%x00%s",
+    "-z",
+    selection.commit,
+    "--",
+    ...paths,
+  ]);
+  const values = history.split("\0");
+
+  if (values.pop() !== "" || values.length % 3) denied();
+  const entries = Array.from({ length: values.length / 3 }, (_, i) => ({
+    commit: values[i * 3],
+    timestamp: Number(values[i * 3 + 1]),
+    subject: values[i * 3 + 2],
+  }));
+  if (cursor && entries.length === 0) denied();
+  const hasMore = entries.length > pageLimit;
+  const bytes = Buffer.from(JSON.stringify(entries.slice(0, pageLimit)));
+
+  if (bytes.length > MAX_OBJECT_RESPONSE_BYTES) limit();
+
+  return { bytes, ...(hasMore ? { cursor: at(after + pageLimit) } : {}) };
 }
 async function pageEntries(
   repo: string,
   request: Exclude<RepositoryRead, { operation: "readRepositoryBlob" }>,
 ): Promise<readonly object[]> {
   const [, q] = request.arguments;
-  const paths = q.path ? [q.path] : [];
 
   switch (request.operation) {
     case "listRepositoryTree": {
@@ -209,33 +274,13 @@ async function pageEntries(
 
       return tree(repo, entry.oid);
     }
-    case "readRepositoryHistory": {
-      const history = await gitText(repo, [
-        "log",
-        "--no-show-signature",
-        "--format=%H%x00%ct%x00%s",
-        "-z",
-        q.commit,
-        "--",
-        ...paths,
-      ]);
-      const values = history.split("\0");
-
-      if (values.pop() !== "" || values.length % 3) denied();
-
-      return Array.from({ length: values.length / 3 }, (_, i) => ({
-        commit: values[i * 3],
-        timestamp: Number(values[i * 3 + 1]),
-        subject: values[i * 3 + 2],
-      }));
-    }
     case "readRepositoryDiff": {
       if (!q.base) denied();
       await requireAncestor(repo, q.base, q.commit);
       const args = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
 
       if (q.path) {
-        const patch = await gitText(repo, [
+        const patch = await gitLossyText(repo, [
           ...args,
           "--patch",
           q.base,
@@ -247,7 +292,7 @@ async function pageEntries(
         return patch ? [{ path: q.path, patch }] : [];
       }
       const entries = (
-        await gitText(repo, [
+        await gitLossyText(repo, [
           ...args,
           "--name-status",
           "-z",
@@ -259,14 +304,13 @@ async function pageEntries(
 
       if (entries.pop() !== "" || entries.length % 2) denied();
 
-      return Array.from({ length: entries.length / 2 }, (_, i) => {
-        const path = entries[i * 2 + 1];
-
-        if (!isSafeWorkspaceRelativeFilePath(path)) denied();
-
-        return { path, status: entries[i * 2] };
-      });
+      return Array.from({ length: entries.length / 2 }, (_, i) => ({
+        path: entries[i * 2 + 1],
+        status: entries[i * 2],
+      })).filter((item) => isSafeGitTreePath(item.path));
     }
+    case "readRepositoryHistory":
+      denied();
   }
 }
 
@@ -274,6 +318,8 @@ async function page(
   repo: string,
   request: Exclude<RepositoryRead, { operation: "readRepositoryBlob" }>,
 ) {
+  if (request.operation === "readRepositoryHistory")
+    return historyPage(repo, request);
   const { cursor, ...selection } = request.arguments[1];
   const entries = await pageEntries(repo, request);
   const fingerprint = workspaceEvidenceDigest([

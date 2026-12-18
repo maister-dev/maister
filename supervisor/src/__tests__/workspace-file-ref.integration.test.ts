@@ -22,12 +22,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
+import { MAX_ACP_FRAME_BYTES } from "../bounded-acp-stream";
 import { HOST_STATE_FILE, openHostState, type HostState } from "../host-state";
 import {
   TurnWorkspaceViewStore,
@@ -50,9 +51,6 @@ import {
 } from "./_fixtures/boot-host";
 
 const exec = promisify(execFile);
-const IMAGE_PROBE_FIXTURE = fileURLToPath(
-  new URL("./_fixtures/mock-acp-image-probe.mjs", import.meta.url),
-);
 
 const booted: BootedHost[] = [];
 const extraStates: HostState[] = [];
@@ -72,7 +70,7 @@ const VALID_JPEG_BYTES = Buffer.from(
 );
 
 afterEach(async () => {
-  delete process.env.MAISTER_ACP_INVOCATION_LOG;
+  vi.unstubAllEnvs();
   for (const host of booted.splice(0)) await host.stop();
   for (const state of extraStates.splice(0)) state.close();
   for (const dir of tempDirs.splice(0)) {
@@ -97,6 +95,7 @@ async function uploadAttachmentObject(input: {
     assignmentEpoch: number;
     runId: string;
   };
+  kind?: "attachment" | "capability_profile" | "capability_instructions";
   logicalName: string;
   mimeType: string;
   bytes: Buffer;
@@ -108,7 +107,7 @@ async function uploadAttachmentObject(input: {
     `${input.host.url}/runtime-objects`,
     envelope("runtime_object.reserve", input.fence, {
       objectId,
-      kind: "attachment",
+      kind: input.kind ?? "attachment",
       logicalName: input.logicalName,
       mimeType: input.mimeType,
       sizeBytes: input.bytes.byteLength,
@@ -142,6 +141,7 @@ async function uploadAttachmentObject(input: {
   );
 
   expect(uploaded.status).toBe(200);
+  await uploaded.body?.cancel();
 
   return { objectId, sha256 };
 }
@@ -188,7 +188,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     await writeFile(join(ws, "notes.txt"), "verified");
     await symlink("notes.txt", join(ws, "alias.txt"));
     const log = join(root, "acp-invocations.jsonl");
-    process.env.MAISTER_ACP_INVOCATION_LOG = log;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", log);
     const host = await bootHost({
       runtimeRoot: join(root, "runtime"),
       workspaceRoots: [root],
@@ -208,14 +208,19 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
         executionWorkspaceId,
         stepId: "scratch-dialog",
         executor: { agent: "claude", model: "test" },
-        workspaceFileChecks: paths,
+        validateWorkspaceFiles: paths,
       }),
     );
-    for (const path of ["missing.txt", "alias.txt", "../secret", "/tmp/private"]) {
-      const failed = await start(["notes.txt", path]);
-      expect(JSON.stringify(failed.body)).toContain("invalid_file_reference");
-      expect(JSON.stringify(failed.body)).not.toContain(path);
+    for (const badPath of ["missing.txt", "alias.txt", "../secret", "/tmp/private"]) {
+      const failed = await start(["notes.txt", badPath]);
+      expect(failed.status).toBe(409);
+      expect(failed.body).toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "invalid_file_reference" },
+      });
+      expect(JSON.stringify(failed.body)).not.toContain(badPath);
     }
+    expect(host.registry.list()).toEqual([]);
     const created = await start(["notes.txt"]);
     expect(created.status).toBe(201);
     expect(existsSync(log)).toBe(false);
@@ -243,7 +248,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
 
     const logFile = join(root, "acp-invocations.jsonl");
 
-    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", logFile);
 
     const host = await bootHost({
       runtimeRoot: join(root, "runtime"),
@@ -429,7 +434,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     const workspace = join(root, "ws");
     const logFile = join(root, "acp.jsonl");
 
-    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", logFile);
     const host = await bootHost({
       runtimeRoot: join(root, "runtime"),
       workspaceRoots: [root],
@@ -499,9 +504,11 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
 
     try {
       expect(
-        (await create(restart, { validateWorkspaceFiles: ["note.txt"] }))
-          .status,
-      ).toBe(409);
+        await create(restart, { validateWorkspaceFiles: ["note.txt"] }),
+      ).toMatchObject({
+        status: 409,
+        body: { code: "PRECONDITION", details: { reason: "invalid_file_reference" } },
+      });
     } finally {
       await restart.stop();
     }
@@ -521,8 +528,11 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     booted.push(upgraded);
     expect(upgraded.hostState.getWorkspace(id)?.fileRoots).toBeUndefined();
     expect(
-      (await create(upgraded, { validateWorkspaceFiles: ["note.txt"] })).status,
-    ).toBe(409);
+      await create(upgraded, { validateWorkspaceFiles: ["note.txt"] }),
+    ).toMatchObject({
+      status: 409,
+      body: { code: "PRECONDITION", details: { reason: "invalid_file_reference" } },
+    });
     expect((await create(upgraded, {})).status).toBe(201);
   });
 
@@ -532,7 +542,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     const file = join(workspace, "note.txt");
     const logFile = join(root, "acp.jsonl");
 
-    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", logFile);
     const host = await bootHost({
       runtimeRoot: join(root, "runtime"),
       workspaceRoots: [root],
@@ -576,12 +586,18 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     await mkdir(workspace);
     await writeFile(file, "replacement");
     for (const block of [relative, local]) {
-      expect((await send(block)).status).toBe(409);
+      expect(await send(block)).toMatchObject({
+        status: 409,
+        body: { code: "PRECONDITION", details: { reason: "invalid_file_reference" } },
+      });
     }
     await rename(workspace, join(root, "replacement"));
     await symlink(join(root, "replacement"), workspace);
     for (const block of [relative, local]) {
-      expect((await send(block)).status).toBe(409);
+      expect(await send(block)).toMatchObject({
+        status: 409,
+        body: { code: "PRECONDITION", details: { reason: "invalid_file_reference" } },
+      });
     }
     expect(await readFile(logFile, "utf8")).toEqual(initial);
   });
@@ -609,7 +625,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
 
     const logFile = join(root, "acp-edge-invocations.jsonl");
 
-    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", logFile);
 
     const host = await bootHost({
       runtimeRoot: join(root, "runtime"),
@@ -634,6 +650,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       bytes: Buffer.from("valid-upload-bytes"),
     });
 
+    const isRoot = process.getuid?.() === 0;
     const badPaths = [
       "/etc/passwd",
       "../outside/secret.txt",
@@ -650,7 +667,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       "sym-dir/secret.txt",
       "hardlink.txt",
       "sub", // directory (non-regular)
-      "unreadable.txt",
+      ...(!isRoot ? ["unreadable.txt"] : []),
       "does-not-exist.txt",
       "long-component".repeat(40),
     ];
@@ -687,16 +704,18 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
 
       expect(
         res.status,
-        `expected 409/400 rejection for bad path: ${badPath}`,
-      ).toBeGreaterThanOrEqual(400);
-      expect(res.status).toBeLessThan(500);
-      // Error body must NEVER echo raw bad path
+        `expected 409 invalid_file_reference rejection for ${badPath}`,
+      ).toBe(409);
+      expect(res.body).toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "invalid_file_reference" },
+      });
+      // Error body must NEVER echo raw bad path or its basename
       const bodyStr = JSON.stringify(res.body);
+      const base = badPath.split(/[\\/]/u).filter(Boolean).pop();
 
-      expect(bodyStr).not.toContain("secret.txt");
-      expect(bodyStr).not.toContain("win.ini");
-      expect(bodyStr).not.toContain("long-component");
-      expect(bodyStr).not.toContain("/etc/passwd");
+      expect(bodyStr).not.toContain(badPath);
+      if (base && base.length > 3) expect(bodyStr).not.toContain(base);
     }
 
     // Corrupt sealed runtime_object on disk -> fresh byte verification must reject with ZERO ACP invocations
@@ -723,7 +742,13 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       }),
     );
 
-    expect(corruptRes.status).toBe(409);
+    expect(corruptRes).toMatchObject({
+      status: 409,
+      body: {
+        code: "PRECONDITION",
+        details: { reason: "runtime_object_integrity_mismatch" },
+      },
+    });
 
     // Zero ACP invocations across ALL negative attempts!
     expect(existsSync(logFile)).toBe(false);
@@ -841,7 +866,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
 
     const logFile = join(root, "acp.jsonl");
 
-    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", logFile);
     const host = await bootHost({
       runtimeRoot: join(root, "runtime"),
       workspaceRoots: [root],
@@ -946,7 +971,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     const root = await makeTempDir("sid10-host-owned-");
     const logFile = join(root, "acp.jsonl");
 
-    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", logFile);
     const host = await bootHost({
       runtimeRoot: join(root, "runtime"),
       workspaceRoots: [root],
@@ -1014,53 +1039,20 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
       assignmentId: owner.assignmentId,
       assignmentEpoch: owner.assignmentEpoch,
     };
-    const seal = async (
+    const seal = (
       kind: "capability_profile" | "capability_instructions",
       logicalName: string,
       content: string,
-    ) => {
-      const objectId = randomUUID();
-      const sha256 = createHash("sha256").update(content).digest("hex");
-      const reserved = await postJson(
-        `${host.url}/runtime-objects`,
-        envelope("runtime_object.reserve", fence, {
-          objectId,
-          kind,
-          logicalName,
-          mimeType:
-            kind === "capability_profile" ? "application/json" : "text/markdown",
-          sizeBytes: Buffer.byteLength(content),
-          sha256,
-          generation: 1,
-          retentionClass: "run",
-        }),
-      );
-
-      expect(reserved.status).toBe(201);
-      const uploaded = await fetch(
-        `${host.url}/runtime-objects/${objectId}/content`,
-        {
-          method: "PUT",
-          headers: {
-            "content-type": "application/octet-stream",
-            "content-length": String(Buffer.byteLength(content)),
-            "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:`,
-            "x-maister-command-id": randomUUID(),
-            "x-maister-command-issued-at": new Date().toISOString(),
-            "x-maister-assignment-id": owner.assignmentId,
-            "x-maister-assignment-epoch": String(owner.assignmentEpoch),
-            "x-maister-object-generation": "1",
-            "x-maister-sha256": sha256,
-          },
-          body: content,
-        },
-      );
-
-      expect(uploaded.status).toBe(200);
-      await uploaded.body?.cancel();
-
-      return { objectId, sha256 };
-    };
+    ) =>
+      uploadAttachmentObject({
+        host,
+        fence,
+        kind,
+        logicalName,
+        mimeType:
+          kind === "capability_profile" ? "application/json" : "text/markdown",
+        bytes: Buffer.from(content, "utf8"),
+      });
     const workload = await seal(
       "capability_instructions",
       "workload-declarations.json",
@@ -1305,14 +1297,12 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
 
     const logFile = join(root, "probe.jsonl");
 
-    process.env.MAISTER_ACP_INVOCATION_LOG = logFile;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", logFile);
     const host = await bootHost({
       runtimeRoot: join(root, "runtime"),
       workspaceRoots: [root],
-      spawnOverrides: {
-        binary: process.execPath,
-        preArgs: [IMAGE_PROBE_FIXTURE, "--controlled-prompt"],
-      },
+      fixture: "mock-acp-image-probe.mjs",
+      fixtureArgs: ["--controlled-prompt"],
     });
 
     booted.push(host);
@@ -1476,7 +1466,11 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     expect(existsSync(viewB)).toBe(true);
     expect(existsSync(viewC)).toBe(true);
     expect(turnViewSpools()).toHaveLength(2);
-    expect(cmdA).toBeTruthy();
+    await waitFor(
+      () => host.hostState.getReceipt(cmdA)?.phase !== "accepted",
+      10_000,
+    );
+    expect(host.hostState.getReceipt(cmdA)?.phase).toBe("rejected");
 
     // Deleting workspace B releases only workspace B's pinned view & spool (workspace C survives).
     const delWsB = await postJson(
@@ -1515,15 +1509,16 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     );
   });
 
-  it("enforces native ACP image boundaries (393_216 vs 393_217, JPEG, MIME/magic mismatch, non-image child, and steer image)", async () => {
+  it("enforces native ACP image boundaries (half-frame base64 limit, JPEG, MIME/magic mismatch, non-image child, and steer image)", async () => {
     const root = await makeTempDir("sid10-images-");
     const ws = join(root, "ws");
 
     await mkdir(ws, { recursive: true });
-    const exactBytes = Buffer.alloc(393_216, 0x00);
+    const maxImageBytes = 3 * Math.floor(MAX_ACP_FRAME_BYTES / 2 / 4);
+    const exactBytes = Buffer.alloc(maxImageBytes, 0x00);
 
     VALID_PNG_BYTES.copy(exactBytes, 0);
-    const overBytes = Buffer.alloc(393_217, 0x00);
+    const overBytes = Buffer.alloc(maxImageBytes + 1, 0x00);
 
     VALID_PNG_BYTES.copy(overBytes, 0);
     const fakePngBytes = Buffer.from("not-really-a-png-payload", "utf8");
@@ -1531,7 +1526,7 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     // 1. Image-capable mock-acp-resource-reader.mjs
     const readerLog = join(root, "reader.jsonl");
 
-    process.env.MAISTER_ACP_INVOCATION_LOG = readerLog;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", readerLog);
     const readerHost = await bootHost({
       runtimeRoot: join(root, "rt-reader"),
       workspaceRoots: [root],
@@ -1673,14 +1668,12 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     // 2. Non-image-capable child -> eligible Scratch PNG stays resource_link
     const noImgLog = join(root, "no-img.jsonl");
 
-    process.env.MAISTER_ACP_INVOCATION_LOG = noImgLog;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", noImgLog);
     const noImgHost = await bootHost({
       runtimeRoot: join(root, "rt-no-img"),
       workspaceRoots: [root],
-      spawnOverrides: {
-        binary: process.execPath,
-        preArgs: [IMAGE_PROBE_FIXTURE, "--no-image"],
-      },
+      fixture: "mock-acp-image-probe.mjs",
+      fixtureArgs: ["--no-image"],
     });
 
     booted.push(noImgHost);
@@ -1728,14 +1721,12 @@ describe("T24 — Host-confined workspace_file_ref & ordered ACP resource verifi
     // 3. Steer image on an image-capable steering child
     const steerLog = join(root, "steer.jsonl");
 
-    process.env.MAISTER_ACP_INVOCATION_LOG = steerLog;
+    vi.stubEnv("MAISTER_ACP_INVOCATION_LOG", steerLog);
     const steerHost = await bootHost({
       runtimeRoot: join(root, "rt-steer"),
       workspaceRoots: [root],
-      spawnOverrides: {
-        binary: process.execPath,
-        preArgs: [IMAGE_PROBE_FIXTURE, "--steering", "--controlled-prompt"],
-      },
+      fixture: "mock-acp-image-probe.mjs",
+      fixtureArgs: ["--steering", "--controlled-prompt"],
     });
 
     booted.push(steerHost);

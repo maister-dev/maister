@@ -16,6 +16,7 @@ import {
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import { isWorkspaceSourceRef } from "../../runtime/workspace-prepare";
 import {
+  cleanupStagedProjectResult,
   gitPolicy,
   stageProjectResult,
   verifyEffectiveSource,
@@ -62,17 +63,25 @@ async function inspect(
   const lines = (await git(["ls-remote", "--symref", "--", locator, "HEAD"]))
     .toString()
     .trimEnd()
-    .split("\n");
-  const ref = lines[0]?.match(/^ref: (refs\/heads\/[^\t]+)\tHEAD$/u)?.[1];
-  const commit = lines[1]?.split("\t")[0];
+    .split("\n")
+    .filter(Boolean);
+  const symrefs = lines
+    .map((line) => line.match(/^ref: (refs\/heads\/[^\t]+)\tHEAD$/u)?.[1])
+    .filter((value): value is string => value !== undefined);
+  const headCommits = lines
+    .map(
+      (line) =>
+        line.match(/^([a-f0-9]{40}(?:[a-f0-9]{24})?)\tHEAD$/u)?.[1],
+    )
+    .filter((value): value is string => value !== undefined);
+  const ref = symrefs.length === 1 ? symrefs[0] : undefined;
+  const commit = headCommits.length === 1 ? headCommits[0] : undefined;
   if (
     !ref ||
     ref.length > 512 ||
     !isWorkspaceSourceRef(ref) ||
     !commit ||
-    !GIT_OBJECT_ID.test(commit) ||
-    lines.length !== 2 ||
-    lines[1] !== commit + "\tHEAD"
+    !GIT_OBJECT_ID.test(commit)
   )
     return refuse(unavailable);
   if (!(await verifyEffectiveSource(path, locator)))
@@ -117,16 +126,21 @@ async function inspect(
     if (bytes.length !== size) return refuse(invalid);
     manifest = await stageProjectResult(state, bytes);
   }
-  const preview = buildDiscoveryPreview(
-    intentId,
-    previewRevision,
-    ref,
-    commit,
-    manifest,
-  );
-  return state.projectOperations.completeInspection(
-    discoveryReceipt(claim, preview),
-  );
+  try {
+    const preview = buildDiscoveryPreview(
+      intentId,
+      previewRevision,
+      ref,
+      commit,
+      manifest,
+    );
+    return state.projectOperations.completeInspection(
+      discoveryReceipt(claim, preview),
+    );
+  } catch (error) {
+    if (manifest) await cleanupStagedProjectResult(state, manifest.objectId);
+    throw error;
+  }
 }
 
 export async function recoverRegistrationInspections(
