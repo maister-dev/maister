@@ -1,18 +1,18 @@
-import type { WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "./workspace-change-preview";
+import type { WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "./workspace-change-preview.ts";
 import type {
   WorkspaceChangeSummaryQuery,
   WorkspaceDiffQuery,
   WorkspaceLogQuery,
   WorkspacePublicationTarget,
   WorkspacePullRequestQuery,
-} from "./workspace-prepare";
+} from "./workspace-prepare.ts";
 
-import { readRunnerProbe, type RunnerProbe } from "./project-runner-probe";
-import { repositoryReadOperations } from "./repository-methods";
-import { type RepositoryRead, isRepositoryMethod, readRepositoryRequest, readRepositoryRange, readRepositoryPage } from "./repository-read";
-import { isPublicChangePath } from "./workspace-change-preview";
-import { GIT_OBJECT_ID } from "./wait-head";
-import { isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare";
+import { readRunnerProbe, type RunnerProbe } from "./project-runner-probe.ts";
+import { repositoryReadOperations } from "./repository-methods.ts";
+import { type RepositoryRead, isRepositoryMethod, readRepositoryRequest, readRepositoryRange, readRepositoryPage } from "./repository-read.ts";
+import { isPublicChangePath } from "./workspace-change-preview.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
+import { isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare.ts";
 
 export const executionHostPollReadOperations = [
   "health",

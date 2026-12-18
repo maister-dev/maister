@@ -1,13 +1,13 @@
 import type {
   RecoveryCheckpointPayload,
   RecoveryRestorePayload,
-} from "./workspace-recovery";
+} from "./workspace-recovery.ts";
 import { createHash } from "node:crypto";
 
-import { canonicalCommandJson } from "./command-json";
-import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
-import { branchNameViolation } from "./git-branch";
-import { GIT_OBJECT_ID } from "./wait-head";
+import { canonicalCommandJson } from "./command-json.ts";
+import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address.ts";
+import { branchNameViolation } from "./git-branch.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
 
 export const WORKSPACE_COMMAND_SCHEMA = "maister.workspace.command.request.v1";
 

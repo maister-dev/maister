@@ -1,18 +1,18 @@
 import type { KeyObject } from "node:crypto";
-import type { ImmutableObjectReference } from "./command-evidence";
+import type { ImmutableObjectReference } from "./command-evidence.ts";
 
-import { connectorCapabilities } from "./execution-host-profile";
+import { connectorCapabilities } from "./execution-host-profile.ts";
 import { sign, verify } from "node:crypto";
 
 import {
   exactRecord,
   executionHostCommandIdPattern as uuid,
   isRuntimeEventWatermark,
-} from "./execution-host-reads";
+} from "./execution-host-reads.ts";
 import {
   MAX_LOGICAL_OBJECT_BYTES,
   MAX_OBJECT_RESPONSE_BYTES,
-} from "./object-integrity";
+} from "./object-integrity.ts";
 export {
   MAX_LOGICAL_OBJECT_BYTES,
   MAX_OBJECT_RESPONSE_BYTES,
@@ -42,8 +42,8 @@ export {
   type PlannedUploadWindow,
   type RelayWindowState,
   type WindowDownloadHeaders,
-} from "./object-transfer-windows";
-import type { ObjectWindowOfferPayload } from "./object-transfer-windows";
+} from "./object-transfer-windows.ts";
+import type { ObjectWindowOfferPayload } from "./object-transfer-windows.ts";
 
 export const OBJECT_DATA_PROTOCOL = "maister.execution-host.data.v1";
 export const OBJECT_DATA_CHUNK_BYTES = 64 * 1024;

@@ -113,7 +113,11 @@ static int validate_relative_path(const char *rel) {
       if (seg_len > NAME_MAX) return -1;
 #endif
       if ((seg_len == 1 && seg_start[0] == '.') ||
-          (seg_len == 2 && seg_start[0] == '.' && seg_start[1] == '.')) {
+          (seg_len == 2 && seg_start[0] == '.' && seg_start[1] == '.') ||
+          (seg_len == 4 && seg_start[0] == '.' &&
+           (seg_start[1] == 'g' || seg_start[1] == 'G') &&
+           (seg_start[2] == 'i' || seg_start[2] == 'I') &&
+           (seg_start[3] == 't' || seg_start[3] == 'T'))) {
         return -1;
       }
       if (c == '\0') break;

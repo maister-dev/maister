@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 import { promisify, stripVTControlCharacters } from "node:util";
 
-import { branchNameViolation } from "./git-branch";
-import { MaisterError } from "./maister-error";
-import { redactUrl, type Provider } from "./repository-url";
+import { branchNameViolation } from "./git-branch.ts";
+import { MaisterError } from "./maister-error.ts";
+import { redactUrl, type Provider } from "./repository-url.ts";
 
-import { matchesPublicationPullRequest } from "./workspace-publication";
+import { matchesPublicationPullRequest } from "./workspace-publication.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -124,12 +124,19 @@ abstract class CliPrAdapter implements PrAdapter {
   protected abstract readonly bin: string;
   protected abstract readonly tokenVar: string;
   protected abstract readonly displayName: string;
+  protected readonly remoteUrl: string | null | undefined;
+  protected readonly logger?: PrAdapterLogger;
+  protected readonly credential?: string;
 
   constructor(
-    protected readonly remoteUrl: string | null | undefined,
-    protected readonly logger?: PrAdapterLogger,
-    protected readonly credential?: string,
-  ) {}
+    remoteUrl: string | null | undefined,
+    logger?: PrAdapterLogger,
+    credential?: string,
+  ) {
+    this.remoteUrl = remoteUrl;
+    this.logger = logger;
+    this.credential = credential;
+  }
 
   protected get token(): string | undefined {
     return this.credential ?? (process.env[this.tokenVar] || undefined);
@@ -469,13 +476,19 @@ export function parseGiteaRemote(remoteUrl: string): ParsedRemote {
 
 export class GiteaApiAdapter implements PrAdapter {
   private readonly tokenVar: string;
+  private readonly remoteUrl: string | null | undefined;
+  private readonly logger?: PrAdapterLogger;
+  private readonly credential?: string;
 
   constructor(
-    private readonly remoteUrl: string | null | undefined,
+    remoteUrl: string | null | undefined,
     provider: "gitea" | "gitverse",
-    private readonly logger?: PrAdapterLogger,
-    private readonly credential?: string,
+    logger?: PrAdapterLogger,
+    credential?: string,
   ) {
+    this.remoteUrl = remoteUrl;
+    this.logger = logger;
+    this.credential = credential;
     this.tokenVar = providerTokenVar[provider];
   }
 

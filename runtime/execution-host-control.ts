@@ -1,16 +1,16 @@
-import { normalizeWorkspaceRelativeFilePath } from "./repository-path";
-import { readProjectChecks, readProjectObservation } from "./project-checks";
-import { readDiscovery, readDiscoveryPreview } from "./execution-host-registration";
-import { readTransferWindow } from "./project-transfer";
+import { normalizeWorkspaceRelativeFilePath } from "./repository-path.ts";
+import { readProjectChecks, readProjectObservation } from "./project-checks.ts";
+import { readDiscovery, readDiscoveryPreview } from "./execution-host-registration.ts";
+import { readTransferWindow } from "./project-transfer.ts";
 import {
   isMcpPreparationRequest,
   type McpPreparationRequest,
-} from "./mcp-distribution";
+} from "./mcp-distribution.ts";
 import type {
   ProjectControl,
   ProjectOperationRelay,
-} from "./execution-host-project-operation";
-import { isRepositoryMethod } from "./repository-read";
+} from "./execution-host-project-operation.ts";
+import { isRepositoryMethod } from "./repository-read.ts";
 import {
   readProjectMcpProbe,
   readProjectSetup,
@@ -23,12 +23,12 @@ import {
   readProjectRetirement,
   readProjectReceipt,
   projectOperationNames,
-} from "./execution-host-project-operation";
-import type { WorkspaceAttachmentCapture } from "./workspace-change-preview";
+} from "./execution-host-project-operation.ts";
+import type { WorkspaceAttachmentCapture } from "./workspace-change-preview.ts";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
-} from "./execution-host-reads";
+} from "./execution-host-reads.ts";
 import type {
   WorkspaceAssignmentOwner,
   WorkspaceRetainedRequest,
@@ -39,31 +39,31 @@ import type {
   WorkspaceInputObject,
   WorkspaceMaterializeRequest,
   WorkspaceWorkloadRequest,
-} from "./workspace-prepare";
+} from "./workspace-prepare.ts";
 import type {
   HttpsMultiWindowUploadRelay,
   HttpsObjectReadRelay,
   HttpsObjectUploadRelay,
   ObjectDataCommand,
-} from "./execution-host-object-transfer";
-import type { ProjectRunnerCheckControl, ProjectRunnerCheckRelay } from "./execution-host-runner-check";
-import type { ExecutionHostMode } from "./execution-host-hello";
-import type { ProjectBindingUpdate } from "./execution-host-project-binding";
+} from "./execution-host-object-transfer.ts";
+import type { ProjectRunnerCheckControl, ProjectRunnerCheckRelay } from "./execution-host-runner-check.ts";
+import type { ExecutionHostMode } from "./execution-host-hello.ts";
+import type { ProjectBindingUpdate } from "./execution-host-project-binding.ts";
 
 import {
   GIT_OBJECT_ID,
   isWaitHeadRequest,
   type WaitHeadObservationRequest,
-} from "./wait-head";
+} from "./wait-head.ts";
 import {
   isOutboundPublication,
   type WorkspacePublicationRequest,
-} from "./workspace-publication";
-import { isPublicChangePath } from "./workspace-change-preview";
+} from "./workspace-publication.ts";
+import { isPublicChangePath } from "./workspace-change-preview.ts";
 import {
   checkpointPayloadSchema,
   restorePayloadSchema,
-} from "./workspace-recovery";
+} from "./workspace-recovery.ts";
 import {
   connectorCapabilities,
   intersectOperations,
@@ -72,18 +72,18 @@ import {
   WORKSPACE_GIT_RECOVERY,
   workloadTokens,
   workloadVariants,
-} from "./execution-host-profile";
+} from "./execution-host-profile.ts";
 import {
   PROJECT_RUNNER_CHECK_TIMEOUT_MS,
   readProjectRunnerCheckWorkloadInput,
-} from "./execution-host-runner-check";
-import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address";
+} from "./execution-host-runner-check.ts";
+import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address.ts";
 import {
   MAX_LOGICAL_OBJECT_BYTES,
   MULTI_WINDOW_ATTEMPT_DEADLINE_MS,
   readObjectDataArguments,
-} from "./execution-host-object-transfer";
-import { readProjectBindingUpdate } from "./execution-host-project-binding";
+} from "./execution-host-object-transfer.ts";
+import { readProjectBindingUpdate } from "./execution-host-project-binding.ts";
 import {
   isWorkspaceAssignmentOwner,
   isWorkspaceRetainedRequest,
@@ -91,7 +91,7 @@ import {
   WORKSPACE_MAX_ANSWER_FILES,
   WORKSPACE_MAX_ARTIFACTS,
   WORKSPACE_WORKLOAD_KINDS,
-} from "./workspace-prepare";
+} from "./workspace-prepare.ts";
 import {
   controlContext,
   executionHostCommandIdPattern,
@@ -101,7 +101,7 @@ import {
   isRuntimeEventWatermark,
   readCommand,
   readReply,
-} from "./execution-host-reads";
+} from "./execution-host-reads.ts";
 
 type FencedCommandKind =
   | "runtime_object.delete"
@@ -967,68 +967,33 @@ export function permitsExecutionHostControl(
   return true;
 }
 
+const CONTROL_TIMEOUT_OVERRIDES: Partial<
+  Record<ExecutionHostControl["operation"], number>
+> = {
+  checkProjectRunner: PROJECT_RUNNER_CHECK_TIMEOUT_MS,
+  diagnostics: 15_000,
+  probeProjectFacade: 15_000,
+  applyProjectBinding: 5_000,
+  resolveWorkspaceRevision: 75_000,
+  deleteRuntimeObject: 30_000,
+  reserveRuntimeObject: 10_000,
+  retireCommand: 10_000,
+  cancelWorkspaceWorkload: 10_000,
+};
+
 export function executionHostControlTimeoutMs(
   operation: ExecutionHostControl["operation"],
   options?: { multiWindowV2?: boolean },
 ): number {
-  if (operation === "settleProjectOperation" || operation === "probeProjectEnvRefs")
-    return operationCatalog[operation].deadlineMs;
-  if (isRepositoryMethod(operation) || operation === "resolveProjectModels")
-    return 60_000;
-  if (
-    operation === "transferProjectWindow" ||
-    operation === "observeProjectChecks"
-  )
-    return 30_000;
-  if (
-    operation === "manageProjectRemotes" ||
-    operation === "disposeProjectCheckout" ||
-    operation === "runProjectSetup" ||
-    operation === "probeProjectMcp" ||
-    operation === "persistProjectConfig" ||
-    operation === "pushProjectConfig" ||
-    operation === "inspectRegistrationSource"
-  )
-    return 60_000;
-  if (operation === "checkProjectRunner")
-    return PROJECT_RUNNER_CHECK_TIMEOUT_MS;
-  if (
-    operation === "createSession" ||
-    operation === "prepareMcp" ||
-    operation === "workspacePublication" ||
-    operation === "observeWaitWorkspaceHead"
-  )
-    return 30_000;
-  if (
-    operation === "steer" ||
-    operation === "deleteSession" ||
-    operation === "checkpointSession"
-  )
-    return 30_000;
-  if (operation === "diagnostics") return 15_000;
-  if (operation === "probeProjectFacade") return 15_000;
-  if (operation === "openRuntimeObjectContent") return 15_000;
   if (operation === "uploadRuntimeObject")
     return options?.multiWindowV2 ? MULTI_WINDOW_ATTEMPT_DEADLINE_MS : 20_000;
-  if (operation === "getWorkspaceDiff" || operation === "getWorkspaceChangeSummary" ||
-      operation === "getWorkspaceReviewFingerprint") return 10_000;
-  if (operation === "getWorkspacePublicationTarget" || operation === "getWorkspacePullRequest") return 10_000;
-  if (operation === "getWorkspaceLog" || operation === "getWorkspaceChangePreview" ||
-      operation === "getWorkspaceFileMedia" || operation === "getWorkspaceRepositoryFiles") return 10_000;
-  if (operation === "captureWorkspaceAttachment") return 15_000;
-  if (operation === "resolveWorkspaceRevision") return 75_000;
-  if (operation === "listWorkspaceSourceRefs") return 10_000;
-  if (operation === "sendWorkspaceGitCommand" || operation === "sendRetainedWorkspaceCommand") return 30_000;
-  if (operation === "stopWorkspacePreparation") return 5_000;
-  if (operation === "sendWorkspaceMaterialization") return 10_000;
-  if (
-    operation === "sendWorkspaceWorkload" ||
-    operation === "cancelWorkspaceWorkload"
-  )
-    return 10_000;
-  if (operation === "reserveRuntimeObject") return 10_000;
-  if (operation === "deleteRuntimeObject") return 30_000;
-  if (operation === "retireCommand") return 10_000;
+  const override = CONTROL_TIMEOUT_OVERRIDES[operation];
+  if (override !== undefined) return override;
+  if (operation in operationCatalog) {
+    const deadline =
+      operationCatalog[operation as keyof typeof operationCatalog].deadlineMs;
+    if (typeof deadline === "number") return deadline;
+  }
   return 5_000;
 }
 

@@ -1,5 +1,5 @@
-import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads";
-import { isWorkspaceSourceRef } from "./workspace-prepare";
+import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads.ts";
+import { isWorkspaceSourceRef } from "./workspace-prepare.ts";
 
 function validGitHost(host: string): boolean {
   return /^\[[0-9a-f:]+\]$/iu.test(host) ||
@@ -27,6 +27,7 @@ export function approvedGitLocator(value: string | null): string | null {
   )
     return null;
   if (url.protocol === "ssh:") url.hostname = url.hostname.toLowerCase();
+  if (url.href.length > 4096) return null;
   return url.href;
 }
 

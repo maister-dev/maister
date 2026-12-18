@@ -1,11 +1,11 @@
-import type { CiCheck } from "./ci-evidence";
+import type { CiCheck } from "./ci-evidence.ts";
 
 import { z } from "zod";
 
-import { GIT_OBJECT_ID } from "./wait-head";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
 
-import { MaisterError } from "./maister-error";
-import type { Provider } from "./repository-url";
+import { MaisterError } from "./maister-error.ts";
+import type { Provider } from "./repository-url.ts";
 
 export type ProviderSource = {
   provider: "github" | "gitlab" | "gitea";

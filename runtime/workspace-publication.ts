@@ -1,5 +1,5 @@
-import { branchNameViolation } from "./git-branch";
-import { GIT_OBJECT_ID } from "./wait-head";
+import { branchNameViolation } from "./git-branch.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
 
 export type WorkspacePublicationTarget = {
   remote: string;

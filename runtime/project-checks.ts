@@ -1,12 +1,12 @@
 import { Buffer } from "node:buffer";
 import { z } from "zod";
 
-import { issuedAfterClaim } from "./ci-evidence";
-import { canonicalCommandJson } from "./command-json";
-import { branchNameViolation } from "./git-branch";
-import { GIT_OBJECT_ID } from "./wait-head";
-import { workspaceEvidenceDigest } from "./workspace-prepare";
-import { PUBLICATION_REPO_IDENTITY } from "./workspace-publication";
+import { issuedAfterClaim } from "./ci-evidence.ts";
+import { canonicalCommandJson } from "./command-json.ts";
+import { branchNameViolation } from "./git-branch.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
+import { workspaceEvidenceDigest } from "./workspace-prepare.ts";
+import { PUBLICATION_REPO_IDENTITY } from "./workspace-publication.ts";
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);

@@ -1,8 +1,8 @@
-import type { ProjectDefaultRunnerReadiness } from "./execution-host-project-binding";
+import type { ProjectDefaultRunnerReadiness } from "./execution-host-project-binding.ts";
 
-import { workloadVariants } from "./execution-host-profile";
-import { PROJECT_DEFAULT_RUNNER_READINESS } from "./execution-host-project-binding";
-import { exactRecord } from "./execution-host-reads";
+import { workloadVariants } from "./execution-host-profile.ts";
+import { PROJECT_DEFAULT_RUNNER_READINESS } from "./execution-host-project-binding.ts";
+import { exactRecord } from "./execution-host-reads.ts";
 
 export const PROJECT_RUNNER_CHECK_CAPABILITY = workloadVariants.checkProjectRunner.token;
 export const PROJECT_RUNNER_CHECK_TIMEOUT_MS = 75_000;

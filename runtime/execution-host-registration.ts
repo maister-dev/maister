@@ -2,14 +2,14 @@ import type {
   ProjectLookup,
   ProjectObject,
   ProjectReceipt,
-} from "./execution-host-project-operation";
-import { approvedGitLocator } from "./execution-host-project-binding";
-import { exactRecord } from "./execution-host-reads";
+} from "./execution-host-project-operation.ts";
+import { approvedGitLocator } from "./execution-host-project-binding.ts";
+import { exactRecord } from "./execution-host-reads.ts";
 import {
   isWorkspaceSourceRef,
   workspaceEvidenceDigest,
-} from "./workspace-prepare";
-import { GIT_OBJECT_ID } from "./wait-head";
+} from "./workspace-prepare.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
 
 export type Discovery = ProjectLookup &
   Readonly<{

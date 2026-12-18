@@ -1,7 +1,7 @@
 import { sign, verify, type KeyObject } from "node:crypto";
 
-import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads";
-import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity";
+import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads.ts";
+import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity.ts";
 
 export type TransferWindow = Readonly<{
   ticketId: string;

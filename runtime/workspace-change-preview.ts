@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 
-import { redactEvidenceText } from "./evidence-redaction";
-import { isLiteralRepositoryPath } from "./repository-path";
-import { GIT_OBJECT_ID } from "./wait-head";
-import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity";
+import { redactEvidenceText } from "./evidence-redaction.ts";
+import { isLiteralRepositoryPath } from "./repository-path.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
+import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity.ts";
 
-export { isLiteralRepositoryPath } from "./repository-path";
+export { isLiteralRepositoryPath } from "./repository-path.ts";
 
 export const TEXT_PREVIEW_MAX_BYTES = 65_536;
 export const WORKSPACE_PREVIEW_TTL_MS = 5 * 60_000;

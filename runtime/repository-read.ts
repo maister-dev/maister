@@ -1,17 +1,17 @@
-import { isSafeWorkspaceRelativeFilePath } from "./repository-path";
+import { isSafeWorkspaceRelativeFilePath } from "./repository-path.ts";
 import {
   isWorkspaceSourceRef,
   workspaceEvidenceDigest,
-} from "./workspace-prepare";
-import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity";
-import { GIT_OBJECT_ID } from "./wait-head";
-import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads";
+} from "./workspace-prepare.ts";
+import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
+import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads.ts";
 import {
   readProjectObject,
   type ProjectObject,
-} from "./execution-host-project-operation";
+} from "./execution-host-project-operation.ts";
 
-import { repositoryReadOperations } from "./repository-methods";
+import { repositoryReadOperations } from "./repository-methods.ts";
 export { repositoryReadOperations };
 export type RepositoryMethod = (typeof repositoryReadOperations)[number];
 export const repositoryResource: Record<RepositoryMethod, string> = {

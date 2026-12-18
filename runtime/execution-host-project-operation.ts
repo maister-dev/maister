@@ -1,19 +1,19 @@
-import type { ProjectChecks } from "./project-checks";
-import type { RunnerProbeScope } from "./project-runner-probe";
-import { remoteChange, type RemoteChange } from "./managed-remote";
+import type { ProjectChecks } from "./project-checks.ts";
+import type { RunnerProbeScope } from "./project-runner-probe.ts";
+import { remoteChange, type RemoteChange } from "./managed-remote.ts";
 import {
   discoveryReceipt,
   readDiscoveryPreview,
   type Discovery,
   type DiscoveryPreview,
-} from "./execution-host-registration";
-import type { TransferWindow } from "./project-transfer";
-import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads";
+} from "./execution-host-registration.ts";
+import type { TransferWindow } from "./project-transfer.ts";
+import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads.ts";
 import {
   isWorkspaceSourceRef,
   workspaceEvidenceDigest,
-} from "./workspace-prepare";
-import { GIT_OBJECT_ID } from "./wait-head";
+} from "./workspace-prepare.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
 
 export type ProjectLookup = Readonly<{
   operationId: string;

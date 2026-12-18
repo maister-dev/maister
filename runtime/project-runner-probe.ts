@@ -1,5 +1,5 @@
-import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads";
-import { readProjectObject } from "./execution-host-project-operation";
+import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads.ts";
+import { readProjectObject } from "./execution-host-project-operation.ts";
 
 export type RunnerProbeScope = Readonly<{
   hostId: string;

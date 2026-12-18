@@ -1,9 +1,9 @@
-import { approvedGitLocator } from "./execution-host-project-binding";
+import { approvedGitLocator } from "./execution-host-project-binding.ts";
 import {
   isWorkspaceSourceRef,
   workspaceEvidenceDigest,
-} from "./workspace-prepare";
-import { GIT_OBJECT_ID } from "./wait-head";
+} from "./workspace-prepare.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
 
 type Common = Readonly<{ remoteId: string; expectedHead: string }>;
 export type RemoteChange =

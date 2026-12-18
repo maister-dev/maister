@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-import { WORKSPACE_GIT_RECOVERY } from "./execution-host-profile";
-import { GIT_OBJECT_ID } from "./wait-head";
+import { WORKSPACE_GIT_RECOVERY } from "./execution-host-profile.ts";
+import { GIT_OBJECT_ID } from "./wait-head.ts";
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const generation = z.int().positive();

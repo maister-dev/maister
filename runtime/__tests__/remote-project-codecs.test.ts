@@ -2,33 +2,39 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { readProviderCi, readProviderPublicationHead } from "../ci-provider";
-import { executionHostControlTimeoutMs } from "../execution-host-control";
-import { approvedGitLocator } from "../execution-host-project-binding";
-import { registrationLocator } from "../execution-host-registration";
-import { MaisterError } from "../maister-error";
-import { remoteChange } from "../managed-remote";
+import { readProviderCi, readProviderPublicationHead } from "../ci-provider.ts";
+import {
+  executionHostControlTimeoutMs,
+  executionHostWssOperations,
+} from "../execution-host-control.ts";
+import { MULTI_WINDOW_ATTEMPT_DEADLINE_MS } from "../execution-host-object-transfer.ts";
+import { operationCatalog } from "../execution-host-profile.ts";
+import { PROJECT_RUNNER_CHECK_TIMEOUT_MS } from "../execution-host-runner-check.ts";
+import { approvedGitLocator } from "../execution-host-project-binding.ts";
+import { registrationLocator } from "../execution-host-registration.ts";
+import { MaisterError } from "../maister-error.ts";
+import { remoteChange } from "../managed-remote.ts";
 import {
   createProjectChecks,
   projectObservation,
   verifyProjectObservation,
-} from "../project-checks";
-import { readModels, readPresence, readRunnerProbe } from "../project-runner-probe";
+} from "../project-checks.ts";
+import { readModels, readPresence, readRunnerProbe } from "../project-runner-probe.ts";
 import {
   projectTransferAuthorization,
   readTransferWindow,
   validProjectTransferAuthorization,
-} from "../project-transfer";
-import { GiteaApiAdapter } from "../pull-request";
-import { readRepositoryRange } from "../repository-read";
+} from "../project-transfer.ts";
+import { GiteaApiAdapter } from "../pull-request.ts";
+import { readRepositoryRange } from "../repository-read.ts";
 import {
   PUBLICATION_REPO_IDENTITY,
   matchesPublicationPullRequest,
-} from "../workspace-publication";
+} from "../workspace-publication.ts";
 import {
   recoveryClaimSchema,
   restorePayloadSchema,
-} from "../workspace-recovery";
+} from "../workspace-recovery.ts";
 
 const SHA40 = "a".repeat(40);
 const SHA64 = "b".repeat(64);
@@ -114,9 +120,41 @@ test("T04-2: ci-provider throws MaisterError on bad apiBase, cancels error bodie
   assert.equal(obs.checks.length, 2);
 });
 
-test("T04-3: executionHostControlTimeoutMs honors catalog deadlines for settleProjectOperation and probeProjectEnvRefs", () => {
+test("T04-3: executionHostControlTimeoutMs honors catalog deadlines for every control operation", () => {
   assert.equal(executionHostControlTimeoutMs("settleProjectOperation"), 30_000);
   assert.equal(executionHostControlTimeoutMs("probeProjectEnvRefs"), 10_000);
+  assert.equal(executionHostControlTimeoutMs("startPrompt"), 30_000);
+  assert.equal(executionHostControlTimeoutMs("sendWorkspacePreparation"), 30_000);
+  assert.equal(executionHostControlTimeoutMs("sendWorkspaceMaterialization"), 30_000);
+  assert.equal(executionHostControlTimeoutMs("sendWorkspaceWorkload"), 30_000);
+  assert.equal(executionHostControlTimeoutMs("getWorkspaceStatus"), 10_000);
+  assert.equal(executionHostControlTimeoutMs("streamRuntimeEvents"), 25_000);
+  assert.equal(executionHostControlTimeoutMs("openRuntimeObjectContent"), 30_000);
+  assert.equal(executionHostControlTimeoutMs("resolveWorkspaceRevision"), 75_000);
+  assert.equal(executionHostControlTimeoutMs("checkProjectRunner"), PROJECT_RUNNER_CHECK_TIMEOUT_MS);
+  assert.equal(executionHostControlTimeoutMs("probeProjectFacade"), 15_000);
+  assert.equal(executionHostControlTimeoutMs("applyProjectBinding"), 5_000);
+  assert.equal(executionHostControlTimeoutMs("uploadRuntimeObject"), 20_000);
+  assert.equal(
+    executionHostControlTimeoutMs("uploadRuntimeObject", { multiWindowV2: true }),
+    MULTI_WINDOW_ATTEMPT_DEADLINE_MS,
+  );
+  assert.equal(operationCatalog.observeWorkspaceRevision.deadlineMs, 10_000);
+  assert.equal(operationCatalog.getWorkspace.deadlineMs, 10_000);
+  for (const operation of executionHostWssOperations) {
+    const timeout = executionHostControlTimeoutMs(operation);
+    assert.ok(timeout > 1_000, `${operation} timeout must exceed 1s`);
+    if (operation === "uploadRuntimeObject") continue;
+    if (operation in operationCatalog) {
+      const deadline =
+        operationCatalog[operation as keyof typeof operationCatalog].deadlineMs;
+      assert.equal(typeof deadline, "number", `${operation} catalog deadline`);
+      assert.ok(
+        timeout >= (deadline as number),
+        `${operation}: timeout ${timeout} < catalog deadline ${deadline}`,
+      );
+    }
+  }
 });
 
 test("T04-5, T04-6, T19-2: approvedGitLocator, registrationLocator, and managed-remote enforce unified locator rules", () => {
@@ -150,6 +188,8 @@ test("T04-5, T04-6, T19-2: approvedGitLocator, registrationLocator, and managed-
     "https://example.test/org/repo\u0001",
     "https://example.test/org/repo\u007f",
     "https://example.test:99999/org/repo.git",
+    "https://github.com/org/" + "é".repeat(1000),
+    "https://github.com/org/" + "a".repeat(4074),
   ]) {
     assert.equal(approvedGitLocator(bad), null, bad);
     assert.equal(registrationLocator(bad), null, bad);
