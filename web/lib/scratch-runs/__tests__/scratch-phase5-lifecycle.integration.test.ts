@@ -1128,7 +1128,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
               );
           },
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
 
       expect(observedProvisionalObjectId).toBeTruthy();
       expect(holdReasonDuringUpload).toBe("referenced_attachment");
@@ -1553,7 +1553,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
 
       await expect(
         dispatchQueuedScratchMessages(db, env.runId, env.hosts),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
 
       expect(env.capturedPrompts).toHaveLength(0);
       const [msgRow] = await db
@@ -4033,7 +4033,10 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           ],
           executionHosts: hosts,
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "delivery_deferred" },
+      });
       const [item] = await db
         .select()
         .from(schema.scratchTurnInputItems)

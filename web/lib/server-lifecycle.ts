@@ -75,6 +75,9 @@ export function registerApplicationLifecycle(
   lifecycle: ApplicationLifecycle,
 ): void {
   (globalThis as LifecycleGlobal)[KEY] = lifecycle;
+  if (isApplicationStopping()) {
+    lifecycle.quiesce();
+  }
   (globalThis as ReadyGlobal)[READY_KEY]?.resolve(lifecycle);
 }
 

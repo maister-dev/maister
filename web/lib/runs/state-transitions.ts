@@ -1473,6 +1473,7 @@ export async function abandonRunInTransaction(
   tx: Db,
   runId: string,
   cause?: TerminalCause,
+  opts: { assignmentReleaseReason?: string } = {},
 ): Promise<boolean> {
   const endedAt = new Date();
   const hostLost = cause?.reason === EXECUTION_HOST_PERMANENTLY_LOST;
@@ -1500,7 +1501,11 @@ export async function abandonRunInTransaction(
   }
   if (!hostLost) {
     await releaseSyncClaimOnTerminal(tx, runId, "CRASH");
-    await releaseAssignmentForRun(tx, runId, "abandoned");
+    await releaseAssignmentForRun(
+      tx,
+      runId,
+      opts.assignmentReleaseReason ?? "abandoned",
+    );
 
     // Record the workspace GC deadline in the same transaction as the Run.
     const scheduledRemovalAt = new Date(
@@ -1551,12 +1556,17 @@ export async function markAbandoned(
   runId: string,
   // B6: why, when it is not the operator's abandon. The top-level
   // `payload.reason: "user"` stays as it is; the truth rides `cause`.
-  opts: StateTransitionOptions & { cause?: TerminalCause } = {},
+  opts: StateTransitionOptions & {
+    cause?: TerminalCause;
+    assignmentReleaseReason?: string;
+  } = {},
 ): Promise<StateTransitionResult> {
   const db = opts.db ?? getDb();
 
   const abandoned = await db.transaction((tx: Db) =>
-    abandonRunInTransaction(tx, runId, opts.cause),
+    abandonRunInTransaction(tx, runId, opts.cause, {
+      assignmentReleaseReason: opts.assignmentReleaseReason,
+    }),
   );
 
   if (!abandoned) {

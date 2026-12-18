@@ -545,6 +545,7 @@ async function stopProjectRunForUser(db: Db, userId: string, runId: string): Pro
       await markAbandoned(runId, {
         db: tx,
         cause: { code: null, reason: "operator", source: "workbench" },
+        assignmentReleaseReason: "stopped",
       });
       await systemCloseActiveAssignmentsForRun({
         db: tx,
@@ -567,6 +568,7 @@ async function stopProjectRunForUser(db: Db, userId: string, runId: string): Pro
     if (pendingSettled === "finalize") {
       const finalization = await prepareAgentRunFinalization(runId, "Abandoned", {
         db, reason: "operator", closeOpenHitl: true,
+        assignmentReleaseReason: "stopped",
         closeAssignments: { kind: "system", reason: "operator stop" },
       });
       const outcome = await db.transaction(async (tx) => {

@@ -82,6 +82,7 @@ import {
   recordRunMemoryAuthoringDelivery,
 } from "@/lib/memory-authoring/run-context";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import {
   assertMemorySessionSources,
@@ -2076,6 +2077,8 @@ async function runNewSession(
   let fenced = false;
   let continuationPending = false;
   let nodeCompletion: StepResult | null = null;
+  let appliedCommandId: string | null = null;
+  let returningNodeCompletion = false;
 
   try {
     const prepareCreatePayload = async (): Promise<
@@ -2392,6 +2395,7 @@ async function runNewSession(
               ...(ctx.signal ? [ctx.signal] : []),
             ]),
           );
+          appliedCommandId = handle.commandId;
           if (consumer.failureSignal.aborted)
             throw new FlowPromptContinuationPending(
               handle.commandId,
@@ -2630,6 +2634,8 @@ async function runNewSession(
       );
     }
 
+    returningNodeCompletion = nodeCompletion !== null;
+
     return {
       ...nodeCompletion,
       ok,
@@ -2724,14 +2730,40 @@ async function runNewSession(
     throw err;
   } finally {
     if (session && !fenced && !continuationPending) {
-      await client
-        .deleteSession(session.hostSessionId)
-        .catch((err) =>
+      const isHostOwnedWorkspace =
+        !ctx.worktreePath ||
+        client.host?.kind === "outbound" ||
+        (client.host?.capabilities != null &&
+          usesHostWorkspacePreparation(client.host));
+      const requireConfirmedTeardown =
+        returningNodeCompletion && isHostOwnedWorkspace;
+
+      try {
+        await client.deleteSession(session.hostSessionId);
+      } catch (err) {
+        if (
+          requireConfirmedTeardown &&
+          !isFencedError(err) &&
+          !isFlowDriverClaimLost(err)
+        ) {
           log.warn(
-            { err: (err as Error).message, sessionId: session?.sessionId },
-            "deleteSession failed (non-fatal)",
-          ),
+            {
+              err: err instanceof Error ? err.message : String(err),
+              sessionId: session.sessionId,
+              commandId: appliedCommandId,
+            },
+            "deleteSession failed after applied host-owned prompt — yielding to continuation",
+          );
+          throw new FlowPromptContinuationPending(appliedCommandId, err);
+        }
+        log.warn(
+          {
+            err: err instanceof Error ? err.message : String(err),
+            sessionId: session.sessionId,
+          },
+          "deleteSession failed (non-fatal)",
         );
+      }
     }
   }
 }

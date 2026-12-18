@@ -18,6 +18,7 @@ import { MAX_OBJECT_RESPONSE_BYTES } from "../../../runtime/object-transfer-wind
 import { normalizeWorkspaceRelativeFilePath } from "../../../runtime/repository-path";
 
 import { lockScratchRunRows } from "./turn-completion";
+import { throwScratchFileCapabilityRefusal } from "./workspace-files";
 
 import { ADAPTER_IDS, type AdapterId } from "@/lib/acp-runners/adapter-support";
 import {
@@ -196,7 +197,6 @@ const TRANSIENT_PRECONDITION_REASONS = new Set<string>([
   "pending_recovery",
   "transfer_interrupted",
   "multi_window_upload_unsupported",
-  "workspace_file_ref_unsupported",
   "data_plane_unsupported",
   "evidence_stale_or_missing",
   "outbound_lease_inactive",
@@ -564,6 +564,9 @@ export async function prepareOwnedScratchCreate(
       if (decision.allowed) return;
       if (decision.reason === "assignment_inactive") {
         throw staleSessionBinding(runId, row.assignment.id);
+      }
+      if (decision.reason === "workspace_file_ref_unsupported") {
+        throwScratchFileCapabilityRefusal(decision.reason);
       }
       throw new MaisterError(
         "EXECUTOR_UNAVAILABLE",

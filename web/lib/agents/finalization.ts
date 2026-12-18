@@ -182,6 +182,8 @@ export type AgentFinalizeOptions = {
     reasons: string[];
     dispatchTurnId?: string;
   };
+  /** Override `execution_assignments.released_reason` (defaults to `"run_terminal"`). */
+  assignmentReleaseReason?: string;
   closeAssignments?: AgentAssignmentClose;
   // ADR-165 (T5.4): the completing turn's agent text, from which the public
   // result sentinel is extracted. Absent on every non-session caller (an
@@ -1294,7 +1296,11 @@ async function prepareAgentFinalization(
             ne(agentContinuationEpisodes.state, "closed"),
           ),
         );
-    await releaseAssignmentForRun(tx, runId, "run_terminal");
+    await releaseAssignmentForRun(
+      tx,
+      runId,
+      opts.assignmentReleaseReason ?? "run_terminal",
+    );
 
     // D-M1 (ADR-182): a message behind the ending turn can never be
     // dispatched now. Superseded in THIS transaction, so a same-key retry

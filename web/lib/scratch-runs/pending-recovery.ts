@@ -12,7 +12,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  lte,
   notInArray,
   or,
   sql,
@@ -230,7 +229,7 @@ export async function settlePendingScratchPreCreateTerminal(args: {
   jitterRatio?: number;
   executionHosts?: ExecutionHosts;
 }): Promise<SettlePendingScratchResult> {
-  const now = args.now ?? new Date();
+  const nowExpr = args.now ? sql`${args.now}` : sql`clock_timestamp()`;
   let abandonedBatches: AbandonedProvisionalObjectBatch[] = [];
 
   const result = await args.db.transaction(async (tx) => {
@@ -355,17 +354,17 @@ export async function settlePendingScratchPreCreateTerminal(args: {
 
       if (openOrUnconfirmed) {
         const nextAttempts = scratch.preCreateAttempts + 1;
-        const nextAt = new Date(
-          now.getTime() +
-            computePreCreateBackoffMs(nextAttempts, args.jitterRatio),
+        const backoffMs = computePreCreateBackoffMs(
+          nextAttempts,
+          args.jitterRatio,
         );
 
         await tx
           .update(scratchRuns)
           .set({
             preCreateAttempts: sql`${scratchRuns.preCreateAttempts} + 1`,
-            preCreateNextAttemptAt: nextAt,
-            updatedAt: now,
+            preCreateNextAttemptAt: sql`(${nowExpr})::timestamptz + ${backoffMs} * interval '1 millisecond'`,
+            updatedAt: sql`(${nowExpr})::timestamptz`,
           })
           .where(eq(scratchRuns.runId, args.runId));
 
@@ -405,7 +404,7 @@ export async function settlePendingScratchPreCreateTerminal(args: {
               quarantinedCommandId: fencedUnconfirmed.id,
               quarantinedReason: "fenced_command_unconfirmed",
             },
-            updatedAt: now,
+            updatedAt: sql`(${nowExpr})::timestamptz`,
           })
           .where(eq(scratchRuns.runId, args.runId));
 
@@ -436,7 +435,7 @@ export async function settlePendingScratchPreCreateTerminal(args: {
         and(
           eq(scratchTurnInputCaptures.runId, args.runId),
           eq(scratchTurnInputCaptures.state, "publishing"),
-          sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`,
+          sql`${scratchTurnInputCaptures.leaseExpiresAt} > ${nowExpr}`,
         ),
       )
       .orderBy(desc(scratchTurnInputCaptures.leaseExpiresAt))
@@ -444,21 +443,22 @@ export async function settlePendingScratchPreCreateTerminal(args: {
 
     if (publishing) {
       const nextAttempts = scratch.preCreateAttempts + 1;
-      const backoffAtMs =
-        now.getTime() + computePreCreateBackoffMs(nextAttempts, args.jitterRatio);
-      const nextAt =
+      const backoffMs = computePreCreateBackoffMs(
+        nextAttempts,
+        args.jitterRatio,
+      );
+      const backoffExpr = sql`(${nowExpr})::timestamptz + ${backoffMs} * interval '1 millisecond'`;
+      const nextAtExpr =
         publishing.leaseExpiresAt !== null
-          ? new Date(
-              Math.min(publishing.leaseExpiresAt.getTime(), backoffAtMs),
-            )
-          : new Date(backoffAtMs);
+          ? sql`LEAST(${publishing.leaseExpiresAt}::timestamptz, ${backoffExpr})`
+          : backoffExpr;
 
       await tx
         .update(scratchRuns)
         .set({
           preCreateAttempts: sql`${scratchRuns.preCreateAttempts} + 1`,
-          preCreateNextAttemptAt: nextAt,
-          updatedAt: now,
+          preCreateNextAttemptAt: nextAtExpr,
+          updatedAt: sql`(${nowExpr})::timestamptz`,
         })
         .where(eq(scratchRuns.runId, args.runId));
 
@@ -471,17 +471,22 @@ export async function settlePendingScratchPreCreateTerminal(args: {
       .update(runs)
       .set({
         status: "Failed",
-        endedAt: now,
+        endedAt: sql`(${nowExpr})::timestamptz`,
         currentStepId: null,
         resumeStartedAt: null,
       })
       .where(and(eq(runs.id, args.runId), eq(runs.status, expectedStatus)))
-      .returning({ id: runs.id, projectId: runs.projectId });
+      .returning({
+        id: runs.id,
+        projectId: runs.projectId,
+        endedAt: runs.endedAt,
+      });
 
     if (updatedRun.length !== 1) {
       return { settled: false as const, reason: "not_pending" as const };
     }
 
+    const settledAt = updatedRun[0].endedAt ?? args.now ?? new Date();
     const safeMessage = args.reason;
     const errorMetadata: Record<string, unknown> = {
       reason: args.reason,
@@ -499,19 +504,21 @@ export async function settlePendingScratchPreCreateTerminal(args: {
         errorCode: args.errorCode,
         errorMessage: safeMessage,
         errorMetadata,
-        updatedAt: now,
+        updatedAt: sql`(${nowExpr})::timestamptz`,
       })
       .where(eq(scratchRuns.runId, args.runId));
 
-    await closeOpenScratchPermissions(tx, args.runId, now);
+    await closeOpenScratchPermissions(tx, args.runId, settledAt);
 
     abandonedBatches = await abandonActiveScratchCapturesInTx(
       tx,
       args.runId,
       args.reason,
-      now,
+      settledAt,
     );
-    await releaseAssignmentForRun(tx, args.runId, args.reason, { now });
+    await releaseAssignmentForRun(tx, args.runId, args.reason, {
+      now: settledAt,
+    });
 
     if (updatedRun[0].projectId) {
       const projectId = updatedRun[0].projectId;
@@ -568,7 +575,7 @@ export async function reconcileLegacyPendingScratchRuns(
   db: Db,
   opts: Readonly<{ limit?: number; now?: Date; runId?: string }> = {},
 ): Promise<number> {
-  const now = opts.now ?? new Date();
+  const nowExpr = opts.now ? sql`${opts.now}` : sql`clock_timestamp()`;
   const candidates = await db
     .select({ runId: runs.id })
     .from(runs)
@@ -639,7 +646,7 @@ export async function reconcileLegacyPendingScratchRuns(
             preCreateStage: "create_issued",
             preCreateLeaseToken: null,
             preCreateLeaseExpiresAt: null,
-            updatedAt: now,
+            updatedAt: sql`(${nowExpr})::timestamptz`,
           })
           .where(
             and(
@@ -665,7 +672,7 @@ export async function reconcileLegacyPendingScratchRuns(
             reason: "unsafe_to_retry",
             legacyPendingUpgrade: true,
           },
-          updatedAt: now,
+          updatedAt: sql`(${nowExpr})::timestamptz`,
         })
         .where(
           and(
@@ -704,7 +711,6 @@ export async function reconcileExpiredPendingScratchDeadlines(
     executionHosts?: ExecutionHosts;
   }> = {},
 ): Promise<number> {
-  const now = opts.now ?? new Date();
   const nowExpr = opts.now ? sql`${opts.now}` : sql`clock_timestamp()`;
   const limit = opts.limit ?? PENDING_SCRATCH_BATCH_LIMIT;
   const maxScanned = Math.max(limit * 8, 64);
@@ -763,7 +769,7 @@ export async function reconcileExpiredPendingScratchDeadlines(
             "pending_workspace" | "pending_inputs" | "ready_for_create",
           errorCode: "EXECUTOR_UNAVAILABLE",
           reason: "pre_create_deadline_exceeded",
-          now,
+          now: opts.now,
           jitterRatio: opts.jitterRatio,
           executionHosts: opts.executionHosts,
         });
@@ -791,11 +797,15 @@ export async function reconcileExpiredPendingScratchDeadlines(
 async function recoverPendingScratchWorkspaceCommand(
   db: Db,
   runId: string,
-  now: Date,
+  now: Date | undefined,
   transport?: ExecutionHosts["transport"],
 ): Promise<boolean> {
+  const nowExpr = now ? sql`${now}` : sql`clock_timestamp()`;
   const [row] = await db
-    .select({ command: executionCommands })
+    .select({
+      command: executionCommands,
+      dbNowMs: sql<string>`floor(extract(epoch FROM (${nowExpr})::timestamptz) * 1000)::bigint`,
+    })
     .from(executionCommands)
     .innerJoin(
       runs,
@@ -814,7 +824,7 @@ async function recoverPendingScratchWorkspaceCommand(
         sql`${executionCommands.attempts} > 0`,
         or(
           isNull(executionCommands.nextAttemptAt),
-          lte(executionCommands.nextAttemptAt, now),
+          sql`${executionCommands.nextAttemptAt} <= ${nowExpr}`,
         ),
         or(
           eq(executionCommands.state, "queued"),
@@ -825,7 +835,7 @@ async function recoverPendingScratchWorkspaceCommand(
                 "not_sent",
                 "reconciliation_required",
               ]),
-              sql`coalesce(${executionCommands.deliveringSince}, ${executionCommands.updatedAt}) <= ((${now})::timestamptz - interval '60 seconds')`,
+              sql`coalesce(${executionCommands.deliveringSince}, ${executionCommands.updatedAt}) <= ((${nowExpr})::timestamptz - interval '60 seconds')`,
             ),
           ),
         ),
@@ -840,7 +850,7 @@ async function recoverPendingScratchWorkspaceCommand(
     db,
     row.command,
     transport ?? defaultTransport(),
-    now,
+    now ?? new Date(Number(row.dbNowMs)),
   );
 }
 
@@ -985,8 +995,6 @@ export async function recoverLocalPendingScratchRuns(
             );
 
             if (fencedUnconfirmed) {
-              const now = opts.now ?? new Date();
-
               await tx
                 .update(scratchRuns)
                 .set({
@@ -1002,7 +1010,7 @@ export async function recoverLocalPendingScratchRuns(
                     quarantinedCommandId: fencedUnconfirmed.id,
                     quarantinedReason: "fenced_command_unconfirmed",
                   },
-                  updatedAt: now,
+                  updatedAt: sql`(${nowExpr})::timestamptz`,
                 })
                 .where(
                   and(
@@ -1085,7 +1093,6 @@ export async function advancePendingScratchWorkPass(
     advanceAdmission?: (db: Db, runId: string) => Promise<boolean>;
   }> = {},
 ): Promise<boolean> {
-  const now = opts.now ?? new Date();
   const limit = opts.limit ?? PENDING_SCRATCH_BATCH_LIMIT;
   const maxAttempts = opts.maxAttempts ?? PENDING_SCRATCH_MAX_ATTEMPTS;
   const advanceAdmission =
@@ -1095,7 +1102,7 @@ export async function advancePendingScratchWorkPass(
 
   const legacyClassified = await reconcileLegacyPendingScratchRuns(db, {
     limit,
-    now,
+    now: opts.now,
   });
 
   if (legacyClassified > 0) progressed = true;
@@ -1195,7 +1202,7 @@ export async function advancePendingScratchWorkPass(
             expectedStage: "pending_inputs",
             errorCode: "CONFLICT",
             reason: "unsafe_to_retry",
-            now,
+            now: opts.now,
             executionHosts: opts.executionHosts,
           });
 
@@ -1211,7 +1218,7 @@ export async function advancePendingScratchWorkPass(
           advanced = await recoverPendingScratchWorkspaceCommand(
             db,
             row.runId,
-            now,
+            opts.now,
             opts.executionHosts?.transport,
           );
         }
@@ -1237,7 +1244,7 @@ export async function advancePendingScratchWorkPass(
             errorCode: code,
             reason,
             err: error,
-            now,
+            now: opts.now,
             jitterRatio: opts.jitterRatio,
             executionHosts: opts.executionHosts,
           });
@@ -1261,7 +1268,7 @@ export async function advancePendingScratchWorkPass(
               : "EXECUTOR_UNAVAILABLE",
             reason: "pre_create_retry_exhausted",
             err: error,
-            now,
+            now: opts.now,
             jitterRatio: opts.jitterRatio,
             executionHosts: opts.executionHosts,
           });
@@ -1277,18 +1284,15 @@ export async function advancePendingScratchWorkPass(
           nextAttempts,
           opts.jitterRatio,
         );
-        const rawNextAt = new Date(now.getTime() + backoffMs);
-        const nextAttemptAt =
-          row.deadlineAt && row.deadlineAt.getTime() < rawNextAt.getTime()
-            ? row.deadlineAt
-            : rawNextAt;
+        const rawNextAtExpr = sql`(${nowExpr})::timestamptz + ${backoffMs} * interval '1 millisecond'`;
+        const nextAttemptAtExpr = sql`CASE WHEN ${scratchRuns.preCreateDeadlineAt} IS NOT NULL THEN LEAST(${scratchRuns.preCreateDeadlineAt}, ${rawNextAtExpr}) ELSE ${rawNextAtExpr} END`;
 
         const backedOff = await db
           .update(scratchRuns)
           .set({
             preCreateAttempts: sql`${scratchRuns.preCreateAttempts} + 1`,
-            preCreateNextAttemptAt: nextAttemptAt,
-            updatedAt: now,
+            preCreateNextAttemptAt: nextAttemptAtExpr,
+            updatedAt: sql`(${nowExpr})::timestamptz`,
           })
           .where(
             and(

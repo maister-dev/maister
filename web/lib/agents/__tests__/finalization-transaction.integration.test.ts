@@ -311,6 +311,13 @@ it.each(["worktree", "shared"] as const)(
         runKind: "flow",
         status: "Running",
       });
+      const rootAssignment = await db.transaction((tx) =>
+        mintAssignment(tx, {
+          runId: rootRunId,
+          hostId: host.id,
+          reason: "launch",
+        }),
+      );
       await db.insert(workspaces).values({
         id: rootWorkspaceId,
         projectId,
@@ -321,8 +328,10 @@ it.each(["worktree", "shared"] as const)(
         ownershipKind: "host_owned",
         executionHostId: host.id,
         executionWorkspaceId,
+        preparationAssignmentId: rootAssignment.id,
         workspaceGeneration: 1,
         workspaceMaterializationGeneration: 1,
+        workspaceInputDigest: inputDigest,
       });
     }
 
@@ -387,7 +396,7 @@ it.each(["worktree", "shared"] as const)(
       await tx
         .update(workspaces)
         .set({
-          executionWorkspaceId,
+          ...(mode === "shared" ? {} : { executionWorkspaceId }),
           workspaceMaterializationGeneration: 1,
         })
         .where(eq(workspaces.runId, runId));
@@ -414,8 +423,9 @@ it.each(["worktree", "shared"] as const)(
         },
       })
       .where(eq(executionCommands.runId, runId));
-    const mismatched = await prepareAgentRunFinalization(runId, "Done", { db });
-    await expect(db.transaction(mismatched.apply)).rejects.toMatchObject({
+    await expect(
+      prepareAgentRunFinalization(runId, "Done", { db }),
+    ).rejects.toMatchObject({
       code: "CONFLICT",
       details: { reason: "agent_workspace_owner_changed" },
     });

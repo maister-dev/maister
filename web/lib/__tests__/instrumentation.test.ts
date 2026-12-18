@@ -10,6 +10,14 @@ const findPendingBrainMigrations = vi.hoisted(() => vi.fn());
 const assertDatabaseNotAheadOfBinary = vi.hoisted(() => vi.fn());
 const reconcileSkippedSessionCrashes = vi.hoisted(() => vi.fn());
 const startSchedulerTimer = vi.hoisted(() => vi.fn());
+const recoverExecutionCommands = vi.hoisted(() => vi.fn());
+const ensureLocalExecutionDataPlane = vi.hoisted(() => vi.fn());
+const sweepExpiredRuntimeObjects = vi.hoisted(() => vi.fn());
+const reportLegacyActiveRuns = vi.hoisted(() => vi.fn());
+const startRuntimeObjectRetentionTimer = vi.hoisted(() => vi.fn());
+const startDurableWorkers = vi.hoisted(() => vi.fn());
+const stopDurableWorkers = vi.hoisted(() => vi.fn());
+const runReconcileSweep = vi.hoisted(() => vi.fn());
 const recoverProjectOperations = vi.hoisted(() => vi.fn());
 const recoverProjectConfigurations = vi.hoisted(() => vi.fn());
 const createDbNotificationClient = vi.hoisted(() =>
@@ -44,8 +52,19 @@ vi.mock("@/lib/runs/resume-recovery", () => ({
   runResumeRecoverySweep: vi.fn().mockResolvedValue(undefined),
   runTakeoverReturnRecoverySweep: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock("@/lib/execution-host", () => ({
+  ensureLocalExecutionDataPlane,
+  recoverExecutionCommands,
+  sweepExpiredRuntimeObjects,
+  reportLegacyActiveRuns,
+  startRuntimeObjectRetentionTimer,
+}));
+vi.mock("@/lib/workers/runtime", () => ({
+  startDurableWorkers,
+  stopDurableWorkers,
+}));
 vi.mock("@/lib/reconcile", () => ({
-  runReconcileSweep: vi.fn().mockResolvedValue(undefined),
+  runReconcileSweep,
 }));
 vi.mock("@/lib/agents/registry", () => ({
   resyncAgents: vi.fn().mockResolvedValue(undefined),
@@ -63,7 +82,12 @@ vi.mock("@/lib/packages/catalog", () => ({
 }));
 
 import { register } from "../../instrumentation";
-import { applicationLifecycle } from "../server-lifecycle";
+import {
+  applicationLifecycle,
+  quiesceApplication,
+  registerApplicationLifecycle,
+  resetApplicationLifecycleForTests,
+} from "../server-lifecycle";
 
 const originalRuntime = process.env.NEXT_RUNTIME;
 // A successful register() loads the entire Node runtime through dynamic imports.
@@ -84,6 +108,20 @@ describe("instrumentation DB boot boundary", () => {
     reconcileSkippedSessionCrashes.mockReset();
     reconcileSkippedSessionCrashes.mockResolvedValue(0);
     startSchedulerTimer.mockReset();
+    ensureLocalExecutionDataPlane.mockReset();
+    ensureLocalExecutionDataPlane.mockResolvedValue(undefined);
+    recoverExecutionCommands.mockReset();
+    recoverExecutionCommands.mockResolvedValue(undefined);
+    sweepExpiredRuntimeObjects.mockReset();
+    sweepExpiredRuntimeObjects.mockResolvedValue(undefined);
+    reportLegacyActiveRuns.mockReset();
+    reportLegacyActiveRuns.mockResolvedValue(undefined);
+    startRuntimeObjectRetentionTimer.mockReset();
+    startDurableWorkers.mockReset();
+    stopDurableWorkers.mockReset();
+    stopDurableWorkers.mockResolvedValue(undefined);
+    runReconcileSweep.mockReset();
+    runReconcileSweep.mockResolvedValue(undefined);
     recoverProjectOperations.mockReset();
     recoverProjectConfigurations.mockReset();
     recoverProjectConfigurations.mockResolvedValue({
@@ -96,6 +134,7 @@ describe("instrumentation DB boot boundary", () => {
   afterEach(async () => {
     applicationLifecycle()?.quiesce();
     await applicationLifecycle()?.drain();
+    resetApplicationLifecycleForTests();
     if (originalRuntime === undefined) delete process.env.NEXT_RUNTIME;
     else process.env.NEXT_RUNTIME = originalRuntime;
   });
@@ -204,6 +243,60 @@ describe("instrumentation DB boot boundary", () => {
 
     expect(startSchedulerTimer).toHaveBeenCalledOnce();
     expect(createDbNotificationClient).not.toHaveBeenCalled();
+  }, fullBootTimeoutMs);
+
+  it("registers ApplicationLifecycle before command recovery, durable workers, reconcile sweeps, and scheduler", async () => {
+    const transportSeenAt: Record<string, boolean> = {};
+
+    recoverExecutionCommands.mockImplementation(async () => {
+      transportSeenAt.recoverExecutionCommands = Boolean(
+        applicationLifecycle()?.outboundExecutionHostTransport,
+      );
+    });
+    startDurableWorkers.mockImplementation(() => {
+      transportSeenAt.startDurableWorkers = Boolean(
+        applicationLifecycle()?.outboundExecutionHostTransport,
+      );
+    });
+    runReconcileSweep.mockImplementation(async () => {
+      transportSeenAt.runReconcileSweep = Boolean(
+        applicationLifecycle()?.outboundExecutionHostTransport,
+      );
+    });
+    startSchedulerTimer.mockImplementation(() => {
+      transportSeenAt.startSchedulerTimer = Boolean(
+        applicationLifecycle()?.outboundExecutionHostTransport,
+      );
+    });
+
+    await register();
+
+    expect(transportSeenAt).toEqual({
+      recoverExecutionCommands: true,
+      startDurableWorkers: true,
+      runReconcileSweep: true,
+      startSchedulerTimer: true,
+    });
+  }, fullBootTimeoutMs);
+
+  it("immediately quiesces lifecycle registered after SIGTERM and does not leak startup timers or workers", async () => {
+    const quiesce = vi.fn();
+
+    quiesceApplication();
+    registerApplicationLifecycle({
+      quiesce,
+      drain: async () => {},
+    });
+    expect(quiesce).toHaveBeenCalledOnce();
+
+    // Also verify register() under an already-stopping process quiesces and
+    // skips starting durable workers, reconcile sweeps, and scheduler timer.
+    await register();
+
+    expect(recoverExecutionCommands).not.toHaveBeenCalled();
+    expect(startDurableWorkers).not.toHaveBeenCalled();
+    expect(runReconcileSweep).not.toHaveBeenCalled();
+    expect(startSchedulerTimer).not.toHaveBeenCalled();
   }, fullBootTimeoutMs);
 
   it("does nothing on the edge runtime", async () => {

@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { ZodError } from "zod";
 
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../../runtime/object-integrity";
 import { WORKSPACE_TERMINAL_EVENT } from "../../../../runtime/workspace-prepare";
@@ -243,7 +244,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
         prompt: "bad",
         placement: { kind: "anyEligible", executionHostId: "host-1" },
       }),
-    ).toThrow();
+    ).toThrow(ZodError);
     expect(() =>
       scratchLaunchInputSchema.parse({
         projectId,
@@ -251,7 +252,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
         prompt: "bad",
         placement: { kind: "pinned" },
       }),
-    ).toThrow();
+    ).toThrow(ZodError);
 
     // Phase 4 (T21/T22): requestId UUID is accepted and mutually exclusive with launchKey
     const parsedWithReqId = scratchLaunchInputSchema.parse({
@@ -262,15 +263,26 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
     }) as Record<string, unknown>;
 
     expect(typeof parsedWithReqId.requestId).toBe("string");
-    expect(() =>
-      scratchLaunchInputSchema.parse({
-        projectId,
-        baseBranch: "main",
-        prompt: "both keys",
-        launchKey: randomUUID(),
-        requestId: randomUUID(),
-      }),
-    ).toThrow();
+    const bothKeys = scratchLaunchInputSchema.safeParse({
+      projectId,
+      baseBranch: "main",
+      prompt: "both keys",
+      launchKey: randomUUID(),
+      requestId: randomUUID(),
+    });
+
+    expect(bothKeys.success).toBe(false);
+    if (!bothKeys.success) {
+      expect(bothKeys.error).toBeInstanceOf(ZodError);
+      expect(bothKeys.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ["requestId"],
+            message: "launchKey_and_requestId_mutually_exclusive",
+          }),
+        ]),
+      );
+    }
     const parsedMsgWithReqId = scratchMessageInputSchema.parse({
       content: "with request id",
       requestId: randomUUID(),

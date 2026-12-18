@@ -130,6 +130,89 @@ export async function registerNodeRuntime(): Promise<void> {
     throw err;
   }
 
+  // Register the application lifecycle and outbound execution-host gateway
+  // BEFORE starting command recovery, durable workers, reconcile sweeps, or the
+  // scheduler timer so every boot path can reach outbound hosts and SIGTERM
+  // during startup can quiesce cleanly without leaking timers or workers.
+  const { isApplicationStopping, registerApplicationLifecycle } =
+    await import("@/lib/server-lifecycle");
+  const { stopSchedulerTimer } = await import("@/lib/scheduler/timer");
+  const { stopRuntimeObjectRetentionTimer } =
+    await import("@/lib/execution-host/runtime-object-retention");
+  const { stopRuntimeEventConsumers } =
+    await import("@/lib/execution-host/events/consumer");
+  const { stopCanonicalProjectionWorker } =
+    await import("@/lib/execution-host/events/projection-runtime");
+  const { stopDurableWorkers } = await import("@/lib/workers/runtime");
+  const { stopPromptOwnerApplications } =
+    await import("@/lib/execution-host/prompt-owner-application");
+  const {
+    beginDbShutdown,
+    closeDb,
+    createDbNotificationClient,
+    getDb: getGatewayDb,
+  } = await import("@/lib/db/client");
+  const { createExecutionHostWssGateway } =
+    await import("@/lib/execution-host/transports/wss-gateway");
+  const { createOutboundExecutionHostTransport } =
+    await import("@/lib/execution-host/transports/outbound");
+  const executionHostGateway = createExecutionHostWssGateway(
+    getGatewayDb(),
+    () =>
+      createDbNotificationClient("maister-execution-host-read-relay", 3000),
+  );
+  let draining: Promise<PromiseSettledResult<void>[]> | undefined;
+  let quiesced = false;
+  let stopStandAuthority: () => Promise<void> = async () => {};
+  let packageBootstrap: Promise<void> = Promise.resolve();
+  let projectRecovery: Promise<void> = Promise.resolve();
+  const stopping = (): boolean => quiesced || isApplicationStopping();
+
+  registerApplicationLifecycle({
+    upgradeExecutionHost: executionHostGateway.upgrade,
+    outboundExecutionHostTransport: (hostId) =>
+      createOutboundExecutionHostTransport(hostId, executionHostGateway),
+    readExecutionHost: executionHostGateway.read,
+    openExecutionHostObject: executionHostGateway.openObject,
+    subscribeExecutionHostReceive: executionHostGateway.subscribeReceive,
+    ensureHttpsEventConsumer: executionHostGateway.ensureHttpsEventConsumer,
+    reconcileHttpsBindings: executionHostGateway.reconcileHttpsBindings,
+    checkProjectRunner: executionHostGateway.checkProjectRunner,
+    quiesce: () => {
+      quiesced = true;
+      // Stop and join workers and direct HTTP applications concurrently. Keep
+      // their results while HTTP drains: an unconfirmed release must fail
+      // shutdown even if its waiter has already left the active application set.
+      draining ??= Promise.allSettled([
+        stopSchedulerTimer(),
+        stopRuntimeObjectRetentionTimer(),
+        stopRuntimeEventConsumers(),
+        stopCanonicalProjectionWorker(),
+        stopDurableWorkers(),
+        stopPromptOwnerApplications(),
+        stopStandAuthority(),
+        executionHostGateway.shutdown(),
+      ]);
+    },
+    drain: async () => {
+      const results = await draining;
+
+      await Promise.all([packageBootstrap, projectRecovery]);
+      const failures =
+        results?.filter((result) => result.status === "rejected") ?? [];
+
+      if (failures.length > 0)
+        throw new AggregateError(
+          failures.map((result) => result.reason),
+          "web workers could not drain",
+        );
+      beginDbShutdown();
+      await closeDb();
+    },
+  });
+
+  if (stopping()) return;
+
   // ADR-166 D8: register the local execution host FIRST (identity-change
   // policy under the active row's lock; unreachable → readiness
   // `unavailable`, never a boot failure), then close the command crash
@@ -145,6 +228,7 @@ export async function registerNodeRuntime(): Promise<void> {
     "sweepExpiredRuntimeObjects",
     "reportLegacyActiveRuns",
   ] as const) {
+    if (stopping()) return;
     try {
       const hosts = await import("@/lib/execution-host");
 
@@ -188,6 +272,8 @@ export async function registerNodeRuntime(): Promise<void> {
     }
   }
 
+  if (stopping()) return;
+
   try {
     const hosts = await import("@/lib/execution-host");
 
@@ -199,6 +285,8 @@ export async function registerNodeRuntime(): Promise<void> {
       err instanceof Error ? err.message : String(err),
     );
   }
+
+  if (stopping()) return;
 
   try {
     const { runResumeRecoverySweep, runTakeoverReturnRecoverySweep } =
@@ -242,83 +330,21 @@ export async function registerNodeRuntime(): Promise<void> {
     );
   }
 
+  if (stopping()) return;
+
   const { startSchedulerTimer } = await import("@/lib/scheduler/timer");
   const { startConfiguredStandAuthority } =
     await import("@/lib/stand-operations/authority-runtime");
-  const stopStandAuthority = await startConfiguredStandAuthority();
+  const stopStand = await startConfiguredStandAuthority();
+
+  stopStandAuthority = stopStand;
+  if (stopping()) {
+    await stopStandAuthority();
+
+    return;
+  }
 
   startSchedulerTimer();
-
-  const { registerApplicationLifecycle } =
-    await import("@/lib/server-lifecycle");
-  const { stopSchedulerTimer } = await import("@/lib/scheduler/timer");
-  const { stopRuntimeObjectRetentionTimer } =
-    await import("@/lib/execution-host/runtime-object-retention");
-  const { stopRuntimeEventConsumers } =
-    await import("@/lib/execution-host/events/consumer");
-  const { stopCanonicalProjectionWorker } =
-    await import("@/lib/execution-host/events/projection-runtime");
-  const { stopDurableWorkers } = await import("@/lib/workers/runtime");
-  const { stopPromptOwnerApplications } =
-    await import("@/lib/execution-host/prompt-owner-application");
-  const {
-    beginDbShutdown,
-    closeDb,
-    createDbNotificationClient,
-    getDb: getGatewayDb,
-  } = await import("@/lib/db/client");
-  const { createExecutionHostWssGateway } =
-    await import("@/lib/execution-host/transports/wss-gateway");
-  const { createOutboundExecutionHostTransport } =
-    await import("@/lib/execution-host/transports/outbound");
-  const executionHostGateway = createExecutionHostWssGateway(
-    getGatewayDb(),
-    () =>
-      createDbNotificationClient("maister-execution-host-read-relay", 3000),
-  );
-  let draining: Promise<PromiseSettledResult<void>[]> | undefined;
-
-  registerApplicationLifecycle({
-    upgradeExecutionHost: executionHostGateway.upgrade,
-    outboundExecutionHostTransport: (hostId) =>
-      createOutboundExecutionHostTransport(hostId, executionHostGateway),
-    readExecutionHost: executionHostGateway.read,
-    openExecutionHostObject: executionHostGateway.openObject,
-    subscribeExecutionHostReceive: executionHostGateway.subscribeReceive,
-    ensureHttpsEventConsumer: executionHostGateway.ensureHttpsEventConsumer,
-    reconcileHttpsBindings: executionHostGateway.reconcileHttpsBindings,
-    checkProjectRunner: executionHostGateway.checkProjectRunner,
-    quiesce: () => {
-      // Stop and join workers and direct HTTP applications concurrently. Keep
-      // their results while HTTP drains: an unconfirmed release must fail
-      // shutdown even if its waiter has already left the active application set.
-      draining ??= Promise.allSettled([
-        stopSchedulerTimer(),
-        stopRuntimeObjectRetentionTimer(),
-        stopRuntimeEventConsumers(),
-        stopCanonicalProjectionWorker(),
-        stopDurableWorkers(),
-        stopPromptOwnerApplications(),
-        stopStandAuthority(),
-        executionHostGateway.shutdown(),
-      ]);
-    },
-    drain: async () => {
-      const results = await draining;
-
-      await Promise.all([packageBootstrap, projectRecovery]);
-      const failures =
-        results?.filter((result) => result.status === "rejected") ?? [];
-
-      if (failures.length > 0)
-        throw new AggregateError(
-          failures.map((result) => result.reason),
-          "web workers could not drain",
-        );
-      beginDbShutdown();
-      await closeDb();
-    },
-  });
 
   // ADR-088: fire-and-forget package bootstrap — first ensure the env-driven
   // default package source row(s) exist (insert-only, idempotent, honors admin
@@ -327,7 +353,7 @@ export async function registerNodeRuntime(): Promise<void> {
   // (default 24). Ensuring before the sweep lets freshly-seeded rows
   // (lastCheckedAt === null) be picked up on the same boot. Sequential,
   // per-source try/catch; failures degrade to the cached snapshot.
-  const packageBootstrap = import("@/lib/packages/catalog")
+  packageBootstrap = import("@/lib/packages/catalog")
     .then(async ({ ensureDefaultPackageSources, refreshStaleSources }) => {
       await ensureDefaultPackageSources();
       await refreshStaleSources();
@@ -342,7 +368,7 @@ export async function registerNodeRuntime(): Promise<void> {
 
   // Both recovery passes can dispatch a host operation. Install the outbound
   // lifecycle first and give shutdown a barrier before yielding control.
-  const projectRecovery = (async () => {
+  projectRecovery = (async () => {
     try {
       const { recoverProjectConfigurations } =
         await import("@/lib/project-config-persistence/reconcile");

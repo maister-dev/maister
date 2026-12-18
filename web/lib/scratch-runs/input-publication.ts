@@ -93,6 +93,15 @@ export type ScratchInputPublicationHooks = Readonly<{
    * leaving final history link & capture publication to the caller's locked commit tx.
    */
   finalize?: "commit" | "uploads_only";
+  /**
+   * Whether `publishScratchTurnInputCaptureById` unconditionally expires its
+   * own lease in `finally` when an error is thrown (default `true` for
+   * foreground callers). Background retry loops pass `false` so their `catch`
+   * reschedule transaction can still prove lease ownership, while Stop/inactive
+   * preemption still yields the lease immediately and the caller's `finally`
+   * expires any unsettled lease.
+   */
+  expireLeaseOnThrow?: boolean;
   /** Deterministic test barrier invoked before reserving the first unpublished item. */
   onBeforeReserve?: () => Promise<void>;
   /** Deterministic test barrier invoked after uploading items, before linking scratch_attachments. */
@@ -440,11 +449,14 @@ export async function publishScratchTurnInputCaptureById(
     threw = true;
     throw err;
   } finally {
-    // A stopped, inactive, blocked, or failed publisher cannot link any further
-    // inputs. Yield only its own lease immediately so Stop/settlement never
-    // deadlocks waiting out the 2-minute lease TTL. Stop still waits for any
-    // physical reserve/upload receipts.
-    const forceExpireOnExit = threw;
+    // A stopped, inactive, blocked, or failed foreground publisher cannot link
+    // any further inputs. Yield only its own lease immediately so Stop/settlement
+    // never deadlocks waiting out the 2-minute lease TTL. Background retry loops
+    // set `expireLeaseOnThrow: false` so transient errors keep the lease alive
+    // long enough for their `catch` reschedule transaction (while Stop/inactive
+    // preemption below still expires the lease immediately). Stop still waits for
+    // any physical reserve/upload receipts.
+    const forceExpireOnExit = threw && (opts.expireLeaseOnThrow ?? true);
     const launchBlockedOrFenced =
       claimed.capture.turnScopeKey === "launch"
         ? sql`OR EXISTS (SELECT 1 FROM ${scratchRuns} sr
@@ -1241,7 +1253,12 @@ export async function advancePendingScratchInputPublications(
         const result = await publishScratchTurnInputCaptureById(
           db,
           row.captureId,
-          { executionHosts: opts.executionHosts, now: opts.now, leaseToken },
+          {
+            executionHosts: opts.executionHosts,
+            now: opts.now,
+            leaseToken,
+            expireLeaseOnThrow: false,
+          },
         );
 
         if (result.outcome === "published") {
@@ -1249,101 +1266,133 @@ export async function advancePendingScratchInputPublications(
           processed += 1;
         }
       } catch (err) {
-        if (isFencedError(err)) continue;
-        const errReason =
-          isMaisterError(err) && typeof err.details?.reason === "string"
-            ? err.details.reason
-            : null;
-        const definitive =
-          isMaisterError(err) &&
-          (err.code === "CONFLICT" ||
-            err.code === "CONFIG" ||
-            err.code === "UNAUTHORIZED" ||
-            err.code === "ACCOUNT_INACTIVE" ||
-            err.code === "PASSWORD_CHANGE_REQUIRED" ||
-            (err.code === "PRECONDITION" &&
-              errReason !== null &&
-              DEFINITIVE_PUBLICATION_PRECONDITION_REASONS.has(errReason)));
-        const nextAttempts = row.attemptCount + 1;
+        let leaseSettled = false;
 
-        if (
-          definitive ||
-          nextAttempts >= SCRATCH_INPUT_PUBLICATION_MAX_ATTEMPTS
-        ) {
-          const reason = errReason ?? "transfer_interrupted";
+        try {
+          if (isFencedError(err)) continue;
+          const errReason =
+            isMaisterError(err) && typeof err.details?.reason === "string"
+              ? err.details.reason
+              : null;
+          const definitive =
+            isMaisterError(err) &&
+            (err.code === "CONFLICT" ||
+              err.code === "CONFIG" ||
+              err.code === "UNAUTHORIZED" ||
+              err.code === "ACCOUNT_INACTIVE" ||
+              err.code === "PASSWORD_CHANGE_REQUIRED" ||
+              (err.code === "PRECONDITION" &&
+                errReason !== null &&
+                DEFINITIVE_PUBLICATION_PRECONDITION_REASONS.has(errReason)));
+          const nextAttempts = row.attemptCount + 1;
 
+          if (
+            definitive ||
+            nextAttempts >= SCRATCH_INPUT_PUBLICATION_MAX_ATTEMPTS
+          ) {
+            const reason = errReason ?? "transfer_interrupted";
+
+            log.warn(
+              {
+                runId: row.runId,
+                captureId: row.captureId,
+                code: isMaisterError(err) ? err.code : "CRASH",
+                reason,
+                field: isMaisterError(err) ? err.details?.field : undefined,
+              },
+              "scratch input publication refused",
+            );
+            const abandoned = await abandonScratchTurnInputCapture(
+              db,
+              row.captureId,
+              "blocked",
+              reason,
+              {
+                executionHosts: opts.executionHosts,
+                now: opts.now,
+                expectedLeaseToken: leaseToken,
+              },
+            );
+            if (abandoned) {
+              leaseSettled = true;
+              progressed = true;
+              processed += 1;
+            }
+            continue;
+          }
+
+          const backoffMs = computePublicationBackoffMs(nextAttempts);
+
+          const rescheduled = await db.transaction(async (tx) => {
+            await lockScratchRunRows(tx, row.runId);
+            if (!(await lockPublicationOwner(tx, row.captureId, leaseToken)))
+              return false;
+            const [retry] = await tx
+              .update(scratchTurnInputCaptures)
+              .set({
+                state: "staged",
+                leaseToken: null,
+                leaseExpiresAt: null,
+                nextAttemptAt: sql`(${nowExpr})::timestamptz + ${backoffMs} * interval '1 millisecond'`,
+                lastErrorCode: isMaisterError(err)
+                  ? err.code
+                  : "EXECUTOR_UNAVAILABLE",
+                updatedAt: sql`clock_timestamp()`,
+              })
+              .where(
+                and(
+                  eq(scratchTurnInputCaptures.id, row.captureId),
+                  eq(scratchTurnInputCaptures.state, "publishing"),
+                  eq(scratchTurnInputCaptures.leaseToken, leaseToken),
+                  sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`,
+                ),
+              )
+              .returning({ id: scratchTurnInputCaptures.id });
+
+            return Boolean(retry);
+          });
+
+          if (!rescheduled) continue;
+          leaseSettled = true;
+          progressed = true;
+          processed += 1;
           log.warn(
             {
               runId: row.runId,
               captureId: row.captureId,
-              code: isMaisterError(err) ? err.code : "CRASH",
-              reason,
-              field: isMaisterError(err) ? err.details?.field : undefined,
+              attempts: nextAttempts,
+              backoffMs,
+              code: isMaisterError(err) ? err.code : "EXECUTOR_UNAVAILABLE",
             },
-            "scratch input publication refused",
+            "scratch turn input publication deferred with backoff",
           );
-          const abandoned = await abandonScratchTurnInputCapture(
-            db,
-            row.captureId,
-            "blocked",
-            reason,
-            {
-              executionHosts: opts.executionHosts,
-              now: opts.now,
-              expectedLeaseToken: leaseToken,
-            },
-          );
-          if (abandoned) {
-            progressed = true;
-            processed += 1;
+        } finally {
+          if (!leaseSettled) {
+            await db
+              .update(scratchTurnInputCaptures)
+              .set({ leaseExpiresAt: sql`clock_timestamp()` })
+              .where(
+                and(
+                  eq(scratchTurnInputCaptures.id, row.captureId),
+                  eq(scratchTurnInputCaptures.state, "publishing"),
+                  eq(scratchTurnInputCaptures.leaseToken, leaseToken),
+                ),
+              )
+              .catch((releaseErr) => {
+                log.warn(
+                  {
+                    runId: row.runId,
+                    captureId: row.captureId,
+                    errorType:
+                      releaseErr instanceof Error
+                        ? releaseErr.name
+                        : typeof releaseErr,
+                  },
+                  "failed to expire scratch publication lease after retry error",
+                );
+              });
           }
-          continue;
         }
-
-        const backoffMs = computePublicationBackoffMs(nextAttempts);
-
-        const rescheduled = await db.transaction(async (tx) => {
-          await lockScratchRunRows(tx, row.runId);
-          if (!(await lockPublicationOwner(tx, row.captureId, leaseToken)))
-            return false;
-          const [retry] = await tx
-            .update(scratchTurnInputCaptures)
-            .set({
-              state: "staged",
-              leaseToken: null,
-              leaseExpiresAt: null,
-              nextAttemptAt: sql`(${nowExpr})::timestamptz + ${backoffMs} * interval '1 millisecond'`,
-              lastErrorCode: isMaisterError(err)
-                ? err.code
-                : "EXECUTOR_UNAVAILABLE",
-              updatedAt: sql`clock_timestamp()`,
-            })
-            .where(
-              and(
-                eq(scratchTurnInputCaptures.id, row.captureId),
-                eq(scratchTurnInputCaptures.state, "publishing"),
-                eq(scratchTurnInputCaptures.leaseToken, leaseToken),
-                sql`${scratchTurnInputCaptures.leaseExpiresAt} > clock_timestamp()`,
-              ),
-            )
-            .returning({ id: scratchTurnInputCaptures.id });
-
-          return Boolean(retry);
-        });
-
-        if (!rescheduled) continue;
-        progressed = true;
-        processed += 1;
-        log.warn(
-          {
-            runId: row.runId,
-            captureId: row.captureId,
-            attempts: nextAttempts,
-            backoffMs,
-            code: isMaisterError(err) ? err.code : "EXECUTOR_UNAVAILABLE",
-          },
-          "scratch turn input publication deferred with backoff",
-        );
       }
     }
 

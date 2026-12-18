@@ -8,7 +8,11 @@ import { projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
 import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
 import type { Db } from "@/lib/execution-host/db";
-import type { FlowRunnerDraft, TaskLaunchRequest } from "./launch-schema";
+import type {
+  FlowRunnerDraft,
+  TaskLaunchRequest,
+  TaskLaunchV2Request,
+} from "./launch-schema";
 import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
 import type { ResolvedAgentLaunchSettings } from "./launch-agent-resolution";
 import type { TaskLaunchFlowAssetsSnapshot } from "./launch-flow-assets";
@@ -381,7 +385,7 @@ export async function resolveTaskLaunchSettings(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
+  selection: Partial<TaskLaunchV2Request>,
   captureDelivery?: PackageDeliveryCapture,
 ): Promise<ResolvedTaskLaunchSettings> {
   return selection.agentId
@@ -394,7 +398,7 @@ export async function resolveFlowLaunchSettings(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
+  selection: Partial<TaskLaunchV2Request>,
   captureDelivery = preparePackageDeliveryCapture().prepare,
 ): Promise<ResolvedFlowLaunchSettings> {
   return resolveFlowLaunchSettingsForSource(
@@ -412,7 +416,7 @@ export async function resolveServerFlowLaunchSettings(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
+  selection: Partial<TaskLaunchV2Request>,
   source: TaskLaunchServerSourceSnapshot,
   captureDelivery = preparePackageDeliveryCapture().prepare,
 ): Promise<ResolvedFlowLaunchSettings> {
@@ -430,7 +434,7 @@ async function resolveFlowLaunchSettingsForSource(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
+  selection: Partial<TaskLaunchV2Request>,
   source: TaskLaunchServerSourceSnapshot | null,
   captureDelivery: PackageDeliveryCapture,
 ): Promise<ResolvedFlowLaunchSettings> {
@@ -476,9 +480,44 @@ async function resolveFlowLaunchSettingsForSource(
   const packageInstallId =
     execution?.packagePin?.packageInstallId ?? selected.packageInstallId;
 
+  const placement = selection.placement;
+  const effectiveHostId =
+    placement?.kind === "pinned"
+      ? placement.executionHostId
+      : placement?.kind === "anyEligible"
+        ? null
+        : (selection.executionHostId ?? project.defaultExecutionHostId ?? null);
+  const autoPlacement =
+    placement?.kind === "anyEligible" ||
+    (!placement &&
+      !selection.executionHostId &&
+      !project.defaultExecutionHostId &&
+      project.executionHostAutoPlacement);
+  let hostPreparesWorkspace: boolean;
+  if (project.sourceKind === "remote" || autoPlacement) {
+    hostPreparesWorkspace = true;
+  } else if (effectiveHostId) {
+    const [selectedHost] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, effectiveHostId))
+      .limit(1);
+    hostPreparesWorkspace = selectedHost
+      ? usesHostWorkspacePreparation(selectedHost)
+      : projectFlowSetupOwner(project.id, project) === "selectedHost";
+  } else {
+    hostPreparesWorkspace =
+      projectFlowSetupOwner(project.id, project) === "selectedHost";
+  }
+
   if (revision && revision.flowRefId !== flow.flowRefId)
     throw launchRefusal("flow_unavailable", "PRECONDITION");
-  assertFlowLaunchable(flow.flowRefId, flow, revision ?? null, projectFlowSetupOwner(project.id, project));
+  assertFlowLaunchable(
+    flow.flowRefId,
+    flow,
+    revision ?? null,
+    hostPreparesWorkspace ? "selectedHost" : "manager",
+  );
   if (!revision) throw launchRefusal("flow_unavailable", "PRECONDITION");
   const manifest = parseExecutableStoredFlowManifest(revision.manifest, {
     code: "CONFIG",
@@ -506,9 +545,15 @@ async function resolveFlowLaunchSettingsForSource(
     selection.flowRunnerDraft.flowRevisionId !== revision.id
   )
     throw launchRefusal("launch_settings_changed");
-  const launchCatalog = await loadProjectRunnerCatalog(db, project, {
-    executionHostId: selection.executionHostId,
-  });
+  const launchCatalog = await loadProjectRunnerCatalog(
+    db,
+    {
+      sourceKind: project.sourceKind,
+      defaultExecutionHostId: effectiveHostId,
+      executionHostAutoPlacement: autoPlacement,
+    },
+    { executionHostId: effectiveHostId },
+  );
   const inspection = inspectFlowRunners({
     draft: selection.flowRunnerDraft,
     manifest,
@@ -545,24 +590,6 @@ async function resolveFlowLaunchSettingsForSource(
       runnerResolutionTier: session.resolution.runnerResolutionTier,
     };
   });
-  const explicitHostId =
-    selection.executionHostId ?? project.defaultExecutionHostId ?? null;
-  let hostPreparesWorkspace: boolean;
-  if (project.sourceKind === "remote") {
-    hostPreparesWorkspace = true;
-  } else if (explicitHostId) {
-    const [selectedHost] = await db
-      .select()
-      .from(executionHosts)
-      .where(eq(executionHosts.id, explicitHostId))
-      .limit(1);
-    hostPreparesWorkspace = selectedHost
-      ? usesHostWorkspacePreparation(selectedHost)
-      : projectFlowSetupOwner(project.id, project) === "selectedHost";
-  } else {
-    hostPreparesWorkspace =
-      projectFlowSetupOwner(project.id, project) === "selectedHost";
-  }
   const agentRoles = hostPreparesWorkspace
     ? await resolveConsensusAgentSlots(
         db,
