@@ -61,7 +61,7 @@ const errorSchema = z.object({
 
 class PollNetworkError extends Error {}
 
-async function bodyWithinLimit(response: IncomingMessage): Promise<unknown> {
+async function readBodyWithinLimit(response: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of response) {
@@ -71,7 +71,10 @@ async function bodyWithinLimit(response: IncomingMessage): Promise<unknown> {
       throw new Error("HTTPS delivery batch exceeded its byte limit");
     chunks.push(chunk);
   }
-  return JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks)));
+  if (!response.complete) {
+    throw new PollNetworkError("HTTPS delivery response was truncated");
+  }
+  return new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks));
 }
 
 function assertBuffer(chunk: unknown): asserts chunk is Buffer {
@@ -136,10 +139,30 @@ export async function runHttpsControlChannel(
         response.resume();
         return request === "receive" ? emptyReceive : null;
       }
-      const result = await bodyWithinLimit(response);
       const status = response.statusCode ?? 502;
-      if (status >= 200 && status < 300) return result;
-      const problem = errorSchema.safeParse(result);
+      const raw = await readBodyWithinLimit(response);
+      if (status >= 200 && status < 300) {
+        if (raw.length === 0) {
+          throw new PollNetworkError(
+            `HTTPS delivery ${request} returned an empty response`,
+          );
+        }
+        return JSON.parse(raw);
+      }
+      let parsed: unknown;
+      if (raw.length > 0) {
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          parsed = undefined;
+        }
+      }
+      const problem = errorSchema.safeParse(parsed);
+      if (status >= 500 && !problem.success) {
+        throw new PollNetworkError(
+          `HTTPS delivery ${request} received transient gateway status ${status}`,
+        );
+      }
       throw new ConnectorRequestError(
         status,
         problem.success ? problem.data.reason : undefined,

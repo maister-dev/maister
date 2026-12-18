@@ -1865,4 +1865,85 @@ describe("HTTPS-poll multi-window upload connector", () => {
     }
     expect(channelError).toBeUndefined();
   });
+
+  it("rearms HTTPS receive after a transient empty 200 or 502 gateway body without dropping the poll session", async () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const scope: ExecutionDeliveryScope = {
+      sessionId: randomUUID(),
+      generation: "1",
+    };
+    const hostKey = `eh_${randomUUID().replaceAll("-", "")}`;
+    const receivedPolls: number[] = [];
+    const recovered = deferred<void>();
+    const server: HttpsServer = createHttpsServer(
+      { cert: tlsCert, key: tlsKey },
+      (req, res) => {
+        void (async () => {
+          const url = new URL(req.url ?? "/", "https://127.0.0.1");
+          const body = (await readJsonBody(req)) as { pollNonce?: string };
+
+          if (
+            req.method === "POST" &&
+            url.pathname === deliveryRequestPaths.receive
+          ) {
+            verifyDeliveryProof({
+              authorization: req.headers.authorization,
+              scope,
+              request: "receive",
+              body,
+              publicKey,
+            });
+            const attempt = receivedPolls.length + 1;
+
+            receivedPolls.push(attempt);
+            if (attempt === 1) {
+              res.writeHead(200, { "content-type": "application/json" }).end();
+              return;
+            }
+            if (attempt === 2) {
+              res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway");
+              return;
+            }
+            recovered.resolve();
+            res.writeHead(204).end();
+            return;
+          }
+          res.writeHead(204).end();
+        })();
+      },
+    );
+
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve()),
+    );
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("unexpected address");
+    const origin = `https://127.0.0.1:${addr.port}`;
+    const abort = new AbortController();
+    let channelError: unknown;
+    const channel = runHttpsControlChannel({
+      origin,
+      hostKey,
+      scope,
+      privateKey,
+      serverTime: new Date().toISOString(),
+      heartbeatInterval: 60_000,
+      effectiveOperations: DEFAULT_OPERATIONS,
+      signal: abort.signal,
+      admitLocalSlot: async () => {},
+    }).catch((err) => {
+      channelError = err;
+    });
+
+    try {
+      await recovered.promise;
+    } finally {
+      abort.abort();
+      await channel;
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    expect(receivedPolls.length).toBeGreaterThanOrEqual(3);
+    expect(channelError).toBeUndefined();
+  });
 });
