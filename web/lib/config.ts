@@ -2057,7 +2057,7 @@ function firstOutputRepairFeature(
       if (p.root !== undefined) {
         return `node "${n.id}" produces "${p.id}" root`;
       }
-      if (isAi && p.path !== undefined) {
+      if (isAi && p.path !== undefined && p.visual_evidence === undefined) {
         return `node "${n.id}" produces "${p.id}" path`;
       }
     }
@@ -2117,10 +2117,18 @@ function validateArtifacts(
             `produces "${p.id}" path "${p.path}" must be a non-empty relative file path (no '..', no trailing slash) in ${flowYamlPath}`,
           );
         }
-        if (n.type !== "cli" && n.type !== "check") {
+        const isAiOutputNode =
+          n.type === "ai_coding" ||
+          n.type === "judge" ||
+          n.type === "orchestrator";
+        if (
+          n.type !== "cli" &&
+          n.type !== "check" &&
+          !(isAiOutputNode && semverGte(engineMin, OUTPUT_REPAIR_ENGINE_MIN))
+        ) {
           throw new MaisterError(
             "CONFIG",
-            `produces "${p.id}" path is valid only for manager-executed cli/check nodes; ACP node "${n.id}" must use a typed execution-host output in ${flowYamlPath}`,
+            `produces "${p.id}" path is valid only for manager-executed cli/check nodes (or AI nodes at compat.engine_min >= ${OUTPUT_REPAIR_ENGINE_MIN}); ACP node "${n.id}" must use a typed execution-host output in ${flowYamlPath}`,
           );
         }
         if (

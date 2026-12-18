@@ -39,6 +39,7 @@ export type ExecutionHostCapabilitiesWire = {
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
   operationalWorkspace?: OperationalWorkspaceCapability;
+  workspaceOutputVerification?: 1;
   multiWindowUploadV2?: boolean;
   workspaceFileRefV1?: boolean;
   eventStream: boolean;
@@ -72,6 +73,7 @@ const ALLOWED_CAPABILITY_KEYS = new Set([
   "workspaceSyncResolver",
   "workspaceGitRecovery",
   "operationalWorkspace",
+  "workspaceOutputVerification",
   "multiWindowUploadV2",
   "workspaceFileRefV1",
   "eventStream",
@@ -240,6 +242,7 @@ export function parseExecutionHostCapabilities(
     raw.workspaceFileRefV1 !== undefined ||
     raw.workspaceGitRecovery !== undefined ||
     raw.operationalWorkspace !== undefined ||
+    raw.workspaceOutputVerification !== undefined ||
     raw.hostKey !== undefined ||
     raw.bootId !== undefined ||
     raw.storeId !== undefined
@@ -285,6 +288,15 @@ export function parseExecutionHostCapabilities(
     raw.workspaceSyncResolver !== 1
   ) {
     return { ok: false, reason: "capabilities_workspace_sync_resolver_invalid" };
+  }
+  if (
+    raw.workspaceOutputVerification !== undefined &&
+    raw.workspaceOutputVerification !== 1
+  ) {
+    return {
+      ok: false,
+      reason: "capabilities_workspace_output_verification_invalid",
+    };
   }
   if (
     raw.multiWindowUploadV2 !== undefined &&
@@ -338,6 +350,9 @@ export function parseExecutionHostCapabilities(
     ...(operationalWorkspace ? { operationalWorkspace } : {}),
     ...(raw.workspaceSyncResolver !== undefined
       ? { workspaceSyncResolver: 1 as const }
+      : {}),
+    ...(raw.workspaceOutputVerification === 1
+      ? { workspaceOutputVerification: 1 as const }
       : {}),
     ...(raw.multiWindowUploadV2 !== undefined
       ? { multiWindowUploadV2: raw.multiWindowUploadV2 as boolean }

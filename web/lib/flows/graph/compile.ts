@@ -363,7 +363,7 @@ export function templateReadsStepPrefix(
   return false;
 }
 
-function isPlanReviewProducerNode(
+export function isPlanReviewProducerNode(
   node: NodeDef,
   nodesById: ReadonlyMap<string, NodeDef>,
 ): boolean {

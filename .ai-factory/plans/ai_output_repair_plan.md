@@ -999,7 +999,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
 
 ### Phase 4: Unified Host-Authoritative File & Artifact Verification (`T17–T21`)
 
-- [ ] **T17 — Activate runtime catalog, negotiation & demand compilation for verifyWorkspaceOutputs** (depends on T05)
+- [x] **T17 — Activate runtime catalog, negotiation & demand compilation for verifyWorkspaceOutputs** (depends on T05)
   - Requirements: `AOV-01`
   - Add `verifyWorkspaceOutputs` (`81 → 82`, `<= MAX_HOST_OPERATIONS = 128`) and `workloadVariants.verifyWorkspaceOutputs = { token: "session.output-verification.v1", required: true }` to `runtime/execution-host-operations.json`, wire codecs in `runtime/execution-host-control.ts` and `runtime/execution-host-profile.ts`.
   - Extend `web/lib/execution-host/operation-demand.ts` (`compileOperationDemand` & `retainedOperationDemand`, expanding `153-164` to `ai_coding | judge | orchestrator`) and `capability-decision.ts` (direct `L`/`D` check alongside outbound `W`/`H` `lease.effectiveOperations`). Flip `AOV-01` → `Implemented`.
@@ -1009,7 +1009,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `DEBUG` (`flowRefId`, `requiredCapabilities`, `hostKind`); `WARN` on placement refusal (`runId`, `executionHostId`, `missingCapability`) (`LOG_LEVEL`).
   - Estimate: M
 
-- [ ] **T18 — Expose typed exit reasons in prompt-confinement.ts & implement supervisor verifyWorkspaceOutputs** (depends on T17)
+- [x] **T18 — Expose typed exit reasons in prompt-confinement.ts & implement supervisor verifyWorkspaceOutputs** (depends on T17)
   - Requirements: `AOV-02`, `AOV-05`, `AOV-06`, `EDGE-AOV-02`, `EDGE-AOV-03`, `EDGE-AOV-04`, `EDGE-AOV-06`
   - Add internal typed failure-reason mapping in `supervisor/src/prompt-confinement.ts:248, 692` from the existing exit codes `1–10` of `deploy/maister-confined-read.c` and `deploy/windows/confined_read_windows.go` (**0 C/Go edits**; keep `invalidFileRefError()` unchanged for default callers).
   - Extend `sealWorkspaceOutput` (`supervisor/src/workspace-output-object.ts`) `source` union with `{ workspaceDeclaredOutput: { handle, generation, attemptId, promptOrdinal, artifactId } }`.
@@ -1020,7 +1020,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `INFO` `supervisor.output_verification.completed` (`runId`, `assignmentId`, `assignmentEpoch`, `mode`, `fileCount`, `sealedCount`, `statusCounts`, `durationMs`); `DEBUG` per-file ID + status + `sizeBytes` (no host path/contents); `WARN` unsafe evidence & fence/digest rejections; `ERROR` `storage_unavailable` (`LOG_LEVEL`).
   - Estimate: L
 
-- [ ] **T19 — Support sealMode report_all immutable revisions & ordinal-keyed plan_review bindings** (depends on T03)
+- [x] **T19 — Support sealMode report_all immutable revisions & ordinal-keyed plan_review bindings** (depends on T03)
   - Requirements: `AOV-07`
   - Implement `sealOutputRevision` in `supervisor/src/runtime-objects.ts` (closing the `sealOutput:704` `state === "available"` hole per Section 8.2: seals new immutable `revisionObjectId` when `producerPath` bytes changed during Tier 1 live reuse; returns `already_sealed` if unchanged; `missing` if absent).
   - Add optional `sealMode?: "fail_fast" | "report_all"` on `StartSessionRequestSchema` (`supervisor/src/types.ts`) and emit `runtimeObjectOutcomes` in `supervisor/src/http-api.ts:2266`.
@@ -1031,7 +1031,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `DEBUG` (`objectId`, `revisionObjectId`, `status`, `sizeBytes`) per sealed output; `WARN` on `missing`/`invalid`; `ERROR` on `storage_unavailable` (`LOG_LEVEL`).
   - Estimate: M
 
-- [ ] **T20 — Wire Web control rehydration, L/D/W/H transports, baseline capture & lift config.ts restriction** (depends on T17, T18)
+- [x] **T20 — Wire Web control rehydration, L/D/W/H transports, baseline capture & lift config.ts restriction** (depends on T17, T18)
   - Requirements: `AOV-03`, `AOV-05`, `AOV-09`, `EDGE-AOV-05`
   - Create `web/lib/execution-host/workspace-output-verification-control.ts` (mirroring `workspace-capture-control.ts`, loading declared files strictly from pinned `flow_revisions`).
   - Wire `verifyWorkspaceOutputs` across `client.ts`, `transports/{local-direct,outbound,wss-gateway,wss-read-relay,https-poll}.ts`, and `supervisor/src/connector/read-dispatch.ts`. Persist `pendingVerification` in `output_repair_snapshot` during in-flight calls and `workspaceFileBaseline` before turn 0 (failing closed `workspace_host_owned_required` on legacy non-`host_owned` local worktrees — zero new Web `fs` callsites!).
@@ -1042,7 +1042,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `INFO` `output_repair.baseline_captured` (`fileCount`, `workspaceGeneration`, `assignmentId`, `transport`); `DEBUG` latency; `ERROR` on baseline failure/fence (`LOG_LEVEL`).
   - Estimate: M
 
-- [ ] **T21 — Integrate staged-to-atomic recordFiles promotion & multi-transport file-output tests** (depends on T14, T19, T20)
+- [x] **T21 — Integrate staged-to-atomic recordFiles promotion & multi-transport file-output tests** (depends on T14, T19, T20)
   - Requirements: `AOV-03`, `AOV-04`, `AOV-05`, `AOV-06`, `AOV-08`, `AOV-09`, `EDGE-AOV-01`, `EDGE-AOV-02`, `EDGE-AOV-04`
   - Stage sealed candidate files in `output_repair.rounds[r].verifiedArtifacts` between rounds (**no** mid-repair `recordFiles("current")` or `recordFiles("failed")` so `failArtifact(prior.id)` preserves earlier `current` rows until terminal). Re-verify all declared files every round (`file_disappeared`, replaced, reverted-to-baseline). On pass, call `recordFiles("current")` + `assertRuntimeObjectsReferenceable` + `assertFlowDriverCommit` atomically before `pre_finish.gates`. On terminal failure, call `retainFailedOutputs()`. Keep `visual_evidence` on `retainAddressedVisualOutput` and `T12` `cli`/`check` untouched.
   - Flip `AOV-04`, `AOV-05`, `AOV-06`, `AOV-08`, `AOV-09`, `EDGE-AOV-01` → `Implemented` (rows with `QL-*` stay `Planned` until `T29`).

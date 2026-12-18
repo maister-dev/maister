@@ -592,6 +592,7 @@ export const StartSessionRequestSchema = z
       .strict()
       .optional(),
     outputObjects: z.array(RuntimeObjectOutputBindingSchema).max(32).optional(),
+    sealMode: z.enum(["fail_fast", "report_all"]).optional(),
     adapterLaunch: AdapterLaunchSchema.optional(),
     mcpServers: z.array(McpServerInputSchema).max(64).optional(),
     // M34 (ADR-090 L1): session-scoped read-only — the requestPermission
@@ -818,6 +819,7 @@ export const REASON_TOKENS = [
   "request_too_large",
   "stale_assignment_epoch",
   "stale_workspace_generation",
+  "workspace_generation_mismatch",
   "stale_source",
   "stale_witness",
   "command_digest_mismatch",
@@ -1652,6 +1654,9 @@ export type SessionRecord = {
   contextMounts?: ContextMount[];
   workspacePackageInstructions?: string;
   runtimeOutputObjectIds?: string[];
+  sealMode?: "fail_fast" | "report_all";
+  /** Latest sealed revision metadata per base predeclared objectId (ADR-247 `report_all`). */
+  runtimeOutputLatest?: Map<string, { objectId: string; sha256: string }>;
   // ADR-157: the mount preamble is rendered onto the FIRST prompt of this
   // session only. A resume rebuilds this record, so a respawn re-grounds.
   contextMountPreambleSent?: boolean;

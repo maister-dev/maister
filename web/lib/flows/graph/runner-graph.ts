@@ -88,19 +88,29 @@ import {
   toOriginalFailureSummary,
   type NodeAttemptOutputRepair,
   type NodeAttemptOutputRepairSnapshot,
+  type OutputRepairDeficiencyInput,
+  type OutputRepairVerifiedArtifact,
 } from "./output-repair";
 import {
   buildClosedRepairRecord,
   commandFailedPreAcceptSessionLoss,
   diffRoundDeficiencyCodes,
+  dispatchAiWorkspaceVerification,
   emitOutputRepairStreamEvent,
   evaluateAiAttemptOutputs,
   isPreAcceptSessionLossError,
   lookupSourceTurnBinding,
   persistOutputRepairState,
+  reconcileArtifactCandidates,
   recoverKeptSessionForIncarnation,
   totalRepairDurationMs,
+  waitForProjectedRuntimeObjects,
 } from "./output-repair-runtime";
+import {
+  declaredAiWorkspaceFiles,
+  latestVerifiedArtifactsMap,
+} from "@/lib/execution-host/workspace-output-verification-control";
+import type { RepairPreservedOutput } from "./repair-feedback";
 import { flowFormConsumerKinds } from "./form-consumers";
 import {
   transitionFailureReason,
@@ -373,7 +383,7 @@ import {
 import * as schemaModule from "@/lib/db/schema";
 import { WORKSPACE_GIT_CHECKPOINT_PREFIX } from "../../../../runtime/workspace-prepare";
 
-import { nodeAttempts } from "@/lib/db/schema";
+import { executionRuntimeObjects, nodeAttempts } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { causeReason } from "@/lib/domain-events/taxonomy";
@@ -1904,6 +1914,7 @@ async function executeNodeAction(
     sessionExecutor?: LoadedRun["executor"];
     sessionRunner?: LoadedRun["runner"];
     planReviewOutputBindings?: PlanReviewOutputBindings;
+    sealMode?: "fail_fast" | "report_all";
     keepOpenForRepair?: boolean;
     reuseKeptSession?: KeptAgentSession;
     repairPromptOverride?: RepairPromptOverride;
@@ -2236,6 +2247,7 @@ async function executeNodeAction(
             outputObjects: ctx.planReviewOutputBindings
               ? Object.values(ctx.planReviewOutputBindings)
               : undefined,
+            ...(ctx.sealMode ? { sealMode: ctx.sealMode } : {}),
             // ADR-130: derived capability-enforcement set for the capability_guard
             // interceptor (absent → inert).
             enforcementProfile: ctx.enforcementProfile,
@@ -4829,7 +4841,7 @@ export async function runGraph(
         graph,
         node.id,
       );
-      const planReviewBindings = planReviewCaptureTarget
+      let planReviewBindings = planReviewCaptureTarget
         ? planReviewOutputBindings({
             runId,
             nodeAttemptId,
@@ -4843,12 +4855,14 @@ export async function runGraph(
         node.nodeType === "ai_coding" ||
         node.nodeType === "judge" ||
         node.nodeType === "orchestrator";
+      const declaredAiFiles =
+        isRepairEligibleAiNode && !reusesCompletedAttempt
+          ? declaredAiWorkspaceFiles(node.source.node)
+          : [];
       const hasVerifiableOutput =
         node.output?.result !== undefined ||
         node.output?.changes?.required === true ||
-        (node.output?.produces ?? []).some(
-          (p) => p.path !== undefined && !p.visual_evidence,
-        ) ||
+        declaredAiFiles.length > 0 ||
         planReviewCaptureTarget !== undefined ||
         (node.decide?.from.startsWith("output.") ?? false);
       const repairPolicy = resolveEffectiveRepairPolicy({
@@ -4868,7 +4882,8 @@ export async function runGraph(
         !reusesCompletedAttempt &&
         (repairPolicy.enabled ||
           initialRepairResume !== null ||
-          node.output?.changes?.required === true);
+          node.output?.changes?.required === true ||
+          declaredAiFiles.length > 0);
       const adapterSupportsRepairResume =
         getAdapterSupportById(nodeExecutor.agent)?.resumeStrategy !==
         "load_session_pending_smoke";
@@ -4906,6 +4921,10 @@ export async function runGraph(
         ? (lastForNode?.actionPromptOrdinal ?? 0)
         : 0;
       let repairDispatchedOnce = false;
+      let stagedVerifiedArtifacts: OutputRepairVerifiedArtifact[] = [
+        ...latestVerifiedArtifactsMap(currentOutputRepair).values(),
+      ];
+      let aiFilesPromoted = false;
 
       const dropKeptSession = async (): Promise<void> => {
         const toClose = keptSession;
@@ -5138,6 +5157,99 @@ export async function runGraph(
         }
       };
 
+      // ADR-247 (T20, AOV-05, EDGE-AOV-05): fail closed on legacy non-host_owned
+      // workspaces for AI produces[].path (zero Web fs reads), and capture the
+      // host-authoritative baseline strictly BEFORE turn 0 starts.
+      if (declaredAiFiles.length > 0) {
+        const ws = !isCompanyFlowRun(loaded) ? loaded.workspace : null;
+        if (
+          !isHostOwnedForRepair ||
+          !ws ||
+          !ws.executionHostId ||
+          !ws.executionWorkspaceId ||
+          !ws.workspaceGeneration
+        ) {
+          const msg =
+            "Declared AI output.produces[].path requires a host-owned execution workspace (workspace_host_owned_required)";
+          log2.error(
+            { runId, nodeId: node.id, nodeAttemptId, errorCode: "workspace_host_owned_required" },
+            "ai declared output verification refused — non-host_owned workspace",
+          );
+          await markNodeFailed(
+            nodeAttemptId,
+            { errorCode: "PRECONDITION", stdout: msg },
+            db,
+          );
+          failed = true;
+          runErrorCode = "PRECONDITION";
+          runErrorReason = "workspace_host_owned_required";
+          break;
+        }
+        const canCaptureBaseline =
+          currentOutputRepairSnapshot?.workspaceFileBaseline == null &&
+          (!resumingThisNode ||
+            (activePromptOrdinal === 0 &&
+              !completedAction &&
+              !repairPendingResume));
+        if (canCaptureBaseline) {
+          try {
+            const boundExec = await ensureExecution();
+            const base = await dispatchAiWorkspaceVerification({
+              db,
+              rootDb,
+              runId,
+              nodeId: node.id,
+              nodeAttemptId,
+              assignmentId: boundExec.client.assignment.id,
+              assignmentEpoch: boundExec.client.assignment.epoch,
+              mode: "baseline",
+              promptOrdinal: 0,
+              declared: declaredAiFiles,
+              workspace: {
+                ...ws,
+                executionHostId: ws.executionHostId,
+                executionWorkspaceId: ws.executionWorkspaceId,
+                workspaceGeneration: ws.workspaceGeneration,
+              },
+              snapshot: currentOutputRepairSnapshot,
+              priorCandidates: new Map(),
+              driverClaim: repairDriverClaim,
+              defaultHostTransport: opts.executionHosts?.transport,
+            });
+            currentOutputRepairSnapshot = base.snapshot;
+          } catch (error) {
+            if (isFlowDriverClaimLost(error) || isFencedError(error)) {
+              log2.warn({ runId, nodeId: node.id, nodeAttemptId }, "baseline verification fenced — yielding");
+              return;
+            }
+            const errCode: MaisterErrorCode = isMaisterError(error)
+              ? error.code
+              : "PRECONDITION";
+            const errReason = isMaisterError(error)
+              ? refusalReason(error)
+              : "baseline_verification_failed";
+            log2.error(
+              { runId, nodeId: node.id, nodeAttemptId, errorCode: errCode, reason: errReason },
+              "ai declared output baseline capture failed",
+            );
+            await markNodeFailed(
+              nodeAttemptId,
+              {
+                errorCode: errCode,
+                stdout: isMaisterError(error)
+                  ? error.message
+                  : "Workspace output baseline verification failed",
+              },
+              db,
+            );
+            failed = true;
+            runErrorCode = errCode;
+            runErrorReason = errReason;
+            break;
+          }
+        }
+      }
+
       try {
         repairTurnLoop: for (;;) {
           if (!repairDispatchedOnce && completedAction) {
@@ -5283,6 +5395,19 @@ export async function runGraph(
                 });
               }
               try {
+                const turnBindings = planReviewCaptureTarget
+                  ? planReviewOutputBindings({
+                      runId,
+                      nodeAttemptId,
+                      assignmentId: (await ensureExecution()).client.assignment.id,
+                      promptOrdinal:
+                        repairPendingResume &&
+                        repairPendingResume.dispatchMode !== "live_reuse"
+                          ? activePromptOrdinal
+                          : 0,
+                    })
+                  : undefined;
+                if (turnBindings) planReviewBindings = turnBindings;
                 result = await executeNodeAction(node, loaded, context, {
                   graph,
                   runtimeRoot,
@@ -5312,6 +5437,9 @@ export async function runGraph(
                   sessionExecutor: nodeExecutor,
                   sessionRunner: nodeRunnerSnapshot,
                   planReviewOutputBindings: planReviewBindings,
+                  ...(planReviewCaptureTarget && repairPolicy.enabled
+                    ? { sealMode: "report_all" as const }
+                    : {}),
                   keepOpenForRepair:
                     isRepairEligibleAiNode &&
                     (repairPolicy.enabled || repairPendingResume !== null),
@@ -5599,6 +5727,83 @@ export async function runGraph(
             break repairTurnLoop;
           }
 
+          let fileExtraDeficiencies: OutputRepairDeficiencyInput[] = [];
+          let fileExtraPreserved: RepairPreservedOutput[] = [];
+          if (declaredAiFiles.length > 0 && isHostOwnedForRepair && !isCompanyFlowRun(loaded)) {
+            const ws = loaded.workspace;
+            if (ws?.executionHostId && ws.executionWorkspaceId && ws.workspaceGeneration) {
+              const priorMap = new Map(stagedVerifiedArtifacts.map((a) => [a.id, a]));
+              try {
+                const boundExec = await ensureExecution();
+                const verified = await dispatchAiWorkspaceVerification({
+                  db,
+                  rootDb,
+                  runId,
+                  nodeId: node.id,
+                  nodeAttemptId,
+                  assignmentId: boundExec.client.assignment.id,
+                  assignmentEpoch: boundExec.client.assignment.epoch,
+                  mode: "verify",
+                  promptOrdinal: activePromptOrdinal,
+                  declared: declaredAiFiles,
+                  workspace: {
+                    ...ws,
+                    executionHostId: ws.executionHostId,
+                    executionWorkspaceId: ws.executionWorkspaceId,
+                    workspaceGeneration: ws.workspaceGeneration,
+                  },
+                  snapshot: currentOutputRepairSnapshot,
+                  priorCandidates: priorMap,
+                  driverClaim: repairDriverClaim,
+                  defaultHostTransport: opts.executionHosts?.transport,
+                });
+                currentOutputRepairSnapshot = verified.snapshot;
+                const reconciled = reconcileArtifactCandidates({
+                  declared: declaredAiFiles,
+                  response: verified.response,
+                  priorCandidates: priorMap,
+                  round: currentOutputRepair?.usedTurns ?? 0,
+                  runId,
+                  nodeAttemptId,
+                });
+                stagedVerifiedArtifacts = reconciled.verifiedArtifacts;
+                fileExtraDeficiencies = reconciled.deficiencies;
+                fileExtraPreserved = reconciled.preservedOutputs;
+              } catch (error) {
+                if (isFlowDriverClaimLost(error)) {
+                  await dropKeptSession();
+                  repairOutcomeAction = "return";
+                  break repairTurnLoop;
+                }
+                const reason = isMaisterError(error) ? refusalReason(error) : "verification_failed";
+                const fenced =
+                  isFencedError(error) ||
+                  reason === "stale_assignment_epoch" ||
+                  reason === "stale_workspace_claim" ||
+                  reason === "workspace_generation_mismatch";
+                const unavailable =
+                  isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE";
+                fileExtraDeficiencies = [
+                  {
+                    code: fenced
+                      ? "workspace_fenced"
+                      : unavailable
+                        ? "evidence_storage_unavailable"
+                        : "file_unreadable",
+                    summary: isMaisterError(error)
+                      ? error.message
+                      : "Host-authoritative output verification failed",
+                    errorCode: fenced
+                      ? "CONFLICT"
+                      : unavailable
+                        ? "EXECUTOR_UNAVAILABLE"
+                        : "PRECONDITION",
+                  },
+                ];
+              }
+            }
+          }
+
           const evaluated = await evaluateAiAttemptOutputs({
             node,
             result,
@@ -5618,6 +5823,8 @@ export async function runGraph(
             db,
             priorRepair: currentOutputRepair,
             priorSnapshot: currentOutputRepairSnapshot,
+            extraDeficiencies: fileExtraDeficiencies,
+            extraPreservedOutputs: fileExtraPreserved,
           });
 
           structuredOutput = evaluated.structuredOutput;
@@ -5990,6 +6197,7 @@ export async function runGraph(
               originalFailure: origFailure,
               deficiencies: evaluated.classified.deficiencies,
               truncated: evaluated.truncated || built.truncated,
+              verifiedArtifacts: stagedVerifiedArtifacts,
               pendingPrompt,
               driverClaim: repairDriverClaim,
               now,
@@ -6124,6 +6332,18 @@ export async function runGraph(
         }
       } finally {
         await dropKeptSession();
+      }
+
+      if (declaredAiFiles.length > 0 && stagedVerifiedArtifacts.length > 0 && result) {
+        result = {
+          ...result,
+          sealedArtifacts: stagedVerifiedArtifacts.map((art) => ({
+            id: art.id,
+            objectId: art.objectId,
+            sha256: art.sha256,
+            sizeBytes: art.sizeBytes,
+          })),
+        };
       }
 
       if (repairOutcomeAction === "return") return;
@@ -6318,19 +6538,81 @@ export async function runGraph(
       const files = new Map(result.sealedArtifacts?.map((seal) => [seal.id, seal]));
       const recordFiles = async (validity: "current" | "failed"): Promise<void> => {
         if (!fileOutputs.length) return;
+        const seals = [...files.values()];
+        if (declaredAiFiles.length > 0 && seals.length > 0) {
+          if (validity === "current") {
+            await waitForProjectedRuntimeObjects({
+              db,
+              runId,
+              objectIds: seals.map((seal) => seal.objectId),
+              signal: opts.driver?.signal,
+            });
+          } else {
+            await waitForProjectedRuntimeObjects({
+              db,
+              runId,
+              objectIds: seals.map((seal) => seal.objectId),
+              signal: opts.driver?.signal,
+              timeoutMs: 2_000,
+            }).catch(() => {});
+          }
+        }
         await db.transaction(async (tx: Db) => {
-          if (opts.driver) await assertFlowDriverClaim(tx, opts.driver.claim);
-          await assertRuntimeObjectsReferenceable(tx, [...files.values()].map((seal) => seal.objectId));
+          if (opts.driver) {
+            if (validity === "current" && opts.driver.claim.scope === "assignment") {
+              await assertFlowDriverCommit(tx, opts.driver.claim);
+            } else {
+              await assertFlowDriverClaim(tx, opts.driver.claim);
+            }
+          }
+          const idsToRecord =
+            validity === "failed" && declaredAiFiles.length > 0
+              ? (
+                  await tx
+                    .select({ id: executionRuntimeObjects.id })
+                    .from(executionRuntimeObjects)
+                    .where(
+                      and(
+                        eq(executionRuntimeObjects.runId, runId),
+                        inArray(
+                          executionRuntimeObjects.id,
+                          seals.length > 0 ? seals.map((s) => s.objectId) : ["00000000-0000-0000-0000-000000000000"],
+                        ),
+                      ),
+                    )
+                ).map((r: { id: string }) => r.id)
+              : seals.map((seal) => seal.objectId);
+          const idSet = new Set(idsToRecord);
+          await assertRuntimeObjectsReferenceable(tx, idsToRecord);
           for (const output of fileOutputs) {
             if (validity === "failed") {
               const prior = await getCurrentArtifact(runId, output.id, tx);
-              if (prior?.nodeId === node.id && prior.nodeAttemptId !== nodeAttemptId)
+              if (
+                prior?.nodeId === node.id &&
+                (prior.nodeAttemptId !== nodeAttemptId || aiFilesPromoted)
+              )
                 await failArtifact(prior.id, tx);
             }
             const seal = files.get(output.id);
-            if (seal) await recordSealedArtifact(tx, output, seal, validity);
+            if (seal && idSet.has(seal.objectId)) {
+              await recordSealedArtifact(tx, output, seal, validity);
+            }
           }
         });
+        if (declaredAiFiles.length > 0) {
+          log2.info(
+            {
+              runId,
+              nodeId: node.id,
+              nodeAttemptId,
+              count: seals.length,
+              validity,
+            },
+            validity === "current"
+              ? "output_repair.artifacts_promoted"
+              : "output_repair.artifacts_retained_failed",
+          );
+        }
       };
       const recordVisualArtifact = async (produces: VisualArtifact, validity: "current" | "failed"): Promise<void> => {
         const claim = opts.driver?.claim;
@@ -6812,6 +7094,18 @@ export async function runGraph(
           "structured output validation failed — node Failed",
         );
         break;
+      }
+
+      // ADR-247 (T21, AOV-08): promote verified AI file outputs atomically before
+      // pre_finish.gates once every declared deterministic output has passed.
+      if (
+        declaredAiFiles.length > 0 &&
+        !aiFilesPromoted &&
+        (repairOutcomeAction === "proceed" ||
+          repairOutcomeAction === "proceed_validated")
+      ) {
+        await recordFiles("current");
+        aiFilesPromoted = true;
       }
 
       // Run pre_finish.gates after the action succeeds, before the node
@@ -7306,7 +7600,7 @@ export async function runGraph(
         }
 
         if (failed) break;
-        await recordFiles("current");
+        if (!aiFilesPromoted) await recordFiles("current");
       }
 
       // F1 §3.6 backstop: every declared output MUST have a current artifact by

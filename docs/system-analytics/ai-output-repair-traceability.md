@@ -21,21 +21,21 @@
 | EDGE-AOR-04 | [Edge cases](ai-output-repair.md#edge-cases) · J08 (S24) | T13, T15, T16 | IT-EDGE-AOR-04 | Implemented |
 | EDGE-AOR-05 | [Edge cases](ai-output-repair.md#edge-cases) · J07 (S22) | T14, T16 | IT-EDGE-AOR-05 | Implemented |
 | EDGE-AOR-06 | [Edge cases](ai-output-repair.md#edge-cases) · J08 (S27, S28) | T12, T15, T16 | IT-EDGE-AOR-06 | Implemented |
-| AOV-01 | [Operation Catalog & Capability Negotiation](ai-output-verification.md#expectations) · J09 | T17 | UT-AOV-01 | Planned |
-| AOV-02 | [Supervisor Confined Reader & Receipt Authority](ai-output-verification.md#expectations) · J09 | T18 | IT-AOV-02 | Planned |
+| AOV-01 | [Operation Catalog & Capability Negotiation](ai-output-verification.md#expectations) · J09 | T17 | UT-AOV-01 | Implemented |
+| AOV-02 | [Supervisor Confined Reader & Receipt Authority](ai-output-verification.md#expectations) · J09 | T18 | IT-AOV-02 | Implemented |
 | AOV-03 | [Pinned Rehydration & Zero Web FS Across L/D/W/H](ai-output-verification.md#expectations) · J09 (S25) | T20, T21, T29 | IT-AOV-03, QL-AOV-03 | Planned |
-| AOV-04 | [Multi-File & Combined Structured+File Repair](ai-output-verification.md#expectations) · J02 (S04, S05, S06) | T21 | IT-AOV-04 | Planned |
-| AOV-05 | [Baseline Capture & SHA-256 Freshness](ai-output-verification.md#expectations) · J02 (S08) | T18, T20, T21 | IT-AOV-05 | Planned |
-| AOV-06 | [Empty, Binary, Multi-Window & Required Sections](ai-output-verification.md#expectations) · J02 J09 (S25) | T18, T21 | IT-AOV-06 | Planned |
-| AOV-07 | [plan_review report_all Revision & Ordinal Sealing](ai-output-verification.md#expectations) · J02 | T19 | IT-AOV-07 | Planned |
-| AOV-08 | [Staged Candidates & Atomic recordFiles Promotion](ai-output-verification.md#expectations) · J02 J08 | T21 | IT-AOV-08 | Planned |
-| AOV-09 | [Lifted AI produces.path, visual_evidence & T12 Compat](ai-output-verification.md#expectations) · J02 J06 | T20, T21 | IT-AOV-09 | Planned |
-| EDGE-AOV-01 | [Edge cases](ai-output-verification.md#edge-cases) · J02 (S07) | T21 | IT-EDGE-AOV-01 | Planned |
+| AOV-04 | [Multi-File & Combined Structured+File Repair](ai-output-verification.md#expectations) · J02 (S04, S05, S06) | T21 | IT-AOV-04 | Implemented |
+| AOV-05 | [Baseline Capture & SHA-256 Freshness](ai-output-verification.md#expectations) · J02 (S08) | T18, T20, T21 | IT-AOV-05 | Implemented |
+| AOV-06 | [Empty, Binary, Multi-Window & Required Sections](ai-output-verification.md#expectations) · J02 J09 (S25) | T18, T21 | IT-AOV-06 | Implemented |
+| AOV-07 | [plan_review report_all Revision & Ordinal Sealing](ai-output-verification.md#expectations) · J02 | T19 | IT-AOV-07 | Implemented |
+| AOV-08 | [Staged Candidates & Atomic recordFiles Promotion](ai-output-verification.md#expectations) · J02 J08 | T21 | IT-AOV-08 | Implemented |
+| AOV-09 | [Lifted AI produces.path, visual_evidence & T12 Compat](ai-output-verification.md#expectations) · J02 J06 | T20, T21 | IT-AOV-09 | Implemented |
+| EDGE-AOV-01 | [Edge cases](ai-output-verification.md#edge-cases) · J02 (S07) | T21 | IT-EDGE-AOV-01 | Implemented |
 | EDGE-AOV-02 | [Edge cases](ai-output-verification.md#edge-cases) · J04 J09 (S26) | T18, T21, T29 | IT-EDGE-AOV-02, QL-EDGE-AOV-02 | Planned |
-| EDGE-AOV-03 | [Edge cases](ai-output-verification.md#edge-cases) · J04 | T18 | IT-EDGE-AOV-03 | Planned |
-| EDGE-AOV-04 | [Edge cases](ai-output-verification.md#edge-cases) · J08 J09 (S27) | T18, T21 | IT-EDGE-AOV-04 | Planned |
-| EDGE-AOV-05 | [Edge cases](ai-output-verification.md#edge-cases) · J04 | T05, T20 | UT-EDGE-AOV-05 | Planned |
-| EDGE-AOV-06 | [Edge cases](ai-output-verification.md#edge-cases) · J04 | T09, T18 | IT-EDGE-AOV-06 | Planned |
+| EDGE-AOV-03 | [Edge cases](ai-output-verification.md#edge-cases) · J04 | T18 | IT-EDGE-AOV-03 | Implemented |
+| EDGE-AOV-04 | [Edge cases](ai-output-verification.md#edge-cases) · J08 J09 (S27) | T18, T21 | IT-EDGE-AOV-04 | Implemented |
+| EDGE-AOV-05 | [Edge cases](ai-output-verification.md#edge-cases) · J04 | T05, T20 | UT-EDGE-AOV-05 | Implemented |
+| EDGE-AOV-06 | [Edge cases](ai-output-verification.md#edge-cases) · J04 | T09, T18 | IT-EDGE-AOV-06 | Implemented |
 | RWS-01 | [Precedence, Override Lock & keep Default](rework-session-selection.md#expectations) · J07 (S17, S18) | T22, T23 | IT-RWS-01 | Planned |
 | RWS-02 | [Eligibility Resolver & POST Preview Fingerprint](rework-session-selection.md#expectations) · J07 | T22 | IT-RWS-02 | Planned |
 | RWS-03 | [sessionPolicy Across Web/Ext/MCP/Librarian](rework-session-selection.md#expectations) · J07 (S18) | T23 | IT-RWS-03 | Planned |

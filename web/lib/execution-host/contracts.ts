@@ -29,6 +29,10 @@ import type {
 } from "../../../runtime/wait-head";
 import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../../runtime/workspace-change-preview";
 import type {
+  WorkspaceOutputVerificationRequest,
+  WorkspaceOutputVerificationResponse,
+} from "../../../runtime/workspace-output-verification";
+import type {
   CreateSessionInput,
   CreateSessionResult,
   ExecutionHostIdentity,
@@ -438,6 +442,10 @@ export interface ExecutionHostTransport {
     handle: string,
     input: WorkspaceAttachmentCapture,
   ): Promise<WorkspaceAttachmentSeal>;
+  verifyWorkspaceOutputs?(
+    handle: string,
+    input: WorkspaceOutputVerificationRequest,
+  ): Promise<WorkspaceOutputVerificationResponse>;
   getWorkspacePublicationTarget?(handle: string, input: Omit<WorkspacePublicationTarget, "priorTarget">): Promise<WorkspacePublicationObservation>;
   getWorkspacePullRequest?(handle: string, input: WorkspacePullRequestQuery): Promise<WorkspacePullRequestStatus>;
   observeWorkspaceRevision?(repositoryId: string, ref: string): Promise<string>;

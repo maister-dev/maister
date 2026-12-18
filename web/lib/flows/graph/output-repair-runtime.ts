@@ -26,16 +26,34 @@ import type {
 import { redactUntrustedRepairText } from "./repair-feedback";
 import type { StructuredOutputOutcome } from "./node-output";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import pino from "pino";
 
 import {
   executionCommands,
+  executionHosts,
+  executionRuntimeObjects,
   nodeAttempts,
   runSessionIncarnations,
 } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isFencedError } from "@/lib/execution-host";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { verifyAddressedWorkspaceOutputs } from "@/lib/execution-host/workspace-preparation";
+import {
+  buildVerificationFileRequests,
+  outputVerificationCommandId,
+  reconcileArtifactCandidates,
+  resolveHostStoreId,
+  type DeclaredAiWorkspaceFile,
+  type ReconciledArtifactCandidates,
+} from "@/lib/execution-host/workspace-output-verification-control";
+import { workspaceOutputVerificationRequestDigest } from "../../../../runtime/workspace-output-verification";
+import type {
+  WorkspaceOutputVerificationMode,
+  WorkspaceOutputVerificationRequest,
+  WorkspaceOutputVerificationResponse,
+} from "../../../../runtime/workspace-output-verification";
 import { isUnknownOutcome } from "@/lib/execution-host/deliverer";
 import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
 import { nodeOutputMaxBytes } from "@/lib/instance-config";
@@ -806,3 +824,242 @@ export function isPreAcceptSessionLossError(err: unknown): boolean {
     )
   );
 }
+
+/**
+ * ADR-247 (T20/T21): persist `pendingVerification`, invoke host-authoritative
+ * `verifyWorkspaceOutputs` across L/D/W/H, and clear `pendingVerification` once
+ * settled (leaving it intact on crash/transport error for deterministic replay).
+ */
+export async function dispatchAiWorkspaceVerification(input: {
+  db: Db;
+  rootDb: Db;
+  runId: string;
+  nodeId: string;
+  nodeAttemptId: string;
+  assignmentId: string;
+  assignmentEpoch: number;
+  mode: WorkspaceOutputVerificationMode;
+  promptOrdinal: number;
+  declared: readonly DeclaredAiWorkspaceFile[];
+  workspace: Parameters<typeof verifyAddressedWorkspaceOutputs>[1] & {
+    executionHostId: string;
+    executionWorkspaceId: string;
+    workspaceGeneration: number;
+  };
+  snapshot: NodeAttemptOutputRepairSnapshot | null;
+  priorCandidates: ReadonlyMap<
+    string,
+    import("./output-repair").OutputRepairVerifiedArtifact
+  >;
+  driverClaim?: FlowDriverClaim;
+  defaultHostTransport?: Parameters<typeof verifyAddressedWorkspaceOutputs>[3];
+}): Promise<{
+  response: WorkspaceOutputVerificationResponse;
+  snapshot: NodeAttemptOutputRepairSnapshot;
+  transportKind: string;
+}> {
+  const [host] = await input.db
+    .select({
+      id: executionHosts.id,
+      kind: executionHosts.kind,
+      capabilities: executionHosts.capabilities,
+    })
+    .from(executionHosts)
+    .where(eq(executionHosts.id, input.workspace.executionHostId))
+    .limit(1);
+  if (!host) {
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Assigned execution host is unavailable for output verification",
+      { details: { reason: "host_unavailable" } },
+    );
+  }
+  const storeId = await resolveHostStoreId(input.db, host);
+  if (!storeId) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Execution host store identity is unavailable for output verification",
+      { details: { reason: "stale_workspace_claim" } },
+    );
+  }
+
+  const commandId = outputVerificationCommandId({
+    nodeAttemptId: input.nodeAttemptId,
+    mode: input.mode,
+    promptOrdinal: input.promptOrdinal,
+  });
+  const files = buildVerificationFileRequests({
+    declared: input.declared,
+    mode: input.mode,
+    baseline: input.snapshot?.workspaceFileBaseline,
+    priorCandidates: input.priorCandidates,
+  });
+  const request: WorkspaceOutputVerificationRequest = {
+    commandId,
+    runId: input.runId,
+    assignmentId: input.assignmentId,
+    assignmentEpoch: input.assignmentEpoch,
+    storeId,
+    payload: {
+      mode: input.mode,
+      workspaceGeneration: input.workspace.workspaceGeneration,
+      nodeAttemptId: input.nodeAttemptId,
+      promptOrdinal: input.promptOrdinal,
+      files,
+    },
+  };
+  const requestDigest = workspaceOutputVerificationRequestDigest(
+    input.workspace.executionWorkspaceId,
+    request,
+  );
+  const pendingVerification = {
+    commandId,
+    mode: input.mode,
+    promptOrdinal: input.promptOrdinal,
+    requestDigest,
+    startedAt: new Date().toISOString(),
+  };
+  const baseSnapshot: NodeAttemptOutputRepairSnapshot = {
+    schemaVersion: 1,
+    validStructuredOutput: input.snapshot?.validStructuredOutput ?? null,
+    workspaceFileBaseline: input.snapshot?.workspaceFileBaseline ?? null,
+    pendingPrompt: input.snapshot?.pendingPrompt ?? null,
+    pendingVerification,
+  };
+
+  await persistOutputRepairState(input.db, {
+    runId: input.runId,
+    nodeAttemptId: input.nodeAttemptId,
+    outputRepairSnapshot: baseSnapshot,
+    driverClaim: input.driverClaim,
+  });
+
+  const startedAt = Date.now();
+  const response = await verifyAddressedWorkspaceOutputs(
+    input.rootDb,
+    input.workspace,
+    request,
+    input.defaultHostTransport,
+  );
+  log.debug(
+    {
+      runId: input.runId,
+      nodeId: input.nodeId,
+      nodeAttemptId: input.nodeAttemptId,
+      mode: input.mode,
+      promptOrdinal: input.promptOrdinal,
+      commandId,
+      replayed: response.replayed,
+      durationMs: Date.now() - startedAt,
+      transport: host.kind,
+    },
+    "output_repair.verification_rpc_completed",
+  );
+
+  let nextBaseline = baseSnapshot.workspaceFileBaseline;
+  if (input.mode === "baseline") {
+    const map: Record<
+      string,
+      import("./output-repair").OutputRepairWorkspaceBaselineEntry
+    > = {};
+    for (const entry of response.entries) {
+      if (entry.status === "baseline" && entry.sha256) {
+        map[entry.id] = {
+          present: true,
+          sha256: entry.sha256,
+          ...(entry.sizeBytes !== undefined ? { sizeBytes: entry.sizeBytes } : {}),
+        };
+      } else if (entry.status === "missing") {
+        map[entry.id] = { present: false, sha256: null };
+      } else {
+        throw new MaisterError(
+          entry.status === "storage_unavailable"
+            ? "EXECUTOR_UNAVAILABLE"
+            : "PRECONDITION",
+          `Baseline verification failed for ${entry.path}: ${entry.status}`,
+          { details: { reason: entry.status, artifactId: entry.id } },
+        );
+      }
+    }
+    nextBaseline = map;
+  }
+
+  const nextSnapshot: NodeAttemptOutputRepairSnapshot = {
+    ...baseSnapshot,
+    workspaceFileBaseline: nextBaseline,
+    pendingVerification: null,
+  };
+  await persistOutputRepairState(input.db, {
+    runId: input.runId,
+    nodeAttemptId: input.nodeAttemptId,
+    outputRepairSnapshot: nextSnapshot,
+    driverClaim: input.driverClaim,
+  });
+
+  if (input.mode === "baseline") {
+    log.info(
+      {
+        runId: input.runId,
+        nodeId: input.nodeId,
+        nodeAttemptId: input.nodeAttemptId,
+        fileCount: input.declared.length,
+        workspaceGeneration: input.workspace.workspaceGeneration,
+        assignmentId: input.assignmentId,
+        transport: host.kind,
+      },
+      "output_repair.baseline_captured",
+    );
+  }
+
+  return { response, snapshot: nextSnapshot, transportKind: host.kind };
+}
+
+export async function waitForProjectedRuntimeObjects(input: {
+  db: Db;
+  runId: string;
+  objectIds: readonly string[];
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<void> {
+  const unique = [...new Set(input.objectIds)];
+  if (unique.length === 0) return;
+  const deadline = AbortSignal.timeout(input.timeoutMs ?? 10_000);
+  const signal = input.signal
+    ? AbortSignal.any([input.signal, deadline])
+    : deadline;
+
+  for (;;) {
+    const rows = await input.db
+      .select({
+        id: executionRuntimeObjects.id,
+        state: executionRuntimeObjects.state,
+      })
+      .from(executionRuntimeObjects)
+      .where(
+        and(
+          eq(executionRuntimeObjects.runId, input.runId),
+          inArray(executionRuntimeObjects.id, unique),
+        ),
+      );
+    const available = new Set(
+      rows.filter((r) => r.state === "available").map((r) => r.id),
+    );
+    if (unique.every((id) => available.has(id))) return;
+    if (input.signal?.aborted) input.signal.throwIfAborted();
+    if (deadline.aborted) {
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "Sealed workspace output runtime object has not been projected",
+        {
+          details: {
+            reason: "runtime_object_projection_pending",
+            missingObjectIds: unique.filter((id) => !available.has(id)),
+          },
+        },
+      );
+    }
+    await runEventWakeBus.wait(input.runId, 1_000, signal);
+  }
+}
+
+export { reconcileArtifactCandidates, type ReconciledArtifactCandidates };

@@ -70,10 +70,15 @@ import {
   CAPABILITY_PROFILE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
+  WORKSPACE_OUTPUT_VERIFICATION_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   EXECUTION_HOST_KEY_PATTERN,
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
+import type {
+  WorkspaceOutputVerificationRequest,
+  WorkspaceOutputVerificationResponse,
+} from "../../runtime/workspace-output-verification";
 import {
   parseExecutionHostCapabilities,
   STRUCTURED_ASK_FILE_RUNNER,
@@ -106,6 +111,7 @@ import {
   WorkspaceCommandReceiptSchema,
   WorkspaceEvidenceObjectSchema,
   WorkspaceAttachmentSealSchema,
+  WorkspaceOutputVerificationResponseSchema,
   WorkspacePublicationTargetSchema,
   WorkspacePullRequestStatusSchema,
   WorkspaceChangeSummarySchema,
@@ -217,6 +223,7 @@ export type CreateSessionInput = {
   capabilityInstructionsObjectId?: string;
   claudePermissions?: ClaudeNativePermissions;
   outputObjects?: SupervisorRuntimeOutputBinding[];
+  sealMode?: "fail_fast" | "report_all";
   adapterLaunch?: SupervisorAdapterLaunchInput;
   mcpServers?: AgentMcpServer[];
   // M34 (ADR-090 L1): session-scoped read-only — the supervisor auto-denies
@@ -264,6 +271,19 @@ export type PromptResult = {
   stopReason: PromptStopReason;
   meta?: unknown;
   runtimeObjects?: RuntimeObjectWireMetadata[];
+  runtimeObjectOutcomes?: Array<{
+    objectId: string;
+    status:
+      | "sealed"
+      | "already_sealed"
+      | "revision_sealed"
+      | "missing"
+      | "invalid"
+      | "storage_unavailable";
+    revisionObjectId?: string;
+    metadata?: RuntimeObjectWireMetadata;
+    reason?: string;
+  }>;
 };
 
 export type SupervisorRuntimeOutputBinding = {
@@ -2377,6 +2397,34 @@ export async function captureWorkspaceAttachment(
   return receipt.data;
 }
 
+export async function verifyWorkspaceOutputs(
+  handle: string,
+  input: WorkspaceOutputVerificationRequest,
+): Promise<WorkspaceOutputVerificationResponse> {
+  const result = await request<unknown>({
+    method: "POST",
+    path: `/v1/workspaces/${encodeURIComponent(handle)}/output-verifications`,
+    body: input,
+    ctx: "verifyWorkspaceOutputs",
+    fallbackCode: "ACP_PROTOCOL",
+    timeoutMs: 15_000,
+  });
+  const parsed = WorkspaceOutputVerificationResponseSchema.safeParse(result.body);
+  if (
+    !parsed.success ||
+    parsed.data.commandId !== input.commandId ||
+    parsed.data.mode !== input.payload.mode ||
+    parsed.data.workspaceGeneration !== input.payload.workspaceGeneration
+  ) {
+    throw new MaisterError(
+      "ACP_PROTOCOL",
+      "Selected host returned an invalid output verification response",
+    );
+  }
+
+  return parsed.data;
+}
+
 async function getWorkspaceEvidence(handle: string, resource: "diff" | "log", query: URLSearchParams, generation: number): Promise<WorkspaceEvidenceObject> {
   const res = await request<unknown>({
     method: "GET",
@@ -3001,6 +3049,7 @@ export async function getExecutionHostCapabilities(): Promise<ExecutionHostDataP
         [CAPABILITY_PROFILE_HEADER]: "2",
         [WORKSPACE_GIT_RECOVERY_HEADER]: "1",
         [OPERATIONAL_WORKSPACE_HEADER]: "1",
+        [WORKSPACE_OUTPUT_VERIFICATION_HEADER]: "1",
       },
       ctx: "getExecutionHostCapabilities",
       fallbackCode: "ACP_PROTOCOL",

@@ -297,7 +297,8 @@ async function registerExecutionHost(
     dataPlane !== null &&
     dataPlane !== undefined &&
     (dataPlane.multiWindowUploadV2 !== undefined ||
-      dataPlane.workspaceFileRefV1 !== undefined);
+      dataPlane.workspaceFileRefV1 !== undefined ||
+      dataPlane.workspaceOutputVerification !== undefined);
   if (
     dataPlane &&
     ((requiresCapabilitiesIdentity &&
@@ -377,6 +378,9 @@ async function registerExecutionHost(
         : {}),
       ...(dataPlane?.multiWindowUploadV2 ? { multiWindowUploadV2: true } : {}),
       ...(dataPlane?.workspaceFileRefV1 ? { workspaceFileRefV1: true } : {}),
+      ...(dataPlane?.workspaceOutputVerification === 1
+        ? { workspaceOutputVerification: 1 as const }
+        : {}),
       ...(dataPlane
         ? {
             capabilityEvidence: {

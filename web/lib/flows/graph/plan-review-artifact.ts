@@ -42,12 +42,18 @@ export function planReviewOutputBindings(input: {
   runId: string;
   nodeAttemptId: string;
   assignmentId: string;
+  promptOrdinal?: number;
 }): PlanReviewOutputBindings {
+  const ordinalSuffix =
+    input.promptOrdinal !== undefined && input.promptOrdinal > 0
+      ? `:ordinal:${input.promptOrdinal}`
+      : "";
+
   return {
     planDocument: {
       objectId: deterministicRuntimeOutputObjectId({
         runId: input.runId,
-        sourceKey: `plan-review:${input.nodeAttemptId}:assignment:${input.assignmentId}:document`,
+        sourceKey: `plan-review:${input.nodeAttemptId}:assignment:${input.assignmentId}${ordinalSuffix}:document`,
       }),
       kind: "plan_review",
       logicalName: "plan-document.md",
@@ -59,7 +65,7 @@ export function planReviewOutputBindings(input: {
     planReview: {
       objectId: deterministicRuntimeOutputObjectId({
         runId: input.runId,
-        sourceKey: `plan-review:${input.nodeAttemptId}:assignment:${input.assignmentId}:contract`,
+        sourceKey: `plan-review:${input.nodeAttemptId}:assignment:${input.assignmentId}${ordinalSuffix}:contract`,
       }),
       kind: "plan_review",
       logicalName: "plan-review.json",

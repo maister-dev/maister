@@ -41,7 +41,17 @@ import {
   runSessions,
 } from "@/lib/db/schema";
 import { capabilityBearingSettings } from "@/lib/flows/enforcement";
-import { compileManifest } from "@/lib/flows/graph/compile";
+import {
+  compileManifest,
+  isPlanReviewProducerNode,
+  type CompiledNode,
+  type FlowGraph,
+} from "@/lib/flows/graph/compile";
+import {
+  OUTPUT_REPAIR_HARD_MAX_TURNS,
+  resolveEffectiveRepairPolicy,
+  type OutputRepairPolicyLike,
+} from "@/lib/flows/graph/output-repair";
 import { flowTraversalRequirements, hasMutationGate, workspaceCheckpointTargets } from "@/lib/flows/graph/traversal-requirements";
 import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { contextMountEnabled } from "@/lib/instance-config";
@@ -129,6 +139,48 @@ async function needsDistribution(db: Reader, projectId: string, refs: readonly s
   return Boolean(distribution);
 }
 
+function isAiOutputNodeType(nodeType: string): boolean {
+  return (
+    nodeType === "ai_coding" ||
+    nodeType === "judge" ||
+    nodeType === "orchestrator"
+  );
+}
+
+/**
+ * True when an AI node requires host-authoritative `verifyWorkspaceOutputs`
+ * (either declaring a non-visual `output.produces[].path`, or feeding a
+ * `plan_review` gate with output repair enabled).
+ */
+export function nodeNeedsOutputVerification(
+  compiledNode: CompiledNode,
+  graph: FlowGraph,
+  defaultsOutputRepair: OutputRepairPolicyLike | undefined,
+): boolean {
+  const { node } = compiledNode.source;
+  if (!isAiOutputNodeType(node.type)) return false;
+  const hasDeclaredWorkspaceFile =
+    node.output?.produces?.some(
+      (item) =>
+        item.visual_evidence === undefined &&
+        typeof item.path === "string" &&
+        item.path.trim().length > 0,
+    ) ?? false;
+  if (hasDeclaredWorkspaceFile) return true;
+
+  const nodesById = new Map(
+    [...graph.nodes.values()].map((entry) => [entry.id, entry.source.node]),
+  );
+  if (!isPlanReviewProducerNode(node, nodesById)) return false;
+  return resolveEffectiveRepairPolicy({
+    isAiNode: true,
+    hasVerifiableOutput: true,
+    nodePolicy: node.output?.repair,
+    defaultsPolicy: defaultsOutputRepair,
+    envCeiling: OUTPUT_REPAIR_HARD_MAX_TURNS,
+  }).enabled;
+}
+
 export async function compileOperationDemand(db: Reader, input: PlacementDemand) {
   const [flow] = input.flowRevisionId ? await db.select({
     manifest: flowRevisions.manifest, digest: flowRevisions.manifestDigest,
@@ -171,7 +223,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   if (
     nodes.some(
       ({ source: { node } }) =>
-        node.type === "ai_coding" && node.output?.produces?.length,
+        isAiOutputNodeType(node.type) && node.output?.produces?.length,
     )
   )
     requireAll([
@@ -179,6 +231,16 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
       "getWorkspaceFileMedia",
       "getWorkspaceLog",
       "getWorkspaceDiff",
+    ]);
+  if (
+    graph &&
+    nodes.some((node) =>
+      nodeNeedsOutputVerification(node, graph, manifest?.defaults?.output_repair),
+    )
+  )
+    requireAll([
+      "verifyWorkspaceOutputs",
+      workloadVariants.verifyWorkspaceOutputs.token,
     ]);
   if (nodes.some(hasMutationGate)) operations.add("getWorkspaceDiff");
   if (nodes.some((node) => node.nodeType === "publish"))
@@ -479,15 +541,49 @@ export async function evaluateOperationDemand(
   const unsupportedDirectSetup =
     host.kind === "local_direct" &&
     compiled?.operations.includes("runProjectSetup");
+  const needsOutputVerification =
+    compiled?.operations.includes("verifyWorkspaceOutputs") ?? false;
+  const directOutputVerificationDecision =
+    !lease && needsOutputVerification
+      ? evaluateHostCapability(host, null, { kind: "output_verification" })
+      : null;
+  const missingDirectCapability =
+    directOutputVerificationDecision && !directOutputVerificationDecision.allowed
+      ? workloadVariants.verifyWorkspaceOutputs.token
+      : undefined;
+  const effectiveMissing = missing ?? missingDirectCapability;
   const reason =
-    !compiled || missing || unsupportedDirectSetup
+    !compiled || effectiveMissing || unsupportedDirectSetup
       ? "host_transport_operations_unavailable"
       : (placementUploadCapabilityRefusal(host, lease, demand) ??
         (await formRefusal(db, host, lease, compiled)) ??
         (compiled.missingRole ? "host_transport_operations_unavailable" : null));
   const digest = compiled?.digest;
-  log.debug({ hostId: host.id, digest, missing, reason }, "project operation demand evaluated");
-  return { reason, digest, missing, contextRepositoryIds };
+  if (effectiveMissing === workloadVariants.verifyWorkspaceOutputs.token || effectiveMissing === "verifyWorkspaceOutputs") {
+    log.warn(
+      {
+        flowRefId: demand.flowRevisionId,
+        executionHostId: host.id,
+        hostKind: host.kind,
+        missingCapability: effectiveMissing,
+        directReason: directOutputVerificationDecision?.reason,
+      },
+      "project operation demand refused — output verification unsupported",
+    );
+  } else {
+    log.debug(
+      {
+        flowRefId: demand.flowRevisionId,
+        hostId: host.id,
+        hostKind: host.kind,
+        digest,
+        missing: effectiveMissing,
+        reason,
+      },
+      "project operation demand evaluated",
+    );
+  }
+  return { reason, digest, missing: effectiveMissing, contextRepositoryIds };
 }
 
 /** Retained work uses the immutable Run sessions, independent of the current project defaults. */

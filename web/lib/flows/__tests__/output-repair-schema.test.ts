@@ -240,13 +240,12 @@ describe("UT-AOR-01 output repair engine floor, schemas, compile rules, and env 
       "retry",
     );
 
-    // Examples B and C parse & pass graph compile rules; T20 lifts config.ts's
-    // legacy cli/check-only gate for AI produces[].path at 3.18.0+.
-    const b = parseAndCompile(EXAMPLE_B);
-    expect(b.graph.nodes.get("author_spec")?.output?.produces).toHaveLength(4);
-    expect(() => parseValidateCompile(EXAMPLE_B)).toThrow(/cli\/check/i);
+    // Examples B and C parse, validate, and compile at 3.18.0+ (T20 lifted the
+    // legacy cli/check-only gate for AI produces[].path).
+    const b = parseValidateCompile(EXAMPLE_B).graph;
+    expect(b.nodes.get("author_spec")?.output?.produces).toHaveLength(4);
 
-    const c = parseAndCompile(EXAMPLE_C);
+    const c = parseValidateCompile(EXAMPLE_C);
     expect(c.graph.nodes.get("implement")?.output?.changes?.required).toBe(true);
     expect(hasMutationGate(c.graph.nodes.get("implement")!)).toBe(true);
     expect(workspaceCheckpointTargets(c.graph).has("implement")).toBe(true);

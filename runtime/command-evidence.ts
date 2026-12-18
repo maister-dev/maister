@@ -198,6 +198,46 @@ function validatePromptObjects(value: unknown): void {
   }
 }
 
+const PROMPT_OBJECT_OUTCOME_STATUSES = new Set([
+  "sealed",
+  "already_sealed",
+  "revision_sealed",
+  "missing",
+  "invalid",
+  "storage_unavailable",
+]);
+
+function validatePromptObjectOutcomes(value: unknown): void {
+  requireValue(
+    Array.isArray(value) && value.length <= 32,
+    "prompt_object_outcomes",
+  );
+  for (const entry of value as unknown[]) {
+    const rec = object(entry, "prompt_object_outcome");
+    requireValue(
+      Object.keys(rec).every((key) =>
+        ["objectId", "status", "revisionObjectId", "metadata", "reason"].includes(key),
+      ),
+      "prompt_object_outcome_keys",
+    );
+    requireValue(
+      uuid(rec.objectId) &&
+        typeof rec.status === "string" &&
+        PROMPT_OBJECT_OUTCOME_STATUSES.has(rec.status),
+      "prompt_object_outcome_shape",
+    );
+    if (rec.revisionObjectId !== undefined) {
+      requireValue(uuid(rec.revisionObjectId), "prompt_object_outcome_revision");
+    }
+    if (rec.reason !== undefined) {
+      requireValue(text(rec.reason, 128), "prompt_object_outcome_reason");
+    }
+    if (rec.metadata !== undefined) {
+      validatePromptObjects([rec.metadata]);
+    }
+  }
+}
+
 /** Reject non-JSON values before inspecting a wire value. */
 function validateJson(value: unknown): void {
   try {
@@ -418,12 +458,14 @@ function validateTerminal(receipt: Record<string, unknown>): void {
       );
       requireValue(
         Object.keys(result).every((key) =>
-          ["stopReason", "output", "runtimeObjects"].includes(key),
+          ["stopReason", "output", "runtimeObjects", "runtimeObjectOutcomes"].includes(key),
         ),
         "prompt_result_keys",
       );
       if (Object.hasOwn(result, "runtimeObjects"))
         validatePromptObjects(result.runtimeObjects);
+      if (Object.hasOwn(result, "runtimeObjectOutcomes"))
+        validatePromptObjectOutcomes(result.runtimeObjectOutcomes);
       const reference = parseCommandOutputReferenceV2(result.output);
 
       requireValue(

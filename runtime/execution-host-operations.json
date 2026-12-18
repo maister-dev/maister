@@ -27,7 +27,8 @@
     "uploadRuntimeObject": { "token": "delivery.object-upload.multi-window.v2", "required": false },
     "applyCompanyBinding": { "token": "company.execution.v1", "required": true },
     "probeCompanyFacade": { "token": "company.execution.v1", "required": true },
-    "checkCompanyRunner": { "token": "company.execution.v1", "required": true }
+    "checkCompanyRunner": { "token": "company.execution.v1", "required": true },
+    "verifyWorkspaceOutputs": { "token": "session.output-verification.v1", "required": true }
   },
   "additionalWorkloadVariants": {
     "gitRecovery": { "method": "sendWorkspaceGitCommand", "token": "workspace.git.recovery.v1", "required": false },
@@ -636,6 +637,15 @@
       "direct": "createLocalDirectTransport.captureWorkspaceAttachment",
       "authority": "workspaceOwner",
       "owner": "current Run assignment and workspace generation",
+      "deadlineMs": 15000,
+      "outcome": "reconcileReceipt"
+    },
+    "verifyWorkspaceOutputs": {
+      "profile": "control",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.verifyWorkspaceOutputs",
+      "authority": "workspaceOwner",
+      "owner": "current Run assignment, workspace generation, and command_receipts",
       "deadlineMs": 15000,
       "outcome": "reconcileReceipt"
     },

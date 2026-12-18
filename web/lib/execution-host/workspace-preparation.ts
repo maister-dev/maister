@@ -18,6 +18,10 @@ import type {
   WorkspacePullRequestStatus,
 } from "../../../runtime/workspace-prepare";
 import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../../runtime/workspace-change-preview";
+import type {
+  WorkspaceOutputVerificationRequest,
+  WorkspaceOutputVerificationResponse,
+} from "../../../runtime/workspace-output-verification";
 import type { Db, ExecutionDbTransaction } from "./db";
 import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
@@ -223,6 +227,7 @@ type RetainedWorkspaceTransport = Pick<
   | "getWorkspaceChangePreview"
   | "getWorkspaceFileMedia"
   | "captureWorkspaceAttachment"
+  | "verifyWorkspaceOutputs"
   | "getWorkspacePublicationTarget"
   | "getWorkspacePullRequest"
   | "getWorkspaceLog"
@@ -457,6 +462,38 @@ export async function captureAddressedWorkspaceAttachment(
   });
   await db.transaction(authorize);
   return seal;
+}
+
+export async function verifyAddressedWorkspaceOutputs(
+  db: Db,
+  workspace: WorkspaceCaptureSource,
+  input: WorkspaceOutputVerificationRequest,
+  defaultHostTransport = defaultTransport(),
+): Promise<WorkspaceOutputVerificationResponse> {
+  const { handle, generation, transport } = await resolveAddressedWorkspaceRead(
+    db,
+    workspace,
+    defaultHostTransport,
+  );
+  if (
+    input.runId !== workspace.runId ||
+    generation !== input.payload.workspaceGeneration
+  ) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Workspace generation mismatch for output verification",
+      { details: { reason: "workspace_generation_mismatch" } },
+    );
+  }
+  if (!transport.verifyWorkspaceOutputs) {
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Transport cannot verify workspace outputs",
+      { details: { reason: "output_verification_unsupported" } },
+    );
+  }
+
+  return transport.verifyWorkspaceOutputs(handle, input);
 }
 
 export async function sealReworkFile(

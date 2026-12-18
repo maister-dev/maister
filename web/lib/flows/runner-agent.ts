@@ -287,6 +287,7 @@ export type RunAgentStepCtx = {
   capabilityContent?: CapabilityBundleContent;
   claudePermissions?: ClaudeNativePermissions;
   outputObjects?: RuntimeObjectOutputBinding[];
+  sealMode?: "fail_fast" | "report_all";
   adapterLaunch?: ScratchAdapterLaunch;
   mcpServers?: AgentMcpServer[];
   // Prepare ephemeral credentials only when a new owned create is admitted.
@@ -2336,6 +2337,7 @@ async function runNewSession(
         capabilityInstructionsObjectId: capabilityBundle?.instructionsObjectId,
         claudePermissions: ctx.claudePermissions,
         outputObjects: ctx.outputObjects,
+        ...(ctx.sealMode ? { sealMode: ctx.sealMode } : {}),
         adapterLaunch: ctx.adapterLaunch,
         mcpServers: sessionCapabilities.mcpServers,
         autoApprovePermissions: ctx.autoApprovePermissions,

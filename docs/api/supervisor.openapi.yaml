@@ -1452,16 +1452,24 @@ paths:
             Opt in to operationalWorkspace with capability profile 2 (ADR-251).
             Connectors require an active lease that negotiated workspace.integrity.v1.
             Earlier profile 2 clients continue receiving their original shape.
+        - name: x-maister-workspace-output-verification
+          in: header
+          required: false
+          schema: { type: string, enum: ["1"] }
+          description: |
+            Opt in to workspaceOutputVerification with capability profile 2 (ADR-252).
+            Connectors require an active lease that negotiated session.output-verification.v1.
+            Earlier profile 2 clients continue receiving their original shape.
       responses:
         "200":
           description: Versioned features and fixed negotiated limits.
           headers:
             Vary:
               required: true
-              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-execution-host-key`.
+              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key`.
               schema:
                 type: string
-                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-execution-host-key"]
+                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key"]
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExecutionHostCapabilities" }
@@ -6816,6 +6824,7 @@ components:
             - missing
             - empty_file
             - missing_sections
+            - invalid_encoding
             - stale_unchanged
             - symlink_or_escape
             - hardlink_anomaly
@@ -7121,6 +7130,7 @@ components:
               - required: [workspaceFileRefV1]
               - required: [workspaceGitRecovery]
               - required: [operationalWorkspace]
+              - required: [workspaceOutputVerification]
         - required: [hostKey, bootId, storeId]
       properties:
         dataPlaneVersion: { type: string, enum: ["execution-host-data-plane.v1"] }
@@ -7146,6 +7156,7 @@ components:
             diagnosticArchive: { type: boolean }
             worktreeBranch: { type: boolean }
             companyWorkspace: { type: boolean }
+        workspaceOutputVerification: { type: integer, enum: [1], description: "Supports host-authoritative session.output-verification.v1 (ADR-252)." }
         workspaceSyncResolver:
           type: integer
           enum: [1]

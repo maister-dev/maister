@@ -595,6 +595,49 @@ async function isBoundHistoricalEvent(
   if (
     input.eventType === "runtime_object.available" &&
     input.hostSessionId === null &&
+    input.payload &&
+    input.payload.workspaceDeclaredOutput !== undefined
+  ) {
+    const decl = input.payload.workspaceDeclaredOutput as Record<string, unknown>;
+    if (
+      decl &&
+      typeof decl === "object" &&
+      typeof decl.handle === "string" &&
+      typeof decl.generation === "number" &&
+      Number.isSafeInteger(decl.generation)
+    ) {
+      return hasRetainedWorkspaceGitOwner(tx, {
+        ...input,
+        handle: decl.handle,
+        generation: decl.generation,
+      });
+    }
+    return false;
+  }
+  if (
+    input.eventType === "runtime_object.available" &&
+    input.payload &&
+    typeof input.payload.baseOutputObjectId === "string"
+  ) {
+    const baseId = input.payload.baseOutputObjectId;
+    const [baseObj] = await tx
+      .select({ id: executionRuntimeObjects.id })
+      .from(executionRuntimeObjects)
+      .where(
+        and(
+          eq(executionRuntimeObjects.runId, input.runId),
+          eq(executionRuntimeObjects.id, baseId),
+          eq(executionRuntimeObjects.executionHostId, input.executionHostId),
+          eq(executionRuntimeObjects.executionAssignmentId, input.assignmentId),
+          eq(executionRuntimeObjects.assignmentEpoch, input.assignmentEpoch),
+        ),
+      )
+      .limit(1);
+    return baseObj !== undefined;
+  }
+  if (
+    input.eventType === "runtime_object.available" &&
+    input.hostSessionId === null &&
     input.payload && carriesWorkspaceGitEvidence(input.payload)
   ) {
     const evidence = workspaceGitEvidence(input.payload);

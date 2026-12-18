@@ -6,6 +6,7 @@ import { readTransportCommandReceipt } from "../command-receipt";
 import { verifyRuntimeObjectResponse } from "../runtime-object-response";
 import {
   WorkspaceAttachmentSealSchema,
+  WorkspaceOutputVerificationResponseSchema,
   WorkspaceChangePreviewSchema,
   WorkspaceRepositoryFilesSchema,
   WorkspaceMediaEvidenceSchema,
@@ -39,6 +40,7 @@ type OutboundGateway = Pick<
   | "probeCompanyFacade"
   | "checkCompanyRunner"
   | "captureWorkspaceAttachment"
+  | "verifyWorkspaceOutputs"
   | "openObject"
   | "createSession"
   | "startPrompt"
@@ -333,6 +335,51 @@ export function createOutboundExecutionHostTransport(
       if (!seal.success || seal.data.objectId !== input.commandId)
         throw new MaisterError("ACP_PROTOCOL", "Workspace capture returned a different object");
       return seal.data;
+    },
+    async verifyWorkspaceOutputs(handle, input) {
+      const result = await gateway.verifyWorkspaceOutputs(hostId, {
+        operation: "verifyWorkspaceOutputs",
+        arguments: [handle, input],
+      });
+      if (
+        result.status === 503 &&
+        result.body &&
+        typeof result.body === "object" &&
+        "outcome" in result.body &&
+        (result.body.outcome === "unknown" || result.body.outcome === "not_sent") &&
+        "reason" in result.body &&
+        typeof result.body.reason === "string"
+      ) {
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Workspace output verification could not be confirmed by the connector",
+          {
+            details: {
+              reason: result.body.reason,
+              operation: "verifyWorkspaceOutputs",
+              ...(result.body.outcome === "not_sent"
+                ? { transport: "not_sent" }
+                : {}),
+            },
+          },
+        );
+      }
+      if (result.status !== 200) {
+        throw supervisorErrorToMaister(result.status, result.body, "ACP_PROTOCOL");
+      }
+      const parsed = WorkspaceOutputVerificationResponseSchema.safeParse(result.body);
+      if (
+        !parsed.success ||
+        parsed.data.commandId !== input.commandId ||
+        parsed.data.mode !== input.payload.mode ||
+        parsed.data.workspaceGeneration !== input.payload.workspaceGeneration
+      ) {
+        throw new MaisterError(
+          "ACP_PROTOCOL",
+          "Workspace output verification returned an invalid response",
+        );
+      }
+      return parsed.data;
     },
     async getWorkspaceLog(handle, query) {
       return WorkspaceEvidenceObjectSchema.parse(

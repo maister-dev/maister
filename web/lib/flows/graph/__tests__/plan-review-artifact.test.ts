@@ -59,6 +59,23 @@ describe("plan-review runtime object contract", () => {
     expect(first.planReview.envName).toBe("MAISTER_PLAN_REVIEW_FILE");
     expect(first.planDocument).not.toHaveProperty("path");
     expect(first.planReview).not.toHaveProperty("path");
+
+    // IT-AOV-07: ordinal 0 matches omitted (backward compatible); ordinal > 0 produces distinct IDs.
+    const ordinalZero = planReviewOutputBindings({
+      runId: "run-1",
+      nodeAttemptId: "attempt-1",
+      assignmentId: "assignment-1",
+      promptOrdinal: 0,
+    });
+    const ordinalOne = planReviewOutputBindings({
+      runId: "run-1",
+      nodeAttemptId: "attempt-1",
+      assignmentId: "assignment-1",
+      promptOrdinal: 1,
+    });
+    expect(ordinalZero).toEqual(first);
+    expect(ordinalOne.planDocument.objectId).not.toBe(first.planDocument.objectId);
+    expect(ordinalOne.planReview.objectId).not.toBe(first.planReview.objectId);
   });
 
   it("parses V1 and fails explicitly for malformed or invalid contracts", () => {
