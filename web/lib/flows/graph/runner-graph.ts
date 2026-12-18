@@ -461,6 +461,14 @@ function planReviewSettingsForNode(
   return settings.plan_review;
 }
 
+/** ADR-247 (T06): persist the actually applied policy when a legacy worktree degrades to keep. */
+function appliedWorkspacePolicy(
+  requested: WorkspacePolicy,
+  degradedToKeep: boolean,
+): WorkspacePolicy {
+  return degradedToKeep ? "keep" : requested;
+}
+
 export function planReviewCaptureTargetForProducer(
   graph: ReturnType<typeof compileManifest>,
   producerNodeId: string,
@@ -5259,6 +5267,28 @@ export async function runGraph(
         break;
       }
 
+      // ADR-247 (T06): every post-action markNodeFailed site retains the
+      // producing attempt's acpSessionId when present, so subsequent human or
+      // engine rework can resume or inspect the producing conversation.
+      const failPostActionNode = async (
+        failureSite: string,
+        patch: Parameters<typeof markNodeFailed>[1],
+      ): Promise<void> => {
+        const acpSessionId = patch.acpSessionId ?? result?.acpSessionId;
+
+        log2.debug(
+          {
+            runId,
+            nodeId: node.id,
+            nodeAttemptId,
+            hasAcpSessionId: Boolean(acpSessionId),
+            failureSite,
+          },
+          "post-action markNodeFailed",
+        );
+        await markNodeFailed(nodeAttemptId, { ...patch, acpSessionId }, db);
+      };
+
       // M26 P1 (ADR-063): structured-output validate seam — post-action,
       // pre-gates. A failure marks the attempt Failed (CONFIG) inside the
       // seam and aborts the finish exactly like the action-failure path
@@ -5299,11 +5329,120 @@ export async function runGraph(
               ? node.id
               : (resolveTransition(node, onMismatch) ?? undefined);
 
+        if (structuredOutput.nonCorrectable && onMismatch !== undefined) {
+          log2.warn(
+            {
+              runId,
+              nodeId: node.id,
+              reasonCode: structuredOutput.reasonCode ?? "non_correctable",
+              on_mismatch: onMismatch,
+            },
+            "[on_mismatch] bypassed for non-correctable structured output error",
+          );
+        }
+
         if (
+          !structuredOutput.nonCorrectable &&
           onMismatch !== undefined &&
           node.rework !== undefined &&
           reworkTarget !== undefined
         ) {
+          const effectiveAttempt = effectiveAttempts(
+            nodeAttemptNumber,
+            nodeReworkBaseline,
+            nonCorrectionAttemptCount(attempts, node.id),
+          );
+
+          // ADR-247 (T07): honor rework.onExhaustion before looping past
+          // maxLoops on on_mismatch rework (keeping the loop-top CONFIG
+          // backstop unchanged when onExhaustion is unset).
+          if (
+            effectiveAttempt > node.rework.maxLoops &&
+            node.rework.onExhaustion !== undefined
+          ) {
+            const onExhaustion = node.rework.onExhaustion;
+
+            log2.info(
+              {
+                runId,
+                nodeId: node.id,
+                effectiveAttempt,
+                maxLoops: node.rework.maxLoops,
+                onExhaustion,
+              },
+              "output_repair.on_mismatch_exhausted",
+            );
+            if (!Object.hasOwn(node.transitions, onExhaustion)) {
+              const msg = `node "${node.id}" rework.onExhaustion "${onExhaustion}" is not a declared transition (run ${runId})`;
+
+              await failPostActionNode("on_mismatch_exhaustion_unknown", {
+                errorCode: "CONFIG",
+                stdout: msg,
+              });
+              failed = true;
+              runErrorCode = "CONFIG";
+              break;
+            }
+            const next = resolveTransition(node, onExhaustion);
+            const exhaustionFailure = transitionFailureReason(
+              node.transitions[onExhaustion],
+            );
+
+            if (next === null && !exhaustionFailure) {
+              const readiness = await assertEvidenceReady(runId, "review", db);
+
+              if (!readiness.ready) {
+                const msg = `review refused: evidence not ready — ${readiness.reasons.join("; ")}`;
+
+                await failPostActionNode(
+                  "on_mismatch_exhaustion_review_refusal",
+                  { errorCode: "PRECONDITION", stdout: msg },
+                );
+                failed = true;
+                runErrorCode = "PRECONDITION";
+                break;
+              }
+            }
+            const commentsVar = node.rework.commentsVar;
+            const exhaustionClosed = await closeNodeCompletion(
+              async (tx: Db) => {
+                await markNodeReworked(
+                  nodeAttemptId,
+                  { decision: onExhaustion, workspacePolicy: "keep" },
+                  tx,
+                );
+                if (commentsVar) {
+                  pendingInjectedVars = {
+                    [commentsVar]: structuredOutput.reason,
+                  };
+                }
+                if (opts.driver)
+                  await persistFinishContinuation(tx, runId, nodeAttemptId, {
+                    version: 1,
+                    targetNodeId: next,
+                    ...(exhaustionFailure
+                      ? { classifiedFailure: exhaustionFailure }
+                      : {}),
+                    injectedVars: commentsVar
+                      ? { [commentsVar]: structuredOutput.reason }
+                      : {},
+                    sessionPolicy: null,
+                    autoRetry: false,
+                  });
+              },
+            );
+
+            if (!exhaustionClosed) {
+              result = { ...result, needsInput: true, waitsForChildren: true };
+              if (!(await parkNodeForInput())) return;
+              break;
+            }
+            await safeProject();
+            if (exhaustionFailure)
+              classifiedFailure = { nodeAttemptId, reason: exhaustionFailure };
+            currentNodeId = next;
+            continue;
+          }
           // M38 (ADR-103): honor the author's declared rework.workspacePolicies
           // instead of hardcoding "keep". workspacePolicies is min(1) (schema),
           // so [0] is the engine's default choice — the same fallback the
@@ -5317,6 +5456,7 @@ export async function runGraph(
           // as the human-review and auto-retry apply paths.
           const onMismatchPolicy: WorkspacePolicy =
             node.rework.workspacePolicies[0] ?? "keep";
+          let onMismatchDegradedToKeep = false;
           const mismatchRework = node.rework;
 
           if (onMismatchPolicy !== "keep") {
@@ -5329,11 +5469,14 @@ export async function runGraph(
 
             if (!checkpointRef && !addressedProject) {
               requireFlowWorktree(worktreePath);
+              onMismatchDegradedToKeep = true;
               log2.warn(
                 {
                   nodeId: node.id,
                   reworkTarget,
-                  workspacePolicy: onMismatchPolicy,
+                  requestedWorkspacePolicy: onMismatchPolicy,
+                  appliedWorkspacePolicy: "keep",
+                  reason: "checkpoint_ref_missing",
                 },
                 "[checkpoint] no checkpoint_ref on on_mismatch rework target — policy degraded to keep",
               );
@@ -5373,11 +5516,10 @@ export async function runGraph(
                   { nodeId: node.id, code: e.code, err: e.message },
                   "[checkpoint] git failed — on_mismatch workspacePolicy apply aborted, node Failed",
                 );
-                await markNodeFailed(
-                  nodeAttemptId,
-                  { errorCode: e.code, stdout: e.message },
-                  db,
-                );
+                await failPostActionNode("on_mismatch_workspace_policy", {
+                  errorCode: e.code,
+                  stdout: e.message,
+                });
                 failed = true;
                 runErrorCode = e.code;
                 runErrorReason = refusalReason(e);
@@ -5389,7 +5531,13 @@ export async function runGraph(
           const closed = await closeNodeCompletion(async (tx: Db) => {
             await markNodeReworked(
               nodeAttemptId,
-              { decision: onMismatch, workspacePolicy: onMismatchPolicy },
+              {
+                decision: onMismatch,
+                workspacePolicy: appliedWorkspacePolicy(
+                  onMismatchPolicy,
+                  onMismatchDegradedToKeep,
+                ),
+              },
               tx,
             );
 
@@ -5539,7 +5687,7 @@ export async function runGraph(
           const errorCode = errorReason ? "ACP_PROTOCOL" : "PRECONDITION";
 
           await retainFailedOutputs();
-          await markNodeFailed(nodeAttemptId, { errorCode }, db);
+          await failPostActionNode("blocking_gate_failed", { errorCode });
           failed = true;
           runErrorCode = errorCode;
           runErrorReason = errorReason;
@@ -5662,11 +5810,10 @@ export async function runGraph(
             { nodeId: node.id, nodeAttemptId, code: error.code },
             "plan-review output capture failed — node Failed",
           );
-          await markNodeFailed(
-            nodeAttemptId,
-            { errorCode: error.code, stdout: error.message },
-            db,
-          );
+          await failPostActionNode("plan_review_capture_failed", {
+            errorCode: error.code,
+            stdout: error.message,
+          });
           failed = true;
           runErrorCode = error.code;
           runErrorReason = refusalReason(error);
@@ -5686,9 +5833,10 @@ export async function runGraph(
         const missing = fileOutputs.find((file) => !planReviewCapturedArtifactIds.has(file.id) && !files.has(file.id));
         if (missing) {
           await recordFiles("failed");
-          await markNodeFailed(nodeAttemptId, {
-            errorCode: "PRECONDITION", stdout: `Missing or invalid declared file for artifact ${missing.id}`,
-          }, db);
+          await failPostActionNode("workload_artifact_unavailable", {
+            errorCode: "PRECONDITION",
+            stdout: `Missing or invalid declared file for artifact ${missing.id}`,
+          });
           log2.warn({ nodeAttemptId, artifactId: missing.id }, "workload-artifact-unavailable");
           failed = true;
           runErrorCode = "PRECONDITION";
@@ -5708,7 +5856,7 @@ export async function runGraph(
               const refusal = isMaisterError(error) ? error : new MaisterError("CRASH", "Visual output capture failed", { cause: error });
               runErrorCode = refusal.code;
               runErrorReason = refusalReason(refusal);
-              await markNodeFailed(nodeAttemptId, { errorCode: refusal.code, stdout: "Visual output could not be retained" }, db);
+              await failPostActionNode("visual_output_capture_refused", { errorCode: refusal.code, stdout: "Visual output could not be retained" });
               log2.warn({ nodeAttemptId, artifactId: visual.id, code: refusal.code, reason: runErrorReason }, "visual-output-capture-refused");
               failed = true;
               break;
@@ -5730,11 +5878,10 @@ export async function runGraph(
               const msg = `produced output file ${produces.path} not found for artifact ${produces.id}`;
 
               log2.warn({ nodeId: node.id, artifactId: produces.id }, msg);
-              await markNodeFailed(
-                nodeAttemptId,
-                { errorCode: "PRECONDITION", stdout: msg },
-                db,
-              );
+              await failPostActionNode("declared_file_missing", {
+                errorCode: "PRECONDITION",
+                stdout: msg,
+              });
               failed = true;
               runErrorCode = "PRECONDITION";
               break;
@@ -5988,11 +6135,10 @@ export async function runGraph(
         if (missingId) {
           const msg = `${missingId} declared but not produced`;
 
-          await markNodeFailed(
-            nodeAttemptId,
-            { errorCode: "PRECONDITION", stdout: msg },
-            db,
-          );
+          await failPostActionNode("declared_artifact_not_produced", {
+            errorCode: "PRECONDITION",
+            stdout: msg,
+          });
           log2.warn({ nodeId: node.id, artifactId: missingId }, msg);
           failed = true;
           runErrorCode = "PRECONDITION";
@@ -6064,11 +6210,10 @@ export async function runGraph(
           { nodeId: node.id, outcome },
           "[decide] outcome not in transitions — CONFIG",
         );
-        await markNodeFailed(
-          nodeAttemptId,
-          { errorCode: "CONFIG", stdout: msg },
-          db,
-        );
+        await failPostActionNode("decide_outcome_unknown", {
+          errorCode: "CONFIG",
+          stdout: msg,
+        });
         failed = true;
         runErrorCode = "CONFIG";
         break;
@@ -6104,11 +6249,10 @@ export async function runGraph(
         if (!readiness.ready) {
           const msg = `review refused: evidence not ready — ${readiness.reasons.join("; ")}`;
 
-          await markNodeFailed(
-            nodeAttemptId,
-            { errorCode: "PRECONDITION", stdout: msg },
-            db,
-          );
+          await failPostActionNode("review_evidence_not_ready", {
+            errorCode: "PRECONDITION",
+            stdout: msg,
+          });
           failed = true;
           runErrorCode = "PRECONDITION";
           log2.info(
@@ -6150,11 +6294,10 @@ export async function runGraph(
           if (!(onExhaustion in node.transitions)) {
             const msg = `node "${node.id}" rework.onExhaustion "${onExhaustion}" is not a declared transition (run ${runId})`;
 
-            await markNodeFailed(
-              nodeAttemptId,
-              { errorCode: "CONFIG", stdout: msg },
-              db,
-            );
+            await failPostActionNode("rework_exhaustion_unknown", {
+              errorCode: "CONFIG",
+              stdout: msg,
+            });
             failed = true;
             runErrorCode = "CONFIG";
             break;
@@ -6179,11 +6322,10 @@ export async function runGraph(
             if (!readiness.ready) {
               const msg = `review refused: evidence not ready — ${readiness.reasons.join("; ")}`;
 
-              await markNodeFailed(
-                nodeAttemptId,
-                { errorCode: "PRECONDITION", stdout: msg },
-                db,
-              );
+              await failPostActionNode("rework_exhaustion_review_refusal", {
+                errorCode: "PRECONDITION",
+                stdout: msg,
+              });
               failed = true;
               runErrorCode = "PRECONDITION";
               log2.info(
@@ -6287,11 +6429,10 @@ export async function runGraph(
           // and leave the attempt dangling NeedsInput on a Failed run.
           const msg = `node "${node.id}" exhausted rework.maxLoops (${node.rework.maxLoops}) for run ${runId} (execution-policy reworkExhaustion=fail)`;
 
-          await markNodeFailed(
-            nodeAttemptId,
-            { errorCode: "CONFIG", stdout: msg },
-            db,
-          );
+          await failPostActionNode("rework_exhausted_fail", {
+            errorCode: "CONFIG",
+            stdout: msg,
+          });
           failed = true;
           runErrorCode = "CONFIG";
           break;
@@ -6478,6 +6619,8 @@ export async function runGraph(
               }
             : null;
 
+        let chosenPolicyDegradedToKeep = false;
+
         if (chosenPolicy !== "keep") {
           const targetAttempt = target
             ? await latestAttemptForNode(runId, target, db)
@@ -6486,13 +6629,16 @@ export async function runGraph(
 
           if (!checkpointRef && !addressedProject) {
             requireFlowWorktree(worktreePath);
+            chosenPolicyDegradedToKeep = true;
             // Pre-M30 rows / degraded capture: no checkpoint to apply
             // against — observable degrade, never a guess.
             log2.warn(
               {
                 nodeId: node.id,
                 reworkTarget: target,
-                workspacePolicy: chosenPolicy,
+                requestedWorkspacePolicy: chosenPolicy,
+                appliedWorkspacePolicy: "keep",
+                reason: "checkpoint_ref_missing",
               },
               "[checkpoint] no checkpoint_ref on rework target's latest attempt — policy degraded to keep",
             );
@@ -6532,11 +6678,10 @@ export async function runGraph(
                 { nodeId: node.id, code: e.code, err: e.message },
                 "[checkpoint] git failed — workspacePolicy apply aborted, review attempt Failed",
               );
-              await markNodeFailed(
-                nodeAttemptId,
-                { errorCode: e.code, stdout: e.message },
-                db,
-              );
+              await failPostActionNode("rework_workspace_policy_failed", {
+                errorCode: e.code,
+                stdout: e.message,
+              });
               failed = true;
               runErrorCode = e.code;
               runErrorReason = refusalReason(e);
@@ -6556,7 +6701,13 @@ export async function runGraph(
           await markNodeReworked(
             nodeAttemptId,
             // outcome is defined here: isRework ⟹ target defined ⟹ outcome defined.
-            { decision: outcome!, workspacePolicy: chosenPolicy },
+            {
+              decision: outcome!,
+              workspacePolicy: appliedWorkspacePolicy(
+                chosenPolicy,
+                chosenPolicyDegradedToKeep,
+              ),
+            },
             tx,
           );
 

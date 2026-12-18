@@ -866,7 +866,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
 
 ### Phase 1: Persistence, Schemas & Session Continuity Hardening (`T04–T08`)
 
-- [ ] **T04 — Add forward-only PostgreSQL migration 0526 and Drizzle schema constraints** (depends on T03)
+- [x] **T04 — Add forward-only PostgreSQL migration 0526 and Drizzle schema constraints** (depends on T03)
   - Requirements: `AOR-02`
   - Implement exact Drizzle schema + `0526_output_repair_and_rework_session.sql` DDL from Section 7 (`idx: 526`, `NOT VALID` + `VALIDATE CONSTRAINT`, `output_repair <= 65536` with `maxTurns ∈ 0..5`, `output_repair_snapshot` closed keys, `action_resume` `output_repair` branch with `dispatchMode` & `fallbackPromptSha256`, `hitl_requests.session_policy`). Keep `HOST_STATE_SCHEMA_VERSION = 29`. Regenerate `docs/db/erd.dbml`. Flip `AOR-02` → `Implemented`.
   - Files: `web/lib/db/schema.ts`, `web/lib/db/migrations/0526_output_repair_and_rework_session.sql`, `web/lib/db/migrations/meta/*`, `docs/db/erd.dbml`, `web/lib/db/__tests__/output-repair-migration.integration.test.ts`.
@@ -875,7 +875,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: Rely on `web/lib/db/migrate.ts` `INFO` lifecycle logs (`tag`, `durationMs`) and `ERROR` on constraint failure; test logs fixture state at `DEBUG` (`LOG_LEVEL`), never DB URLs/credentials.
   - Estimate: M
 
-- [ ] **T05 — Add engine floor 3.18.0, repair ceiling config, Zod schemas, compile rules & traversal hook** (depends on T03)
+- [x] **T05 — Add engine floor 3.18.0, repair ceiling config, Zod schemas, compile rules & traversal hook** (depends on T03)
   - Requirements: `AOR-01`, `AOR-09`, `RWS-09`, `EDGE-AOV-05`, `EDGE-RWS-06`
   - Bump `MAISTER_ENGINE_VERSION` → `"3.18.0"`, add `OUTPUT_REPAIR_ENGINE_MIN`, add `maxOutputRepairTurns()` (`MAISTER_MAX_OUTPUT_REPAIR_TURNS`, default `5`, `0..5`). Add Zod schemas & all compile rules from Section 4.1 (incl. `defaults.output_repair` vs `on_mismatch: retry` conflict, case-insensitive duplicate `produces[].path`, `{{ steps.<target>.* }}` on `fresh-attempt`-capable target; keep `config.ts:2039` blocking AI `produces[].path` until `T20`). Add `node.output?.changes?.required === true` to `workspaceCheckpointTargets` / `hasMutationGate` in `traversal-requirements.ts`.
   - Files: `web/lib/flows/engine-version.ts`, `web/lib/instance-config.ts`, `web/lib/config.schema.ts`, `web/lib/config.ts`, `web/lib/flows/graph/compile.ts`, `web/lib/flows/graph/traversal-requirements.ts`, `web/lib/flows/__tests__/output-repair-schema.test.ts`.
@@ -884,7 +884,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `WARN` once when `MAISTER_MAX_OUTPUT_REPAIR_TURNS=0` and on manifest `CONFIG` rejection (`flowName`, `nodeId`, `ruleCode`); `DEBUG` on inherited `defaults.output_repair` resolution (`LOG_LEVEL`); `ERROR` on invalid env var.
   - Estimate: M
 
-- [ ] **T06 — Persist acpSessionId on remaining post-action markNodeFailed sites & fix legacy degraded policy** (depends on T03)
+- [x] **T06 — Persist acpSessionId on remaining post-action markNodeFailed sites & fix legacy degraded policy** (depends on T03)
   - Requirements: `AOR-03`
   - Preserve merged `c098b7fc1` (`node-output.ts:543`). Pass `acpSessionId` where `result?.acpSessionId` is in scope at `runner-graph.ts` lines `5341`, `5507`, `5631`, `5654`, `5676`, `5699`, `5957`, `6033`, `6073`, `6119`, `6148`, `6256`, `6501`. Persist actual applied `"keep"` policy on legacy local degradation (`5303`, `6462`), keeping `host_owned`'s `workspace_checkpoint_unknown` refusal intact.
   - Files: `web/lib/flows/graph/runner-graph.ts`, `web/lib/flows/graph/__tests__/runner-graph-session-continuity.integration.test.ts`.
@@ -893,7 +893,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `DEBUG` (`runId`, `nodeId`, `nodeAttemptId`, `hasAcpSessionId`, `failureSite`) on `markNodeFailed`; `WARN` (`requestedWorkspacePolicy`, `appliedWorkspacePolicy: "keep"`, `reason: "checkpoint_ref_missing"`) on legacy degradation (`LOG_LEVEL`).
   - Estimate: S
 
-- [ ] **T07 — Guard on_mismatch against non-correctable errors & enforce maxLoops / onExhaustion** (depends on T03)
+- [x] **T07 — Guard on_mismatch against non-correctable errors & enforce maxLoops / onExhaustion** (depends on T03)
   - Requirements: `EDGE-AOR-01`
   - Exclude non-agent-correctable errors (`schema_unresolvable`, `cliOutputFilePath` escape, invalid config) from `on_mismatch` routing. Evaluate `rework.maxLoops` (respecting `reworkBaseline`) and `rework.onExhaustion` at `runner-graph.ts:5246` before looping to `reworkTarget`.
   - Files: `web/lib/flows/graph/node-output.ts`, `web/lib/flows/graph/runner-graph.ts`, `web/lib/flows/graph/__tests__/runner-graph-session-continuity.integration.test.ts`.
@@ -902,7 +902,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: `WARN` on bypassed `on_mismatch` (`runId`, `nodeId`, `reasonCode`); `INFO` on `on_mismatch` exhaustion (`effectiveAttempt`, `maxLoops`, `onExhaustion`) (`LOG_LEVEL`).
   - Estimate: S
 
-- [ ] **T08 — Complete Phase 1 session-continuity coverage across judge, orchestrator, named sessions & Host B** (depends on T06, T07)
+- [x] **T08 — Complete Phase 1 session-continuity coverage across judge, orchestrator, named sessions & Host B** (depends on T06, T07)
   - Requirements: `AOR-03`, `EDGE-AOR-01`
   - Extend `runner-graph-session-continuity.integration.test.ts` (`IT-AOR-03`) for `judge`, `orchestrator`, named `sessions:`, explicit `new_session`, and `on_mismatch: <outcome>` on `host_owned` / outbound Host B fixture (`fake-execution-host.ts`). Flip `AOR-03`, `EDGE-AOR-01` → `Implemented`.
   - Files: `web/lib/flows/graph/__tests__/runner-graph-session-continuity.integration.test.ts`, `docs/system-analytics/ai-output-repair-traceability.md`.

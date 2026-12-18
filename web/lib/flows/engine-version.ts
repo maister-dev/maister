@@ -2,12 +2,13 @@ import "server-only";
 
 import pino from "pino";
 
+import { OUTPUT_REPAIR_ENGINE_MIN } from "./graph/output-repair";
 import { compareSemver, parseSemver, semverGte } from "./semver";
 
 // Single semver implementation — callers must not hand-roll their own
 // comparison. Re-exported so the existing `@/lib/flows/engine-version` import
 // site stays the server-side entry point.
-export { semverGte };
+export { OUTPUT_REPAIR_ENGINE_MIN, semverGte };
 
 const log = pino({
   name: "flow-engine-version",
@@ -107,7 +108,9 @@ const log = pino({
 // 3.15.0 adds autonomous completion declarations (ADR-217).
 // 3.16.0 adds tagged Structured Ask documents for Human form nodes (ADR-232).
 // 3.17.0 adds field media and declared file-answer recipients (ADR-237).
-export const MAISTER_ENGINE_VERSION = "3.17.0";
+// 3.18.0 adds bounded AI output repair, host-authoritative AI file output
+// verification, output.changes, and rework.allow_session_override (ADR-247).
+export const MAISTER_ENGINE_VERSION = "3.18.0";
 
 // Minimum engine version a graph (`nodes[]`) manifest must declare in
 // `compat.engine_min` (ADR-026). Enforced in `loadFlowManifest`.

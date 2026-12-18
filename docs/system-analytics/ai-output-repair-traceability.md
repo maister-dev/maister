@@ -4,9 +4,9 @@
 
 | ID | Contract and journeys | Enforcing tasks | Primary tests | Status |
 | --- | --- | --- | --- | --- |
-| AOR-01 | [Opt-In DSL, 3.18.0 Floor & Compile Rules](ai-output-repair.md#expectations) · J04 J06 (S13, S16) | T05 | UT-AOR-01 | Planned |
-| AOR-02 | [Migration 0526 Constraints & Upgrade Proof](ai-output-repair.md#expectations) · J08 | T04 | IT-AOR-02 | Planned |
-| AOR-03 | [Post-Action Session Continuity & Degraded Policy](ai-output-repair.md#expectations) · J06 J07 (S17, S21) | T06, T08 | IT-AOR-03 | Planned |
+| AOR-01 | [Opt-In DSL, 3.18.0 Floor & Compile Rules](ai-output-repair.md#expectations) · J04 J06 (S13, S16) | T05 | UT-AOR-01 | Implemented |
+| AOR-02 | [Migration 0526 Constraints & Upgrade Proof](ai-output-repair.md#expectations) · J08 | T04 | IT-AOR-02 | Implemented |
+| AOR-03 | [Post-Action Session Continuity & Degraded Policy](ai-output-repair.md#expectations) · J06 J07 (S17, S21) | T06, T08 | IT-AOR-03 | Implemented |
 | AOR-04 | [Multi-Issue Collector, Classifier & Routing](ai-output-repair.md#expectations) · J01 (S11, S12) | T09 | UT-AOR-04 | Planned |
 | AOR-05 | [Redacted Prompt Builder & commentsVar Dedup](ai-output-repair.md#expectations) · J06 (S23) | T10, T11 | UT-AOR-05, IT-AOR-05 | Planned |
 | AOR-06 | [authorizeOutputRepair CAS & Incarnation Invariant](ai-output-repair.md#expectations) · J08 | T12 | IT-AOR-06 | Planned |
@@ -15,7 +15,7 @@
 | AOR-09 | [Read-Only No-Op & Explicit output.changes](ai-output-repair.md#expectations) · J03 (S09, S10) | T05, T15, T16 | IT-AOR-09 | Planned |
 | AOR-10 | [Execution Accounting & Canonical Repair SSE](ai-output-repair.md#expectations) · J10 (S30) | T15, T16 | IT-AOR-10 | Planned |
 | AOR-11 | [Single Downstream Execution & Publication](ai-output-repair.md#expectations) · J08 (S29) | T14, T16 | IT-AOR-11 | Planned |
-| EDGE-AOR-01 | [Edge cases](ai-output-repair.md#edge-cases) · J04 J06 (S13) | T07, T08 | IT-EDGE-AOR-01 | Planned |
+| EDGE-AOR-01 | [Edge cases](ai-output-repair.md#edge-cases) · J04 J06 (S13) | T07, T08 | IT-EDGE-AOR-01 | Implemented |
 | EDGE-AOR-02 | [Edge cases](ai-output-repair.md#edge-cases) · J08 (S24) | T12, T16 | IT-EDGE-AOR-02 | Planned |
 | EDGE-AOR-03 | [Edge cases](ai-output-repair.md#edge-cases) · J05 (S19) | T12, T13, T16 | IT-EDGE-AOR-03 | Planned |
 | EDGE-AOR-04 | [Edge cases](ai-output-repair.md#edge-cases) · J08 (S24) | T13, T15, T16 | IT-EDGE-AOR-04 | Planned |

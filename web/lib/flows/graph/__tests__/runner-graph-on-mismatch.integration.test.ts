@@ -237,14 +237,13 @@ describe("runGraph — M38 on_mismatch rework", () => {
     expect(attempts.every((a) => a.status === "Reworked")).toBe(true);
   }, 60_000);
 
-  it("records the manifest workspacePolicy (non-keep) on the reworked attempt, not a hardcoded keep", async () => {
-    // The flow allows ONLY rewind-to-node-checkpoint (no "keep"). The engine must
-    // derive the rework policy from rework.workspacePolicies[0] and record
-    // "rewind-to-node-checkpoint" on the reworked attempt — never a silent "keep".
-    // The non-git fixture worktree captures no checkpoint, so the apply degrades
-    // to keep with a WARN (which is why the marker survives and attempt 2
-    // succeeds); the LEDGER still reflects the author's chosen policy, exactly as
-    // the human-rework path records its chosen policy on degrade.
+  it("records the actually applied workspacePolicy (keep) when a legacy non-git rewind degrades", async () => {
+    // The flow allows ONLY rewind-to-node-checkpoint (no "keep"). Because the
+    // legacy non-git fixture captures no checkpoint, apply degrades to keep
+    // with a WARN (the marker survives and attempt 2 succeeds). Per ADR-247
+    // (AOR-03), the ledger records the actually applied policy ("keep"); see
+    // runner-graph-session-continuity.integration.test.ts for the git-checkpoint
+    // case recording "rewind-to-node-checkpoint".
     const manifest = {
       schemaVersion: 1,
       name: "g",
@@ -281,8 +280,8 @@ describe("runGraph — M38 on_mismatch rework", () => {
 
     expect(attempts).toHaveLength(2);
     expect(attempts[0].status).toBe("Reworked");
-    // The fix: the engine records the author's declared policy, NOT "keep".
-    expect(attempts[0].workspacePolicy).toBe("rewind-to-node-checkpoint");
+    // ADR-247 (AOR-03): record the actually applied policy when degraded.
+    expect(attempts[0].workspacePolicy).toBe("keep");
     expect(attempts[1].status).toBe("Succeeded");
   }, 60_000);
 });

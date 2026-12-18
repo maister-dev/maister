@@ -8,6 +8,8 @@ import type {
 
 import pino from "pino";
 
+import { isLiteralRepositoryPath } from "../../../../runtime/repository-path";
+import { OUTPUT_REPAIR_MAX_ARTIFACTS } from "./output-repair";
 import { parseWhen } from "./when-grammar";
 import { transitionNodeId, type TransitionTarget } from "./transition-target";
 
@@ -304,7 +306,10 @@ function verifyReworkReset(
 
 const TOP_LEVEL_TEMPLATE_KEY_RE = /^[A-Za-z0-9_-]+$/;
 
-function templateReadsTopLevelVar(template: string, variable: string): boolean {
+export function templateReadsTopLevelVar(
+  template: string,
+  variable: string,
+): boolean {
   let cursor = 0;
 
   while (cursor < template.length) {
@@ -324,6 +329,239 @@ function templateReadsTopLevelVar(template: string, variable: string): boolean {
   }
 
   return false;
+}
+
+/** Returns true if `template` reads `steps.<nodeId>` or `steps.<nodeId>.*`. */
+export function templateReadsStepPrefix(
+  template: string,
+  nodeId: string,
+): boolean {
+  const exact = `steps.${nodeId}`;
+  const prefix = `${exact}.`;
+  let cursor = 0;
+
+  while (cursor < template.length) {
+    const start = template.indexOf("{{", cursor);
+
+    if (start === -1) return false;
+    const close = findMustacheClose(template, start);
+
+    if (close === -1) return false;
+
+    const rawTag = template
+      .slice(start + 2, close)
+      .trim()
+      .replace(/^[#^/]+/, "")
+      .trim();
+    const expression = parseDefaultExpression(rawTag);
+    const exprPath = expression?.path ?? rawTag;
+
+    if (exprPath === exact || exprPath.startsWith(prefix)) return true;
+    cursor = close + 2;
+  }
+
+  return false;
+}
+
+function isPlanReviewProducerNode(
+  node: NodeDef,
+  nodesById: ReadonlyMap<string, NodeDef>,
+): boolean {
+  for (const declared of Object.values(node.transitions ?? {})) {
+    const targetId = transitionNodeId(declared);
+
+    if (!targetId) continue;
+    const target = nodesById.get(targetId);
+
+    if (
+      target?.type === "human" &&
+      (target.settings as { plan_review?: unknown } | undefined)
+        ?.plan_review !== undefined
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/** ADR-247 compile- and load-time validation for output repair, produces paths, and fresh-attempt isolation. */
+export function verifyOutputRepairAndFreshAttempt(
+  node: NodeDef,
+  nodesById: ReadonlyMap<string, NodeDef>,
+  defaultsOutputRepair: NonNullable<FlowYamlV1["defaults"]>["output_repair"],
+  workspaceMode: NonNullable<FlowYamlV1["execution"]>["workspace"] | undefined,
+  flowName?: string,
+): void {
+  const fail = (ruleCode: string, message: string): never => {
+    log.warn({ flowName, nodeId: node.id, ruleCode }, message);
+    throw new MaisterError("CONFIG", message, { details: { ruleCode } });
+  };
+
+  const isAiNode = RUNNER_BEARING_NODE_TYPES.has(node.type);
+
+  if (node.output?.repair !== undefined && !isAiNode) {
+    fail(
+      "repair_non_ai_node",
+      `node "${node.id}" (type ${node.type}) declares output.repair, which is only supported on ai_coding, judge, or orchestrator nodes`,
+    );
+  }
+
+  if (node.output?.changes?.required === true) {
+    if (!isAiNode) {
+      fail(
+        "changes_non_ai_node",
+        `node "${node.id}" (type ${node.type}) declares output.changes.required, which is only supported on ai_coding, judge, or orchestrator nodes`,
+      );
+    }
+    if (workspaceMode === "none") {
+      fail(
+        "changes_workspace_none",
+        `node "${node.id}" declares output.changes.required on a flow with execution.workspace "none"`,
+      );
+    }
+  }
+
+  const seenPaths = new Set<string>();
+  let aiDeclaredFileCount = 0;
+
+  for (const item of node.output?.produces ?? []) {
+    if (item.required_sections !== undefined) {
+      if (!item.path?.trim()) {
+        fail(
+          "required_sections_without_path",
+          `node "${node.id}" produces "${item.id}" declares required_sections without a file path`,
+        );
+      }
+      if (item.visual_evidence !== undefined) {
+        fail(
+          "required_sections_visual_evidence",
+          `node "${node.id}" produces "${item.id}" cannot declare required_sections together with visual_evidence`,
+        );
+      }
+    }
+
+    if (item.root !== undefined) {
+      if (isAiNode && item.root === "attempt") {
+        fail(
+          "ai_produces_root_attempt",
+          `node "${node.id}" produces "${item.id}" cannot set root "attempt" on an AI node (use "workspace")`,
+        );
+      }
+      if (
+        (node.type === "cli" || node.type === "check") &&
+        item.root === "workspace"
+      ) {
+        fail(
+          "cli_produces_root_workspace",
+          `node "${node.id}" produces "${item.id}" cannot set root "workspace" on a ${node.type} node (use "attempt")`,
+        );
+      }
+    }
+
+    if (item.path !== undefined) {
+      const normalized = item.path.replace(/\\/g, "/").replace(/\/+$/, "");
+      const foldKey = normalized.toLowerCase();
+
+      if (seenPaths.has(foldKey)) {
+        fail(
+          "duplicate_produces_path",
+          `node "${node.id}" declares duplicate produces path "${item.path}" (compared case-insensitively)`,
+        );
+      }
+      seenPaths.add(foldKey);
+
+      if (isAiNode) {
+        if (!isLiteralRepositoryPath(item.path)) {
+          fail(
+            "invalid_produces_path",
+            `node "${node.id}" produces "${item.id}" path "${item.path}" must be a literal relative repository path`,
+          );
+        }
+        if (workspaceMode === "none") {
+          fail(
+            "ai_produces_workspace_none",
+            `node "${node.id}" produces "${item.id}" declares a workspace file path on a flow with execution.workspace "none"`,
+          );
+        }
+        if (item.visual_evidence === undefined) {
+          aiDeclaredFileCount += 1;
+          if (aiDeclaredFileCount > OUTPUT_REPAIR_MAX_ARTIFACTS) {
+            fail(
+              "produces_count_exceeded",
+              `node "${node.id}" declares more than ${OUTPUT_REPAIR_MAX_ARTIFACTS} non-visual output.produces file paths`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  const hasVerifiableOutput =
+    node.output?.result !== undefined ||
+    (node.output?.produces?.some((p) => p.visual_evidence === undefined) ??
+      false) ||
+    node.output?.changes?.required === true ||
+    isPlanReviewProducerNode(node, nodesById) ||
+    (node.decide !== undefined && node.decide.from.startsWith("output."));
+
+  let effectiveRepair = node.output?.repair;
+
+  if (
+    effectiveRepair === undefined &&
+    isAiNode &&
+    defaultsOutputRepair?.enabled === true &&
+    hasVerifiableOutput
+  ) {
+    effectiveRepair = defaultsOutputRepair;
+    log.debug(
+      { flowName, nodeId: node.id, maxTurns: defaultsOutputRepair.max_turns },
+      "[output-repair] inherited defaults.output_repair",
+    );
+  }
+
+  if (effectiveRepair?.enabled === true) {
+    if (node.output?.result?.on_mismatch === "retry") {
+      fail(
+        "repair_conflicts_on_mismatch_retry",
+        `node "${node.id}" enables output.repair (or inherits defaults.output_repair) while output.result.on_mismatch is "retry" — set output.repair: { enabled: false } to keep legacy on_mismatch retry`,
+      );
+    }
+    if (!hasVerifiableOutput) {
+      fail(
+        "repair_no_verifiable_output",
+        `node "${node.id}" enables output.repair but declares no verifiable output contract`,
+      );
+    }
+    if (effectiveRepair.on_exhaustion === "on_mismatch") {
+      const onMismatch = node.output?.result?.on_mismatch;
+      const target =
+        onMismatch && onMismatch !== "retry"
+          ? transitionNodeId((node.transitions ?? {})[onMismatch])
+          : null;
+
+      if (!target || target === node.id) {
+        fail(
+          "repair_exhaustion_invalid_on_mismatch",
+          `node "${node.id}" output.repair.on_exhaustion "on_mismatch" requires output.result.on_mismatch to name a declared non-self transition`,
+        );
+      }
+    }
+  }
+
+  if (node.rework?.workspacePolicies.includes("fresh-attempt")) {
+    for (const targetId of node.rework.allowedTargets) {
+      const target = nodesById.get(targetId);
+      const template = target ? rendererTemplate(target) : null;
+
+      if (template && templateReadsStepPrefix(template.value, targetId)) {
+        fail(
+          "fresh_attempt_self_step_ref",
+          `node "${targetId}" is a fresh-attempt rework target of "${node.id}" and must not reference "{{ steps.${targetId}.* }}" in ${template.field} because fresh-attempt filters prior attempts of "${targetId}"`,
+        );
+      }
+    }
+  }
 }
 
 function rendererTemplate(
@@ -415,6 +653,9 @@ function compileGraph(
   flowVerdictCalibration: FlowYamlV1["verdict_calibration"],
   manifestSessions: FlowYamlV1["sessions"],
   manifestReentry: string | undefined,
+  defaultsOutputRepair?: NonNullable<FlowYamlV1["defaults"]>["output_repair"],
+  workspaceMode?: NonNullable<FlowYamlV1["execution"]>["workspace"],
+  flowName?: string,
 ): FlowGraph {
   const order = graphNodes.map((n) => n.id);
   const nodes = new Map<string, CompiledNode>();
@@ -475,6 +716,13 @@ function compileGraph(
     verifyDecideAndOnMismatch(node);
     verifyReworkReset(node, nodesById);
     verifyHumanReviewFeedbackConsumers(node, nodesById);
+    verifyOutputRepairAndFreshAttempt(
+      node,
+      nodesById,
+      defaultsOutputRepair,
+      workspaceMode,
+      flowName,
+    );
 
     const rawGates = node.pre_finish?.gates ?? [];
     const gates: GateDef[] = rawGates.map((g) => {
@@ -590,6 +838,9 @@ export function compileManifest(manifest: FlowYamlV1): FlowGraph {
     manifest.verdict_calibration,
     manifest.sessions,
     manifest.reentry,
+    manifest.defaults?.output_repair,
+    manifest.execution?.workspace,
+    manifest.name,
   );
 }
 

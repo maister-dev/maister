@@ -340,7 +340,12 @@ export type StructuredOutputOutcome =
       value?: Record<string, unknown>;
       valueBytes?: number;
     }
-  | { ok: false; reason: string };
+  | {
+      ok: false;
+      reason: string;
+      nonCorrectable?: true;
+      reasonCode?: "schema_unresolvable" | "cli_output_path_escape";
+    };
 
 // The post-action validate seam (spec §Transport & validation, D-B2/D-B4).
 // Runs after the node action succeeded and BEFORE pre_finish gates. No-op for
@@ -387,7 +392,10 @@ export async function validateNodeStructuredOutput(
         attempt: args.attempt,
       });
     } catch (err) {
-      return failAttempt(args, (err as Error).message);
+      return failAttempt(args, (err as Error).message, undefined, {
+        nonCorrectable: true,
+        reasonCode: "cli_output_path_escape",
+      });
     }
 
     payload =
@@ -439,6 +447,8 @@ export async function validateNodeStructuredOutput(
       return failAttempt(
         args,
         `output.result schema unresolvable: ${(err as Error).message}`,
+        undefined,
+        { nonCorrectable: true, reasonCode: "schema_unresolvable" },
       );
     }
   }
@@ -531,6 +541,10 @@ async function failAttempt(
   args: ValidateNodeStructuredOutputArgs,
   reason: string,
   contract?: NodeAttemptOutputContract,
+  meta?: {
+    nonCorrectable?: true;
+    reasonCode?: "schema_unresolvable" | "cli_output_path_escape";
+  },
 ): Promise<StructuredOutputOutcome> {
   const base = args.result.stdout;
   const stdout = `${base}${base.length > 0 && !base.endsWith("\n") ? "\n" : ""}[structured output] ${reason}`;
@@ -547,5 +561,5 @@ async function failAttempt(
     args.db,
   );
 
-  return { ok: false, reason };
+  return { ok: false, reason, ...meta };
 }

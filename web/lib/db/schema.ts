@@ -138,6 +138,10 @@ import type { SessionCreateIntent } from "@/lib/execution-host/create-intent";
 import type { FlowActionCompletion } from "@/lib/flows/graph/action-completion";
 import type { FlowFinishContinuation } from "@/lib/flows/graph/finish-continuation";
 import type { FlowActionResume } from "@/lib/flows/graph/action-resume";
+import type {
+  NodeAttemptOutputRepair,
+  NodeAttemptOutputRepairSnapshot,
+} from "@/lib/flows/graph/output-repair";
 import type { LibrarianSubject } from "@/lib/librarian/types";
 import type {
   AgentTriggerAttemptOutcome,
@@ -9099,6 +9103,17 @@ export const nodeAttempts = pgTable(
     outputContract: jsonb(
       "output_contract",
     ).$type<NodeAttemptOutputContract | null>(),
+    // ADR-247 (migration 0526): compact, public-safe bounded metadata for
+    // same-attempt AI output repair (<= 65,536 bytes; no raw prompt text).
+    outputRepair: jsonb(
+      "output_repair",
+    ).$type<NodeAttemptOutputRepair | null>(),
+    // ADR-247 (migration 0526): private ephemeral working state for output
+    // repair (baseline hashes, retained structured output, current pending
+    // prompt/verification). Never projected into client DTOs.
+    outputRepairSnapshot: jsonb(
+      "output_repair_snapshot",
+    ).$type<NodeAttemptOutputRepairSnapshot | null>(),
     // ADR-166 (migration 0130): the assignment epoch this attempt ran under —
     // stamped at attempt start, immutable.
     executionAssignmentId: text("execution_assignment_id").references(
@@ -9135,11 +9150,19 @@ export const nodeAttempts = pgTable(
     ),
     actionResumeCheck: check(
       "node_attempts_action_resume_check",
-      sql`${t.actionResume} IS NULL OR (jsonb_typeof(${t.actionResume}) = 'object' AND ${t.actionResume}->'version' = '1'::jsonb AND ((${t.actionResume}->>'kind' = 'clarification' AND jsonb_typeof(${t.actionResume}->'questionId')='string' AND jsonb_typeof(${t.actionResume}->'sourceIncarnationId')='string' AND (${t.actionResume}->'answer'='null'::jsonb OR (jsonb_typeof(${t.actionResume}->'answer')='object' AND jsonb_typeof(${t.actionResume}->'answer'->'inputRevision')='number' AND ${t.actionResume}->'answer'->>'inputSha256' ~ '^[a-f0-9]{64}$' AND ${t.actionResume}->'answer'->>'receiptSha256' ~ '^[a-f0-9]{64}$' AND jsonb_typeof(${t.actionResume}->'answer'->'checkpointCommandId')='string'))) OR (${t.actionResume}->>'kind' = 'node_question' AND jsonb_typeof(${t.actionResume}->'questionId')='string' AND jsonb_typeof(${t.actionResume}->'checkpointCommandId')='string' AND jsonb_typeof(${t.actionResume}->'sourceIncarnationId')='string') OR (${t.actionResume}->>'kind' = 'interrupt' AND ${t.actionResume}->>'cause' IN ('operator', 'host_pressure')) OR (${t.actionResume}->>'kind' = 'orchestrator' AND (NOT (${t.actionResume} ? 'permissionResult') OR (jsonb_typeof(${t.actionResume}->'permissionResult') = 'object' AND ${t.actionResume}->'permissionResult'->'version' = '1'::jsonb AND ${t.actionResume}->'permissionResult'->>'kind' = 'permission_result' AND ${t.actionPromptOrdinal} > 0 AND ${t.actionResume}->'permissionResult'->'promptOrdinal' = to_jsonb(${t.actionPromptOrdinal} - 1) AND ${t.actionResume}->'permissionResult'->>'sourceCommandId' = ${t.actionResume}->>'sourceCommandId' AND ${t.actionResume}->'permissionResult'->>'sourceAssignmentId' = ${t.actionResume}->>'sourceAssignmentId' AND ${t.actionResume}->'permissionResult'->>'resumeSessionId' = ${t.actionResume}->>'resumeSessionId' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'assignmentId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'hitlRequestId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'sourceRequestId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'optionId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'inputCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'checkpointCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'sourceIncarnationId') = 'string'))) OR ((${t.actionResume}->>'kind' = 'permission' OR (${t.actionResume}->>'kind' = 'permission_continue' AND ${t.actionPromptOrdinal} > 0 AND jsonb_typeof(${t.actionResume}->'checkpointCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'inputCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'sourceIncarnationId') = 'string') OR (${t.actionResume}->>'kind' = 'permission_result' AND ${t.actionCompletion}->>'commandId' = ${t.actionResume}->>'sourceCommandId' AND jsonb_typeof(${t.actionResume}->'checkpointCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'inputCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'sourceIncarnationId') = 'string')) AND jsonb_typeof(${t.actionResume}->'hitlRequestId') = 'string' AND jsonb_typeof(${t.actionResume}->'sourceRequestId') = 'string' AND jsonb_typeof(${t.actionResume}->'optionId') = 'string')) AND jsonb_typeof(${t.actionResume}->'sourceCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'sourceAssignmentId') = 'string' AND ${t.actionResume}->>'assignmentId' = ${t.executionAssignmentId} AND ${t.actionResume}->'promptOrdinal' = to_jsonb(${t.actionPromptOrdinal}) AND jsonb_typeof(${t.actionResume}->'resumeSessionId') = 'string') IS TRUE`,
+      sql`${t.actionResume} IS NULL OR (jsonb_typeof(${t.actionResume}) = 'object' AND ${t.actionResume}->'version' = '1'::jsonb AND ((${t.actionResume}->>'kind' = 'clarification' AND jsonb_typeof(${t.actionResume}->'questionId')='string' AND jsonb_typeof(${t.actionResume}->'sourceIncarnationId')='string' AND (${t.actionResume}->'answer'='null'::jsonb OR (jsonb_typeof(${t.actionResume}->'answer')='object' AND jsonb_typeof(${t.actionResume}->'answer'->'inputRevision')='number' AND ${t.actionResume}->'answer'->>'inputSha256' ~ '^[a-f0-9]{64}$' AND ${t.actionResume}->'answer'->>'receiptSha256' ~ '^[a-f0-9]{64}$' AND jsonb_typeof(${t.actionResume}->'answer'->'checkpointCommandId')='string'))) OR (${t.actionResume}->>'kind' = 'node_question' AND jsonb_typeof(${t.actionResume}->'questionId')='string' AND jsonb_typeof(${t.actionResume}->'checkpointCommandId')='string' AND jsonb_typeof(${t.actionResume}->'sourceIncarnationId')='string') OR (${t.actionResume}->>'kind' = 'interrupt' AND ${t.actionResume}->>'cause' IN ('operator', 'host_pressure')) OR (${t.actionResume}->>'kind' = 'orchestrator' AND (NOT (${t.actionResume} ? 'permissionResult') OR (jsonb_typeof(${t.actionResume}->'permissionResult') = 'object' AND ${t.actionResume}->'permissionResult'->'version' = '1'::jsonb AND ${t.actionResume}->'permissionResult'->>'kind' = 'permission_result' AND ${t.actionPromptOrdinal} > 0 AND ${t.actionResume}->'permissionResult'->'promptOrdinal' = to_jsonb(${t.actionPromptOrdinal} - 1) AND ${t.actionResume}->'permissionResult'->>'sourceCommandId' = ${t.actionResume}->>'sourceCommandId' AND ${t.actionResume}->'permissionResult'->>'sourceAssignmentId' = ${t.actionResume}->>'sourceAssignmentId' AND ${t.actionResume}->'permissionResult'->>'resumeSessionId' = ${t.actionResume}->>'resumeSessionId' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'assignmentId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'hitlRequestId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'sourceRequestId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'optionId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'inputCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'checkpointCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'permissionResult'->'sourceIncarnationId') = 'string'))) OR ((${t.actionResume}->>'kind' = 'permission' OR (${t.actionResume}->>'kind' = 'permission_continue' AND ${t.actionPromptOrdinal} > 0 AND jsonb_typeof(${t.actionResume}->'checkpointCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'inputCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'sourceIncarnationId') = 'string') OR (${t.actionResume}->>'kind' = 'permission_result' AND ${t.actionCompletion}->>'commandId' = ${t.actionResume}->>'sourceCommandId' AND jsonb_typeof(${t.actionResume}->'checkpointCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'inputCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'sourceIncarnationId') = 'string')) AND jsonb_typeof(${t.actionResume}->'hitlRequestId') = 'string' AND jsonb_typeof(${t.actionResume}->'sourceRequestId') = 'string' AND jsonb_typeof(${t.actionResume}->'optionId') = 'string') OR (${t.actionResume}->>'kind' = 'output_repair' AND ${t.actionPromptOrdinal} > 0 AND jsonb_typeof(${t.actionResume}->'round') = 'number' AND (${t.actionResume}->>'round') ~ '^[1-5]$' AND jsonb_typeof(${t.actionResume}->'sourceIncarnationId') = 'string' AND length(${t.actionResume}->>'sourceIncarnationId') BETWEEN 1 AND 128 AND ${t.actionResume}->>'promptSha256' ~ '^[a-f0-9]{64}$' AND ${t.actionResume}->>'onSessionUnavailable' IN ('fail', 'new_session') AND ${t.actionResume}->>'workspacePreserved' = 'true' AND ${t.actionResume}->>'dispatchMode' IN ('live_reuse', 'session_resume', 'fresh_fallback') AND (NOT (${t.actionResume} ? 'fallbackPromptSha256') OR ${t.actionResume}->>'fallbackPromptSha256' ~ '^[a-f0-9]{64}$') AND (${t.actionResume}->>'dispatchMode' <> 'fresh_fallback' OR (${t.actionResume}->>'onSessionUnavailable' = 'new_session' AND ${t.actionResume}->>'fallbackPromptSha256' ~ '^[a-f0-9]{64}$')))) AND jsonb_typeof(${t.actionResume}->'sourceCommandId') = 'string' AND jsonb_typeof(${t.actionResume}->'sourceAssignmentId') = 'string' AND ${t.actionResume}->>'assignmentId' = ${t.executionAssignmentId} AND ${t.actionResume}->'promptOrdinal' = to_jsonb(${t.actionPromptOrdinal}) AND jsonb_typeof(${t.actionResume}->'resumeSessionId') = 'string') IS TRUE`,
     ),
     contextFailureReasonCheck: check(
       "node_attempts_context_failure_reason_check",
       sql`${t.errorReason} IS NULL OR (${t.errorCode} = 'ACP_PROTOCOL' AND ${t.errorReason} IN ('context_exhausted', 'max_output_tokens')) IS TRUE`,
+    ),
+    outputRepairCheck: check(
+      "node_attempts_output_repair_check",
+      sql`${t.outputRepair} IS NULL OR (jsonb_typeof(${t.outputRepair}) = 'object' AND ${t.outputRepair}->'schemaVersion' = '1'::jsonb AND ${t.outputRepair}->>'status' IN ('pending','running','repaired','exhausted','session_unavailable','non_recoverable','cancelled') AND jsonb_typeof(${t.outputRepair}->'maxTurns') = 'number' AND (${t.outputRepair}->>'maxTurns') ~ '^[0-5]$' AND jsonb_typeof(${t.outputRepair}->'usedTurns') = 'number' AND (${t.outputRepair}->>'usedTurns') ~ '^[0-5]$' AND (${t.outputRepair}->>'usedTurns')::int <= (${t.outputRepair}->>'maxTurns')::int AND jsonb_typeof(${t.outputRepair}->'originalFailure') = 'object' AND jsonb_typeof(${t.outputRepair}->'rounds') = 'array' AND jsonb_array_length(${t.outputRepair}->'rounds') = (${t.outputRepair}->>'usedTurns')::int AND pg_column_size(${t.outputRepair}) <= 65536) IS TRUE`,
+    ),
+    outputRepairSnapshotCheck: check(
+      "node_attempts_output_repair_snapshot_check",
+      sql`${t.outputRepairSnapshot} IS NULL OR (jsonb_typeof(${t.outputRepairSnapshot}) = 'object' AND ${t.outputRepairSnapshot}->'schemaVersion' = '1'::jsonb AND (${t.outputRepairSnapshot} - ARRAY['schemaVersion','validStructuredOutput','workspaceFileBaseline','pendingPrompt','pendingVerification']) = '{}'::jsonb) IS TRUE`,
     ),
     idxRun: index("node_attempts_run_idx").on(t.runId),
     idxAssignment: index("node_attempts_assignment_idx").on(
@@ -10625,6 +10648,11 @@ export const hitlRequests = pgTable(
     // a graph human_review HITL, validated against schema's allow-list.
     decision: text("decision"),
     workspacePolicy: text("workspace_policy"),
+    // ADR-247 (migration 0526): optional operator-chosen session policy on a
+    // human Gate rework response; NULL preserves prior/manifest resolution.
+    sessionPolicy: text("session_policy", {
+      enum: ["resume", "new_session"],
+    }),
     reworkTarget: text("rework_target"),
     // M30 (ADR-082): run-branch tip SHA stamped when this review-gate visit
     // opens — the base for the `since-last-review` diff scope. Nullable for
@@ -10676,6 +10704,10 @@ export const hitlRequests = pgTable(
     additionalNoteShape: check(
       "hitl_requests_additional_note_check",
       humanAnswerNoteShape(t.additionalNote),
+    ),
+    sessionPolicyCheck: check(
+      "hitl_requests_session_policy_check",
+      sql`${t.sessionPolicy} IS NULL OR ${t.sessionPolicy} IN ('resume', 'new_session')`,
     ),
     idxRun: index("hitl_requests_run_idx").on(t.runId),
     scratchQuestionOwner: foreignKey({
