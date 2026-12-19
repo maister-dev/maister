@@ -1,6 +1,6 @@
 # AI output repair
 
-**Status:** Designed ([ADR-247](../decisions/adr-247.md)). The [traceability matrix](ai-output-repair-traceability.md) maps every requirement and edge case to its enforcing tasks and primary tests.
+**Status:** Implemented ([ADR-247](../decisions/adr-247.md); live ACP / multi-host `QL-*` qualification tracked separately in the matrix). The [traceability matrix](ai-output-repair-traceability.md) maps every requirement and edge case to its enforcing tasks and primary tests.
 
 ## Purpose
 

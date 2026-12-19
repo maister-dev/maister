@@ -4724,11 +4724,10 @@ paths:
           minLength: 1
           maxLength: 256
     post:
-      x-status: designed
       operationId: verifyWorkspaceOutputs
       summary: Verify and optionally seal declared AI node workspace outputs (ADR-247)
       description: |
-        (Designed — ADR-247) Fenced, receipt-backed verification of 1..13 declared
+        (Implemented — ADR-247) Fenced, receipt-backed verification of 1..13 declared
         workspace output files using the native confined reader and `file_roots`
         witness. `mode: "baseline"` runs before turn 0 and hashes existing files
         without buffering bytes; `mode: "verify"` checks SHA-256 freshness against
@@ -6408,12 +6407,11 @@ components:
             finalizes the run — otherwise it lingers `live`/`Running` and leaks
             a concurrency slot.
         sealMode:
-          x-status: designed
           type: string
           enum: [fail_fast, report_all]
           default: fail_fast
           description: |
-            (Designed — ADR-247) Controls post-turn sealing of predeclared
+            (Implemented — ADR-247) Controls post-turn sealing of predeclared
             `outputObjects`. `fail_fast` (default) preserves existing behavior.
             `report_all` records per-object outcomes in `runtimeObjectOutcomes`
             without aborting on the first missing file and invokes
@@ -6734,18 +6732,16 @@ components:
           items:
             $ref: "#/components/schemas/RuntimeObjectMetadata"
         runtimeObjectOutcomes:
-          x-status: designed
           type: array
           maxItems: 32
           description: |
-            (Designed — ADR-247) Present when the session was created with
+            (Implemented — ADR-247) Present when the session was created with
             `sealMode: "report_all"`. Reports per-object sealing outcomes without
             private paths or content; `runtimeObjects` stays populated for
             backward compatibility.
           items:
             $ref: "#/components/schemas/RuntimeObjectSealOutcome"
     RuntimeObjectSealOutcome:
-      x-status: designed
       type: object
       additionalProperties: false
       required: [objectId, status]
@@ -6759,7 +6755,6 @@ components:
           $ref: "#/components/schemas/RuntimeObjectMetadata"
         reason: { type: string, minLength: 1, maxLength: 128 }
     VerifyWorkspaceOutputsRequest:
-      x-status: designed
       type: object
       additionalProperties: false
       required: [commandId, runId, assignmentId, assignmentEpoch, storeId, payload]
@@ -6809,7 +6804,6 @@ components:
                       objectId: { type: string, format: uuid }
                       sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
     WorkspaceOutputVerificationEntry:
-      x-status: designed
       type: object
       additionalProperties: false
       required: [id, path, status]
@@ -6843,7 +6837,6 @@ components:
           items: { type: string, minLength: 1, maxLength: 160 }
         reusedCandidate: { type: boolean }
     VerifyWorkspaceOutputsResponse:
-      x-status: designed
       type: object
       additionalProperties: false
       required: [commandId, mode, workspaceGeneration, replayed, entries]
@@ -7325,6 +7318,7 @@ components:
         - request_too_large
         - stale_assignment_epoch
         - stale_workspace_generation
+        - workspace_generation_mismatch
         - workspace_preparation_pending
         - workspace_input_changed
         - read_only_process_unavailable

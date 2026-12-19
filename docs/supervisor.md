@@ -56,7 +56,11 @@ Git under ADR-023. Stage C can prepare and execute a project Run on a selected
 supervisor, serve its retained Review diff, and perform Git and disposal
 operations on that owner. Hosts serving `/v1/workspaces/{id}/sync` advertise
 `workspaceSyncResolver: 1` in an addressed `/capabilities` response when they
-support preparing and settling a conflict on the retained checkout. Placement,
+support preparing and settling a conflict on the retained checkout. Hosts
+supporting host-authoritative AI file output verification (`POST /v1/workspaces/{id}/output-verifications`,
+`verifyWorkspaceOutputs`, and `sealMode: "report_all"` revision sealing)
+advertise `workspaceOutputVerification: 1` (`session.output-verification.v1`) —
+see [AI output verification](system-analytics/ai-output-verification.md). Placement,
 retention and upgrade requirements are in [execution host analytics](system-analytics/execution-hosts.md).
 
 The architectural decision and its trade-offs live in

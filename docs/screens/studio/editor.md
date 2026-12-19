@@ -118,6 +118,10 @@ The **Routing** group in the properties panel edits the node's `decide` table
 - **`on_mismatch` control** — offered when the node declares `output.result`:
   `none` (hard `CONFIG`-fail) · `retry` (self re-run) · a transition outcome →
   target. Inline help notes `retry`/`<outcome>` requires a `rework` block.
+
+### AI output repair, declared files, and rework session controls (Implemented — ADR-247)
+
+When `compat.engine_min >= "3.18.0"`, the flow metadata panel exposes sparse `defaults.session_policy` and `defaults.output_repair` controls, and the node properties panel exposes `output.repair`, `output.changes.required`, AI `output.produces[].{id,kind,path,allow_empty,required_sections}`, node `session_policy`, `rework.session_policy`, and `rework.allow_session_override` while leaving manifests below `3.18.0` untouched on round-trip. Validation rules live in [AI output repair](../../system-analytics/ai-output-repair.md) and [Rework session selection](../../system-analytics/rework-session-selection.md).
 - **Validation** — `validateDecideDraft` surfaces issues (bad dot-path, missing
   default, duplicate default, target ∉ transitions, `on_mismatch` without `rework`)
   in `EditorValidationSummary`, mapped to the node id.

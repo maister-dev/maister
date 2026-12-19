@@ -24,7 +24,6 @@ import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import {
   isSessionPolicyLocked,
   resolveReworkSessionDefaults,
-  resolveRunnerReworkSessionPolicy,
   type ReworkEligibilityReason,
   type ReworkSessionEligibility,
   type ReworkTargetPreview,

@@ -128,4 +128,4 @@ After Stop, a late preparation handle goes to cleanup under its original owner. 
 
 ## Linked artifacts
 
-[Lease](execution-host-channel.md) · [Events](execution-event-plane.md) · [Objects](execution-runtime-objects.md) · [Assignment client](../../web/lib/execution-host/client.ts) · [Gateway](../../web/lib/execution-host/transports/wss-gateway.ts) · [Error taxonomy](../error-taxonomy.md) · [Channel](../api/execution-host-channel.openapi.yaml) · [Web](../api/web.openapi.yaml)
+[Lease](execution-host-channel.md) · [Events](execution-event-plane.md) · [Objects](execution-runtime-objects.md) · [AI output verification](ai-output-verification.md) · [Assignment client](../../web/lib/execution-host/client.ts) · [Gateway](../../web/lib/execution-host/transports/wss-gateway.ts) · [Error taxonomy](../error-taxonomy.md) · [Channel](../api/execution-host-channel.openapi.yaml) · [Web](../api/web.openapi.yaml)

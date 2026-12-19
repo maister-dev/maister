@@ -319,6 +319,7 @@ export type E2EFixtures = {
   };
   byKey: {
     m11a: E2EProjectFixture;
+    outputRepairRework: E2EProjectFixture;
     m11b: E2EProjectFixture;
     // ADR-141: Review run behind its target / Done run with a conflicted PR.
     runSync: E2EProjectFixture;

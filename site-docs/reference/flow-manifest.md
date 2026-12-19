@@ -52,16 +52,22 @@ resolved default runner and a whitespace check. Add your project's tests and
 required evidence before using a Flow for delivery. The reviewer inspects a
 failed check before requesting rework.
 
-The current engine version is **3.15.0**. Keep `compat.engine_min` at the
+The current engine version is **3.18.0**. Keep `compat.engine_min` at the
 earliest version that supports your Flow's contracts. Flows that render a
 consensus draft prompt with Run context before fan-out must declare
 `engine_min: 3.8.0`. MAIster inserts participant output into verifier and
 synthesizer prompts as plain data and leaves template-like syntax in that output
 unexpanded.
 
-Set `compat.engine_min: "3.14.0"` or higher for `publish` and `wait` nodes, and
+Set `compat.engine_min: "3.14.0"` or higher for `publish` and `wait` nodes,
 `"3.15.0"` or higher for `autonomous_completion` and classified terminal failure
-targets. See [wait for CI and complete a Flow](/guides/flow-waits-and-ci).
+targets, and `"3.18.0"` or higher for same-attempt AI output repair
+(`output.repair` and `defaults.output_repair`), explicit repository change
+expectations (`output.changes`), AI workspace file deliverables
+(`output.produces[].path` with optional `allow_empty` and `required_sections`),
+and per-rework session override permissions (`rework.allow_session_override`).
+See [wait for CI and complete a Flow](/guides/flow-waits-and-ci) and
+[Structured results and Run context](/studio/structured-results-and-context).
 
 ## Authoring rules
 

@@ -11165,15 +11165,13 @@ paths:
                   reviewSourceFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
                   reviewFeedbackFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
                   reworkTargets:
-                    x-status: designed
                     type: array
                     description: |
-                      (Designed — ADR-247) Server-derived per-target session eligibility
+                      (Implemented — ADR-247) Server-derived per-target session eligibility
                       and allowed workspace policies (no raw `acpSessionId` secrets or
                       absolute host paths; logs emit correlation IDs and digests only).
                     items: { type: object, additionalProperties: true }
                   confirmationFingerprint:
-                    x-status: designed
                     type: string
                     pattern: "^[a-f0-9]{64}$"
         "400":
@@ -25231,11 +25229,9 @@ components:
           type: boolean
           description: True when the same human answer was already committed.
         sessionPolicy:
-          x-status: designed
           type: string
           enum: [resume, new_session]
         workspacePolicy:
-          x-status: designed
           type: string
           enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
         state:

@@ -291,7 +291,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-249](#adr-249-external-operation-identity-and-recovery) | External operation identity and recovery | Implemented | 2026-12-16 |
 | [ADR-250](#adr-250-personal-notification-destinations-and-delivery-revisions) | Personal notification destinations and delivery revisions | Implemented | 2026-12-16 |
 | [ADR-251](#adr-251-remote-operational-agent-execution-supervisor-owned-integrity-and-company-host-authorization) | Remote operational agent execution, supervisor-owned integrity, and company host authorization | Partially implemented | 2026-12-19 |
-| [ADR-252](#adr-252-ai-output-repair-and-session-aware-rework) | AI output repair and session-aware rework | Designed | 2026-12-18 |
+| [ADR-252](#adr-252-ai-output-repair-and-session-aware-rework) | AI output repair and session-aware rework | Implemented | 2026-12-18 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2837,7 +2837,7 @@ Full record: [`decisions/adr-251.md`](decisions/adr-251.md)
 
 ### ADR-252: AI output repair and session-aware rework
 
-**Status:** Designed
+**Status:** Implemented
 **Date:** 2026-12-18
 
 Full record: [`decisions/adr-252.md`](decisions/adr-252.md)

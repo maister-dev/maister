@@ -1,6 +1,6 @@
 # AI output repair traceability
 
-**Designed.** Bidirectional coverage matrix for [ADR-247](../decisions/adr-247.md) covering [AI output repair](ai-output-repair.md) (`AOR-01..11`, `EDGE-AOR-01..06`), [AI output verification](ai-output-verification.md) (`AOV-01..09`, `EDGE-AOV-01..06`), and [Rework session selection](rework-session-selection.md) (`RWS-01..09`, `EDGE-RWS-01..06`). A `Planned` row names the primary test its owning phase implements. Promotion to `Implemented` requires every cited test ID to appear in a real `describe`/`it`/`test` title (verified by `pnpm validate:ai-output-repair-coverage`) and pass at its declared boundary. See the [journey ledger](../../.ai-factory/plans/ai_output_repair_plan.md#journey-ledger).
+**Implemented locally (44/47 requirements `Implemented`; 3/47 `Planned` awaiting live/external `QL-*` qualification in [`.ai-factory/qa/ai-output-repair-qualification.md`](../../.ai-factory/qa/ai-output-repair-qualification.md)).** Bidirectional coverage matrix for [ADR-247](../decisions/adr-247.md) covering [AI output repair](ai-output-repair.md) (`AOR-01..11`, `EDGE-AOR-01..06`), [AI output verification](ai-output-verification.md) (`AOV-01..09`, `EDGE-AOV-01..06`), and [Rework session selection](rework-session-selection.md) (`RWS-01..09`, `EDGE-RWS-01..06`). A `Planned` row names the primary test its owning phase implements. Promotion to `Implemented` requires every cited test ID to appear in a real `describe`/`it`/`test` title (verified by `pnpm validate:ai-output-repair-coverage`) and pass at its declared boundary. See the [journey ledger](../../.ai-factory/plans/ai_output_repair_plan.md#journey-ledger).
 
 | ID | Contract and journeys | Enforcing tasks | Primary tests | Status |
 | --- | --- | --- | --- | --- |
@@ -41,10 +41,10 @@
 | RWS-03 | [sessionPolicy Across Web/Ext/MCP/Librarian](rework-session-selection.md#expectations) · J07 (S18) | T23 | IT-RWS-03 | Implemented |
 | RWS-04 | [Full Rework fresh-attempt & Context Isolation](rework-session-selection.md#expectations) · J07 (S19) | T23 | IT-RWS-04 | Implemented |
 | RWS-05 | [Rewind Session Defaults & 3.18.0 Compat](rework-session-selection.md#expectations) · J07 (S19) | T22, T23 | IT-RWS-05 | Implemented |
-| RWS-06 | [Human Gate Pickers & Confirmation Dialog](rework-session-selection.md#expectations) · J07 J10 (S18, S19) | T24, T27 | UT-RWS-06, E2E-RWS-06 | Planned |
+| RWS-06 | [Human Gate Pickers & Confirmation Dialog](rework-session-selection.md#expectations) · J07 J10 (S18, S19) | T24, T27 | UT-RWS-06, E2E-RWS-06 | Implemented |
 | RWS-07 | [Run UI Repair Visibility & Zero Polling](rework-session-selection.md#expectations) · J10 | T25 | UT-RWS-07 | Implemented |
 | RWS-08 | [Flow Studio Sparse YAML, EN/RU & a11y](rework-session-selection.md#expectations) · J10 | T26 | UT-RWS-08 | Implemented |
-| RWS-09 | [49-Flow Plugin Backward Compatibility](rework-session-selection.md#expectations) · J06 (S16) | T05, T23, T27 | IT-RWS-09 | Planned |
+| RWS-09 | [49-Flow Plugin Backward Compatibility](rework-session-selection.md#expectations) · J06 (S16) | T05, T23, T27 | IT-RWS-09 | Implemented |
 | EDGE-RWS-01 | [Edge cases](rework-session-selection.md#edge-cases) · J07 (S20) | T22, T23 | IT-EDGE-RWS-01 | Implemented |
 | EDGE-RWS-02 | [Edge cases](rework-session-selection.md#edge-cases) · J07 (S21, S22) | T22, T23 | IT-EDGE-RWS-02 | Implemented |
 | EDGE-RWS-03 | [Edge cases](rework-session-selection.md#edge-cases) · J07 (S19) | T22, T23 | IT-EDGE-RWS-03 | Implemented |

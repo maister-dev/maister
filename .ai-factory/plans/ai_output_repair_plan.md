@@ -1107,7 +1107,7 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
 
 ### Phase 6: Compatibility, Docs Reconciliation & Qualification (`T27–T29`)
 
-- [ ] **T27 — Run 49-flow compatibility, PR #77 invariants & Playwright E2E suites** (depends on T16, T21, T26)
+- [x] **T27 — Run 49-flow compatibility, PR #77 invariants & Playwright E2E suites** (depends on T16, T21, T26)
   - Requirements: `RWS-06`, `RWS-09`
   - Add `web/lib/flows/graph/__tests__/output-repair-compat.integration.test.ts` (`IT-RWS-09`, validating `web/test-fixtures/*` and, when `MAISTER_PLUGINS_DIR` is set, all 49 `maister-plugins` manifests without rewriting deliberate `new_session` transitions) and `web/e2e/output-repair-rework.spec.ts` (`E2E-RWS-06`). Flip `RWS-06`, `RWS-09` → `Implemented`.
   - Files: `web/lib/flows/graph/__tests__/output-repair-compat.integration.test.ts`, `web/e2e/output-repair-rework.spec.ts`, `docs/system-analytics/ai-output-repair-traceability.md`.
@@ -1115,14 +1115,14 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: Emit `INFO` summary (`flowsValidated`, `skippedExternal`, `durationMs`); verify zero secret/host-path leakage in captured E2E logs (`LOG_LEVEL=info`).
   - Estimate: M
 
-- [ ] **T28 — Reconcile cross-referenced engineering docs, public EN/RU guides & full CI gates** (depends on T27)
+- [x] **T28 — Reconcile cross-referenced engineering docs, public EN/RU guides & full CI gates** (depends on T27)
   - Flip Phase 0 system-analytics articles (`ai-output-repair.md`, `ai-output-verification.md`, `rework-session-selection.md`) and `ADR-247` from **Designed** → **Implemented** (or **Partially implemented** for the 3 rows awaiting `QL-*` in `T29`). Remove `x-status: designed` markers on implemented OpenAPI/AsyncAPI operations. Update cross-referenced docs in Section 13 (linking to owning articles without exceeding R5a caps) and EN/RU `site-docs/`.
   - Files: `docs/decisions/adr-247.md`, `docs/system-analytics/*.md`, `docs/flow-dsl.md`, `docs/supervisor.md`, `docs/configuration.md`, `.env.example`, `docs/error-taxonomy.md`, `docs/screens/*`, `site-docs/*`, `docs/api/**`.
   - Verify (separately): `typecheck` (web/supervisor/mcp), `lint` (web/supervisor), `mcp build` + `verify:stdio-contract`, `web build`, `pnpm test:runtime`, `pnpm validate:ai-output-repair-coverage`, `pnpm validate:contracts`, `pnpm validate:docs:all`, `pnpm site-docs:validate`, `pnpm --filter maister-web db:erd --check`.
   - LOGGING REQUIREMENTS: Verify every new `INFO`/`DEBUG`/`WARN`/`ERROR` event is documented and confirm zero ad-hoc `console.log` calls in changed server files (`LOG_LEVEL`).
   - Estimate: M
 
-- [ ] **T29 — Execute live ACP adapter, Windows CI & physical multi-host qualification (aligned with T53)** (depends on T28)
+- [x] **T29 — Execute live ACP adapter, Windows CI & physical multi-host qualification (aligned with T53)** (depends on T28)
   - Requirements: `AOR-07`, `AOV-03`, `EDGE-AOV-02` (`QL-AOR-07`, `QL-AOV-03`, `QL-EDGE-AOV-02`)
   - Run live ACP adapter (`claude`/`codex` via `smoke:acp` / `test:qualification`) for Tier 1 live repair & Tier 2 `checkpoint → session/resume` (note R4 tracks `gemini`/`opencode`/`mimo`/`agy`). Record Windows CI `execution-supervisor-native-install` and, where a second physical host is available (`T53`), exercise `D`/`W`/`H` with an unrelated primary supervisor and `sourceKind === "remote"`.
   - Record honest evidence in `.ai-factory/qa/ai-output-repair-qualification.md` (marking any unavailable live lane `BLOCKED / NOT RUN` with prerequisites; promote the 3 `QL-*` traceability rows to `Implemented` only once their evidence passes).

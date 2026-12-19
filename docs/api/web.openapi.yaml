@@ -10830,11 +10830,10 @@ paths:
           description: Node id belonging to this run's compiled flow graph.
           schema: { type: string }
         - name: attemptId
-          x-status: designed
           in: query
           required: false
           description: |
-            (Designed — ADR-247) Specific `node_attempts.id` validated to belong
+            (Implemented — ADR-247) Specific `node_attempts.id` validated to belong
             to `runId` (for viewing corrective-turn transcripts of a chosen attempt).
             Logs emit correlation IDs only, governed by `LOG_LEVEL`.
           schema: { type: string, minLength: 1, maxLength: 192 }
@@ -49911,7 +49910,6 @@ components:
               type: string
               enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
             sessionPolicy:
-              x-status: designed
               type: string
               enum: [resume, new_session]
       description: |
@@ -49923,20 +49921,18 @@ components:
       additionalProperties: false
       properties:
         reworkTargets:
-          x-status: designed
           type: array
           description: |
-            (Designed — ADR-247) Server-derived per-target session eligibility and
+            (Implemented — ADR-247) Server-derived per-target session eligibility and
             allowed workspace policies. Never exposes raw `acpSessionId` secrets or
             absolute host paths. Logs emit correlation IDs and digests only.
           items:
             $ref: "#/components/schemas/ReworkTargetPreview"
         confirmationFingerprint:
-          x-status: designed
           type: string
           pattern: "^[a-f0-9]{64}$"
           description: |
-            (Designed — ADR-247) SHA-256 confirmation fingerprint binding
+            (Implemented — ADR-247) SHA-256 confirmation fingerprint binding
             `getWorkspaceReviewFingerprint`, `verifiedAttemptCheckpoint` (on
             `host_owned`), `targetNodeId`, `workspacePolicy`, `sessionPolicy`, and
             `eligibility.reason`.
@@ -49973,7 +49969,6 @@ components:
             gateChatMessageCount: { type: integer, minimum: 0 }
             payload: { type: string }
     ReworkTargetPreview:
-      x-status: designed
       type: object
       additionalProperties: false
       required:
@@ -50028,11 +50023,10 @@ components:
             sourceSessionName: { type: string, minLength: 1, maxLength: 128 }
         hasVerifiedCheckpoint: { type: boolean }
     NodeAttemptOutputRepairPublic:
-      x-status: designed
       type: object
       additionalProperties: false
       description: |
-        (Designed — ADR-247) Public-safe projection of `node_attempts.output_repair`
+        (Implemented — ADR-247) Public-safe projection of `node_attempts.output_repair`
         returned by `getRunTimeline`. Strictly omits `outputRepairSnapshot` and raw
         prompt bodies.
       required: [schemaVersion, status, maxTurns, usedTurns, originalFailure, rounds]
@@ -50209,18 +50203,16 @@ components:
             `rewind-to-node-checkpoint`, `fresh-attempt`; pre-M30 only `keep` ran.
           enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
         sessionPolicy:
-          x-status: designed
           type: string
           enum: [resume, new_session]
           description: |
-            (Designed — ADR-247) Optional per-rework session selection persisted
+            (Implemented — ADR-247) Optional per-rework session selection persisted
             to `hitl_requests.session_policy` and revalidated at execution time.
         confirmationFingerprint:
-          x-status: designed
           type: string
           pattern: "^[a-f0-9]{64}$"
           description: |
-            (Designed — ADR-247) Confirmation fingerprint from
+            (Implemented — ADR-247) Confirmation fingerprint from
             `POST .../review-feedback-preview`; required when
             `workspacePolicy !== "keep"` on review rework (checked after
             same-payload idempotency).

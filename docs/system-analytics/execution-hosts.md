@@ -1592,7 +1592,8 @@ See [the governing contract](waits.md).
 - Decision: [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces);
   amended topology: [ADR-023](../decisions.md#adr-023-run-web--supervisor-on-the-host-containerize-only-postgres);
   anonymized private-scratch Active Slots & stop (Implemented): [ADR-238](../decisions/adr-238.md);
-  file capabilities, multi-window uploads, and Scratch input delivery (Implemented): [ADR-245](../decisions/adr-245.md) and [`scratch-input-delivery.md`](scratch-input-delivery.md).
+  file capabilities, multi-window uploads, and Scratch input delivery (Implemented): [ADR-245](../decisions/adr-245.md) and [`scratch-input-delivery.md`](scratch-input-delivery.md);
+  host-authoritative AI workspace output verification (`verifyWorkspaceOutputs` / `session.output-verification.v1`, Implemented): [ADR-247](../decisions/adr-247.md) and [`ai-output-verification.md`](ai-output-verification.md).
 - ERD: [`../db/execution-hosts-domain.md`](../db/execution-hosts-domain.md);
   column reference: [`../database-schema.md`](../database-schema.md#execution-host-tables-implemented--adr-166-migration-0130).
 - Wire: [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml)
