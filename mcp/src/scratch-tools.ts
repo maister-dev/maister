@@ -13,7 +13,11 @@ const expectedRevision=z.int().positive();
 const control={...address,expectedRevision,attemptId:id,operationKey};
 const destructive=z.strictObject({...control,confirm:z.literal(true)});
 const selection={...address,expectedRevision,taskId:id,mode:z.enum(["copy","link"]),selectionIds:z.array(id).max(100)};
+const inputIds=z.array(id).max(10).refine(ids=>new Set(ids).size===ids.length).optional();
+const sha256=z.string().regex(/^[0-9a-f]{64}$/);
 const schemas={
+ scratch_input_reserve:z.strictObject({...project,name:z.string().min(1).max(512),size:z.int().min(0),sha256,mediaType:z.string().min(1).max(512),runId:id.optional(),operationKey}),
+ scratch_input_status:z.strictObject({...project,uploadId:segment}),
  scratch_interrupt:z.strictObject(control),
  scratch_stop:destructive,
  scratch_discard:destructive,
@@ -22,10 +26,10 @@ const schemas={
  scratch_handoff_preview:z.strictObject(selection),
  scratch_handoff:z.strictObject({...selection,previewDigest:z.string().regex(/^[a-f0-9]{64}$/),expiresAt:z.iso.datetime(),confirmShare:z.literal(true).optional(),operationKey}).refine(a=>(a.mode==="link")===Boolean(a.confirmShare)),
  scratch_messages:z.strictObject({...address,...pagination}),
- scratch_send:z.strictObject({...address,message,operationKey,turnId:id,clientMessageId:operationKey}).refine(a=>a.clientMessageId===a.operationKey&&!a.clientMessageId.startsWith("scratch-ask:")),
+ scratch_send:z.strictObject({...address,message,operationKey,turnId:id,clientMessageId:operationKey,inputIds}).refine(a=>a.clientMessageId===a.operationKey&&!a.clientMessageId.startsWith("scratch-ask:")),
  scratch_wait:z.strictObject({...address,cursor:pagination.cursor,timeoutSeconds:z.int().min(1).max(30).optional()}),
  scratch_options:z.strictObject(project),
- scratch_start:z.strictObject({...project,runnerId:id,message,operationKey}),
+ scratch_start:z.strictObject({...project,runnerId:id,message,operationKey,inputIds}),
  scratch_list:z.strictObject({...project,...pagination}),
  scratch_get:z.strictObject(address),
 };
@@ -36,6 +40,8 @@ function spec(name:ScratchTool,description:string,readOnlyHint:boolean):ToolSpec
  return {description,inputSchema:z.toJSONSchema(schemas[name],{target:"draft-7"}) as ToolSpec["inputSchema"],annotations:{readOnlyHint}};
 }
 export const scratchToolSpecs={
+ scratch_input_reserve:spec("scratch_input_reserve","Reserve a Scratch file upload draft and obtain an HTTP putPath for raw bytes. Omit runId for launch (scratch:start) or supply runId for an existing Run (scratch:message).",false),
+ scratch_input_status:spec("scratch_input_status","Check a Scratch file upload draft status. Only a sealed draft yields an inputId for scratch_start or scratch_send.",true),
  scratch_interrupt:spec("scratch_interrupt","Cancel the in-flight prompt on my current attempt.",false),
  scratch_stop:spec("scratch_stop","Stop my current Scratch session and keep the worktree for review. Confirm explicitly.",false),
  scratch_recover:spec("scratch_recover","Resume my crashed Scratch Run with a new prompt on its approved original placement.",false),
@@ -52,8 +58,11 @@ export const scratchToolSpecs={
  scratch_get:spec("scratch_get","Read current dialog status, attempt and visibility for my project Scratch Run.",true),
 } satisfies Record<ScratchTool,ToolSpec>;
 export function scratchRoute(name:ScratchTool,args:Record<string,unknown>){
- const {slug,runId,...body}=args;
+ const {slug,...rest}=args;
  const base="/api/v1/ext/projects/"+encodeURIComponent(String(slug))+"/scratch-runs";
+ if(name==="scratch_input_reserve")return {method:"POST" as const,path:base+"/inputs",body:rest};
+ if(name==="scratch_input_status")return {method:"GET" as const,path:base+"/inputs/"+encodeURIComponent(String(rest.uploadId))};
+ const {runId,...body}=rest;
  const path=runId?base+"/"+encodeURIComponent(String(runId)):base;
  if(name==="scratch_start"||name==="scratch_send")return {method:"POST" as const,path:path+(name==="scratch_send"?"/messages":""),body};
  if(["scratch_interrupt","scratch_stop","scratch_recover","scratch_discard","scratch_branch","scratch_handoff","scratch_handoff_preview"].includes(name))

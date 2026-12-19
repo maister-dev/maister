@@ -9,12 +9,18 @@ import { z } from "zod";
 import { launchScratchUntilReady } from "./service";
 import { unavailableScratchRun } from "./visibility";
 import {
+  consumeScratchInputDraftsInTx,
+  externalScratchInputIdsSchema,
+  loadSealedScratchInputDrafts,
+} from "./external-inputs";
+import {
   scratchError,
   scratchSnapshot,
   lockScratchReader,
   scratchRows,
   personalScope,
 } from "./external-view";
+import { resolveScratchEffectivePlacement } from "./placement";
 
 import {
   loadAddressedRunnerCatalog,
@@ -24,10 +30,10 @@ import { requireProjectActionForUser } from "@/lib/authz";
 import { privateJson } from "@/lib/api/private-json";
 import { getDb } from "@/lib/db/client";
 import { projects } from "@/lib/db/schema";
-import { interactiveProjectPlacementPolicy } from "@/lib/execution-host/project-placement";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { handleExt } from "@/lib/tokens/ext-handler";
+import { qualifiedNativeUUID } from "@/lib/tokens/external-operation-key";
 import { auditedResponse, publicWrite } from "@/lib/tokens/project-write";
 import { tokenHasScope } from "@/lib/tokens/scopes";
 import {
@@ -43,6 +49,7 @@ const log = pino({
 const start = z.strictObject({
   runnerId: z.string().min(1).max(256),
   message: z.string().trim().min(1).max(60000),
+  inputIds: externalScratchInputIdsSchema.optional(),
 });
 const page = z.strictObject({
   cursor: z.string().min(1).max(2048).optional(),
@@ -107,11 +114,24 @@ async function begin(db: Db, audit: Audit, slug: string) {
 
   if (prior) return prior;
   const { mainBranch } = await project(db, projectId);
+  const inputIds = body.inputIds ?? [];
+  const uploadedFiles =
+    inputIds.length > 0
+      ? await loadSealedScratchInputDrafts(db, {
+          tokenId: actor.tokenId,
+          ownerUserId: userId,
+          projectId,
+          runId: null,
+          inputIds,
+        })
+      : [];
+  const inputMode = uploadedFiles.length > 0 ? "text_and_files" : "text";
   let response: Awaited<ReturnType<typeof auditedResponse>> | undefined;
 
   try {
     await launchScratchUntilReady({
       userId,
+      uploadedFiles,
       body: {
         runnerId: body.runnerId,
         prompt: body.message,
@@ -119,6 +139,7 @@ async function begin(db: Db, audit: Audit, slug: string) {
         baseBranch: mainBranch,
         reasoningEffort: "high",
         visibility: "private",
+        requestId: qualifiedNativeUUID(actor.tokenId, write),
         attachments: [],
       },
       async onAllocation(tx, runId) {
@@ -129,6 +150,16 @@ async function begin(db: Db, audit: Audit, slug: string) {
           (await project(tx, projectId)).mainBranch !== mainBranch
         )
           throw new MaisterError("CONFLICT", "Scratch allocation changed");
+        if (inputIds.length > 0) {
+          await consumeScratchInputDraftsInTx(tx, {
+            tokenId: actor.tokenId,
+            ownerUserId: userId,
+            projectId,
+            runId: null,
+            inputIds,
+            operationId: claim.operationId,
+          });
+        }
         const { httpStatus, ...receipt } = await bindExternalOperation(
           tx,
           claim,
@@ -157,7 +188,7 @@ async function begin(db: Db, audit: Audit, slug: string) {
       {
         projectId,
         userId,
-        input: "text",
+        input: inputMode,
         admission: "allocated",
         code: isMaisterError(error) ? error.code : "CRASH",
       },
@@ -169,7 +200,7 @@ async function begin(db: Db, audit: Audit, slug: string) {
   if (!response)
     throw new MaisterError("CONFLICT", "Scratch launch was not bound");
   log.info(
-    { projectId, userId, input: "text", admission: "allocated" },
+    { projectId, userId, input: inputMode, admission: "allocated" },
     "Scratch allocation committed",
   );
 
@@ -218,11 +249,11 @@ export async function scratchResponse(
           await lockScratchReader(tx, context);
           if (action === "options") {
             const target = await project(tx, context.projectId);
-            const placement = await interactiveProjectPlacementPolicy(
+            const placement = await resolveScratchEffectivePlacement(
               tx,
               target,
             );
-            const runners = await (placement
+            const runners = await (placement.addressed
               ? loadAddressedRunnerCatalog(tx)
               : loadRunnerCatalog(tx));
             const runnerIds = runners

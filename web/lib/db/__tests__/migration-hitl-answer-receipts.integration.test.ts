@@ -6,8 +6,12 @@ import { seedProject, seedRun } from "@/test-support/execution-host-seed";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import { startMainPostgresTestDbUpTo } from "@/test-support/pg-container";
 
-it("IT-EXTH-03 upgrades populated answer history without inventing a delivery or an API winner", async () => {
-  const predecessor = "0505_stage_d_browser_authorization_indexes";
+it.each([
+  "0505_stage_d_browser_authorization_indexes",
+  "0525_remote_project_guard_parity",
+])(
+  "IT-EXTH-03 upgrades populated answer history without inventing a delivery or an API winner from %s",
+  async (predecessor) => {
   const database = await startMainPostgresTestDbUpTo({ databaseName: "hitl_receipt_upgrade" }, predecessor);
   const { db, pool } = database;
   try {

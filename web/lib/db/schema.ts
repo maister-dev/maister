@@ -12011,6 +12011,68 @@ export const externalOperations = pgTable(
   }),
 );
 
+// ADR-245 / ADR-247: transient personal Scratch file upload drafts staged over HTTP
+// before turn admission. Raw bytes are cleared atomically upon consumption into SID
+// scratch_turn_input_bytes or on expiry/failure.
+export const externalScratchInputDrafts = pgTable(
+  "external_scratch_input_drafts",
+  {
+    id: text("id").primaryKey().default(sql`gen_random_uuid()::text`),
+    tokenId: text("token_id")
+      .notNull()
+      .references(() => projectTokens.id, { onDelete: "cascade" }),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    runId: text("run_id").references(() => scratchRuns.runId, {
+      onDelete: "cascade",
+    }),
+    idempotencyKey: text("idempotency_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    fileName: text("file_name").notNull(),
+    safeName: text("safe_name").notNull(),
+    mediaType: text("media_type").notNull(),
+    declaredSize: integer("declared_size").notNull(),
+    declaredSha256: text("declared_sha256").notNull(),
+    maxBytesAllowed: integer("max_bytes_allowed").notNull(),
+    status: text("status", {
+      enum: ["reserved", "staged", "sealed", "expired", "failed"],
+    })
+      .notNull()
+      .default("reserved"),
+    inputId: text("input_id").unique(),
+    bytes: executionTransferBytes("bytes"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    consumedOperationId: text("consumed_operation_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    idemUq: uniqueIndex("external_scratch_input_drafts_idem_uq").on(
+      t.tokenId,
+      t.projectId,
+      t.idempotencyKey,
+    ),
+    ownerIdx: index("external_scratch_input_drafts_owner_idx").on(
+      t.ownerUserId,
+      t.projectId,
+      t.expiresAt,
+    ),
+    shapeCheck: check(
+      "external_scratch_input_drafts_shape_check",
+      sql`${t.idempotencyKey} ~ '^v1:[0-9a-f]{64}$' AND ${t.requestDigest} ~ '^[0-9a-f]{64}$' AND ${t.declaredSize} BETWEEN 0 AND 26214400 AND ${t.maxBytesAllowed} BETWEEN 0 AND 26214400 AND ${t.declaredSha256} ~ '^[0-9a-f]{64}$' AND ${t.status} IN ('reserved','staged','sealed','expired','failed') AND (${t.status}<>'sealed' OR ${t.inputId} IS NOT NULL) AND (${t.bytes} IS NULL OR octet_length(${t.bytes}) <= 26214400)`,
+    ),
+  }),
+);
+
 export const tokenAuditLog = pgTable(
   "token_audit_log",
   {

@@ -14824,9 +14824,8 @@ paths:
   /api/v1/ext/projects/{slug}/scratch-runs/inputs:
     post:
       operationId: externalScratchInputReserve
-      description: "Enabled only with the reviewed SID and RPE file checkpoints. For an existing Run require scratch:message instead of scratch:start. Bind every input ID to its author and intended turn."
-      summary: (Designed) Scratch Input Reserve
-      x-maister-designed: true
+      description: "Reserve a project-scoped Scratch file upload draft. For an existing Run supply runId and require scratch:message instead of scratch:start. Bind every input ID to its author, credential and intended turn."
+      summary: Scratch Input Reserve
       x-maister-tool: scratch_input_reserve
       x-credential-classes: [P]
       x-required-scope: scratch:start
@@ -14853,8 +14852,7 @@ paths:
     get:
       operationId: externalScratchInputStatus
       description: "Only a sealed draft yields an inputId. Existing Run inputs require scratch:message."
-      summary: (Designed) Scratch Input Status
-      x-maister-designed: true
+      summary: Scratch Input Status
       x-maister-tool: scratch_input_status
       x-credential-classes: [P]
       x-required-scope: scratch:start
@@ -14875,8 +14873,7 @@ paths:
     put:
       operationId: externalScratchUploadBytes
       description: "Use the same owner grant as reservation. Transfer bytes only over HTTP using the server-issued path. Require the original digest and current generation."
-      summary: (Designed) Scratch Upload Bytes
-      x-maister-designed: true
+      summary: Scratch Upload Bytes
       x-maister-tool: http-only
       x-credential-classes: [P]
       x-required-scope: scratch:start
@@ -16266,22 +16263,24 @@ components:
         allowedActions: { type: array, maxItems: 100, items: { type: string, minLength: 1, maxLength: 256 } }
         blockers: { type: array, maxItems: 100, items: { type: string, minLength: 1, maxLength: 256 } }
     AssistantScratchStart:
-      description: Private text launch on the project main branch. Staged inputs remain unavailable pending verified file admission.
+      description: Private launch on the project main branch with optional sealed Scratch file input IDs.
       type: object
       additionalProperties: false
       required: [runnerId, message]
       properties:
         runnerId: { type: string, minLength: 1, maxLength: 256 }
         message: { type: string, minLength: 1, maxLength: 60000 }
+        inputIds: { type: array, maxItems: 10, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 256 } }
     AssistantScratchMessage:
       type: object
-      description: Supply the exact clientMessageId as Idempotency-Key. The scratch-ask prefix followed by a colon is reserved.
+      description: Supply the exact clientMessageId as Idempotency-Key. The scratch-ask prefix followed by a colon is reserved. Optional inputIds reference sealed drafts bound to this Run.
       additionalProperties: false
       required: [clientMessageId, turnId, message]
       properties:
         clientMessageId: { type: string, pattern: "^[A-Za-z0-9._:-]{8,128}$" }
         turnId: { type: string, minLength: 1, maxLength: 256 }
         message: { type: string, minLength: 1, maxLength: 60000 }
+        inputIds: { type: array, maxItems: 10, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 256 } }
     AssistantScratchTurn:
       type: object
       additionalProperties: false
@@ -17062,6 +17061,7 @@ components:
         size: { type: integer, minimum: 0 }
         sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
         mediaType: { type: string, minLength: 1, maxLength: 512 }
+        runId: { type: string, minLength: 1, maxLength: 256 }
     AssistantScratchDraft:
       type: object
       additionalProperties: false

@@ -598,6 +598,18 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
   }, 90_000);
 
   it("IT-LOP-10: the librarian operator route delivers a scratch message once", async () => {
+    const [membership] = await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: USER_ID, role: "member" })
+      .onConflictDoNothing()
+      .returning();
+
+    if (membership)
+      onTestFinished(async () => {
+        await db
+          .delete(schema.projectMembers)
+          .where(eq(schema.projectMembers.id, membership.id));
+      });
     const { runId, done } = await launchHeld("operator message one");
 
     await runningTurn(runId);
@@ -661,11 +673,6 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
   }, 120_000);
 
   it("IT-EXTI-06: a project user operator route delivers a scratch message once", async () => {
-    const { runId, done } = await launchHeld("operator message one");
-
-    await runningTurn(runId);
-    const { issueToken: issuePublicToken } = await import("@/lib/tokens/issue");
-
     const [membership] = await db
       .insert(schema.projectMembers)
       .values({ projectId, userId: USER_ID, role: "member" })
@@ -678,6 +685,10 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
           .delete(schema.projectMembers)
           .where(eq(schema.projectMembers.id, membership.id));
       });
+    const { runId, done } = await launchHeld("operator message one");
+
+    await runningTurn(runId);
+    const { issueToken: issuePublicToken } = await import("@/lib/tokens/issue");
     const token = await issuePublicToken(
       {
         ownerUserId: USER_ID,

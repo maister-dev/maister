@@ -8,6 +8,7 @@ import { startMainPostgresTestDbUpTo } from "@/test-support/pg-container";
 
 it.each([
   "0505_stage_d_browser_authorization_indexes",
+  "0525_remote_project_guard_parity",
   "0535_run_schedule_attempts",
 ])(
   "IT-EDGE-EXSG-03 drains live leases, upgrades proven targets and quarantines ambiguous deliveries from %s",

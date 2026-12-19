@@ -525,10 +525,59 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       error: true,
       status: 403,
     });
-    const starter = await personal("scratch:start");
+    const starterCred = await credential("P", ["scratch:start"]);
+    const starter = await connect(starterCred.secret);
+    const scratchBytes = Buffer.from("packaged-scratch-file-" + randomUUID(), "utf8");
+    const scratchSha = createHash("sha256").update(scratchBytes).digest("hex");
+    const reserveArgs = {
+      slug,
+      name: "context.txt",
+      size: scratchBytes.byteLength,
+      sha256: scratchSha,
+      mediaType: "text/plain",
+      operationKey: randomUUID(),
+    };
+
+    expect(
+      await invoke(reader, "scratch_input_reserve", reserveArgs),
+    ).toMatchObject({ error: true, status: 403 });
+    const reservedDraft = z
+      .object({
+        uploadId: z.string(),
+        status: z.literal("reserved"),
+        putPath: z.string(),
+      })
+      .parse(await call(starter, "scratch_input_reserve", reserveArgs));
+    const putResp = await fetch(new URL(reservedDraft.putPath, stack.web.url), {
+      method: "PUT",
+      headers: {
+        authorization: "Bearer " + starterCred.secret,
+        "content-type": "application/octet-stream",
+      },
+      body: scratchBytes,
+    });
+
+    expect(putResp.status, await putResp.clone().text()).toBe(200);
+    const sealedDraft = z
+      .object({
+        uploadId: z.literal(reservedDraft.uploadId),
+        status: z.literal("sealed"),
+        inputId: z.string(),
+      })
+      .parse(
+        await call(starter, "scratch_input_status", {
+          slug,
+          uploadId: reservedDraft.uploadId,
+        }),
+      );
     const { nativeId: runId } = z
       .object({ nativeId: z.string() })
-      .parse(await call(starter, "scratch_start", start));
+      .parse(
+        await call(starter, "scratch_start", {
+          ...start,
+          inputIds: [sealedDraft.inputId],
+        }),
+      );
 
     await call(reader, "scratch_get", { slug, runId });
     await publishScratchQuestion(runId);

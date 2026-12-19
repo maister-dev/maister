@@ -406,6 +406,7 @@ Start from main journal `0505` and Brain `0019`. Reserve no ordinal across indep
 | M-HITL | [Accepted answers and clarification receipts](db/hitl-domain.md) | Older rows remain readable with unknown delivery. |
 | M-EVT | [Scoped claims, agent_event_quarantine and writer fence](db/agents-domain.md) | Drain legacy conflict targets before replacing either index. |
 | M-OPS | [0530 external_operations ledger and native keys, 0533 dispatch index](db/integrations-domain.md) | A unique native identity or a fenced intent must precede each effect. |
+| M-SCRATCH-IN (0540) | `0540_external_scratch_input_drafts` transient external upload drafts (`external_scratch_input_drafts`, `bytea <= 25 MiB`, SHA-256 + sealed `input_id` check) | Additive expand-first table; bytes cleared atomically upon consumption into SID `scratch_turn_input_bytes` or on expiry. |
 | M-AGLINK (0532, 0534) | [Agent binding revisions](db/agents-domain.md) | All link writers participate in comparison and advancement. |
 | M-RSCHED (0535) | [Occurrence and attempt history](db/scheduler-domain.md) | Capture the original occurrence before admission or deletion. |
 | M-NTF (0536–0538) | [Connection consent](db/attention-domain.md) and [delivery history](db/webhooks.md) with [initiative_hold_transitions](db/spaces-domain.md) | Drain owner-only upserts, fan-out and old senders. |

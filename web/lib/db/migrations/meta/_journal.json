@@ -3753,6 +3753,13 @@
       "when": 1797587624583,
       "tag": "0539_initiative_hold_audience",
       "breakpoints": true
+    },
+    {
+      "idx": 540,
+      "version": "7",
+      "when": 1797666263595,
+      "tag": "0540_external_scratch_input_drafts",
+      "breakpoints": true
     }
   ]
 }

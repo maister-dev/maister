@@ -93,19 +93,28 @@ You can mix both modes in the same repository: run Scratch chats for exploration
 
 Use your personal token with `scratch:read`. Call `scratch_options` and
 `scratch_list`. With `scratch:start` and project launch rights, choose a
-runner and send up to 60,000 characters to `scratch_start`. External launch
-accepts text only. A 202 reserves a Run. Check `scratch_get` for its state.
+runner and send up to 60,000 characters to `scratch_start`, optionally passing
+up to 10 sealed `inputIds` (100 MiB aggregate). To attach files, reserve a draft
+with `scratch_input_reserve` (omit `runId` for launch under `scratch:start`, or
+supply `runId` for an existing Run under `scratch:message`), upload the raw
+bytes over authenticated HTTP `PUT` to the returned `putPath` with
+`application/octet-stream`, and read `scratch_input_status` for `sealed` and
+its `inputId`. Drafts expire after 15 minutes and enforce the target host's
+negotiated upload limit (25 MiB per file on direct or multi-window hosts, 8 MiB
+on single-window outbound hosts, and explicit refusal on unsupported
+placements). A 202 reserves a Run. Check `scratch_get` for its state.
 
-Use `scratch:message` and the latest `turnId` for `scratch_send`. Set
-`clientMessageId` and `operationKey` to the same new value. Reuse both after
-a timeout. Read delivery with `operation_get` and replies with
-`scratch_messages`. Wait with `scratch_wait` and refresh after cursor expiry.
-Dialogs sealed by a personal memory read stay in Web.
+Use `scratch:message` and the latest `turnId` for `scratch_send` (with optional
+run-bound `inputIds`). Set `clientMessageId` and `operationKey` to the same new
+value. Reuse both after a timeout. Read delivery with `operation_get` and
+replies with `scratch_messages`. Wait with `scratch_wait` and refresh after
+cursor expiry. Dialogs sealed by a personal memory read stay in Web.
 
 For `scratch:control`, check the current attempt and revision. Stop and discard
-require confirmation. Recovery, branching and discard require a local
-path-backed workbench. Recovery and branching also require `scratch:start`
-and project launch rights. Branching requires repository file access.
+require confirmation. Branching and discard require a local path-backed
+workbench; recovery also supports prepared host-owned workspaces on their
+approved placement. Recovery and branching require `scratch:start` and project
+launch rights. Branching requires repository file access.
 Before sharing, use `scratch_handoff_preview` with
 `scratch:share`, `tasks:read` and `tasks:update`. Verify the audience and
 confirm within five minutes. Copying selected messages also needs

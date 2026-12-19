@@ -37,6 +37,7 @@ import {
   deterministicRuntimeObjectId,
   readRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import {
   abandonScratchTurnInputCapture,
   assertScratchPublicationOwner,
@@ -1137,7 +1138,13 @@ async function republishObjectToCurrentEpoch(args: {
       const transportForHost: RuntimeObjectTransportResolver | undefined =
         args.transportForHost ??
         (args.executionHosts?.transport
-          ? async () => args.executionHosts!.transport
+          ? async (host) =>
+              host.transport.role === "secondary"
+                ? transportForExecutionHost(
+                    host,
+                    args.executionHosts!.transport,
+                  )
+                : args.executionHosts!.transport
           : undefined);
 
       // Re-read source bytes strictly through Phase 2 verified range reads

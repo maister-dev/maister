@@ -3,7 +3,7 @@ import type { ProjectionWorker } from "@/lib/execution-host/events/projection-wo
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 import type { SupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1053,4 +1053,1089 @@ it("IT-EXPW-03 fences live interrupt and racing recovery versus discard at the f
       )
     ).rows[0].n,
   ).toBe(1);
+}, 120000);
+
+it("IT-EXPW-04 reserves, verifies HTTP bytes, launches and sends files with lost-ack recovery, expiry, limits and placement fences", async () => {
+  const { POST: reserve } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/route");
+  const { GET: draftStatus } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/[uploadId]/route");
+  const { PUT: putContent } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/[uploadId]/content/route");
+  const { POST: send } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/messages/route");
+  const { GET: detail } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/route");
+
+  const startOnly = (
+    await issueUserAccessToken(
+      {
+        ownerUserId: USER_ID,
+        name: randomUUID(),
+        scopes: ["scratch:read", "scratch:start"],
+      },
+      db,
+    )
+  ).secret;
+  const fullToken = (
+    await issueUserAccessToken(
+      {
+        ownerUserId: USER_ID,
+        name: randomUUID(),
+        scopes: ["scratch:read", "scratch:start", "scratch:message"],
+      },
+      db,
+    )
+  ).secret;
+  const secondPat = (
+    await issueUserAccessToken(
+      {
+        ownerUserId: USER_ID,
+        name: randomUUID(),
+        scopes: ["scratch:read", "scratch:start", "scratch:message"],
+      },
+      db,
+    )
+  ).secret;
+  const msgOnlyToken = (
+    await issueUserAccessToken(
+      {
+        ownerUserId: USER_ID,
+        name: randomUUID(),
+        scopes: ["scratch:read", "scratch:message"],
+      },
+      db,
+    )
+  ).secret;
+
+  const uploadCtx = (uploadId: string) => ({
+    params: Promise.resolve({ slug: slugOf(), uploadId }),
+  });
+  const putReq = (
+    secret: string,
+    uploadId: string,
+    bytes: Uint8Array | Buffer,
+    contentType = "application/octet-stream",
+  ) =>
+    new NextRequest(
+      "http://localhost/api/v1/ext/projects/" +
+        slugOf() +
+        "/scratch-runs/inputs/" +
+        encodeURIComponent(uploadId) +
+        "/content",
+      {
+        method: "PUT",
+        headers: {
+          authorization: "Bearer " + secret,
+          "Content-Type": contentType,
+        },
+        body: Buffer.from(bytes),
+      },
+    );
+
+  // 1. Scope & global byte limit checks on reserve
+  const launchBytes = Buffer.from(
+    "EXPW-04 launch attachment payload " + randomUUID(),
+    "utf8",
+  );
+  const launchSha = createHash("sha256").update(launchBytes).digest("hex");
+
+  // scratch:message alone cannot reserve a launch draft (no runId)
+  expect(
+    (
+      await reserve(
+        request(msgOnlyToken, "/inputs", {
+          name: "launch.txt",
+          size: launchBytes.byteLength,
+          sha256: launchSha,
+          mediaType: "text/plain",
+        }),
+        context(),
+      )
+    ).status,
+  ).toBe(403);
+
+  // Exceeding 25 MiB global file ceiling returns 413
+  const overCap = await reserve(
+    request(fullToken, "/inputs", {
+      name: "huge.bin",
+      size: 25 * 1024 * 1024 + 1,
+      sha256: "a".repeat(64),
+      mediaType: "application/octet-stream",
+    }),
+    context(),
+  );
+
+  expect(overCap.status, await overCap.clone().text()).toBe(413);
+  expect(await overCap.json()).toMatchObject({
+    details: { reason: "file_limit_exceeded" },
+  });
+
+  // 2. Reserve launch draft idempotently, reject payload mismatch, isolate cross-PAT
+  const reserveKey = randomUUID();
+  const res1 = await reserve(
+    request(
+      fullToken,
+      "/inputs",
+      {
+        name: "launch.txt",
+        size: launchBytes.byteLength,
+        sha256: launchSha,
+        mediaType: "text/plain",
+      },
+      reserveKey,
+    ),
+    context(),
+  );
+
+  expect(res1.status, await res1.clone().text()).toBe(200);
+  const draft1 = (await res1.json()) as {
+    uploadId: string;
+    status: string;
+    inputId?: string;
+    putPath?: string;
+    expiresAt: string;
+  };
+
+  expect(draft1.status).toBe("reserved");
+  expect(draft1.inputId).toBeUndefined();
+  expect(draft1.putPath).toBe(
+    "/api/v1/ext/projects/" +
+      slugOf() +
+      "/scratch-runs/inputs/" +
+      draft1.uploadId +
+      "/content",
+  );
+
+  // Exact retry returns same draft; mismatched payload returns 409
+  const res1Replay = await reserve(
+    request(
+      fullToken,
+      "/inputs",
+      {
+        name: "launch.txt",
+        size: launchBytes.byteLength,
+        sha256: launchSha,
+        mediaType: "text/plain",
+      },
+      reserveKey,
+    ),
+    context(),
+  );
+
+  expect(res1Replay.status).toBe(200);
+  expect((await res1Replay.json()).uploadId).toBe(draft1.uploadId);
+
+  const res1Mismatch = await reserve(
+    request(
+      fullToken,
+      "/inputs",
+      {
+        name: "other.txt",
+        size: launchBytes.byteLength,
+        sha256: launchSha,
+        mediaType: "text/plain",
+      },
+      reserveKey,
+    ),
+    context(),
+  );
+
+  expect(res1Mismatch.status).toBe(409);
+
+  // Second PAT of the same user cannot inspect or upload to draft1
+  expect(
+    (
+      await draftStatus(
+        request(secondPat, "/inputs/" + draft1.uploadId),
+        uploadCtx(draft1.uploadId),
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (await putContent(putReq(secondPat, draft1.uploadId, launchBytes), uploadCtx(draft1.uploadId)))
+      .status,
+  ).toBe(404);
+
+  // Wrong content-type -> 415, wrong digest -> 422, wrong size -> 422
+  expect(
+    (
+      await putContent(
+        putReq(fullToken, draft1.uploadId, launchBytes, "text/plain"),
+        uploadCtx(draft1.uploadId),
+      )
+    ).status,
+  ).toBe(415);
+  expect(
+    (
+      await putContent(
+        putReq(
+          fullToken,
+          draft1.uploadId,
+          Buffer.alloc(launchBytes.byteLength, 0x42),
+        ),
+        uploadCtx(draft1.uploadId),
+      )
+    ).status,
+  ).toBe(422);
+  expect(
+    (
+      await putContent(
+        putReq(fullToken, draft1.uploadId, Buffer.from("short")),
+        uploadCtx(draft1.uploadId),
+      )
+    ).status,
+  ).toBe(422);
+
+  // 3. Seal launch draft with exact bytes over HTTP PUT, verify status and idempotent PUT
+  const putOk = await putContent(
+    putReq(fullToken, draft1.uploadId, launchBytes),
+    uploadCtx(draft1.uploadId),
+  );
+
+  expect(putOk.status, await putOk.clone().text()).toBe(200);
+  const sealed1 = (await putOk.json()) as {
+    uploadId: string;
+    status: string;
+    inputId?: string;
+    putPath?: string;
+  };
+
+  expect(sealed1.status).toBe("sealed");
+  expect(sealed1.inputId).toBeTruthy();
+  expect(sealed1.putPath).toBeUndefined();
+
+  // Repeat PUT is idempotent
+  const putRepeat = await putContent(
+    putReq(fullToken, draft1.uploadId, launchBytes),
+    uploadCtx(draft1.uploadId),
+  );
+
+  expect(putRepeat.status).toBe(200);
+  expect((await putRepeat.json()).inputId).toBe(sealed1.inputId);
+
+  const statusOk = await draftStatus(
+    request(fullToken, "/inputs/" + draft1.uploadId),
+    uploadCtx(draft1.uploadId),
+  );
+
+  expect(statusOk.status).toBe(200);
+  expect(await statusOk.json()).toMatchObject({
+    uploadId: draft1.uploadId,
+    status: "sealed",
+    inputId: sealed1.inputId,
+  });
+
+  // Another PAT cannot consume sealed1.inputId (same 422 as missing inputId — zero oracle)
+  expect(
+    (
+      await start(secondPat, randomUUID(), "steal file", {
+        inputIds: [sealed1.inputId],
+      })
+    ).status,
+  ).toBe(422);
+
+  // 4. Launch private Scratch Run with sealed1.inputId
+  const launchKeyOp = randomUUID();
+  const started = await start(fullToken, launchKeyOp, "Inspect attached launch file", {
+    inputIds: [sealed1.inputId],
+  });
+
+  expect(started.status, await started.clone().text()).toBe(202);
+  const launchReceipt = (await started.json()) as {
+    operationId: string;
+    nativeId: string;
+  };
+  const runId = launchReceipt.nativeId;
+
+  await releasePrompt(runId, 1);
+  await awaitDialog(runId, "WaitingForUser");
+
+  // Mutually exclusive native launch keys: launchKey is null, launchRequestId is populated
+  const [scratchRow] = await db
+    .select({
+      launchKey: schema.scratchRuns.launchKey,
+      launchRequestId: schema.scratchRuns.launchRequestId,
+    })
+    .from(schema.scratchRuns)
+    .where(eq(schema.scratchRuns.runId, runId));
+
+  expect(scratchRow.launchKey).toBeNull();
+  expect(scratchRow.launchRequestId).toBeTruthy();
+
+  // Draft bytes cleared atomically on consumption and verified attachment persisted
+  const [draftRow] = await db
+    .select({
+      consumedAt: schema.externalScratchInputDrafts.consumedAt,
+      bytes: schema.externalScratchInputDrafts.bytes,
+    })
+    .from(schema.externalScratchInputDrafts)
+    .where(eq(schema.externalScratchInputDrafts.id, draft1.uploadId));
+
+  expect(draftRow.consumedAt).not.toBeNull();
+  expect(draftRow.bytes).toBeNull();
+
+  const launchAttachments = await db
+    .select()
+    .from(schema.scratchAttachments)
+    .where(eq(schema.scratchAttachments.runId, runId));
+
+  expect(launchAttachments).toHaveLength(1);
+  expect(launchAttachments[0].sha256).toBe(launchSha);
+  expect(launchAttachments[0].runtimeObjectId).toBeTruthy();
+
+  // Exact retry of launch replays original 202 receipt even after draft consumption
+  const launchReplay = await start(
+    fullToken,
+    launchKeyOp,
+    "Inspect attached launch file",
+    { inputIds: [sealed1.inputId] },
+  );
+
+  expect(launchReplay.status).toBe(202);
+  expect((await launchReplay.json()).nativeId).toBe(runId);
+
+  // Reusing consumed inputId on a fresh launch fails 409
+  const reuseConsumed = await start(
+    fullToken,
+    randomUUID(),
+    "Reuse consumed input",
+    { inputIds: [sealed1.inputId] },
+  );
+
+  expect(reuseConsumed.status).toBe(409);
+
+  // 5. Follow-up turn with runId-bound draft + lost file transfer ack recovery
+  const followBytes = Buffer.from(
+    "EXPW-04 follow-up payload " + randomUUID(),
+    "utf8",
+  );
+  const followSha = createHash("sha256").update(followBytes).digest("hex");
+
+  // scratch:start alone cannot reserve a run-bound draft (requires scratch:message)
+  expect(
+    (
+      await reserve(
+        request(startOnly, "/inputs", {
+          name: "followup.txt",
+          size: followBytes.byteLength,
+          sha256: followSha,
+          mediaType: "text/plain",
+          runId,
+        }),
+        context(),
+      )
+    ).status,
+  ).toBe(403);
+
+  const followRes = await reserve(
+    request(msgOnlyToken, "/inputs", {
+      name: "followup.txt",
+      size: followBytes.byteLength,
+      sha256: followSha,
+      mediaType: "text/plain",
+      runId,
+    }),
+    context(),
+  );
+
+  expect(followRes.status, await followRes.clone().text()).toBe(200);
+  const followDraft = (await followRes.json()) as { uploadId: string };
+  const followPut = await putContent(
+    putReq(msgOnlyToken, followDraft.uploadId, followBytes),
+    uploadCtx(followDraft.uploadId),
+  );
+
+  expect(followPut.status, await followPut.clone().text()).toBe(200);
+  const followSealed = (await followPut.json()) as { inputId: string };
+
+  const viewRes = await detail(
+    request(msgOnlyToken, "/" + runId),
+    context(runId),
+  );
+  const { turnId } = (await viewRes.json()) as { turnId: string };
+
+  // Inject lost file transfer ACK on Supervisor runtime-object content PUT
+  const droppedUpload = proxy.arm(
+    {
+      caseId: "IT-EXPW-04-lost-upload-ack",
+      method: "PUT",
+      path: /^\/runtime-objects\/[^/]+\/content$/,
+    },
+    "drop-responses",
+  );
+  const followMsgKey = randomUUID();
+  const sendBody = {
+    clientMessageId: followMsgKey,
+    turnId,
+    message: "Review follow-up file",
+    inputIds: [followSealed.inputId],
+  };
+
+  let sentMsgId: string | undefined;
+  let firstSend: Response;
+  try {
+    firstSend = await send(
+      request(msgOnlyToken, "/" + runId + "/messages", sendBody, followMsgKey),
+      context(runId),
+    );
+  } finally {
+    droppedUpload.release();
+  }
+  expect(droppedUpload.observations.length).toBeGreaterThanOrEqual(1);
+  if (firstSend.status === 202) {
+    sentMsgId = (await firstSend.json()).nativeId;
+  } else {
+    // Lost transfer ack failed before commit; draft remained sealed and retry succeeds
+    expect([409, 502, 503]).toContain(firstSend.status);
+    const retrySend = await send(
+      request(msgOnlyToken, "/" + runId + "/messages", sendBody, followMsgKey),
+      context(runId),
+    );
+
+    expect(retrySend.status, await retrySend.clone().text()).toBe(202);
+    sentMsgId = (await retrySend.json()).nativeId;
+  }
+  await releasePrompt(runId, 2);
+  await awaitDialog(runId, "WaitingForUser");
+
+  // Mutually exclusive native message keys: viaOperationId is NULL, SID capture carries requestId
+  const [followMsgRow] = await db
+    .select({ viaOperationId: schema.runMessages.viaOperationId })
+    .from(schema.runMessages)
+    .where(eq(schema.runMessages.id, sentMsgId!));
+
+  expect(followMsgRow.viaOperationId).toBeNull();
+
+  const followCaptures = await db
+    .select()
+    .from(schema.scratchTurnInputCaptures)
+    .where(eq(schema.scratchTurnInputCaptures.messageId, sentMsgId!));
+
+  expect(followCaptures).toHaveLength(1);
+  expect(followCaptures[0].requestId).toBeTruthy();
+  expect(followCaptures[0].state).toBe("published");
+
+  const allAttachments = await db
+    .select()
+    .from(schema.scratchAttachments)
+    .where(eq(schema.scratchAttachments.runId, runId));
+
+  expect(allAttachments.some((a) => a.sha256 === followSha)).toBe(true);
+
+  // 6. Expired staged input refusal
+  const expBytes = Buffer.from("expiring payload", "utf8");
+  const expSha = createHash("sha256").update(expBytes).digest("hex");
+  const expRes = await reserve(
+    request(fullToken, "/inputs", {
+      name: "expired.txt",
+      size: expBytes.byteLength,
+      sha256: expSha,
+      mediaType: "text/plain",
+    }),
+    context(),
+  );
+  const expDraft = (await expRes.json()) as { uploadId: string };
+  const expPut = await putContent(
+    putReq(fullToken, expDraft.uploadId, expBytes),
+    uploadCtx(expDraft.uploadId),
+  );
+  const expSealed = (await expPut.json()) as { inputId: string };
+
+  await testDatabase.pool.query(
+    "UPDATE external_scratch_input_drafts SET expires_at = now() - interval '1 minute' WHERE id = $1",
+    [expDraft.uploadId],
+  );
+  const expStatus = await draftStatus(
+    request(fullToken, "/inputs/" + expDraft.uploadId),
+    uploadCtx(expDraft.uploadId),
+  );
+
+  expect(expStatus.status).toBe(200);
+  expect(await expStatus.json()).toMatchObject({
+    uploadId: expDraft.uploadId,
+    status: "expired",
+  });
+  expect(
+    (
+      await putContent(
+        putReq(fullToken, expDraft.uploadId, expBytes),
+        uploadCtx(expDraft.uploadId),
+      )
+    ).status,
+  ).toBe(409);
+  const expLaunch = await start(
+    fullToken,
+    randomUUID(),
+    "Try expired input",
+    { inputIds: [expSealed.inputId] },
+  );
+
+  expect(expLaunch.status).toBe(409);
+  expect(await expLaunch.json()).toMatchObject({
+    details: { reason: "upload_expired" },
+  });
+
+  // 7. Negotiated byte limit exceeded (8 MiB single-window outbound) & unsupported placement refusal
+  const outboundHostId = randomUUID();
+  const outboundBootId = randomUUID();
+  const outboundStoreId = randomUUID();
+  const outboundSessionId = randomUUID();
+  const outboundAttachmentId = randomUUID();
+  const outboundGatewayId = randomUUID();
+  const outboundProjectId = randomUUID();
+  const outboundSlug = "outbound-" + outboundProjectId.slice(0, 8);
+
+  const { sql: rawSql } = await import("drizzle-orm");
+  const { executionProfileDigest } =
+    await import("@/lib/execution-host/capability-evidence");
+  const outboundObservationId = randomUUID();
+  const outboundOps = [
+    "reserveRuntimeObject",
+    "uploadRuntimeObject",
+    "openRuntimeObjectContent",
+    "resolveWorkspaceRevision",
+  ];
+  const outboundDigest = executionProfileDigest({
+    generation: BigInt(1),
+    mode: "wss",
+    effectiveOperations: outboundOps,
+  });
+
+  await db.transaction(async (tx) => {
+    await tx.execute(
+      rawSql`SELECT set_config('maister.stage_d_host_registry_writer', 'v1', true)`,
+    );
+    await tx.insert(schema.executionHosts).values({
+      id: outboundHostId,
+      hostKey: "ext-outbound-" + outboundHostId.slice(0, 8),
+      displayName: "Single-window Outbound",
+      kind: "outbound",
+      transport: { kind: "outbound" },
+      readiness: "ready",
+      lastBootId: outboundBootId,
+      capabilities: {
+        dataPlane: { runtimeObjects: true },
+        multiWindowUploadV2: false,
+        capabilityEvidence: {
+          evidenceVersion: 1,
+          sourceMode: "outbound",
+          bootId: outboundBootId,
+          storeId: outboundStoreId,
+          observationId: outboundObservationId,
+          sessionId: outboundSessionId,
+          mode: "wss",
+          deliveryGeneration: "1",
+          credentialGeneration: "1",
+          effectiveProfileDigest: outboundDigest,
+          observedAt: new Date().toISOString(),
+        },
+      },
+    });
+    await tx.insert(schema.executionHostEnrollments).values({
+      hostId: outboundHostId,
+      instanceId: "inst-" + outboundHostId.slice(0, 8),
+      storeId: outboundStoreId,
+      ownerUserId: USER_ID,
+    });
+    await tx.insert(schema.executionHostObservations).values({
+      hostId: outboundHostId,
+      observationId: outboundObservationId,
+      observedAt: new Date(),
+      bootId: outboundBootId,
+      descriptor: {
+        version: 1,
+        runners: [],
+      } as unknown as typeof schema.executionHostObservations.$inferInsert["descriptor"],
+    });
+    await tx.insert(schema.executionHostCredentials).values({
+      id: randomUUID(),
+      hostId: outboundHostId,
+      generation: BigInt(1),
+      publicKey: "test-pub-" + outboundHostId,
+      keyFingerprint: createHash("sha256")
+        .update("test-pub-" + outboundHostId)
+        .digest("hex"),
+      state: "active",
+    });
+    await tx.insert(schema.executionHostDelivery).values({
+      hostId: outboundHostId,
+      sessionId: outboundSessionId,
+      generation: BigInt(1),
+      credentialGeneration: BigInt(1),
+      bootId: outboundBootId,
+      attachmentId: outboundAttachmentId,
+      gatewayId: outboundGatewayId,
+      mode: "wss",
+      attemptId: randomUUID(),
+      attemptDigest: createHash("sha256").update(outboundHostId).digest("hex"),
+      successorPublicKey: "test-pub-" + outboundHostId,
+      effectiveOperations: outboundOps,
+      lastContactAt: new Date(),
+      expiresAt: new Date(Date.now() + 600_000),
+    });
+  });
+  await db.insert(schema.projects).values({
+    id: outboundProjectId,
+    slug: outboundSlug,
+    name: "Outbound Scratch",
+    repoPath: logDir,
+    taskKey: "OBS",
+    defaultExecutionHostId: outboundHostId,
+  });
+  await db.insert(schema.projectMembers).values({
+    projectId: outboundProjectId,
+    userId: USER_ID,
+    role: "owner",
+  });
+
+  const outboundReq = (body: unknown) =>
+    new NextRequest(
+      "http://localhost/api/v1/ext/projects/" +
+        outboundSlug +
+        "/scratch-runs/inputs",
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + fullToken,
+          "Content-Type": "application/json",
+          "Idempotency-Key": randomUUID(),
+        },
+        body: JSON.stringify(body),
+      },
+    );
+  const outboundCtx = { params: Promise.resolve({ slug: outboundSlug }) };
+
+  // > 8 MiB on single-window outbound host refused with 413
+  const overSingleWindow = await reserve(
+    outboundReq({
+      name: "nine-meg.bin",
+      size: 8 * 1024 * 1024 + 1,
+      sha256: "b".repeat(64),
+      mediaType: "application/octet-stream",
+    }),
+    outboundCtx,
+  );
+
+  expect(overSingleWindow.status, await overSingleWindow.clone().text()).toBe(
+    413,
+  );
+  expect(await overSingleWindow.json()).toMatchObject({
+    details: { reason: "multi_window_upload_unsupported" },
+  });
+
+  // <= 8 MiB on same single-window outbound host succeeds
+  const withinSingleWindow = await reserve(
+    outboundReq({
+      name: "small.txt",
+      size: 1024,
+      sha256: "c".repeat(64),
+      mediaType: "text/plain",
+    }),
+    outboundCtx,
+  );
+
+  expect(withinSingleWindow.status, await withinSingleWindow.clone().text()).toBe(
+    200,
+  );
+
+  // Strip runtime-object operations -> unsupported placement refused explicitly (503)
+  await db.transaction(async (tx) => {
+    await tx.execute(
+      rawSql`SELECT set_config('maister.stage_d_host_registry_writer', 'v1', true)`,
+    );
+    await tx
+      .update(schema.executionHostDelivery)
+      .set({ effectiveOperations: ["resolveWorkspaceRevision"] })
+      .where(eq(schema.executionHostDelivery.hostId, outboundHostId));
+  });
+  const unsupportedPlacement = await reserve(
+    outboundReq({
+      name: "blocked.txt",
+      size: 16,
+      sha256: "d".repeat(64),
+      mediaType: "text/plain",
+    }),
+    outboundCtx,
+  );
+
+  expect(
+    unsupportedPlacement.status,
+    await unsupportedPlacement.clone().text(),
+  ).toBe(503);
+  expect(await unsupportedPlacement.json()).toMatchObject({
+    details: { reason: "data_plane_unsupported" },
+  });
+}, 120000);
+
+it("QL-EDGE-EXPW-04 proves replacement-host rebind delivers verified bytes once to replacement supervisor and fences superseded host", async () => {
+  const { POST: reserve } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/route");
+  const { PUT: putContent } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/[uploadId]/content/route");
+  const { rebindScratchTurnUploadsForEpoch } =
+    await import("@/lib/scratch-runs/epoch-rebind");
+  const { createExecutionHosts, mintAssignment } =
+    await import("@/lib/execution-host");
+  const { readRuntimeObjectContent } =
+    await import("@/lib/execution-host/runtime-objects");
+  const { ensureAdditionalExecutionDataPlane } =
+    await import("@/lib/execution-host/event-plane");
+  const { configuredAdditionalExecutionEndpoints } =
+    await import("@/lib/execution-host/selected-endpoint");
+
+  const token = (
+    await issueUserAccessToken(
+      {
+        ownerUserId: USER_ID,
+        name: randomUUID(),
+        scopes: ["scratch:read", "scratch:start", "scratch:message"],
+      },
+      db,
+    )
+  ).secret;
+
+  const uniquePayload = Buffer.from(
+    "QL-EDGE-EXPW-04-VERIFIED-BYTES-" + randomUUID(),
+    "utf8",
+  );
+  const expectedSha = createHash("sha256").update(uniquePayload).digest("hex");
+
+  // Stage and seal via external API, then launch Scratch Run on primary supervisor (Host A, epoch 1)
+  const resDraft = await reserve(
+    request(token, "/inputs", {
+      name: "evidence.txt",
+      size: uniquePayload.byteLength,
+      sha256: expectedSha,
+      mediaType: "text/plain",
+    }),
+    context(),
+  );
+
+  expect(resDraft.status, await resDraft.clone().text()).toBe(200);
+  const { uploadId } = (await resDraft.json()) as { uploadId: string };
+  const putRes = await putContent(
+    new NextRequest(
+      "http://localhost/api/v1/ext/projects/" +
+        slugOf() +
+        "/scratch-runs/inputs/" +
+        encodeURIComponent(uploadId) +
+        "/content",
+      {
+        method: "PUT",
+        headers: {
+          authorization: "Bearer " + token,
+          "Content-Type": "application/octet-stream",
+        },
+        body: uniquePayload,
+      },
+    ),
+    { params: Promise.resolve({ slug: slugOf(), uploadId }) },
+  );
+
+  expect(putRes.status, await putRes.clone().text()).toBe(200);
+  const { inputId } = (await putRes.json()) as { inputId: string };
+
+  const started = await start(token, randomUUID(), "Deliver verified bytes", {
+    inputIds: [inputId],
+  });
+
+  expect(started.status, await started.clone().text()).toBe(202);
+  const { nativeId: runId } = (await started.json()) as { nativeId: string };
+
+  await releasePrompt(runId, 1);
+  await awaitDialog(runId, "WaitingForUser");
+
+  const [msgRow] = await db
+    .select({ id: schema.runMessages.id })
+    .from(schema.runMessages)
+    .where(eq(schema.runMessages.runId, runId));
+  const [attBefore] = await db
+    .select()
+    .from(schema.scratchAttachments)
+    .where(eq(schema.scratchAttachments.runId, runId));
+
+  expect(attBefore.sha256).toBe(expectedSha);
+  expect(attBefore.runtimeObjectId).toBeTruthy();
+
+  // Start a second real Supervisor instance (Replacement Host B)
+  const replacementKey = "replacement-b-" + randomUUID().slice(0, 8);
+  const replacementSupervisor = await startRealSupervisor({
+    env: {
+      MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6",
+      MAISTER_EXECUTION_HOST_KEY: replacementKey,
+      MAISTER_WORKSPACE_DIRECTORIES: JSON.stringify({
+        qualification: logDir,
+      }),
+    },
+    fixtureArgs: fixtureArgs(["--steering", "--steer-echo"]),
+  });
+  const prevAdditional = process.env.MAISTER_ADDITIONAL_EXECUTION_HOSTS;
+  const prevSelected = process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+  const hosts = createExecutionHosts({ db: db as unknown as Db });
+  // Capture superseded Host A client (epoch 1) BEFORE replacement
+  const supersededClient = await hosts.forRun(runId);
+
+  try {
+    const healthB = (await (
+      await fetch(`${replacementSupervisor.url}/health`)
+    ).json()) as { host: { hostKey: string } };
+    const actualKeyB = healthB.host.hostKey;
+
+    process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY =
+      supersededClient.host.hostKey;
+    process.env.MAISTER_ADDITIONAL_EXECUTION_HOSTS = JSON.stringify([
+      {
+        url: replacementSupervisor.url,
+        hostKey: actualKeyB,
+        displayName: "Replacement Supervisor B",
+      },
+    ]);
+    const regB = await ensureAdditionalExecutionDataPlane(
+      configuredAdditionalExecutionEndpoints()[0],
+      { db: db as unknown as Db },
+    );
+
+    if (regB.status !== "registered") {
+      throw new Error(
+        "Replacement supervisor B failed registration: " + JSON.stringify(regB),
+      );
+    }
+
+    // Mint replacement assignment (epoch 2) on Replacement Host B
+    const replacementAssignment = await db.transaction(async (tx) =>
+      mintAssignment(tx as unknown as Db, {
+        runId,
+        hostId: regB.host.id,
+        reason: "launch",
+      }),
+    );
+
+    expect(replacementAssignment.epoch).toBeGreaterThan(
+      supersededClient.assignment.epoch,
+    );
+
+    const replacementClient = await hosts.forRun(runId);
+
+    // Contrast check 1: cross-host rebind of an already-prompted message on Host A onto Host B is refused
+    await expect(
+      rebindScratchTurnUploadsForEpoch({
+        db: db as unknown as Db,
+        runId,
+        messageId: msgRow.id,
+        client: replacementClient,
+        executionHosts: hosts,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // 2. True Cross-Host Replacement (Host A superseded -> Replacement Supervisor B receives staged bytes once):
+    // Stage a follow-up turn's verified file into SID capture bound to Host B's replacement epoch,
+    // verify Superseded Host A cannot publish it, then publish to Replacement Supervisor B and
+    // verify exact byte-for-byte SHA-256 readback directly from Replacement Supervisor B!
+    const { appendScratchMessage } =
+      await import("@/lib/scratch-runs/messages");
+    const { persistScratchTurnInputCaptureInTx } =
+      await import("@/lib/scratch-runs/launch-commit");
+    const { publishScratchTurnInputCaptureById } =
+      await import("@/lib/scratch-runs/input-publication");
+    const { normalizeScratchTurnInputs } =
+      await import("@/lib/scratch-runs/canonical-input");
+
+    const replacementMsgId = randomUUID();
+    const replacementPayload = Buffer.from(
+      "QL-EDGE-EXPW-04-REPLACEMENT-PAYLOAD-" + randomUUID(),
+      "utf8",
+    );
+    const replacementSha = createHash("sha256")
+      .update(replacementPayload)
+      .digest("hex");
+    const replacementItems = normalizeScratchTurnInputs({
+      uploadedFiles: [
+        {
+          fileName: "replacement-check.txt",
+          mimeType: "text/plain",
+          byteSize: replacementPayload.byteLength,
+          bytes: replacementPayload,
+        },
+      ],
+    });
+    const [wsRow] = await db
+      .select({ id: schema.workspaces.id })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.runId, runId));
+
+    const persistedForHostA = await db.transaction(async (tx) => {
+      await appendScratchMessage(tx as unknown as Db, {
+        id: replacementMsgId,
+        runId,
+        role: "user",
+        senderUserId: USER_ID,
+        content: "Queued for cross-host replacement",
+        delivery: "queued",
+      });
+
+      return persistScratchTurnInputCaptureInTx(tx as unknown as Db, {
+        runId,
+        messageId: replacementMsgId,
+        turnScopeKey: `message:${replacementMsgId}`,
+        actorUserId: USER_ID,
+        executionAssignmentId: supersededClient.assignment.id,
+        assignmentEpoch: supersededClient.assignment.epoch,
+        workspaceId: wsRow.id,
+        requestId: randomUUID(),
+        requestDigest: replacementSha,
+        items: replacementItems,
+        now: new Date(),
+      });
+    });
+
+    const captureIdForHostA = persistedForHostA.captureId;
+
+    if (!captureIdForHostA) {
+      throw new Error("Expected staged captureId");
+    }
+
+    // Superseded Host A (epoch 1) CANNOT publish once Replacement Host B (epoch 2) is active!
+    const supersededAttempt = await publishScratchTurnInputCaptureById(
+      db as unknown as Db,
+      captureIdForHostA,
+      { client: supersededClient, executionHosts: hosts },
+    );
+
+    expect(supersededAttempt.outcome).toBe("skipped");
+
+    // Re-target staged capture to active Replacement Host B (epoch 2) and publish once
+    await db
+      .update(schema.scratchTurnInputCaptures)
+      .set({
+        executionAssignmentId: replacementAssignment.id,
+        assignmentEpoch: replacementAssignment.epoch,
+      })
+      .where(eq(schema.scratchTurnInputCaptures.id, captureIdForHostA));
+
+    const pubB = await publishScratchTurnInputCaptureById(
+      db as unknown as Db,
+      captureIdForHostA,
+      { client: replacementClient, executionHosts: hosts },
+    );
+
+    expect(pubB.outcome).toBe("published");
+    if (pubB.outcome !== "published") throw new Error("Expected published");
+    expect(pubB.uploaded).toHaveLength(1);
+    const objectIdOnB = pubB.uploaded[0].objectId;
+
+    const awaitObjectAvailable = async (objectId: string) => {
+      await expect
+        .poll(
+          async () => {
+            const [row] = await db
+              .select({ state: schema.executionRuntimeObjects.state })
+              .from(schema.executionRuntimeObjects)
+              .where(eq(schema.executionRuntimeObjects.id, objectId));
+
+            return row?.state ?? null;
+          },
+          { timeout: 15_000, interval: 25 },
+        )
+        .toBe("available");
+    };
+
+    await awaitObjectAvailable(objectIdOnB);
+
+    // Verify exact byte-for-byte SHA-256 readback directly from Replacement Supervisor B!
+    const receivedOnB = await readRuntimeObjectContent({
+      db: db as unknown as Db,
+      runId,
+      objectId: objectIdOnB,
+    });
+
+    expect(receivedOnB.object.executionHostId).toBe(regB.host.id);
+    expect(
+      createHash("sha256").update(receivedOnB.content.bytes).digest("hex"),
+    ).toBe(replacementSha);
+    expect(receivedOnB.content.bytes.byteLength).toBe(
+      replacementPayload.byteLength,
+    );
+
+    // Transient staging bytes deleted atomically upon verified publication
+    const remainingBytes = await db
+      .select()
+      .from(schema.scratchTurnInputBytes)
+      .where(eq(schema.scratchTurnInputBytes.runId, runId));
+
+    expect(remainingBytes).toHaveLength(0);
+
+    // 3. Same-host epoch bump on Replacement Host B (epoch 2 -> epoch 3) via rebindScratchTurnUploadsForEpoch:
+    // proves verified bytes rebind cleanly onto epoch 3 once and epoch 2 is fenced!
+    const epoch3 = await db.transaction(async (tx) =>
+      mintAssignment(tx as unknown as Db, {
+        runId,
+        hostId: regB.host.id,
+        reason: "launch",
+      }),
+    );
+
+    expect(epoch3.epoch).toBeGreaterThan(replacementAssignment.epoch);
+    const clientB3 = await hosts.forRun(runId);
+
+    const rebound = await rebindScratchTurnUploadsForEpoch({
+      db: db as unknown as Db,
+      runId,
+      messageId: replacementMsgId,
+      client: clientB3,
+      executionHosts: hosts,
+    });
+
+    expect(rebound.reboundObjectIds).toHaveLength(1);
+    const objectIdOnB3 = rebound.reboundObjectIds[0];
+
+    await awaitObjectAvailable(objectIdOnB3);
+
+    const receivedOnB3 = await readRuntimeObjectContent({
+      db: db as unknown as Db,
+      runId,
+      objectId: objectIdOnB3,
+    });
+
+    expect(receivedOnB3.object.executionHostId).toBe(regB.host.id);
+    expect(receivedOnB3.object.assignmentEpoch).toBe(epoch3.epoch);
+    expect(
+      createHash("sha256").update(receivedOnB3.content.bytes).digest("hex"),
+    ).toBe(replacementSha);
+
+    // Idempotent second call on epoch 3 reuses verified object without duplicating
+    const reboundAgain = await rebindScratchTurnUploadsForEpoch({
+      db: db as unknown as Db,
+      runId,
+      messageId: replacementMsgId,
+      client: clientB3,
+      executionHosts: hosts,
+    });
+
+    expect(reboundAgain.reboundObjectIds).toHaveLength(0);
+    expect(reboundAgain.attachments[0].runtimeObjectId).toBe(objectIdOnB3);
+
+    // Superseded epoch 2 client CANNOT rebind once epoch 3 owns the attachment!
+    await expect(
+      rebindScratchTurnUploadsForEpoch({
+        db: db as unknown as Db,
+        runId,
+        messageId: replacementMsgId,
+        client: replacementClient,
+        executionHosts: hosts,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+  } finally {
+    if (prevSelected === undefined) {
+      delete process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+    } else {
+      process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = prevSelected;
+    }
+    if (prevAdditional === undefined) {
+      delete process.env.MAISTER_ADDITIONAL_EXECUTION_HOSTS;
+    } else {
+      process.env.MAISTER_ADDITIONAL_EXECUTION_HOSTS = prevAdditional;
+    }
+    await replacementSupervisor.kill();
+  }
 }, 120000);

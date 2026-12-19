@@ -316,6 +316,8 @@ export const TOOLSETS = {
     "space_list",
     "space_get",
     "space_overview",
+    "scratch_input_reserve",
+    "scratch_input_status",
     "scratch_interrupt",
     "scratch_stop",
     "scratch_recover",

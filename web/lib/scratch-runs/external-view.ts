@@ -42,6 +42,26 @@ const reasons = new Set([
   "stale_revision",
   "task_revision_changed",
   "scratch_checkpoint_unavailable",
+  "file_limit_exceeded",
+  "multi_window_upload_unsupported",
+  "invalid_file_reference",
+  "upload_digest_mismatch",
+  "upload_size_mismatch",
+  "upload_expired",
+  "upload_not_sealed",
+  "upload_already_consumed",
+  "unsupported_media_type",
+  "data_plane_unsupported",
+  "outbound_lease_inactive",
+  "evidence_stale_or_missing",
+  "host_unavailable",
+  "host_ineligible",
+  "unsupported_placement",
+  "transfer_interrupted",
+  "pending_recovery",
+  "workspace_input_changed",
+  "runtime_object_missing",
+  "unsafe_to_retry",
 ]);
 
 export function scratchError(error: unknown) {
@@ -50,10 +70,22 @@ export function scratchError(error: unknown) {
   if (!isMaisterError(error)) throw error;
   const reason = String(error.details?.reason ?? "");
   const details = reasons.has(reason) ? { reason } : undefined;
+  const status =
+    reason === "json_body_too_large" ||
+    reason === "file_limit_exceeded" ||
+    reason === "multi_window_upload_unsupported"
+      ? 413
+      : reason === "unsupported_media_type"
+        ? 415
+        : reason === "invalid_file_reference" ||
+            reason === "upload_digest_mismatch" ||
+            reason === "upload_size_mismatch"
+          ? 422
+          : httpStatusForExtCode(error.code);
 
   return privateJson(
     { code: error.code, message: "Scratch operation unavailable", details },
-    reason === "json_body_too_large" ? 413 : httpStatusForExtCode(error.code),
+    status,
   );
 }
 
@@ -207,6 +239,7 @@ async function readScratchPage(tx: Db, ctx: ExtCtx, query: ScratchPage) {
           string | null
         >`coalesce(${runs.executionAssignmentId}, (select id from execution_assignments where run_id=${scratch.runId} order by epoch desc limit 1))`,
         legacy: sql<boolean>`exists(select 1 from workspaces where run_id=${scratch.runId} and ownership_kind='legacy_path' and removed_at is null)`,
+        hostOwnedPrepared: sql<boolean>`exists(select 1 from workspaces where run_id=${scratch.runId} and ownership_kind='host_owned' and execution_workspace_id is not null and removed_at is null)`,
         transcript: sql<
           string | null
         >`(SELECT md5(string_agg(id||':'||xmin::text,',' ORDER BY sequence)) FROM run_messages WHERE run_id=${scratch.runId} AND role IN ('user','assistant'))`,
@@ -246,6 +279,7 @@ async function readScratchPage(tx: Db, ctx: ExtCtx, query: ScratchPage) {
       const {
         stamp: _stamp,
         legacy,
+        hostOwnedPrepared,
         activePrompt,
         attemptId,
         parentRunId,
@@ -280,13 +314,19 @@ async function readScratchPage(tx: Db, ctx: ExtCtx, query: ScratchPage) {
           if (["Running", "WaitingForUser", "NeedsInput"].includes(row.status))
             allowedActions.push("stop");
           if (
-            legacy &&
+            (legacy || hostOwnedPrepared) &&
+            row.status === "Crashed" &&
+            launch &&
             projectRolesForActions(["recoverRun"]).includes(access.role)
           ) {
-            if (row.status === "Crashed" && launch)
-              allowedActions.push("recover");
-            if (!["Done", "Abandoned", "Starting"].includes(row.status))
-              allowedActions.push("discard");
+            allowedActions.push("recover");
+          }
+          if (
+            legacy &&
+            projectRolesForActions(["recoverRun"]).includes(access.role) &&
+            !["Done", "Abandoned", "Starting"].includes(row.status)
+          ) {
+            allowedActions.push("discard");
           }
         }
         if (

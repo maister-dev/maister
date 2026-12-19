@@ -8,6 +8,11 @@ import pino from "pino";
 import { z } from "zod";
 
 import {
+  consumeScratchInputDraftsInTx,
+  externalScratchInputIdsSchema,
+  loadSealedScratchInputDrafts,
+} from "./external-inputs";
+import {
   scratchError,
   scratchSnapshot,
   lockScratchReader,
@@ -23,7 +28,10 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { readBoundedJson } from "@/lib/http/bounded-json";
-import { operationKey } from "@/lib/tokens/external-operation-key";
+import {
+  operationKey,
+  qualifiedNativeUUID,
+} from "@/lib/tokens/external-operation-key";
 import { handleExt } from "@/lib/tokens/ext-handler";
 import { admitOperatorMessage } from "@/lib/tokens/operator-admission";
 import { publicWrite } from "@/lib/tokens/project-write";
@@ -42,6 +50,7 @@ const input = z.strictObject({
   clientMessageId: operationKey,
   turnId: z.string().min(1).max(256),
   message: z.string().trim().min(1).max(60000),
+  inputIds: externalScratchInputIdsSchema.optional(),
 });
 const cursor = z.string().min(1).max(2048).optional();
 const page = z.strictObject({
@@ -130,6 +139,9 @@ async function send(
 
   if (!write) throw new MaisterError("CONFIG", "Missing message key");
   await ownScratch(db, context, runId);
+  const { ownerUserId } = personalScope(context);
+  const inputIds = body.inputIds ?? [];
+  const nativeRequestId = qualifiedNativeUUID(context.actor.tokenId, write);
   const response = await admitOperatorMessage({
     db,
     context,
@@ -137,18 +149,44 @@ async function send(
     runId,
     write,
     nativeKind: "scratch_message",
-    send: (viaOperationId, reserveMessage) =>
-      dispatch({
+    send: async (_viaOperationId, reserveMessage) => {
+      const uploadedFiles =
+        inputIds.length > 0
+          ? await loadSealedScratchInputDrafts(db, {
+              tokenId: context.actor.tokenId,
+              ownerUserId,
+              projectId: context.projectId,
+              runId,
+              inputIds,
+            })
+          : [];
+
+      return dispatch({
         runId,
-        operatorUserId: personalScope(context).ownerUserId,
+        operatorUserId: ownerUserId,
         expectedTurnId: body.turnId,
         recordAccepted: async (tx: Db) => {
           await ownScratch(tx, context, runId);
+          if (inputIds.length > 0) {
+            await consumeScratchInputDraftsInTx(tx, {
+              tokenId: context.actor.tokenId,
+              ownerUserId,
+              projectId: context.projectId,
+              runId,
+              inputIds,
+              operationId: nativeRequestId,
+            });
+          }
         },
-        body: { content: body.message, attachments: [] },
-        viaOperationId,
+        body: {
+          content: body.message,
+          requestId: nativeRequestId,
+          attachments: [],
+        },
+        uploadedFiles,
         reserveMessage,
-      }),
+      });
+    },
   });
 
   runEventWakeBus.wake(runId);

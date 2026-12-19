@@ -2506,6 +2506,36 @@ table external_operations {
   }
 }
 
+table external_scratch_input_drafts {
+  id text [pk, not null, default: `gen_random_uuid()::text`]
+  token_id text [not null]
+  owner_user_id text [not null]
+  project_id text [not null]
+  run_id text
+  idempotency_key text [not null]
+  request_digest text [not null]
+  file_name text [not null]
+  safe_name text [not null]
+  media_type text [not null]
+  declared_size integer [not null]
+  declared_sha256 text [not null]
+  max_bytes_allowed integer [not null]
+  status text [not null, default: 'reserved']
+  input_id text [unique]
+  bytes bytea
+  expires_at "timestamp with time zone" [not null]
+  consumed_at "timestamp with time zone"
+  consumed_operation_id text
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (token_id, project_id, idempotency_key) [name: 'external_scratch_input_drafts_idem_uq', unique]
+    (owner_user_id, project_id, expires_at) [name: 'external_scratch_input_drafts_owner_idx']
+
+  }
+}
+
 table flow_assistant_actions {
   id text [pk, not null]
   run_id text [not null]
@@ -8512,6 +8542,14 @@ ref execution_runtime_objects_execution_assignment_id_execution_assignments_id_f
 ref execution_runtime_objects_run_session_incarnation_id_run_session_incarnations_id_fk: execution_runtime_objects.run_session_incarnation_id > run_session_incarnations.id [delete: set null, update: no action]
 
 ref execution_runtime_objects_source_event_id_execution_events_id_fk: execution_runtime_objects.source_event_id > execution_events.id [delete: set null, update: no action]
+
+ref external_scratch_input_drafts_token_id_project_tokens_id_fk: external_scratch_input_drafts.token_id > project_tokens.id [delete: cascade, update: no action]
+
+ref external_scratch_input_drafts_owner_user_id_users_id_fk: external_scratch_input_drafts.owner_user_id > users.id [delete: cascade, update: no action]
+
+ref external_scratch_input_drafts_project_id_projects_id_fk: external_scratch_input_drafts.project_id > projects.id [delete: cascade, update: no action]
+
+ref external_scratch_input_drafts_run_id_scratch_runs_run_id_fk: external_scratch_input_drafts.run_id > scratch_runs.run_id [delete: cascade, update: no action]
 
 ref flow_assistant_actions_run_id_runs_id_fk: flow_assistant_actions.run_id > runs.id [delete: cascade, update: no action]
 

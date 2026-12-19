@@ -63,7 +63,7 @@ The [request](../../.ai-factory/requests/2026-12-16-external-assistants-api-and-
 | EXPW-01 | [M3](external-personal-workspaces.md#expectations) | T39 | IT-EXPW-01 | Implemented |
 | EXPW-02 | [M3](external-personal-workspaces.md#expectations) | T40 | IT-EXPW-02 | Implemented |
 | EXPW-03 | [M3](external-personal-workspaces.md#expectations) | T41 | IT-EXPW-03 | Implemented |
-| EXPW-04 | [M3](external-personal-workspaces.md#expectations) | T42 | IT-EXPW-04 | Planned |
+| EXPW-04 | [M3](external-personal-workspaces.md#expectations) | T42 | IT-EXPW-04 | Implemented |
 | EXPW-05 | [M4](external-personal-workspaces.md#expectations) | T43 | IT-EXPW-05 | Implemented |
 | EXPW-06 | [M4](external-personal-workspaces.md#expectations) | T44 | IT-EXPW-06 | Implemented |
 | EXPW-07 | [M4](external-personal-workspaces.md#expectations) | T45 | IT-EXPW-07 | Implemented |
@@ -73,7 +73,7 @@ The [request](../../.ai-factory/requests/2026-12-16-external-assistants-api-and-
 | EXPW-11 | [M5](external-personal-workspaces.md#expectations) | T49 | IT-EXPW-11 | Implemented |
 | EXPW-12 | [M5](external-personal-workspaces.md#expectations) | T50 | IT-EXPW-12 | Implemented |
 | EDGE-EXPW-03 | [M3](external-personal-workspaces.md#edge-cases) | T41 | E2E-EDGE-EXPW-03 | Implemented |
-| EDGE-EXPW-04 | [M3](external-personal-workspaces.md#edge-cases) | T42, T54, T55 | QL-EDGE-EXPW-04 | Planned |
+| EDGE-EXPW-04 | [M3](external-personal-workspaces.md#edge-cases) | T42, T54, T55 | QL-EDGE-EXPW-04 | Implemented |
 | EDGE-EXPW-06 | [M4](external-personal-workspaces.md#edge-cases) | T44 | IT-EDGE-EXPW-06 | Implemented |
 | EDGE-EXPW-08 | [M4](external-personal-workspaces.md#edge-cases) | T46 | IT-EDGE-EXPW-08 | Implemented |
 | EDGE-EXPW-11 | [M5](external-personal-workspaces.md#edge-cases) | T49, T52 | IT-EDGE-EXPW-11 | Implemented |

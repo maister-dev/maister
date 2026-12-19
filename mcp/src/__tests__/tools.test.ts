@@ -163,6 +163,8 @@ describe("TOOL_SPECS registry", () => {
         "scratch_messages",
         "scratch_send",
         "scratch_wait",
+        "scratch_input_reserve",
+        "scratch_input_status",
         "scratch_interrupt",
         "scratch_stop",
         "scratch_recover",
@@ -379,6 +381,33 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
       status:409,publicBody:{details:{reason:"external_resync_required",pageExpired:true}},
     });
     expect(lastRequest().url).toContain("/activity/feed?pagination=snapshot&resumeCursor=signed.live&waitMs=100");
+  });
+
+  it("CT-EXPW-04 reserves and checks Scratch file inputs and forwards sealed inputIds without raw bytes in MCP",async()=>{
+    const call=(name:string,args:Record<string,unknown>)=>dispatchTool({name,args,toolset:"personal-assistant",ctx:httpCtx,baseUrl:BASE_URL});
+    const digest="a".repeat(64);
+    const reserveKey="reserve-001";
+    const draft={uploadId:"u-1",status:"reserved",putPath:"/api/v1/ext/projects/p/scratch-runs/inputs/u-1/content",expiresAt:new Date().toISOString()};
+    mockOnce(draft,200);
+    expect(await call("scratch_input_reserve",{slug:"p",name:"spec.txt",size:42,sha256:digest,mediaType:"text/plain",runId:"r",operationKey:reserveKey})).toEqual(draft);
+    expect(lastRequest().url).toBe(`${BASE_URL}/api/v1/ext/projects/p/scratch-runs/inputs`);
+    expect(parsedBody(lastRequest().init)).toEqual({name:"spec.txt",size:42,sha256:digest,mediaType:"text/plain",runId:"r"});
+    expect(new Headers(lastRequest().init.headers).get("Idempotency-Key")).toBe(reserveKey);
+    fetchSpy.mockClear();
+    const sealed={uploadId:"u-1",status:"sealed",inputId:"in-1",expiresAt:draft.expiresAt};
+    mockOnce(sealed,200);
+    expect(await call("scratch_input_status",{slug:"p",uploadId:"u-1"})).toEqual(sealed);
+    expect(lastRequest().url).toBe(`${BASE_URL}/api/v1/ext/projects/p/scratch-runs/inputs/u-1`);
+    fetchSpy.mockClear();
+    const startReceipt={operationId:"op-1",nativeKind:"scratch_run",nativeId:"r-1",status:"accepted"};
+    mockOnce(startReceipt,202);
+    expect(await call("scratch_start",{slug:"p",runnerId:"runner-1",message:"Inspect",inputIds:["in-1"],operationKey:"start-001"})).toEqual(startReceipt);
+    expect(parsedBody(lastRequest().init)).toEqual({runnerId:"runner-1",message:"Inspect",inputIds:["in-1"]});
+    fetchSpy.mockClear();
+    const sendReceipt={operationId:"op-2",nativeKind:"scratch_message",nativeId:"m-1",status:"queued"};
+    mockOnce(sendReceipt,202);
+    expect(await call("scratch_send",{slug:"p",runId:"r-1",turnId:"t-1",clientMessageId:"send-0001",message:"Follow up",inputIds:["in-1"],operationKey:"send-0001"})).toEqual(sendReceipt);
+    expect(parsedBody(lastRequest().init)).toEqual({turnId:"t-1",clientMessageId:"send-0001",message:"Follow up",inputIds:["in-1"]});
   });
 
   it("CT-EXPW-03 keeps destructive and sharing consent separate",async()=>{
