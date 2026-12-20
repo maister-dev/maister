@@ -29,6 +29,7 @@ import {
   normalizeScheduledRequest,
   SCHEDULED_REQUEST_MAX_CODE_POINTS,
 } from "@/lib/agents/scheduled-request";
+import { readApiError } from "@/lib/api-error";
 import { MaisterError } from "@/lib/errors-core";
 import { previewCronSchedule } from "@/lib/run-schedules/cron-builder";
 
@@ -59,6 +60,7 @@ export async function sendJson(
   method: string,
   body?: unknown,
   onCreated?: (review: BindingReview) => void,
+  tApiErrors?: Parameters<typeof readApiError>[1],
 ): Promise<void> {
   const res = await fetch(url, {
     method,
@@ -67,16 +69,21 @@ export async function sendJson(
   });
 
   if (!res.ok) {
+    if (tApiErrors) {
+      throw new Error(await readApiError(res, tApiErrors));
+    }
+
     const payload = (await res.json().catch(() => null)) as {
       message?: string;
     } | null;
 
-    throw new Error(payload?.message ?? `request failed: ${res.status}`);
+    throw new Error(payload?.message ?? `HTTP ${res.status}`);
   }
   if (onCreated) onCreated((await res.json()).review);
 }
 
 let nextScheduleDraftUid = 0;
+
 function allocateScheduleDraftUid(): string {
   nextScheduleDraftUid += 1;
 
@@ -141,9 +148,14 @@ export function AttachEditModal({
 }): ReactElement {
   const t = useTranslations("agentsAttach");
   const tBuilder = useTranslations("scheduleBuilder");
+  const tApiErrors = useTranslations("apiErrors");
   const rec = row.agent.recommended;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [createdAttachment, setCreatedAttachment] = useState<{
+    agentId: string;
+    review?: BindingReview;
+  } | null>(null);
   const [enabled, setEnabled] = useState(row.enabled);
   const [runnerOverrideId, setRunnerOverrideId] = useState(
     row.runnerOverrideId ?? "",
@@ -236,12 +248,16 @@ export function AttachEditModal({
     });
 
   async function save(): Promise<void> {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      let review = row.review;
+      const alreadyCreated =
+        attachAgentId !== undefined &&
+        createdAttachment?.agentId === attachAgentId;
+      let review = alreadyCreated ? createdAttachment.review : row.review;
 
-      if (attachAgentId) {
+      if (attachAgentId && !alreadyCreated) {
         await sendJson(
           `/api/projects/${slug}/agents`,
           "POST",
@@ -254,7 +270,9 @@ export function AttachEditModal({
           (created) => {
             review = created;
           },
+          tApiErrors,
         );
+        setCreatedAttachment({ agentId: attachAgentId, review });
       }
 
       const policyOverride: ExecutionPolicyOverrideView | null =
@@ -265,73 +283,84 @@ export function AttachEditModal({
               ...(onBudgetBreach !== "" ? { onBudgetBreach } : {}),
             };
 
-      await sendJson(`/api/projects/${slug}/agents/${row.agent.id}`, "PATCH", {
-        review,
-        enabled,
-        runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
-        branchBase: branchBase.trim() === "" ? null : branchBase.trim(),
-        executionPolicyOverride: policyOverride,
-        // (ADR-122) Fold the Brain grants into the SAME aggregating PATCH.
-        canReadBrain,
-        canWriteBrain,
-        ...(sharesSession ? {} : { memoryEnabled, memoryWritePolicy }),
-        // (ADR-156) Always sent, never conditionally omitted: an explicit value
-        // both grants and revokes, so the saved state is exactly what the
-        // operator sees. While the attachment is disabled the control is inert,
-        // so this re-sends the stored value — it neither re-grants nor silently
-        // revokes a grant the operator never touched.
-        crossProjectReach,
-        // (ADR-111) Fold the per-instance config into the SAME aggregating
-        // PATCH; omit the field entirely when nothing is declared.
-        ...(configSchema.length > 0 ? { configValues } : {}),
-        schedulesRevision: row.schedulesRevision,
-        schedules: schedules.map((s) => {
-          if (s.triggerType === "mention") {
-            return {
-              ...(s.id ? { id: s.id } : {}),
-              triggerType: "mention",
-              requestAtLaunch: null,
-              enabled: s.enabled,
-            };
-          }
-
-          const normalizedFilters =
-            s.triggerType === "event"
-              ? normalizeAgentEventFilters(s.eventFilters)
-              : undefined;
-
-          return s.triggerType === "cron"
-            ? {
+      await sendJson(
+        `/api/projects/${slug}/agents/${row.agent.id}`,
+        "PATCH",
+        {
+          review,
+          enabled,
+          runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
+          branchBase: branchBase.trim() === "" ? null : branchBase.trim(),
+          executionPolicyOverride: policyOverride,
+          // (ADR-122) Fold the Brain grants into the SAME aggregating PATCH.
+          canReadBrain,
+          canWriteBrain,
+          // (ADR-152) Memory is edit-only: omit on initial attach so the
+          // server-side `attachAgent` package `memory: true` default survives
+          // and subagent mode is respected.
+          ...(attachAgentId || sharesSession
+            ? {}
+            : { memoryEnabled, memoryWritePolicy }),
+          // (ADR-156) Always sent, never conditionally omitted: an explicit value
+          // both grants and revokes, so the saved state is exactly what the
+          // operator sees. While the attachment is disabled the control is inert,
+          // so this re-sends the stored value — it neither re-grants nor silently
+          // revokes a grant the operator never touched.
+          crossProjectReach,
+          // (ADR-111) Fold the per-instance config into the SAME aggregating
+          // PATCH; omit the field entirely when nothing is declared.
+          ...(configSchema.length > 0 ? { configValues } : {}),
+          schedulesRevision: row.schedulesRevision,
+          schedules: schedules.map((s) => {
+            if (s.triggerType === "mention") {
+              return {
                 ...(s.id ? { id: s.id } : {}),
-                triggerType: "cron",
-                cronExpr: s.cronExpr.trim(),
-                timezone: s.timezone.trim(),
-                requestAtLaunch: normalizeScheduledRequest(s.requestAtLaunch),
-                ...(s.reviewForAssignments
-                  ? { reviewForAssignments: true }
-                  : {}),
-                enabled: s.enabled,
-              }
-            : {
-                ...(s.id ? { id: s.id } : {}),
-                triggerType: "event",
-                eventKinds: s.eventKinds,
-                ...(normalizedFilters
-                  ? { eventFilters: normalizedFilters }
-                  : {}),
+                triggerType: "mention",
                 requestAtLaunch: null,
-                ...(s.reviewForAssignments
-                  ? {
-                      reviewForAssignments: true,
-                      ...(s.shareEventContext
-                        ? { shareEventContext: true }
-                        : {}),
-                    }
-                  : {}),
                 enabled: s.enabled,
               };
-        }),
-      });
+            }
+
+            const normalizedFilters =
+              s.triggerType === "event"
+                ? normalizeAgentEventFilters(s.eventFilters)
+                : undefined;
+
+            return s.triggerType === "cron"
+              ? {
+                  ...(s.id ? { id: s.id } : {}),
+                  triggerType: "cron",
+                  cronExpr: s.cronExpr.trim(),
+                  timezone: s.timezone.trim(),
+                  requestAtLaunch: normalizeScheduledRequest(s.requestAtLaunch),
+                  ...(s.reviewForAssignments
+                    ? { reviewForAssignments: true }
+                    : {}),
+                  enabled: s.enabled,
+                }
+              : {
+                  ...(s.id ? { id: s.id } : {}),
+                  triggerType: "event",
+                  eventKinds: s.eventKinds,
+                  ...(normalizedFilters
+                    ? { eventFilters: normalizedFilters }
+                    : {}),
+                  requestAtLaunch: null,
+                  ...(s.reviewForAssignments
+                    ? {
+                        reviewForAssignments: true,
+                        ...(s.shareEventContext
+                          ? { shareEventContext: true }
+                          : {}),
+                      }
+                    : {}),
+                  enabled: s.enabled,
+                };
+          }),
+        },
+        undefined,
+        tApiErrors,
+      );
       scheduleUiDebug("attach-edit-modal", "saveOk", {
         slug,
         agentId: row.agent.id,
@@ -485,29 +514,33 @@ export function AttachEditModal({
         >
           {t("brainWrite")}
         </CheckboxField>
-        <CheckboxField
-          disabled={busy || sharesSession}
-          isSelected={memoryEnabled && !sharesSession}
-          testId="memory-enabled"
-          onChange={(nextValue) => setMemoryEnabled(nextValue)}
-        >
-          {t("memoryToggle")}
-        </CheckboxField>
-        {memoryEnabled && !sharesSession ? (
-          <CheckboxField
-            disabled={busy}
-            isSelected={memoryWritePolicy === "review"}
-            onChange={(nextValue) =>
-              setMemoryWritePolicy(nextValue ? "review" : "auto")
-            }
-          >
-            {t("reviewMemoryWrites")}
-          </CheckboxField>
-        ) : null}
-        {sharesSession ? (
-          <p className="m-0 font-mono text-[11px] text-mute">
-            {t("memorySharedSession")}
-          </p>
+        {!attachAgentId ? (
+          <>
+            <CheckboxField
+              disabled={busy || sharesSession}
+              isSelected={memoryEnabled && !sharesSession}
+              testId="memory-enabled"
+              onChange={(nextValue) => setMemoryEnabled(nextValue)}
+            >
+              {t("memoryToggle")}
+            </CheckboxField>
+            {memoryEnabled && !sharesSession ? (
+              <CheckboxField
+                disabled={busy}
+                isSelected={memoryWritePolicy === "review"}
+                onChange={(nextValue) =>
+                  setMemoryWritePolicy(nextValue ? "review" : "auto")
+                }
+              >
+                {t("reviewMemoryWrites")}
+              </CheckboxField>
+            ) : null}
+            {sharesSession ? (
+              <p className="m-0 font-mono text-[11px] text-mute">
+                {t("memorySharedSession")}
+              </p>
+            ) : null}
+          </>
         ) : null}
       </section>
 
@@ -541,7 +574,7 @@ export function AttachEditModal({
           data-testid="cross-project-state"
         >
           {reachInert ? (
-            <span className="text-amber-2">
+            <span className="text-attention">
               <span aria-hidden="true">⚠</span> {t("crossProjectInert")}
             </span>
           ) : crossProjectReach ? (
@@ -558,6 +591,7 @@ export function AttachEditModal({
           {configSchema.map((param) => (
             <ConfigField
               key={param.key}
+              disabled={busy}
               param={param}
               value={configValues[param.key]}
               onChange={(value) => setConfigValue(param.key, value)}
@@ -839,10 +873,12 @@ export function AttachEditModal({
 function ConfigField({
   param,
   value,
+  disabled,
   onChange,
 }: {
   param: AgentConfigParam;
   value: unknown;
+  disabled?: boolean;
   onChange: (value: unknown) => void;
 }): ReactElement {
   const label = param.label ?? param.key;
@@ -855,6 +891,7 @@ function ConfigField({
           aria-describedby={
             param.description ? `${testId}-description` : undefined
           }
+          disabled={disabled}
           isSelected={value === true}
           testId={testId}
           onChange={onChange}
@@ -877,6 +914,7 @@ function ConfigField({
           aria-describedby={
             param.description ? `${testId}-description` : undefined
           }
+          disabled={disabled}
           label={label}
           options={(param.values ?? []).map((option) => ({
             value: option,
@@ -900,6 +938,7 @@ function ConfigField({
   return (
     <TextField
       description={param.description}
+      disabled={disabled}
       label={label}
       testId={testId}
       type={numeric ? "number" : "text"}

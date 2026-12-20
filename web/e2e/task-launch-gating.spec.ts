@@ -75,22 +75,40 @@ test.describe("Manual task admission through the real browser and controlled pro
     }
   });
 
-  test("rediscovers and replaces an Auto source-pending launch after a lost reply", async ({ page, browser }) => {
-    const selected = await createTask(page, "Wait for a supervisor", "Verify the repository before placing this Run");
+  test("rediscovers and replaces an Auto source-pending launch after a lost reply", async ({
+    page,
+    browser,
+  }) => {
+    const selected = await createTask(
+      page,
+      "Wait for a supervisor",
+      "Verify the repository before placing this Run",
+    );
+
     await page.goto(`/projects/${fixture.slug}?tab=settings`);
     const settingsPath = `/api/projects/${fixture.slug}/settings/execution-host/v2`;
     const savePlacement = async () => {
       await page.getByRole("button", { name: "Default placement" }).click();
-      await page.getByRole("option", { name: "Any eligible supervisor" }).click();
-      const committed = page.waitForResponse((response) => response.request().method() === "PATCH" &&
-        new URL(response.url()).pathname === settingsPath);
+      await page
+        .getByRole("option", { name: "Any eligible supervisor" })
+        .click();
+      const committed = page.waitForResponse(
+        (response) =>
+          response.request().method() === "PATCH" &&
+          new URL(response.url()).pathname === settingsPath,
+      );
+
       await page.getByRole("button", { name: "Save placement" }).click();
+
       return committed;
     };
     let placement = await savePlacement();
+
     if (placement.status() === 409) {
       // The admin inventory suite can enroll an instance host between the GET and PATCH.
-      expect(await placement.json()).toMatchObject({ details: { reason: "settings_revision_mismatch" } });
+      expect(await placement.json()).toMatchObject({
+        details: { reason: "settings_revision_mismatch" },
+      });
       await page.reload();
       placement = await savePlacement();
     }
@@ -98,50 +116,95 @@ test.describe("Manual task admission through the real browser and controlled pro
 
     // Task admission remains usable when the optional configuration banner cannot load.
     const workflow = (url: URL): boolean =>
-      url.pathname.endsWith("/persist-config") && url.searchParams.get("view") === "workflow";
+      url.pathname.endsWith("/persist-config") &&
+      url.searchParams.get("view") === "workflow";
     let failedBannerReads = 0;
+
     await page.route(workflow, async (route) => {
       if (route.request().method() !== "GET") return route.continue();
       failedBannerReads++;
       await route.abort();
     });
-    const receipt = await submitInstalledRun(page, fixture.slug, selected.title);
+    const receipt = await submitInstalledRun(
+      page,
+      fixture.slug,
+      selected.title,
+    );
+
     expect(failedBannerReads).toBeGreaterThan(0);
     const dialog = page.getByTestId("task-launch-dialog");
-    expect(receipt).toMatchObject({ kind: "pendingSource", placement: { kind: "anyEligible" }, stateVersion: 1 });
-    await expect(dialog.getByText("Queued · waiting for repository verification")).toBeVisible();
+
+    expect(receipt).toMatchObject({
+      kind: "pendingSource",
+      placement: { kind: "anyEligible" },
+      stateVersion: 1,
+    });
+    await expect(
+      dialog.getByText("Queued · waiting for repository verification"),
+    ).toBeVisible();
     expect(await launchRows(selected.taskId)).toEqual([]);
     const secondContext = await browser.newContext({
-      storageState: await page.context().storageState(), baseURL: new URL(page.url()).origin,
+      storageState: await page.context().storageState(),
+      baseURL: new URL(page.url()).origin,
     });
+
     try {
       const second = await secondContext.newPage();
+
       await second.goto(`/projects/${fixture.slug}`);
       const reopened = await openLaunch(second, selected.title);
-      await expect(reopened.getByText("Queued · waiting for repository verification")).toBeVisible();
+
+      await expect(
+        reopened.getByText("Queued · waiting for repository verification"),
+      ).toBeVisible();
       await expect(reopened.getByText(/verification deadline/u)).toBeVisible();
       const replacementPath = `/api/task-launch-intents/${receipt.requestId}/replace`;
       let replacementId: string | undefined;
-      await second.route(`**${replacementPath}`, async (route) => {
-        const committed = await route.fetch();
-        expect(committed.status(), await committed.text()).toBe(202);
-        replacementId = (await committed.json()).requestId;
-        await route.abort();
-      }, { times: 1 });
-      await reopened.getByRole("button", { name: "Replace launch", exact: true }).click();
-      await reopened.getByRole("button", { name: "Launch", exact: true }).click();
-      const retry = reopened.getByRole("button", { name: "Retry the same request" });
+
+      await second.route(
+        `**${replacementPath}`,
+        async (route) => {
+          const committed = await route.fetch();
+
+          expect(committed.status(), await committed.text()).toBe(202);
+          replacementId = (await committed.json()).requestId;
+          await route.abort();
+        },
+        { times: 1 },
+      );
+      await reopened
+        .getByRole("button", { name: "Replace launch", exact: true })
+        .click();
+      await reopened
+        .getByRole("button", { name: "Launch", exact: true })
+        .click();
+      const retry = reopened.getByRole("button", {
+        name: "Retry the same request",
+      });
+
       await expect(retry).toBeVisible();
-      const replayed = second.waitForResponse((result) => new URL(result.url()).pathname === replacementPath);
+      const replayed = second.waitForResponse(
+        (result) => new URL(result.url()).pathname === replacementPath,
+      );
+
       await retry.click();
-      expect(await (await replayed).json()).toMatchObject({ requestId: replacementId, kind: "pendingSource" });
+      expect(await (await replayed).json()).toMatchObject({
+        requestId: replacementId,
+        kind: "pendingSource",
+      });
       expect(replacementId).toBeDefined();
       expect(replacementId).not.toBe(receipt.requestId);
-      const cancellation = second.waitForResponse((result) => new URL(result.url()).pathname ===
-        `/api/task-launch-intents/${replacementId}/cancel`);
+      const cancellation = second.waitForResponse(
+        (result) =>
+          new URL(result.url()).pathname ===
+          `/api/task-launch-intents/${replacementId}/cancel`,
+      );
+
       await reopened.getByRole("button", { name: "Cancel launch" }).click();
       expect((await cancellation).status()).toBe(200);
-      await expect(reopened.getByText("Launch cancelled", { exact: true })).toBeVisible();
+      await expect(
+        reopened.getByText("Launch cancelled", { exact: true }),
+      ).toBeVisible();
     } finally {
       await secondContext.close();
     }
@@ -1137,6 +1200,7 @@ test.describe("Manual task admission through the real browser and controlled pro
           // "Обновить статус" and "Отменить запуск в очереди".
           if (response.status() === 409 && attempt < 3) {
             let reason: string | undefined;
+
             try {
               reason = (
                 JSON.parse(bodyText) as { details?: { reason?: string } }

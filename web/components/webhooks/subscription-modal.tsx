@@ -2,26 +2,40 @@
 
 import type { ReactElement } from "react";
 
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import {
+  KeyValueRows,
+  rowsFromRecord,
+  type KeyValueRow,
+} from "@/components/settings/key-value-rows";
 import { ModalSurface } from "@/components/ui/modal";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { SelectField } from "@/components/ui/select-field";
 import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
 import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
-import { WEBHOOK_EVENT_TYPES, isReferenceEvent } from "@/lib/webhooks/taxonomy";
+import {
+  WEBHOOK_EVENT_TYPES,
+  isAttentionWebhookEventType,
+  isReferenceEvent,
+} from "@/lib/webhooks/taxonomy";
 
 export type WebhookMethod = "POST" | "PUT";
 
 const METHODS: readonly WebhookMethod[] = ["POST", "PUT"];
 
-// All selectable event-type options for the multiselect: the canonical taxonomy
-// plus the "*" wildcard (every event). NO secret value is ever part of this set.
+// All selectable event-type options for project/platform webhook subscriptions:
+// excludes reference-only events, user-scoped `attention.*` events, and `ping`.
 const EVENT_TYPE_OPTIONS: readonly string[] = [
   "*",
-  ...WEBHOOK_EVENT_TYPES.filter((type) => !isReferenceEvent(type)),
+  ...WEBHOOK_EVENT_TYPES.filter(
+    (type) =>
+      !isReferenceEvent(type) &&
+      !isAttentionWebhookEventType(type) &&
+      type !== "ping",
+  ),
 ];
 
 // The modal's view of one subscription. There is intentionally NO raw secret
@@ -42,20 +56,17 @@ export interface SubscriptionModalProps {
   open: boolean;
   mode: "create" | "edit";
   initial?: SubscriptionModalValue;
+  busy?: boolean;
+  error?: string | null;
   onSubmit: (value: SubscriptionModalValue) => void;
   onClose: () => void;
-}
-
-interface HeaderRow {
-  key: string;
-  value: string;
 }
 
 type FormState = {
   name: string;
   url: string;
   method: WebhookMethod;
-  headers: HeaderRow[];
+  headers: KeyValueRow[];
   eventTypes: string[];
   signingSecretRef: string;
   secondarySigningSecretRef: string;
@@ -71,10 +82,7 @@ function seedForm(
       name: initial.name,
       url: initial.url,
       method: initial.method,
-      headers: Object.entries(initial.headers).map(([key, value]) => ({
-        key,
-        value,
-      })),
+      headers: rowsFromRecord(initial.headers),
       eventTypes: [...initial.event_types],
       signingSecretRef: initial.signing_secret_ref,
       secondarySigningSecretRef: initial.secondary_signing_secret_ref ?? "",
@@ -121,20 +129,34 @@ export function SubscriptionModal({
   open,
   mode,
   initial,
+  busy = false,
+  error = null,
   onSubmit,
   onClose,
 }: SubscriptionModalProps): ReactElement | null {
   const t = useTranslations("webhooks");
+  const formId = useId();
   const [form, setForm] = useState<FormState>(() => seedForm(mode, initial));
+
+  useEffect(() => {
+    if (open) {
+      setForm(seedForm(mode, initial));
+    }
+  }, [open, mode, initial]);
 
   if (!open) return null;
 
   const value = toValue(form);
   const canSubmit =
+    !busy &&
     value.name.length > 0 &&
     value.url.length > 0 &&
     value.signing_secret_ref.length > 0 &&
     value.event_types.length > 0;
+  const eventTypeOptions = [
+    ...EVENT_TYPE_OPTIONS,
+    ...form.eventTypes.filter((type) => !EVENT_TYPE_OPTIONS.includes(type)),
+  ];
 
   function patchForm(patch: Partial<FormState>): void {
     setForm((current) => ({ ...current, ...patch }));
@@ -153,42 +175,62 @@ export function SubscriptionModal({
     });
   }
 
-  function patchHeader(index: number, patch: Partial<HeaderRow>): void {
-    setForm((current) => ({
-      ...current,
-      headers: current.headers.map((row, i) =>
-        i === index ? { ...row, ...patch } : row,
-      ),
-    }));
-  }
-
-  function addHeader(): void {
-    setForm((current) => ({
-      ...current,
-      headers: [...current.headers, { key: "", value: "" }],
-    }));
-  }
-
-  function removeHeader(index: number): void {
-    setForm((current) => ({
-      ...current,
-      headers: current.headers.filter((_, i) => i !== index),
-    }));
-  }
-
   return (
     <ModalSurface
       isOpen
       bodyClassName="space-y-3"
+      busy={busy}
       closeLabel={t("close")}
+      footer={
+        <>
+          <Button
+            disabled={busy}
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={onClose}
+          >
+            {t("cancel")}
+          </Button>
+          <Button
+            disabled={!canSubmit}
+            form={formId}
+            size="sm"
+            type="submit"
+            variant="primary"
+          >
+            {t("save")}
+          </Button>
+        </>
+      }
       size="lg"
       title={mode === "create" ? t("createTitle") : t("editTitle")}
       titleId="webhook-subscription-modal-title"
       onClose={onClose}
     >
-      <div className="flex flex-col gap-4">
+      <form
+        aria-busy={busy}
+        className="flex flex-col gap-4"
+        id={formId}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy && canSubmit) onSubmit(value);
+        }}
+      >
+        {error ? (
+          <div
+            aria-live="assertive"
+            className="rounded-lg border border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] bg-danger-soft px-3 py-2 font-mono text-[11px] font-semibold text-danger"
+            role="alert"
+          >
+            {error}
+          </div>
+        ) : null}
         <TextField
+          // eslint-disable-next-line jsx-a11y-x/no-autofocus -- User-opened dialogs send focus to their first field.
+          autoFocus
           autoComplete="off"
+          disabled={busy}
           label={t("fieldName")}
           size="sm"
           spellCheck={false}
@@ -199,6 +241,7 @@ export function SubscriptionModal({
 
         <TextField
           autoComplete="off"
+          disabled={busy}
           label={t("fieldUrl")}
           placeholder="https://example.com/hooks"
           size="sm"
@@ -209,6 +252,7 @@ export function SubscriptionModal({
         />
 
         <SelectField
+          disabled={busy}
           label={t("fieldMethod")}
           options={[
             ...METHODS.map((method) => ({
@@ -224,11 +268,12 @@ export function SubscriptionModal({
         />
 
         <fieldset className="flex flex-col gap-1.5 border-0 p-0">
-          <span className={FIELD_LABEL_CLASS}>{t("fieldEventTypes")}</span>
+          <legend className={FIELD_LABEL_CLASS}>{t("fieldEventTypes")}</legend>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
-            {EVENT_TYPE_OPTIONS.map((type) => (
+            {eventTypeOptions.map((type) => (
               <CheckboxField
                 key={type}
+                disabled={busy}
                 isSelected={form.eventTypes.includes(type)}
                 onChange={() => toggleEventType(type)}
               >
@@ -238,64 +283,27 @@ export function SubscriptionModal({
           </div>
         </fieldset>
 
-        <fieldset className="flex flex-col gap-1.5 border-0 p-0">
-          <span className={FIELD_LABEL_CLASS}>{t("fieldHeaders")}</span>
-          <span className="font-mono text-[10px] text-mute">
-            {t("headersHint")}
-          </span>
-          <div className="flex flex-col gap-2">
-            {form.headers.map((row, index) => (
-              <div key={index} className="flex items-center gap-2">
-                <TextField
-                  aria-label={t("headerKeyLabel")}
-                  autoComplete="off"
-                  placeholder={t("headerKeyPlaceholder")}
-                  size="sm"
-                  spellCheck={false}
-                  type="text"
-                  value={row.key}
-                  onChange={(nextValue) =>
-                    patchHeader(index, { key: nextValue })
-                  }
-                />
-                <TextField
-                  aria-label={t("headerValueLabel")}
-                  autoComplete="off"
-                  placeholder="env:HOOK_TOKEN"
-                  size="sm"
-                  spellCheck={false}
-                  type="text"
-                  value={row.value}
-                  onChange={(nextValue) =>
-                    patchHeader(index, { value: nextValue })
-                  }
-                />
-                <Button
-                  aria-label={t("removeHeader")}
-                  size="sm"
-                  type="button"
-                  variant="ghost"
-                  onClick={() => removeHeader(index)}
-                >
-                  ✕
-                </Button>
-              </div>
-            ))}
-            <Button
-              className="self-start"
-              size="sm"
-              type="button"
-              variant="secondary"
-              onClick={addHeader}
-            >
-              {t("addHeader")}
-            </Button>
-          </div>
+        <fieldset className="border-0 p-0">
+          <legend className="sr-only">{t("fieldHeaders")}</legend>
+          <KeyValueRows
+            disabled={busy}
+            labels={{
+              title: t("fieldHeaders"),
+              hint: t("headersHint"),
+              key: t("headerKeyLabel"),
+              value: t("headerValueLabel"),
+              add: t("addHeader"),
+              remove: t("removeHeader"),
+            }}
+            rows={form.headers}
+            onChange={(headers) => patchForm({ headers })}
+          />
         </fieldset>
 
         <div className="flex flex-col gap-1.5">
           <TextField
             autoComplete="off"
+            disabled={busy}
             label={t("fieldSigningSecretRef")}
             placeholder="env:WEBHOOK_SIGNING_SECRET"
             size="sm"
@@ -312,6 +320,7 @@ export function SubscriptionModal({
         <div className="flex flex-col gap-1.5">
           <TextField
             autoComplete="off"
+            disabled={busy}
             label={t("fieldSecondarySigningSecretRef")}
             placeholder="env:WEBHOOK_SIGNING_SECRET_NEXT"
             size="sm"
@@ -328,27 +337,13 @@ export function SubscriptionModal({
         </div>
 
         <CheckboxField
+          disabled={busy}
           isSelected={form.enabled}
           onChange={(nextValue) => patchForm({ enabled: nextValue })}
         >
           {t("fieldEnabled")}
         </CheckboxField>
-      </div>
-
-      <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-4">
-        <Button size="sm" type="button" variant="secondary" onClick={onClose}>
-          {t("cancel")}
-        </Button>
-        <Button
-          disabled={!canSubmit}
-          size="sm"
-          type="button"
-          variant="primary"
-          onClick={() => onSubmit(value)}
-        >
-          {t("save")}
-        </Button>
-      </div>
+      </form>
     </ModalSurface>
   );
 }

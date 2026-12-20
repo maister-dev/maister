@@ -6,7 +6,7 @@ import { ExclamationCircleIcon } from "@heroicons/react/24/outline";
 import { Tooltip } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -51,6 +51,14 @@ export function ProjectAgentDefinitionEditor({
   const [error, setError] = useState<"instanceStale" | "instanceError" | null>(
     null,
   );
+
+  useEffect(() => {
+    if (!editing) {
+      setAdditions(instance.additionalMcpRefs);
+      setDraft(prompt);
+    }
+  }, [editing, instance.additionalMcpRefs, prompt]);
+
   const inherited = new Set(instance.inheritedMcpRefs);
   const refs = [
     ...new Set([
@@ -62,6 +70,7 @@ export function ProjectAgentDefinitionEditor({
   ].sort();
 
   async function save(): Promise<void> {
+    if (saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -131,7 +140,7 @@ export function ProjectAgentDefinitionEditor({
             >
               <ExclamationCircleIcon
                 aria-hidden="true"
-                className="size-4 text-amber-2"
+                className="size-4 text-attention"
               />
             </Button>
             <Tooltip.Content>{t("instanceDiverged")}</Tooltip.Content>
@@ -239,7 +248,11 @@ export function ProjectAgentDefinitionEditor({
           </Button>
         </div>
       ) : null}
-      {error ? <p role="alert">{t(error)}</p> : null}
+      {error ? (
+        <p className="m-0 text-xs text-danger" role="alert">
+          {t(error)}
+        </p>
+      ) : null}
     </section>
   );
 }

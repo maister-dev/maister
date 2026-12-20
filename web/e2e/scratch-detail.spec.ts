@@ -193,22 +193,27 @@ test("continue from a user request sends an edited turn from the recorded files 
     headers: { origin },
     data: { projectId, launchKey, baseBranch: "main", prompt: first },
   });
+
   expect(await launch.text()).toContain('"type":"scratch.launch_result"');
   const source = await singleValue<string>(
     "SELECT run_id AS value FROM scratch_runs WHERE launch_key=$1",
     [launchKey],
   );
+
   if (!source) throw new Error("Scratch launch did not record its Run");
   const workspaceFor = async (runId: string): Promise<string> => {
     const directory = await singleValue<string>(
       "SELECT worktree_path AS value FROM workspaces WHERE run_id=$1",
       [runId],
     );
+
     if (!directory) throw new Error(`Missing Scratch workspace for ${runId}`);
+
     return directory;
   };
   const sourcePath = await workspaceFor(source);
   const marker = "branch-design.txt";
+
   writeFileSync(path.join(sourcePath, marker), "before the request");
   const send = await request.post(`/api/scratch-runs/${source}/messages`, {
     headers: { origin },
@@ -219,6 +224,7 @@ test("continue from a user request sends an edited turn from the recorded files 
       ],
     },
   });
+
   expect(send.status(), await send.text()).toBe(202);
   writeFileSync(path.join(sourcePath, marker), "later in the source");
   const continuation = await request.post(
@@ -228,6 +234,7 @@ test("continue from a user request sends an edited turn from the recorded files 
       data: { content: later },
     },
   );
+
   expect(continuation.status(), await continuation.text()).toBe(202);
 
   await page.goto(`/scratch-runs/${source}`);
@@ -236,10 +243,12 @@ test("continue from a user request sends an edited turn from the recorded files 
     .filter({ visible: true });
   const row = canvas.getByRole("article").filter({ hasText: selected });
   const branch = row.getByRole("button", { name: "Continue from here" });
+
   await canvas.getByRole("button", { name: "Compact", exact: true }).click();
   await branch.click();
   const dialog = page.getByRole("dialog", { name: "Continue from here" });
   const input = dialog.getByRole("textbox");
+
   await expect(input).toHaveValue(selected);
   await expect(dialog.getByRole("checkbox")).toBeChecked();
   await dialog
@@ -255,10 +264,13 @@ test("continue from a user request sends an edited turn from the recorded files 
       response.url().endsWith("/branch") &&
       response.request().method() === "POST",
   );
+
   await dialog.getByRole("button", { name: "Send", exact: true }).click();
   const response = await accepted;
+
   expect(response.status(), await response.text()).toBe(202);
   const child = ((await response.json()) as { runId: string }).runId;
+
   expect(child).not.toBe(source);
   await page.waitForURL((url) => url.pathname === `/scratch-runs/${child}`);
   await expect(canvas.getByText(first, { exact: true })).toBeVisible();
@@ -266,6 +278,7 @@ test("continue from a user request sends an edited turn from the recorded files 
   await expect(canvas.getByText(later, { exact: true })).toHaveCount(0);
   await expect(canvas.getByText(selected, { exact: true })).toHaveCount(0);
   const childPath = await workspaceFor(child);
+
   expect(childPath).not.toBe(sourcePath);
   expect(readFileSync(path.join(childPath, marker), "utf8")).toBe(
     "before the request",
@@ -277,15 +290,19 @@ test("continue from a user request sends an edited turn from the recorded files 
     "SELECT host_session_id AS value FROM run_sessions WHERE run_id=$1",
     [child],
   );
+
   if (!session) throw new Error("Child Run has no delivered session");
   const readDelivered = (): unknown[] => {
     const receipt = JSON.parse(
       readFileSync(path.join(STUB_SESSIONS_DIR, `${session}.json`), "utf8"),
     ) as { prompts: unknown[] };
+
     return receipt.prompts;
   };
+
   await expect.poll(() => readDelivered().length).toBe(1);
   const delivered = JSON.stringify(readDelivered()[0]);
+
   for (const value of [first, edited, "Use the attached design brief."])
     expect(delivered).toContain(value);
   for (const value of [selected, later]) expect(delivered).not.toContain(value);
@@ -294,6 +311,7 @@ test("continue from a user request sends an edited turn from the recorded files 
     data: response.request().postDataJSON(),
     headers: { Origin: new URL(response.url()).origin },
   });
+
   expect(replay.status(), await replay.text()).toBe(202);
   expect(await replay.json()).toMatchObject({ runId: child });
 });
@@ -833,9 +851,9 @@ test("E2E-SID-12 T29 Pending startup stage, busy + Attachment parity, requestId 
       .getByTestId("scratch-conversation")
       .filter({ visible: true });
 
-    await expect(pendingConv.getByTestId("scratch-startup-stage")).toContainText(
-      "Publishing attachments to execution host…",
-    );
+    await expect(
+      pendingConv.getByTestId("scratch-startup-stage"),
+    ).toContainText("Publishing attachments to execution host…");
     await expect(pendingConv.getByTestId("scratch-agent-busy")).toHaveCount(0);
     await expect(pendingConv.getByTestId("scratch-composer-stop")).toHaveCount(
       0,
@@ -846,9 +864,9 @@ test("E2E-SID-12 T29 Pending startup stage, busy + Attachment parity, requestId 
       .context()
       .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: baseURL! }]);
     await page.reload();
-    await expect(pendingConv.getByTestId("scratch-startup-stage")).toContainText(
-      "Загружаем вложения на хост исполнения…",
-    );
+    await expect(
+      pendingConv.getByTestId("scratch-startup-stage"),
+    ).toContainText("Загружаем вложения на хост исполнения…");
 
     // Switch back to EN for busy composer checks
     await page
@@ -857,23 +875,26 @@ test("E2E-SID-12 T29 Pending startup stage, busy + Attachment parity, requestId 
 
     const sentBodies: Array<Record<string, unknown>> = [];
 
-    await page.route(`**/api/scratch-runs/${busyRunId}/messages`, async (route) => {
-      const parsed = JSON.parse(route.request().postData() ?? "{}") as Record<
-        string,
-        unknown
-      >;
+    await page.route(
+      `**/api/scratch-runs/${busyRunId}/messages`,
+      async (route) => {
+        const parsed = JSON.parse(route.request().postData() ?? "{}") as Record<
+          string,
+          unknown
+        >;
 
-      sentBodies.push(parsed);
-      await route.fulfill({
-        status: 409,
-        contentType: "application/json",
-        body: JSON.stringify({
-          code: "CONFLICT",
-          message: "transfer interrupted",
-          details: { reason: "transfer_interrupted" },
-        }),
-      });
-    });
+        sentBodies.push(parsed);
+        await route.fulfill({
+          status: 409,
+          contentType: "application/json",
+          body: JSON.stringify({
+            code: "CONFLICT",
+            message: "transfer interrupted",
+            details: { reason: "transfer_interrupted" },
+          }),
+        });
+      },
+    );
 
     await page.goto(`/scratch-runs/${busyRunId}`);
     const busyConv = page
@@ -906,9 +927,7 @@ test("E2E-SID-12 T29 Pending startup stage, busy + Attachment parity, requestId 
 
     // Retry unchanged draft -> exact same requestId UUID
     await sendBtn.click();
-    await expect
-      .poll(() => sentBodies.length)
-      .toBe(2);
+    await expect.poll(() => sentBodies.length).toBe(2);
     expect(sentBodies[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/i);
     expect(sentBodies[1]?.requestId).toBe(sentBodies[0]?.requestId);
     expect(sentBodies[0]?.attachments).toEqual([
@@ -1056,9 +1075,9 @@ test("E2E-SID-17 enforces private scratch run 404 for another user and real-serv
 
     await otherPage.goto(`/scratch-runs/${runId}`);
     await expect(otherPage.getByRole("heading", { name: "404" })).toBeVisible();
-    await expect(otherPage.getByText(secretPrompt, { exact: true })).toHaveCount(
-      0,
-    );
+    await expect(
+      otherPage.getByText(secretPrompt, { exact: true }),
+    ).toHaveCount(0);
   } finally {
     await otherContext.close();
     if (runId) await stopScratchFixture(request, origin, runId);

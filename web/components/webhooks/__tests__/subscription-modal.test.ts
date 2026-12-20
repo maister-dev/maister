@@ -174,3 +174,156 @@ it("uses a scrollable modal body and restores focus after Escape inside a field"
     opener.remove();
   }
 });
+
+it("locks submit and Escape while busy, renders inline danger error, footer slot, and fieldset legends", async () => {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  const root = createRoot(host);
+  const onSubmit = vi.fn();
+  const onClose = vi.fn();
+
+  try {
+    await act(async () =>
+      root.render(
+        createElement(SubscriptionModal, {
+          open: true,
+          mode: "edit",
+          initial,
+          busy: true,
+          error: "Destination blocked by egress policy",
+          onSubmit,
+          onClose,
+        }),
+      ),
+    );
+    const dialog = document.querySelector<HTMLElement>(
+      '[data-slot="modal-dialog"]',
+    )!;
+    const footer = dialog.querySelector('[data-slot="modal-footer"]')!;
+    const alert = dialog.querySelector('[role="alert"]')!;
+    const legends = [...dialog.querySelectorAll("fieldset > legend")];
+
+    expect(footer.textContent).toContain("save");
+    expect(alert.textContent).toBe("Destination blocked by egress policy");
+    expect(alert.className).toContain("text-danger");
+    expect(legends.length).toBeGreaterThanOrEqual(2);
+
+    const saveBtn = [...footer.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("save"),
+    )!;
+
+    expect(saveBtn.disabled).toBe(true);
+    await act(async () => saveBtn.click());
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    await act(async () =>
+      dialog.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("excludes user-only attention.* and ping events and submits valid form with edited custom headers", async () => {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  const root = createRoot(host);
+  const onSubmit = vi.fn();
+
+  try {
+    await act(async () =>
+      root.render(
+        createElement(SubscriptionModal, {
+          open: true,
+          mode: "create",
+          onSubmit,
+          onClose: vi.fn(),
+        }),
+      ),
+    );
+    const dialog = document.querySelector<HTMLElement>(
+      '[data-slot="modal-dialog"]',
+    )!;
+
+    expect(dialog.textContent).not.toContain("attention.digest");
+    expect(dialog.textContent).not.toContain("attention.decision_opened");
+    const eventCheckboxes = [...dialog.querySelectorAll("label")];
+
+    expect(eventCheckboxes.some((l) => l.textContent?.trim() === "ping")).toBe(
+      false,
+    );
+
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+    const setInput = async (input: HTMLInputElement, val: string) => {
+      await act(async () => {
+        setter.call(input, val);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+
+    const textInputs = [
+      ...dialog.querySelectorAll<HTMLInputElement>('input[type="text"]'),
+    ];
+
+    await setInput(textInputs[0]!, "Deploy hook");
+    await setInput(textInputs[1]!, "https://hooks.example.com/deploy");
+    await setInput(textInputs[2]!, "env:DEPLOY_SECRET");
+
+    const runDoneCheckbox = eventCheckboxes
+      .find((l) => l.textContent?.trim() === "run.done")!
+      .querySelector("input")!;
+
+    await act(async () => runDoneCheckbox.click());
+
+    const addHeaderBtn = [...dialog.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("addHeader"),
+    )!;
+
+    await act(async () => addHeaderBtn.click());
+    const headerKeyInput = dialog.querySelector<HTMLInputElement>(
+      'input[aria-label="headerKeyLabel"]',
+    )!;
+    const headerValInput = dialog.querySelector<HTMLInputElement>(
+      'input[aria-label="headerValueLabel"]',
+    )!;
+
+    await setInput(headerKeyInput, "X-Env");
+    await setInput(headerValInput, "prod");
+
+    const saveBtn = [
+      ...dialog.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="modal-footer"] button',
+      ),
+    ].find((b) => b.textContent === "save")!;
+
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => saveBtn.click());
+
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      name: "Deploy hook",
+      url: "https://hooks.example.com/deploy",
+      method: "POST",
+      headers: { "X-Env": "prod" },
+      event_types: ["run.done"],
+      signing_secret_ref: "env:DEPLOY_SECRET",
+      secondary_signing_secret_ref: null,
+      enabled: true,
+    });
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

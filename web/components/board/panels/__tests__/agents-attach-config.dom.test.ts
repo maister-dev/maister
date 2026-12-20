@@ -522,4 +522,89 @@ describe("AttachEditModal (M39 instance policy controls)", () => {
     expect(dialog?.textContent).not.toContain("agentsAttach.cronExpr");
     expect(dialog?.textContent).not.toContain("agentsAttach.eventKinds");
   });
+
+  it("retries only PATCH (without duplicate POST) when attach POST succeeds and PATCH fails, and disables ConfigField while busy", async () => {
+    const calls: Array<{ method: string; url: string }> = [];
+    let failFirstPatch = true;
+    let resolveSecondPatch!: (res: Response) => void;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FetchLike>((input, init) => {
+        const method = init?.method ?? "GET";
+
+        calls.push({ method, url: String(input) });
+        if (method === "POST") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                review: { fingerprint: "fp-created", source: "package" },
+              }),
+              { status: 201, headers: { "content-type": "application/json" } },
+            ),
+          );
+        }
+        if (failFirstPatch) {
+          failFirstPatch = false;
+
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ code: "CONFLICT", message: "patch failed" }),
+              { status: 409, headers: { "content-type": "application/json" } },
+            ),
+          );
+        }
+
+        return new Promise<Response>((resolve) => {
+          resolveSecondPatch = resolve;
+        });
+      }),
+    );
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+    const onSaved = vi.fn();
+
+    act(() => {
+      root.render(
+        createElement(AttachEditModal, {
+          slug: "proj",
+          row: buildRow(),
+          runners: [],
+          eventKinds: [],
+          attachAgentId: "core:triager",
+          onClose() {},
+          onSaved,
+        }),
+      );
+    });
+
+    // First Save: POST succeeds, PATCH fails -> error shown.
+    await click(findButton("agentsAttach.save"));
+    await flush();
+    expect(calls.map((c) => c.method)).toEqual(["POST", "PATCH"]);
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toBe(
+      "apiErrors.CONFLICT",
+    );
+
+    // Second Save: must NOT re-POST, must disable ConfigField while in flight.
+    await click(findButton("agentsAttach.save"));
+    expect(calls.map((c) => c.method)).toEqual(["POST", "PATCH", "PATCH"]);
+    expect(inputByTestId("config-intake_note").disabled).toBe(true);
+
+    await act(async () => {
+      resolveSecondPatch(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
 });

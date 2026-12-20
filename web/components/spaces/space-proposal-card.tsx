@@ -55,6 +55,7 @@ export function SpaceProposalCard({
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const sendKey = useRef<{ payload: string; key: string } | null>(null);
   const endpoint = `/api/space-discussions/${discussionId}/proposals/${proposalId}`;
   const proposal = value?.proposal;
@@ -87,7 +88,7 @@ export function SpaceProposalCard({
     })();
 
     return () => controller.abort();
-  }, [endpoint, expectedRevision]);
+  }, [endpoint, expectedRevision, reloadNonce]);
 
   if (!proposal) return null;
   const initiativeHref = proposal.linkedInitiative
@@ -176,7 +177,11 @@ export function SpaceProposalCard({
       );
 
       if (!response.ok) {
-        if (response.status === 409) setReview(null);
+        if (response.status === 409) {
+          setReview(null);
+          setReloadNonce((n) => n + 1);
+          router.refresh();
+        }
         setError((await readSpaceApiErrorKey(response)).key);
 
         return;
@@ -257,6 +262,7 @@ export function SpaceProposalCard({
                 >
                   <TextField
                     isRequired
+                    disabled={busy || refreshing}
                     label={t("proposal.publicationTitle")}
                     maxLength={200}
                     testId={`task-publication-title-${item.itemId}`}
@@ -268,6 +274,7 @@ export function SpaceProposalCard({
                     }
                   />
                   <TextareaField
+                    disabled={busy || refreshing}
                     label={t("proposal.publicationSummary")}
                     maxLength={4000}
                     testId={`task-publication-summary-${item.itemId}`}
@@ -343,21 +350,31 @@ export function SpaceProposalCard({
             <p className="m-0 text-xs text-mute">{t("proposal.publication")}</p>
           )}
           {reviewed ? (
-            <div data-testid="publication-review" role="status">
-              <p>{t("proposal.publication")}</p>
-              <p>
+            <div
+              className="w-full space-y-2 rounded-lg border border-line bg-ivory p-3 text-xs text-ink-2"
+              data-testid="publication-review"
+              role="status"
+            >
+              <p className="m-0 font-semibold text-ink">
+                {t("proposal.publication")}
+              </p>
+              <p className="m-0 text-mute">
                 {reviewed.audience
-                  .map((id) => projectNames.get(id) ?? id)
+                  .map(
+                    (id) =>
+                      projectNames.get(id) ?? t("proposal.projectUnavailable"),
+                  )
                   .join(", ")}
               </p>
               {reviewed.taskPublications.map((item) => (
                 <p
                   key={item.itemId}
-                  className="whitespace-pre-wrap break-words"
+                  className="m-0 whitespace-pre-wrap break-words rounded-md border border-line bg-paper p-2"
                 >
-                  <strong>
-                    {projectNames.get(item.projectId) ?? item.projectId} ·{" "}
-                    {item.title}
+                  <strong className="text-ink">
+                    {projectNames.get(item.projectId) ??
+                      t("proposal.projectUnavailable")}{" "}
+                    · {item.title}
                   </strong>
                   {"\n"}
                   {item.summary || item.title}

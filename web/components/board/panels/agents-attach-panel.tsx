@@ -14,8 +14,10 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 
+import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
 import { formatCronSummary } from "@/components/schedules/cron-summary-text";
 import { Button } from "@/components/ui/button";
+import { LocalTime } from "@/components/ui/local-time";
 import { SelectField } from "@/components/ui/select-field";
 import { AgentRetryBatchControl } from "@/components/agents/agent-retry-batch-control";
 import {
@@ -217,7 +219,10 @@ function policySummary(row: AttachedAgentRow): string {
 
 // (ADR-111) Terse summary of how many declared config params the instance has
 // overridden away from their declared default; "—" when none (or no schema).
-function configSummary(row: AttachedAgentRow): string {
+function configSummary(
+  row: AttachedAgentRow,
+  formatCount: (count: number) => string,
+): string {
   const schema = row.agent.configSchema;
 
   if (!schema || schema.length === 0) return "—";
@@ -235,7 +240,7 @@ function configSummary(row: AttachedAgentRow): string {
 
   return overridden.length <= 2
     ? overridden.join(" · ")
-    : `${overridden.length} set`;
+    : formatCount(overridden.length);
 }
 
 // (ADR-129 W-G, T7.2) Colour an effective-MCP chip by its resolution class:
@@ -243,7 +248,8 @@ function configSummary(row: AttachedAgentRow): string {
 function mcpClassTone(classification: string): string {
   if (classification === "bound" || classification === "auto")
     return "border-good bg-good-soft text-good";
-  if (classification === "not_ready") return "border-amber/40 text-amber-2";
+  if (classification === "not_ready")
+    return "border-[color-mix(in_oklab,var(--attention)_38%,var(--line))] bg-attention-soft text-attention";
 
   return "border-danger bg-danger-soft text-danger";
 }
@@ -262,10 +268,10 @@ export function AgentsAttachPanel({
   const activityLabels = useTranslations("agentActivity");
   const t = useTranslations("agentsAttach");
   const tBuilder = useTranslations("scheduleBuilder");
+  const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
   const [, startTransition] = useTransition();
   const [pending, setPending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [selectedAttachId, setSelectedAttachId] = useState(
     available[0]?.id ?? "",
   );
@@ -274,6 +280,8 @@ export function AgentsAttachPanel({
     : (available[0]?.id ?? "");
   const [editing, setEditing] = useState<AttachedAgentRow | null>(null);
   const [attaching, setAttaching] = useState<AvailableAgentRow | null>(null);
+  const [detaching, setDetaching] = useState<AttachedAgentRow | null>(null);
+  const [detachError, setDetachError] = useState<string | null>(null);
   const [retryOffer, setRetryOffer] = useState<{
     agentId: string;
     runnerId: string | null;
@@ -296,14 +304,22 @@ export function AgentsAttachPanel({
     }
   }
 
-  async function act(key: string, fn: () => Promise<void>): Promise<void> {
-    setPending(key);
-    setError(null);
+  async function confirmDetach(): Promise<void> {
+    if (!detaching) return;
+    setPending(detaching.linkId);
+    setDetachError(null);
     try {
-      await fn();
+      await sendJson(
+        `/api/projects/${slug}/agents/${detaching.agent.id}`,
+        "DELETE",
+        { review: detaching.review },
+        undefined,
+        tApiErrors,
+      );
+      setDetaching(null);
       refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setDetachError(err instanceof Error ? err.message : String(err));
     } finally {
       setPending(null);
     }
@@ -341,11 +357,6 @@ export function AgentsAttachPanel({
           </div>
         ) : null}
       </div>
-      {error ? (
-        <p className="m-0 mb-3 text-[12px] text-danger" role="alert">
-          {error}
-        </p>
-      ) : null}
 
       <div className="overflow-x-auto">
         <table className="w-full min-w-[940px] border-collapse text-left">
@@ -418,13 +429,7 @@ export function AgentsAttachPanel({
                       {activityLabels(
                         `status.${row.activity.lastLaunched.status}`,
                       )}{" "}
-                      ·{" "}
-                      <time dateTime={row.activity.lastLaunched.at}>
-                        {row.activity.lastLaunched.at
-                          .slice(0, 16)
-                          .replace("T", " ")}{" "}
-                        UTC
-                      </time>
+                      · <LocalTime iso={row.activity.lastLaunched.at} />
                     </Link>
                   ) : null}
                   {row.agent.quarantinedAt ? (
@@ -448,7 +453,9 @@ export function AgentsAttachPanel({
                   {policySummary(row)}
                 </td>
                 <td className="px-4 py-3 font-mono text-[11px] text-ink-2">
-                  {configSummary(row)}
+                  {configSummary(row, (count) =>
+                    t("configOverridesCount", { count }),
+                  )}
                 </td>
                 <td
                   className="px-4 py-3"
@@ -510,16 +517,11 @@ export function AgentsAttachPanel({
                         disabled={pending !== null}
                         size="sm"
                         type="button"
-                        variant="secondary"
-                        onClick={() =>
-                          void act(row.linkId, () =>
-                            sendJson(
-                              `/api/projects/${slug}/agents/${row.agent.id}`,
-                              "DELETE",
-                              { review: row.review },
-                            ),
-                          )
-                        }
+                        variant="danger-soft"
+                        onClick={() => {
+                          setDetachError(null);
+                          setDetaching(row);
+                        }}
                       >
                         {t("detach")}
                       </Button>
@@ -564,6 +566,22 @@ export function AgentsAttachPanel({
           slug={slug}
           onClose={() => setAttaching(null)}
           onSaved={saved}
+        />
+      ) : null}
+      {detaching ? (
+        <ConfirmDeleteDialog
+          body={t("detachBody", { name: detaching.agent.name })}
+          busy={pending !== null}
+          cancelLabel={t("cancel")}
+          confirmLabel={t("detach")}
+          error={detachError}
+          testId="agent-detach-confirm"
+          title={t("detachTitle")}
+          onClose={() => {
+            setDetachError(null);
+            setDetaching(null);
+          }}
+          onConfirm={() => void confirmDetach()}
         />
       ) : null}
     </section>

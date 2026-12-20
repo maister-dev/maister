@@ -1,3 +1,5 @@
+import type { ScopeGroupId } from "@/components/tokens/scope-picker";
+import type { TokenScopeLabels } from "@/components/tokens/scope-labels";
 import type { TokenAuditEntry } from "@/lib/tokens/audit-list";
 import type { TokenListItem } from "@/lib/tokens/list";
 import type { ReactElement, ReactNode } from "react";
@@ -6,6 +8,9 @@ import { PlusIcon } from "@heroicons/react/24/outline";
 import { getTranslations } from "next-intl/server";
 
 import { Button } from "@/components/ui/button";
+import { LocalTime } from "@/components/ui/local-time";
+import { StatusChip } from "@/components/ui/status-chip";
+import { formatTokenScopeLabel } from "@/components/tokens/scope-labels";
 import {
   TokenAuditTable,
   type TokenAuditLabels,
@@ -34,7 +39,7 @@ export function tokenDisplayStatus(item: TokenListItem): TokenStatus {
   return "active";
 }
 
-export interface TokenLabels {
+export interface TokenLabels extends TokenScopeLabels {
   title: string;
   empty: string;
   adminOnly: string;
@@ -48,18 +53,27 @@ export interface TokenLabels {
   kindUser: string;
   scopesLabel: string;
   cancel: string;
+  done?: string;
   confirm: string;
   secretTitle: string;
   secretWarning: string;
   copy: string;
   copied: string;
+  copyError?: string;
   revoke: string;
+  revokeTitle?: string;
   revokeConfirm: string;
+  revokeBody?: string;
   edit: string;
   editTitle: string;
   editSaved: string;
   save: string;
   scopesRequired: string;
+  scopeSearchPlaceholder?: string;
+  scopeNoMatches?: string;
+  scopeExactOnly?: string;
+  scopeHighPrivilege?: string;
+  scopeGroups?: Readonly<Record<ScopeGroupId, string>>;
   colName: string;
   colKind: string;
   colScopes: string;
@@ -71,91 +85,6 @@ export interface TokenLabels {
   statusActive: string;
   statusRevoked: string;
   statusExpired: string;
-  scopeAll: string;
-  scopeTasksCreate: string;
-  scopeTasksRead: string;
-  scopeTasksUpdate: string;
-  scopeTasksComplete: string;
-  scopeRunsLaunch: string;
-  scopeRunsRead: string;
-  scopeRunsChangesRead: string;
-  scopeRunsArtifactsRead: string;
-  scopeRunsMediaRead: string;
-  scopeReadinessRead: string;
-  scopeGatesReport: string;
-  scopeHitlRead: string;
-  scopeHitlLookupRepo: string;
-  scopeHitlRequest: string;
-  scopeHitlRespond: string;
-  scopeHitlInboxRead: string;
-  scopeDecisionsRead: string;
-  scopeNotificationsSubscriptions: string;
-  scopeHitlRespondHuman: string;
-  scopeHitlAttachmentsUpload: string;
-  scopeCommentsRead: string;
-  scopeCommentsCreate: string;
-  scopeTasksTriage: string;
-  scopeRelationsRead: string;
-  scopeRelationsCreate: string;
-  scopeRelationsDelete: string;
-  scopeFlowsRead: string;
-  scopeRunnersRead: string;
-  scopeAgentsTrigger: string;
-  scopeRunsDelegate: string;
-  scopeRunsCollect: string;
-  scopeRunsCancel: string;
-  scopeRunsPromote: string;
-  scopeRunsSync: string;
-  scopeRunsRecover: string;
-  scopeWaitsSignal: string;
-  scopeKnowledgeRead: string;
-  scopeKnowledgePropose: string;
-  scopeKnowledgeReview: string;
-  scopeKnowledgeConfirm: string;
-  scopeKnowledgeManage: string;
-  scopeAssignmentsRead: string;
-  scopeAssignmentsSubmit: string;
-  scopeAssignmentsUpdate: string;
-  scopeAssignmentsAccept: string;
-  scopeAssignmentsAnswer: string;
-  scopeAssignmentsRecover: string;
-  scopeTargetsRead: string;
-  scopeTargetsLogs: string;
-  scopeTargetsRestart: string;
-  scopeTargetsRecover: string;
-  scopeAgentsRead: string;
-  scopeAgentsConfigure: string;
-  scopeAgentsLaunch: string;
-  scopeSchedulesManage: string;
-  scopeSchedulesTrigger: string;
-  scopeNotificationsEvents: string;
-  scopeScratchRead: string;
-  scopeScratchStart: string;
-  scopeScratchMessage: string;
-  scopeScratchControl: string;
-  scopeScratchShare: string;
-  scopeSpacesRead: string;
-  scopeSpacesManage: string;
-  scopeSpacesMembers: string;
-  scopeSpacesProjects: string;
-  scopeSpacesRelations: string;
-  scopeSpacesDiscuss: string;
-  scopeInitiativesRead: string;
-  scopeInitiativesPropose: string;
-  scopeInitiativesConfirm: string;
-  scopeInitiativesEvidence: string;
-  scopeInitiativesReview: string;
-  scopeSchedulesRead: string;
-  scopeSpacesReleaseObserve: string;
-  scopeAssignmentsCancel: string;
-  scopeSpecialistsRead: string;
-  scopeMemoryRead: string;
-  scopeMemoryWrite: string;
-  scopeAgentMemoryWrite: string;
-  scopeProjectsRead: string;
-  scopeWorkRead: string;
-  scopeActivityRead: string;
-  scopeRunsMessage: string;
   errorGeneric: string;
 }
 
@@ -166,201 +95,19 @@ function statusLabel(labels: TokenLabels, status: TokenStatus): string {
   return labels.statusActive;
 }
 
-function statusTone(status: TokenStatus): string {
-  if (status === "active") return "border-amber-line bg-amber-soft text-amber";
+function statusChipTone(status: TokenStatus): "good" | "danger" | "muted" {
+  if (status === "active") return "good";
+  if (status === "revoked") return "danger";
 
-  return "border-line bg-paper text-mute";
-}
-
-function formatDate(value: Date | null): string {
-  if (!value) return "—";
-
-  return value.toLocaleDateString(undefined, { dateStyle: "medium" });
+  return "muted";
 }
 
 function tokenKindLabel(labels: TokenLabels, token: TokenListItem): string {
   return token.kind === "user" ? labels.kindUser : labels.kindProject;
 }
 
-function scopeLabel(labels: TokenLabels, scope: string): string {
-  switch (scope) {
-    case "*":
-      return labels.scopeAll;
-    case "tasks:create":
-      return labels.scopeTasksCreate;
-    case "tasks:read":
-      return labels.scopeTasksRead;
-    case "tasks:update":
-      return labels.scopeTasksUpdate;
-    case "tasks:complete":
-      return labels.scopeTasksComplete;
-    case "runs:launch":
-      return labels.scopeRunsLaunch;
-    case "runs:read":
-      return labels.scopeRunsRead;
-    case "runs:changes:read":
-      return labels.scopeRunsChangesRead;
-    case "runs:artifacts:read":
-      return labels.scopeRunsArtifactsRead;
-    case "runs:media:read":
-      return labels.scopeRunsMediaRead;
-    case "readiness:read":
-      return labels.scopeReadinessRead;
-    case "gates:report":
-      return labels.scopeGatesReport;
-    case "hitl:read":
-      return labels.scopeHitlRead;
-    case "hitl:lookup:repo":
-      return labels.scopeHitlLookupRepo;
-    case "hitl:request":
-      return labels.scopeHitlRequest;
-    case "hitl:respond":
-      return labels.scopeHitlRespond;
-    case "hitl:inbox:read":
-      return labels.scopeHitlInboxRead;
-    case "decisions:read":
-      return labels.scopeDecisionsRead;
-    case "notifications:subscriptions":
-      return labels.scopeNotificationsSubscriptions;
-    case "hitl:respond:human":
-      return labels.scopeHitlRespondHuman;
-    case "hitl:attachments:upload":
-      return labels.scopeHitlAttachmentsUpload;
-    case "comments:read":
-      return labels.scopeCommentsRead;
-    case "comments:create":
-      return labels.scopeCommentsCreate;
-    case "tasks:triage":
-      return labels.scopeTasksTriage;
-    case "relations:read":
-      return labels.scopeRelationsRead;
-    case "relations:create":
-      return labels.scopeRelationsCreate;
-    case "relations:delete":
-      return labels.scopeRelationsDelete;
-    case "flows:read":
-      return labels.scopeFlowsRead;
-    case "runners:read":
-      return labels.scopeRunnersRead;
-    case "agents:trigger":
-      return labels.scopeAgentsTrigger;
-    case "runs:delegate":
-      return labels.scopeRunsDelegate;
-    case "runs:collect":
-      return labels.scopeRunsCollect;
-    case "runs:cancel":
-      return labels.scopeRunsCancel;
-    case "runs:promote":
-      return labels.scopeRunsPromote;
-    case "runs:sync":
-      return labels.scopeRunsSync;
-    case "runs:recover":
-      return labels.scopeRunsRecover;
-    case "waits:signal":
-      return labels.scopeWaitsSignal;
-    case "assignments:read":
-      return labels.scopeAssignmentsRead;
-    case "assignments:submit":
-      return labels.scopeAssignmentsSubmit;
-    case "assignments:update":
-      return labels.scopeAssignmentsUpdate;
-    case "assignments:accept":
-      return labels.scopeAssignmentsAccept;
-    case "assignments:answer":
-      return labels.scopeAssignmentsAnswer;
-    case "assignments:recover":
-      return labels.scopeAssignmentsRecover;
-    case "assignments:cancel":
-      return labels.scopeAssignmentsCancel;
-    case "specialists:read":
-      return labels.scopeSpecialistsRead;
-    case "targets:read":
-      return labels.scopeTargetsRead;
-    case "targets:logs":
-      return labels.scopeTargetsLogs;
-    case "targets:restart":
-      return labels.scopeTargetsRestart;
-    case "targets:recover":
-      return labels.scopeTargetsRecover;
-    case "agents:read":
-      return labels.scopeAgentsRead;
-    case "agents:configure":
-      return labels.scopeAgentsConfigure;
-    case "agents:launch":
-      return labels.scopeAgentsLaunch;
-    case "schedules:manage":
-      return labels.scopeSchedulesManage;
-    case "schedules:trigger":
-      return labels.scopeSchedulesTrigger;
-    case "notifications:events":
-      return labels.scopeNotificationsEvents;
-    case "scratch:read":
-      return labels.scopeScratchRead;
-    case "scratch:start":
-      return labels.scopeScratchStart;
-    case "scratch:message":
-      return labels.scopeScratchMessage;
-    case "scratch:control":
-      return labels.scopeScratchControl;
-    case "scratch:share":
-      return labels.scopeScratchShare;
-    case "spaces:read":
-      return labels.scopeSpacesRead;
-    case "spaces:manage":
-      return labels.scopeSpacesManage;
-    case "spaces:members":
-      return labels.scopeSpacesMembers;
-    case "spaces:projects":
-      return labels.scopeSpacesProjects;
-    case "spaces:relations":
-      return labels.scopeSpacesRelations;
-    case "spaces:discuss":
-      return labels.scopeSpacesDiscuss;
-    case "initiatives:read":
-      return labels.scopeInitiativesRead;
-    case "initiatives:propose":
-      return labels.scopeInitiativesPropose;
-    case "initiatives:confirm":
-      return labels.scopeInitiativesConfirm;
-    case "initiatives:evidence":
-      return labels.scopeInitiativesEvidence;
-    case "initiatives:review":
-      return labels.scopeInitiativesReview;
-    case "schedules:read":
-      return labels.scopeSchedulesRead;
-    case "spaces:release:observe":
-      return labels.scopeSpacesReleaseObserve;
-    case "knowledge:read":
-      return labels.scopeKnowledgeRead;
-    case "knowledge:propose":
-      return labels.scopeKnowledgePropose;
-    case "knowledge:review":
-      return labels.scopeKnowledgeReview;
-    case "knowledge:confirm":
-      return labels.scopeKnowledgeConfirm;
-    case "knowledge:manage":
-      return labels.scopeKnowledgeManage;
-    case "memory:read":
-      return labels.scopeMemoryRead;
-    case "memory:write":
-      return labels.scopeMemoryWrite;
-    case "agent_memory:write":
-      return labels.scopeAgentMemoryWrite;
-    case "projects:read":
-      return labels.scopeProjectsRead;
-    case "work:read":
-      return labels.scopeWorkRead;
-    case "activity:read":
-      return labels.scopeActivityRead;
-    case "runs:message":
-      return labels.scopeRunsMessage;
-    default:
-      return scope;
-  }
-}
-
 function scopesLabel(labels: TokenLabels, scopes: string[]): string {
-  return scopes.map((scope) => scopeLabel(labels, scope)).join(", ");
+  return scopes.map((scope) => formatTokenScopeLabel(labels, scope)).join(", ");
 }
 
 export interface TokensTableProps {
@@ -447,29 +194,18 @@ export function TokensTable({
                     </td>
                     <td className="px-4 py-3 text-mute">{token.prefix}</td>
                     <td className="px-4 py-3">
-                      <span
-                        className={`rounded-full border px-[7px] py-[3px] text-[9px] font-bold uppercase tracking-[0.08em] ${statusTone(status)}`}
-                      >
+                      <StatusChip tone={statusChipTone(status)}>
                         {statusLabel(labels, status)}
-                      </span>
+                      </StatusChip>
                     </td>
-                    <td
-                      suppressHydrationWarning
-                      className="px-4 py-3 tabular-nums text-mute"
-                    >
-                      {formatDate(token.createdAt)}
+                    <td className="px-4 py-3 tabular-nums text-mute">
+                      <LocalTime iso={token.createdAt} />
                     </td>
-                    <td
-                      suppressHydrationWarning
-                      className="px-4 py-3 tabular-nums text-mute"
-                    >
-                      {formatDate(token.lastUsedAt)}
+                    <td className="px-4 py-3 tabular-nums text-mute">
+                      <LocalTime iso={token.lastUsedAt} />
                     </td>
-                    <td
-                      suppressHydrationWarning
-                      className="px-4 py-3 tabular-nums text-mute"
-                    >
-                      {formatDate(token.expiresAt)}
+                    <td className="px-4 py-3 tabular-nums text-mute">
+                      <LocalTime iso={token.expiresAt} />
                     </td>
                     <td className="px-4 py-3 text-right">
                       {isAdmin && status === "active"
@@ -532,18 +268,37 @@ export async function IntegrationsPanel({
     kindUser: t("kindUser"),
     scopesLabel: t("scopesLabel"),
     cancel: t("cancel"),
+    done: t("done"),
     confirm: t("confirm"),
     secretTitle: t("secretTitle"),
     secretWarning: t("secretWarning"),
     copy: t("copy"),
     copied: t("copied"),
+    copyError: t("copyError"),
     revoke: t("revoke"),
+    revokeTitle: t("revokeTitle"),
     revokeConfirm: t("revokeConfirm"),
+    // RAW: `RevokeTokenButton` interpolates `{name}` per token row.
+    revokeBody: t.raw("revokeBody"),
     edit: t("edit"),
     editTitle: t("editTitle"),
     editSaved: t("editSaved"),
     save: t("save"),
     scopesRequired: t("scopesRequired"),
+    scopeSearchPlaceholder: t("scopePicker.searchPlaceholder"),
+    scopeNoMatches: t("scopePicker.noMatches"),
+    scopeExactOnly: t("scopePicker.exactOnly"),
+    scopeHighPrivilege: t("scopePicker.highPrivilege"),
+    scopeGroups: {
+      broad: t("scopeGroups.broad"),
+      tasks: t("scopeGroups.tasks"),
+      runs: t("scopeGroups.runs"),
+      decisions: t("scopeGroups.decisions"),
+      agents: t("scopeGroups.agents"),
+      scratch: t("scopeGroups.scratch"),
+      spaces: t("scopeGroups.spaces"),
+      knowledge: t("scopeGroups.knowledge"),
+    },
     colName: t("colName"),
     colKind: t("colKind"),
     colScopes: t("colScopes"),
@@ -680,7 +435,12 @@ export async function IntegrationsPanel({
             {isManagedTokenRow(token) ? (
               <EditTokenModal labels={labels} slug={slug} token={token} />
             ) : null}
-            <RevokeTokenButton labels={labels} slug={slug} tokenId={token.id} />
+            <RevokeTokenButton
+              labels={labels}
+              slug={slug}
+              tokenId={token.id}
+              tokenName={token.name}
+            />
           </span>
         )}
         tokens={tokens}

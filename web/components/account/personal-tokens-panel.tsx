@@ -11,7 +11,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 
 import { PUBLIC_TOKEN_GRANTS, TOKEN_SCOPE_ALL } from "@/types/token-scopes";
 import {
@@ -20,10 +20,21 @@ import {
 } from "@/components/board/token-actions";
 import { isManagedTokenRow } from "@/lib/tokens/managed-row";
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import {
+  scopeLabelKey,
+  toLocalInputValue,
+} from "@/components/tokens/scope-labels";
+import {
+  ScopePicker,
+  type ScopePickerLabels,
+} from "@/components/tokens/scope-picker";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
+import { LocalTime } from "@/components/ui/local-time";
 import { ModalSurface } from "@/components/ui/modal";
+import { StatusChip } from "@/components/ui/status-chip";
 import { TextField } from "@/components/ui/text-field";
+import { readApiError } from "@/lib/api-error";
 
 type PersonalTokenDto = {
   id: string;
@@ -43,34 +54,12 @@ export type PersonalTokensPanelProps = {
   tokens: PersonalTokenDto[];
 };
 
-type ScopeOption = { value: TokenScope; labelKey: string };
-
-// `tasks:read` -> `scopeLabels.tasksRead`, `agent_memory:write` ->
-// `scopeLabels.agentMemoryWrite`. Derived rather than mapped by hand so a new
-// scope cannot be added to the vocabulary and silently skipped by the picker.
-function scopeLabelKey(scope: TokenScope): string {
-  if (scope === TOKEN_SCOPE_ALL) return "scopeLabels.all";
-
-  const camel = scope
-    .split(":")
-    .flatMap((part) => part.split("_"))
-    .map((part, i) => (i === 0 ? part : part[0].toUpperCase() + part.slice(1)))
-    .join("");
-
-  return `scopeLabels.${camel}`;
-}
-
-const SCOPE_OPTIONS: ScopeOption[] = (
-  [TOKEN_SCOPE_ALL, ...PUBLIC_TOKEN_GRANTS.P] satisfies TokenScope[]
-).map((value) => ({ value, labelKey: scopeLabelKey(value) }));
+const SCOPE_OPTIONS: readonly TokenScope[] = [
+  TOKEN_SCOPE_ALL,
+  ...PUBLIC_TOKEN_GRANTS.P,
+];
 
 const initialScopes: TokenScope[] = ["hitl:inbox:read", "hitl:read"];
-
-function formatDate(value: string | null, emptyLabel: string): string {
-  if (value === null) return emptyLabel;
-
-  return new Date(value).toLocaleDateString(undefined, { dateStyle: "medium" });
-}
 
 function tokenStatus(
   token: PersonalTokenDto,
@@ -86,23 +75,24 @@ function tokenStatus(
   return "active";
 }
 
-function toLocalInputValue(value: string | null): string {
-  if (value === null) return "";
+function statusChipTone(
+  status: "active" | "revoked" | "expired",
+): "good" | "danger" | "muted" {
+  if (status === "active") return "good";
+  if (status === "revoked") return "danger";
 
-  const d = new Date(value);
-  const pad = (n: number): string => String(n).padStart(2, "0");
-
-  return (
-    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
-    `T${pad(d.getHours())}:${pad(d.getMinutes())}`
-  );
+  return "muted";
 }
 
 function scopeLabel(
   t: ReturnType<typeof useTranslations<"account.personalTokens">>,
   scope: string,
 ): string {
-  return t(scopeLabelKey(scope as TokenScope));
+  const key = scopeLabelKey(scope);
+
+  if (typeof t.has === "function" && !t.has(key)) return scope;
+
+  return t(key);
 }
 
 function scopesText(
@@ -116,8 +106,28 @@ export function PersonalTokensPanel({
   tokens,
 }: PersonalTokensPanelProps): ReactElement {
   const t = useTranslations("account.personalTokens");
+  const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
   const [, startTransition] = useTransition();
+
+  const scopePickerLabels: ScopePickerLabels = {
+    legend: t("create.scopes"),
+    searchPlaceholder: t("scopePicker.searchPlaceholder"),
+    noMatches: t("scopePicker.noMatches"),
+    exactOnlyBadge: t("scopePicker.exactOnly"),
+    highPrivilegeBadge: t("scopePicker.highPrivilege"),
+    groups: {
+      broad: t("scopeGroups.broad"),
+      tasks: t("scopeGroups.tasks"),
+      runs: t("scopeGroups.runs"),
+      decisions: t("scopeGroups.decisions"),
+      agents: t("scopeGroups.agents"),
+      scratch: t("scopeGroups.scratch"),
+      spaces: t("scopeGroups.spaces"),
+      knowledge: t("scopeGroups.knowledge"),
+    },
+    scopeLabel: (scope) => scopeLabel(t, scope),
+  };
   const [items, setItems] = useState(tokens);
   const [name, setName] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
@@ -135,6 +145,20 @@ export function PersonalTokensPanel({
   const [editHumanHitl, setEditHumanHitl] = useState(false);
   const [editExpiresAt, setEditExpiresAt] = useState("");
   const [savedId, setSavedId] = useState<string | null>(null);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setItems(tokens);
+  }, [tokens]);
+
+  useEffect(
+    () => () => {
+      if (savedTimerRef.current !== null) clearTimeout(savedTimerRef.current);
+      if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
 
   async function createToken(): Promise<void> {
     if (busy || !scopes.length) return;
@@ -155,7 +179,7 @@ export function PersonalTokensPanel({
       });
 
       if (!res.ok) {
-        setError(t("errors.generic"));
+        setError(await readApiError(res, tApiErrors));
 
         return;
       }
@@ -179,9 +203,14 @@ export function PersonalTokensPanel({
   }
 
   function closeCreate(): void {
+    if (busy) return;
     setCreateOpen(false);
     setSecret(null);
     setCopied(false);
+    setName("");
+    setExpiresAt("");
+    setScopes(initialScopes);
+    setHumanHitl(false);
     setError(null);
   }
 
@@ -201,6 +230,7 @@ export function PersonalTokensPanel({
   }
 
   function closeEdit(): void {
+    if (busy) return;
     setEditing(null);
     setError(null);
   }
@@ -212,6 +242,7 @@ export function PersonalTokensPanel({
     setError(null);
 
     try {
+      const initialExpiresAt = toLocalInputValue(editing.expiresAt);
       const res = await fetch(`/api/account/tokens/${editing.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
@@ -226,14 +257,18 @@ export function PersonalTokensPanel({
           ...(editHumanHitl !== editing.humanHitl
             ? { humanHitl: editHumanHitl }
             : {}),
-          expiresAt: editExpiresAt
-            ? new Date(editExpiresAt).toISOString()
-            : null,
+          ...(editExpiresAt !== initialExpiresAt
+            ? {
+                expiresAt: editExpiresAt
+                  ? new Date(editExpiresAt).toISOString()
+                  : null,
+              }
+            : {}),
         }),
       });
 
       if (!res.ok) {
-        setError(t("errors.generic"));
+        setError(await readApiError(res, tApiErrors));
 
         return;
       }
@@ -245,7 +280,11 @@ export function PersonalTokensPanel({
       );
       setEditing(null);
       setSavedId(updated.id);
-      setTimeout(() => setSavedId(null), 2000);
+      if (savedTimerRef.current !== null) clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = setTimeout(() => {
+        savedTimerRef.current = null;
+        setSavedId(null);
+      }, 2000);
       startTransition(() => router.refresh());
     } catch {
       setError(t("errors.generic"));
@@ -264,7 +303,7 @@ export function PersonalTokensPanel({
       });
 
       if (!res.ok) {
-        setError(t("errors.generic"));
+        setError(await readApiError(res, tApiErrors));
 
         return;
       }
@@ -291,11 +330,20 @@ export function PersonalTokensPanel({
     try {
       await navigator.clipboard.writeText(secret);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1500);
     } catch {
       setError(t("errors.copy"));
     }
   }
+
+  const editScopeOptions: readonly TokenScope[] = [
+    ...SCOPE_OPTIONS,
+    ...editScopes.filter((scope) => !SCOPE_OPTIONS.includes(scope)),
+  ];
 
   return (
     <section className="rounded-[14px] border border-line bg-paper p-6 shadow-[var(--shadow-sm)]">
@@ -372,16 +420,26 @@ export function PersonalTokensPanel({
                       {item.prefix}
                     </td>
                     <td className="px-3 py-3 text-mute">
-                      {t(`status.${status}`)}
+                      <StatusChip tone={statusChipTone(status)}>
+                        {t(`status.${status}`)}
+                      </StatusChip>
                     </td>
                     <td className="px-3 py-3 text-mute">
-                      {formatDate(item.createdAt, emptyDate)}
+                      <LocalTime iso={item.createdAt} />
                     </td>
                     <td className="px-3 py-3 text-mute">
-                      {formatDate(item.lastUsedAt, emptyDate)}
+                      {item.lastUsedAt ? (
+                        <LocalTime iso={item.lastUsedAt} />
+                      ) : (
+                        emptyDate
+                      )}
                     </td>
                     <td className="px-3 py-3 text-mute">
-                      {formatDate(item.expiresAt, emptyDate)}
+                      {item.expiresAt ? (
+                        <LocalTime iso={item.expiresAt} />
+                      ) : (
+                        emptyDate
+                      )}
                     </td>
                     <td className="px-3 py-3">
                       <span className="inline-flex items-center gap-1.5">
@@ -457,9 +515,9 @@ export function PersonalTokensPanel({
           }}
         >
           {secret ? (
-            <div className="flex flex-col gap-2 rounded-lg border border-amber-line bg-paper p-3">
+            <div className="flex flex-col gap-2 rounded-lg border border-[color-mix(in_oklab,var(--attention)_38%,var(--line))] bg-attention-soft p-3">
               <p
-                className="m-0 text-[12px] font-semibold text-amber"
+                className="m-0 text-[12px] font-semibold text-attention"
                 role="alert"
               >
                 {t("secret.warning")}
@@ -506,30 +564,17 @@ export function PersonalTokensPanel({
                 value={expiresAt}
                 onChange={setExpiresAt}
               />
-              <fieldset className="flex flex-col gap-2">
-                <legend className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
-                  {t("create.scopes")}
-                </legend>
-                <div className="grid max-h-[260px] gap-2 overflow-y-auto pr-1">
-                  {SCOPE_OPTIONS.map((option) => (
-                    <CheckboxField
-                      key={option.value}
-                      className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-[12px] text-ink-2"
-                      disabled={busy}
-                      isSelected={scopes.includes(option.value)}
-                      onChange={() =>
-                        setScopes((current) =>
-                          toggleScopeForEdit(current, option.value),
-                        )
-                      }
-                    >
-                      {t(option.labelKey)}
-                    </CheckboxField>
-                  ))}
-                </div>
-              </fieldset>
+              <ScopePicker
+                disabled={busy}
+                labels={scopePickerLabels}
+                options={SCOPE_OPTIONS}
+                selected={scopes}
+                onToggle={(scope) =>
+                  setScopes((current) => toggleScopeForEdit(current, scope))
+                }
+              />
               <CheckboxField
-                className="flex items-center gap-2 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-ink-2"
+                className="flex items-center gap-2 rounded-lg border border-[color-mix(in_oklab,var(--attention)_38%,var(--line))] bg-attention-soft px-3 py-2 text-[12px] text-ink-2"
                 disabled={busy}
                 isSelected={humanHitl}
                 onChange={setHumanHitl}
@@ -537,7 +582,10 @@ export function PersonalTokensPanel({
                 {t("create.humanHitl")}
               </CheckboxField>
               {scopes.length === 0 ? (
-                <p aria-live="polite" className="m-0 text-[12px] text-amber">
+                <p
+                  aria-live="polite"
+                  className="m-0 text-[12px] text-attention"
+                >
                   {t("edit.scopesRequired")}
                 </p>
               ) : null}
@@ -592,35 +640,22 @@ export function PersonalTokensPanel({
             value={editExpiresAt}
             onChange={setEditExpiresAt}
           />
-          <fieldset className="flex flex-col gap-2">
-            <legend className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-mute">
-              {t("create.scopes")}
-            </legend>
-            <div className="grid max-h-[260px] gap-2 overflow-y-auto pr-1">
-              {SCOPE_OPTIONS.map((option) => (
-                <CheckboxField
-                  key={option.value}
-                  className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-[12px] text-ink-2"
-                  disabled={busy}
-                  isSelected={editScopes.includes(option.value)}
-                  onChange={() =>
-                    setEditScopes((current) =>
-                      toggleScopeForEdit(current, option.value),
-                    )
-                  }
-                >
-                  {t(option.labelKey)}
-                </CheckboxField>
-              ))}
-            </div>
-          </fieldset>
+          <ScopePicker
+            disabled={busy}
+            labels={scopePickerLabels}
+            options={editScopeOptions}
+            selected={editScopes}
+            onToggle={(scope) =>
+              setEditScopes((current) => toggleScopeForEdit(current, scope))
+            }
+          />
           {editScopes.length === 0 ? (
-            <p aria-live="polite" className="m-0 text-[12px] text-amber">
+            <p aria-live="polite" className="m-0 text-[12px] text-attention">
               {t("edit.scopesRequired")}
             </p>
           ) : null}
           <CheckboxField
-            className="flex items-center gap-2 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-ink-2"
+            className="flex items-center gap-2 rounded-lg border border-[color-mix(in_oklab,var(--attention)_38%,var(--line))] bg-attention-soft px-3 py-2 text-[12px] text-ink-2"
             disabled={busy}
             isSelected={editHumanHitl}
             onChange={setEditHumanHitl}
