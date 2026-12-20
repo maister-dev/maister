@@ -620,12 +620,6 @@ ${adapterScript}EOF
     await page.goto("/projects/" + witness.slug);
     const board = page.getByRole("region", { name: "Task board", exact: true });
     const launchLabel = language === "ru" ? "Запустить" : "Launch";
-    const expectedPreview = selectedHost
-      ? page.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname === "/api/runs/launch-options",
-        )
-      : undefined;
     await board
       .getByRole("article")
       .filter({ hasText: title })
@@ -633,21 +627,13 @@ ${adapterScript}EOF
       .click({ timeout: 30_000 });
     const dialog = page.getByTestId("task-launch-dialog");
     if (selectedHost) {
-      assert(expectedPreview);
-      const preview = await expectedPreview;
-      assert.equal(preview.status(), 200, await preview.text());
-      const options = (await preview.json()) as {
-        executionHostOptions?: { defaultExecutionHostId: string; hosts: Array<{ id: string; displayName: string }> };
-      };
-      const hosts = options.executionHostOptions;
-      assert(hosts && hosts.hosts.some(({ id }) => id === selectedHost.id));
-      const defaultHost = hosts.hosts.find(({ id }) => id === hosts.defaultExecutionHostId);
-      assert(defaultHost);
       const picker = dialog
         .locator('button[aria-haspopup="listbox"]')
-        .filter({ hasText: defaultHost.displayName });
-      await expect(picker).toBeVisible();
+        .filter({ hasText: language === "ru" ? /^По умолчанию · /u : /^Default · /u });
+      // The launch UI can issue multiple previews. Wait for its rendered choices.
+      await expect(picker).toBeVisible({ timeout: 45_000 });
       await picker.focus();
+      await expect(picker).toBeFocused();
       await page.keyboard.press("ArrowDown");
       const target = page.getByRole("option", { name: selectedHost.displayName, exact: true });
       await expect(target).toBeVisible();
@@ -1164,17 +1150,25 @@ ${adapterScript}EOF
       .getByTestId("workbench-lifecycle-actions")
       .getByRole("button", { name: "Archive", exact: true })
       .click();
-    const archiveResponse = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname ===
-          `/api/runs/${second.runId}/archive` &&
-        response.request().method() === "POST",
-    );
-    await page
+    const confirmArchive = page
       .getByRole("dialog")
-      .getByRole("button", { name: "Confirm", exact: true })
-      .click();
-    const archived = await archiveResponse;
+      .getByRole("button", { name: "Confirm", exact: true });
+    const archived = await poll(async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse((result) =>
+          new URL(result.url()).pathname === `/api/runs/${second.runId}/archive` &&
+          result.request().method() === "POST"),
+        confirmArchive.click(),
+      ]);
+      if (response.status() !== 409) return response;
+      const refusal = await response.json() as { code: string; message: string };
+
+      // The archive fails before claiming the checkout when a Run update holds the row lock.
+      if (refusal.code !== "CONFLICT" || refusal.message !== "The Run is being changed by another operation")
+        return response;
+      note("addressed-archive-waiting-for-lock", { runId: second.runId, status: response.status() });
+      return null;
+    }, 15_000, "archive claims the published Run", 500);
     assert.equal(archived.status(), 200, await archived.text());
     assert.equal((await archived.json()).workspaceRemoved, true);
     const {
@@ -1227,19 +1221,22 @@ ${adapterScript}EOF
       [first.runId],
     );
     assert.equal(scheduledGc.rowCount, 1);
-    const gc = await api("/api/cron/gc", {
-      method: "POST",
-      headers: { "X-Maister-Cron-Token": cronToken },
-    });
-    assert([200, 207].includes(gc.status), await gc.text());
     const swept = await poll(async () => {
       const { rows: [row] } = await db.pool.query<{
         archived_commit: string;
         removed_at: Date | null;
         removal_kind: string;
       }>("select archived_commit, removed_at, removal_kind from workspaces where run_id=$1", [first.runId]);
-      return row?.removed_at ? row : null;
-    }, 30_000, "selected supervisor retains bytes before retention GC");
+      if (row?.removed_at) return row;
+
+      // The timer can already own the sweep, in which case this request returns 202.
+      const gc = await api("/api/cron/gc", {
+        method: "POST",
+        headers: { "X-Maister-Cron-Token": cronToken },
+      });
+      assert([200, 202, 207].includes(gc.status), await gc.text());
+      return null;
+    }, 30_000, "selected supervisor retains bytes before retention GC", 1_000);
     assert.equal(swept.removal_kind, "retention_gc");
     await inContainer(primary.user, ["test", "!", "-e", overdue.path]);
     assert.equal(await inContainer(primary.user, [

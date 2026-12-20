@@ -348,12 +348,15 @@ it("IT-EXAS-04 and IT-EDGE-EXAS-04 separate token retry keys and serialize one s
     assertExternalAgentDispatch(database.db, child.rows[0].id),
   ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   expect(observed.result.status).toBe("queued");
+
+  const revocationSweepAt = new Date();
+
   await database.pool.query(
-    "UPDATE agent_retry_intents SET due_at=now() WHERE project_id=$1 AND state='accepted'",
-    [projectId],
+    "UPDATE agent_retry_intents SET due_at=$2 WHERE project_id=$1 AND state='accepted'",
+    [projectId, revocationSweepAt],
   );
 
-  await runAgentRetryAdmissionSweep(database.db);
+  await runAgentRetryAdmissionSweep(database.db, revocationSweepAt);
   const revoked = await database.pool.query(
     "SELECT state,created_run_id FROM agent_retry_intents WHERE project_id=$1 AND source_run_id<>$2",
     [projectId, delayed],

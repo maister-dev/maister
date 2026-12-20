@@ -1619,34 +1619,16 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
       "hitl:respond:human",
       "hitl:respond",
     ]);
-    const { runId } = await seedRun(projectId, flowId, "NeedsInput");
-    const hitlRequestId = await seedHitlRequest(runId, "form");
-    const taggedId = await seedHitlRequest(runId, "form");
-
-    await db
-      .update(schema.hitlRequests)
-      .set({
-        schema: {
-          structuredAsk: {
-            kind: "structured_ask",
-            version: 1,
-            sections: [
-              {
-                title: "Budget",
-                questions: [
-                  { id: "value", type: "text", label: "Value", required: true },
-                ],
-              },
-            ],
-          },
-        },
-      })
-      .where(eq(schema.hitlRequests.id, taggedId));
     const form = { response: { answers: { value: "é" } } };
     const atLimit = JSON.stringify(form).padEnd(32768 - 1, " ");
 
     expect(Buffer.byteLength(atLimit, "utf8")).toBe(32768);
-    const post = (id: string, body: string, viaToken: boolean) => {
+    const post = (
+      runId: string,
+      id: string,
+      body: string,
+      viaToken: boolean,
+    ) => {
       const request = new NextRequest("http://localhost/respond", {
         method: "POST",
         headers: {
@@ -1662,7 +1644,34 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
     };
 
     for (const viaToken of [false, true]) {
-      const oversized = await post(taggedId, atLimit + " ", viaToken);
+      const { runId } = await seedRun(projectId, flowId, "NeedsInput");
+      const taggedId = await seedHitlRequest(runId, "form");
+
+      await db
+        .update(schema.hitlRequests)
+        .set({
+          schema: {
+            structuredAsk: {
+              kind: "structured_ask",
+              version: 1,
+              sections: [
+                {
+                  title: "Budget",
+                  questions: [
+                    {
+                      id: "value",
+                      type: "text",
+                      label: "Value",
+                      required: true,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        })
+        .where(eq(schema.hitlRequests.id, taggedId));
+      const oversized = await post(runId, taggedId, atLimit + " ", viaToken);
 
       expect(oversized.status).toBe(413);
       expect(await oversized.json()).toMatchObject({
@@ -1672,23 +1681,35 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
       expect(
         (
           await post(
+            runId,
             taggedId,
             JSON.stringify({ ...form, unknown: true }),
             viaToken,
           )
         ).status,
       ).toBe(400);
-      expect((await post(taggedId, atLimit, viaToken)).status).toBe(200);
+      const accepted = await post(runId, taggedId, atLimit, viaToken);
+
+      expect(accepted.status, await accepted.text()).toBe(200);
     }
-    expect(
-      (
-        await post(
-          hitlRequestId,
-          JSON.stringify({ response: { field: "é".repeat(17000) } }),
-          true,
-        )
-      ).status,
-    ).toBe(200);
+    const { runId } = await seedRun(projectId, flowId, "NeedsInput");
+    const hitlRequestId = await seedHitlRequest(runId, "form");
+    const oversizedLegacy = await post(
+      runId,
+      hitlRequestId,
+      JSON.stringify({ response: { field: "é".repeat(32768) } }),
+      true,
+    );
+
+    expect(oversizedLegacy.status, await oversizedLegacy.text()).toBe(413);
+    const legacy = await post(
+      runId,
+      hitlRequestId,
+      JSON.stringify({ response: { field: "é".repeat(17000) } }),
+      true,
+    );
+
+    expect(legacy.status, await legacy.text()).toBe(200);
   });
 
   it("IT-EXTH-05 commits an idle Flow wake in the delivery transaction", async () => {

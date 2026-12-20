@@ -129,6 +129,7 @@ export function PersonalTokensPanel({
     scopeLabel: (scope) => scopeLabel(t, scope),
   };
   const [items, setItems] = useState(tokens);
+  const [lastTokens, setLastTokens] = useState(tokens);
   const [name, setName] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
   const [scopes, setScopes] = useState<TokenScope[]>(initialScopes);
@@ -148,9 +149,10 @@ export function PersonalTokensPanel({
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
+  if (lastTokens !== tokens) {
+    setLastTokens(tokens);
     setItems(tokens);
-  }, [tokens]);
+  }
 
   useEffect(
     () => () => {

@@ -50,6 +50,7 @@ type Db = any;
 const ENDPOINT = "POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond";
 const SCOPE = "hitl:respond";
 const HUMAN_SCOPE = HUMAN_HITL_SCOPE;
+const LEGACY_RESPONSE_MAX_BYTES = 64 * 1024;
 const log = pino({
   name: "ext-hitl-respond",
   level: process.env.LOG_LEVEL ?? "info",
@@ -244,7 +245,7 @@ export async function POST(
           try {
             raw = await readBoundedJson(
               req,
-              STRUCTURED_ASK_RESPONSE_MAX_BYTES,
+              LEGACY_RESPONSE_MAX_BYTES,
               undefined,
               { requireContentType: false },
             );

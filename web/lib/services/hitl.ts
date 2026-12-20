@@ -4265,8 +4265,15 @@ async function handleFormHumanResponse(
   // isResume detection); flipping status here would defeat the
   // resume gate and restart the flow at step 0.
   await db.transaction(async (tx: any) => {
-    // Keep Run -> question lock order. The scheduler must see an idle wake
-    // even if this responder exits before it can claim immediate capacity.
+    // The delivery webhook references the Run. Lock Run before HITL so a
+    // concurrent response cannot hold the Run while waiting on this HITL row.
+    await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .for("no key update");
+
+    // Persist the idle wake before attempting to claim immediate capacity.
     if (structuredAskDeclaration(hitlRow.schema) !== undefined) {
       await tx
         .update(runs)

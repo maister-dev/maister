@@ -4966,8 +4966,9 @@ paths:
         reveal which scopes the token holds.
 
         A tagged Structured Ask must send only `response` and the optional
-        `additionalNote` in at most 32 KiB of UTF-8 JSON. Legacy response limits
-        remain unchanged. The browser-only stored-delivery command is unavailable
+        `additionalNote` in at most 32 KiB of UTF-8 JSON. Untagged responses
+        retain their payload shape and accept up to 64 KiB of UTF-8 JSON.
+        The browser-only stored-delivery command is unavailable
         through bearer authentication.
 
         Writes a `token_audit_log` row with scope `hitl:respond` for
@@ -5107,7 +5108,7 @@ paths:
                     details: { reason: permission_delivery_rejected }
                     terminal: true
         "413":
-          description: The version 1 Structured Ask request exceeds 32 KiB of UTF-8 JSON.
+          description: The UTF-8 JSON body exceeds 32 KiB for a Structured Ask or 64 KiB for an untagged answer.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExtHitlRespondErrorBody" }

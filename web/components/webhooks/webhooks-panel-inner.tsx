@@ -428,6 +428,7 @@ export function WebhooksPanelInner({
 
       {modalMode ? (
         <SubscriptionModal
+          key={editing?.id ?? "create"}
           open
           busy={submitting}
           error={modalError}

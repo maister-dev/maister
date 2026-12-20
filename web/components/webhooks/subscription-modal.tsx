@@ -2,7 +2,7 @@
 
 import type { ReactElement } from "react";
 
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import {
@@ -127,24 +127,22 @@ function toValue(form: FormState): SubscriptionModalValue {
 
 export function SubscriptionModal({
   open,
+  ...props
+}: SubscriptionModalProps): ReactElement | null {
+  return open ? <SubscriptionForm key={props.mode} {...props} /> : null;
+}
+
+function SubscriptionForm({
   mode,
   initial,
   busy = false,
   error = null,
   onSubmit,
   onClose,
-}: SubscriptionModalProps): ReactElement | null {
+}: Omit<SubscriptionModalProps, "open">): ReactElement {
   const t = useTranslations("webhooks");
   const formId = useId();
   const [form, setForm] = useState<FormState>(() => seedForm(mode, initial));
-
-  useEffect(() => {
-    if (open) {
-      setForm(seedForm(mode, initial));
-    }
-  }, [open, mode, initial]);
-
-  if (!open) return null;
 
   const value = toValue(form);
   const canSubmit =

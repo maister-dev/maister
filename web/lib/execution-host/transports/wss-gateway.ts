@@ -102,6 +102,8 @@ import {
   readLedgerCommand,
   readLedgerCommandIdentity,
   renderLedgerControl,
+  reservationFenceRelayResult,
+  runtimeObjectReservationFence,
 } from "./ledger-control";
 import {
   assertExecutionHostReadOwner,
@@ -580,7 +582,15 @@ export function createExecutionHostWssGateway(
     lease: ActiveDeliveryLease,
     request: ExecutionHostLedgerRelay,
   ): Promise<ExecutionHostReadResult> {
-    const command = await readLedgerControl(db, lease.hostId, request);
+    const command = await readLedgerControl(db, lease.hostId, request).catch(
+      (error: unknown) => {
+        const result = request.operation === "reserveRuntimeObject"
+          ? reservationFenceRelayResult(error, request.arguments[0]) : null;
+        if (result) return result;
+        throw error;
+      },
+    );
+    if ("unsentReservationId" in command) return command;
 
     return dispatchLocal(await revalidateLedgerLease(lease), command);
   }
@@ -706,6 +716,11 @@ export function createExecutionHostWssGateway(
     const result = await delivery.catch((cause: unknown) => {
       throw unknownCommandOutcome(request.operation, "network", cause);
     });
+    if (
+      request.operation === "reserveRuntimeObject" && "unsentReservationId" in result &&
+      result.unsentReservationId === request.arguments[0]
+    )
+      throw runtimeObjectReservationFence(request.arguments[0]);
     await handleLedgerFaultReply(
       result,
       lease.effectiveOperations,

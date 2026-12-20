@@ -6,7 +6,7 @@ import { ExclamationCircleIcon } from "@heroicons/react/24/outline";
 import { Tooltip } from "@heroui/react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -51,13 +51,6 @@ export function ProjectAgentDefinitionEditor({
   const [error, setError] = useState<"instanceStale" | "instanceError" | null>(
     null,
   );
-
-  useEffect(() => {
-    if (!editing) {
-      setAdditions(instance.additionalMcpRefs);
-      setDraft(prompt);
-    }
-  }, [editing, instance.additionalMcpRefs, prompt]);
 
   const inherited = new Set(instance.inheritedMcpRefs);
   const refs = [
@@ -191,7 +184,10 @@ export function ProjectAgentDefinitionEditor({
             <CheckboxField
               key={ref}
               isDisabled={!editing || saving}
-              isSelected={additions.includes(ref)}
+              isSelected={(editing
+                ? additions
+                : instance.additionalMcpRefs
+              ).includes(ref)}
               onChange={(selected) =>
                 setAdditions((current) =>
                   selected
@@ -240,7 +236,6 @@ export function ProjectAgentDefinitionEditor({
             variant="ghost"
             onPress={() => {
               setEditing(false);
-              setAdditions(instance.additionalMcpRefs);
               setError(null);
             }}
           >

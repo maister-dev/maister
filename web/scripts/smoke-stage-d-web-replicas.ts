@@ -59,6 +59,7 @@ import { qualifyInstalledScratch } from "./stage-d-scratch";
 import { LOCALE_COOKIE } from "@/lib/i18n";
 import type { Db } from "@/lib/execution-host/db";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import { DELIVERING_IN_FLIGHT_GRACE_MS } from "@/lib/execution-host/types";
 import { createOutboundExecutionHostTransport } from "@/lib/execution-host/transports/outbound";
 import { createExecutionHostWssGateway } from "@/lib/execution-host/transports/wss-gateway";
 import { openVerifiedMultiRangeStream } from "@/lib/execution-host/runtime-object-multi-range";
@@ -333,7 +334,9 @@ async function qualifyBetweenReplicas(): Promise<string> {
     ? (JSON.parse(await readFile(join(process.cwd(), "../supervisor/package.json"), "utf8")) as { version: string }).version
     : null;
   const version = installed?.manifest.release ?? supervisorPackageVersion ?? "stage-d-replica-fixture";
-  const cronToken = values["narrow-profile-release-dir"] ? randomBytes(32).toString("base64url") : undefined;
+  const cronToken = values["narrow-profile-release-dir"] || values["scratch-inputs"] || values["rpe-registration"] || values["third-host"] || samplesPerMode
+    ? randomBytes(32).toString("base64url")
+    : undefined;
   const cert = join(root, "certificate.pem");
   const key = join(root, "key.pem");
   await exec("openssl", [
@@ -419,8 +422,11 @@ async function qualifyBetweenReplicas(): Promise<string> {
     MAISTER_LOCAL_PACKAGES_ROOT: join(root, "web-local-packages"),
     MAISTER_EVALUATION_EVIDENCE_ROOT: join(root, "web-evaluation-evidence"),
     MAISTER_SUPERVISOR_URL: directOrigin,
-    // Compatibility drives recovery through the authenticated scheduler route.
-    ...(cronToken ? { MAISTER_CRON_TOKEN: cronToken, MAISTER_SCHEDULER_TIMER_ENABLED: "false" } : {}),
+    // Compatibility drives recovery explicitly. Scratch also uses ordinary background sweeps during delivery.
+    ...(cronToken ? { MAISTER_CRON_TOKEN: cronToken } : {}),
+    ...(values["narrow-profile-release-dir"] || values["scratch-inputs"] ? {
+      MAISTER_SCHEDULER_TIMER_ENABLED: values["scratch-inputs"] ? "true" : "false",
+    } : {}),
     ...(directProject ? {
       MAISTER_SELECTED_EXECUTION_HOST_KEY: directProject.hostKey,
       MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS: JSON.stringify([directProject.id]),
@@ -755,6 +761,11 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   const context = await browser.newContext({ ignoreHTTPSErrors: true, baseURL: origin });
   const page = await context.newPage();
+  const requestRecovery = async (): Promise<void> => {
+    assert(cronToken);
+    const sweep = await page.request.post("/api/cron/gc", { headers: { "X-Maister-Cron-Token": cronToken } });
+    assert([200, 202].includes(sweep.status()), await sweep.text());
+  };
   if (browserAuthorizationOnly) observeBrowserPage(page);
   await signIn(page);
   if (browserAuthorizationOnly) {
@@ -1359,7 +1370,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     );
     const member = await browser.newPage({ ignoreHTTPSErrors: true, baseURL: origin });
     await signIn(member, WORKER_MEMBER);
-    const results = await qualifyInstalledScratch(database, page, member, origin, installed.fixture, hosts);
+    const results = await qualifyInstalledScratch(database, page, member, origin, installed.fixture, hosts, requestRecovery);
     assert(interruptedScratchWindow, "The Scratch WSS transfer never reached the interruption point");
     return JSON.stringify({
       evidence: "installed-scratch-inputs", topology: "same-machine", interruptedScratchWindow, artifactBuild: installed.manifest.buildId,
@@ -1503,7 +1514,29 @@ async function qualifyBetweenReplicas(): Promise<string> {
   )).rows;
   const stopBusyRun = async (id: string): Promise<void> => {
     const stopped = await page.request.post(`/api/runs/${id}/stop`, { headers: { origin } });
-    assert.equal(stopped.status(), 200, await stopped.text());
+    const body = await stopped.text();
+    if (stopped.status() !== 503) {
+      assert.equal(stopped.status(), 200, body);
+      return;
+    }
+
+    const reason: string | undefined = JSON.parse(body).details?.reason;
+    assert(reason === "agent_execution_quiescence_unproven" || reason === "addressed_stop_pending", body);
+    const readStop = async () => (await database.pool.query<{
+      run_status: string; assignment_state: string; released_reason: string | null; requested: boolean;
+    }>(`SELECT r.status AS run_status, a.state AS assignment_state, a.released_reason,
+          a.addressed_stop_requested_at IS NOT NULL AS requested
+        FROM runs r JOIN execution_assignments a ON a.id=r.execution_assignment_id
+        WHERE r.id=$1`, [id])).rows[0];
+
+    assert.equal((await readStop())?.requested, true, `Stop did not persist its intent for ${id}`);
+    await expect.poll(async () => {
+      const state = await readStop();
+      if (state?.assignment_state !== "released") await requestRecovery();
+      return state;
+    }, { timeout: DELIVERING_IN_FLIGHT_GRACE_MS + 30_000, intervals: [1_000, 2_500, 5_000] }).toMatchObject({
+      run_status: "Review", assignment_state: "released", released_reason: "stopped",
+    });
   };
   if (concurrentAdmission) {
     assert(pinnedWait && pending && installed && busyRuns.length === 2);
@@ -1538,6 +1571,8 @@ async function qualifyBetweenReplicas(): Promise<string> {
     await stop(firstPeerHost.connection.connector);
     const key = firstPeerHost.artifact.hostKey;
     await expect.poll(() => readHostLease(key), { timeout: 25_000 }).toBeUndefined();
+    // Read the inventory snapshot after the lease is gone so it reflects the retained slot on the offline host.
+    await settings.reload();
     const offlineRow = settings.getByRole("row").filter({ hasText: firstPeerHost.label });
     await expect(offlineRow.getByText("Offline", { exact: true })).toBeVisible();
     await expect(offlineRow.getByText("Slots: 1 / 1", { exact: true })).toBeVisible();
@@ -1904,7 +1939,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
     controlSamples.push(...await measureInstalledControl({
       page, database, mode, origin, object: bulkObject, hostId: active.host_id, taskIds, bulk: controlBulk,
       nativeStatePath: join(installed.env.MAISTER_RUNTIME_ROOT!, ".maister", "execution-host", "state.sqlite"),
-      rtt: sampleRtt,
+      rtt: sampleRtt, requestRecovery,
     }));
   };
   if (probeTasks.length && projectId) {
@@ -1939,6 +1974,8 @@ async function qualifyBetweenReplicas(): Promise<string> {
     denyUpgrade = false;
     assert.deepEqual(await runningCommand(partitionedRun), acceptedBeforePartition);
     if (directProject) {
+      assert(installed);
+      const { runnerId } = installed.fixture;
       const { rows: [registered] } = await database.pool.query<{ id: string }>(
         "SELECT id FROM execution_hosts WHERE host_key=$1 AND kind='local_direct' AND retired_at IS NULL",
         [directProject.hostKey],
@@ -1946,6 +1983,17 @@ async function qualifyBetweenReplicas(): Promise<string> {
       assert(registered);
       assert.equal((await readLease())?.mode, "wss");
       assert.equal((await readHostLease(artifact.hostKey))?.mode, "httpsPoll");
+      // Earlier placement and failover checks can outlive the direct runner evidence.
+      await expect.poll(async () => {
+        const { rows: [readiness] } = await database.pool.query<{ fresh: boolean | null }>(
+          `SELECT (capabilities->'directProjectRunners'->>'checkedAt')::timestamptz
+              >= clock_timestamp() - interval '30 seconds'
+              AND (capabilities->'directProjectRunners'->'revisions') ? $2 AS fresh
+            FROM execution_hosts WHERE id=$1`, [registered.id, runnerId],
+        );
+        if (!readiness?.fresh) await requestRecovery();
+        return readiness?.fresh;
+      }, { timeout: 30_000, intervals: [1_000, 2_500, 5_000] }).toBe(true);
       const directRequest = await submitInstalledRun(page, directProject.id, directTaskTitle);
       const directRunId = await verifyInstalledRun(page, database, directRequest.requestId, registered.id);
       const directDiff = await verifyInstalledRunDiff(page, directRunId);
@@ -2027,7 +2075,24 @@ async function qualifyBetweenReplicas(): Promise<string> {
       });
       const gated = taskLaunchV2ReceiptSchema.parse(await launchStatus(page, requestId));
       assert(gated.kind === "bound" && gated.runId);
-      await stopBusyRun(gated.runId);
+      const stopped = await page.request.post(`/api/runs/${gated.runId}/stop`, { headers: { origin } });
+      const stopBody = await stopped.text();
+      if (stopped.status() === 503) {
+        assert.equal(JSON.parse(stopBody).details?.reason, "addressed_stop_pending", stopBody);
+        const readStop = async () => (await database.pool.query<{
+          run_status: string; assignment_state: string; requested: boolean;
+        }>(`SELECT r.status AS run_status, a.state AS assignment_state,
+            a.addressed_stop_requested_at IS NOT NULL AS requested
+          FROM runs r JOIN execution_assignments a ON a.run_id=r.id
+          WHERE r.id=$1 ORDER BY a.epoch DESC LIMIT 1`, [gated.runId])).rows[0];
+        assert.equal((await readStop())?.requested, true, "Stop must persist its intent while setup is in flight");
+        await expect.poll(async () => {
+          await requestRecovery();
+          return readStop();
+        }, { timeout: DELIVERING_IN_FLIGHT_GRACE_MS + 30_000, intervals: [1_000, 2_500, 5_000] }).toMatchObject({
+          run_status: "Abandoned", assignment_state: "released",
+        });
+      } else assert.equal(stopped.status(), 200, stopBody);
     }
     upgradedHost = { hostId: after.host_id, storeId: after.store_id,
       beforeBuild: artifact.manifest.buildId, afterBuild: replacement.manifest.buildId };
@@ -2040,6 +2105,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
         lease.host_id,
         origin,
         registration,
+        requestRecovery,
       )
     : null;
   if (values["rpe-rewind"] && installed) await seedInstalledSkill(database, root, installed.fixture.projectId);
@@ -2078,11 +2144,25 @@ async function qualifyBetweenReplicas(): Promise<string> {
   assert.notEqual(successor?.gateway_id, lease.gateway_id);
   assert.equal(successor?.mode, "wss");
   assert.equal((await diagnostics(lease.host_id)).status(), 200);
-  const replacement = await startWeb(firstPort, webEnvironment);
+  const replacementPort = await freePort();
+  const replacement = await startWeb(replacementPort, webEnvironment);
   children.push(replacement);
+  const { rows: [replacementInstance] } = await database.pool.query<{ instance_id: string }>(
+    "SELECT instance_id FROM execution_host_instances WHERE id='singleton'",
+  );
+  assert(replacementInstance);
+  // Establish application readiness while the existing replica still serves connector traffic.
+  const challenge = await fetch(`http://127.0.0.1:${replacementPort}/api/execution-host/v1/challenge`, {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ instanceId: replacementInstance.instance_id, action: "enroll", attemptId: randomUUID() }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  await challenge.body?.cancel();
+  assert.equal(challenge.status, 200, "Replacement Web must answer enrollment before the proxy sends it connector traffic");
   firstUpgradeRefusalAt = undefined;
   denyUpgrade = true;
-  apiPort = firstPort;
+  apiPort = replacementPort;
   if (values["blackhole-wss"]) {
     assert.equal(controlTunnels.size, 1, "Expected one live control tunnel before partition");
     const [blackhole] = controlTunnels;
@@ -2126,7 +2206,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
   }
   let polledRunId: string | undefined;
   const verifiedPollRegistration = pollSource
-    ? await verifyRegistration(page, database, polledLease.host_id, origin, pollSource)
+    ? await verifyRegistration(page, database, polledLease.host_id, origin, pollSource, requestRecovery)
     : null;
   let lostAcceptanceRecoveryMode: "httpsPoll" | "wss" | undefined;
   if (projectId && !values["incompatible-release-dir"]) {
@@ -2226,11 +2306,6 @@ async function qualifyBetweenReplicas(): Promise<string> {
       commandId: row.id, runId: row.run_id, hostId: row.host_id, assignmentId: row.assignment_id,
       epoch: row.epoch, state: row.state, reason: row.reason,
     });
-    const requestQuestionRecovery = async (): Promise<void> => {
-      assert(cronToken);
-      const sweep = await page.request.post("/api/cron/gc", { headers: { "X-Maister-Cron-Token": cronToken } });
-      assert([200, 202].includes(sweep.status()), await sweep.text());
-    };
     if (narrowRelease && questionBarrier) {
       const readPrompt = async () => (await database.pool.query<{ assignment_id: string; state: string }>(
         `SELECT execution_assignment_id AS assignment_id,state FROM execution_commands
@@ -2286,7 +2361,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       await expect.poll(async () => {
         const checkpoint = await readCheckpoint();
         if (checkpoint?.state !== "queued") return checkpoint;
-        await requestQuestionRecovery();
+        await requestRecovery();
         return readCheckpoint();
       }, { timeout: 25_000, intervals: [5_000], message: `Reconcile the original checkpoint on generation ${generation}` }).toMatchObject({
         id: waiting.id, assignment_id: original.assignment_id, state: "succeeded",
@@ -2308,7 +2383,7 @@ async function qualifyBetweenReplicas(): Promise<string> {
       if (active) return active;
       // Terminal prompt evidence and the closed incarnation can project after
       // the checkpoint receipt. Drive recovery until Web can see them.
-      await requestQuestionRecovery();
+      await requestRecovery();
       return readQuestion();
     };
     try {

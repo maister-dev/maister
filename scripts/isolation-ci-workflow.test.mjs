@@ -57,7 +57,7 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
   const coreCapture = job.steps.find((step) => step.run?.includes("kernel.core_pattern=postgres.core.%p"));
   const symbolize = job.steps.find((step) => step.run?.includes("capture-postgres-backtrace.sh"));
 
-  assert.equal(coreCapture.if, "matrix.part == 4");
+  assert.equal(coreCapture.if, "matrix.part == 2 || matrix.part == 3 || matrix.part == 4 || matrix.part == 5");
   assert.equal(coreCapture.id, "postgres_crash_capture");
   assert.equal(symbolize.if, "failure() && steps.postgres_crash_capture.outcome == 'success'");
   assert(job.steps.indexOf(coreCapture) < job.steps.indexOf(production));
@@ -168,7 +168,7 @@ test("isolation compile cache proves real inherited compilation before publishin
       env,
     });
 
-    assert.ifError(result.error);
+    assert.equal(result.error, undefined, result.stderr);
 
     return result;
   }
@@ -354,7 +354,13 @@ if (args.includes("start")) {
   const longestSocket = join(realpathSync(process.env.LIMA_HOME), "colima-maister-s52", "ssh.sock.1234567890123456");
   if (Buffer.byteLength(longestSocket) >= 104) throw new Error("Pinned Lima rejects an overlong SSH socket: " + longestSocket);
   const scenario = process.env.STARTUP;
-  if (scenario !== "ready" && !existsSync(process.env.STOPPED)) {
+  if (scenario === "image-reset" || scenario === "image-invalid") {
+    if (scenario === "image-invalid" || !existsSync(process.env.STOPPED)) {
+      writeFileSync(process.env.STOPPED, "");
+      console.error("error during image download: " + (scenario === "image-reset" ? "connection reset by peer" : "checksum mismatch"));
+      process.exit(1);
+    }
+  } else if (scenario !== "ready" && !existsSync(process.env.STOPPED)) {
     const ready = "READY. Run limactl shell colima-maister-s52 to open the shell.";
     console.error(ready);
     console.error('[hostagent] Failed to wait for the guest SSH server to become available, falling back to usernet forwarder error="Get http://lima/services/dhcp/leases: context deadline exceeded"');
@@ -560,6 +566,19 @@ test("isolation setup preserves later timeouts and failed recovery without publi
     assert.equal(result.events.filter((event) => event.command === "colima" && event.args.includes("start")).length, starts);
     assert.doesNotMatch(result.githubEnv, /DOCKER_HOST=|TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/u);
   }
+});
+
+test("retries an interrupted Colima image transfer once and preserves a checksum failure", async () => {
+  const reset = await runSetup("owned", 103, { startup: "image-reset" });
+  assert.equal(reset.status, 0, reset.stderr);
+  assert.deepEqual(reset.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
+    ["480s", "300s"]);
+  assert.match(reset.githubEnv, /DOCKER_HOST=/u);
+
+  const invalid = await runSetup("owned", 103, { startup: "image-invalid" });
+  assert.equal(invalid.status, 1, invalid.stderr);
+  assert.equal(invalid.events.filter((event) => event.command === "gtimeout").length, 1);
+  assert.doesNotMatch(invalid.githubEnv, /DOCKER_HOST=/u);
 });
 
 test("isolation setup rejects a corrupt CLI archive before starting Colima", async (context) => {

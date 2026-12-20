@@ -44,7 +44,7 @@ import {
   retainedWorkspaceWorkloadRequest,
 } from "@/lib/execution-host/workspace-prepare-delivery";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { assertSyncResolverOwner, assertSyncResolverRunner } from "../project-placement";
 import { RetainedWorkspaceSyncSchema } from "../workspace-prepare-schema";
 import { assertOutboundGitAuthority } from "../workspace-checkpoint";
@@ -72,6 +72,24 @@ function unavailable(reason: string, message: string): MaisterError {
   return new MaisterError("EXECUTOR_UNAVAILABLE", message, {
     details: { reason },
   });
+}
+
+export function runtimeObjectReservationFence(commandId: string): MaisterError {
+  return new MaisterError(
+    "CONFLICT",
+    "The workspace no longer owns this input reservation",
+    { details: { reason: "assignment_fenced", transport: "not_sent", commandId } },
+  );
+}
+
+/** Only Web may record this disposition, before exposing a command to the connector. */
+export function reservationFenceRelayResult(error: unknown, commandId: string) {
+  if (
+    !isMaisterError(error) || error.code !== "CONFLICT" ||
+    error.details?.reason !== "assignment_fenced" || error.details?.transport !== "not_sent" ||
+    error.details.commandId !== commandId
+  ) return null;
+  return { status: 409, body: null, unsentReservationId: commandId } as const;
 }
 
 const ledgerCommandKinds = {
@@ -182,12 +200,14 @@ export async function readLedgerCommand(
   const { owner, target } = await readLedgerCommandIdentity(db, hostId, request);
   const kind = ledgerCommandKinds[request.operation];
   const payload = owner.command.payload;
+  const admitted = (request.operation !== "sendRetainedWorkspaceCommand" ||
+    isAddressedRetainedWorkspaceCommand(owner.command)) &&
+    (request.operation === "stopWorkspacePreparation"
+      ? await admitsPreparationStop(db, owner.command, owner.assignment)
+      : await admitsCommandEffect(db, owner.command, owner.assignment, payload));
 
   if (
-    (request.operation === "sendRetainedWorkspaceCommand" && !isAddressedRetainedWorkspaceCommand(owner.command)) ||
-    !(request.operation === "stopWorkspacePreparation"
-      ? await admitsPreparationStop(db, owner.command, owner.assignment)
-      : await admitsCommandEffect(db, owner.command, owner.assignment, payload)) ||
+    !admitted ||
     (!target &&
       request.operation !== "prepareMcp" &&
       request.operation !== "createSession" &&
@@ -197,6 +217,8 @@ export async function readLedgerCommand(
       { hostId, commandId, kind },
       "execution host command has no committed owner",
     );
+    if (!admitted && request.operation === "reserveRuntimeObject")
+      throw runtimeObjectReservationFence(commandId);
     throw unavailable(
       "execution_host_command_not_owned",
       "The command has no admissible assignment on this host",

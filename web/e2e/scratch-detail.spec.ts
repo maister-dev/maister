@@ -1087,6 +1087,7 @@ test("E2E-SID-17 enforces private scratch run 404 for another user and real-serv
 test("E2E-EDGE-EXPW-03 copy retains only the selected text and linking requires a distinct audience confirmation", async ({
   request,
   page,
+  baseURL,
 }) => {
   test.setTimeout(120000);
   const { projectSlug } = loadScratchDetailFixture();
@@ -1121,7 +1122,9 @@ test("E2E-EDGE-EXPW-03 copy retains only the selected text and linking requires 
   const { id, token } = await tokenRequest.json();
 
   try {
+    const interactiveHeaders = { origin: new URL(baseURL!).origin };
     const launch = await request.post("/api/scratch-runs", {
+      headers: interactiveHeaders,
       data: {
         projectId,
         baseBranch: "main",
@@ -1139,7 +1142,7 @@ test("E2E-EDGE-EXPW-03 copy retains only the selected text and linking requires 
     );
     const posted = await request.post(
       "/api/scratch-runs/" + runId + "/messages",
-      { data: { content: selected } },
+      { headers: interactiveHeaders, data: { content: selected } },
     );
 
     expect(posted.ok(), await posted.text()).toBe(true);

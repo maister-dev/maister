@@ -19,15 +19,17 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM agents WHERE id=OLD.agent_id) THEN
       RETURN NEW;
     END IF;
-    IF TG_TABLE_NAME='runs' AND OLD.agent_id IS NOT NULL AND NEW.agent_id IS NULL
-       AND OLD.project_id IS NOT DISTINCT FROM NEW.project_id
-       AND OLD.company_id IS NOT DISTINCT FROM NEW.company_id
-       AND OLD.source_agent_id IS NOT DISTINCT FROM NEW.source_agent_id
-       AND OLD.trigger_source IS NOT DISTINCT FROM NEW.trigger_source
-       AND OLD.retry_of_run_id IS NOT DISTINCT FROM NEW.retry_of_run_id
-       AND OLD.task_id IS NOT DISTINCT FROM NEW.task_id
-       AND NOT EXISTS (SELECT 1 FROM agents WHERE id=OLD.agent_id) THEN
-      RETURN NEW;
+    IF TG_TABLE_NAME='runs' THEN
+      IF OLD.agent_id IS NOT NULL AND NEW.agent_id IS NULL
+         AND OLD.project_id IS NOT DISTINCT FROM NEW.project_id
+         AND OLD.company_id IS NOT DISTINCT FROM NEW.company_id
+         AND OLD.source_agent_id IS NOT DISTINCT FROM NEW.source_agent_id
+         AND OLD.trigger_source IS NOT DISTINCT FROM NEW.trigger_source
+         AND OLD.retry_of_run_id IS NOT DISTINCT FROM NEW.retry_of_run_id
+         AND OLD.task_id IS NOT DISTINCT FROM NEW.task_id
+         AND NOT EXISTS (SELECT 1 FROM agents WHERE id=OLD.agent_id) THEN
+        RETURN NEW;
+      END IF;
     END IF;
   END IF;
   IF TG_TABLE_NAME <> 'tasks' THEN

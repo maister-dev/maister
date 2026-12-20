@@ -71,6 +71,33 @@ const dockerClientTimeoutMs = 30_000;
 const logger = pino({ name: "test-database" });
 const DATABASE_ALLOCATION_LABEL = "maister.test.database-allocation";
 
+/** Retry only fixture operations that are safe to replay after an ambiguous disconnect. */
+export async function retryIdempotentPostgresOperation<T>(
+  run: () => Promise<T>,
+  context: Readonly<Record<string, string>>,
+): Promise<T> {
+  const deadline = Date.now() + 15_000;
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      const sqlState = pgErrorOf(error)?.code;
+      const disconnected =
+        error instanceof Error &&
+        error.message === "Connection terminated unexpectedly";
+      const restarting = sqlState === "57P01" || sqlState === "57P03";
+
+      if ((!disconnected && !restarting) || Date.now() >= deadline) throw error;
+      logger.warn(
+        { ...context, attempt, sqlState: sqlState ?? null, disconnected },
+        "retrying idempotent test database operation after disconnect",
+      );
+      await delay(1_000);
+    }
+  }
+}
+
 export type TestDatabaseLane = "integration" | "e2e";
 
 export type TestDatabaseOptions = {

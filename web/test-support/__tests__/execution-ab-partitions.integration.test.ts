@@ -16,7 +16,10 @@ import { readLaunchResult } from "@/e2e/_seed/launch-stream";
 import { readAdapterInvocations } from "@/test-support/adapter-invocations";
 import { poll } from "@/test-support/durable-workers-ledger";
 import { type DatabaseFaultBarrier } from "@/test-support/fault-barriers";
-import { type StartedPostgresTestDb } from "@/test-support/pg-container";
+import {
+  retryIdempotentPostgresOperation,
+  type StartedPostgresTestDb,
+} from "@/test-support/pg-container";
 import { type RealSupervisor } from "@/test-support/real-supervisor";
 import { buildProductionWeb, type RealWeb } from "@/test-support/real-web";
 import {
@@ -127,9 +130,12 @@ async function whileLaunching<T>(
 }
 
 async function command(id: string): Promise<CommandRow> {
-  const result = await database!.pool.query<CommandRow>(
-    "SELECT * FROM execution_commands WHERE id = $1",
-    [id],
+  const result = await retryIdempotentPostgresOperation(
+    () => database!.pool.query<CommandRow>(
+      "SELECT * FROM execution_commands WHERE id = $1",
+      [id],
+    ),
+    { operation: "observe partition command", commandId: id },
   );
 
   if (!result.rows[0]) throw new Error(`missing command ${id}`);
@@ -356,8 +362,20 @@ describe("S5.2 production-boot fault partitions", () => {
 
       expect(response.status).toBe(200);
       expect(await response.text()).toBe("sealed partition bytes\n");
+
+      // Finish the Scratch turn before teardown inspects the active adapter group.
+      expect(await launched).toBe(object.run_id);
+      await poll(async () => {
+        const { rowCount } = await database!.pool.query(
+          `SELECT id FROM execution_commands
+           WHERE run_id=$1 AND kind='session.prompt'
+             AND state='succeeded' AND completion_applied_at IS NOT NULL`,
+          [object.run_id],
+        );
+
+        return rowCount === 1 ? true : null;
+      }, 30_000, "the Scratch turn settles before the fixture stops");
     } finally {
-      // The upload proof is complete independently of the scratch turn.
       controller.abort();
       await launched.catch((error: unknown) => {
         if (!(error instanceof DOMException && error.name === "AbortError"))

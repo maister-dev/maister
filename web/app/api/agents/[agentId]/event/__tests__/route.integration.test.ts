@@ -190,22 +190,24 @@ Do the thing.
   EVENT = (await import("@/app/api/agents/[agentId]/event/route")).POST;
 }, 180_000);
 
-afterAll(async () => {
-  try {
-    // The HTTP acknowledgement precedes asynchronous host event ingestion.
-    if (pool)
-      await vi.waitFor(
-        async () =>
-          expect(
-            (
-              await pool.query(`SELECT id FROM runs r
+async function waitForWebhookRunsToSettle(): Promise<void> {
+  // The HTTP acknowledgement precedes asynchronous host event ingestion.
+  await vi.waitFor(
+    async () => {
+      const { rows } = await pool.query<{ id: string }>(`SELECT id FROM runs r
       WHERE r.trigger_source='webhook' AND (r.status IN ('Pending','Running') OR NOT EXISTS (
         SELECT 1 FROM execution_commands c WHERE c.run_id=r.id AND c.kind='session.prompt'
-          AND c.terminal_evidence_sha256 IS NOT NULL))`)
-            ).rows,
-          ).toEqual([]),
-        { timeout: 15000 },
-      );
+          AND c.terminal_evidence_sha256 IS NOT NULL))`);
+
+      expect(rows).toEqual([]);
+    },
+    { timeout: 15_000 },
+  );
+}
+
+afterAll(async () => {
+  try {
+    if (pool) await waitForWebhookRunsToSettle();
   } finally {
     await testDatabase?.stop();
   }
@@ -527,6 +529,8 @@ describe("POST /api/agents/[agentId]/event — webhook trigger", () => {
       });
     }
     expect(originals.size).toBe(3);
+    // Revoking the link here must only affect the replay checks below.
+    await waitForWebhookRunsToSettle();
     await pool.query(
       "UPDATE agent_project_links SET enabled=false WHERE project_id=$1",
       [projectId],

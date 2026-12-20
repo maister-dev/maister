@@ -364,8 +364,10 @@ it("S1 launch: a web death after Running commits and before prompt admission re-
 it("S1 direct message: a later turn on the same incarnation is recovered after an earlier completed prompt", async () => {
   fixture = await suite.startFixture();
   const runId = await fixture.launchScratch(outputPrompt);
-  const recovered = await restartUnadmittedTurn(() =>
-    message(runId, outputPrompt),
+  const recovered = await restartUnadmittedTurn(
+    () => message(runId, outputPrompt),
+    undefined,
+    { run_id: runId, "owner_ref.variant": "message" },
   );
 
   expect(recovered.runId).toBe(runId);
@@ -840,20 +842,23 @@ it("S1 package message: restart retains request-only follow-up context and its o
     60_000,
     "initial package turn applied before sending its follow-up",
   );
-  const recovered = await restartUnadmittedTurn(() =>
-    fixture!.api(
-      `/api/studio/local-packages/${pkg.id}/assistant/${runId}/messages`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          sessionId: pkg.sessionId,
-          content: packageActionPrompt("rules/message-recovered.md"),
-          intent: "edit",
-          focus: { path: "maister-package.yaml" },
-        }),
-      },
-    ),
+  const recovered = await restartUnadmittedTurn(
+    () =>
+      fixture!.api(
+        `/api/studio/local-packages/${pkg.id}/assistant/${runId}/messages`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            sessionId: pkg.sessionId,
+            content: packageActionPrompt("rules/message-recovered.md"),
+            intent: "edit",
+            focus: { path: "maister-package.yaml" },
+          }),
+        },
+      ),
+    undefined,
+    { run_id: runId, "owner_ref.variant": "package_message" },
   );
 
   expect(recovered.intent.owner.ref.variant).toBe("package_message");

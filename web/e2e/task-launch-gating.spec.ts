@@ -258,11 +258,12 @@ test.describe("Manual task admission through the real browser and controlled pro
       const detail = `/projects/${fixture.slug}/tasks/${task.number}`;
 
       await page.goto(detail);
-      await page
-        .getByTestId("task-qualification-section")
-        .locator("summary")
-        .click();
-      const panel = page.getByTestId("task-qualification");
+      const section = page
+        .getByRole("main")
+        .getByTestId("task-qualification-section");
+
+      await section.locator("summary").click();
+      const panel = section.getByTestId("task-qualification");
       const older = panel.getByRole("button", { name: "Older assessments" });
       const rows = panel.locator(":scope > ul.space-y-3 > li");
 
@@ -342,7 +343,9 @@ test.describe("Manual task admission through the real browser and controlled pro
         .getByTestId("task-primary-action")
         .filter({ visible: true });
 
-      await expect(page.getByTestId("task-qualification")).toContainText(label);
+      await expect(
+        page.getByRole("main").getByTestId("task-qualification"),
+      ).toContainText(label);
       await actions.getByRole("button", { name: "Add to backlog" }).click();
       await expect(actions).toContainText("Added to backlog");
       expect(await launchRows(task.taskId)).toEqual([]);
@@ -938,7 +941,9 @@ test.describe("Manual task admission through the real browser and controlled pro
       `${MANUAL_QUALIFICATION_MARKER}: change the accepted input; the previous assessment must remain stale.`,
     );
     await page.goto(`/projects/${fixture.slug}/tasks/${failed.number}`);
-    const failedAssessment = page.getByTestId("task-qualification");
+    const failedAssessment = page
+      .getByRole("main")
+      .getByTestId("task-qualification");
 
     await expect(failedAssessment).toContainText(
       "Triager завершился ошибкой до публикации оценки.",

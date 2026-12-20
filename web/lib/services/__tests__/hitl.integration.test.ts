@@ -582,21 +582,57 @@ describe("respondToHitl integration — concurrent two-racer CAS (409 contract)"
       label: "Test User",
     };
 
-    // Fire both concurrently. The Phase-1 row-lock CAS must serialize them into
-    // ONE winner + ONE documented CONFLICT — never let a concurrent loser
-    // surface a raw Postgres 23505 / serialization failure as an unmapped 500.
-    const results = await Promise.allSettled([
-      respondToHitl(
-        { runId, hitlRequestId, body: { response: { approved: true } } },
-        actor,
-        { db },
-      ),
+    const deliveryLocked = Promise.withResolvers<void>();
+    const finishDelivery = Promise.withResolvers<void>();
+    const first = respondToHitl(
+      { runId, hitlRequestId, body: { response: { approved: true } } },
+      actor,
+      {
+        db,
+        recordSuccessAudit: async () => {
+          deliveryLocked.resolve();
+          await finishDelivery.promise;
+        },
+      },
+    );
+
+    await Promise.race([
+      deliveryLocked.promise,
+      first.then(() => {
+        throw new Error("The delivery did not reach its audit hook");
+      }),
+    ]);
+    const responses = Promise.allSettled([
+      first,
       respondToHitl(
         { runId, hitlRequestId, body: { response: { approved: false } } },
         actor,
         { db },
       ),
     ]);
+
+    try {
+      // Make the conflicting answer contend while the winner is holding the delivery locks.
+      await expect
+        .poll(
+          async () => {
+            const {
+              rows: [waiter],
+            } = await testDatabase.pool.query<{ blocked: boolean }>(
+              `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+                AND cardinality(pg_blocking_pids(pid)) > 0) AS blocked`,
+            );
+
+            return waiter.blocked;
+          },
+          { timeout: 10_000 },
+        )
+        .toBe(true);
+    } finally {
+      finishDelivery.resolve();
+      await responses;
+    }
+    const results = await responses;
 
     const fulfilled = results.filter((r) => r.status === "fulfilled");
     const rejected = results.filter((r) => r.status === "rejected");
