@@ -2,6 +2,7 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import { z } from "zod";
 
+import { encodePathSegment } from "./path-segment";
 import taskLaunchInputs from "../../runtime/task-launch-inputs.schema.json";
 import versionedTaskLaunch from "../../runtime/task-launch-v2.schema.json";
 
@@ -261,7 +262,7 @@ export function taskLaunchRouting(
     return { method: "POST", path: root, body: args };
   }
   const { intentId: selectedIntentId, ...body } = args;
-  const path = `${root}/${encodeURIComponent(selectedIntentId as string)}`;
+  const path = `${root}/${encodePathSegment(selectedIntentId, "intentId", { allowSlash: true })}`;
 
   if (name === "task_launch_status" || name === "task_launch_status_v2") return { method: "GET", path };
 

@@ -181,3 +181,146 @@ it("CT-EDGE-EXTM-01 isolates disconnects and rechecks a revoked bearer in Web", 
   expect(await (await post(call, "healthy")).text()).toContain("healthy");
   expect(seen).not.toContain("never-use-env");
 });
+
+it("rejects DNS rebinding Host and Origin headers with 403 before reaching Web", async () => {
+  const before = seen.length;
+
+  const evilOrigin = await fetch(url + "/mcp", {
+    method: "POST",
+    headers: {
+      ...headers,
+      authorization: "Bearer public-test",
+      origin: "https://evil.example",
+    },
+    body: JSON.stringify(list),
+  });
+
+  expect(evilOrigin.status).toBe(403);
+
+  const evilHostStatus = await new Promise<number>((resolve, reject) => {
+    const req = request(
+      url + "/mcp",
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          host: "evil.example",
+          authorization: "Bearer public-test",
+        },
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      },
+    );
+
+    req.on("error", reject);
+    req.end(JSON.stringify(list));
+  });
+
+  expect(evilHostStatus).toBe(403);
+  expect(seen).toHaveLength(before);
+});
+
+it("rejects malformed Host headers (bad port, missing port, extra colons) with 403", async () => {
+  for (const badHost of ["127.0.0.1:abc", "127.0.0.1:99999", "127.0.0.1:80:90", "localhost:"]) {
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request(
+        url + "/mcp",
+        {
+          method: "POST",
+          headers: {
+            ...headers,
+            host: badHost,
+            authorization: "Bearer public-test",
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+
+      req.on("error", reject);
+      req.end(JSON.stringify(list));
+    });
+
+    expect(status, badHost).toBe(403);
+  }
+});
+
+it("honors MCP_ALLOWED_HOSTS, MCP_ALLOWED_ORIGINS (lists and *) and fails fast on invalid MCP_PORT", async () => {
+  const mainEntry = fileURLToPath(new URL("../../dist/main.js", import.meta.url));
+  const invalidPort = spawn(process.execPath, [mainEntry], {
+    env: { ...process.env, MCP_PORT: "not-a-port", MAISTER_API_BASE_URL: "http://127.0.0.1:1" },
+  });
+  let badErr = "";
+
+  invalidPort.stderr?.on("data", (chunk) => { badErr += chunk; });
+  const [exitCode] = (await once(invalidPort, "close")) as [number | null];
+
+  expect(exitCode).toBe(1);
+  expect(badErr).toMatch(/MCP_PORT/);
+
+  const reservation = createServer();
+  const port = await listen(reservation);
+
+  await new Promise<void>((resolve, reject) =>
+    reservation.close((error) => (error ? reject(error) : resolve())),
+  );
+
+  const apiPort = (upstream.address() as { port: number }).port;
+  const custom = spawn(process.execPath, [mainEntry], {
+    env: {
+      NODE_ENV: "production",
+      MCP_PORT: String(port),
+      MCP_ALLOWED_HOSTS: "mcp.internal.example",
+      MCP_ALLOWED_ORIGINS: "*",
+      MAISTER_API_BASE_URL: "http://127.0.0.1:" + apiPort,
+    },
+  });
+
+  custom.stdout?.resume();
+  custom.stderr?.resume();
+
+  try {
+    await vi.waitFor(
+      async () => {
+        if (custom.exitCode !== null) throw new Error("custom MCP exited");
+        expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
+      },
+      { timeout: 5000 },
+    );
+
+    const allowedHostStatus = await new Promise<number>((resolve, reject) => {
+      const req = request(
+        `http://127.0.0.1:${port}/mcp`,
+        {
+          method: "POST",
+          headers: {
+            ...headers,
+            host: "mcp.internal.example",
+            origin: "https://any-origin.example",
+            authorization: "Bearer public-test",
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+
+      req.on("error", reject);
+      req.end(JSON.stringify(list));
+    });
+
+    expect(allowedHostStatus).toBe(200);
+  } finally {
+    if (custom.exitCode === null) {
+      const closed = once(custom, "close");
+
+      custom.kill();
+      await closed;
+    }
+  }
+});

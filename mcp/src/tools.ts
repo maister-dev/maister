@@ -19,6 +19,7 @@ import { signalToolSpecs,isSignalTool,validSignalArguments,signalRoute } from ".
 import { scheduleToolSpecs,isScheduleTool,validScheduleArguments,scheduleRoute } from "./schedule-tools";
 import { agentToolSpecs, isAgentTool, validAgentArguments, agentRoute, validEventProfile } from "./agent-tools";
 import { type AuthContext, resolveAuthHeader } from "./auth";
+import { encodePathSegment, InvalidPathSegmentError } from "./path-segment";
 import { callExt, readToolResponse, uncertainResponse, type ToolSuccess } from "./rest";
 import {
   librarianVaultRoute,
@@ -1876,6 +1877,20 @@ export function isDelegationAdmissionTool(
   return name === "run_delegate" || name === "run_plan";
 }
 
+// Precompiled JSON-Schema validators (hoisted out of dispatchTool hot path).
+const compiledInputValidators: Partial<Record<string, z.ZodTypeAny>> = {};
+
+function compiledInputValidator(name: string): z.ZodTypeAny {
+  let validator = compiledInputValidators[name];
+  if (!validator) {
+    validator = z.fromJSONSchema(
+      TOOL_SPECS[name]!.inputSchema as z.core.JSONSchema.JSONSchema,
+    );
+    compiledInputValidators[name] = validator;
+  }
+  return validator;
+}
+
 export async function dispatchTool(opts: {
   name: string;
   args: Record<string, unknown>;
@@ -1888,21 +1903,45 @@ export async function dispatchTool(opts: {
   askHumanVersion?: string;
   nativeAskOwner?: string;
 }): Promise<DispatchResult> {
-  const { name, args, ctx, baseUrl, signal } = opts;
+  const { name, ctx, baseUrl, signal } = opts;
 
   const authHeader = resolveAuthHeader(ctx);
 
   if (!authHeader) {
-    return { isError: true, status: 401, message: "Missing bearer token" };
+    return {
+      isError: true,
+      status: 401,
+      code: "UNAUTHENTICATED",
+      message: "Missing bearer token",
+    };
   }
   const origin = questionOrigin(opts.toolset, opts.askHumanOrigin);
 
   if (name === "ask_human" && origin === null) {
-    return { isError: true, status: 403, message: "Invalid question origin for this toolset" };
+    return {
+      isError: true,
+      status: 403,
+      code: "UNAUTHORIZED",
+      message: "Invalid question origin for this toolset",
+    };
   }
 
+  // Coerce stringified numeric arguments BEFORE modular Zod validation so
+  // LLMs emitting `"25"` for integer limits work uniformly across modular tools
+  // (launch-admission and knowledge tools validate raw `opts.args` directly).
+  const args = coerceNumericArgs(
+    toolSpecForToolset(
+      name,
+      opts.toolset,
+      opts.askHumanOrigin,
+      opts.askHumanVersion,
+      opts.nativeAskOwner,
+    )?.inputSchema,
+    opts.args,
+  );
+
   if ((opts.toolset === "personal-assistant" || opts.toolset === "project-integration") &&
-      ["task_create", "task_update", "triage_set", "comment_create", "relation_add", "relation_remove", "run_operator_message"].includes(name) &&
+      ["task_create", "task_update", "triage_set", "comment_create", "relation_add", "relation_remove", "run_operator_message", "gate_report"].includes(name) &&
       Object.hasOwn(args, "operationKey") &&
       (typeof args.operationKey !== "string" || !/^[A-Za-z0-9._:-]{8,128}$/.test(args.operationKey)))
     return { isError: true, status: 422, code: "CONFIG", message: "Invalid public operationKey" };
@@ -1926,16 +1965,20 @@ export async function dispatchTool(opts: {
     return { isError: true, status: 422, code: "CONFIG", message: "Supply operationId or the original kind, version, destination and key" };
 
   if (name === "hitl_delivery_retry" &&
-      !z.fromJSONSchema(TOOL_SPECS[name].inputSchema as z.core.JSONSchema.JSONSchema).safeParse(args).success)
+      !compiledInputValidator(name).safeParse(args).success)
     return { isError: true, status: 422, code: "CONFIG", message: "Provide only the original Run, question and acceptedId" };
 
   if (name === "clarification_answer" &&
-      !z.fromJSONSchema(TOOL_SPECS[name].inputSchema as z.core.JSONSchema.JSONSchema).safeParse(args).success)
+      !compiledInputValidator(name).safeParse(args).success)
     return { isError: true, status: 422, code: "CONFIG", message: "Provide the addressed task, clarification and answer" };
 
   if (name === "hitl_media_upload_cancel" &&
-      !z.fromJSONSchema(TOOL_SPECS[name].inputSchema as z.core.JSONSchema.JSONSchema).safeParse(args).success)
+      !compiledInputValidator(name).safeParse(args).success)
     return { isError: true, status: 422, code: "CONFIG", message: "Provide the upload identity and the observed draft version" };
+
+  if (name === "observatory_summary" &&
+      !compiledInputValidator(name).safeParse(args).success)
+    return { isError: true, status: 422, code: "CONFIG", message: "Invalid observatory summary query" };
 
   if (name === "memory" && !agentMemoryInput.safeParse(args).success)
     return {
@@ -1946,11 +1989,7 @@ export async function dispatchTool(opts: {
     };
 
   if (isDelegationAdmissionTool(name)) {
-    const parsed = z
-      .fromJSONSchema(
-        TOOL_SPECS[name].inputSchema as z.core.JSONSchema.JSONSchema,
-      )
-      .safeParse(args);
+    const parsed = compiledInputValidator(name).safeParse(args);
     const taskBacked =
       name === "run_plan" ||
       args.mode !== "run" ||
@@ -1979,7 +2018,7 @@ export async function dispatchTool(opts: {
   }
 
   if (isLaunchAdmissionTool(name)) {
-    const issues = taskLaunchArgumentIssues(name, args);
+    const issues = taskLaunchArgumentIssues(name, opts.args);
 
     if (issues) {
       const publicBody = {
@@ -1993,7 +2032,7 @@ export async function dispatchTool(opts: {
   }
 
   const nativeArguments = isKnowledgeTool(name)
-    ? parseKnowledgeToolArguments(name, args, opts.nativeAskOwner)
+    ? parseKnowledgeToolArguments(name, opts.args, opts.nativeAskOwner)
     : args;
 
   if (nativeArguments === null) {
@@ -2015,10 +2054,7 @@ export async function dispatchTool(opts: {
   // ADR-187: the librarian's operation key rides the `Idempotency-Key` header,
   // never the body — the ext routes validate their bodies strictly.
   const { operationKey, ...routedArgs } = nativeArguments;
-  const normalizedArgs = coerceNumericArgs(
-    toolSpecForToolset(name, opts.toolset, opts.askHumanOrigin, opts.askHumanVersion, opts.nativeAskOwner)?.inputSchema,
-    routedArgs,
-  );
+  const normalizedArgs = routedArgs;
   const installationPage =
     opts.toolset === "installation" && isInstallationPageTool(name)
       ? installationPageInputs[name].safeParse(normalizedArgs)
@@ -2128,21 +2164,41 @@ export async function dispatchTool(opts: {
       ? normalizedArgs.idempotencyKey
       : operationKey;
   const scopedQuestion = name === "ask_human" && origin !== "task" && origin;
-  const { method, path, body } = scopedQuestion
-    ? {
-        method: "POST" as const,
-        path: `/api/v1/ext/${origin}/human-asks`,
-        body: normalizedArgs,
-      }
-    : confirmation
+  let method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  let path: string;
+  let body: unknown;
+
+  try {
+    const routed = scopedQuestion
       ? {
           method: "POST" as const,
-          path: "/api/v1/ext/librarian/cards",
-          body: confirmation,
+          path: `/api/v1/ext/${origin}/human-asks`,
+          body: normalizedArgs,
         }
-      : installationPage
-        ? routeInstallationPage(name, installationPage.data)
-        : (repositoryRoute ?? resolveRouting(name, normalizedArgs));
+      : confirmation
+        ? {
+            method: "POST" as const,
+            path: "/api/v1/ext/librarian/cards",
+            body: confirmation,
+          }
+        : installationPage
+          ? routeInstallationPage(name, installationPage.data)
+          : (repositoryRoute ?? resolveRouting(name, normalizedArgs));
+
+    method = routed.method;
+    path = routed.path;
+    body = routed.body;
+  } catch (err) {
+    if (err instanceof InvalidPathSegmentError || err instanceof z.ZodError) {
+      return {
+        isError: true,
+        status: 422,
+        code: "CONFIG",
+        message: "Invalid tool arguments",
+      };
+    }
+    throw err;
+  }
   const headers = {
     ...(opts.toolset === "personal-assistant" || opts.toolset === "project-integration"
       ? { "X-Maister-MCP-Profile": opts.toolset } : {}),
@@ -2161,6 +2217,21 @@ export async function dispatchTool(opts: {
       ...(body !== undefined ? { "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE } : {}),
     } : {}),
   };
+
+  if (
+    contextKey !== undefined &&
+    (typeof contextKey !== "string" ||
+      contextKey.length > 256 ||
+      !/^[ -~]+$/.test(contextKey) ||
+      contextKey.trim().length === 0)
+  ) {
+    return {
+      isError: true,
+      status: 422,
+      code: "CONFIG",
+      message: "Invalid operationKey header value",
+    };
+  }
 
   let res: Response;
 
@@ -2260,15 +2331,10 @@ function resolveRouting(
   switch (name) {
     case "operation_get":
       return typeof args.operationId === "string"
-        ? { method: "GET", path: `/api/v1/ext/operations/${encodeURIComponent(args.operationId)}` }
+        ? { method: "GET", path: `/api/v1/ext/operations/${encodePathSegment(args.operationId, "operationId")}` }
         : { method: "POST", path: "/api/v1/ext/operations/lookup", body: args };
     case "observatory_summary": {
-      const selection = z
-        .fromJSONSchema(
-          TOOL_SPECS.observatory_summary!
-            .inputSchema as z.core.JSONSchema.JSONSchema,
-        )
-        .parse(args);
+      const selection = compiledInputValidator("observatory_summary").parse(args);
       const params = new URLSearchParams();
 
       for (const [key, value] of Object.entries(
@@ -2286,7 +2352,7 @@ function resolveRouting(
     case "stand_operation_observe":
     case "stand_operation_dispatch":
     case "stand_operation_verify": {
-      const id = encodeURIComponent(String(args.operationId));
+      const id = encodePathSegment(args.operationId, "operationId");
       const path = `/api/v1/ext/stand-operations/${id}`;
 
       if (name === "stand_operation_get") return { method: "GET", path };
@@ -2304,7 +2370,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/specialist-assignments/${encodeURIComponent(assignmentId)}/operations`,
+        path: `/api/v1/ext/specialist-assignments/${encodePathSegment(assignmentId, "assignmentId")}/operations`,
         body,
       };
     }
@@ -2315,7 +2381,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/directory`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/directory`,
       };
     }
     case "task_search": {
@@ -2369,7 +2435,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${encodeURIComponent(slug)}/tasks${name === "task_creation_preview" ? "/creation-preview" : ""}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks${name === "task_creation_preview" ? "/creation-preview" : ""}`,
         body,
       };
     }
@@ -2383,7 +2449,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/statement`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/statement`,
         body: { statement, expectedRevision },
       };
     }
@@ -2396,7 +2462,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/send-to-triage`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/send-to-triage`,
         body: { launchIntent },
       };
     }
@@ -2409,7 +2475,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/publish-excerpt`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/publish-excerpt`,
         body: { excerpt },
       };
     }
@@ -2434,7 +2500,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/clarifications`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/clarifications`,
         body: { recipientUserId, question, reason, answerFormat, blocking },
       };
     }
@@ -2447,14 +2513,14 @@ function resolveRouting(
 
       return {
         method: "DELETE",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/clarifications/${clarificationId}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/clarifications/${encodePathSegment(clarificationId, "clarificationId")}`,
       };
     }
     case "clarification_answer": {
       const { slug, taskId, clarificationId, answer, additionalNote } = args;
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/clarifications/${clarificationId}/answer`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/clarifications/${encodePathSegment(clarificationId, "clarificationId")}/answer`,
         body: { answer, ...(additionalNote !== undefined && { additionalNote }) },
       };
     }
@@ -2463,20 +2529,20 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/clarifications`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/clarifications`,
       };
     }
     case "project_members_list": {
       const { slug } = args as { slug: string };
 
-      return { method: "GET", path: `/api/v1/ext/projects/${slug}/members` };
+      return { method: "GET", path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/members` };
     }
     case "task_list": {
       const { slug } = args as { slug: string };
 
       const params=new URLSearchParams();
       for(const k of ["pagination","cursor","limit","status"])if(args[k]!==undefined)params.set(k,String(args[k]));
-      return { method: "GET", path: `/api/v1/ext/projects/${encodeURIComponent(slug)}/tasks`+(params.size?"?"+params:"") };
+      return { method: "GET", path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks`+(params.size?"?"+params:"") };
     }
     case "task_find_by_source": {
       const { slug, kind, instance, externalId } = args as {
@@ -2489,7 +2555,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/tasks/by-source?${sp.toString()}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/by-source?${sp.toString()}`,
       };
     }
     case "task_source_bind": {
@@ -2513,7 +2579,7 @@ function resolveRouting(
 
       return {
         method: "PUT",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/source`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/source`,
         body,
       };
     }
@@ -2522,18 +2588,18 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}`,
       };
     }
     case "flow_list": {
       const { slug } = args as { slug: string };
 
-      return { method: "GET", path: `/api/v1/ext/projects/${slug}/flows` };
+      return { method: "GET", path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/flows` };
     }
     case "runner_list": {
       const { slug } = args as { slug: string };
 
-      return { method: "GET", path: `/api/v1/ext/projects/${slug}/runners` };
+      return { method: "GET", path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/runners` };
     }
     case "evaluation_context_get":
       return { method: "GET", path: `/api/v1/ext/evaluations/context` };
@@ -2566,7 +2632,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/evaluations/evidence/${itemId}${suffix}`,
+        path: `/api/v1/ext/evaluations/evidence/${encodePathSegment(itemId, "itemId")}${suffix}`,
       };
     }
     case "evaluation_objective_results":
@@ -2604,7 +2670,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/memory?${sp.toString()}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/memory?${sp.toString()}`,
       };
     }
     case "memory_clusters": {
@@ -2625,7 +2691,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/memory/clusters${suffix}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/memory/clusters${suffix}`,
       };
     }
     case "memory_propose": {
@@ -2655,7 +2721,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/memory/proposals`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/memory/proposals`,
         body,
       };
     }
@@ -2674,7 +2740,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/memory`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/memory`,
         body,
       };
     }
@@ -2737,7 +2803,7 @@ function resolveRouting(
 
       return {
         method: "PATCH",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}`,
         body,
       };
     }
@@ -2754,7 +2820,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/complete`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/complete`,
         body,
       };
     }
@@ -2794,7 +2860,7 @@ function resolveRouting(
     case "run_get": {
       const { runId } = args as { runId: string };
 
-      return { method: "GET", path: `/api/v1/ext/runs/${runId}` };
+      return { method: "GET", path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}` };
     }
     case "activity_pulse": {
       const { since, salience } = args as {
@@ -2815,14 +2881,14 @@ function resolveRouting(
     case "run_changed_file":
     case "run_artifacts":
     case "run_artifact_text": {
-      const runId = encodeURIComponent(String(args.runId));
+      const runId = encodePathSegment(args.runId, "runId");
       const resource =
         name === "run_diff"
           ? "diff"
           : name === "run_artifacts"
             ? "artifacts"
             : name === "run_artifact_text"
-              ? "artifacts/" + encodeURIComponent(String(args.artifactId))
+              ? "artifacts/" + encodePathSegment(args.artifactId, "artifactId")
               : "changes";
       const params = new URLSearchParams();
 
@@ -2846,9 +2912,9 @@ function resolveRouting(
     }
     case "run_media_list":
     case "run_media_get": {
-      const base = "/api/v1/ext/runs/" + encodeURIComponent(String(args.runId)) + "/attachments";
+      const base = "/api/v1/ext/runs/" + encodePathSegment(args.runId, "runId") + "/attachments";
       const suffix = name === "run_media_get"
-        ? "/" + encodeURIComponent(String(args.attachmentId))
+        ? "/" + encodePathSegment(args.attachmentId, "attachmentId")
         : typeof args.after === "string" ? "?" + new URLSearchParams({ after: args.after }) : "";
       return { method: "GET", path: base + suffix };
     }
@@ -2856,12 +2922,11 @@ function resolveRouting(
     case "hitl_media_upload_cancel":
     case "hitl_media_upload_status": {
       const { runId, hitlRequestId, fieldId, uploadId, ...body } = args;
-      const encode = (value: unknown) => encodeURIComponent(String(value));
-      const path = `/api/v1/ext/runs/${encode(runId)}/hitl/${encode(hitlRequestId)}/fields/${encode(fieldId)}/uploads`;
+      const path = `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/hitl/${encodePathSegment(hitlRequestId, "hitlRequestId")}/fields/${encodePathSegment(fieldId, "fieldId")}/uploads`;
       if (name === "hitl_media_upload_cancel")
-        return { method: "DELETE", path: path + "/" + encode(uploadId) + "?expectedDraftVersion=" + encode(body.expectedDraftVersion) };
+        return { method: "DELETE", path: path + "/" + encodePathSegment(uploadId, "uploadId") + "?expectedDraftVersion=" + encodeURIComponent(String(body.expectedDraftVersion)) };
       return name === "hitl_media_upload_reserve" ? { method: "POST", path, body }
-        : { method: "GET", path: uploadId === undefined ? path : path + "/" + encode(uploadId) };
+        : { method: "GET", path: uploadId === undefined ? path : path + "/" + encodePathSegment(uploadId, "uploadId") };
     }
     case "run_activity": {
       const { runId, sinceId, limit, salience } = args as {
@@ -2880,7 +2945,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/runs/${runId}/activity${suffix}`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/activity${suffix}`,
       };
     }
     case "run_delegate": {
@@ -2939,19 +3004,19 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/product-artifacts`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/product-artifacts`,
         body: { ...input, version: 1, turnId: "current" },
       };
     }
     case "run_attachment_publish": {
       const { runId, ...input } = args as { runId: string } & Record<string, unknown>;
 
-      return { method: "POST", path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/attachments`, body: input };
+      return { method: "POST", path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/attachments`, body: input };
     }
     case "run_attachment_sources":
-      return { method: "GET", path: `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/attachments/sources` };
+      return { method: "GET", path: `/api/v1/ext/runs/${encodePathSegment(args.runId, "runId")}/attachments/sources` };
     case "run_attachment_status":
-      return { method: "GET", path: `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/attachments/intents/${encodeURIComponent(String(args.intentKey))}` };
+      return { method: "GET", path: `/api/v1/ext/runs/${encodePathSegment(args.runId, "runId")}/attachments/intents/${encodePathSegment(args.intentKey, "intentKey")}` };
     case "run_collect": {
       const { childRunId, all } = args as {
         childRunId?: string;
@@ -2978,7 +3043,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${runId}/stop`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/stop`,
         body: {},
       };
     }
@@ -2987,7 +3052,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${runId}/operator-message`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/operator-message`,
         body: { message },
       };
     }
@@ -3121,7 +3186,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/specialist-assignments/${encodeURIComponent(assignmentId)}/work/${encodeURIComponent(workId)}/decisions`,
+        path: `/api/v1/ext/specialist-assignments/${encodePathSegment(assignmentId, "assignmentId")}/work/${encodePathSegment(workId, "workId")}/decisions`,
         body,
       };
     }
@@ -3154,17 +3219,17 @@ function resolveRouting(
     case "run_recover": {
       const { runId } = args as { runId: string };
 
-      return { method: "POST", path: `/api/v1/ext/runs/${runId}/recover` };
+      return { method: "POST", path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/recover` };
     }
     case "run_discard": {
       const { runId } = args as { runId: string };
 
-      return { method: "POST", path: `/api/v1/ext/runs/${runId}/discard` };
+      return { method: "POST", path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/discard` };
     }
     case "readiness_get": {
       const { runId } = args as { runId: string };
 
-      return { method: "GET", path: `/api/v1/ext/runs/${runId}/readiness` };
+      return { method: "GET", path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/readiness` };
     }
     case "gate_report": {
       const {
@@ -3193,7 +3258,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/gates/${encodeURIComponent(gateId)}/report`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/gates/${encodePathSegment(gateId, "gateId")}/report`,
         body,
       };
     }
@@ -3203,13 +3268,13 @@ function resolveRouting(
       for (const key of ["cursor", "limit", "schemaRequestId", "schemaCursor"]) {
         if (args[key] !== undefined) query.set(key, String(args[key]));
       }
-      const path = `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/hitl`;
+      const path = `/api/v1/ext/runs/${encodePathSegment(args.runId, "runId")}/hitl`;
 
       return { method: "GET", path: query.size ? `${path}?${query}` : path };
     }
     case "hitl_lookup_options": {
-      const lookup = ["runId", "hitlRequestId", "questionId"].map((key) =>
-        encodeURIComponent(String(args[key])),
+      const lookup = (["runId", "hitlRequestId", "questionId"] as const).map(
+        (key) => encodePathSegment(args[key], key),
       );
       const [runId, hitlRequestId, questionId] = lookup;
       const query = new URLSearchParams();
@@ -3247,20 +3312,20 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/hitl/${encodeURIComponent(hitlRequestId)}/review-feedback-preview`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/hitl/${encodePathSegment(hitlRequestId, "hitlRequestId")}/review-feedback-preview`,
         body: { response },
       };
     }
     case "hitl_delivery_retry":
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/hitl/${encodeURIComponent(String(args.hitlRequestId))}/answer/retry-delivery`,
+        path: `/api/v1/ext/runs/${encodePathSegment(args.runId, "runId")}/hitl/${encodePathSegment(args.hitlRequestId, "hitlRequestId")}/answer/retry-delivery`,
         body: { acceptedId: args.acceptedId },
       };
     case "hitl_answer_get":
       return {
         method: "GET",
-        path: `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/hitl/${encodeURIComponent(String(args.hitlRequestId))}/answer`,
+        path: `/api/v1/ext/runs/${encodePathSegment(args.runId, "runId")}/hitl/${encodePathSegment(args.hitlRequestId, "hitlRequestId")}/answer`,
       };
     case "hitl_respond": {
       const {
@@ -3295,7 +3360,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${runId}/hitl/${hitlRequestId}/respond`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/hitl/${encodePathSegment(hitlRequestId, "hitlRequestId")}/respond`,
         body,
       };
     }
@@ -3313,7 +3378,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/human-asks`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/human-asks`,
         body,
       };
     }
@@ -3333,7 +3398,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/comments${suffix}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/comments${suffix}`,
       };
     }
     case "comment_create": {
@@ -3345,7 +3410,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/comments`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/comments`,
         body: { body },
       };
     }
@@ -3404,7 +3469,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/triage`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/triage`,
         body,
       };
     }
@@ -3413,7 +3478,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/relations`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/relations`,
       };
     }
     case "relation_add":
@@ -3438,7 +3503,7 @@ function resolveRouting(
 
       return {
         method: name === "relation_add" ? "POST" : "DELETE",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/relations`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/relations`,
         body,
       };
     }

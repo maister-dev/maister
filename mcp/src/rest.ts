@@ -1,11 +1,12 @@
 import { z } from "zod";
-import {connection} from "./signal-tools";
 
+import { encodePathSegment } from "./path-segment";
+import { connection } from "./signal-tools";
 import { hasLaunchReceipt } from "./task-launch-tools";
 
 /** The only token API outside the ext namespace. */
-export function eventWebhookPath(agentId:string):string {
-  return "/api/agents/"+encodeURIComponent(agentId)+"/event";
+export function eventWebhookPath(agentId: string): string {
+  return "/api/agents/" + encodePathSegment(agentId, "agentId") + "/event";
 }
 
 export async function callExt(opts: {
@@ -43,6 +44,9 @@ type ToolFailure = {
 };
 
 const identifier = z.string().regex(/^[a-z][a-z0-9_]{0,95}$/);
+const locator = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+const scopeToken = z.string().regex(/^[a-zA-Z0-9_:*.-]{1,128}$/);
+const actionName = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/);
 const safeDetails = z.object({
   reason: identifier.optional(),
   format: identifier.optional(),
@@ -50,11 +54,22 @@ const safeDetails = z.object({
   nextAction: identifier.optional(),
   currentRevision: z.int().nonnegative().optional(),
   occurrence: z.string().regex(/^[0-9a-f-]{36}(?::[0-9]{1,16})?$/i).optional(),
-  pageExpired:z.boolean().optional(),
+  pageExpired: z.boolean().optional(),
   retryAllowed: z.boolean().optional(),
+  retryAfterSeconds: z.number().nonnegative().optional(),
   retryAfterMs: z.int().nonnegative().optional(),
   retryable: z.boolean().optional(),
   terminal: z.boolean().optional(),
+  existingTaskId: locator.optional(),
+  requiredScope: scopeToken.optional(),
+  requiredAction: actionName.optional(),
+  operation: actionName.optional(),
+  operationId: locator.optional(),
+  existing: locator.optional(),
+  slotKey: scopeToken.optional(),
+  label: z.string().min(1).max(128).optional(),
+  integrityLimit: z.int().nonnegative().optional(),
+  field: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/).optional(),
   issues: z.array(z.object({
     path: z.array(z.union([z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/), z.int().nonnegative()])).max(12),
     code: identifier,
@@ -97,7 +112,6 @@ async function boundedError(res: Response): Promise<Record<string, unknown>> {
   }
 }
 
-const locator=z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const duplicateEvent=z.object({code:z.literal("CONFLICT"),outcome:z.literal("duplicate"),runId:locator,taskId:locator.optional()});
 const assignmentReceipt=z.object({id:locator,status:identifier,runIds:z.array(locator).max(256),admission:z.discriminatedUnion("kind",[
   z.object({kind:z.literal("qualification_wait"),taskId:locator,reason:identifier}),
@@ -122,6 +136,20 @@ export async function restResponseToToolError(res: Response,name?:string): Promi
       typeof handoff === "string" && handoff.length <= 2048 &&
       /^\/(?:runs|projects|spaces|tasks|inbox)(?:\/[a-zA-Z0-9_-]+)*$/.test(handoff)) {
       details.handoff = handoff;
+    }
+  }
+  if (details.retryAfterSeconds === undefined) {
+    const retryAfter = res.headers.get("retry-after")?.trim();
+    if (retryAfter && /^[0-9]{1,9}$/.test(retryAfter)) {
+      details.retryAfterSeconds = Number(retryAfter);
+    } else if (retryAfter) {
+      const parsedDate = Date.parse(retryAfter);
+      if (Number.isFinite(parsedDate)) {
+        details.retryAfterSeconds = Math.max(
+          0,
+          Math.ceil((parsedDate - Date.now()) / 1000),
+        );
+      }
     }
   }
   if(name==="agent_event_submit"&&res.status===409){

@@ -2,6 +2,8 @@ import type {ToolSpec} from "./tools";
 
 import {z} from "zod";
 
+import {encodePathSegment} from "./path-segment";
+
 const id=z.string().min(1).max(256);
 const segment=id.refine(value=>value!=="."&&value!=="..");
 const project={slug:segment};
@@ -59,14 +61,14 @@ export const scratchToolSpecs={
 } satisfies Record<ScratchTool,ToolSpec>;
 export function scratchRoute(name:ScratchTool,args:Record<string,unknown>){
  const {slug,...rest}=args;
- const base="/api/v1/ext/projects/"+encodeURIComponent(String(slug))+"/scratch-runs";
+ const base="/api/v1/ext/projects/"+encodePathSegment(slug,"slug")+"/scratch-runs";
  if(name==="scratch_input_reserve")return {method:"POST" as const,path:base+"/inputs",body:rest};
- if(name==="scratch_input_status")return {method:"GET" as const,path:base+"/inputs/"+encodeURIComponent(String(rest.uploadId))};
+ if(name==="scratch_input_status")return {method:"GET" as const,path:base+"/inputs/"+encodePathSegment(rest.uploadId,"uploadId")};
  const {runId,...body}=rest;
- const path=runId?base+"/"+encodeURIComponent(String(runId)):base;
+ const path=runId?base+"/"+encodePathSegment(runId,"runId"):base;
  if(name==="scratch_start"||name==="scratch_send")return {method:"POST" as const,path:path+(name==="scratch_send"?"/messages":""),body};
  if(["scratch_interrupt","scratch_stop","scratch_recover","scratch_discard","scratch_branch","scratch_handoff","scratch_handoff_preview"].includes(name))
   return {method:"POST" as const,path:path+"/"+name.slice(8).replace("_","/"),body};
- const query=new URLSearchParams(Object.entries(body).map(([k,v]):[string,string]=>[k,String(v)]));
+ const query=new URLSearchParams(Object.entries(body).filter(([,v])=>v!==undefined).map(([k,v]):[string,string]=>[k,String(v)]));
  return {method:"GET" as const,path:path+(name==="scratch_options"?"/options":name==="scratch_messages"?"/messages":name==="scratch_wait"?"/wait":"")+(query.size?"?"+query:"")};
 }

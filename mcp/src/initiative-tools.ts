@@ -2,7 +2,7 @@ import type {ToolSpec} from "./tools";
 
 import {z} from "zod";
 
-import {TOOL_OP} from "./operation-manifest";
+import { manifestTemplateRoute } from "./path-segment";
 
 const id=z.string().uuid();
 const address={spaceId:id};
@@ -56,11 +56,5 @@ export const initiativeToolSpecs={
  initiative_get:spec("initiative_get","Inspect an agreement, its native tasks, dependencies, missing evidence and release holds."),
 } satisfies Record<InitiativeTool,ToolSpec>;
 export function initiativeRoute(name:InitiativeTool,args:Record<string,unknown>){
- const binding=TOOL_OP[name]!;
- const path=binding.path.replace(/\{(\w+)\}/g,(_,key:string)=>encodeURIComponent(String(args[key])));
- const body=Object.fromEntries(Object.entries(args).filter(([key])=>key!=="ifMatch"&&!binding.path.includes("{"+key+"}")));
- if(binding.method==="patch")return {method:"PATCH" as const,path,body};
- if(binding.method==="post")return {method:"POST" as const,path,body};
- const query=new URLSearchParams(Object.entries(body).map(([k,v]):[string,string]=>[k,String(v)]));
- return {method:"GET" as const,path:path+(query.size?"?"+query:"")};
+ return manifestTemplateRoute(name,args);
 }

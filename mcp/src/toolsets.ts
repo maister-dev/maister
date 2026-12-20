@@ -452,7 +452,7 @@ export function isToolsetName(value: string | undefined): value is ToolsetName {
 }
 
 export function resolveToolset(value: string | undefined): ToolsetName | undefined {
-  if (value === undefined || value === "") return undefined;
+  if (value === undefined || value === "" || value === "legacy") return undefined;
   if (!isToolsetName(value)) throw new Error("Invalid MAISTER_MCP_TOOLSET");
   return value;
 }

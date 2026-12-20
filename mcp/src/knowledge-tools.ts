@@ -2,6 +2,8 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import { z } from "zod";
 
+import { encodePathSegment } from "./path-segment";
+
 import schemas from "../../runtime/knowledge-tool-input.schema.json";
 import specialistMediaSchema from "../../runtime/versioned-assignment-question-input.schema.json";
 import { NATIVE_KNOWLEDGE_TOOL_EFFECTS } from "../../runtime/knowledge-tool-effects";
@@ -133,7 +135,7 @@ export function knowledgeToolRouting(
 ): { method: "GET" | "POST" | "PATCH"; path: string; body?: unknown } {
   const reviewRoot = "/api/v1/ext/inbox/reviews";
   const vaultRoot = "/api/v1/ext/knowledge/vaults";
-  const encode = (value: unknown) => encodeURIComponent(String(value));
+  const encode = (value: unknown) => encodePathSegment(value);
   const get = (path: string, filters: Record<string, unknown>) => {
     const query = new URLSearchParams();
 
@@ -181,14 +183,14 @@ export function knowledgeToolRouting(
   if (name === "knowledge_witness_get") {
     const { witnessId, ...filters } = args;
 
-    return get(`/api/v1/ext/knowledge/witnesses/${encode(witnessId)}`, filters);
+    return get(`/api/v1/ext/knowledge/witnesses/${encodePathSegment(witnessId, "witnessId", { allowSlash: true })}`, filters);
   }
   if (name === "assignment_question_ask") {
     const { assignmentId, ...body } = args;
 
     return {
       method: "POST",
-      path: `/api/v1/ext/specialist-assignments/${encodeURIComponent(String(assignmentId))}/questions`,
+      path: `/api/v1/ext/specialist-assignments/${encodePathSegment(assignmentId, "assignmentId", { allowSlash: true })}/questions`,
       body,
     };
   }
@@ -197,31 +199,31 @@ export function knowledgeToolRouting(
 
     return {
       method: "POST",
-      path: `/api/v1/ext/specialist-assignments/${encodeURIComponent(String(assignmentId))}/questions/${encodeURIComponent(String(questionId))}/respond`,
+      path: `/api/v1/ext/specialist-assignments/${encodePathSegment(assignmentId, "assignmentId", { allowSlash: true })}/questions/${encodePathSegment(questionId, "questionId", { allowSlash: true })}/respond`,
       body,
     };
   }
   if (name === "assignment_get")
     return {
       method: "GET",
-      path: `/api/v1/ext/specialist-assignments/${encodeURIComponent(String(args.assignmentId))}`,
+      path: `/api/v1/ext/specialist-assignments/${encodePathSegment(args.assignmentId, "assignmentId", { allowSlash: true })}`,
     };
   if (name === "assignment_context_update") {
     const { assignmentId, ...body } = args;
 
     return {
       method: "PATCH",
-      path: `/api/v1/ext/specialist-assignments/${encodeURIComponent(String(assignmentId))}/context`,
+      path: `/api/v1/ext/specialist-assignments/${encodePathSegment(assignmentId, "assignmentId", { allowSlash: true })}/context`,
       body,
     };
   }
   if (name === "assignment_context_get") {
     const query =
-      args.revision === undefined ? "" : `?revision=${String(args.revision)}`;
+      args.revision === undefined ? "" : `?revision=${encodeURIComponent(String(args.revision))}`;
 
     return {
       method: "GET",
-      path: `/api/v1/ext/specialist-assignments/${encodeURIComponent(String(args.assignmentId))}/context${query}`,
+      path: `/api/v1/ext/specialist-assignments/${encodePathSegment(args.assignmentId, "assignmentId", { allowSlash: true })}/context${query}`,
     };
   }
   if (name === "knowledge_capture_source")
@@ -241,7 +243,7 @@ export function knowledgeToolRouting(
 
     return {
       method: "POST",
-      path: `/api/v1/ext/knowledge/proposals/${encodeURIComponent(String(proposalId))}/decision`,
+      path: `/api/v1/ext/knowledge/proposals/${encodePathSegment(proposalId, "proposalId")}/decision`,
       body,
     };
   }
@@ -250,7 +252,7 @@ export function knowledgeToolRouting(
 
     return {
       method: "POST",
-      path: `/api/v1/ext/knowledge/${encodeURIComponent(String(recordId))}/confirmations`,
+      path: `/api/v1/ext/knowledge/${encodePathSegment(recordId, "recordId")}/confirmations`,
       body,
     };
   }
@@ -287,10 +289,10 @@ export function knowledgeToolRouting(
       resource = "/proposals";
       break;
     case "knowledge_proposal_get":
-      resource = `/proposals/${encodeURIComponent(String(proposalId))}`;
+      resource = `/proposals/${encodePathSegment(proposalId, "proposalId")}`;
       break;
     default:
-      resource = `/${encodeURIComponent(String(recordId))}`;
+      resource = `/${encodePathSegment(recordId, "recordId")}`;
   }
   const detail =
     name === "knowledge_evidence"

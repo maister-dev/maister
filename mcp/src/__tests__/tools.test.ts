@@ -2073,3 +2073,122 @@ describe("dispatchTool — AbortSignal forwarding", () => {
     expect(init.signal).toBe(controller.signal);
   });
 });
+
+describe("dispatchTool — path traversal rejection, observatory validation, and hints", () => {
+  it("rejects path traversal payloads before fetch across legacy and modular tools", async () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["run_get", { runId: "../work#" }],
+      ["run_get", { runId: ".." }],
+      ["run_get", { runId: "a/b" }],
+      ["run_get", { runId: "a?b" }],
+      ["project_get", { slug: "../work#" }],
+      ["project_get", { slug: "a/b" }],
+      ["task_get", { slug: "demo", taskId: "../other" }],
+      ["hitl_respond", { runId: "r1", hitlRequestId: "../x?y=1", optionId: "ok" }],
+      ["task_launch_status", { intentId: "../work#" }],
+      ["task_launch_status", { intentId: ".." }],
+      ["task_launch_status", { intentId: "a?b" }],
+      ["knowledge_revisions_list", { recordId: "../secret" }],
+      ["agent_vault_view", { vaultId: "../secret", path: "/memories/index.md" }],
+    ];
+
+    for (const [name, args] of cases) {
+      const before = fetchSpy.mock.calls.length;
+      const result = await dispatchTool({
+        name,
+        args,
+        ctx: httpCtx,
+        baseUrl: BASE_URL,
+      });
+
+      expect(result.isError, `${name} ${JSON.stringify(args)}`).toBe(true);
+      if (result.isError) {
+        expect(result.status).toBe(422);
+        expect(result.code).toBe("CONFIG");
+      }
+      expect(fetchSpy.mock.calls.length).toBe(before);
+    }
+  });
+
+  it("returns bounded 422 CONFIG for invalid observatory_summary args without throwing", async () => {
+    const result = await dispatchTool({
+      name: "observatory_summary",
+      args: { window: "invalid-window", unexpectedField: 123 },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+
+    expect(result.isError).toBe(true);
+    if (result.isError) {
+      expect(result.status).toBe(422);
+      expect(result.code).toBe("CONFIG");
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("marks notification_subscription_preview as readOnlyHint: true", () => {
+    expect(
+      TOOL_SPECS.notification_subscription_preview?.annotations?.readOnlyHint,
+    ).toBe(true);
+  });
+
+  it("rejects invalid gate_report operationKey, non-ASCII contextKey, and purpose/eventTypes mismatches locally with 422 CONFIG", async () => {
+    const invalidCases: Array<[string, Record<string, unknown>, string?]> = [
+      [
+        "gate_report",
+        {
+          runId: "r1",
+          gateId: "build",
+          status: "passed",
+          operationKey: "bad\nkey",
+        },
+      ],
+      [
+        "run_stop",
+        {
+          runId: "r1",
+          operationKey: "bad\u0080key",
+        },
+      ],
+      [
+        "notification_subscription_preview",
+        {
+          action: "create",
+          purpose: "attention",
+          webhook: { url: "https://example.org/h", signingSecretRef: "env:S" },
+          eventTypes: ["task.changed"],
+        },
+        "personal-assistant",
+      ],
+      [
+        "notification_subscription_preview",
+        {
+          action: "create",
+          purpose: "reference_events",
+          webhook: { url: "https://example.org/h", signingSecretRef: "env:S" },
+          eventTypes: ["initiative.hold_changed"],
+          projectIds: ["11111111-1111-4111-8111-111111111111"],
+        },
+        "personal-assistant",
+      ],
+    ];
+
+    for (const [name, args, toolset] of invalidCases) {
+      const before = fetchSpy.mock.calls.length;
+      const res = await dispatchTool({
+        name,
+        args,
+        toolset: toolset as Parameters<typeof dispatchTool>[0]["toolset"],
+        ctx: httpCtx,
+        baseUrl: BASE_URL,
+      });
+
+      expect(res.isError, name).toBe(true);
+      if (res.isError) {
+        expect(res.status).toBe(422);
+        expect(res.code).toBe("CONFIG");
+      }
+      expect(fetchSpy.mock.calls.length).toBe(before);
+    }
+  });
+});

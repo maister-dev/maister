@@ -2,6 +2,7 @@ import type { ToolSpec } from "./tools";
 
 import { z } from "zod";
 
+import { encodePathSegment } from "./path-segment";
 import { eventWebhookPath } from "./rest";
 
 const locator=z.string().min(1).max(256).refine(v=>v!=="." && v!=="..");
@@ -115,18 +116,19 @@ export function validAgentArguments(name:AgentTool,args:Record<string,unknown>):
 
 export function agentRoute(name:AgentTool,args:Record<string,unknown>){
   if(name==="agent_event_sources"){
-    const query=new URLSearchParams(eventSource.parse(args));
+    const parsed = eventSource.parse(args);
+    const query=new URLSearchParams(Object.entries(parsed).filter(([,v])=>v!==undefined).map(([k,v]):[string,string]=>[k,String(v)]));
     return {method:"GET" as const,path:"/api/v1/ext/agent-event-sources?"+query};
   }
   if(name==="agent_event_submit")return {method:"POST" as const,path:eventWebhookPath(String(args.agentId)),body:args.payload};
   if(name==="agent_retry"){
     const {runId,...body}=args;
-    return {method:"POST" as const,path:"/api/v1/ext/runs/"+encodeURIComponent(String(runId))+"/retry",body};
+    return {method:"POST" as const,path:"/api/v1/ext/runs/"+encodePathSegment(runId,"runId")+"/retry",body};
   }
-  const root=`/api/v1/ext/projects/${encodeURIComponent(String(args.slug))}/agents`;
+  const root=`/api/v1/ext/projects/${encodePathSegment(args.slug,"slug")}/agents`;
   if(name!=="agent_list" && name!=="agent_attempts"){
     const {slug:_,agentId,...body}=args;
-    const path=root+"/"+encodeURIComponent(String(agentId));
+    const path=root+"/"+encodePathSegment(agentId,"agentId");
     if(name==="agent_preflight" || name==="agent_launch")
       return {method:"POST" as const,path:path+(name==="agent_launch"?"/launches":"/preflight"),body};
     if(name==="agent_get")return {method:"GET" as const,path};
@@ -134,7 +136,7 @@ export function agentRoute(name:AgentTool,args:Record<string,unknown>){
     return {method:name==="agent_update"?"PATCH" as const:"POST" as const,path:path+"/binding"+suffix,body};
   }
   const input=schemas[name].parse(args);
-  const base="agentId" in input?root+"/"+encodeURIComponent(String(input.agentId))+"/attempts":root;
+  const base="agentId" in input?root+"/"+encodePathSegment(input.agentId,"agentId")+"/attempts":root;
   const query=new URLSearchParams();
   if(input.cursor)query.set("cursor",input.cursor);
   if(input.limit!==undefined)query.set("limit",String(input.limit));

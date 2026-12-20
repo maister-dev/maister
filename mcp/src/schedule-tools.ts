@@ -2,6 +2,8 @@ import type { ToolSpec } from "./tools";
 
 import { z } from "zod";
 
+import { encodePathSegment } from "./path-segment";
+
 const id=z.string().min(1).max(256);
 const locator=id.refine(v=>v!=="." && v!=="..");
 const project=z.strictObject({slug:locator});
@@ -100,13 +102,14 @@ export const scheduleToolSpecs={
 
 export function scheduleRoute(name:ScheduleTool,args:Record<string,unknown>){
   const {slug,agentId,scheduleId,ifMatch:_,cursor,limit,...body}=args;
-  const root="/api/v1/ext/projects/"+encodeURIComponent(String(slug))+(agentId?"/agents/"+encodeURIComponent(String(agentId))+"/schedules":name.startsWith("task_schedule_")?"/schedules":"/scheduled-launches");
-  const base=scheduleId?root+"/"+encodeURIComponent(String(scheduleId)):root;
+  const encodedSlug=encodePathSegment(slug,"slug");
+  const root="/api/v1/ext/projects/"+encodedSlug+(agentId?"/agents/"+encodePathSegment(agentId,"agentId")+"/schedules":name.startsWith("task_schedule_")?"/schedules":"/scheduled-launches");
+  const base=scheduleId?root+"/"+encodePathSegment(scheduleId,"scheduleId"):root;
   const query=new URLSearchParams();
   if(cursor)query.set("cursor",String(cursor));
   if(limit)query.set("limit",String(limit));
   const suffix=query.size?"?"+query:"";
-  const collection="/api/v1/ext/projects/"+encodeURIComponent(String(slug))+"/automations";
+  const collection="/api/v1/ext/projects/"+encodedSlug+"/automations";
   switch(name){
     case "schedule_list":return {method:"GET" as const,path:collection+suffix};
     case "schedule_preview":return {method:"POST" as const,path:collection+"/preview"+(typeof body.from==="string"?"?from="+encodeURIComponent(body.from):""),body:{schedule:body.schedule}};

@@ -2,6 +2,8 @@ import type {ToolSpec} from "./tools";
 
 import {z} from "zod";
 
+import {encodePathSegment} from "./path-segment";
+
 const id=z.string().min(1).max(256);
 const segment=id.refine(value=>value!=="."&&value!=="..");
 const address={runId:segment,waitId:segment};
@@ -12,7 +14,7 @@ export const connection=z.strictObject({
   subscriptionId:z.uuid(),connectionId:z.uuid(),intentRevision:z.int().positive(),destinationRevision:z.int().positive(),
   enabled:z.boolean(),purpose,maskedDestination:id,events:z.array(id).optional(),projectIds:z.array(z.uuid()).optional(),
 });
-const webhook=z.strictObject({url:z.string().max(4096),signingSecretRef:z.string().regex(/^env:[A-Za-z_][A-Za-z_0-9]*$/)});
+const webhook=z.strictObject({url:z.string().min(1).max(4096),signingSecretRef:z.string().regex(/^env:[A-Za-z_][A-Za-z_0-9]*$/)});
 const projectIds=z.array(z.uuid()).max(100).optional();
 const eventTypes=z.array(z.enum(["attention.decision_opened","attention.decision_closed","attention.decisions_changed","attention.digest",
   "task.changed","comment.created","clarification.changed","hitl.delivery_changed","schedule.changed","launch.changed","result.changed","initiative.hold_changed"])).min(1);
@@ -51,7 +53,7 @@ function spec(name:SignalTool,description:string):ToolSpec{
     inputSchema.properties!.observedDigest={type:["string","null"],pattern:"^[a-f0-9]{64}$"};
     inputSchema.properties!.sourceKind={type:"string",enum:["external_observer"]};
   }
-  return {description,inputSchema,annotations:{readOnlyHint:name.endsWith("_get")||name.endsWith("_list")||name==="event_reference_resolve"}};
+  return {description,inputSchema,annotations:{readOnlyHint:name.endsWith("_get")||name.endsWith("_list")||name==="event_reference_resolve"||name==="notification_subscription_preview"}};
 }
 
 export const signalToolSpecs={
@@ -71,19 +73,49 @@ export const signalToolSpecs={
 } satisfies Record<SignalTool,ToolSpec>;
 
 export function validSignalArguments(name:SignalTool,args:Record<string,unknown>):boolean{
-  return schemas[name].safeParse(args).success;
+  const parsed = schemas[name].safeParse(args);
+  if (!parsed.success) return false;
+  if (
+    (name === "notification_subscription_preview" ||
+      name === "notification_subscription_create" ||
+      name === "notification_subscription_update") &&
+    "purpose" in parsed.data &&
+    "eventTypes" in parsed.data &&
+    parsed.data.purpose &&
+    parsed.data.eventTypes
+  ) {
+    const isAttentionEvent = (t: string) => t.startsWith("attention.");
+    if (
+      parsed.data.purpose === "attention" &&
+      !parsed.data.eventTypes.every(isAttentionEvent)
+    )
+      return false;
+    if (
+      parsed.data.purpose === "reference" &&
+      parsed.data.eventTypes.some(isAttentionEvent)
+    )
+      return false;
+    if (
+      parsed.data.purpose === "reference" &&
+      "projectIds" in parsed.data &&
+      parsed.data.projectIds?.length &&
+      parsed.data.eventTypes.includes("initiative.hold_changed")
+    )
+      return false;
+  }
+  return true;
 }
 
 export function signalRoute(name:SignalTool,args:Record<string,unknown>){
   const base="/api/v1/ext";
-  const part=(param:string)=>encodeURIComponent(String(args[param]));
+  const part=(param:string)=>encodePathSegment(args[param],param);
   const subscriptions=base+"/notification-subscriptions";
   if(name==="event_reference_resolve")return {method:"POST" as const,path:base+"/event-references/resolve",body:args};
   if(name.startsWith("notification_delivery_")){
     const {subscriptionId,deliveryId,...body}=args;
     const collection=subscriptions+"/"+part("subscriptionId")+"/deliveries";
     if(name==="notification_delivery_list"){
-      const query=new URLSearchParams(Object.entries(body).map(([k,v]):[string,string]=>[k,String(v)]));
+      const query=new URLSearchParams(Object.entries(body).filter(([,v])=>v!==undefined).map(([k,v]):[string,string]=>[k,String(v)]));
       return {method:"GET" as const,path:collection+(query.size?"?"+query:"")};
     }
     const path=collection+"/"+part("deliveryId");
@@ -93,12 +125,12 @@ export function signalRoute(name:SignalTool,args:Record<string,unknown>){
   if(name==="notification_subscription_preview")return {method:"POST" as const,path:subscriptions+"/preview",body:args};
   if(name==="notification_subscription_create")return {method:"POST" as const,path:subscriptions,body:args};
   if(name==="notification_subscription_update"||name==="notification_subscription_delete"){
-    const path=subscriptions+"/"+connection.parse(args.previous).subscriptionId;
+    const path=subscriptions+"/"+encodePathSegment(connection.parse(args.previous).subscriptionId,"subscriptionId");
     return name==="notification_subscription_update"?{method:"PATCH" as const,path,body:args}:{method:"DELETE" as const,path};
   }
   if(name==="wait_callback_get"){
     const {slug,...query}=schemas.wait_callback_get.parse(args);
-    return {method:"GET" as const,path:base+"/projects/"+encodeURIComponent(slug)+"/waits/callback?"+new URLSearchParams(query)};
+    return {method:"GET" as const,path:base+"/projects/"+encodePathSegment(slug,"slug")+"/waits/callback?"+new URLSearchParams(query)};
   }
   if(name==="space_release_observe"){
     const {spaceId,stepId,...body}=args;
@@ -106,7 +138,7 @@ export function signalRoute(name:SignalTool,args:Record<string,unknown>){
   }
   const path=base+"/runs/"+part("runId")+"/waits/"+part("waitId");
   if(name==="wait_status_get")
-    return {method:"GET" as const,path:path+"/status"+(args.receiptId?"?receiptId="+part("receiptId"):"")};
+    return {method:"GET" as const,path:path+"/status"+(args.receiptId?"?receiptId="+encodeURIComponent(String(args.receiptId)):"")};
   const {runId,waitId,...body}=args;
   return {method:"POST" as const,path:path+"/signal",body};
 }

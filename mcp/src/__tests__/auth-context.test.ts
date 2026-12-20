@@ -27,3 +27,33 @@ describe("httpAuthContext", () => {
     expect(resolveAuthHeader(ctx)).toBeNull();
   });
 });
+
+describe("resolveAuthHeader (stdio precedence)", () => {
+  it("prefers MAISTER_PROJECT_TOKEN over MAISTER_ACCESS_TOKEN", () => {
+    expect(
+      resolveAuthHeader({
+        transport: "stdio",
+        env: {
+          MAISTER_PROJECT_TOKEN: "proj_tok",
+          MAISTER_ACCESS_TOKEN: "access_tok",
+        },
+      }),
+    ).toBe("Bearer proj_tok");
+  });
+
+  it("falls back to MAISTER_ACCESS_TOKEN when MAISTER_PROJECT_TOKEN is empty", () => {
+    expect(
+      resolveAuthHeader({
+        transport: "stdio",
+        env: {
+          MAISTER_PROJECT_TOKEN: "",
+          MAISTER_ACCESS_TOKEN: "access_tok",
+        },
+      }),
+    ).toBe("Bearer access_tok");
+  });
+
+  it("returns null when neither stdio token env var is set", () => {
+    expect(resolveAuthHeader({ transport: "stdio", env: {} })).toBeNull();
+  });
+});
