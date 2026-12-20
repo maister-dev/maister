@@ -106,6 +106,13 @@ function assertUrl(url: string): void {
     );
   }
 
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new MaisterError(
+      "CONFIG",
+      `webhook url must not embed credentials`,
+    );
+  }
+
   assertAllowedDestinationUrl(parsed);
 }
 
@@ -411,7 +418,9 @@ export async function deleteSubscription(
     // See `scopeFilter`: platform excludes user-owned rows (ADR-173).
     const scopeSql =
       scope.projectId === null
-        ? sql`project_id IS NULL AND owner_user_id IS NULL`
+        ? scope.ownerUserId
+          ? sql`project_id IS NULL AND owner_user_id = ${scope.ownerUserId}`
+          : sql`project_id IS NULL AND owner_user_id IS NULL`
         : sql`project_id = ${scope.projectId}`;
     const current = await tx.execute(sql`
       SELECT 1 FROM webhook_subscriptions
@@ -564,7 +573,9 @@ export async function deliveryBelongsToScopedSubscription(
   const handle: Db = db ?? getDb();
   const scopeSql =
     scope.projectId === null
-      ? sql`s.project_id IS NULL AND s.owner_user_id IS NULL`
+      ? scope.ownerUserId
+        ? sql`s.project_id IS NULL AND s.owner_user_id = ${scope.ownerUserId}`
+        : sql`s.project_id IS NULL AND s.owner_user_id IS NULL`
       : sql`s.project_id = ${scope.projectId}`;
   const r = await handle.execute(sql`
     SELECT 1
@@ -600,7 +611,9 @@ export async function listDeliveries(
 
   const scopeProjectSql =
     scope.projectId === null
-      ? sql`s.project_id IS NULL AND s.owner_user_id IS NULL`
+      ? scope.ownerUserId
+        ? sql`s.project_id IS NULL AND s.owner_user_id = ${scope.ownerUserId}`
+        : sql`s.project_id IS NULL AND s.owner_user_id IS NULL`
       : sql`s.project_id = ${scope.projectId}`;
   const scopedOwnership = sql`
     ${webhookDeliveries.subscriptionId} = ${subscriptionId}

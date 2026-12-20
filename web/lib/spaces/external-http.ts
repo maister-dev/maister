@@ -9,7 +9,7 @@ import {
   type SpaceChange,
 } from "./external-write";
 import { spaceCatalog } from "./external";
-import { spaceErrorResponse, spaceJson } from "./http";
+import { spaceErrorResponse, spaceJson, parseSpaceJson } from "./http";
 
 import { getDb } from "@/lib/db/client";
 import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
@@ -63,10 +63,13 @@ export function spaceResponse(
         endpoint,
         ...(write === "impact" ? {} : { successAuditInWork: true }),
       },
-      async ({ actor }) =>
-        getDb().transaction((tx) =>
-          spaceMutation(tx, actor, request, params, write),
-        ),
+      async ({ actor }) => {
+        const raw = await parseSpaceJson(request);
+
+        return getDb().transaction((tx) =>
+          spaceMutation(tx, actor, request, params, write, raw),
+        );
+      },
       (error) => spaceFailure(error, endpoint),
     );
   }

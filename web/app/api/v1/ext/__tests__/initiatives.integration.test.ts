@@ -532,6 +532,28 @@ it("IT-EXPW-11 IT-EDGE-EXPW-11 binds consent to exact publications and returns h
       )
     ).rows[0].count,
   ).toBe(1);
+
+  // Regression: revoked Space member passing a cursor to initiatives list
+  // receives 404 (not 409 external_resync_required).
+  const { GET: listInitiatives } =
+    await import("@/app/api/v1/ext/spaces/[spaceId]/initiatives/route");
+  const readerToken = await issue(owner, ["initiatives:read"]);
+  const firstPage = await listInitiatives(
+    req(readerToken, "/" + spaceId + "/initiatives?limit=1"),
+    { params: Promise.resolve({ spaceId }) },
+  );
+
+  expect(firstPage.status).toBe(200);
+  await database.pool.query(
+    "DELETE FROM space_members WHERE space_id=$1 AND user_id=$2",
+    [spaceId, owner.id],
+  );
+  const revokedWithCursor = await listInitiatives(
+    req(readerToken, "/" + spaceId + "/initiatives?limit=1&cursor=stale-token"),
+    { params: Promise.resolve({ spaceId }) },
+  );
+
+  expect(revokedWithCursor.status).toBe(404);
 });
 
 async function watchHolds(owner: SessionUser) {
@@ -777,4 +799,38 @@ it("IT-EDGE-EXPW-12 withdrawal publishes a hold once to the still authorized aud
       expectedReviewGeneration: 1,
     }),
   ).rejects.toMatchObject({ details: { reason: "project_withdrawn" } });
+});
+
+it("allows initiatives:read token without knowledge:read to read /initiatives when a task has a governed run", async () => {
+  const { owner, visible, spaceId, publish } = await draft();
+  const { initiativeId, tasks } = await publish();
+  const taskId = tasks.find((item) => item.projectId === visible)!.taskId;
+  const governedRunId = randomUUID();
+
+  await database.pool.query("SET maister.task_launch_writer='v3'");
+  await database.pool.query(
+    `INSERT INTO runs(id, project_id, task_id, run_kind, flow_version, status, knowledge_access)
+     VALUES ($1, $2, $3, 'flow', '1', 'Done', $4::jsonb)`,
+    [
+      governedRunId,
+      visible,
+      taskId,
+      JSON.stringify({
+        schemaVersion: 1,
+        state: "complete",
+        generation: 1,
+        restrictions: [],
+      }),
+    ],
+  );
+  const { GET: getInit } =
+    await import("@/app/api/v1/ext/spaces/[spaceId]/initiatives/[initiativeId]/route");
+  const token = await issue(owner, ["initiatives:read"]);
+  const res = await getInit(
+    req(token, "/" + spaceId + "/initiatives/" + initiativeId),
+    { params: Promise.resolve({ spaceId, initiativeId }) },
+  );
+
+  expect(res.status, await res.clone().text()).toBe(200);
+  expect(JSON.stringify(await res.json())).not.toContain(governedRunId);
 });

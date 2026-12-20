@@ -2,6 +2,8 @@ import "server-only";
 import type { TokenActor } from "@/lib/tokens/verify";
 import type { SpaceDb } from "./access";
 
+import { timingSafeEqual } from "node:crypto";
+
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
@@ -212,14 +214,23 @@ async function review(
   };
 }
 
+function digestsEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
 export async function spaceMutation(
   tx: SpaceDb,
   actor: TokenActor,
   request: Request,
   params: Address,
   action: SpaceChange | "impact" | "create",
+  parsedBody?: unknown,
 ) {
-  const raw = await parseSpaceJson(request);
+  const raw =
+    parsedBody !== undefined ? parsedBody : await parseSpaceJson(request);
   const spaceId = params.spaceId ?? "";
 
   if (action === "create") {
@@ -310,7 +321,7 @@ export async function spaceMutation(
         input,
       );
 
-      if (impactDigest !== preview.digest)
+      if (!digestsEqual(impactDigest, preview.digest))
         throw new MaisterError("CONFLICT", "Review the current Space change", {
           details: { reason: "stale_revision" },
         });

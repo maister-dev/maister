@@ -70,7 +70,7 @@ export async function sweepExpiredReleaseHolds(db: SpaceDb) {
  AND EXISTS(SELECT FROM space_criterion_evidence e JOIN space_release_observations o ON o.id=e.source_id
  WHERE e.review_basis_id=b.id AND e.evidence_kind='release_observation' AND o.verdict='verified' AND o.observed_at<${cutoff}
  AND NOT EXISTS(SELECT FROM space_release_observations n WHERE n.release_step_id=o.release_step_id AND (n.created_at,n.id)>(o.created_at,o.id)))
- AND NOT EXISTS(SELECT FROM initiative_hold_transitions h WHERE h.initiative_id=i.id AND h.review_basis_id=b.id AND h.proof_version=b.release_set_digest)
+ AND NOT EXISTS(SELECT FROM initiative_hold_transitions h WHERE h.initiative_id=i.id AND h.agreement_revision=b.agreement_revision AND h.review_basis_id=b.id AND h.proof_version=b.release_set_digest)
  ORDER BY i.id LIMIT 50 FOR UPDATE OF i SKIP LOCKED`);
     let count = 0;
 

@@ -22,6 +22,8 @@ import { parsePositiveRevision } from "./initiative-http";
 import { getDb } from "@/lib/db/client";
 import { spaceProposals, spaceProposalRevisions } from "@/lib/db/schema";
 import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
+import { tokenAuditIdentity } from "@/lib/tokens/audit";
+import { recordRequiredTokenAudit } from "@/lib/tokens/ext-handler";
 import {
   operationKey,
   qualifiedNativeKey,
@@ -69,14 +71,20 @@ export function agreementResponse(
 ) {
   const endpoint = actions[action];
   const scopeLabel = "initiatives:confirm";
+  const preview = action === "preview" || action === "amendPreview";
 
   return handleOwnedExt(
     request,
-    { publicCredentials: ["P"], method: "POST", endpoint, scopeLabel },
+    {
+      publicCredentials: ["P"],
+      method: "POST",
+      endpoint,
+      scopeLabel,
+      ...(preview ? {} : { successAuditInWork: true }),
+    },
     async ({ actor }) => {
       z.strictObject({}).parse(queryInput(request));
       const raw = await parseSpaceJson(request);
-      const preview = action === "preview" || action === "amendPreview";
       const key = () =>
         qualifiedNativeKey(actor.tokenId, {
           kind: endpoint,
@@ -156,7 +164,7 @@ export function agreementResponse(
               ),
             );
 
-          return published(
+          const response = published(
             await amendSpaceInitiative(
               tx,
               viewer,
@@ -166,6 +174,21 @@ export function agreementResponse(
               key(),
             ),
           );
+
+          await recordRequiredTokenAudit(
+            {
+              ...tokenAuditIdentity(actor),
+              projectId: null,
+              scopeUsed: scopeLabel,
+              endpoint,
+              method: "POST",
+              result: "ok",
+              statusCode: response.status,
+            },
+            tx,
+          );
+
+          return response;
         }
         if (preview)
           return spaceJson(
@@ -178,7 +201,7 @@ export function agreementResponse(
             ),
           );
 
-        return published(
+        const response = published(
           await confirmSpaceProposal(
             tx,
             viewer,
@@ -188,6 +211,21 @@ export function agreementResponse(
             key(),
           ),
         );
+
+        await recordRequiredTokenAudit(
+          {
+            ...tokenAuditIdentity(actor),
+            projectId: null,
+            scopeUsed: scopeLabel,
+            endpoint,
+            method: "POST",
+            result: "ok",
+            statusCode: response.status,
+          },
+          tx,
+        );
+
+        return response;
       });
     },
     (error) => spaceFailure(error, endpoint),

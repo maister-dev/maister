@@ -1,8 +1,30 @@
 import { createServer } from "node:http";
 import { type AddressInfo } from "node:net";
+import type { LookupAddress } from "node:dns";
 
 import { fetch as undiciFetch } from "undici";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const dnsLookupOverride = vi.hoisted(() => ({
+  fn: null as
+    | ((host: string, options: { all: true }) => Promise<LookupAddress[]>)
+    | null,
+}));
+
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:dns/promises")>();
+
+  return {
+    ...actual,
+    lookup: (host: string, options: unknown) => {
+      if (dnsLookupOverride.fn) {
+        return dnsLookupOverride.fn(host, options as { all: true });
+      }
+
+      return actual.lookup(host, options as never);
+    },
+  };
+});
 
 import {
   assertAllowedDestinationUrl,
@@ -11,6 +33,10 @@ import {
   resolveAllowedDestination,
 } from "@/lib/webhooks/destination";
 import { isMaisterError } from "@/lib/errors";
+
+afterEach(() => {
+  dnsLookupOverride.fn = null;
+});
 
 // =============================================================================
 // SSRF egress policy (codex finding #3, ADR-077). Table-driven classification
@@ -45,6 +71,19 @@ const BLOCKED_ADDRESSES = [
   // IPv4-mapped IPv6 must classify by the embedded v4
   "::ffff:127.0.0.1",
   "::ffff:10.1.2.3",
+  // RFC 6598 CGNAT, RFC 6890 IETF protocol, RFC 2544 benchmarking, RFC 1112 reserved, RFC 6052 NAT64
+  "100.64.0.1",
+  "192.0.0.1",
+  "198.18.0.1",
+  "240.0.0.1",
+  "64:ff9b::169.254.169.254",
+  // Deprecated IPv4-compatible, SIIT IPv4-translated, NAT64 local-use, Teredo, 6to4, site-local
+  "::127.0.0.1",
+  "::ffff:0:127.0.0.1",
+  "64:ff9b:1::127.0.0.1",
+  "2001::1",
+  "2002:7f00:1::1",
+  "fec0::1",
 ];
 
 const PUBLIC_ADDRESSES = [
@@ -138,8 +177,39 @@ describe("resolveAllowedDestination (send-time)", () => {
   });
 
   it("returns the vetted addresses for a resolvable public hostname", async () => {
-    // dns.lookup honors /etc/hosts only for mapped names; for a stable
-    // network-free case, an allowlisted host short-circuits instead.
+    dnsLookupOverride.fn = async (host) => {
+      expect(host).toBe("hooks.example.com");
+
+      return [
+        { address: "93.184.216.34", family: 4 },
+        { address: "2606:4700:4700::1111", family: 6 },
+      ];
+    };
+
+    const result = await resolveAllowedDestination("hooks.example.com", {});
+
+    expect(result).toEqual({
+      ok: true,
+      addresses: [
+        { address: "93.184.216.34", family: 4 },
+        { address: "2606:4700:4700::1111", family: 6 },
+      ],
+    });
+  });
+
+  it("blocks a hostname returning mixed public and private DNS answers", async () => {
+    dnsLookupOverride.fn = async () => [
+      { address: "93.184.216.34", family: 4 },
+      { address: "10.0.0.42", family: 4 },
+    ];
+
+    const result = await resolveAllowedDestination("rebind.example.com", {});
+
+    expect(result.ok).toBe(false);
+    expect(result.addresses).toBeUndefined();
+  });
+
+  it("short-circuits an allowlisted hostname without DNS pinning", async () => {
     const allow = await resolveAllowedDestination("localhost", {
       MAISTER_WEBHOOK_ALLOW_HOSTS: "localhost,internal.example",
     });

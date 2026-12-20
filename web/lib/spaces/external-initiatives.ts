@@ -2,7 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { sql } from "drizzle-orm";
 
-import { assertActiveSpaceActorInTx } from "./access";
+import { assertActiveSpaceActorInTx, spaceNotFound } from "./access";
 import { pageParams, queryInput } from "./external";
 import { lockSpaceToken } from "./external-authority";
 import { spaceFailure } from "./external-http";
@@ -69,13 +69,14 @@ export function initiativeResponse(
           const position = cursor
             ? readCursor("initiatives", scope, cursor)
             : null;
-          const version = contentDigest(
-            (
-              await tx.execute(sql`SELECT s.scope_generation,s.revision,m.role,
+          const membershipRows = (
+            await tx.execute(sql`SELECT s.scope_generation,s.revision,m.role,
  (SELECT jsonb_agg(jsonb_build_array(pm.project_id,pm.role) ORDER BY pm.project_id) FROM project_members pm JOIN space_projects sp ON sp.project_id=pm.project_id WHERE pm.user_id=${userId} AND sp.space_id=s.id) grants
- FROM spaces s JOIN space_members m ON m.space_id=s.id AND m.user_id=${userId} WHERE s.id=${spaceId}`)
-            ).rows,
-          );
+ FROM spaces s JOIN space_members m ON m.space_id=s.id AND m.user_id=${userId} WHERE s.id=${spaceId} AND s.status='active' AND s.retired_at IS NULL`)
+          ).rows;
+
+          if (!membershipRows.length) throw spaceNotFound();
+          const version = contentDigest(membershipRows);
 
           if (cursor && position?.version !== version) return resyncRequired();
           const page = await initiativePage(tx, viewer, scopes, spaceId, {

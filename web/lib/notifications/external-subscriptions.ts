@@ -355,6 +355,15 @@ async function change(
     validatePersonalTarget(input.webhook);
     if (new Set(input.eventTypes).size !== input.eventTypes.length)
       throw new MaisterError("CONFIG", "Duplicate event");
+    if (
+      input.purpose === "reference" &&
+      input.projectIds?.length &&
+      input.eventTypes.includes("initiative.hold_changed")
+    )
+      throw new MaisterError(
+        "CONFIG",
+        "initiative.hold_changed cannot be combined with projectIds",
+      );
   }
   const purpose = "purpose" in input ? input.purpose : input.previous.purpose;
 

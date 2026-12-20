@@ -410,6 +410,21 @@ it("IT-EXSG-04 keeps failed deliveries across replay and rechecks history, redem
   try {
     expect((await probe()).status).toBe(200);
     expect((await retry()).status).toBe(503);
+    const { POST: previewSub } =
+      await import("@/app/api/v1/ext/notification-subscriptions/preview/route");
+    const previewRes = await previewSub(
+      req("notification-subscriptions/preview", {
+        action: "create",
+        purpose: "attention",
+        eventTypes: ["attention.digest"],
+        webhook: {
+          url: "https://example.org/drain-preview",
+          signingSecretRef: "env:WH_TEST_SECRET",
+        },
+      }),
+    );
+
+    expect(previewRes.status, await previewRes.clone().text()).toBe(200);
   } finally {
     vi.unstubAllEnvs();
   }
@@ -625,3 +640,50 @@ it("IT-EXSG-05 recovers tied task and activity pages, rejects drift and resumes 
     await reader.cancel();
   }
 }, 25000);
+
+it("rejects combining initiative.hold_changed with non-empty projectIds with 422 CONFIG", async () => {
+  const { NextRequest } = await import("next/server");
+  const { issueUserAccessToken } = await import("@/lib/tokens/issue");
+  const { POST: preview } =
+    await import("@/app/api/v1/ext/notification-subscriptions/preview/route");
+  const holdOwner = randomUUID();
+  const holdProject = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO users(id,email,role,account_status,password_hash) VALUES ($1,$2,'member','active','test')",
+    [holdOwner, holdOwner + "@test.local"],
+  );
+  const { secret } = await issueUserAccessToken(
+    {
+      ownerUserId: holdOwner,
+      name: randomUUID(),
+      scopes: ["notifications:subscriptions", "notifications:events"],
+    },
+    database.db,
+  );
+  const res = await preview(
+    new NextRequest(
+      "http://localhost/api/v1/ext/notification-subscriptions/preview",
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + secret,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "create",
+          purpose: "reference_events",
+          webhook: {
+            url: "https://hooks.example.org/holds",
+            signingSecretRef: "env:WH_TEST_SECRET",
+          },
+          eventTypes: ["initiative.hold_changed"],
+          projectIds: [holdProject],
+        }),
+      },
+    ),
+  );
+
+  expect(res.status, await res.clone().text()).toBe(422);
+  expect(await res.json()).toMatchObject({ code: "CONFIG" });
+});

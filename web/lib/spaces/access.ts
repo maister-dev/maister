@@ -17,7 +17,7 @@ import {
   authorizeKnowledgeRevisionRead,
 } from "@/lib/brain/knowledge-restrictions";
 import {
-  readableKnowledgeRunIds,
+  filterDisclosableRunIds,
   runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
 import * as schema from "@/lib/db/schema";
@@ -515,7 +515,7 @@ export async function evaluateSpaceReferenceAccess(
     if (!(await visibleSourceRun(tx, runRow.id, viewer.id, tokenId)))
       return false;
     if (runRow.governed) {
-      const readable = await readableKnowledgeRunIds(
+      const readable = await filterDisclosableRunIds(
         tx as unknown as SqlDatabase,
         tokenId
           ? { kind: "token", tokenId }
@@ -569,7 +569,7 @@ export async function evaluateSpaceReferenceAccess(
     if (!(await visibleSourceRun(tx, artRow.runId, viewer.id, tokenId)))
       return false;
     if (artRow.governed) {
-      const readable = await readableKnowledgeRunIds(
+      const readable = await filterDisclosableRunIds(
         tx as unknown as SqlDatabase,
         tokenId
           ? { kind: "token", tokenId }

@@ -36,7 +36,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
-  readableKnowledgeRunIds,
+  filterDisclosableRunIds,
   runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { projectRolesForActions } from "@/lib/authz";
@@ -292,8 +292,8 @@ export async function readSpaceInitiative(
     .filter((entry) => entry.governed)
     .map((entry) => entry.id);
   const readable = guardedIds.length
-    ? await readableKnowledgeRunIds(
-        db as unknown as Parameters<typeof readableKnowledgeRunIds>[0],
+    ? await filterDisclosableRunIds(
+        db as unknown as Parameters<typeof filterDisclosableRunIds>[0],
         viewer.knowledgeTokenId
           ? { kind: "token", tokenId: viewer.knowledgeTokenId }
           : { kind: "user", userId: viewer.id },

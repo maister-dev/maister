@@ -95,6 +95,7 @@ export async function referenceTarget(
     projectId?: string | null;
     targetRevision?: number | null;
   },
+  options?: { mode?: "write" | "receipt" },
 ) {
   const [ref] = input.refKind
     ? [
@@ -154,13 +155,17 @@ export async function referenceTarget(
     ]))
   )
     throw spaceNotFound();
+  const isReceipt = options?.mode === "receipt";
+
   if (
+    !isReceipt &&
     ref.refKind === "task" &&
     input.targetRevision != null &&
     input.targetRevision !== state.revision
   )
     throw new MaisterError("CONFLICT", "Review the current task revision");
   if (
+    !isReceipt &&
     state.digest &&
     "targetDigest" in input &&
     input.targetDigest &&

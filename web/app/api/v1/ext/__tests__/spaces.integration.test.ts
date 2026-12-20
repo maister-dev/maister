@@ -5,6 +5,8 @@ import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 
 import { randomUUID } from "node:crypto";
 
+import { sql } from "drizzle-orm";
+
 import { Client } from "pg";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -154,12 +156,10 @@ it("IT-EXPW-05 filters projects before search and paging and never infers member
   expect(first.nextCursor).toBeTruthy();
   const cursor = "?limit=1&cursor=" + encodeURIComponent(first.nextCursor);
 
-  expect((await list(req(readerToken, cursor))).status).toBeGreaterThanOrEqual(
-    400,
-  );
+  expect((await list(req(readerToken, cursor))).status).toBe(409);
   expect(
     (await list(req(await issue(owner, ["spaces:read"]), cursor))).status,
-  ).toBeGreaterThanOrEqual(400);
+  ).toBe(409);
   expect(
     (await (await list(req(ownerToken, cursor))).json()).items[0].spaceId,
   ).toBe(spaceId);
@@ -239,7 +239,7 @@ it("IT-EXPW-06 binds lifecycle, user and project changes to both reviewed versio
         Array.from({ length: 51 }, () => randomUUID()),
       )
     ).status,
-  ).toBeGreaterThanOrEqual(400);
+  ).toBe(400);
   const first = await make(token, "first-space");
 
   expect(first.status, await first.clone().text()).toBe(201);
@@ -276,7 +276,7 @@ it("IT-EXPW-06 binds lifecycle, user and project changes to both reviewed versio
   expect((await change({}, revision, other)).status).toBe(409);
   expect(
     (await change({ action: "orphan_owner_recovery" })).status,
-  ).toBeGreaterThanOrEqual(400);
+  ).toBe(422);
   const result = await change({});
 
   expect(result.status, await result.clone().text()).toBe(200);
@@ -325,7 +325,7 @@ it("IT-EXPW-06 binds lifecycle, user and project changes to both reviewed versio
     "UPDATE project_members SET role='viewer' WHERE user_id=$1 AND project_id=$2",
     [owner.id, hidden],
   );
-  expect((await stale()).status).toBeGreaterThanOrEqual(400);
+  expect((await stale()).status).toBe(404);
   await database.pool.query(
     "UPDATE project_members SET role='owner' WHERE user_id=$1 AND project_id=$2",
     [owner.id, hidden],
@@ -356,6 +356,9 @@ it("IT-EDGE-EXPW-06 serializes deactivation with last owner demotion", async () 
 
   try {
     await client.query("BEGIN");
+    const blockerPid = (await client.query("SELECT pg_backend_pid() AS pid"))
+      .rows[0].pid as number;
+
     await client.query(
       "UPDATE users SET account_status='disabled' WHERE id=$1",
       [reader.id],
@@ -370,6 +373,17 @@ it("IT-EDGE-EXPW-06 serializes deactivation with last owner demotion", async () 
       { params: Promise.resolve({ spaceId, memberId: owner.id }) },
     );
 
+    await vi.waitFor(
+      async () => {
+        const blocked = await database.pool.query(
+          "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+          [blockerPid],
+        );
+
+        expect(blocked.rows.length).toBeGreaterThanOrEqual(1);
+      },
+      { timeout: 5000, interval: 25 },
+    );
     await client.query("COMMIT");
     expect((await pending).status).toBe(409);
   } finally {
@@ -432,7 +446,7 @@ it("IT-EXPW-07 reauthorizes both endpoints and exact reference state on review, 
     "DELETE FROM project_members WHERE user_id=$1 AND project_id=$2",
     [owner.id, hidden],
   );
-  expect([403, 404]).toContain((await drop()).status);
+  expect((await drop()).status).toBe(404);
   expect((await create()).status).toBe(404);
   await grant(hidden, owner.id);
   const initiative = randomUUID();
@@ -470,15 +484,41 @@ it("IT-EXPW-07 reauthorizes both endpoints and exact reference state on review, 
     ).status,
   ).toBe(409);
   const after = await review(token, spaceId, "reference_link", ref);
+  const linkKey = randomUUID();
+  const linked = await link(
+    post(token, refs, { ...ref, ...after.guard }, after.revision, linkKey),
+    ctx(spaceId),
+  );
 
-  expect(
-    (
-      await link(
-        post(token, refs, { ...ref, ...after.guard }, after.revision),
-        ctx(spaceId),
-      )
-    ).status,
-  ).toBe(201);
+  expect(linked.status).toBe(201);
+  const linkedReceipt = await linked.json();
+
+  // Regression: editing the referenced task AFTER reference_link commits must
+  // NOT break Idempotency-Key replay or operation_get receipt inspection.
+  await database.pool.query(
+    "UPDATE tasks SET revision=revision+1 WHERE id=$1",
+    [toTaskId],
+  );
+  const replayedLink = await link(
+    post(token, refs, { ...ref, ...after.guard }, after.revision, linkKey),
+    ctx(spaceId),
+  );
+
+  expect(replayedLink.status).toBe(201);
+  expect((await replayedLink.json()).operationId).toBe(
+    linkedReceipt.operationId,
+  );
+  const { GET: getOp } =
+    await import("@/app/api/v1/ext/operations/[operationId]/route");
+  const lookedUp = await getOp(
+    new Request(
+      "http://localhost/api/v1/ext/operations/" + linkedReceipt.operationId,
+      { headers: { authorization: "Bearer " + token } },
+    ),
+    { params: Promise.resolve({ operationId: linkedReceipt.operationId }) },
+  );
+
+  expect(lookedUp.status).toBe(200);
   expect(await (await list(req(partial, refs), ctx(spaceId))).json()).toEqual({
     items: [],
   });
@@ -488,6 +528,10 @@ it("IT-EXPW-07 reauthorizes both endpoints and exact reference state on review, 
     await import("@/app/api/v1/ext/spaces/[spaceId]/overview/route");
   const [summary, write] = await (database.db as SpaceDb).transaction(
     async (tx) => {
+      const blockerPid = (
+        await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`)
+      ).rows[0].pid;
+
       await withdrawSpaceProject(tx, owner, spaceId, hidden, race.revision);
       const summary = await overview(
         req(token, "/" + spaceId + "/overview"),
@@ -496,6 +540,18 @@ it("IT-EXPW-07 reauthorizes both endpoints and exact reference state on review, 
       const pending = POST(
         post(token, path, { ...race.guard, ...pair }, race.revision),
         ctx(spaceId),
+      );
+
+      await vi.waitFor(
+        async () => {
+          const blocked = await database.pool.query(
+            "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+            [blockerPid],
+          );
+
+          expect(blocked.rows.length).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 5000, interval: 25 },
       );
 
       return [await summary.json(), pending] as const;
@@ -870,4 +926,42 @@ it("CT-EXPW-08 hides restricted message pointers and sequence numbers from parti
   } finally {
     await frames.cancel();
   }
+});
+
+it("allows spaces:read token without knowledge:read to read /references when a governed run is linked (200 with redaction)", async () => {
+  const { owner, spaceId, visible } = await setup();
+  const governedRunId = randomUUID();
+
+  await database.pool.query("SET maister.task_launch_writer='v3'");
+  await database.pool.query(
+    `INSERT INTO runs(id, project_id, run_kind, flow_version, status, knowledge_access)
+     VALUES ($1, $2, 'flow', '1', 'Done', $3::jsonb)`,
+    [
+      governedRunId,
+      visible,
+      JSON.stringify({
+        schemaVersion: 1,
+        state: "complete",
+        generation: 1,
+        restrictions: [],
+      }),
+    ],
+  );
+  await database.pool.query(
+    `INSERT INTO space_references(id, space_id, ref_kind, target_id, project_id)
+     VALUES ($1, $2, 'discussion', $3, $4)`,
+    [randomUUID(), spaceId, governedRunId, visible],
+  );
+  const { GET: listRefs } =
+    await import("@/app/api/v1/ext/spaces/[spaceId]/references/route");
+  const token = await issue(owner, ["spaces:read"]);
+  const res = await listRefs(
+    req(token, "/" + spaceId + "/references"),
+    ctx(spaceId),
+  );
+
+  expect(res.status, await res.clone().text()).toBe(200);
+  const body = (await res.json()) as { items: Array<{ targetId?: string }> };
+
+  expect(JSON.stringify(body)).not.toContain(governedRunId);
 });

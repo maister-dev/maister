@@ -180,8 +180,6 @@ async function discussionRead(
     .parse(queryInput(request));
   const filter = { ...scope, limit };
   const position = cursor ? readCursor("discussion", filter, cursor) : null;
-
-  if (cursor && !position) return resyncRequired();
   const continuation = (version: string, anchor?: string | null) =>
     anchor
       ? {
@@ -197,6 +195,7 @@ async function discussionRead(
       : {};
 
   if (action === "list") {
+    if (cursor && !position) return resyncRequired();
     const page = await listSpaceDiscussions(tx, user, {
       limit,
       cursor: position?.anchor,
@@ -209,6 +208,8 @@ async function discussionRead(
   }
   const { discussion: d, authorizedProjectIds } =
     await authorizeDiscussionAccessInTx(tx, user, id);
+
+  if (cursor && !position) return resyncRequired();
   const version = contentDigest([
     d.scopeGeneration,
     d.contextEpoch,

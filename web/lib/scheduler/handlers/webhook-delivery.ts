@@ -1186,20 +1186,34 @@ async function finishDelivery(
   const responseSnippet = truncate(input.responseSnippet);
 
   await db.transaction(async (tx: Db) => {
-    if (
-      claimed.connection_id &&
-      !(await finishPersonalSend(tx, claimed, {
-        dispatched: input.dispatched === true,
-        outcome: classification.outcome,
-        code:
-          input.errorDetail === "destination_changed"
-            ? "destination_changed"
-            : httpStatus
-              ? String(httpStatus)
-              : (errorKind ?? "unknown"),
-      }))
-    )
-      return;
+    if (claimed.connection_id) {
+      if (
+        !(await finishPersonalSend(tx, claimed, {
+          dispatched: input.dispatched === true,
+          outcome: classification.outcome,
+          code:
+            input.errorDetail === "destination_changed"
+              ? "destination_changed"
+              : httpStatus
+                ? String(httpStatus)
+                : (errorKind ?? "unknown"),
+        }))
+      )
+        return;
+    } else {
+      // Fence non-personal delivery settlement against lease expiry and concurrent
+      // worker reclaim, and serialize attempt_no calculation per delivery row.
+      const fenced = await tx.execute(sql`
+        SELECT id
+        FROM webhook_deliveries
+        WHERE id = ${claimed.id}
+          AND status = 'pending'
+          AND lease_expires_at = ${claimed.leaseExpiresAt}
+        FOR UPDATE
+      `);
+
+      if ((fenced.rows as unknown[]).length === 0) return;
+    }
     // Audit attempt_no is append-only and decoupled from the retry curve: it
     // continues from the running max so a replay (which resets attempt_count to
     // 0) does NOT collide with the preserved prior attempts under

@@ -234,6 +234,7 @@ export async function checkSpaceReceipt(
         actor,
         proof.spaceId,
         proof.reference,
+        { mode: "receipt" },
       );
   }
   if (proof.projects.length) {

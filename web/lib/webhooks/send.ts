@@ -9,6 +9,43 @@ import { buildDeliveryHeaders } from "./signing";
 import { pinnedDispatcher, resolveAllowedDestination } from "./destination";
 
 const MAX_TEXT = 1024;
+const MAX_RESPONSE_READ_BYTES = MAX_TEXT * 4;
+
+async function readBoundedResponseSnippet(
+  res: Awaited<ReturnType<typeof undiciFetch>>,
+): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let done = false;
+
+  try {
+    while (!done && total < MAX_RESPONSE_READ_BYTES) {
+      const next = await reader.read();
+
+      if (next.done) {
+        done = true;
+        break;
+      }
+      const remaining = MAX_RESPONSE_READ_BYTES - total;
+      const slice =
+        next.value.byteLength > remaining
+          ? next.value.subarray(0, remaining)
+          : next.value;
+
+      chunks.push(slice);
+      total += slice.byteLength;
+    }
+  } finally {
+    if (!done) await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+
+  return new TextDecoder("utf-8", { fatal: false }).decode(
+    Buffer.concat(chunks),
+  );
+}
 
 export function truncate(value: string | null | undefined): string | null {
   if (value == null) return null;
@@ -65,6 +102,7 @@ export async function signAndSend(
 
   if (
     parsedUrl === null ||
+    (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") ||
     parsedUrl.username !== "" ||
     parsedUrl.password !== ""
   ) {
@@ -130,12 +168,14 @@ export async function signAndSend(
 
     httpStatus = res.status;
 
-    const text = await res.text().catch(() => "");
-
     if (res.status < 200 || res.status > 299) {
+      const text = await readBoundedResponseSnippet(res).catch(() => "");
+
       errorKind = "http";
       responseSnippet = truncate(text);
       errorDetail = `HTTP ${res.status}`;
+    } else {
+      await res.body?.cancel().catch(() => undefined);
     }
   } catch (err) {
     if (isAbortError(err)) {
