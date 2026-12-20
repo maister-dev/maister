@@ -107,7 +107,7 @@ export async function handleOwnedAgentWebhook(
       )
         return knowledgeJson(
           {
-            code: "PRECONDITION",
+            code: "EXECUTOR_UNAVAILABLE",
             message: "New webhook intake is paused",
             details: { reason: "external_write_paused" },
           },

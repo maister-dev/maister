@@ -7,6 +7,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { resolveProducingRunId } from "@/lib/agents/chain-depth";
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -121,29 +125,48 @@ export async function POST(
         kind: "comment_create",
         target: { slug, taskId },
         parseBody: async (request) =>
-          postBodySchema.parse(await request.json()),
+          postBodySchema.parse(
+            await readBoundedJson(request, 256 * 1024, undefined, {
+              requireContentType: false,
+            }),
+          ),
       },
       db,
     },
     async (ctx) => {
+      if (!(await taskInProject(db, taskId, ctx.projectId))) {
+        return NextResponse.json(
+          { code: "NOT_FOUND", message: "task not found" },
+          { status: 404 },
+        );
+      }
+
       let body: z.infer<typeof postBodySchema>;
 
       try {
-        body = postBodySchema.parse(await req.json());
+        body = postBodySchema.parse(
+          await readBoundedJson(req, 256 * 1024, undefined, {
+            requireContentType: false,
+          }),
+        );
       } catch (err) {
+        if (isJsonBodyTooLargeError(err)) {
+          return NextResponse.json(
+            {
+              code: "CONFIG",
+              message: err instanceof Error ? err.message : "body too large",
+              details: { reason: "json_body_too_large" },
+            },
+            { status: 413 },
+          );
+        }
+
         return NextResponse.json(
           {
             code: "CONFIG",
             message: `invalid body: ${(err as Error).message}`,
           },
           { status: 422 },
-        );
-      }
-
-      if (!(await taskInProject(db, taskId, ctx.projectId))) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "task not found" },
-          { status: 404 },
         );
       }
 

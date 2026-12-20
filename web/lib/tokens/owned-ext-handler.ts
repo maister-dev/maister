@@ -76,11 +76,26 @@ export async function handleOwnedExt(
       );
     if (options.resolveScopeLabel)
       scopeLabel = await options.resolveScopeLabel({ actor });
-    if (actor.projectId && (options.publicCredentials || request.headers.has("x-maister-mcp-profile"))) {
+    if (
+      actor.projectId &&
+      (actor.tokenKind === "user" ||
+        options.publicCredentials ||
+        request.headers.has("x-maister-mcp-profile"))
+    ) {
       const denied = await refusePublicProjectAction(
-        actor, actor.projectId, { ...options, scopeLabel }, db,
+        actor,
+        actor.projectId,
+        { ...options, scopeLabel },
+        db,
       );
-      if (denied) return denied;
+
+      if (denied) {
+        denied.headers.set("Cache-Control", "private, no-store");
+        denied.headers.set("Vary", "Authorization");
+        await bumpTokenLastUsed(actor.tokenId, db);
+
+        return denied;
+      }
     }
     if (!tokenHasScope(actor.scopes, scopeLabel))
       throw new MaisterError(

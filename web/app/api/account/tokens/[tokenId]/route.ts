@@ -4,10 +4,17 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { requireActiveSession } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { revokeOwnerToken } from "@/lib/tokens/revoke";
-import { issuanceFormat } from "@/lib/tokens/public-issuance";
+import {
+  assertBrowserOriginIfPresent,
+  issuanceFormat,
+} from "@/lib/tokens/public-issuance";
 import { TOKEN_SCOPE_VALUES, type TokenScope } from "@/lib/tokens/scopes";
 import { updateOwnerToken, type TokenUpdatePatch } from "@/lib/tokens/update";
 
@@ -109,8 +116,23 @@ export async function PATCH(
     let body: z.infer<typeof patchBodySchema>;
 
     try {
-      body = patchBodySchema.parse(await req.json());
+      body = patchBodySchema.parse(
+        await readBoundedJson(req, 64 * 1024, undefined, {
+          requireContentType: false,
+        }),
+      );
     } catch (err) {
+      if (isJsonBodyTooLargeError(err)) {
+        return NextResponse.json(
+          {
+            code: "CONFIG",
+            message: err instanceof Error ? err.message : "body too large",
+            details: { reason: "json_body_too_large" },
+          },
+          { status: 413 },
+        );
+      }
+
       throw new MaisterError(
         "CONFIG",
         `invalid PATCH body: ${(err as Error).message}`,
@@ -153,13 +175,14 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { tokenId } = await params;
 
   try {
     const user = await requireActiveSession();
+    assertBrowserOriginIfPresent(req);
     const { outcome } = await revokeOwnerToken(
       { tokenId, ownerUserId: user.id },
       { userId: user.id, label: `user:${user.id}` },

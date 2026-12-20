@@ -5,6 +5,10 @@ import pino from "pino";
 import { z } from "zod";
 
 import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
+import {
   issuanceFormat,
   publicTokenGrants,
 } from "@/lib/tokens/public-issuance";
@@ -92,10 +96,25 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     let body: z.infer<typeof postBodySchema>;
 
     try {
-      body = postBodySchema.parse(await req.json());
+      body = postBodySchema.parse(
+        await readBoundedJson(req, 64 * 1024, undefined, {
+          requireContentType: false,
+        }),
+      );
       if (format === "assistant" && !body.name)
         throw new MaisterError("CONFIG", "Assistant token name required");
     } catch (err) {
+      if (isJsonBodyTooLargeError(err)) {
+        return NextResponse.json(
+          {
+            code: "CONFIG",
+            message: err instanceof Error ? err.message : "body too large",
+            details: { reason: "json_body_too_large" },
+          },
+          { status: 413 },
+        );
+      }
+
       return errorResponse(
         new MaisterError(
           "CONFIG",

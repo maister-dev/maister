@@ -1,5 +1,8 @@
 import type { Db } from "../db";
-import type { PostgresTestDbTemplate, StartedPostgresTestDb } from "@/test-support/pg-container";
+import type {
+  PostgresTestDbTemplate,
+  StartedPostgresTestDb,
+} from "@/test-support/pg-container";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 
 import { fork } from "node:child_process";
@@ -29,9 +32,71 @@ import {
   installLocalPullRequestProvider,
   localPullRequestUrl,
 } from "../../../../supervisor/test/fixtures/local-pr-provider";
+import { mintPlacement } from "../placement";
+import { ensureLocalExecutionHost } from "../registrar";
+import { recoveryClaimSchema } from "../../../../runtime/workspace-recovery";
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { reserveMediaPublication } from "../media-publication-evidence";
+import {
+  requireRetainedCapture,
+  reserveRetainedCapture,
+} from "../workspace-retained-capture";
+import { assertRuntimeObjectHasNoMediaHold } from "../runtime-object-holds";
+import { resolveWorkspaceReceiptPeer } from "../workspace-prepare-delivery";
+import { nextRetainedWorkspaceFence } from "../workspace-retained-operation";
+import {
+  executionHostLedgerRelaySchema,
+  readLedgerControl,
+} from "../transports/ledger-control";
+import { claimDelivering, getCommand, insertCommand } from "../commands";
+import { admitsCommandEffect } from "../command-authority";
+import { claimAddressedRunStop } from "../workspace-stop";
+import {
+  getLatestAssignment,
+  mintAssignment,
+  releaseAssignmentForRun,
+} from "../assignments";
+import { createExecutionHosts } from "../client";
+import { canonicalLifecycleProjector } from "../events/lifecycle-projector";
+import {
+  startRuntimeEventConsumer,
+  stopRuntimeEventConsumers,
+} from "../events/consumer";
+import { projectExecutionEvents } from "../events/projector";
+import { projectCanonicalRuntimeObjects } from "../events/runtime-object-projector";
+import {
+  startCanonicalProjectionWorker,
+  stopCanonicalProjectionWorker,
+} from "../events/projection-runtime";
+import { createLocalDirectTransport } from "../transports/local-direct";
+import {
+  attemptCheckpointKey,
+  reserveWorkspaceGitOperation,
+} from "../workspace-checkpoint";
+import {
+  advanceAddressedWorkspaceAdmission,
+  dispatchQueuedWorkspaceCommand,
+} from "../workspace-dispatch";
+import * as workspacePreparation from "../workspace-preparation";
+import { reserveHostWorkspace } from "../workspace-preparation";
+import { readAddressedWorkspacePatch } from "../workspace-review";
+import { reserveWorkspaceWorkload } from "../workspace-workloads";
 
-import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import { closeDb } from "@/lib/db/client";
+import { startRealSupervisor } from "@/test-support/real-supervisor";
+import {
+  declareCurrentTestDatabaseWriter,
+  startMainPostgresTestDbTemplate,
+  startMainPostgresTestDbUpTo,
+} from "@/test-support/pg-container";
+import {
+  addProjectMember,
+  seedActiveUser,
+} from "@/test-support/librarian-seed";
+import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
+import { seedGraphRun } from "@/test-support/graph-run-seed";
+import { git, initRepo } from "@/test-support/git-fixture";
+import { nodeWorkloadDeclarationId } from "@/lib/flows/addressed-workload-input";
+import { listCommandsForRun } from "@/lib/execution-host/commands";
 import {
   agentProjectLinks,
   artifactInstances,
@@ -54,59 +119,8 @@ import {
   runSessions,
   workspaces,
 } from "@/lib/db/schema";
-import { listCommandsForRun } from "@/lib/execution-host/commands";
-import { nodeWorkloadDeclarationId } from "@/lib/flows/addressed-workload-input";
-import { git, initRepo } from "@/test-support/git-fixture";
-import { seedGraphRun } from "@/test-support/graph-run-seed";
-import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
-import {
-  addProjectMember,
-  seedActiveUser,
-} from "@/test-support/librarian-seed";
-import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDbTemplate,
-  startMainPostgresTestDbUpTo,
-} from "@/test-support/pg-container";
-import { startRealSupervisor } from "@/test-support/real-supervisor";
-
-import { mintPlacement } from "../placement";
-import { ensureLocalExecutionHost } from "../registrar";
-import { recoveryClaimSchema } from "../../../../runtime/workspace-recovery";
-import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
-import { reserveMediaPublication } from "../media-publication-evidence";
-import { requireRetainedCapture, reserveRetainedCapture } from "../workspace-retained-capture";
-import { assertRuntimeObjectHasNoMediaHold } from "../runtime-object-holds";
-import { resolveWorkspaceReceiptPeer } from "../workspace-prepare-delivery";
-import { nextRetainedWorkspaceFence } from "../workspace-retained-operation";
-import { executionHostLedgerRelaySchema, readLedgerControl } from "../transports/ledger-control";
-import { claimDelivering, getCommand, insertCommand } from "../commands";
-import { admitsCommandEffect } from "../command-authority";
-import { claimAddressedRunStop } from "../workspace-stop";
-import { getLatestAssignment, mintAssignment, releaseAssignmentForRun } from "../assignments";
-import { createExecutionHosts } from "../client";
-import { canonicalLifecycleProjector } from "../events/lifecycle-projector";
-import {
-  startRuntimeEventConsumer,
-  stopRuntimeEventConsumers,
-} from "../events/consumer";
-import { projectExecutionEvents } from "../events/projector";
-import { projectCanonicalRuntimeObjects } from "../events/runtime-object-projector";
-import {
-  startCanonicalProjectionWorker,
-  stopCanonicalProjectionWorker,
-} from "../events/projection-runtime";
-import { createLocalDirectTransport } from "../transports/local-direct";
-import { attemptCheckpointKey, reserveWorkspaceGitOperation } from "../workspace-checkpoint";
-import {
-  advanceAddressedWorkspaceAdmission,
-  dispatchQueuedWorkspaceCommand,
-} from "../workspace-dispatch";
-import * as workspacePreparation from "../workspace-preparation";
-import { reserveHostWorkspace } from "../workspace-preparation";
-import { readAddressedWorkspacePatch } from "../workspace-review";
-import { reserveWorkspaceWorkload } from "../workspace-workloads";
-
+import { closeDb } from "@/lib/db/client";
+import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { reserveHistoricalHostWorkspace } from "@/test-support/historical-host-workspace";
 
 let root: string | undefined;
@@ -127,6 +141,7 @@ vi.mock("@/lib/flows/runner", async (importOriginal) => {
     ...runner,
     runFlow: (...args: Parameters<typeof runner.runFlow>) => {
       const run = runner.runFlow(...args);
+
       drivers.push(run);
 
       return run;
@@ -157,6 +172,7 @@ afterEach(async () => {
   const currentSupervisor = supervisor;
   const currentDatabase = database;
   const currentRoot = root;
+
   supervisor = undefined;
   database = undefined;
   root = undefined;
@@ -179,13 +195,16 @@ afterEach(async () => {
 });
 
 async function waitForBlockedPeer(tx: {
-  execute: (query: ReturnType<typeof sql>) => Promise<{ rowCount: number | null }>;
+  execute: (
+    query: ReturnType<typeof sql>,
+  ) => Promise<{ rowCount: number | null }>;
 }): Promise<void> {
   await vi.waitFor(
     async () => {
       await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
       const locks = await tx.execute(sql`SELECT 1 FROM pg_stat_activity
         WHERE datname=current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+
       expect(locks.rowCount).toBeGreaterThan(0);
     },
     { timeout: 5_000 },
@@ -201,8 +220,10 @@ async function reserveWorkspaceFixture(options?: {
   upgradeRetainedSync?: true;
 }) {
   const validation = `printf 'validation continued%s' "{{ review_comments ?? '' }}"`;
+
   root = await mkdtemp(join(tmpdir(), "stage-c-inherited-workspace-"));
   const repository = await initRepo(join(root, "approved-source"));
+
   await writeFile(join(repository, "README.md"), "captured base\n");
   await git(repository, "add", "--", "README.md");
   await git(repository, "commit", "-m", "tracked starting state");
@@ -211,13 +232,17 @@ async function reserveWorkspaceFixture(options?: {
     ? await installLocalPullRequestProvider(root, repository)
     : null;
   const databaseOptions = { databaseName: "eh_inherited_workspace" };
-  const cutoff = options?.upgradeRetainedSync ? "0398_stage-c-addressed-drop" : null;
+  const cutoff = options?.upgradeRetainedSync
+    ? "0398_stage-c-addressed-drop"
+    : null;
   const testDb = cutoff
     ? await startMainPostgresTestDbUpTo(databaseOptions, cutoff)
     : await template.createDatabase();
+
   database = testDb;
   if (cutoff) await declareCurrentTestDatabaseWriter(testDb);
   const db = database.db as unknown as Db;
+
   session.userId = await seedActiveUser(database.db);
   const { parseExecutableStoredFlowManifest } =
     await import("@/lib/flows/manifest-parser");
@@ -285,6 +310,7 @@ async function reserveWorkspaceFixture(options?: {
                 throw new Error("Missing graph fixture");
               const { insertConsensusCarrier } =
                 await import("@/test-support/consensus-carrier");
+
               await insertConsensusCarrier(
                 testDb,
                 root,
@@ -316,9 +342,20 @@ async function reserveWorkspaceFixture(options?: {
                 `INSERT INTO runs
           (id, task_id, project_id, flow_id, flow_revision_id, flow_version, status, created_by_user_id)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-          [run.id, run.taskId, run.projectId, run.flowId, run.flowRevisionId,
-            run.flowVersion, run.status, run.createdByUserId]);
-      } } : {}),
+                [
+                  run.id,
+                  run.taskId,
+                  run.projectId,
+                  run.flowId,
+                  run.flowRevisionId,
+                  run.flowVersion,
+                  run.status,
+                  run.createdByUserId,
+                ],
+              );
+            },
+          }
+        : {}),
     },
   );
   const { projectId, runId } = seeded;
@@ -334,6 +371,7 @@ async function reserveWorkspaceFixture(options?: {
         "ordinary",
       )
     : [];
+
   await rm(seeded.runtimeRoot, { recursive: true, force: true });
   await rm(seeded.worktreePath, { recursive: true, force: true });
   await addProjectMember(database.db, {
@@ -357,10 +395,12 @@ async function reserveWorkspaceFixture(options?: {
   const health = (await (await fetch(supervisor.url + "/health")).json()) as {
     host: { hostKey: string };
   };
+
   vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", health.host.hostKey);
   const transport = createLocalDirectTransport();
   const registration = await ensureLocalExecutionHost({ db, transport });
+
   if (registration.status !== "registered")
     throw new Error("fixture supervisor did not register");
   const { host } = registration;
@@ -476,6 +516,7 @@ async function reserveWorkspaceFixture(options?: {
     }).then(({ patch: observed }) => {
       patch = observed;
     });
+
     try {
       await vi.waitFor(
         async () => {
@@ -486,6 +527,7 @@ async function reserveWorkspaceFixture(options?: {
       );
       if (patch === undefined)
         throw new Error("workspace evidence did not settle");
+
       return patch;
     } finally {
       await reading;
@@ -508,15 +550,19 @@ async function reserveWorkspaceFixture(options?: {
   };
 }
 
-async function prepareWorkspaceFixture(options?: Parameters<typeof reserveWorkspaceFixture>[0]) {
+async function prepareWorkspaceFixture(
+  options?: Parameters<typeof reserveWorkspaceFixture>[0],
+) {
   const fixture = await reserveWorkspaceFixture(options);
   const { db, runId, readWorkspace, projectEvidence } = fixture;
   // Checkout creation and input materialization have independent receipts.
   const advance = async () => {
     await advanceAddressedWorkspaceAdmission(db, runId);
     await projectEvidence();
+
     return readWorkspace();
   };
+
   await vi.waitFor(
     async () => {
       expect((await advance()).executionWorkspaceId).toEqual(
@@ -539,151 +585,326 @@ async function prepareWorkspaceFixture(options?: Parameters<typeof reserveWorksp
 }
 
 it("IT-RPC-11 IT-EDGE-RPC-07 settles a late stopped checkout without resuming preparation", async () => {
-  const { db, initial, runId, projectEvidence, readWorkspace, supervisor: owner } = await reserveWorkspaceFixture();
+  const {
+    db,
+    initial,
+    runId,
+    projectEvidence,
+    readWorkspace,
+    supervisor: owner,
+  } = await reserveWorkspaceFixture();
   const [prepare] = await listCommandsForRun(db, runId);
+
   expect(prepare.kind).toBe("workspace.prepare");
   await dispatchQueuedWorkspaceCommand(db, { runId, commandId: prepare.id });
   const operation = await getCommand(db, prepare.id);
+
   expect(operation?.state).toBe("accepted");
   const claim = await claimAddressedRunStop(db, runId, session.userId);
+
   expect(claim.assignmentId).toBe(initial.id);
   const assignment = await getLatestAssignment(db, runId);
+
   expect(assignment?.addressedStopRequestedAt).toBeInstanceOf(Date);
-  expect(await admitsCommandEffect(db, prepare, assignment ?? undefined)).toBe(false);
+  expect(await admitsCommandEffect(db, prepare, assignment ?? undefined)).toBe(
+    false,
+  );
   // Simulate another replica winning the terminal transition before outbox replay.
   await db.transaction(async (tx) => {
     await tx.update(runs).set({ status: "Review" }).where(eq(runs.id, runId));
     await releaseAssignmentForRun(tx, runId, "stopped");
   });
-  await vi.waitFor(async () => {
-    await projectEvidence();
-    expect(await getCommand(db, prepare.id)).toMatchObject({ state: "succeeded" });
-  }, { timeout: 10_000 });
+  await vi.waitFor(
+    async () => {
+      await projectEvidence();
+      expect(await getCommand(db, prepare.id)).toMatchObject({
+        state: "succeeded",
+      });
+    },
+    { timeout: 10_000 },
+  );
   const recovered = await readWorkspace();
   const handle = recovered.executionWorkspaceId;
+
   if (!handle) throw new Error("Late checkout must be retained for cleanup");
   expect(privateCheckoutPath(owner, handle)).toContain("managed-workspaces");
   expect(recovered.workspaceMaterializationGeneration).toBeNull();
   expect(await getLatestAssignment(db, runId)).toMatchObject({
-    id: initial.id, state: "released", executionWorkspaceId: handle, releasedReason: "stopped",
+    id: initial.id,
+    state: "released",
+    executionWorkspaceId: handle,
+    releasedReason: "stopped",
   });
   await projectEvidence();
-  expect((await listCommandsForRun(db, runId)).map(({ kind }) => kind)).toEqual(["workspace.prepare"]);
-  expect(await db.select({ status: runs.status }).from(runs).where(eq(runs.id, runId))).toEqual([{ status: "Review" }]);
+  expect((await listCommandsForRun(db, runId)).map(({ kind }) => kind)).toEqual(
+    ["workspace.prepare"],
+  );
+  expect(
+    await db
+      .select({ status: runs.status })
+      .from(runs)
+      .where(eq(runs.id, runId)),
+  ).toEqual([{ status: "Review" }]);
 }, 60_000);
 
 it("IT-RPC-11 IT-EDGE-RPC-07 Stop retires a delivery agent while its accepted inputs finish", async () => {
-  const { db, runId, projectEvidence, readWorkspace, initial, settle } = await reserveWorkspaceFixture();
+  const { db, runId, projectEvidence, readWorkspace, initial, settle } =
+    await reserveWorkspaceFixture();
   const [prepare] = await listCommandsForRun(db, runId);
+
   await settle(prepare.id);
   await advanceAddressedWorkspaceAdmission(db, runId);
-  const materialize = (await listCommandsForRun(db, runId)).find((command) => command.kind === "workspace.materialize");
+  const materialize = (await listCommandsForRun(db, runId)).find(
+    (command) => command.kind === "workspace.materialize",
+  );
+
   if (!materialize) throw new Error("Expected pending materialization");
   expect(materialize.state).toBe("accepted");
-  await db.update(runs).set({ runKind: "agent", agentKind: "code_delivery", agentWorkspace: "worktree" })
+  await db
+    .update(runs)
+    .set({
+      runKind: "agent",
+      agentKind: "code_delivery",
+      agentWorkspace: "worktree",
+    })
     .where(eq(runs.id, runId));
   const claim = await claimAddressedRunStop(db, runId, session.userId);
+
   expect(claim.assignmentId).toBe(initial.id);
-  await vi.waitFor(async () => {
-    await projectEvidence();
-    expect(await getCommand(db, materialize.id)).toMatchObject({ state: "succeeded", result: { cleanupOnly: true } });
-  }, { timeout: 10_000 });
+  await vi.waitFor(
+    async () => {
+      await projectEvidence();
+      expect(await getCommand(db, materialize.id)).toMatchObject({
+        state: "succeeded",
+        result: { cleanupOnly: true },
+      });
+    },
+    { timeout: 10_000 },
+  );
   expect((await readWorkspace()).workspaceMaterializationGeneration).toBeNull();
   const { stopRunForUser } = await import("@/lib/runs/stop");
-  expect(await stopRunForUser(session.userId, runId)).toMatchObject({ ok: true, runStatus: "Abandoned" });
-  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "released" });
-  expect((await listCommandsForRun(db, runId)).some(({ kind }) => kind === "session.create")).toBe(false);
+
+  expect(await stopRunForUser(session.userId, runId)).toMatchObject({
+    ok: true,
+    runStatus: "Abandoned",
+  });
+  expect(await getLatestAssignment(db, runId)).toMatchObject({
+    id: initial.id,
+    state: "released",
+  });
+  expect(
+    (await listCommandsForRun(db, runId)).some(
+      ({ kind }) => kind === "session.create",
+    ),
+  ).toBe(false);
 }, 60_000);
 
 it("IT-RPC-11 Scratch Stop owns pending settlement across worker restart", async () => {
-  const { db, runId, base, projectId, initial } = await reserveWorkspaceFixture();
-  const { settlePendingScratchPreCreateTerminal, reconcileExpiredPendingScratchDeadlines } =
-    await import("@/lib/scratch-runs/pending-recovery");
-  const { recoverAddressedFlowStop, recoverAddressedScratchStop } = await import("@/lib/runs/stop");
-  await db.update(runs).set({ runKind: "scratch", flowId: null, taskId: null }).where(eq(runs.id, runId));
+  const { db, runId, base, projectId, initial } =
+    await reserveWorkspaceFixture();
+  const {
+    settlePendingScratchPreCreateTerminal,
+    reconcileExpiredPendingScratchDeadlines,
+  } = await import("@/lib/scratch-runs/pending-recovery");
+  const { recoverAddressedFlowStop, recoverAddressedScratchStop } =
+    await import("@/lib/runs/stop");
+
+  await db
+    .update(runs)
+    .set({ runKind: "scratch", flowId: null, taskId: null })
+    .where(eq(runs.id, runId));
   await db.insert(scratchRuns).values({
-    runId, projectId, name: "Pending Stop", initialPrompt: "stop before preparation",
-    baseBranch: "main", baseCommit: base, targetBranch: "main", dialogStatus: "Running",
-    createdByUserId: session.userId, preCreateStage: "pending_workspace", preCreateDeadlineAt: new Date(0),
+    runId,
+    projectId,
+    name: "Pending Stop",
+    initialPrompt: "stop before preparation",
+    baseBranch: "main",
+    baseCommit: base,
+    targetBranch: "main",
+    dialogStatus: "Running",
+    createdByUserId: session.userId,
+    preCreateStage: "pending_workspace",
+    preCreateDeadlineAt: new Date(0),
   });
 
   await claimAddressedRunStop(db, runId, session.userId);
   expect(await reconcileExpiredPendingScratchDeadlines(db, { runId })).toBe(0);
-  expect(await settlePendingScratchPreCreateTerminal({
-    db, runId, errorCode: "PRECONDITION", reason: "workspace_preparation_refused",
-  })).toEqual({ settled: false, reason: "stop_requested" });
-  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "active" });
+  expect(
+    await settlePendingScratchPreCreateTerminal({
+      db,
+      runId,
+      errorCode: "PRECONDITION",
+      reason: "workspace_preparation_refused",
+    }),
+  ).toEqual({ settled: false, reason: "stop_requested" });
+  expect(await getLatestAssignment(db, runId)).toMatchObject({
+    id: initial.id,
+    state: "active",
+  });
   await recoverAddressedFlowStop(db);
-  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "active" });
+  expect(await getLatestAssignment(db, runId)).toMatchObject({
+    id: initial.id,
+    state: "active",
+  });
   await recoverAddressedScratchStop(db);
-  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "released", releasedReason: "stopped" });
-  expect(await db.select().from(scratchRuns).where(eq(scratchRuns.runId, runId))).toMatchObject([{
-    dialogStatus: "Abandoned", preCreateStage: "blocked",
-    preCreateLeaseToken: null, preCreateLeaseExpiresAt: null, preCreateNextAttemptAt: null,
-  }]);
-  expect(await listCommandsForRun(db, runId)).toMatchObject([{ kind: "workspace.prepare", state: "failed" }]);
+  expect(await getLatestAssignment(db, runId)).toMatchObject({
+    id: initial.id,
+    state: "released",
+    releasedReason: "stopped",
+  });
+  expect(
+    await db.select().from(scratchRuns).where(eq(scratchRuns.runId, runId)),
+  ).toMatchObject([
+    {
+      dialogStatus: "Abandoned",
+      preCreateStage: "blocked",
+      preCreateLeaseToken: null,
+      preCreateLeaseExpiresAt: null,
+      preCreateNextAttemptAt: null,
+    },
+  ]);
+  expect(await listCommandsForRun(db, runId)).toMatchObject([
+    { kind: "workspace.prepare", state: "failed" },
+  ]);
 }, 60_000);
 
 it("IT-RPC-11 Stop fences lost delivery before checkout and waits for outbox proof", async () => {
-  const { db, runId, host, initial, readWorkspace } = await reserveWorkspaceFixture();
+  const { db, runId, host, initial, readWorkspace } =
+    await reserveWorkspaceFixture();
   const [prepare] = await listCommandsForRun(db, runId);
+
   await claimDelivering(db, prepare.id, 0);
-  await db.update(executionCommands).set({ transportState: "reconciliation_required" })
+  await db
+    .update(executionCommands)
+    .set({ transportState: "reconciliation_required" })
     .where(eq(executionCommands.id, prepare.id));
-  const stop = executionHostLedgerRelaySchema.parse({ operation: "stopWorkspacePreparation", arguments: [prepare.id] });
-  const unauthorized = { details: { reason: "execution_host_command_not_owned" } };
-  await expect(readLedgerControl(db, host.id, stop)).rejects.toMatchObject(unauthorized);
+  const stop = executionHostLedgerRelaySchema.parse({
+    operation: "stopWorkspacePreparation",
+    arguments: [prepare.id],
+  });
+  const unauthorized = {
+    details: { reason: "execution_host_command_not_owned" },
+  };
+
+  await expect(readLedgerControl(db, host.id, stop)).rejects.toMatchObject(
+    unauthorized,
+  );
   await claimAddressedRunStop(db, runId, session.userId);
   expect(await readLedgerControl(db, host.id, stop)).toMatchObject({
-    arguments: [null, { command: { id: prepare.id }, owner: { assignmentId: initial.id } }],
+    arguments: [
+      null,
+      { command: { id: prepare.id }, owner: { assignmentId: initial.id } },
+    ],
   });
-  await expect(readLedgerControl(db, host.id, { ...stop, operation: "sendWorkspacePreparation" }))
-    .rejects.toMatchObject(unauthorized);
+  await expect(
+    readLedgerControl(db, host.id, {
+      ...stop,
+      operation: "sendWorkspacePreparation",
+    }),
+  ).rejects.toMatchObject(unauthorized);
   const { stopRunForUser } = await import("@/lib/runs/stop");
+
   startCanonicalProjectionWorker();
   const result = await stopRunForUser(session.userId, runId);
+
   expect(result).toMatchObject({ ok: true, runStatus: "Review" });
   expect(await getCommand(db, prepare.id)).toMatchObject({
-    state: "failed", transportState: "acknowledged", lastError: { details: { reason: "addressed_stop_before_workspace_delivery" }, eventId: expect.any(String) },
+    state: "failed",
+    transportState: "acknowledged",
+    lastError: {
+      details: { reason: "addressed_stop_before_workspace_delivery" },
+      eventId: expect.any(String),
+    },
   });
   expect((await readWorkspace()).executionWorkspaceId).toBeNull();
-  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "released", releasedReason: "stopped" });
-  await expect(readLedgerControl(db, host.id, stop)).rejects.toMatchObject(unauthorized);
+  expect(await getLatestAssignment(db, runId)).toMatchObject({
+    id: initial.id,
+    state: "released",
+    releasedReason: "stopped",
+  });
+  await expect(readLedgerControl(db, host.id, stop)).rejects.toMatchObject(
+    unauthorized,
+  );
 }, 60_000);
 
 it("IT-EDGE-RPC-07 refuses supersession until an accepted checkout has a disposal owner", async () => {
-  const { db, runId, host, initial, readWorkspace, projectEvidence, supervisor: owner } = await reserveWorkspaceFixture();
+  const {
+    db,
+    runId,
+    host,
+    initial,
+    readWorkspace,
+    projectEvidence,
+    supervisor: owner,
+  } = await reserveWorkspaceFixture();
   const [prepare] = await listCommandsForRun(db, runId);
+
   await dispatchQueuedWorkspaceCommand(db, { runId, commandId: prepare.id });
   expect(await getCommand(db, prepare.id)).toMatchObject({ state: "accepted" });
-  const replace = () => db.transaction((tx) => mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }));
+  const replace = () =>
+    db.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
+    );
+
   await expect(replace()).rejects.toMatchObject({
-    code: "CONFLICT", details: { reason: "workspace_preparation_pending" },
+    code: "CONFLICT",
+    details: { reason: "workspace_preparation_pending" },
   });
   await claimAddressedRunStop(db, runId, session.userId);
-  await vi.waitFor(async () => {
-    await projectEvidence();
-    expect(await getCommand(db, prepare.id)).toMatchObject({ state: "succeeded", result: { cleanupOnly: true } });
-  }, { timeout: 10_000 });
+  await vi.waitFor(
+    async () => {
+      await projectEvidence();
+      expect(await getCommand(db, prepare.id)).toMatchObject({
+        state: "succeeded",
+        result: { cleanupOnly: true },
+      });
+    },
+    { timeout: 10_000 },
+  );
   const { id, executionWorkspaceId: handle } = await readWorkspace();
+
   if (!handle) throw new Error("The original checkout needs a disposal owner");
   const checkout = privateCheckoutPath(owner, handle);
-  const common = await git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const common = await git(
+    checkout,
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  );
   const now = new Date();
+
   await db.transaction(async (tx) => {
-    await tx.update(runs).set({ status: "Done", endedAt: now }).where(eq(runs.id, runId));
+    await tx
+      .update(runs)
+      .set({ status: "Done", endedAt: now })
+      .where(eq(runs.id, runId));
     await releaseAssignmentForRun(tx, runId, "stopped");
-    await tx.update(workspaces).set({ scheduledRemovalAt: now }).where(eq(workspaces.id, id));
+    await tx
+      .update(workspaces)
+      .set({ scheduledRemovalAt: now })
+      .where(eq(workspaces.id, id));
   });
   await expect(replace()).rejects.toMatchObject({ code: "CONFLICT" });
   startCanonicalProjectionWorker();
-  const { archiveExpiredAddressedWorkbench } = await import("@/lib/workbench-lifecycle/service");
-  expect(await archiveExpiredAddressedWorkbench(db, id, now)).toMatchObject({ workspaceRemoved: true });
+  const { archiveExpiredAddressedWorkbench } =
+    await import("@/lib/workbench-lifecycle/service");
+
+  expect(await archiveExpiredAddressedWorkbench(db, id, now)).toMatchObject({
+    workspaceRemoved: true,
+  });
   await expect(stat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await git(common, "worktree", "list", "--porcelain")).not.toContain(checkout);
-  expect((await listCommandsForRun(db, runId)).filter(({ kind }) => kind === "workspace.release"))
-    .toMatchObject([{ state: "succeeded", executionAssignmentId: initial.id }]);
-  expect(await getLatestAssignment(db, runId)).toMatchObject({ id: initial.id, state: "released" });
+  expect(await git(common, "worktree", "list", "--porcelain")).not.toContain(
+    checkout,
+  );
+  expect(
+    (await listCommandsForRun(db, runId)).filter(
+      ({ kind }) => kind === "workspace.release",
+    ),
+  ).toMatchObject([{ state: "succeeded", executionAssignmentId: initial.id }]);
+  expect(await getLatestAssignment(db, runId)).toMatchObject({
+    id: initial.id,
+    state: "released",
+  });
 }, 60_000);
 
 function privateCheckoutPath(
@@ -693,10 +914,12 @@ function privateCheckoutPath(
   const state = new DatabaseSync(join(owningHost.stateDir, "state.sqlite"), {
     readOnly: true,
   });
+
   try {
     const path = state
       .prepare("SELECT real_path AS path FROM workspaces WHERE id=?")
       .get(handle)?.path;
+
     if (typeof path !== "string")
       throw new Error("The supervisor did not retain the checkout");
 
@@ -709,15 +932,18 @@ function privateCheckoutPath(
 it("IT-RPW-09 IT-EDGE-RPW-06 serializes shared writers against the retained parent generation", async () => {
   const { db, projectId, runId, host, readWorkspace } =
     await prepareWorkspaceFixture({ agent: "codex" });
+
   await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
   const [session] = await db
     .select()
     .from(runSessions)
     .where(eq(runSessions.runId, runId));
+
   if (!session.runnerId || !root || !database)
     throw new Error("Missing shared writer fixture");
   const { installConsensusWriter } =
     await import("@/test-support/consensus-draft");
+
   await installConsensusWriter(database, root, {
     projectId,
     runnerId: session.runnerId,
@@ -743,6 +969,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 serializes shared writers against the retained pare
       workspaceMode: "shared",
       trigger: { source: "flow" },
     });
+
   await expect(launch(randomUUID())).rejects.toMatchObject({
     code: "CONFLICT",
     details: { reason: "delegation_root_changed" },
@@ -750,15 +977,18 @@ it("IT-RPW-09 IT-EDGE-RPW-06 serializes shared writers against the retained pare
   const children = [await launch(runId), await launch(runId)].map((child) => {
     if ("deduped" in child)
       throw new Error("Unexpected shared launch deduplication");
+
     return child;
   });
   const { markWaitingOnChildren } =
     await import("@/lib/runs/state-transitions");
+
   expect(await markWaitingOnChildren(runId, { db })).toMatchObject({
     ok: true,
   });
   for (const child of children) {
     const [prepare] = await listCommandsForRun(db, child.runId);
+
     expect(prepare).toMatchObject({
       kind: "workspace.prepare",
       executionHostId: host.id,
@@ -781,6 +1011,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 serializes shared writers against the retained pare
           .select()
           .from(workspaces)
           .where(eq(workspaces.runId, child.runId));
+
         expect(workspace).toMatchObject({
           rootWorkspaceId: parent.id,
           workspaceMaterializationGeneration: 1,
@@ -794,6 +1025,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 serializes shared writers against the retained pare
   const decisions = await Promise.all(
     children.map((child) => tryStartRun(child.runId, { db })),
   );
+
   expect(decisions.filter((result) => result.started)).toHaveLength(1);
   expect(await readWorkspace()).toMatchObject({
     removedAt: null,
@@ -836,12 +1068,14 @@ it("IT-RPW-09 IT-EDGE-RPW-06 parks an addressed consensus graph without a Web ch
     agent: "codex",
     graph: { manifest, runnerId },
   });
+
   await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
   const { readAddressedFlowPersona } =
     await import("@/lib/agents/addressed-flow-persona");
   const { consensusRoleStep } =
     await import("@/lib/flows/graph/consensus/role-step");
   const agentId = "consensus-fixture:writer";
+
   for (const key of [
     consensusRoleStep("decide", { verifier: "qa" }),
     consensusRoleStep("decide", { synthesizer: true }),
@@ -859,15 +1093,18 @@ it("IT-RPW-09 IT-EDGE-RPW-06 parks an addressed consensus graph without a Web ch
     ),
   ).rejects.toMatchObject({ code: "PRECONDITION" });
   const { runFlow } = await import("@/lib/flows/runner");
+
   startCanonicalProjectionWorker();
   await runFlow(runId, { db, executionHosts: createExecutionHosts({ db }) });
   const [parked] = await db.select().from(runs).where(eq(runs.id, runId));
+
   expect(parked.status).toBe("WaitingOnChildren");
   expect((await getLatestAssignment(db, runId))?.state).toBe("released");
   const drafts = await db
     .select()
     .from(runs)
     .where(eq(runs.parentRunId, runId));
+
   expect(drafts).toHaveLength(2);
   expect((await readWorkspace()).removedAt).toBeNull();
 }, 90000);
@@ -884,10 +1121,12 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
     .select()
     .from(runSessions)
     .where(eq(runSessions.runId, runId));
+
   if (!runner.runnerId)
     throw new Error("The fixture needs a selectable runner");
   const { installConsensusWriter } =
     await import("@/test-support/consensus-draft");
+
   if (!database || !root) throw new Error("Missing consensus fixture");
   await installConsensusWriter(database, root, {
     projectId,
@@ -901,6 +1140,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
       set: { defaultRunnerId: runner.runnerId },
     });
   const nodeAttemptId = randomUUID();
+
   await db.insert(nodeAttempts).values({
     id: nodeAttemptId,
     runId,
@@ -949,6 +1189,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
     trigger: { source: "flow" },
     db,
   });
+
   await db.insert(runSessions).values({
     id: randomUUID(),
     runId,
@@ -960,7 +1201,8 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
   await expect(launchConsensusDraftRuns(input)).rejects.toMatchObject({
     details: { reason: "launch_input_snapshot_incomplete" },
   });
-  const { resolveConsensusRunnerSlot } = await import("@/lib/flows/graph/consensus/roles");
+  const { resolveConsensusRunnerSlot } =
+    await import("@/lib/flows/graph/consensus/roles");
   const qa = await resolveConsensusRunnerSlot({
     db,
     projectId,
@@ -971,6 +1213,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
     slot: runner.runnerId,
     roleLabel: "qa",
   });
+
   await db.insert(runSessions).values({
     id: randomUUID(),
     runId,
@@ -980,6 +1223,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
     runnerResolutionTier: qa.runnerResolutionTier,
   });
   const replacement = randomUUID();
+
   await db
     .insert(platformAcpRunners)
     .values(testPlatformRunnerRow(replacement, "codex"));
@@ -993,6 +1237,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
           eq(agentProjectLinks.projectId, projectId),
         ),
       );
+
   await setRunner(replacement);
   await expect(
     launchConsensusDraftRuns({
@@ -1011,6 +1256,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
   ).toEqual([]);
   await setRunner(pinned.runnerId);
   const children = await launchConsensusDraftRuns(round);
+
   expect(children.map((child) => child.participantKind)).toEqual([
     "runner",
     "agent",
@@ -1018,12 +1264,14 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
   expect(await launchConsensusDraftRuns(round)).toEqual(children);
   const { markWaitingOnChildren } =
     await import("@/lib/runs/state-transitions");
+
   expect(await markWaitingOnChildren(runId, { db })).toMatchObject({
     ok: true,
   });
   expect((await getLatestAssignment(db, runId))?.state).toBe("released");
   for (const draft of children) {
     const commands = await listCommandsForRun(db, draft.runId);
+
     expect(commands.map((c) => c.kind)).toEqual(["workspace.prepare"]);
     expect(commands[0]).toMatchObject({
       executionHostId: host.id,
@@ -1048,6 +1296,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
           .select()
           .from(workspaces)
           .where(eq(workspaces.runId, draft.runId));
+
         expect(owned).toMatchObject({
           ownershipKind: "host_owned",
           worktreePath: null,
@@ -1069,6 +1318,7 @@ it("IT-RPW-09 IT-EDGE-RPW-06 prepares consensus drafts on the parent host and re
   ).rejects.toMatchObject({ code: "CONFLICT" });
   const { assertWorkspaceRunAuthority } =
     await import("../workspace-input-authority");
+
   await db.update(runs).set({ status: "Abandoned" }).where(eq(runs.id, runId));
   for (const draft of children) {
     await expect(
@@ -1097,9 +1347,11 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
     agent: "codex",
   });
   const workspace = await readWorkspace();
+
   if (!workspace.executionWorkspaceId)
     throw new Error("Missing owned checkout");
   const checkout = privateCheckoutPath(owner, workspace.executionWorkspaceId);
+
   await db
     .update(runs)
     .set({ status: "Running", currentStepId: "review" })
@@ -1110,6 +1362,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
     stepId: "work",
     executor: { agent: "codex", model: "gpt-5.4" },
   });
+
   await db
     .update(runSessions)
     .set({
@@ -1118,8 +1371,10 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
     })
     .where(eq(runSessions.runId, runId));
   const hitlRequestId = randomUUID();
+
   await db.update(runs).set({ status: "NeedsInput" }).where(eq(runs.id, runId));
   const attemptId = randomUUID();
+
   await db.insert(nodeAttempts).values({
     id: attemptId,
     runId,
@@ -1164,6 +1419,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
     expect((await readWorkspace()).gitRecoveryClaim).toBeNull();
   };
   const reply = await ask("Explain this change");
+
   expect(reply.agentMessage).toMatchObject({
     body: "Reviewer reply",
     mutationReverted: true,
@@ -1177,11 +1433,13 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
     .from(gateChatTurns)
     .where(eq(gateChatTurns.hitlRequestId, hitlRequestId));
   const proof = recoveryClaimSchema.parse(baseline?.payload.recovery);
+
   if (proof.action !== "gate_chat_baseline")
     throw new Error("Missing pause baseline");
   const { expectedHead, indexDigest, ...identity } = proof;
   const rejectSwappedActions = async () => {
     const fence = (await readWorkspace()).retainedFence + 1;
+
     for (const kind of ["workspace.checkpoint", "workspace.restore"] as const) {
       const id = randomUUID();
       const recovery = recoveryClaimSchema.parse({
@@ -1191,6 +1449,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
           ? { action: "gate_chat_baseline", expectedHead, indexDigest }
           : { action: "gate_chat_rollback" }),
       });
+
       await expect(
         db.transaction(async (tx) => {
           // Keep all ownership fields valid while swapping only the command and action.
@@ -1243,6 +1502,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
       });
     }
   };
+
   await rejectSwappedActions();
   await db.transaction(async (tx) => {
     await tx
@@ -1276,12 +1536,14 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
     const capture = (chunk: Buffer): void => {
       diagnostic = (diagnostic + chunk.toString("utf8")).slice(-4096);
     };
+
     child.stderr?.on("data", capture);
     child.stdout?.on("data", capture);
     const exit = new Promise<NodeJS.Signals | null>((done, reject) => {
       child.once("error", reject);
       child.once("exit", (_code, signal) => done(signal));
     });
+
     try {
       await Promise.race([
         vi.waitFor(
@@ -1289,6 +1551,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
             const waiting = await tx.execute(
               sql`SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=41041 AND NOT granted`,
             );
+
             expect(waiting.rowCount).toBe(1);
           },
           { interval: 200, timeout: 60_000 },
@@ -1329,6 +1592,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
       ),
     )
     .returning();
+
   expect(expired).toHaveLength(1);
   expect(
     await recoverExpiredGateChatTurns({
@@ -1349,11 +1613,13 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
     .select()
     .from(gateChatTurns)
     .where(eq(gateChatTurns.id, expired[0].id));
+
   expect(turn.state).toBe("completed");
   const [pause] = await db
     .select()
     .from(hitlRequests)
     .where(eq(hitlRequests.id, hitlRequestId));
+
   expect(pause).toMatchObject({
     prompt: "Review the change",
     response: null,
@@ -1362,6 +1628,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
   const commands = await listCommandsForRun(db, runId);
   const bases = commands.filter((row) => row.kind === "workspace.checkpoint");
   const restores = commands.filter((row) => row.kind === "workspace.restore");
+
   expect(bases).toHaveLength(1);
   expect(restores).toHaveLength(2);
   for (const restore of restores)
@@ -1377,13 +1644,16 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
     code: "CONFLICT",
     details: { reason: "restart_checkpoint_workspace_changed" },
   };
+
   await git(checkout, "add", "--", "README.md");
   const staged = await git(checkout, "write-tree");
+
   await expect(ask("Review after staging")).rejects.toMatchObject(stale);
   expect(await git(checkout, "write-tree")).toBe(staged);
   await git(checkout, "restore", "--staged", "--", "README.md");
   await git(checkout, "commit", "--allow-empty", "-m", "review checkpoint");
   const committed = await git(checkout, "rev-parse", "HEAD");
+
   await expect(ask("Review after commit")).rejects.toMatchObject(stale);
   expect(await git(checkout, "rev-parse", "HEAD")).toBe(committed);
   expect(await listCommandsForRun(db, runId)).toHaveLength(commands.length);
@@ -1399,14 +1669,17 @@ it("IT-RPW-08 IT-EDGE-RPW-05 exports a clean budget park from its owner without 
     supervisor: owner,
   } = await prepareWorkspaceFixture();
   const workspace = await readWorkspace();
+
   if (!workspace.executionWorkspaceId)
     throw new Error("Missing budget workspace");
   const checkout = privateCheckoutPath(owner, workspace.executionWorkspaceId);
   const file = join(checkout, "README.md");
+
   await writeFile(file, "work for handoff\n");
   const before = await git(checkout, "rev-parse", "HEAD");
   const hitlRequestId = randomUUID();
   const branchName = "maister/handoff/" + runId;
+
   await db.transaction(async (tx) => {
     await tx
       .update(runs)
@@ -1441,6 +1714,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 exports a clean budget park from its owner without 
       { kind: "user", userId: session.userId, label: "Operator" },
       { db },
     );
+
   await expect(respond()).rejects.toMatchObject({
     code: "PRECONDITION",
     details: { reason: "workspace_dirty" },
@@ -1450,6 +1724,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 exports a clean budget park from its owner without 
   await git(checkout, "commit", "-am", "explicit handoff");
   const head = await git(checkout, "rev-parse", "HEAD");
   const response = await respond();
+
   expect(response.status, await response.clone().text()).toBe(200);
   expect(await response.json()).toMatchObject({
     runStatus: "Abandoned",
@@ -1487,6 +1762,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
       "x-maister-execution-host-key": host.hostKey,
     },
   });
+
   expect(scratchProfile.status).toBe(200);
   expect(await scratchProfile.json()).not.toHaveProperty(
     "workspaceGitRecovery",
@@ -1497,6 +1773,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
     .set({ status: "Running", currentStepId: "validate" })
     .where(eq(runs.id, runId));
   const workspace = await readWorkspace();
+
   if (!workspace.executionWorkspaceId)
     throw new Error("Missing retained workspace");
   const path = privateCheckoutPath(owner, workspace.executionWorkspaceId);
@@ -1507,17 +1784,36 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
     kind: "workspace.checkpoint",
     operationKey: attemptCheckpointKey(attemptId),
   });
+
   await settle(checkpoint.id);
-  const { claimFlowDriver, assertFlowDriverClaim, releaseFlowDriverClaim, FlowDriverClaimLost } =
-    await import("@/lib/flows/graph/driver-claim");
+  const {
+    claimFlowDriver,
+    assertFlowDriverClaim,
+    releaseFlowDriverClaim,
+    FlowDriverClaimLost,
+  } = await import("@/lib/flows/graph/driver-claim");
   const driver = await claimFlowDriver(db, { runId, assignmentId: initial.id });
+
   if (!driver) throw new Error("Missing Flow driver");
-  await db.update(runs).set({flowDriverLeaseExpiresAt: new Date(0)}).where(eq(runs.id,runId));
-  await expect(reserveWorkspaceGitOperation(db, {
-    runId, assignmentId: initial.id, kind: "workspace.restore", checkpointId: checkpoint.id,
-    operationKey: "expired-driver", assertDriver: tx => assertFlowDriverClaim(tx, driver),
-  })).rejects.toBeInstanceOf(FlowDriverClaimLost);
-  expect((await listCommandsForRun(db, runId)).filter(row => row.kind === "workspace.restore")).toHaveLength(0);
+  await db
+    .update(runs)
+    .set({ flowDriverLeaseExpiresAt: new Date(0) })
+    .where(eq(runs.id, runId));
+  await expect(
+    reserveWorkspaceGitOperation(db, {
+      runId,
+      assignmentId: initial.id,
+      kind: "workspace.restore",
+      checkpointId: checkpoint.id,
+      operationKey: "expired-driver",
+      assertDriver: (tx) => assertFlowDriverClaim(tx, driver),
+    }),
+  ).rejects.toBeInstanceOf(FlowDriverClaimLost);
+  expect(
+    (await listCommandsForRun(db, runId)).filter(
+      (row) => row.kind === "workspace.restore",
+    ),
+  ).toHaveLength(0);
   await releaseFlowDriverClaim(db, driver);
   await db.insert(nodeAttempts).values({
     id: attemptId,
@@ -1542,6 +1838,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
     await import("@/lib/runs/node-restart-checkpoint");
   const inspect = () => loadNodeRestartCheckpointPreview(db, runId, attemptId);
   const { preview } = await inspect();
+
   expect(preview).toMatchObject({
     files: [{ path: "README.md", removed: false }],
     fileCount: 1,
@@ -1567,6 +1864,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
         recovery: { action: "restart", claimId: randomUUID() },
       },
     });
+
   await expect(unclaimed()).rejects.toMatchObject({
     cause: {
       code: "23514",
@@ -1585,6 +1883,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
         previewToken: confirmed.token,
       }),
     );
+
   await expect(
     prepareRestartRecovery(db, {
       runId,
@@ -1610,6 +1909,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
     .where(eq(executionHosts.id, host.id));
   const command = await restore();
   const { restartFailedFlowNode } = await import("@/lib/runs/recover");
+
   await expect(
     restartFailedFlowNode(runId, attemptId, { db }),
   ).resolves.toEqual({ state: "conflict" });
@@ -1663,9 +1963,11 @@ it("IT-RPW-08 IT-EDGE-RPW-05 previews a released failed attempt on its owner and
       { params: Promise.resolve({ runId }) },
     );
   const response = await launch();
+
   expect(response.status, await response.clone().text()).toBe(200);
   expect(await response.json()).toMatchObject({ ok: true, state: "resumed" });
   const [resumed] = await db.select().from(runs).where(eq(runs.id, runId));
+
   expect(resumed.executionAssignmentId).not.toBe(initial.id);
   expect(resumed.status).toBe("Running");
   expect((await launch()).status).toBe(409);
@@ -1682,27 +1984,28 @@ it.each(["commit", "discard", "proceed"] as const)(
       supervisor: owner,
     } = await prepareWorkspaceFixture();
     const workspace = await readWorkspace();
+
     if (!workspace.executionWorkspaceId)
       throw new Error("Missing retained workspace");
     const path = privateCheckoutPath(owner, workspace.executionWorkspaceId);
     const file = join(path, "README.md");
+
     await writeFile(file, "review changes\n");
     const hitlRequestId = randomUUID();
+
     await db
       .update(runs)
       .set({ status: "NeedsInput", currentStepId: "review" })
       .where(eq(runs.id, runId));
-    await db
-      .insert(nodeAttempts)
-      .values({
-        id: randomUUID(),
-        runId,
-        nodeId: "review",
-        nodeType: "human",
-        attempt: 1,
-        status: "NeedsInput",
-        executionAssignmentId: initial.id,
-      });
+    await db.insert(nodeAttempts).values({
+      id: randomUUID(),
+      runId,
+      nodeId: "review",
+      nodeType: "human",
+      attempt: 1,
+      status: "NeedsInput",
+      executionAssignmentId: initial.id,
+    });
     await db.insert(hitlRequests).values({
       id: hitlRequestId,
       runId,
@@ -1727,6 +2030,7 @@ it.each(["commit", "discard", "proceed"] as const)(
         { params: Promise.resolve({ runId, hitlRequestId }) },
       );
     const response = await submit();
+
     expect(response.status, await response.clone().text()).toBe(200);
     expect(await response.json()).toMatchObject({
       choice,
@@ -1745,6 +2049,7 @@ it.each(["commit", "discard", "proceed"] as const)(
       .select()
       .from(hitlRequests)
       .where(eq(hitlRequests.id, hitlRequestId));
+
     expect(pause).toMatchObject({ dirtyResolution: choice, respondedAt: null });
     expect((await readWorkspace()).gitRecoveryClaim).toBeNull();
     await writeFile(file, "later changes");
@@ -1765,15 +2070,18 @@ it.each(["fresh-attempt", "rewind-to-node-checkpoint"] as const)(
       settle,
       supervisor: owner,
     } = await prepareWorkspaceFixture();
+
     await db
       .update(runs)
       .set({ status: "Running", currentStepId: "validate" })
       .where(eq(runs.id, runId));
     const workspace = await readWorkspace();
+
     if (!workspace.executionWorkspaceId)
       throw new Error("Missing retained workspace");
     const path = privateCheckoutPath(owner, workspace.executionWorkspaceId);
     const file = join(path, "README.md");
+
     await writeFile(file, "prior work\n");
     const attemptId = randomUUID();
     const checkpoint = await reserveWorkspaceGitOperation(db, {
@@ -1782,9 +2090,11 @@ it.each(["fresh-attempt", "rewind-to-node-checkpoint"] as const)(
       kind: "workspace.checkpoint",
       operationKey: attemptCheckpointKey(attemptId),
     });
+
     await settle(checkpoint.id);
     await writeFile(file, "interrupted work\n");
     const hitlRequestId = randomUUID();
+
     await db.insert(nodeAttempts).values([
       {
         id: attemptId,
@@ -1841,12 +2151,14 @@ it.each(["fresh-attempt", "rewind-to-node-checkpoint"] as const)(
         { db },
       );
     const response = await respond();
+
     expect(response.status, await response.clone().text()).toBe(202);
     await vi.waitFor(
       async () => {
         const [restore] = (await listCommandsForRun(db, runId)).filter(
           (row) => row.kind === "workspace.restore",
         );
+
         expect(restore).toMatchObject({
           state: "succeeded",
           payload: { checkpointId: checkpoint.id },
@@ -1862,6 +2174,7 @@ it.each(["fresh-attempt", "rewind-to-node-checkpoint"] as const)(
       .select()
       .from(nodeAttempts)
       .where(eq(nodeAttempts.runId, runId));
+
     expect(attempts.filter((row) => row.nodeId === "validate")).toHaveLength(2);
     await writeFile(file, "later work");
     expect((await respond()).status).toBe(200);
@@ -1884,14 +2197,17 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
     settle,
     supervisor: owningHost,
   } = await prepareWorkspaceFixture();
+
   await db
     .update(runs)
     .set({ status: "NeedsInput", currentStepId: "review" })
     .where(eq(runs.id, runId));
   const workspace = await readWorkspace();
+
   if (!workspace.executionWorkspaceId)
     throw new Error("The preview fixture has no retained handle");
   const path = privateCheckoutPath(owningHost, workspace.executionWorkspaceId);
+
   await writeFile(join(path, "README.md"), "pre-attempt worktree state\n");
   const attemptId = randomUUID();
   const checkpoint = await reserveWorkspaceGitOperation(db, {
@@ -1900,6 +2216,7 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
     kind: "workspace.checkpoint",
     operationKey: attemptCheckpointKey(attemptId),
   });
+
   await settle(checkpoint.id);
   await db.insert(nodeAttempts).values({
     id: attemptId,
@@ -1913,6 +2230,7 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
   });
   startCanonicalProjectionWorker();
   const hitlRequestId = randomUUID();
+
   await db.insert(nodeAttempts).values({
     id: randomUUID(),
     runId,
@@ -1962,6 +2280,7 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
       params,
     );
     const data = await reply.json();
+
     expect(reply.status, JSON.stringify(data)).toBe(200);
 
     return {
@@ -1974,6 +2293,7 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
     join(owningHost.stateDir, "state.sqlite"),
     { readOnly: true },
   );
+
   try {
     expect(
       privateState
@@ -1993,13 +2313,16 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
     request("respond", { response, ...original }),
     params,
   );
+
   expect(rejected.status, JSON.stringify(await rejected.json())).toBe(409);
   const [pending] = await db
     .select()
     .from(hitlRequests)
     .where(eq(hitlRequests.id, hitlRequestId));
+
   expect(pending.response).toBeNull();
   const fresh = await fingerprints();
+
   expect(fresh.reviewSourceFingerprint).not.toBe(
     original.reviewSourceFingerprint,
   );
@@ -2010,20 +2333,24 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
     request("respond", { response, ...fresh }),
     params,
   );
+
   expect(accepted.status, JSON.stringify(await accepted.json())).toBe(200);
   const [stored] = await db
     .select()
     .from(hitlRequests)
     .where(eq(hitlRequests.id, hitlRequestId));
+
   expect(stored).toMatchObject({ response, respondedAt: expect.any(Date) });
   await vi.waitFor(
     async () => {
       const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+
       expect(run.status).toBe("Review");
       const attempts = await db
         .select()
         .from(nodeAttempts)
         .where(eq(nodeAttempts.runId, runId));
+
       expect(attempts).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -2041,44 +2368,95 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
   );
 }, 60_000);
 
-it.each(["target", "archive"] as const)("IT-RPC-12 IT-EDGE-RPC-08 refuses a competing %s change during retained sync preflight", async (race) => {
-  const { db, runId, readWorkspace } = await prepareWorkspaceFixture();
-  const { claimLifecycleOperation } = await import("@/lib/workbench-lifecycle/service");
-  await db.transaction(async (tx) => {
-    await tx.update(runs).set({ status: "Review", reviewEnteredAt: new Date() }).where(eq(runs.id, runId));
-    await tx.update(workspaces).set({ targetBranch: "main" }).where(eq(workspaces.runId, runId));
-    await releaseAssignmentForRun(tx, runId, "run_terminal");
-  });
-  const { syncRunTarget } = await import("@/lib/runs/sync-target");
-  const read = workspacePreparation.readAddressedWorkspacePublicationTarget;
-  const observation = vi.spyOn(workspacePreparation, "readAddressedWorkspacePublicationTarget")
-    .mockImplementationOnce(async (...args) => {
-      const observed = await read(...args);
-      if (race === "archive") {
-        await claimLifecycleOperation({ database: db, runId, workspaceId: (await readWorkspace()).id,
-          operation: "archive", expectedRunStatus: "Review", actorUserId: session.userId });
+it.each(["target", "archive"] as const)(
+  "IT-RPC-12 IT-EDGE-RPC-08 refuses a competing %s change during retained sync preflight",
+  async (race) => {
+    const { db, runId, readWorkspace } = await prepareWorkspaceFixture();
+    const { claimLifecycleOperation } =
+      await import("@/lib/workbench-lifecycle/service");
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(runs)
+        .set({ status: "Review", reviewEnteredAt: new Date() })
+        .where(eq(runs.id, runId));
+      await tx
+        .update(workspaces)
+        .set({ targetBranch: "main" })
+        .where(eq(workspaces.runId, runId));
+      await releaseAssignmentForRun(tx, runId, "run_terminal");
+    });
+    const { syncRunTarget } = await import("@/lib/runs/sync-target");
+    const read = workspacePreparation.readAddressedWorkspacePublicationTarget;
+    const observation = vi
+      .spyOn(workspacePreparation, "readAddressedWorkspacePublicationTarget")
+      .mockImplementationOnce(async (...args) => {
+        const observed = await read(...args);
+
+        if (race === "archive") {
+          await claimLifecycleOperation({
+            database: db,
+            runId,
+            workspaceId: (await readWorkspace()).id,
+            operation: "archive",
+            expectedRunStatus: "Review",
+            actorUserId: session.userId,
+          });
+
+          return observed;
+        }
+        await db.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL lock_timeout = '500ms'`);
+          await tx
+            .select({ id: runs.id })
+            .from(runs)
+            .where(eq(runs.id, runId))
+            .for("update");
+          await tx
+            .update(workspaces)
+            .set({ targetBranch: "changed-after-preflight" })
+            .where(eq(workspaces.runId, runId));
+        });
+
         return observed;
-      }
-      await db.transaction(async (tx) => {
-        await tx.execute(sql`SET LOCAL lock_timeout = '500ms'`);
-        await tx.select({ id: runs.id }).from(runs).where(eq(runs.id, runId)).for("update");
-        await tx.update(workspaces).set({ targetBranch: "changed-after-preflight" }).where(eq(workspaces.runId, runId));
       });
-      return observed;
-    });
-  try {
-    await expect(syncRunTarget({ db, runId, actor: { type: "user", id: session.userId }, push: false,
-      strategy: "merge", agent: false })).rejects.toMatchObject({
-      code: "CONFLICT", ...(race === "target" ? { details: { reason: "review_source_changed" } } : {}),
-    });
-    if (race === "archive") expect((await readWorkspace()).lifecycleOperationName).toBe("archive");
-    expect(observation).toHaveBeenCalledOnce();
-    expect(await db.select().from(runSyncAttempts).where(eq(runSyncAttempts.runId, runId))).toHaveLength(0);
-    expect((await listCommandsForRun(db, runId)).some(({ kind }) => kind === "workspace.sync")).toBe(false);
-  } finally {
-    observation.mockRestore();
-  }
-}, 60_000);
+
+    try {
+      await expect(
+        syncRunTarget({
+          db,
+          runId,
+          actor: { type: "user", id: session.userId },
+          push: false,
+          strategy: "merge",
+          agent: false,
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        ...(race === "target"
+          ? { details: { reason: "review_source_changed" } }
+          : {}),
+      });
+      if (race === "archive")
+        expect((await readWorkspace()).lifecycleOperationName).toBe("archive");
+      expect(observation).toHaveBeenCalledOnce();
+      expect(
+        await db
+          .select()
+          .from(runSyncAttempts)
+          .where(eq(runSyncAttempts.runId, runId)),
+      ).toHaveLength(0);
+      expect(
+        (await listCommandsForRun(db, runId)).some(
+          ({ kind }) => kind === "workspace.sync",
+        ),
+      ).toBe(false);
+    } finally {
+      observation.mockRestore();
+    }
+  },
+  60_000,
+);
 
 it("C-10 updates a retained worktree through the normal sync route and settles its original claim", async () => {
   const {
@@ -2090,15 +2468,19 @@ it("C-10 updates a retained worktree through the normal sync route and settles i
     readWorkspace,
   } = await prepareWorkspaceFixture();
   const { executionWorkspaceId: handle } = await readWorkspace();
+
   if (!handle) throw new Error("The sync fixture has no checkout");
   const checkout = privateCheckoutPath(owningHost, handle);
+
   await writeFile(join(checkout, "retained.txt"), "local commit\n");
   await git(checkout, "add", "--", "retained.txt");
   await git(checkout, "commit", "-m", "retained work");
   const local = await git(checkout, "rev-parse", "HEAD");
   const publicBranch = "test-shared-sync-branch";
+
   await git(checkout, "push", "origin", `HEAD:refs/heads/${publicBranch}`);
   const upstream = join(dirname(repository), "upstream");
+
   await git(repository, "config", "receive.denyCurrentBranch", "updateInstead");
   await git(dirname(repository), "clone", repository, upstream);
   await writeFile(join(upstream, "upstream.txt"), "approved upstream commit\n");
@@ -2106,11 +2488,17 @@ it("C-10 updates a retained worktree through the normal sync route and settles i
   await git(upstream, "commit", "-m", "advance the approved target");
   await git(upstream, "push", "origin", "HEAD:refs/heads/main");
   const target = await git(upstream, "rev-parse", "HEAD");
+
   expect(target).not.toBe(base);
   await db.transaction(async (tx) => {
-    await tx.update(workspaces).set({
-      publishedBranch: publicBranch, publishedRemote: "origin", publishedAt: new Date(),
-    }).where(eq(workspaces.runId, runId));
+    await tx
+      .update(workspaces)
+      .set({
+        publishedBranch: publicBranch,
+        publishedRemote: "origin",
+        publishedAt: new Date(),
+      })
+      .where(eq(workspaces.runId, runId));
     await tx
       .update(runs)
       .set({ status: "Review", reviewEnteredAt: new Date() })
@@ -2124,6 +2512,7 @@ it("C-10 updates a retained worktree through the normal sync route and settles i
     new Request(`http://localhost/api/runs/${runId}/git-state`),
     { params: Promise.resolve({ runId }) },
   );
+
   expect(actionState.status).toBe(200);
   expect(await actionState.json()).toMatchObject({
     actions: expect.arrayContaining([
@@ -2142,14 +2531,18 @@ it("C-10 updates a retained worktree through the normal sync route and settles i
     );
   const response = await send("merge", undefined, true);
   const result = await response.json();
+
   expect(response.status, JSON.stringify(result)).toBe(200);
   expect(result).toMatchObject({ outcome: "synced", behind: 1, pushed: true });
   const observed = await git(checkout, "rev-parse", "HEAD");
+
   expect(await git(checkout, "rev-list", "--parents", "-n", "1", "HEAD")).toBe(
     `${observed} ${local} ${target}`,
   );
   expect(await git(repository, "rev-parse", "main")).toBe(target);
-  expect(await git(repository, "rev-parse", `refs/heads/${publicBranch}`)).toBe(observed);
+  expect(await git(repository, "rev-parse", `refs/heads/${publicBranch}`)).toBe(
+    observed,
+  );
   expect(await readWorkspace()).toMatchObject({
     worktreePath: null,
     lifecycleOperationState: "none",
@@ -2159,6 +2552,7 @@ it("C-10 updates a retained worktree through the normal sync route and settles i
     .select()
     .from(runSyncAttempts)
     .where(eq(runSyncAttempts.id, result.attemptId));
+
   expect(attempt).toMatchObject({
     phase: "succeeded",
     mode: "mechanical",
@@ -2179,300 +2573,628 @@ it("C-10 updates a retained worktree through the normal sync route and settles i
   const refusal = await send("rebase", false);
   const refusedBody = await refusal.json();
   const conflictCommand = (await listCommandsForRun(db, runId)).find(
-    ({ kind, payload }) => kind === "workspace.sync" && payload.strategy === "rebase",
+    ({ kind, payload }) =>
+      kind === "workspace.sync" && payload.strategy === "rebase",
   );
+
   expect(conflictCommand?.payload).toMatchObject({ onConflict: "report" });
-  expect(refusal.status, JSON.stringify({ result: refusedBody, lastError: conflictCommand?.lastError })).toBe(200);
+  expect(
+    refusal.status,
+    JSON.stringify({
+      result: refusedBody,
+      lastError: conflictCommand?.lastError,
+    }),
+  ).toBe(200);
   expect(refusedBody).toMatchObject({
     outcome: "conflict",
     behind: 1,
     pushed: false,
     conflictedFiles: ["retained.txt"],
   });
-  const [aborted] = await db.select().from(runSyncAttempts).where(eq(runSyncAttempts.id, refusedBody.attemptId));
-  expect(aborted).toMatchObject({ phase: "aborted", conflictedFiles: ["retained.txt"] });
+  const [aborted] = await db
+    .select()
+    .from(runSyncAttempts)
+    .where(eq(runSyncAttempts.id, refusedBody.attemptId));
+
+  expect(aborted).toMatchObject({
+    phase: "aborted",
+    conflictedFiles: ["retained.txt"],
+  });
   expect(await git(checkout, "rev-parse", "HEAD")).toBe(observed);
   expect(await git(checkout, "status", "--porcelain")).toBe("");
   expect(await git(checkout, "show", "HEAD:retained.txt")).toBe("local commit");
-  expect(await git(repository, "rev-parse", `refs/heads/${publicBranch}`)).toBe(observed);
+  expect(await git(repository, "rev-parse", `refs/heads/${publicBranch}`)).toBe(
+    observed,
+  );
   expect(await readWorkspace()).toMatchObject({
     lifecycleOperationState: "none",
     lifecycleOperationAttemptId: null,
   });
 }, 60_000);
 
-it.each(["route", "recover before prompt", "invalid resolution", "auto-finalize"] as const)(
+it.each([
+  "route",
+  "recover before prompt",
+  "invalid resolution",
+  "auto-finalize",
+] as const)(
   "C-10 %s resolves a retained merge through one owned ACP turn and publishes the verified result",
   async (entrypoint) => {
-  const { db, host, runId, repository, readWorkspace, supervisor: owningHost } =
-    await prepareWorkspaceFixture({
+    const {
+      db,
+      host,
+      runId,
+      repository,
+      readWorkspace,
+      supervisor: owningHost,
+    } = await prepareWorkspaceFixture({
       fixture: "mock-acp-resolve-retained-merge.mjs",
-      upgradeRetainedSync: entrypoint === "recover before prompt" ? true : undefined,
-      fixtureArgs: entrypoint === "invalid resolution" ? ["--leave-staged"]
-        : entrypoint === "auto-finalize" ? ["--rebase"] : undefined,
+      upgradeRetainedSync:
+        entrypoint === "recover before prompt" ? true : undefined,
+      fixtureArgs:
+        entrypoint === "invalid resolution"
+          ? ["--leave-staged"]
+          : entrypoint === "auto-finalize"
+            ? ["--rebase"]
+            : undefined,
     });
-  const initial = await readWorkspace();
-  if (!initial.executionWorkspaceId || !initial.projectId)
-    throw new Error("The resolver fixture has no project checkout");
-  const projectId = initial.projectId;
-  const checkout = privateCheckoutPath(owningHost, initial.executionWorkspaceId);
-  await writeFile(join(checkout, "README.md"), "local change\n");
-  await git(checkout, "add", "--", "README.md");
-  await git(checkout, "commit", "-m", "retained work");
-  const local = await git(checkout, "rev-parse", "HEAD");
-  const publicBranch = "resolver-review";
-  await git(repository, "config", "receive.denyCurrentBranch", "updateInstead");
-  await git(checkout, "push", "origin", `HEAD:refs/heads/${publicBranch}`);
-  await writeFile(join(repository, "README.md"), "upstream change\n");
-  await git(repository, "add", "--", "README.md");
-  await git(repository, "commit", "-m", "advance canonical target");
-  const target = await git(repository, "rev-parse", "HEAD");
+    const initial = await readWorkspace();
 
-  const runnerId = "retained-merge-fixture";
-  await db.insert(platformAcpRunners).values(testPlatformRunnerRow(runnerId, "codex"));
-  await db.transaction(async (tx) => {
-    await tx.update(workspaces).set({ publishedBranch: publicBranch, publishedRemote: "origin", publishedAt: new Date() })
-      .where(eq(workspaces.runId, runId));
-    await tx.update(projects).set({ syncRunnerId: runnerId }).where(eq(projects.id, projectId));
-    await tx.update(runs).set({ status: "Review", reviewEnteredAt: new Date() })
-      .where(eq(runs.id, runId));
-    await releaseAssignmentForRun(tx, runId, "run_terminal");
-  });
-  startCanonicalProjectionWorker();
+    if (!initial.executionWorkspaceId || !initial.projectId)
+      throw new Error("The resolver fixture has no project checkout");
+    const projectId = initial.projectId;
+    const checkout = privateCheckoutPath(
+      owningHost,
+      initial.executionWorkspaceId,
+    );
 
-  let attemptId: string;
-  if (entrypoint === "auto-finalize") {
-    const { POST } = await import("@/app/api/runs/[runId]/promote/route");
-    const { readAddressedReviewSource } = await import("@/lib/runs/review-source");
-    const { fingerprint } = await readAddressedReviewSource({ db, workspace: await readWorkspace(), signal: AbortSignal.timeout(15_000) });
-    const response = await POST(
-      new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          deliveryPolicyOverride: { strategy: "ai_rebase_merge", push: "on_success" },
-          autoFinalize: true, reviewedTargetCommit: target,
-          reviewedSource: { head: local, fingerprint },
+    await writeFile(join(checkout, "README.md"), "local change\n");
+    await git(checkout, "add", "--", "README.md");
+    await git(checkout, "commit", "-m", "retained work");
+    const local = await git(checkout, "rev-parse", "HEAD");
+    const publicBranch = "resolver-review";
+
+    await git(
+      repository,
+      "config",
+      "receive.denyCurrentBranch",
+      "updateInstead",
+    );
+    await git(checkout, "push", "origin", `HEAD:refs/heads/${publicBranch}`);
+    await writeFile(join(repository, "README.md"), "upstream change\n");
+    await git(repository, "add", "--", "README.md");
+    await git(repository, "commit", "-m", "advance canonical target");
+    const target = await git(repository, "rev-parse", "HEAD");
+
+    const runnerId = "retained-merge-fixture";
+
+    await db
+      .insert(platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "codex"));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(workspaces)
+        .set({
+          publishedBranch: publicBranch,
+          publishedRemote: "origin",
+          publishedAt: new Date(),
+        })
+        .where(eq(workspaces.runId, runId));
+      await tx
+        .update(projects)
+        .set({ syncRunnerId: runnerId })
+        .where(eq(projects.id, projectId));
+      await tx
+        .update(runs)
+        .set({ status: "Review", reviewEnteredAt: new Date() })
+        .where(eq(runs.id, runId));
+      await releaseAssignmentForRun(tx, runId, "run_terminal");
+    });
+    startCanonicalProjectionWorker();
+
+    let attemptId: string;
+
+    if (entrypoint === "auto-finalize") {
+      const { POST } = await import("@/app/api/runs/[runId]/promote/route");
+      const { readAddressedReviewSource } =
+        await import("@/lib/runs/review-source");
+      const { fingerprint } = await readAddressedReviewSource({
+        db,
+        workspace: await readWorkspace(),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const response = await POST(
+        new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            deliveryPolicyOverride: {
+              strategy: "ai_rebase_merge",
+              push: "on_success",
+            },
+            autoFinalize: true,
+            reviewedTargetCommit: target,
+            reviewedSource: { head: local, fingerprint },
+          }),
         }),
-      }),
-      { params: Promise.resolve({ runId }) },
-    );
-    const body = await response.json();
-    expect(response.status, JSON.stringify(body)).toBe(200);
-    expect(body).toMatchObject({ mode: "ai_rebase_merge", resolverLaunched: true });
-    const [attempt] = await db.select().from(runSyncAttempts).where(eq(runSyncAttempts.runId, runId));
-    attemptId = attempt.id;
-  } else if (entrypoint !== "recover before prompt") {
-    const { POST } = await import("@/app/api/runs/[runId]/sync/route");
-    const response = await POST(
-      new NextRequest(`http://localhost/api/runs/${runId}/sync`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ strategy: "merge", agent: true, runnerId }),
-      }),
-      { params: Promise.resolve({ runId }) },
-    );
-    const body = await response.json();
-    expect(response.status, JSON.stringify(body)).toBe(202);
-    expect(body).toMatchObject({ outcome: "agent_launched", conflictedFiles: ["README.md"] });
-    attemptId = body.attemptId as string;
-  } else {
-    const { syncRunTarget } = await import("@/lib/runs/sync-target");
-    const { recoverAddressedSyncResolvers } = await import("@/lib/runs/sync-addressed-resolver");
-    const hosts = createExecutionHosts({ db });
-    const before = await syncRunTarget({
-      db, runId, runnerId, strategy: "merge", actor: { type: "user", id: session.userId },
-      executionHosts: hosts, schedule: () => { /* Inject driver loss after admission. */ },
-    });
-    attemptId = before.attemptId;
-    expect(before.outcome).toBe("agent_launched");
-    expect((await listCommandsForRun(db, runId)).filter(({ kind }) => kind === "session.prompt"))
-      .toHaveLength(0);
-    await expect(db.update(workspaces).set({
-      lifecycleOperationState: "none", lifecycleOperationName: null,
-      lifecycleOperationAttemptId: null, lifecycleOperationExpectedRunStatus: null,
-      lifecycleOperationClaimedAt: null, lifecycleOperationLeaseExpiresAt: null,
-    }).where(eq(workspaces.runId, runId))).rejects.toMatchObject({
-      cause: expect.objectContaining({ constraint: "unsettled_workspace_sync" }),
-    });
-    expect(await recoverAddressedSyncResolvers(db, hosts, runId)).toBe(1);
-  }
+        { params: Promise.resolve({ runId }) },
+      );
+      const body = await response.json();
 
-  await expect.poll(async () => {
-    const [attempt] = await db.select().from(runSyncAttempts)
-      .where(eq(runSyncAttempts.id, attemptId));
-    return attempt;
-  }, { timeout: 25_000 }).toMatchObject(entrypoint === "invalid resolution"
-    ? { phase: "aborted", mode: "agent", pushed: false, errorCode: "CONFLICT" }
-    : { phase: "succeeded", mode: "agent", pushed: entrypoint !== "auto-finalize" });
+      expect(response.status, JSON.stringify(body)).toBe(200);
+      expect(body).toMatchObject({
+        mode: "ai_rebase_merge",
+        resolverLaunched: true,
+      });
+      const [attempt] = await db
+        .select()
+        .from(runSyncAttempts)
+        .where(eq(runSyncAttempts.runId, runId));
 
-  const head = await git(checkout, "rev-parse", "HEAD");
-  if (entrypoint === "invalid resolution") {
-    expect(head).toBe(local);
-    expect(await git(checkout, "show", "HEAD:README.md")).toBe("local change");
-  } else if (entrypoint === "auto-finalize") {
-    expect(await git(checkout, "rev-parse", "HEAD^")).toBe(target);
-    expect(await git(checkout, "show", "HEAD:README.md")).toBe("both changes retained");
-    await expect.poll(async () => {
-      const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-      return run.status;
-    }, { timeout: 20_000 }).toBe("Done");
-    expect(await git(repository, "show", "main:README.md")).toBe("both changes retained");
-  } else {
-    expect(await git(checkout, "rev-list", "--parents", "-n", "1", "HEAD"))
-      .toBe(`${head} ${local} ${target}`);
-    expect(await git(checkout, "show", "HEAD:README.md")).toBe("both changes retained");
-  }
-  expect(await git(repository, "rev-parse", `refs/heads/${publicBranch}`)).toBe(entrypoint === "auto-finalize" ? local : head);
-  expect(await git(checkout, "status", "--porcelain")).toBe("");
-  expect(await readWorkspace()).toMatchObject({
-    lifecycleOperationState: "none",
-    executionHostId: host.id,
-    executionWorkspaceId: initial.executionWorkspaceId,
-  });
-  const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-  expect(run.status).toBe(entrypoint === "auto-finalize" ? "Done" : "Review");
-  const commands = await listCommandsForRun(db, runId);
-  expect(commands.filter(({ kind }) => kind === "session.prompt")).toEqual([
-    expect.objectContaining({ executionHostId: host.id, state: "succeeded" }),
-  ]);
-}, 60_000);
+      attemptId = attempt.id;
+    } else if (entrypoint !== "recover before prompt") {
+      const { POST } = await import("@/app/api/runs/[runId]/sync/route");
+      const response = await POST(
+        new NextRequest(`http://localhost/api/runs/${runId}/sync`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ strategy: "merge", agent: true, runnerId }),
+        }),
+        { params: Promise.resolve({ runId }) },
+      );
+      const body = await response.json();
+
+      expect(response.status, JSON.stringify(body)).toBe(202);
+      expect(body).toMatchObject({
+        outcome: "agent_launched",
+        conflictedFiles: ["README.md"],
+      });
+      attemptId = body.attemptId as string;
+    } else {
+      const { syncRunTarget } = await import("@/lib/runs/sync-target");
+      const { recoverAddressedSyncResolvers } =
+        await import("@/lib/runs/sync-addressed-resolver");
+      const hosts = createExecutionHosts({ db });
+      const before = await syncRunTarget({
+        db,
+        runId,
+        runnerId,
+        strategy: "merge",
+        actor: { type: "user", id: session.userId },
+        executionHosts: hosts,
+        schedule: () => {
+          /* Inject driver loss after admission. */
+        },
+      });
+
+      attemptId = before.attemptId;
+      expect(before.outcome).toBe("agent_launched");
+      expect(
+        (await listCommandsForRun(db, runId)).filter(
+          ({ kind }) => kind === "session.prompt",
+        ),
+      ).toHaveLength(0);
+      await expect(
+        db
+          .update(workspaces)
+          .set({
+            lifecycleOperationState: "none",
+            lifecycleOperationName: null,
+            lifecycleOperationAttemptId: null,
+            lifecycleOperationExpectedRunStatus: null,
+            lifecycleOperationClaimedAt: null,
+            lifecycleOperationLeaseExpiresAt: null,
+          })
+          .where(eq(workspaces.runId, runId)),
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({
+          constraint: "unsettled_workspace_sync",
+        }),
+      });
+      expect(await recoverAddressedSyncResolvers(db, hosts, runId)).toBe(1);
+    }
+
+    await expect
+      .poll(
+        async () => {
+          const [attempt] = await db
+            .select()
+            .from(runSyncAttempts)
+            .where(eq(runSyncAttempts.id, attemptId));
+
+          return attempt;
+        },
+        { timeout: 25_000 },
+      )
+      .toMatchObject(
+        entrypoint === "invalid resolution"
+          ? {
+              phase: "aborted",
+              mode: "agent",
+              pushed: false,
+              errorCode: "CONFLICT",
+            }
+          : {
+              phase: "succeeded",
+              mode: "agent",
+              pushed: entrypoint !== "auto-finalize",
+            },
+      );
+
+    const head = await git(checkout, "rev-parse", "HEAD");
+
+    if (entrypoint === "invalid resolution") {
+      expect(head).toBe(local);
+      expect(await git(checkout, "show", "HEAD:README.md")).toBe(
+        "local change",
+      );
+    } else if (entrypoint === "auto-finalize") {
+      expect(await git(checkout, "rev-parse", "HEAD^")).toBe(target);
+      expect(await git(checkout, "show", "HEAD:README.md")).toBe(
+        "both changes retained",
+      );
+      await expect
+        .poll(
+          async () => {
+            const [run] = await db
+              .select()
+              .from(runs)
+              .where(eq(runs.id, runId));
+
+            return run.status;
+          },
+          { timeout: 20_000 },
+        )
+        .toBe("Done");
+      expect(await git(repository, "show", "main:README.md")).toBe(
+        "both changes retained",
+      );
+    } else {
+      expect(
+        await git(checkout, "rev-list", "--parents", "-n", "1", "HEAD"),
+      ).toBe(`${head} ${local} ${target}`);
+      expect(await git(checkout, "show", "HEAD:README.md")).toBe(
+        "both changes retained",
+      );
+    }
+    expect(
+      await git(repository, "rev-parse", `refs/heads/${publicBranch}`),
+    ).toBe(entrypoint === "auto-finalize" ? local : head);
+    expect(await git(checkout, "status", "--porcelain")).toBe("");
+    expect(await readWorkspace()).toMatchObject({
+      lifecycleOperationState: "none",
+      executionHostId: host.id,
+      executionWorkspaceId: initial.executionWorkspaceId,
+    });
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+
+    expect(run.status).toBe(entrypoint === "auto-finalize" ? "Done" : "Review");
+    const commands = await listCommandsForRun(db, runId);
+
+    expect(commands.filter(({ kind }) => kind === "session.prompt")).toEqual([
+      expect.objectContaining({ executionHostId: host.id, state: "succeeded" }),
+    ]);
+  },
+  60_000,
+);
 
 it.each(["current", "diverged publication"] as const)(
   "C-10 resumes the original Flow wait only for current authority (%s)",
   async (publication) => {
-  const { db, host, initial, runId, repository, readWorkspace, supervisor: owner } =
-    await prepareWorkspaceFixture({ fixture: "mock-acp-resolve-retained-merge.mjs" });
-  const workspace = await readWorkspace();
-  const { projectId, executionWorkspaceId: handle } = workspace;
-  if (!projectId || !handle) throw new Error("The Flow conflict fixture has no checkout");
-  const checkout = privateCheckoutPath(owner, handle);
-  await writeFile(join(checkout, "README.md"), "Flow change\n");
-  await git(checkout, "add", "--", "README.md");
-  await git(checkout, "commit", "-m", "Flow result");
-  const source = await git(checkout, "rev-parse", "HEAD");
-  const branch = "flow-conflict";
-  await git(checkout, "push", "origin", `HEAD:refs/heads/${branch}`);
-  await writeFile(join(repository, "README.md"), "upstream change\n");
-  await git(repository, "add", "--", "README.md");
-  await git(repository, "commit", "-m", "advance protected base");
-  const target = await git(repository, "rev-parse", "HEAD");
+    const {
+      db,
+      host,
+      initial,
+      runId,
+      repository,
+      readWorkspace,
+      supervisor: owner,
+    } = await prepareWorkspaceFixture({
+      fixture: "mock-acp-resolve-retained-merge.mjs",
+    });
+    const workspace = await readWorkspace();
+    const { projectId, executionWorkspaceId: handle } = workspace;
 
-  const id = randomUUID();
-  const waitId = randomUUID();
-  const attemptId = randomUUID();
-  const factId = randomUUID();
-  const prUrl = localPullRequestUrl;
-  const now = new Date();
-  const deadline = new Date(now.getTime() + 120_000);
-  const bounds = {
-    enabled: true as const, riskMax: "low" as const, confidenceMin: 0.9,
-    changedFilesMax: 10, changedLinesMax: 300, approvedCiSources: ["github-actions"],
-  };
-  const runnerId = "addressed-flow-resolver";
-  await db.insert(platformAcpRunners).values(testPlatformRunnerRow(runnerId, "codex"));
-  await db.transaction(async (tx) => {
-    const [run] = await tx.select().from(runs).where(eq(runs.id, runId));
-    if (!run.flowRevisionId) throw new Error("The conflict fixture requires a frozen Flow");
-    await tx.update(projects).set({
-      syncRunnerId: runnerId, autonomousCompletion: bounds, autonomousCompletionRevision: 1,
-    }).where(eq(projects.id, projectId));
-    await tx.insert(platformRuntimeSettings).values({
-      id: "singleton", defaultRunnerId: runnerId,
-      autonomousCompletionEnabled: true, autonomousCompletionRevision: 1,
-    }).onConflictDoUpdate({
-      target: platformRuntimeSettings.id,
-      set: { autonomousCompletionEnabled: true, autonomousCompletionRevision: 1 },
-    });
-    await tx.update(runs).set({
-      status: "Review", currentStepId: "validate",
-      deliveryPolicySnapshot: { strategy: "pull_request", push: "never", trigger: "manual", targetBranch: "main" },
-      executionPolicy: { preset: "supervised", overrides: { autonomousCompletion: "evidence_gated" } },
-      autonomousCompletionGrant: {
-        flowRevisionId: run.flowRevisionId, projectRevision: 1, platformRevision: 1, bounds,
-        declaration: { ci: "ci", gates: [{ node: "validate", gate: "tests" }], review: { node: "validate", gate: "review" } },
-      },
-    }).where(eq(runs.id, runId));
-    await tx.update(workspaces).set({
-      publishedBranch: branch, publishedRemote: "origin", publishedAt: now,
-      targetBranch: "main", prState: "open", prNumber: 1, prUrl,
-    }).where(eq(workspaces.id, workspace.id));
-    await tx.insert(nodeAttempts).values({
-      id: attemptId, runId, nodeId: "review", nodeType: "wait", status: "Succeeded",
-      finishContinuation: {
-        version: 1, targetNodeId: "validate", injectedVars: {}, sessionPolicy: null, autoRetry: true,
-        prConflict: { waitId, publicationId: id, assignmentId: initial.id, expiresAt: deadline.toISOString() },
-      },
-    });
-    await tx.insert(runPublications).values({
-      id, projectId, runId, nodeAttemptId: attemptId, workspaceId: workspace.id, operationKey: "publish",
-      flowRevision: run.flowRevision, assignmentId: initial.id, phase: "observed",
-      prMode: "ready", prNumber: 1, prUrl, remoteName: "origin", repoIdentity: "fixture/repository",
-      headRef: `refs/heads/${branch}`, baseRef: "refs/heads/main", sourceHead: source, observedHead: source, observedAt: now,
-    });
-    await tx.insert(runWaits).values({
-      id: waitId, projectId, runId, flowRevision: run.flowRevision, ownerKind: "flow",
-      occurrenceKey: "fixture:conflict", nodeAttemptId: attemptId, conditionKind: "pr",
-      condition: { schemaVersion: 1, kind: "pr", outcomes: ["conflict"], parameters: {} },
-      publicationId: id, bindingHeadSha: source, state: "resolved", version: 1,
-      openedAt: now, nextDueAt: deadline, deadlineAt: deadline, absoluteCapAt: deadline,
-      result: { schemaVersion: 1, outcome: "conflict", source: "provider", sourceId: factId, resolvedAt: now.toISOString() },
-      resultDigest: "a".repeat(64), resolvedAt: now, queuedAt: now,
-      resumeState: "applied", resumeAssignmentId: initial.id,
-    });
-    await tx.insert(runPublicationObservations).values({
-      id: factId, publicationId: id, projectId, runId, kind: "pr",
-      sourceRevision: "provider:conflict", headSha: source, observedAt: now,
-      fact: { schemaVersion: 1, waitId, baseRef: "refs/heads/main" },
-    });
-    await releaseAssignmentForRun(tx, runId, "waiting_condition");
-  });
+    if (!projectId || !handle)
+      throw new Error("The Flow conflict fixture has no checkout");
+    const checkout = privateCheckoutPath(owner, handle);
 
-  startCanonicalProjectionWorker();
-  const { authorizeFlowConflictHandoff, runFlowPrConflictSweep } =
-    await import("@/lib/runs/flow-pr-conflict");
-  expect(await authorizeFlowConflictHandoff(db, runId, waitId, now)).toBeTruthy();
-  const sweep = () => runFlowPrConflictSweep({ db });
-  if (publication === "diverged publication") {
-    await git(repository, "update-ref", `refs/heads/${branch}`, target, source);
+    await writeFile(join(checkout, "README.md"), "Flow change\n");
+    await git(checkout, "add", "--", "README.md");
+    await git(checkout, "commit", "-m", "Flow result");
+    const source = await git(checkout, "rev-parse", "HEAD");
+    const branch = "flow-conflict";
+
+    await git(checkout, "push", "origin", `HEAD:refs/heads/${branch}`);
+    await writeFile(join(repository, "README.md"), "upstream change\n");
+    await git(repository, "add", "--", "README.md");
+    await git(repository, "commit", "-m", "advance protected base");
+    const target = await git(repository, "rev-parse", "HEAD");
+
+    const id = randomUUID();
+    const waitId = randomUUID();
+    const attemptId = randomUUID();
+    const factId = randomUUID();
+    const prUrl = localPullRequestUrl;
+    const now = new Date();
+    const deadline = new Date(now.getTime() + 120_000);
+    const bounds = {
+      enabled: true as const,
+      riskMax: "low" as const,
+      confidenceMin: 0.9,
+      changedFilesMax: 10,
+      changedLinesMax: 300,
+      approvedCiSources: ["github-actions"],
+    };
+    const runnerId = "addressed-flow-resolver";
+
+    await db
+      .insert(platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "codex"));
+    await db.transaction(async (tx) => {
+      const [run] = await tx.select().from(runs).where(eq(runs.id, runId));
+
+      if (!run.flowRevisionId)
+        throw new Error("The conflict fixture requires a frozen Flow");
+      await tx
+        .update(projects)
+        .set({
+          syncRunnerId: runnerId,
+          autonomousCompletion: bounds,
+          autonomousCompletionRevision: 1,
+        })
+        .where(eq(projects.id, projectId));
+      await tx
+        .insert(platformRuntimeSettings)
+        .values({
+          id: "singleton",
+          defaultRunnerId: runnerId,
+          autonomousCompletionEnabled: true,
+          autonomousCompletionRevision: 1,
+        })
+        .onConflictDoUpdate({
+          target: platformRuntimeSettings.id,
+          set: {
+            autonomousCompletionEnabled: true,
+            autonomousCompletionRevision: 1,
+          },
+        });
+      await tx
+        .update(runs)
+        .set({
+          status: "Review",
+          currentStepId: "validate",
+          deliveryPolicySnapshot: {
+            strategy: "pull_request",
+            push: "never",
+            trigger: "manual",
+            targetBranch: "main",
+          },
+          executionPolicy: {
+            preset: "supervised",
+            overrides: { autonomousCompletion: "evidence_gated" },
+          },
+          autonomousCompletionGrant: {
+            flowRevisionId: run.flowRevisionId,
+            projectRevision: 1,
+            platformRevision: 1,
+            bounds,
+            declaration: {
+              ci: "ci",
+              gates: [{ node: "validate", gate: "tests" }],
+              review: { node: "validate", gate: "review" },
+            },
+          },
+        })
+        .where(eq(runs.id, runId));
+      await tx
+        .update(workspaces)
+        .set({
+          publishedBranch: branch,
+          publishedRemote: "origin",
+          publishedAt: now,
+          targetBranch: "main",
+          prState: "open",
+          prNumber: 1,
+          prUrl,
+        })
+        .where(eq(workspaces.id, workspace.id));
+      await tx.insert(nodeAttempts).values({
+        id: attemptId,
+        runId,
+        nodeId: "review",
+        nodeType: "wait",
+        status: "Succeeded",
+        finishContinuation: {
+          version: 1,
+          targetNodeId: "validate",
+          injectedVars: {},
+          sessionPolicy: null,
+          autoRetry: true,
+          prConflict: {
+            waitId,
+            publicationId: id,
+            assignmentId: initial.id,
+            expiresAt: deadline.toISOString(),
+          },
+        },
+      });
+      await tx.insert(runPublications).values({
+        id,
+        projectId,
+        runId,
+        nodeAttemptId: attemptId,
+        workspaceId: workspace.id,
+        operationKey: "publish",
+        flowRevision: run.flowRevision,
+        assignmentId: initial.id,
+        phase: "observed",
+        prMode: "ready",
+        prNumber: 1,
+        prUrl,
+        remoteName: "origin",
+        repoIdentity: "fixture/repository",
+        headRef: `refs/heads/${branch}`,
+        baseRef: "refs/heads/main",
+        sourceHead: source,
+        observedHead: source,
+        observedAt: now,
+      });
+      await tx.insert(runWaits).values({
+        id: waitId,
+        projectId,
+        runId,
+        flowRevision: run.flowRevision,
+        ownerKind: "flow",
+        occurrenceKey: "fixture:conflict",
+        nodeAttemptId: attemptId,
+        conditionKind: "pr",
+        condition: {
+          schemaVersion: 1,
+          kind: "pr",
+          outcomes: ["conflict"],
+          parameters: {},
+        },
+        publicationId: id,
+        bindingHeadSha: source,
+        state: "resolved",
+        version: 1,
+        openedAt: now,
+        nextDueAt: deadline,
+        deadlineAt: deadline,
+        absoluteCapAt: deadline,
+        result: {
+          schemaVersion: 1,
+          outcome: "conflict",
+          source: "provider",
+          sourceId: factId,
+          resolvedAt: now.toISOString(),
+        },
+        resultDigest: "a".repeat(64),
+        resolvedAt: now,
+        queuedAt: now,
+        resumeState: "applied",
+        resumeAssignmentId: initial.id,
+      });
+      await tx.insert(runPublicationObservations).values({
+        id: factId,
+        publicationId: id,
+        projectId,
+        runId,
+        kind: "pr",
+        sourceRevision: "provider:conflict",
+        headSha: source,
+        observedAt: now,
+        fact: { schemaVersion: 1, waitId, baseRef: "refs/heads/main" },
+      });
+      await releaseAssignmentForRun(tx, runId, "waiting_condition");
+    });
+
+    startCanonicalProjectionWorker();
+    const { authorizeFlowConflictHandoff, runFlowPrConflictSweep } =
+      await import("@/lib/runs/flow-pr-conflict");
+
+    expect(
+      await authorizeFlowConflictHandoff(db, runId, waitId, now),
+    ).toBeTruthy();
+    const sweep = () => runFlowPrConflictSweep({ db });
+
+    if (publication === "diverged publication") {
+      await git(
+        repository,
+        "update-ref",
+        `refs/heads/${branch}`,
+        target,
+        source,
+      );
+      await sweep();
+      expect(await git(checkout, "rev-parse", "HEAD")).toBe(source);
+      expect(await git(repository, "rev-parse", `refs/heads/${branch}`)).toBe(
+        target,
+      );
+      expect(
+        await db
+          .select()
+          .from(runSyncAttempts)
+          .where(eq(runSyncAttempts.runId, runId)),
+      ).toHaveLength(0);
+      const [held] = await db.select().from(runs).where(eq(runs.id, runId));
+
+      expect(held).toMatchObject({ status: "Review", currentStepId: null });
+
+      return;
+    }
+    await Promise.all([sweep(), sweep()]);
+    const readSync = () =>
+      db.select().from(runSyncAttempts).where(eq(runSyncAttempts.runId, runId));
+
+    expect(await readSync()).toHaveLength(1);
+    await expect.poll(readSync, { timeout: 20_000 }).toMatchObject([
+      {
+        phase: "succeeded",
+        actorType: "system",
+        mode: "agent",
+        pushed: false,
+      },
+    ]);
     await sweep();
-    expect(await git(checkout, "rev-parse", "HEAD")).toBe(source);
-    expect(await git(repository, "rev-parse", `refs/heads/${branch}`)).toBe(target);
-    expect(await db.select().from(runSyncAttempts).where(eq(runSyncAttempts.runId, runId))).toHaveLength(0);
-    const [held] = await db.select().from(runs).where(eq(runs.id, runId));
-    expect(held).toMatchObject({ status: "Review", currentStepId: null });
-    return;
-  }
-  await Promise.all([sweep(), sweep()]);
-  const readSync = () => db.select().from(runSyncAttempts).where(eq(runSyncAttempts.runId, runId));
-  expect(await readSync()).toHaveLength(1);
-  await expect.poll(readSync, { timeout: 20_000 }).toMatchObject([
-    { phase: "succeeded", actorType: "system", mode: "agent", pushed: false },
-  ]);
-  await sweep();
-  await sweep();
+    await sweep();
 
-  const head = await git(checkout, "rev-parse", "HEAD");
-  expect(await git(checkout, "rev-list", "--parents", "-n", "1", "HEAD")).toBe(`${head} ${source} ${target}`);
-  expect(await git(repository, "rev-parse", `refs/heads/${branch}`)).toBe(source);
-  expect((await listCommandsForRun(db, runId)).filter(({ kind }) => kind === "session.prompt"))
-    .toEqual([expect.objectContaining({ executionHostId: host.id, state: "succeeded" })]);
-  const { promoteNextPending } = await import("@/lib/scheduler");
-  // The resolver's own scheduler call can win this claim before the fixture does.
-  await promoteNextPending({ db });
-  await expect.poll(async () => {
-    const [wait] = await db.select().from(runWaits).where(eq(runWaits.id, waitId));
-    const assignment = await getLatestAssignment(db, runId);
-    return { wait, assignment, sameAssignment: assignment?.id === wait?.resumeAssignmentId };
-  }, { timeout: 10_000 }).toMatchObject({
-    wait: { resumeState: "applied", result: { sourceId: factId } },
-    assignment: { epoch: initial.epoch + 2, placementReason: "wait_resume", executionHostId: host.id, executionWorkspaceId: handle },
-    sameAssignment: true,
-  });
-}, 60_000);
+    const head = await git(checkout, "rev-parse", "HEAD");
 
-async function changePromotionTarget(db: Parameters<typeof workspacePreparation.readAddressedWorkspaceStatus>[0],runId:string): Promise<void> {
-  await db.transaction(async tx=>{
+    expect(
+      await git(checkout, "rev-list", "--parents", "-n", "1", "HEAD"),
+    ).toBe(`${head} ${source} ${target}`);
+    expect(await git(repository, "rev-parse", `refs/heads/${branch}`)).toBe(
+      source,
+    );
+    expect(
+      (await listCommandsForRun(db, runId)).filter(
+        ({ kind }) => kind === "session.prompt",
+      ),
+    ).toEqual([
+      expect.objectContaining({ executionHostId: host.id, state: "succeeded" }),
+    ]);
+    const { promoteNextPending } = await import("@/lib/scheduler");
+
+    // The resolver's own scheduler call can win this claim before the fixture does.
+    await promoteNextPending({ db });
+    await expect
+      .poll(
+        async () => {
+          const [wait] = await db
+            .select()
+            .from(runWaits)
+            .where(eq(runWaits.id, waitId));
+          const assignment = await getLatestAssignment(db, runId);
+
+          return {
+            wait,
+            assignment,
+            sameAssignment: assignment?.id === wait?.resumeAssignmentId,
+          };
+        },
+        { timeout: 10_000 },
+      )
+      .toMatchObject({
+        wait: { resumeState: "applied", result: { sourceId: factId } },
+        assignment: {
+          epoch: initial.epoch + 2,
+          placementReason: "wait_resume",
+          executionHostId: host.id,
+          executionWorkspaceId: handle,
+        },
+        sameAssignment: true,
+      });
+  },
+  60_000,
+);
+
+async function changePromotionTarget(
+  db: Parameters<typeof workspacePreparation.readAddressedWorkspaceStatus>[0],
+  runId: string,
+): Promise<void> {
+  await db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL lock_timeout = '500ms'`);
     await tx
       .select({ id: runs.id })
@@ -2496,13 +3218,16 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
     supervisor: owningHost,
   } = await prepareWorkspaceFixture();
   const { executionWorkspaceId: handle, id } = await readWorkspace();
+
   if (!handle)
     throw new Error("The promotion fixture has no retained worktree");
   const checkout = privateCheckoutPath(owningHost, handle);
+
   await writeFile(join(checkout, "README.md"), "reviewed publication\n");
   await git(checkout, "add", "--", "README.md");
   await git(checkout, "commit", "-m", "reviewed publication");
   const target = { remote: "origin", remoteBranch: "published-fixture" };
+
   await db.transaction(async (tx) => {
     await tx
       .update(runs)
@@ -2538,6 +3263,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
       { params: Promise.resolve({ runId }) },
     );
   const missingReview = await send();
+
   expect(missingReview.status).toBe(409);
   expect(await missingReview.json()).toMatchObject({
     code: "PRECONDITION",
@@ -2553,6 +3279,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
     });
   const firstReview = await readReview();
   const firstHead = await git(checkout, "rev-parse", "HEAD");
+
   await writeFile(
     join(checkout, "README.md"),
     "changed after operator review\n",
@@ -2563,6 +3290,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
   const stale = await send({
     reviewedSource: { head: firstHead, fingerprint: firstReview.fingerprint },
   });
+
   expect(stale.status).toBe(409);
   expect(await stale.json()).toMatchObject({
     code: "CONFLICT",
@@ -2584,11 +3312,15 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
     .spyOn(workspacePreparation, "readAddressedWorkspacePublicationTarget")
     .mockImplementationOnce(async (...args) => {
       const result = await read(...args);
+
       await changePromotionTarget(db, runId);
+
       return result;
     });
+
   try {
     const changed = await send(reviewBody);
+
     expect(changed.status, JSON.stringify(await changed.json())).toBe(409);
     expect(observation).toHaveBeenCalledOnce();
     expect(await readWorkspace()).toMatchObject({
@@ -2609,6 +3341,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
     .where(eq(workspaces.runId, runId));
   const reply = await send(reviewBody);
   const result = await reply.json();
+
   expect(reply.status, JSON.stringify(result)).toBe(200);
   expect(result).toMatchObject({
     commit: reviewedHead,
@@ -2619,6 +3352,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
     await git(repository, "rev-parse", `refs/heads/${target.remoteBranch}`),
   ).toBe(reviewedHead);
   const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+
   expect(run).toMatchObject({ status: "Done", promotedHeadSha: reviewedHead });
   expect(await readWorkspace()).toMatchObject({
     executionHostId: host.id,
@@ -2628,6 +3362,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
   });
   const replay = await send(reviewBody);
   const replayBody = await replay.json();
+
   expect(replay.status, JSON.stringify(replayBody)).toBe(200);
   expect(replayBody).toEqual(result);
   expect(
@@ -2651,6 +3386,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
       params: Promise.resolve({ runId }),
     },
   );
+
   expect(actions.status).toBe(200);
   expect(await actions.json()).toMatchObject({
     actions: expect.arrayContaining([
@@ -2668,6 +3404,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
     );
   const archived = await archiveRequest();
   const archiveResult = await archived.json();
+
   expect(archived.status, JSON.stringify(archiveResult)).toBe(200);
   expect(archiveResult).toMatchObject({
     runStatus: "Done",
@@ -2687,167 +3424,284 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
 }, 60_000);
 
 it("C-10 integrates the reviewed source to the exact canonical target and replays that result", async () => {
-  const { db, repository, runId, readWorkspace, supervisor: owningHost } =
-    await prepareWorkspaceFixture();
+  const {
+    db,
+    repository,
+    runId,
+    readWorkspace,
+    supervisor: owningHost,
+  } = await prepareWorkspaceFixture();
   const { executionWorkspaceId: handle } = await readWorkspace();
+
   if (!handle) throw new Error("The integration fixture has no checkout");
   const checkout = privateCheckoutPath(owningHost, handle);
   const target = await git(repository, "rev-parse", "refs/heads/main");
-  const before = await git(repository, "reflog", "show", "--format=%H", "refs/heads/main");
+  const before = await git(
+    repository,
+    "reflog",
+    "show",
+    "--format=%H",
+    "refs/heads/main",
+  );
+
   await git(repository, "checkout", "--detach", target);
   await writeFile(join(checkout, "README.md"), "reviewed source\n");
   await git(checkout, "add", "--", "README.md");
   await git(checkout, "commit", "-m", "reviewed source");
   const source = await git(checkout, "rev-parse", "HEAD");
+
   await db.transaction(async (tx) => {
-    await tx.update(runs).set({
-      status: "Review",
-      reviewEnteredAt: new Date(),
-      deliveryPolicySnapshot: {
-        strategy: "merge", push: "on_success", trigger: "manual", targetBranch: "main",
-      },
-    }).where(eq(runs.id, runId));
+    await tx
+      .update(runs)
+      .set({
+        status: "Review",
+        reviewEnteredAt: new Date(),
+        deliveryPolicySnapshot: {
+          strategy: "merge",
+          push: "on_success",
+          trigger: "manual",
+          targetBranch: "main",
+        },
+      })
+      .where(eq(runs.id, runId));
     await releaseAssignmentForRun(tx, runId, "run_terminal");
   });
   startCanonicalProjectionWorker();
-  const { readAddressedReviewSource } = await import("@/lib/runs/review-source");
+  const { readAddressedReviewSource } =
+    await import("@/lib/runs/review-source");
   const review = await readAddressedReviewSource({
-    db, workspace: await readWorkspace(), signal: AbortSignal.timeout(15_000),
+    db,
+    workspace: await readWorkspace(),
+    signal: AbortSignal.timeout(15_000),
   });
   const { POST } = await import("@/app/api/runs/[runId]/promote/route");
-  const submit = (reviewedTargetCommit: string) => POST(
-    new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        reviewedSource: { head: source, fingerprint: review.fingerprint },
-        reviewedTargetCommit,
+  const submit = (reviewedTargetCommit: string) =>
+    POST(
+      new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          reviewedSource: { head: source, fingerprint: review.fingerprint },
+          reviewedTargetCommit,
+        }),
       }),
-    }),
-    { params: Promise.resolve({ runId }) },
-  );
+      { params: Promise.resolve({ runId }) },
+    );
   const stale = await submit(source);
+
   expect(stale.status).toBe(409);
-  expect(await stale.json()).toMatchObject({ details: { reason: "target_drift" } });
+  expect(await stale.json()).toMatchObject({
+    details: { reason: "target_drift" },
+  });
   expect(await git(repository, "rev-parse", "refs/heads/main")).toBe(target);
   const promoted = await submit(target);
   const receipt = await promoted.json();
+
   if (promoted.status !== 200)
-    throw new Error(`Canonical integration failed with ${JSON.stringify(receipt)}\n${await owningHost.logTail()}`);
+    throw new Error(
+      `Canonical integration failed with ${JSON.stringify(receipt)}\n${await owningHost.logTail()}`,
+    );
   const observed = await git(repository, "rev-parse", "refs/heads/main");
+
   expect(receipt).toMatchObject({ mode: "merge", commit: observed });
-  expect(await git(repository, "show", "-s", "--format=%P", observed)).toBe(`${target} ${source}`);
+  expect(await git(repository, "show", "-s", "--format=%P", observed)).toBe(
+    `${target} ${source}`,
+  );
   expect(await git(checkout, "rev-parse", "HEAD")).toBe(source);
   expect(await (await submit(target)).json()).toEqual(receipt);
-  expect(await git(repository, "reflog", "show", "--format=%H", "refs/heads/main"))
-    .toBe(`${observed}\n${before}`);
+  expect(
+    await git(repository, "reflog", "show", "--format=%H", "refs/heads/main"),
+  ).toBe(`${observed}\n${before}`);
 }, 60_000);
 
 it("C-10 opens an addressed PR through Review and replays the persisted delivery", async () => {
-  const { db, repository, runId, readWorkspace, supervisor: owningHost } =
-    await prepareWorkspaceFixture({ usePullRequestProvider: true });
+  const {
+    db,
+    repository,
+    runId,
+    readWorkspace,
+    supervisor: owningHost,
+  } = await prepareWorkspaceFixture({ usePullRequestProvider: true });
   const { executionWorkspaceId: handle } = await readWorkspace();
+
   if (!handle || !root) throw new Error("The PR fixture has no checkout");
   const checkout = privateCheckoutPath(owningHost, handle);
   const base = await git(repository, "rev-parse", "refs/heads/main");
+
   await writeFile(join(checkout, "README.md"), "reviewed PR source\n");
   await git(checkout, "commit", "-am", "reviewed PR source");
   const head = await git(checkout, "rev-parse", "HEAD");
+
   await db.transaction(async (tx) => {
-    await tx.update(runs).set({
-      status: "Review",
-      reviewEnteredAt: new Date(),
-      deliveryPolicySnapshot: {
-        strategy: "pull_request", push: "on_success", trigger: "manual", targetBranch: "main",
-      },
-    }).where(eq(runs.id, runId));
+    await tx
+      .update(runs)
+      .set({
+        status: "Review",
+        reviewEnteredAt: new Date(),
+        deliveryPolicySnapshot: {
+          strategy: "pull_request",
+          push: "on_success",
+          trigger: "manual",
+          targetBranch: "main",
+        },
+      })
+      .where(eq(runs.id, runId));
     await releaseAssignmentForRun(tx, runId, "run_terminal");
   });
   startCanonicalProjectionWorker();
-  const { readAddressedReviewSource } = await import("@/lib/runs/review-source");
+  const { readAddressedReviewSource } =
+    await import("@/lib/runs/review-source");
   const review = await readAddressedReviewSource({
-    db, workspace: await readWorkspace(), signal: AbortSignal.timeout(15_000),
+    db,
+    workspace: await readWorkspace(),
+    signal: AbortSignal.timeout(15_000),
   });
   const { POST } = await import("@/app/api/runs/[runId]/promote/route");
-  const submit = (reviewedTargetCommit: string) => POST(
-    new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        reviewedSource: { head, fingerprint: review.fingerprint },
-        reviewedTargetCommit,
+  const submit = (reviewedTargetCommit: string) =>
+    POST(
+      new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          reviewedSource: { head, fingerprint: review.fingerprint },
+          reviewedTargetCommit,
+        }),
       }),
-    }),
-    { params: Promise.resolve({ runId }) },
-  );
+      { params: Promise.resolve({ runId }) },
+    );
   const stale = await submit(head);
-  expect(await stale.json()).toMatchObject({ details: { reason: "target_drift" } });
-  await expect(stat(join(root, "pr-created"))).rejects.toMatchObject({ code: "ENOENT" });
+
+  expect(await stale.json()).toMatchObject({
+    details: { reason: "target_drift" },
+  });
+  await expect(stat(join(root, "pr-created"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
   const response = await submit(base);
   const receipt = await response.json();
+
   if (response.status !== 200)
-    throw new Error(`Addressed PR failed with ${JSON.stringify(receipt)}\n${await owningHost.logTail()}`);
-  expect(receipt).toMatchObject({ mode: "pull_request", pullRequestUrl: localPullRequestUrl, prNumber: 7 });
+    throw new Error(
+      `Addressed PR failed with ${JSON.stringify(receipt)}\n${await owningHost.logTail()}`,
+    );
+  expect(receipt).toMatchObject({
+    mode: "pull_request",
+    pullRequestUrl: localPullRequestUrl,
+    prNumber: 7,
+  });
   const published = await readWorkspace();
-  expect(published).toMatchObject({ promotionState: "done", prUrl: localPullRequestUrl, prNumber: 7 });
+
+  expect(published).toMatchObject({
+    promotionState: "done",
+    prUrl: localPullRequestUrl,
+    prNumber: 7,
+  });
   expect(published.publishedBranch).toEqual(expect.any(String));
-  expect(await git(repository, "rev-parse", `refs/heads/${published.publishedBranch}`)).toBe(head);
+  expect(
+    await git(
+      repository,
+      "rev-parse",
+      `refs/heads/${published.publishedBranch}`,
+    ),
+  ).toBe(head);
   expect(await git(repository, "rev-parse", "refs/heads/main")).toBe(base);
   expect(await (await submit(base)).json()).toEqual(receipt);
   expect(await readFile(join(root, "pr-created"), "utf8")).toBe("created\n");
 }, 60_000);
 
 it("IT-RPW-07 IT-EDGE-RPW-04 C-10 finalizes a parked addressed Run only at the provider's current PR head", async () => {
-  const { db, base, runId, readWorkspace, supervisor: owningHost } =
-    await prepareWorkspaceFixture({ usePullRequestProvider: true });
+  const {
+    db,
+    base,
+    runId,
+    readWorkspace,
+    supervisor: owningHost,
+  } = await prepareWorkspaceFixture({ usePullRequestProvider: true });
   const { executionWorkspaceId: handle } = await readWorkspace();
-  if (!handle || !root) throw new Error("The PR finalization fixture has no checkout");
+
+  if (!handle || !root)
+    throw new Error("The PR finalization fixture has no checkout");
   const checkout = privateCheckoutPath(owningHost, handle);
+
   await writeFile(join(checkout, "README.md"), "ready for PR finalization\n");
   await git(checkout, "commit", "-am", "finish addressed PR work");
   const head = await git(checkout, "rev-parse", "HEAD");
+
   await db.transaction(async (tx) => {
     await tx.update(runs).set({ status: "Crashed" }).where(eq(runs.id, runId));
-    await tx.update(workspaces).set({
-      targetBranch: "main", prUrl: localPullRequestUrl, prNumber: 7, prState: "open",
-    }).where(eq(workspaces.runId, runId));
+    await tx
+      .update(workspaces)
+      .set({
+        targetBranch: "main",
+        prUrl: localPullRequestUrl,
+        prNumber: 7,
+        prState: "open",
+      })
+      .where(eq(workspaces.runId, runId));
     await releaseAssignmentForRun(tx, runId, "run_terminal");
   });
   const statusFile = join(root, "pr-state.json");
-  const { GET: gitState } = await import("@/app/api/runs/[runId]/git-state/route");
-  const available = await gitState(new Request(`http://localhost/api/runs/${runId}/git-state`), {
-    params: Promise.resolve({ runId }),
-  });
+  const { GET: gitState } =
+    await import("@/app/api/runs/[runId]/git-state/route");
+  const available = await gitState(
+    new Request(`http://localhost/api/runs/${runId}/git-state`),
+    {
+      params: Promise.resolve({ runId }),
+    },
+  );
+
   expect(available.status).toBe(200);
   expect(await available.json()).toMatchObject({
-    actions: expect.arrayContaining([{ id: "finalizePr", enabled: true, disabledReason: null }]),
+    actions: expect.arrayContaining([
+      { id: "finalizePr", enabled: true, disabledReason: null },
+    ]),
   });
   const { POST } = await import("@/app/api/runs/[runId]/pr/finalize/route");
-  const finalize = () => POST(
-    new NextRequest(`http://localhost/api/runs/${runId}/pr/finalize`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-    }),
-    { params: Promise.resolve({ runId }) },
+  const finalize = () =>
+    POST(
+      new NextRequest(`http://localhost/api/runs/${runId}/pr/finalize`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      }),
+      { params: Promise.resolve({ runId }) },
+    );
+
+  await writeFile(
+    statusFile,
+    JSON.stringify({ state: "OPEN", headRefOid: base, baseRefName: "main" }),
   );
-  await writeFile(statusFile, JSON.stringify({ state: "OPEN", headRefOid: base, baseRefName: "main" }));
   const stale = await finalize();
   const staleBody = await stale.json();
+
   expect(stale.status, JSON.stringify(staleBody)).toBe(409);
   expect(staleBody).toMatchObject({ details: { reason: "publish_stale" } });
   expect(await readWorkspace()).toMatchObject({ promotionState: "none" });
-  await writeFile(statusFile, JSON.stringify({ state: "CLOSED", headRefOid: head, baseRefName: "main" }));
-  expect(await (await finalize()).json()).toMatchObject({ details: { reason: "pr_closed" } });
-  await writeFile(statusFile, JSON.stringify({ state: "OPEN", headRefOid: head, baseRefName: "main" }));
+  await writeFile(
+    statusFile,
+    JSON.stringify({ state: "CLOSED", headRefOid: head, baseRefName: "main" }),
+  );
+  expect(await (await finalize()).json()).toMatchObject({
+    details: { reason: "pr_closed" },
+  });
+  await writeFile(
+    statusFile,
+    JSON.stringify({ state: "OPEN", headRefOid: head, baseRefName: "main" }),
+  );
   const read = workspacePreparation.readAddressedWorkspacePullRequest;
   const observation = vi
     .spyOn(workspacePreparation, "readAddressedWorkspacePullRequest")
     .mockImplementationOnce(async (...args) => {
       const result = await read(...args);
+
       await changePromotionTarget(db, runId);
+
       return result;
     });
+
   try {
     const changed = await finalize();
+
     expect(changed.status, JSON.stringify(await changed.json())).toBe(409);
     expect(observation).toHaveBeenCalledOnce();
     expect(await readWorkspace()).toMatchObject({
@@ -2863,11 +3717,25 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 finalizes a parked addressed Run only at the p
     .where(eq(workspaces.runId, runId));
   const finalized = await finalize();
   const result = await finalized.json();
+
   expect(finalized.status, JSON.stringify(result)).toBe(200);
-  expect(result).toMatchObject({ mode: "pull_request", pullRequestUrl: localPullRequestUrl, prNumber: 7 });
+  expect(result).toMatchObject({
+    mode: "pull_request",
+    pullRequestUrl: localPullRequestUrl,
+    prNumber: 7,
+  });
   const [observed] = await db.select().from(runs).where(eq(runs.id, runId));
-  expect(observed).toMatchObject({ status: "Done", promotedHeadSha: head, mergeCommitSha: null });
-  expect(await readWorkspace()).toMatchObject({ promotionState: "done", prState: "open", worktreePath: null });
+
+  expect(observed).toMatchObject({
+    status: "Done",
+    promotedHeadSha: head,
+    mergeCommitSha: null,
+  });
+  expect(await readWorkspace()).toMatchObject({
+    promotionState: "done",
+    prState: "open",
+    worktreePath: null,
+  });
 }, 60_000);
 
 it("C-10 retention GC preserves an overdue addressed worktree on its owning host", async () => {
@@ -2878,6 +3746,7 @@ it("C-10 retention GC preserves an overdue addressed worktree on its owning host
     supervisor: owningHost,
   } = await prepareWorkspaceFixture();
   const { id, executionWorkspaceId: handle } = await readWorkspace();
+
   if (!handle) throw new Error("The GC fixture has no retained checkout");
   const checkout = privateCheckoutPath(owningHost, handle);
   const repository = await git(
@@ -2886,11 +3755,13 @@ it("C-10 retention GC preserves an overdue addressed worktree on its owning host
     "--path-format=absolute",
     "--git-common-dir",
   );
+
   await writeFile(
     join(checkout, "overdue-untracked.txt"),
     "retain before GC\n",
   );
   const now = new Date();
+
   await db.transaction(async (tx) => {
     await tx
       .update(runs)
@@ -2907,6 +3778,7 @@ it("C-10 retention GC preserves an overdue addressed worktree on its owning host
   const { runWorkspaceReconciliationSweep } =
     await import("@/lib/gc/workspace-reconciler");
   const webRoot = join(dirname(repository), "web-reconciliation");
+
   await mkdir(webRoot);
   expect(
     await runWorkspaceReconciliationSweep({ database: db, root: webRoot }),
@@ -2922,6 +3794,7 @@ it("C-10 retention GC preserves an overdue addressed worktree on its owning host
         throw new Error("GC probed an addressed path from Web");
       },
     });
+
   expect(await sweep()).toMatchObject({ scanned: 0, pruned: 0 });
   await db
     .update(workspaces)
@@ -2949,6 +3822,7 @@ it("C-10 retention GC preserves an overdue addressed worktree on its owning host
     failed: 0,
   });
   const archived = await readWorkspace();
+
   expect(archived).toMatchObject({
     removalKind: "retention_gc",
     removedAt: expect.any(Date),
@@ -2967,115 +3841,247 @@ it("C-10 retention GC preserves an overdue addressed worktree on its owning host
 }, 60_000);
 
 it("C-10 Drop preserves dirty retained work before abandoning the Run", async () => {
-  const { db, runId, readWorkspace, supervisor: owningHost } = await prepareWorkspaceFixture();
+  const {
+    db,
+    runId,
+    readWorkspace,
+    supervisor: owningHost,
+  } = await prepareWorkspaceFixture();
   const { id, executionWorkspaceId: handle } = await readWorkspace();
+
   if (!handle) throw new Error("The Drop fixture has no retained checkout");
   const checkout = privateCheckoutPath(owningHost, handle);
-  const repository = await git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const repository = await git(
+    checkout,
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  );
+
   await writeFile(join(checkout, "draft.txt"), "preserve this draft\n");
   await db.transaction(async (tx) => {
-    await tx.update(runs).set({ status: "Review", reviewEnteredAt: new Date() }).where(eq(runs.id, runId));
+    await tx
+      .update(runs)
+      .set({ status: "Review", reviewEnteredAt: new Date() })
+      .where(eq(runs.id, runId));
     await releaseAssignmentForRun(tx, runId, "run_terminal");
   });
   startCanonicalProjectionWorker();
-  const { GET: readGitState } = await import("@/app/api/runs/[runId]/git-state/route");
+  const { GET: readGitState } =
+    await import("@/app/api/runs/[runId]/git-state/route");
   const params = { params: Promise.resolve({ runId }) };
-  const actions = await readGitState(new Request(`http://localhost/api/runs/${runId}/git-state`), params);
-  expect(await actions.json()).toMatchObject({ actions: expect.arrayContaining([{ id: "drop", enabled: true, disabledReason: null }]) });
-  await expect(db.transaction(async (tx) => {
-    await tx.update(workspaces).set({ removedAt: new Date(), removalKind: "drop", preservationOutcome: "not_needed" })
-      .where(eq(workspaces.id, id));
-    tx.rollback();
-  })).rejects.toMatchObject({ cause: { code: "23514", constraint: "addressed_workspace_disposal_receipt" } });
+  const actions = await readGitState(
+    new Request(`http://localhost/api/runs/${runId}/git-state`),
+    params,
+  );
+
+  expect(await actions.json()).toMatchObject({
+    actions: expect.arrayContaining([
+      { id: "drop", enabled: true, disabledReason: null },
+    ]),
+  });
+  await expect(
+    db.transaction(async (tx) => {
+      await tx
+        .update(workspaces)
+        .set({
+          removedAt: new Date(),
+          removalKind: "drop",
+          preservationOutcome: "not_needed",
+        })
+        .where(eq(workspaces.id, id));
+      tx.rollback();
+    }),
+  ).rejects.toMatchObject({
+    cause: {
+      code: "23514",
+      constraint: "addressed_workspace_disposal_receipt",
+    },
+  });
   const { POST: drop } = await import("@/app/api/runs/[runId]/drop/route");
-  const send = () => drop(new NextRequest(`http://localhost/api/runs/${runId}/drop`, { method: "POST" }), params);
+  const send = () =>
+    drop(
+      new NextRequest(`http://localhost/api/runs/${runId}/drop`, {
+        method: "POST",
+      }),
+      params,
+    );
   const response = await send();
   const outcome = await response.json();
+
   expect(response.status, JSON.stringify(outcome)).toBe(200);
-  expect(outcome).toMatchObject({ operation: "drop", runStatus: "Abandoned", preservationOutcome: "snapshot_created", idempotent: false });
+  expect(outcome).toMatchObject({
+    operation: "drop",
+    runStatus: "Abandoned",
+    preservationOutcome: "snapshot_created",
+    idempotent: false,
+  });
   const archived = await readWorkspace();
-  expect(archived).toMatchObject({ removalKind: "drop", removedAt: expect.any(Date) });
-  expect(await git(repository, "show", `${archived.archivedCommit}:draft.txt`)).toBe("preserve this draft");
+
+  expect(archived).toMatchObject({
+    removalKind: "drop",
+    removedAt: expect.any(Date),
+  });
+  expect(
+    await git(repository, "show", `${archived.archivedCommit}:draft.txt`),
+  ).toBe("preserve this draft");
   await expect(stat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await (await send()).json()).toMatchObject({ idempotent: true, runStatus: "Abandoned" });
+  expect(await (await send()).json()).toMatchObject({
+    idempotent: true,
+    runStatus: "Abandoned",
+  });
   const commands = await listCommandsForRun(db, runId);
-  expect(commands.filter(({ kind }) => kind === "workspace.release")).toHaveLength(1);
+
+  expect(
+    commands.filter(({ kind }) => kind === "workspace.release"),
+  ).toHaveLength(1);
 }, 60_000);
 
 it.each([
   { operation: "stop-drop", disposition: "drop", runStatus: "Abandoned" },
   { operation: "stop-archive", disposition: "archive", runStatus: "Review" },
-] as const)("C-10 $operation retires the addressed assignment before preserving its checkout", async ({ operation, disposition, runStatus }) => {
-  const { db, runId, readWorkspace, supervisor: owningHost } = await prepareWorkspaceFixture();
-  const { executionWorkspaceId: handle } = await readWorkspace();
-  if (!handle) throw new Error("The Stop and Drop fixture has no checkout");
-  const checkout = privateCheckoutPath(owningHost, handle);
-  await writeFile(join(checkout, "stop-draft.txt"), "retained during stop\n");
-  await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
-  startCanonicalProjectionWorker();
-  const { POST } = operation === "stop-drop"
-    ? await import("@/app/api/runs/[runId]/stop-drop/route")
-    : await import("@/app/api/runs/[runId]/stop-archive/route");
-  const send = () => POST(
-    new NextRequest(`http://localhost/api/runs/${runId}/${operation}`, { method: "POST" }),
-    { params: Promise.resolve({ runId }) },
-  );
-  const response = await send();
-  const result = await response.json();
-  expect(response.status, JSON.stringify(result)).toBe(200);
-  expect(result).toMatchObject({ operation: disposition, runStatus, workspaceRemoved: true });
-  const commands = await listCommandsForRun(db, runId);
-  const preserved = commands.find(({ kind }) => kind === "workspace.preserve");
-  const released = commands.find(({ kind }) => kind === "workspace.release");
-  const assignment = await getLatestAssignment(db, runId);
-  expect(assignment).toMatchObject({ state: "released", addressedStopRequestedBy: session.userId });
-  expect(preserved).toMatchObject({ state: "succeeded", executionAssignmentId: assignment?.id });
-  expect(released).toMatchObject({
-    state: "succeeded", executionAssignmentId: assignment?.id, payload: { dispositionId: preserved?.id },
-  });
-  const replay = await send();
-  const replayed = await replay.json();
-  expect(replay.status, JSON.stringify(replayed)).toBe(200);
-  expect(replayed).toMatchObject({ idempotent: true, runStatus });
-}, 60_000);
+] as const)(
+  "C-10 $operation retires the addressed assignment before preserving its checkout",
+  async ({ operation, disposition, runStatus }) => {
+    const {
+      db,
+      runId,
+      readWorkspace,
+      supervisor: owningHost,
+    } = await prepareWorkspaceFixture();
+    const { executionWorkspaceId: handle } = await readWorkspace();
+
+    if (!handle) throw new Error("The Stop and Drop fixture has no checkout");
+    const checkout = privateCheckoutPath(owningHost, handle);
+
+    await writeFile(join(checkout, "stop-draft.txt"), "retained during stop\n");
+    await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
+    startCanonicalProjectionWorker();
+    const { POST } =
+      operation === "stop-drop"
+        ? await import("@/app/api/runs/[runId]/stop-drop/route")
+        : await import("@/app/api/runs/[runId]/stop-archive/route");
+    const send = () =>
+      POST(
+        new NextRequest(`http://localhost/api/runs/${runId}/${operation}`, {
+          method: "POST",
+        }),
+        { params: Promise.resolve({ runId }) },
+      );
+    const response = await send();
+    const result = await response.json();
+
+    expect(response.status, JSON.stringify(result)).toBe(200);
+    expect(result).toMatchObject({
+      operation: disposition,
+      runStatus,
+      workspaceRemoved: true,
+    });
+    const commands = await listCommandsForRun(db, runId);
+    const preserved = commands.find(
+      ({ kind }) => kind === "workspace.preserve",
+    );
+    const released = commands.find(({ kind }) => kind === "workspace.release");
+    const assignment = await getLatestAssignment(db, runId);
+
+    expect(assignment).toMatchObject({
+      state: "released",
+      addressedStopRequestedBy: session.userId,
+    });
+    expect(preserved).toMatchObject({
+      state: "succeeded",
+      executionAssignmentId: assignment?.id,
+    });
+    expect(released).toMatchObject({
+      state: "succeeded",
+      executionAssignmentId: assignment?.id,
+      payload: { dispositionId: preserved?.id },
+    });
+    const replay = await send();
+    const replayed = await replay.json();
+
+    expect(replay.status, JSON.stringify(replayed)).toBe(200);
+    expect(replayed).toMatchObject({ idempotent: true, runStatus });
+  },
+  60_000,
+);
 
 it("IT-RPC-11 IT-EDGE-RPC-07 a retained preserve owns the physical fence across publication and release", async () => {
-  const { db, initial, host, runId, base, projectId, readWorkspace } = await prepareWorkspaceFixture();
-  const { id, workspaceGeneration: generation, executionWorkspaceId: handle } = await readWorkspace();
+  const { db, initial, host, runId, base, projectId, readWorkspace } =
+    await prepareWorkspaceFixture();
+  const {
+    id,
+    workspaceGeneration: generation,
+    executionWorkspaceId: handle,
+  } = await readWorkspace();
+
   if (!handle || !generation) throw new Error("Expected a prepared workspace");
   const claimId = randomUUID();
+
   await db.transaction(async (tx) => {
     await tx.update(runs).set({ status: "Review" }).where(eq(runs.id, runId));
     await releaseAssignmentForRun(tx, runId, "run_terminal");
-    await tx.update(workspaces).set({
-      lifecycleOperationState: "claiming",
-      lifecycleOperationName: "archive",
-      lifecycleOperationAttemptId: claimId,
-      lifecycleOperationClaimedAt: new Date(),
-      lifecycleOperationExpectedRunStatus: "Review",
-      lifecycleOperationLeaseExpiresAt: new Date(Date.now() + 60_000),
-    }).where(eq(workspaces.id, id));
+    await tx
+      .update(workspaces)
+      .set({
+        lifecycleOperationState: "claiming",
+        lifecycleOperationName: "archive",
+        lifecycleOperationAttemptId: claimId,
+        lifecycleOperationClaimedAt: new Date(),
+        lifecycleOperationExpectedRunStatus: "Review",
+        lifecycleOperationLeaseExpiresAt: new Date(Date.now() + 60_000),
+      })
+      .where(eq(workspaces.id, id));
   });
   const owner = {
-    runId, assignmentId: initial.id, hostId: host.id, assignmentEpoch: initial.epoch,
-    targetSessionId: handle, maxAttempts: 3, driverless: true,
+    runId,
+    assignmentId: initial.id,
+    hostId: host.id,
+    assignmentEpoch: initial.epoch,
+    targetSessionId: handle,
+    maxAttempts: 3,
+    driverless: true,
   };
-  const evidence = { claimId, generation, fence: 1, quiescenceId: randomUUID() };
+  const evidence = {
+    claimId,
+    generation,
+    fence: 1,
+    quiescenceId: randomUUID(),
+  };
   const preserve = await insertCommand(db, {
-    ...owner, kind: "workspace.preserve", payload: { ...evidence, disposition: "archive" },
+    ...owner,
+    kind: "workspace.preserve",
+    payload: { ...evidence, disposition: "archive" },
   });
+
   await claimDelivering(db, preserve.id, 0);
-  const publish = (fence: number) => db.execute(sql`
+  const publish = (fence: number) =>
+    db.execute(sql`
     INSERT INTO execution_commands(id, run_id, execution_assignment_id, execution_host_id,
       assignment_epoch, kind, target_session_id, payload, max_attempts)
     VALUES (${randomUUID()}, ${runId}, ${initial.id}, ${host.id}, ${initial.epoch}, 'workspace.publish',
-      ${handle}, ${JSON.stringify({ generation, claimId, fence, publication: "promote",
-        expected: { head: base, remoteId: projectId, targetRef: "refs/heads/main", priorTarget: base } })}::jsonb, 3)`);
+      ${handle}, ${JSON.stringify({
+        generation,
+        claimId,
+        fence,
+        publication: "promote",
+        expected: {
+          head: base,
+          remoteId: projectId,
+          targetRef: "refs/heads/main",
+          priorTarget: base,
+        },
+      })}::jsonb, 3)`);
   const witness = {
-    ...evidence, handle, disposition: "archive", dispositionId: preserve.id, retainedCommit: base,
+    ...evidence,
+    handle,
+    disposition: "archive",
+    dispositionId: preserve.id,
+    retainedCommit: base,
     retainedRef: `refs/maister/retained-archives/${handle}/${generation}/${preserve.id}`,
   };
   const proof = workspaceEvidenceDigest(witness);
+
   await db.execute(sql`UPDATE execution_commands SET state='succeeded', completed_at=now(),
     result=${JSON.stringify({ ...witness, proof })}::jsonb WHERE id=${preserve.id}`);
   await expect(publish(evidence.fence)).rejects.toMatchObject({
@@ -3084,66 +4090,127 @@ it("IT-RPC-11 IT-EDGE-RPC-07 a retained preserve owns the physical fence across 
   await expect(publish(evidence.fence + 1)).rejects.toMatchObject({
     cause: { constraint: "retained_workspace_publication_owner" },
   });
-  const payload = { ...evidence, dispositionId: preserve.id, disposition: "archive", proof };
-  const refusedRelease = (body: object) => db.execute(sql`
+  const payload = {
+    ...evidence,
+    dispositionId: preserve.id,
+    disposition: "archive",
+    proof,
+  };
+  const refusedRelease = (body: object) =>
+    db.execute(sql`
     INSERT INTO execution_commands(id, run_id, execution_assignment_id, execution_host_id,
       assignment_epoch, kind, target_session_id, payload, max_attempts)
     VALUES (${randomUUID()}, ${runId}, ${initial.id}, ${host.id}, ${initial.epoch}, 'workspace.release',
       ${handle}, ${JSON.stringify(body)}::jsonb, 3)`);
-  for (const wrong of [{ ...payload, proof: "0".repeat(64) }, { ...payload, disposition: "clean_verified" },
-      { ...evidence, dispositionId: preserve.id }, { ...payload, dispositionId: randomUUID() }]) {
+
+  for (const wrong of [
+    { ...payload, proof: "0".repeat(64) },
+    { ...payload, disposition: "clean_verified" },
+    { ...evidence, dispositionId: preserve.id },
+    { ...payload, dispositionId: randomUUID() },
+  ]) {
     await expect(refusedRelease(wrong)).rejects.toMatchObject({
       cause: { constraint: "retained_workspace_preservation_required" },
     });
   }
-  const release = await insertCommand(db, { ...owner, kind: "workspace.release", payload });
+  const release = await insertCommand(db, {
+    ...owner,
+    kind: "workspace.release",
+    payload,
+  });
+
   await claimDelivering(db, release.id, 0);
   const relay = executionHostLedgerRelaySchema.parse({
-    operation: "sendRetainedWorkspaceCommand", arguments: [release.id],
+    operation: "sendRetainedWorkspaceCommand",
+    arguments: [release.id],
   });
-  const expected = { operation: relay.operation, arguments: [{
-    command: { id: release.id, kind: "workspace.release" },
-    owner: { kind: "workspaceOperation", workspaceHandle: handle, workspaceGeneration: generation, claimId, fence: 1 },
-    payload: { dispositionId: preserve.id, quiescenceId: evidence.quiescenceId, generation },
-  }] };
+  const expected = {
+    operation: relay.operation,
+    arguments: [
+      {
+        command: { id: release.id, kind: "workspace.release" },
+        owner: {
+          kind: "workspaceOperation",
+          workspaceHandle: handle,
+          workspaceGeneration: generation,
+          claimId,
+          fence: 1,
+        },
+        payload: {
+          dispositionId: preserve.id,
+          quiescenceId: evidence.quiescenceId,
+          generation,
+        },
+      },
+    ],
+  };
+
   expect(await readLedgerControl(db, host.id, relay)).toMatchObject(expected);
   expect(await readLedgerControl(db, host.id, relay)).toMatchObject(expected);
-  await db.update(workspaces).set({ retainedFence: 2 }).where(eq(workspaces.id, id));
-  await expect(readLedgerControl(db, host.id, relay))
-    .rejects.toMatchObject({ details: { reason: "execution_host_command_not_owned" } });
-  const peer = await resolveWorkspaceReceiptPeer(db, release, createLocalDirectTransport());
+  await db
+    .update(workspaces)
+    .set({ retainedFence: 2 })
+    .where(eq(workspaces.id, id));
+  await expect(readLedgerControl(db, host.id, relay)).rejects.toMatchObject({
+    details: { reason: "execution_host_command_not_owned" },
+  });
+  const peer = await resolveWorkspaceReceiptPeer(
+    db,
+    release,
+    createLocalDirectTransport(),
+  );
+
   expect(peer.assignment).toMatchObject({ id: initial.id, state: "released" });
   expect(peer.host.id).toBe(host.id);
   expect((await getLatestAssignment(db, runId))?.state).toBe("released");
 }, 60_000);
 
-
 it("IT-RPC-08 IT-EDGE-RPC-07 retained capture has an expiring exclusive fence even after receipt GC", async () => {
-  const { db, initial, host, runId, base, readWorkspace } = await prepareWorkspaceFixture();
-  const { id, workspaceGeneration: generation, executionWorkspaceId: handle } = await readWorkspace();
+  const { db, initial, host, runId, base, readWorkspace } =
+    await prepareWorkspaceFixture();
+  const {
+    id,
+    workspaceGeneration: generation,
+    executionWorkspaceId: handle,
+  } = await readWorkspace();
+
   if (!handle || !generation) throw new Error("Expected a prepared workspace");
   await db.transaction(async (tx) => {
     await tx.update(runs).set({ status: "Review" }).where(eq(runs.id, runId));
     await releaseAssignmentForRun(tx, runId, "run_terminal");
   });
   const source = {
-    kind: "workspace_capture" as const, displayName: "Readme", workspaceId: id, workspaceGeneration: generation,
-    executionHostId: host.id, assignmentId: initial.id, assignmentEpoch: initial.epoch,
-    base, path: "README.md", side: "worktree" as const, witness: "d".repeat(64),
+    kind: "workspace_capture" as const,
+    displayName: "Readme",
+    workspaceId: id,
+    workspaceGeneration: generation,
+    executionHostId: host.id,
+    assignmentId: initial.id,
+    assignmentEpoch: initial.epoch,
+    base,
+    path: "README.md",
+    side: "worktree" as const,
+    witness: "d".repeat(64),
   };
-  const reserve = () => reserveMediaPublication(db, {
-    runId, producerScope: "user:" + session.userId, intentKey: randomUUID(), source, requestDigest: workspaceEvidenceDigest(source),
-  });
+  const reserve = () =>
+    reserveMediaPublication(db, {
+      runId,
+      producerScope: "user:" + session.userId,
+      intentKey: randomUUID(),
+      source,
+      requestDigest: workspaceEvidenceDigest(source),
+    });
   const publication = await reserve();
   const other = await reserve();
-  const capture = (publicationId: string, fence: number, seconds: number) => db.transaction(async (tx) => {
-    await tx.execute(sql`
+  const capture = (publicationId: string, fence: number, seconds: number) =>
+    db.transaction(async (tx) => {
+      await tx.execute(sql`
       INSERT INTO execution_runtime_objects(id, run_id, execution_host_id, execution_assignment_id,
         assignment_epoch, kind, logical_name, mime_type, generation, retention_class, state)
       SELECT reserved_object_id, run_id, ${host.id}, ${initial.id}, ${initial.epoch}, 'diagnostic',
         'workspace-attachment', 'application/octet-stream', 1, 'run', 'pending'
       FROM media_publications WHERE id=${publicationId}`);
-    await tx.execute(sql`
+      await tx.execute(sql`
       INSERT INTO retained_workspace_captures(command_id, claim_id, assignment_id, assignment_epoch,
         actor_user_id, host_store_id, object_id, request_digest, workspace_id, run_id, execution_host_id,
         workspace_handle, generation, fence, publication_id, claimed_at, expires_at)
@@ -3152,26 +4219,46 @@ it("IT-RPC-08 IT-EDGE-RPC-07 retained capture has an expiring exclusive fence ev
         ${id}, ${runId}, ${host.id}, ${handle}, ${generation}, ${fence}, p.id,
         now() - interval '30 seconds', now() + make_interval(secs => ${seconds})
       FROM media_publications p JOIN execution_hosts h ON h.id=${host.id} WHERE p.id=${publicationId}`);
-  });
+    });
   const denied = { cause: { constraint: "retained_workspace_capture_owner" } };
+
   await expect(capture(publication.id, 1, -1)).rejects.toMatchObject(denied);
-  const readClaim = () => db.transaction((tx) => requireRetainedCapture(tx, publication, session.userId));
+  const readClaim = () =>
+    db.transaction((tx) =>
+      requireRetainedCapture(tx, publication, session.userId),
+    );
   const stale = { details: { reason: "stale_witness" } };
+
   await expect(readClaim()).rejects.toMatchObject(stale);
-  const blocked = { cause: { constraint: "retained_workspace_capture_pending" } };
-  const archive = () => db.update(workspaces).set({
-    lifecycleOperationState: "claiming", lifecycleOperationName: "archive",
-    lifecycleOperationAttemptId: randomUUID(), lifecycleOperationClaimedAt: new Date(),
-    lifecycleOperationExpectedRunStatus: "Review",
-    lifecycleOperationLeaseExpiresAt: new Date(Date.now() + 60_000),
-  }).where(eq(workspaces.id, id));
+  const blocked = {
+    cause: { constraint: "retained_workspace_capture_pending" },
+  };
+  const archive = () =>
+    db
+      .update(workspaces)
+      .set({
+        lifecycleOperationState: "claiming",
+        lifecycleOperationName: "archive",
+        lifecycleOperationAttemptId: randomUUID(),
+        lifecycleOperationClaimedAt: new Date(),
+        lifecycleOperationExpectedRunStatus: "Review",
+        lifecycleOperationLeaseExpiresAt: new Date(Date.now() + 60_000),
+      })
+      .where(eq(workspaces.id, id));
   let competing: Promise<unknown> | undefined;
   let claim: Awaited<ReturnType<typeof reserveRetainedCapture>>;
+
   try {
     claim = await db.transaction(async (tx) => {
-      const reserved = await reserveRetainedCapture(tx, publication, session.userId);
+      const reserved = await reserveRetainedCapture(
+        tx,
+        publication,
+        session.userId,
+      );
+
       competing = expect(archive()).rejects.toMatchObject(blocked);
       await waitForBlockedPeer(tx);
+
       return reserved;
     });
   } catch (error) {
@@ -3181,26 +4268,57 @@ it("IT-RPC-08 IT-EDGE-RPC-07 retained capture has an expiring exclusive fence ev
   await competing;
   expect(await readClaim()).toEqual(claim);
   await expect(capture(other.id, 2, 60)).rejects.toMatchObject(denied);
-  await db.execute(sql`UPDATE retained_workspace_captures SET state='uncertain' WHERE workspace_id=${id}`);
+  await db.execute(
+    sql`UPDATE retained_workspace_captures SET state='uncertain' WHERE workspace_id=${id}`,
+  );
   await expect(readClaim()).rejects.toMatchObject(stale);
-  await expect(db.transaction((tx) => mintAssignment(tx, { runId, hostId: host.id, reason: "launch" })))
-    .rejects.toMatchObject({ code: "CONFLICT", details: { reason: "retained_workspace_capture_pending" } });
-  const [object] = await db.select().from(executionRuntimeObjects)
+  await expect(
+    db.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
+    ),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "retained_workspace_capture_pending" },
+  });
+  const [object] = await db
+    .select()
+    .from(executionRuntimeObjects)
     .where(eq(executionRuntimeObjects.id, publication.reservedObjectId));
-  await expect(assertRuntimeObjectHasNoMediaHold(db, object)).rejects.toMatchObject({
+
+  await expect(
+    assertRuntimeObjectHasNoMediaHold(db, object),
+  ).rejects.toMatchObject({
     details: { hold: "referenced_attachment" },
   });
-  await expect(db.execute(sql`DELETE FROM retained_workspace_captures WHERE workspace_id=${id}`))
-    .rejects.toMatchObject(blocked);
-  await db.execute(sql`UPDATE retained_workspace_captures SET state='failed', settled_at=now() WHERE workspace_id=${id}`);
+  await expect(
+    db.execute(
+      sql`DELETE FROM retained_workspace_captures WHERE workspace_id=${id}`,
+    ),
+  ).rejects.toMatchObject(blocked);
+  await db.execute(
+    sql`UPDATE retained_workspace_captures SET state='failed', settled_at=now() WHERE workspace_id=${id}`,
+  );
   await assertRuntimeObjectHasNoMediaHold(db, object);
-  await db.execute(sql`DELETE FROM retained_workspace_captures WHERE workspace_id=${id}`);
+  await db.execute(
+    sql`DELETE FROM retained_workspace_captures WHERE workspace_id=${id}`,
+  );
   await expect(capture(other.id, 1, 60)).rejects.toMatchObject(denied);
-  expect(await db.transaction((tx) => nextRetainedWorkspaceFence(tx, host.id, handle))).toBe(2);
+  expect(
+    await db.transaction((tx) =>
+      nextRetainedWorkspaceFence(tx, host.id, handle),
+    ),
+  ).toBe(2);
   await capture(other.id, 2, 1);
-  await vi.waitFor(async () => {
-    await expect(db.transaction((tx) => requireRetainedCapture(tx, other, session.userId))).rejects.toMatchObject(stale);
-  }, { timeout: 3_000 });
+  await vi.waitFor(
+    async () => {
+      await expect(
+        db.transaction((tx) =>
+          requireRetainedCapture(tx, other, session.userId),
+        ),
+      ).rejects.toMatchObject(stale);
+    },
+    { timeout: 3_000 },
+  );
   await expect(archive()).rejects.toMatchObject(blocked);
   expect((await getLatestAssignment(db, runId))?.state).toBe("released");
 }, 60_000);
@@ -3223,11 +4341,14 @@ it("C-10 projects a publication from the historical owner and holds removal unti
     workspaceGeneration: generation,
     id,
   } = await readWorkspace();
+
   if (!handle || !generation)
     throw new Error("The publication fixture has no retained worktree");
   const privateCheckout = privateCheckoutPath(owningHost, handle);
+
   await git(repository, "config", "receive.denyCurrentBranch", "updateInstead");
   const targetRef = await git(repository, "symbolic-ref", "HEAD");
+
   await git(
     privateCheckout,
     "commit",
@@ -3237,6 +4358,7 @@ it("C-10 projects a publication from the historical owner and holds removal unti
   );
   const head = await git(privateCheckout, "rev-parse", "HEAD");
   const claimId = randomUUID();
+
   await db.transaction(async (tx) => {
     await tx.update(runs).set({ status: "Review" }).where(eq(runs.id, runId));
     await releaseAssignmentForRun(tx, runId, "run_terminal");
@@ -3267,6 +4389,7 @@ it("C-10 projects a publication from the historical owner and holds removal unti
       expected: { head, remoteId: projectId, targetRef, priorTarget: base },
     },
   };
+
   await expect(
     insertCommand(db, {
       ...pending,
@@ -3275,17 +4398,30 @@ it("C-10 projects a publication from the historical owner and holds removal unti
   ).rejects.toMatchObject({
     cause: { constraint: "retained_workspace_publication_owner" },
   });
-  const { claimLifecycleOperation } = await import("@/lib/workbench-lifecycle/service");
+  const { claimLifecycleOperation } =
+    await import("@/lib/workbench-lifecycle/service");
   let competing: Promise<unknown> | undefined;
   let command: Awaited<ReturnType<typeof insertCommand>>;
+
   try {
     command = await db.transaction(async (tx) => {
       const reserved = await insertCommand(tx, pending);
-      competing = expect(claimLifecycleOperation({
-        database: db, workspaceId: id, runId, operation: "archive",
-        expectedRunStatus: "Review", actorUserId: session.userId,
-      })).rejects.toMatchObject({ code: "CONFLICT", details: { reason: "busy" } });
+
+      competing = expect(
+        claimLifecycleOperation({
+          database: db,
+          workspaceId: id,
+          runId,
+          operation: "archive",
+          expectedRunStatus: "Review",
+          actorUserId: session.userId,
+        }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "busy" },
+      });
       await waitForBlockedPeer(tx);
+
       return reserved;
     });
   } catch (error) {
@@ -3320,8 +4456,17 @@ it("C-10 projects a publication from the historical owner and holds removal unti
 }, 60_000);
 
 it("C-09 keeps the same prepared checkout and reuses its checkpoint after a new epoch", async () => {
-  const { db, host, initial, runId, readWorkspace, patchOf, settle, supervisor: owner } =
-    await prepareWorkspaceFixture();
+  const {
+    db,
+    host,
+    initial,
+    runId,
+    readWorkspace,
+    patchOf,
+    settle,
+    supervisor: owner,
+  } = await prepareWorkspaceFixture();
+
   await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
   const checkpoint = await reserveWorkspaceGitOperation(db, {
     runId,
@@ -3329,15 +4474,19 @@ it("C-09 keeps the same prepared checkout and reuses its checkpoint after a new 
     kind: "workspace.checkpoint",
     operationKey: "prior",
   });
+
   await settle(checkpoint.id);
   const workspace = await readWorkspace();
   const handle = workspace.executionWorkspaceId;
+
   if (!handle) throw new Error("The checkpoint fixture has no checkout");
   const checkout = privateCheckoutPath(owner, handle);
   const readme = join(checkout, "README.md");
+
   await git(checkout, "config", "core.trustctime", "false");
   await git(checkout, "config", "core.checkStat", "minimal");
   const before = await stat(readme);
+
   await expect(
     db.transaction((tx) =>
       mintPlacement(tx, {
@@ -3350,6 +4499,7 @@ it("C-09 keeps the same prepared checkout and reuses its checkpoint after a new 
   const next = await db.transaction((tx) =>
     mintPlacement(tx, { runId, reason: "rework_return" }),
   );
+
   expect(next).toMatchObject({
     epoch: 2,
     executionHostId: host.id,
@@ -3361,10 +4511,15 @@ it("C-09 keeps the same prepared checkout and reuses its checkpoint after a new 
     declarationId: "fixture-edit",
     workload: "cli" as const,
   };
+
   await expect(
     reserveWorkspaceWorkload(db, { ...workload, assignmentId: initial.id }),
   ).rejects.toMatchObject({ code: "CONFLICT" });
-  const edit = await reserveWorkspaceWorkload(db, { ...workload, assignmentId: next.id });
+  const edit = await reserveWorkspaceWorkload(db, {
+    ...workload,
+    assignmentId: next.id,
+  });
+
   await settle(edit.id);
   expect(await getCommand(db, edit.id)).toMatchObject({
     result: { processOutcome: "exited", exitCode: 0, quiescence: "proved" },
@@ -3380,6 +4535,7 @@ it("C-09 keeps the same prepared checkout and reuses its checkpoint after a new 
     operationKey: "undo",
     checkpointId: checkpoint.id,
   });
+
   await settle(restore.id);
   expect((await readWorkspace()).preparationAssignmentId).toBe(initial.id);
   expect(await patchOf(workspace)).toBe("");
@@ -3397,11 +4553,13 @@ it("C-09 keeps the same prepared checkout and reuses its checkpoint after a new 
     executor: { agent: "codex" as const, model: "gpt-5.4" },
   };
   const issued = await acp.createSession(start);
+
   await acp.checkpoint(issued.hostSessionId);
   const resumed = await acp.createSession({
     ...start,
     resumeSessionId: issued.acpSessionId,
   });
+
   try {
     expect(resumed.acpSessionId).toBe(issued.acpSessionId);
     expect(resumed.hostSessionId).not.toBe(issued.hostSessionId);
@@ -3427,6 +4585,7 @@ it("IT-RPW-10 IT-EDGE-RPW-07 reworks a failed CLI on its retained owner with exp
     returnRunFromReworkClaim,
   } = await import("@/lib/runs/rework-claim-service");
   const workspace = await readWorkspace();
+
   await db.insert(nodeAttempts).values({
     id: randomUUID(),
     runId,
@@ -3446,6 +4605,7 @@ it("IT-RPW-10 IT-EDGE-RPW-07 reworks a failed CLI on its retained owner with exp
   });
   startCanonicalProjectionWorker();
   const user = { id: session.userId };
+
   await assertReworkRouteRunAndWorkspace(db, runId, "claim");
   const claim = await claimRunForRework({
     db,
@@ -3454,6 +4614,7 @@ it("IT-RPW-10 IT-EDGE-RPW-07 reworks a failed CLI on its retained owner with exp
     cap: 32,
     loaded: await loadRepositoryRun(db, runId),
   });
+
   expect(claim).toMatchObject({
     worktreePath: null,
     executionHostId: host.id,
@@ -3470,6 +4631,7 @@ it("IT-RPW-10 IT-EDGE-RPW-07 reworks a failed CLI on its retained owner with exp
       loaded,
       input: { mode: "restart_node", allowEmptyCommits },
     });
+
   await expect(submit(false)).rejects.toMatchObject({
     details: { reason: "empty_commits_confirmation_required" },
   });
@@ -3482,11 +4644,13 @@ it("IT-RPW-10 IT-EDGE-RPW-07 reworks a failed CLI on its retained owner with exp
       produces: [{ id: "notes", kind: "file", path }],
       summary: null,
     });
+
   await expect(seal("missing.txt")).rejects.toMatchObject({
     name: "MaisterError",
     code: expect.stringMatching(/^(NOT_FOUND|PRECONDITION|CONFLICT)$/u),
   });
   const output = await seal("README.md");
+
   expect(output.files).toMatchObject([
     {
       objectId: expect.any(String),
@@ -3500,10 +4664,13 @@ it("IT-RPW-10 IT-EDGE-RPW-07 reworks a failed CLI on its retained owner with exp
     .spyOn(handoff, "readAddressedTakeoverReturn")
     .mockImplementationOnce(async (input) => {
       const proof = await loadEvidence(input);
+
       await db.execute(sql`UPDATE project_members SET role='viewer'
       WHERE user_id=${user.id} AND project_id=${workspace.projectId}`);
+
       return proof;
     });
+
   try {
     await expect(submit(true)).rejects.toMatchObject({
       code: "UNAUTHORIZED",
@@ -3538,6 +4705,7 @@ it("C-09 claims and returns operator commits from the selected supervisor throug
     readWorkspace,
     supervisor: owningHost,
   } = await prepareWorkspaceFixture();
+
   await db
     .update(runs)
     .set({ status: "NeedsInput", currentStepId: "review" })
@@ -3553,6 +4721,7 @@ it("C-09 claims and returns operator commits from the selected supervisor throug
   });
   const workspace = await readWorkspace();
   const handle = workspace.executionWorkspaceId;
+
   if (!handle) throw new Error("the takeover fixture has no prepared handle");
   const privateCheckout = privateCheckoutPath(owningHost, handle);
   const { POST: claim } =
@@ -3564,9 +4733,11 @@ it("C-09 claims and returns operator commits from the selected supervisor throug
     new NextRequest(`http://localhost/api/runs/${runId}/takeover/${action}`, {
       method: "POST",
     });
+
   startCanonicalProjectionWorker();
   const claimed = await claim(request("claim"), params);
   const claimedBody = await claimed.json();
+
   expect(claimed.status, JSON.stringify(claimedBody)).toBe(200);
   expect(claimedBody).toMatchObject({
     worktreePath: null,
@@ -3592,10 +4763,12 @@ it("C-09 claims and returns operator commits from the selected supervisor throug
     "operator changed the selected checkout",
   );
   const returned = await returnClaim(request("return"), params);
+
   expect(returned.status, await returned.clone().text()).toBe(200);
   await vi.waitFor(
     async () => {
       const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+
       expect(run.status).toBe("Review");
     },
     { timeout: 15_000 },
@@ -3604,6 +4777,7 @@ it("C-09 claims and returns operator commits from the selected supervisor throug
     .select()
     .from(executionAssignments)
     .where(eq(executionAssignments.runId, runId));
+
   expect(history).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -3617,6 +4791,7 @@ it("C-09 claims and returns operator commits from the selected supervisor throug
     .select()
     .from(nodeAttempts)
     .where(eq(nodeAttempts.runId, runId));
+
   expect(attempts).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -3634,6 +4809,7 @@ it("C-09 claims and returns operator commits from the selected supervisor throug
     .select()
     .from(artifactInstances)
     .where(eq(artifactInstances.runId, runId));
+
   expect(artifacts).toEqual(
     expect.arrayContaining([
       expect.objectContaining({

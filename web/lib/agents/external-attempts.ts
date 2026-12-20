@@ -14,7 +14,10 @@ import { agentError } from "./external-http";
 import { acceptAgentRetry, getAgentRetryOptions } from "./retry";
 import { readBindingImpact } from "./binding-review";
 
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  assertRunKnowledgeDisclosure,
+  filterDisclosableRunIds,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
@@ -49,6 +52,7 @@ type Attempt = {
   reason: string | null;
   validity: string | null;
   protected_task: boolean;
+  run_only: boolean;
 };
 function outcome(row: Attempt) {
   if (row.outcome === "refused") return "refused";
@@ -185,28 +189,62 @@ export async function attemptsResponse(
           scope,
           query.data.cursor,
         );
-        const { rows } = await db.execute<Attempt>(sql`WITH history AS (
-        SELECT a.id AS attempt_id,a.claimed_at AS stamp,a.run_id,a.outcome,a.reason_code AS reason
-        FROM agent_trigger_attempts a WHERE a.project_id=${projectId} AND a.source_agent_id=${agentId}
-        UNION ALL
-        SELECT r.id,coalesce(r.activity_sort_at,r.started_at),r.id,NULL,NULL FROM runs r
-        WHERE r.project_id=${projectId} AND coalesce(r.source_agent_id,r.agent_id)=${agentId}
-          AND r.run_kind IN ('agent','flow') AND NOT EXISTS(SELECT 1 FROM agent_trigger_attempts a WHERE a.run_id=r.id)
-      ) SELECT h.attempt_id,${utcTimestamp(sql`h.stamp`)} AS created_at,h.outcome,h.reason,
-        r.id AS run_id,r.run_kind,r.status,(r.task_id IS NOT NULL AND r.agent_kind='code_delivery') AS protected_task,
-        (SELECT validity FROM run_results WHERE run_id=r.id ORDER BY revision DESC LIMIT 1) AS validity
-        FROM history h LEFT JOIN runs r ON r.id=h.run_id AND r.project_id=${projectId}
-        AND coalesce(r.source_agent_id,r.agent_id)=${agentId} AND r.run_kind IN ('agent','flow')
-        WHERE h.stamp<=${upper}::timestamptz ${at ? sql`AND (h.stamp,h.attempt_id)<(${at}::timestamptz,${id})` : sql``}
-        ORDER BY h.stamp DESC,h.attempt_id DESC LIMIT ${limit + 1}`);
+        const visible: Array<{ row: Attempt; runId: string | null }> = [];
+        let cursorAt = at;
+        let cursorId = id;
+        const batchSize = Math.max(limit + 1, 20);
+
+        for (let pass = 0; pass < 20 && visible.length <= limit; pass++) {
+          const { rows } = await db.execute<Attempt>(sql`WITH history AS (
+          SELECT a.id AS attempt_id,a.claimed_at AS stamp,a.run_id,a.outcome,a.reason_code AS reason,false AS run_only
+          FROM agent_trigger_attempts a WHERE a.project_id=${projectId} AND a.source_agent_id=${agentId}
+          UNION ALL
+          SELECT r.id,coalesce(r.activity_sort_at,r.started_at),r.id,NULL,NULL,true AS run_only FROM runs r
+          WHERE r.project_id=${projectId} AND coalesce(r.source_agent_id,r.agent_id)=${agentId}
+            AND r.run_kind IN ('agent','flow') AND NOT EXISTS(SELECT 1 FROM agent_trigger_attempts a WHERE a.run_id=r.id)
+        ) SELECT h.attempt_id,${utcTimestamp(sql`h.stamp`)} AS created_at,h.outcome,h.reason,h.run_only,
+          r.id AS run_id,r.run_kind,r.status,(r.task_id IS NOT NULL AND r.agent_kind='code_delivery') AS protected_task,
+          (SELECT validity FROM run_results WHERE run_id=r.id ORDER BY revision DESC LIMIT 1) AS validity
+          FROM history h LEFT JOIN runs r ON r.id=h.run_id AND r.project_id=${projectId}
+          AND coalesce(r.source_agent_id,r.agent_id)=${agentId} AND r.run_kind IN ('agent','flow')
+          WHERE h.stamp<=${upper}::timestamptz ${cursorAt ? sql`AND (h.stamp,h.attempt_id)<(${cursorAt}::timestamptz,${cursorId})` : sql``}
+          ORDER BY h.stamp DESC,h.attempt_id DESC LIMIT ${batchSize}`);
+
+          if (rows.length === 0) break;
+          const candidateRunIds = rows
+            .map((row) => row.run_id)
+            .filter((value): value is string => Boolean(value));
+          const readableRuns =
+            candidateRunIds.length > 0
+              ? await filterDisclosableRunIds(
+                  db,
+                  access.recipient,
+                  candidateRunIds,
+                )
+              : new Set<string>();
+
+          for (const row of rows) {
+            const runId =
+              row.run_id && readableRuns.has(row.run_id) ? row.run_id : null;
+
+            // Direct runs use `r.id` as `attempt_id`; hide non-disclosable
+            // run-only rows completely so the hidden runId is never exposed.
+            if (row.run_only && !runId) continue;
+            visible.push({ row, runId });
+            if (visible.length > limit) break;
+          }
+          if (rows.length < batchSize) break;
+          const tail = rows[rows.length - 1];
+
+          cursorAt = tail.created_at;
+          cursorId = tail.attempt_id;
+        }
+
+        const pageEntries = visible.slice(0, limit);
         const items = [];
 
-        for (const row of rows.slice(0, limit)) {
-          const runId = row.run_id;
-          const state = outcome(row);
-
-          if (runId)
-            await assertRunKnowledgeDisclosure(db, access.recipient, runId);
+        for (const { row, runId } of pageEntries) {
+          const state = outcome(runId ? row : { ...row, status: null });
           const actions: string[] = [];
           const offered =
             runId &&
@@ -218,7 +256,7 @@ export async function attemptsResponse(
               : null;
 
           if (offered) actions.push("retry");
-          if (row.protected_task && state === "failed")
+          if (runId && row.protected_task && state === "failed")
             actions.push("open_web");
           const queuePosition =
             runId && state === "queued" && row.run_kind
@@ -256,17 +294,18 @@ export async function attemptsResponse(
                 : {}),
           });
         }
-        const last = rows[limit - 1];
+        const last = pageEntries[limit - 1]?.row;
 
         return NextResponse.json({
           items,
-          ...(rows.length > limit && {
-            nextCursor: encodeAgentActivityCursor(scope, {
-              upper,
-              at: last.created_at,
-              id: last.attempt_id,
+          ...(visible.length > limit &&
+            last && {
+              nextCursor: encodeAgentActivityCursor(scope, {
+                upper,
+                at: last.created_at,
+                id: last.attempt_id,
+              }),
             }),
-          }),
         });
       } catch (error) {
         return agentError(error);

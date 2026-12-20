@@ -13,6 +13,10 @@ import {
   type TaskQualificationAuthor,
 } from "@/lib/tasks/qualification";
 import { taskQualificationWriteSchema } from "@/lib/tasks/qualification-schema";
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -92,11 +96,40 @@ export async function POST(
       db,
     },
     async (ctx) => {
+      // taskId ownership re-validated against the token's project (ext
+      // idiom — cross-project access hides existence with 404).
+      const taskRows = await (db as { select: any })
+        .select({ id: tasks.id, flowId: tasks.flowId })
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.projectId, ctx.projectId)));
+
+      if (taskRows.length === 0) {
+        return NextResponse.json(
+          { code: "NOT_FOUND", message: "task not found" },
+          { status: 404 },
+        );
+      }
+
       let body: z.infer<typeof postBodySchema>;
 
       try {
-        body = postBodySchema.parse(await req.json());
+        body = postBodySchema.parse(
+          await readBoundedJson(req, 256 * 1024, undefined, {
+            requireContentType: false,
+          }),
+        );
       } catch (err) {
+        if (isJsonBodyTooLargeError(err)) {
+          return NextResponse.json(
+            {
+              code: "CONFIG",
+              message: err instanceof Error ? err.message : "body too large",
+              details: { reason: "json_body_too_large" },
+            },
+            { status: 413 },
+          );
+        }
+
         return NextResponse.json(
           {
             code: "CONFIG",
@@ -115,19 +148,6 @@ export async function POST(
         kind: "extTriageTask" as const,
         destination: taskDestination(slug, taskId) + "/triage",
       };
-      // taskId ownership re-validated against the token's project (ext
-      // idiom — cross-project access hides existence with 404).
-      const taskRows = await (db as { select: any })
-        .select({ id: tasks.id, flowId: tasks.flowId })
-        .from(tasks)
-        .where(and(eq(tasks.id, taskId), eq(tasks.projectId, ctx.projectId)));
-
-      if (taskRows.length === 0) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "task not found" },
-          { status: 404 },
-        );
-      }
 
       if (
         body.qualification !== undefined ||

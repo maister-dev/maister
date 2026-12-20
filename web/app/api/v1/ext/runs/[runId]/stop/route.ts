@@ -11,6 +11,10 @@ import {
   visibleRunProjectResolver,
 } from "../ext-run-visibility";
 
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -51,14 +55,34 @@ export async function POST(
       idempotency: {
         kind: "run_stop",
         target: { runId },
-        parseBody: async (request) => bodySchema.parse(await request.json()),
+        parseBody: async (request) =>
+          bodySchema.parse(
+            await readBoundedJson(request, 16 * 1024, undefined, {
+              requireContentType: false,
+            }),
+          ),
       },
       db,
     },
     async (ctx) => {
       try {
-        bodySchema.parse(await req.json());
+        bodySchema.parse(
+          await readBoundedJson(req, 16 * 1024, undefined, {
+            requireContentType: false,
+          }),
+        );
       } catch (err) {
+        if (isJsonBodyTooLargeError(err)) {
+          return NextResponse.json(
+            {
+              code: "CONFIG",
+              message: err instanceof Error ? err.message : "body too large",
+              details: { reason: "json_body_too_large" },
+            },
+            { status: 413 },
+          );
+        }
+
         return NextResponse.json(
           {
             code: "CONFIG",

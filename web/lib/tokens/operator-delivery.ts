@@ -62,7 +62,11 @@ export async function operatorDelivery(
         ),
       );
 
-    return command?.state === "succeeded" ? "delivered" : "queued";
+    if (command?.state === "succeeded") return "delivered";
+    if (command?.state === "failed" || command?.state === "fenced")
+      return "failed";
+
+    return "queued";
   }
   if (kind !== "scratch_message") unavailable();
   // The steer settlement can return the row to the queue and fence its old

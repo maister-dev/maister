@@ -6,6 +6,10 @@ import { eq } from "drizzle-orm";
 
 import { installationReadAdapter } from "@/lib/agents/installation-facade";
 import { createSelection } from "@/lib/librarian/task-selection";
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
 import {
   librarianTaskLinks,
@@ -55,7 +59,11 @@ export async function POST(
         kind: "task_create",
         target: { slug },
         parseBody: async (request) =>
-          nativeBodySchema.parse(await request.json()),
+          nativeBodySchema.parse(
+            await readBoundedJson(request, 256 * 1024, undefined, {
+              requireContentType: false,
+            }),
+          ),
       },
       db,
     },
@@ -64,7 +72,9 @@ export async function POST(
       let body: z.infer<typeof postBodySchema>;
 
       try {
-        const raw: unknown = await req.json();
+        const raw: unknown = await readBoundedJson(req, 256 * 1024, undefined, {
+          requireContentType: false,
+        });
 
         if (ctx.actor.tokenKind === "librarian") {
           const native = nativeBodySchema.parse(raw);
@@ -82,6 +92,17 @@ export async function POST(
         }
         body = postBodySchema.parse(raw);
       } catch (err) {
+        if (isJsonBodyTooLargeError(err)) {
+          return NextResponse.json(
+            {
+              code: "CONFIG",
+              message: err instanceof Error ? err.message : "body too large",
+              details: { reason: "json_body_too_large" },
+            },
+            { status: 413 },
+          );
+        }
+
         return NextResponse.json(
           {
             code: "CONFIG",

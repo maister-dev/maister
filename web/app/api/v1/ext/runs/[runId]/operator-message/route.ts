@@ -12,8 +12,17 @@ import {
 } from "../ext-run-visibility";
 
 import { sendAgentMessage } from "@/lib/agents/launch";
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
-import { librarianOperations, runs } from "@/lib/db/schema";
+import {
+  agentTurns,
+  librarianOperations,
+  runMessages,
+  runs,
+} from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { refreshSucceededLibrarianReceipt } from "@/lib/librarian/operations";
 import { sendScratchUserMessage } from "@/lib/scratch-runs/service";
@@ -59,25 +68,16 @@ export async function POST(
       idempotency: {
         kind: "run_operator_message",
         target: { runId },
-        parseBody: async (request) => bodySchema.parse(await request.json()),
+        parseBody: async (request) =>
+          bodySchema.parse(
+            await readBoundedJson(request, 256 * 1024, undefined, {
+              requireContentType: false,
+            }),
+          ),
       },
       db,
     },
     async (ctx) => {
-      let body: z.infer<typeof bodySchema>;
-
-      try {
-        body = bodySchema.parse(await req.json());
-      } catch (err) {
-        return NextResponse.json(
-          {
-            code: "CONFIG",
-            message: `invalid body: ${(err as Error).message}`,
-          },
-          { status: 422 },
-        );
-      }
-
       const [run] = await db
         .select({
           id: runs.id,
@@ -129,10 +129,46 @@ export async function POST(
         );
       }
 
+      let body: z.infer<typeof bodySchema>;
+
+      try {
+        body = bodySchema.parse(
+          await readBoundedJson(req, 256 * 1024, undefined, {
+            requireContentType: false,
+          }),
+        );
+      } catch (err) {
+        if (isJsonBodyTooLargeError(err)) {
+          return NextResponse.json(
+            {
+              code: "CONFIG",
+              message: err instanceof Error ? err.message : "body too large",
+              details: { reason: "json_body_too_large" },
+            },
+            { status: 413 },
+          );
+        }
+
+        return NextResponse.json(
+          {
+            code: "CONFIG",
+            message: `invalid body: ${(err as Error).message}`,
+          },
+          { status: 422 },
+        );
+      }
+
+      let committedReceipt: {
+        runId: string;
+        messageId: string;
+        outcome: "queued";
+      } | null = null;
+
       const auditAccepted = async (
         tx: unknown,
-        receipt: Record<string, unknown>,
+        receipt: { runId: string; messageId: string; outcome: "queued" },
       ): Promise<void> => {
+        committedReceipt = receipt;
         await recordRequiredTokenAudit(
           {
             ...tokenAuditIdentity(ctx.actor),
@@ -291,6 +327,45 @@ export async function POST(
           { status: 409 },
         );
       } catch (err) {
+        const committed = committedReceipt as {
+          runId: string;
+          messageId: string;
+          outcome: "queued";
+        } | null;
+
+        if (!ctx.operationId && committed) {
+          const persisted =
+            run.runKind === "scratch"
+              ? await db
+                  .select({ id: runMessages.id })
+                  .from(runMessages)
+                  .where(
+                    and(
+                      eq(runMessages.id, committed.messageId),
+                      eq(runMessages.runId, runId),
+                    ),
+                  )
+                  .limit(1)
+              : await db
+                  .select({ id: agentTurns.id })
+                  .from(agentTurns)
+                  .where(
+                    and(
+                      eq(agentTurns.id, committed.messageId),
+                      eq(agentTurns.runId, runId),
+                    ),
+                  )
+                  .limit(1);
+
+          if (persisted.length > 0) {
+            log.warn(
+              { runId, messageId: committed.messageId },
+              "operator message committed before post-commit dispatch failure; returning accepted receipt",
+            );
+
+            return NextResponse.json(committed, { status: 202 });
+          }
+        }
         if (ctx.operationId) {
           const [operation] = await db
             .select({

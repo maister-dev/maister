@@ -5,6 +5,10 @@ import { z } from "zod";
 
 import { installationReadAdapter } from "@/lib/agents/installation-facade";
 import { updateSelection } from "@/lib/librarian/task-selection";
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getTaskDTO, updateTask } from "@/lib/services/tasks";
@@ -82,16 +86,31 @@ export async function PATCH(
         kind: "task_update",
         target: { slug, taskId },
         parseBody: async (request) =>
-          nativeBodySchema.parse(await request.json()),
+          nativeBodySchema.parse(
+            await readBoundedJson(request, 256 * 1024, undefined, {
+              requireContentType: false,
+            }),
+          ),
       },
       db,
     },
     async (ctx) => {
-      // Authenticate first (handleExt above), then validate the body.
+      const task = await getTaskDTO(taskId, ctx.projectId, db);
+
+      if (!task) {
+        return NextResponse.json(
+          { code: "NOT_FOUND", message: "task not found" },
+          { status: 404 },
+        );
+      }
+
+      // Authenticate and check resource existence first, then validate the body.
       let body: z.infer<typeof patchBodySchema>;
 
       try {
-        const raw: unknown = await req.json();
+        const raw: unknown = await readBoundedJson(req, 256 * 1024, undefined, {
+          requireContentType: false,
+        });
 
         if (ctx.actor.tokenKind === "librarian") {
           const native = nativeBodySchema.parse(raw);
@@ -109,21 +128,23 @@ export async function PATCH(
         }
         body = patchBodySchema.parse(raw);
       } catch (err) {
+        if (isJsonBodyTooLargeError(err)) {
+          return NextResponse.json(
+            {
+              code: "CONFIG",
+              message: err instanceof Error ? err.message : "body too large",
+              details: { reason: "json_body_too_large" },
+            },
+            { status: 413 },
+          );
+        }
+
         return NextResponse.json(
           {
             code: "CONFIG",
             message: `invalid body: ${(err as Error).message}`,
           },
           { status: 422 },
-        );
-      }
-
-      const task = await getTaskDTO(taskId, ctx.projectId, db);
-
-      if (!task) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "task not found" },
-          { status: 404 },
         );
       }
 

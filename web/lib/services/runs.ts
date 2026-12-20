@@ -1,7 +1,5 @@
 import "server-only";
 
-import { requireLocalProjectPath } from "@/lib/project-source";
-
 import type { PoolCapFence } from "@/lib/scheduler";
 import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-launch-authority";
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
@@ -14,9 +12,7 @@ import type { ScheduledLaunchReservation } from "@/lib/scheduled-launches/types"
 import type { FlowDelegationSnapshotInput } from "@/lib/flows/delegatable-flow";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { AcceptedTaskLaunchExecution } from "@/lib/tasks/launch-execution";
-import type {
-  RunSessionResolution,
-} from "@/lib/acp-runners/resolve";
+import type { RunSessionResolution } from "@/lib/acp-runners/resolve";
 
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -27,6 +23,7 @@ import pino from "pino";
 
 import { WORKSPACE_FLOW_ASSET_DIRECTORY } from "../../../runtime/workspace-input-policy";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
 import { requireReadyDeclaredFlowRunner } from "@/lib/acp-runners/declared-flow-runner";
 import { capturePackageDelivery } from "@/lib/capabilities/capture-package-delivery";
 import {
@@ -665,7 +662,8 @@ async function* executeFlowLaunch(
     .from(projects)
     .where(eq(projects.id, task.projectId));
   const project = projectRows[0];
-  const localRepoPath = () => requireLocalProjectPath(project.repoPath, "services/runs");
+  const localRepoPath = () =>
+    requireLocalProjectPath(project.repoPath, "services/runs");
 
   if (!project) {
     throw new MaisterError("PRECONDITION", "project not found for task");
@@ -990,19 +988,28 @@ async function* executeFlowLaunch(
   const placementHostId = accepted
     ? effectiveTaskLaunchHostId(accepted.intent)
     : project.defaultExecutionHostId;
-  const placementPolicy = carrier && input.triggerSource === "manual" && !input.parentRunId
-    ? await interactiveProjectPlacementPolicy(hostDb, project) : null;
-  const initialPlacementHost = placementPolicy ? null : placementHostId
-    ? await hostForSelection(hostDb, placementHostId)
-    : await localHost({
-        db: hostDb,
-        force: configuredSelectedExecutionEndpoint() !== null,
-      });
+  const placementPolicy =
+    carrier && input.triggerSource === "manual" && !input.parentRunId
+      ? await interactiveProjectPlacementPolicy(hostDb, project)
+      : null;
+  const initialPlacementHost = placementPolicy
+    ? null
+    : placementHostId
+      ? await hostForSelection(hostDb, placementHostId)
+      : await localHost({
+          db: hostDb,
+          force: configuredSelectedExecutionEndpoint() !== null,
+        });
+
   if (initialPlacementHost) {
     if (!accepted) assertProjectExecutionHost(project, initialPlacementHost);
-    assertBoundTaskLaunchHost(accepted ? placementHostId : null, initialPlacementHost);
+    assertBoundTaskLaunchHost(
+      accepted ? placementHostId : null,
+      initialPlacementHost,
+    );
   }
-  const hostPreparesWorkspace = !initialPlacementHost || usesHostWorkspacePreparation(initialPlacementHost);
+  const hostPreparesWorkspace =
+    !initialPlacementHost || usesHostWorkspacePreparation(initialPlacementHost);
 
   // ADR-132 §a: validate the ephemeral per-run package pin as a cheap
   // deterministic precondition, hoisted BEFORE applyPackageVersionChoices so a
@@ -1245,8 +1252,10 @@ async function* executeFlowLaunch(
     const compiled = compileManifest(manifest);
     const contextDeclarations = Array.from(compiled.nodes.values(), (node) => ({
       stepId: node.id,
-      repositories: capabilityBearingSettings(node.nodeType, node.settings)?.context_repos,
+      repositories: capabilityBearingSettings(node.nodeType, node.settings)
+        ?.context_repos,
     }));
+
     if (!hostPreparesWorkspace) {
       await assertLocalContextSources(
         _db,
@@ -1375,6 +1384,7 @@ async function* executeFlowLaunch(
           )
         : [];
     const consensusRoles = [...runnerInspection.consensus, ...agentRoles];
+
     if (accepted) {
       const actualSlots = [
         ...runnerInspection.sessions.map((slot) => ({
@@ -1513,18 +1523,38 @@ async function* executeFlowLaunch(
     const runnerIds = roles.map(({ runnerId }) => runnerId);
     const workspaceDemand = {
       flowRevisionId: revision.id,
-      sessionRunners: Object.fromEntries(roles.map(({ sessionName, runnerId }) => [sessionName, runnerId])),
-      runnerConfigs: Object.fromEntries(roles.map(({ runnerId, runnerSnapshot }) => [runnerId, retryDigest(runnerSnapshot)])),
+      sessionRunners: Object.fromEntries(
+        roles.map(({ sessionName, runnerId }) => [sessionName, runnerId]),
+      ),
+      runnerConfigs: Object.fromEntries(
+        roles.map(({ runnerId, runnerSnapshot }) => [
+          runnerId,
+          retryDigest(runnerSnapshot),
+        ]),
+      ),
     };
-    const interactivePlacement = placementPolicy ? await prepareInteractiveProjectPlacement(
-      hostDb, project, runnerIds, placementPolicy, workspaceDemand,
-    ) : null;
+    const interactivePlacement = placementPolicy
+      ? await prepareInteractiveProjectPlacement(
+          hostDb,
+          project,
+          runnerIds,
+          placementPolicy,
+          workspaceDemand,
+        )
+      : null;
     const selectedHostId = interactivePlacement?.hostId ?? placementHostId;
-    const placementHost = selectedHostId ? await hostForSelection(hostDb, selectedHostId) : initialPlacementHost;
+    const placementHost = selectedHostId
+      ? await hostForSelection(hostDb, selectedHostId)
+      : initialPlacementHost;
+
     if (!placementHost)
-      throw new MaisterError("EXECUTOR_UNAVAILABLE", "No supervisor can start this project Flow");
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "No supervisor can start this project Flow",
+      );
     const placementTransport = transportForExecutionHost(placementHost);
     const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
+
     try {
       if (!selectedHostId) await localHost({ db: hostDb });
     } catch (err) {
@@ -2242,7 +2272,14 @@ async function* executeFlowLaunch(
         await accepted?.beginBinding(tx);
         if (interactivePlacement && placementPolicy) {
           await takeSchedulerLock(tx);
-          await assertInteractiveProjectPlacement(tx, project, runnerIds, interactivePlacement, placementPolicy, workspaceDemand);
+          await assertInteractiveProjectPlacement(
+            tx,
+            project,
+            runnerIds,
+            interactivePlacement,
+            placementPolicy,
+            workspaceDemand,
+          );
         }
         if (input.specialistAssignment && !agentId)
           throw new MaisterError(
@@ -2603,11 +2640,18 @@ async function* executeFlowLaunch(
           reason: "launch",
           host: placementHost,
         });
+
         if (interactivePlacement) {
           const reason = await reserveRunHostCapacity(tx, runId);
-          if (reason) throw new MaisterError("EXECUTOR_UNAVAILABLE", "A supervisor slot is unavailable for this Flow Run", {
-            details: { reason },
-          });
+
+          if (reason)
+            throw new MaisterError(
+              "EXECUTOR_UNAVAILABLE",
+              "A supervisor slot is unavailable for this Flow Run",
+              {
+                details: { reason },
+              },
+            );
         }
 
         if (requiresLaunchUnattended(executionPolicy)) {

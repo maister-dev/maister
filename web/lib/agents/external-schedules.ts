@@ -24,7 +24,7 @@ import { claimManualCronAttempt } from "./trigger-attempts";
 import { dispatchManualCronClaim } from "./triggers";
 
 import { requireProjectActionForUser } from "@/lib/authz";
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { filterDisclosableRunIds } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import {
   agents,
@@ -446,17 +446,28 @@ type Attempt = {
   run_id: string | null;
 };
 
-async function attemptView(db: Db, ctx: ExtCtx, row: Attempt) {
-  const runId = tokenHasScope(ctx.actor.scopes, "runs:read")
+async function attemptView(
+  db: Db,
+  ctx: ExtCtx,
+  row: Attempt,
+  readable?: ReadonlySet<string>,
+) {
+  const candidateRunId = tokenHasScope(ctx.actor.scopes, "runs:read")
     ? row.run_id
     : null;
+  let runId = candidateRunId;
 
-  if (runId)
-    await assertRunKnowledgeDisclosure(
-      db,
-      { kind: "token", tokenId: ctx.actor.tokenId },
-      runId,
-    );
+  if (runId) {
+    const allowed =
+      readable ??
+      (await filterDisclosableRunIds(
+        db,
+        { kind: "token", tokenId: ctx.actor.tokenId },
+        [runId],
+      ));
+
+    if (!allowed.has(runId)) runId = null;
+  }
 
   return {
     attemptId: row.id,
@@ -479,6 +490,22 @@ async function history(
   request: Request,
 ) {
   const { limit, cursor } = schedulePage(request);
+  const {
+    rows: [existsRow],
+  } = await db.execute<{ found: boolean }>(sql`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM agent_schedules s
+        WHERE s.id = ${scheduleId} AND s.project_id = ${target.projectId} AND s.agent_id = ${target.agentId}
+      )
+      OR EXISTS (
+        SELECT 1 FROM agent_trigger_attempts a
+        WHERE a.schedule_id = ${scheduleId} AND a.project_id = ${target.projectId} AND a.source_agent_id = ${target.agentId}
+      )
+    ) AS found
+  `);
+
+  if (!existsRow?.found) unavailable();
   const scope = JSON.stringify([
     "agent-rule",
     ctx.actor.tokenId,
@@ -491,10 +518,24 @@ async function history(
     FROM agent_trigger_attempts a WHERE a.project_id=${target.projectId} AND a.source_agent_id=${target.agentId} AND a.schedule_id=${scheduleId}
     AND a.claimed_at<=${upper}::timestamptz ${at ? sql`AND (a.claimed_at,a.id)<(${at}::timestamptz,${id})` : sql``}
     ORDER BY a.claimed_at DESC,a.id DESC LIMIT ${limit + 1}`);
+  const pageRows = rows.slice(0, limit);
+  const candidateRunIds = tokenHasScope(ctx.actor.scopes, "runs:read")
+    ? pageRows
+        .map((row) => row.run_id)
+        .filter((value): value is string => Boolean(value))
+    : [];
+  const readable =
+    candidateRunIds.length > 0
+      ? await filterDisclosableRunIds(
+          db,
+          { kind: "token", tokenId: ctx.actor.tokenId },
+          candidateRunIds,
+        )
+      : new Set<string>();
   const items = [];
 
-  for (const row of rows.slice(0, limit))
-    items.push(await attemptView(db, ctx, row));
+  for (const row of pageRows)
+    items.push(await attemptView(db, ctx, row, readable));
   const last = rows[limit - 1];
 
   return {
@@ -599,6 +640,19 @@ export async function readAgentRules(
         )
     : [];
   const attempts = new Map(latest.map((r) => [r.scheduleId, r]));
+  const latestCandidateRunIds = tokenHasScope(ctx.actor.scopes, "runs:read")
+    ? latest
+        .map((r) => r.run_id)
+        .filter((value): value is string => Boolean(value))
+    : [];
+  const latestReadableRuns =
+    latestCandidateRunIds.length > 0
+      ? await filterDisclosableRunIds(
+          db,
+          { kind: "token", tokenId: ctx.actor.tokenId },
+          latestCandidateRunIds,
+        )
+      : new Set<string>();
   const items = await Promise.all(
     selected.map(async (row) => {
       const attempt = attempts.get(row.id);
@@ -628,7 +682,9 @@ export async function readAgentRules(
             impactDigest: digest(review, tokenId, row.id, null),
           },
         }),
-        ...(attempt && { lastAttempt: await attemptView(db, ctx, attempt) }),
+        ...(attempt && {
+          lastAttempt: await attemptView(db, ctx, attempt, latestReadableRuns),
+        }),
         allowedActions: [
           "read",
           ...(manage
@@ -790,7 +846,7 @@ export async function agentScheduleResponse(
                 effect: {
                   nativeId: fence.id,
                   nativeKind: "agent_trigger_attempt",
-                  status: "stored",
+                  status: "queued",
                   httpStatus: 202,
                   revision: basis.expectedSchedulesRevision,
                 },

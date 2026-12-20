@@ -215,15 +215,15 @@ it("IT-EXAS-05 isolates native keys, checks quoted revisions before edits and re
   const third = await (await create(creator)).json();
 
   await pg.db.execute(sql`DELETE FROM project_members WHERE user_id=${userId}`);
-  expect([403, 404]).toContain((await create(creator)).status);
-  expect([403, 404]).toContain(
+  expect((await create(creator)).status).toBe(404);
+  expect(
     (
       await GET(
         request(creator, path + "/" + third.nativeId),
         address(third.nativeId),
       )
     ).status,
-  );
+  ).toBe(404);
   await pg.db.execute(
     sql`DELETE FROM project_tokens WHERE owner_user_id=${userId}`,
   );

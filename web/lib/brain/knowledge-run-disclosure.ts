@@ -323,6 +323,7 @@ export async function authorizeRunsKnowledgeDisclosure(
       row.scratch_sources,
       baseline,
     );
+
     sourceChecks += access.visited.length;
     disclosed.push(...restrictionsForKnowledgeAccess(access));
   }
@@ -371,6 +372,72 @@ export async function authorizeRunsKnowledgeDisclosure(
   );
 
   return restrictions;
+}
+
+/**
+ * Batched list-page disclosure filter: ungoverned runs pass without requiring
+ * `knowledge:read`, while governed / vault / scratch-memory runs are checked
+ * individually so one restricted run redacts only itself instead of aborting
+ * the entire page.
+ */
+export async function filterDisclosableRunIds(
+  db: SqlDatabase,
+  recipient: KnowledgeRecipient | undefined,
+  runIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const ids = [...new Set(runIds)].sort();
+
+  if (!ids.length) return new Set();
+
+  return db.transaction(async (tx) => {
+    const readable = new Set<string>();
+    const governed: string[] = [];
+
+    for (let offset = 0; offset < ids.length; offset += 256) {
+      const page = ids.slice(offset, offset + 256);
+      const { rows } = await tx.execute(sql`SELECT r.id,
+        (${runKnowledgeEnrolledSql(sql`r.knowledge_access`, sql`r.result_contract`)}
+          OR ${runHasPrivateMemorySql(sql`r.id`)}
+          OR EXISTS(
+            SELECT 1 FROM scratch_runs s
+            WHERE s.run_id = r.id
+              AND (
+                s.ambient_sources IS NOT NULL
+                OR s.product_source IS NOT NULL
+                OR s.branch_source_run_id IS NOT NULL
+                OR ${scratchReadPersonalMemorySql(sql`s.created_by_user_id`, sql`s.run_id`)}
+              )
+          )) AS governed
+        FROM runs r
+        WHERE r.id IN (${sql.join(
+          page.map((id) => sql`${id}`),
+          sql`, `,
+        )})`);
+
+      for (const row of rows as Array<{ id: string; governed: boolean }>) {
+        if (row.governed) governed.push(row.id);
+        else readable.add(row.id);
+      }
+    }
+
+    if (governed.length > 0 && recipient) {
+      for (const id of governed) {
+        try {
+          await authorizeRunsKnowledgeDisclosure(tx, recipient, [id]);
+          readable.add(id);
+        } catch (error) {
+          if (
+            !isRunKnowledgeUnavailable(error) &&
+            !(isMaisterError(error) && error.code === "UNAUTHORIZED")
+          ) {
+            throw error;
+          }
+        }
+      }
+    }
+
+    return readable;
+  });
 }
 
 /** Select authorized native Inbox rows without disclosing denied prompts or counts; legacy rows stay at their caller's project gate. */

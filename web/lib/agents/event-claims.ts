@@ -136,6 +136,7 @@ export async function readWebhookReceipt(
         eq(agentEventClaims.sourceAgentId, agentId),
         eq(agentEventClaims.triggerSource, "webhook"),
         eq(agentEventClaims.issuerKind, trigger.issuer.kind),
+        eq(agentEventClaims.issuerKey, trigger.issuer.tokenId),
         eq(agentEventClaims.issuerTokenId, trigger.issuer.tokenId),
         eq(agentEventClaims.externalEventId, trigger.eventId),
       ),

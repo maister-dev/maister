@@ -31,7 +31,10 @@ import {
   tokenAuditIdentity,
 } from "@/lib/tokens/audit";
 import { tokenHasScope } from "@/lib/tokens/scopes";
-import { externalWritePaused } from "@/lib/tokens/external-write-drain";
+import {
+  externalWritePaused,
+  isExternalReadOnlyEndpoint,
+} from "@/lib/tokens/external-write-drain";
 import {
   type PublicCredential,
   httpStatusForTokenAuth,
@@ -215,6 +218,8 @@ export const PROJECT_ACTION_BY_SCOPE: Partial<Record<string, ProjectAction>> = {
   "runs:message": "launchRun",
   "runs:cancel": "recoverRun",
   "runs:read": "readBoard",
+  "runs:collect": "readBoard",
+  "runs:delegate": "launchRun",
   "runs:changes:read": "readRepoFiles",
   "runs:artifacts:read": "readRepoFiles",
   "runs:media:read": "readRepoFiles",
@@ -222,29 +227,44 @@ export const PROJECT_ACTION_BY_SCOPE: Partial<Record<string, ProjectAction>> = {
   // must clear the SAME bar as internal promote, never the `readBoard` fallback.
   "runs:sync": "promoteRun",
   // ADR-034 amendment: recover + discard are ONE scope over the ONE project
-  // action ADR-034 defined for them. Must be mapped — the `?? "readBoard"`
-  // fallback below would resolve this write scope to the VIEWER-level action.
+  // action ADR-034 defined for them. Must be mapped — an unmapped scope fails closed.
   "runs:recover": "recoverRun",
   "readiness:read": "readBoard",
   "gates:report": "launchRun",
   "waits:signal": "launchRun",
   "spaces:release:observe": "readRepoFiles",
+  "decisions:review": "answerHitl",
   "hitl:read": "readBoard",
+  "hitl:lookup:repo": "readRepoFiles",
   "hitl:request": "answerHitl",
   "hitl:respond": "answerHitl",
   "hitl:respond:human": "answerHitl",
   "hitl:attachments:upload": "answerHitl",
+  "targets:read": "readBoard",
+  "targets:logs": "readRepoFiles",
+  "targets:restart": "launchRun",
+  "targets:recover": "recoverRun",
   "memory:read": "readBrain",
   "memory:write": "writeBrain",
-  // ADR-152: MUST be mapped — resolveProjectAction ends in `?? "readBoard"`, so
-  // an unmapped write scope silently resolves to the VIEWER-level action.
+  "knowledge:read": "readBrain",
+  "knowledge:write": "writeBrain",
+  "knowledge:manage": "writeBrain",
+  "observatory:read": "readBoard",
+  "evaluations:context:read": "readBoard",
+  "evaluations:evidence:read": "readRepoFiles",
+  "evaluations:objective:read": "readBoard",
+  "evaluations:result:submit": "launchRun",
+  // ADR-152: MUST be mapped — an unmapped write scope fails closed instead of
+  // silently resolving to the VIEWER-level action.
   "agent_memory:write": "writeAgentMemory",
   "agent_memory:read": "readRepoFiles",
   "agent_memory:propose": "readRepoFiles",
 };
 
-function projectActionForScope(scope: string): ProjectAction {
-  return PROJECT_ACTION_BY_SCOPE[scope] ?? "readBoard";
+function projectActionForScope(scope: string): ProjectAction | undefined {
+  return Object.hasOwn(PROJECT_ACTION_BY_SCOPE, scope)
+    ? PROJECT_ACTION_BY_SCOPE[scope]
+    : undefined;
 }
 
 // ADR-156: the two cross-project refusal sites below are near-identical, so the
@@ -322,6 +342,26 @@ async function refuseGlobalOwnerAction(
   d: Db,
 ): Promise<NextResponse | null> {
   const action = projectActionForScope(opts.scopeLabel);
+
+  if (!action) {
+    await recordRequiredTokenAudit(
+      {
+        ...tokenAuditIdentity(actor),
+        projectId: auditProjectId,
+        scopeUsed: opts.scopeLabel,
+        endpoint: opts.endpoint,
+        method: opts.method,
+        result: "error",
+        statusCode: 403,
+      },
+      d,
+    );
+
+    return NextResponse.json(
+      { code: "UNAUTHORIZED", message: "No public action for scope" },
+      { status: 403 },
+    );
+  }
   let decision: "allow" | "forbidden" | "hidden" = "hidden";
 
   if (actor.tokenKind === "space_librarian" && actor.ownerUserId) {
@@ -423,15 +463,26 @@ export async function refusePublicProjectAction(
   hidden = "resource not found",
 ): Promise<NextResponse | null> {
   if (!Object.hasOwn(PROJECT_ACTION_BY_SCOPE, opts.scopeLabel)) {
-    await recordRequiredTokenAudit({
-      ...tokenAuditIdentity(actor), projectId, scopeUsed: opts.scopeLabel,
-      endpoint: opts.endpoint, method: opts.method, result: "error", statusCode: 403,
-    }, db);
+    await recordRequiredTokenAudit(
+      {
+        ...tokenAuditIdentity(actor),
+        projectId,
+        scopeUsed: opts.scopeLabel,
+        endpoint: opts.endpoint,
+        method: opts.method,
+        result: "error",
+        statusCode: 403,
+      },
+      db,
+    );
+
     return NextResponse.json(
-      { code: "UNAUTHORIZED", message: "No public action for scope" }, { status: 403 },
+      { code: "UNAUTHORIZED", message: "No public action for scope" },
+      { status: 403 },
     );
   }
   if (actor.publicCredential === "S") return null;
+
   return refuseGlobalOwnerAction(actor, projectId, opts, projectId, hidden, db);
 }
 
@@ -552,7 +603,7 @@ export async function authenticateExtRequest(
 
     return NextResponse.json(
       {
-        code: "PRECONDITION",
+        code: "EXECUTOR_UNAVAILABLE",
         message:
           "External writes are paused. Reconcile accepted work using its receipt.",
         details: { reason: "external_write_paused" },
@@ -855,19 +906,6 @@ export async function handleExt(
         { status: 404 },
       );
     }
-
-    if (actor.projectId === null) {
-      const refused = await refuseGlobalOwnerAction(
-        actor,
-        project.id,
-        opts,
-        auditProjectId,
-        "project not found",
-        d,
-      );
-
-      if (refused) return refused;
-    }
   }
 
   const resolveProjectId =
@@ -929,6 +967,38 @@ export async function handleExt(
     auditProjectId = resolvedProjectId;
 
     if (
+      resolvedProjectId !== null &&
+      opts.method !== "GET" &&
+      opts.method !== "HEAD" &&
+      !isExternalReadOnlyEndpoint(opts.endpoint)
+    ) {
+      const [resolvedProject] = await d
+        .select({ archivedAt: projects.archivedAt })
+        .from(projects)
+        .where(eq(projects.id, resolvedProjectId));
+
+      if (!resolvedProject || resolvedProject.archivedAt) {
+        await recordRequiredTokenAudit(
+          {
+            ...tokenAuditIdentity(actor),
+            projectId: auditProjectId,
+            scopeUsed: opts.scopeLabel,
+            endpoint: opts.endpoint,
+            method: opts.method,
+            result: "error",
+            statusCode: 404,
+          },
+          d,
+        );
+
+        return NextResponse.json(
+          { code: "NOT_FOUND", message: "resource not found" },
+          { status: 404 },
+        );
+      }
+    }
+
+    if (
       actor.projectId !== null &&
       resolvedProjectId !== null &&
       actor.projectId !== resolvedProjectId &&
@@ -951,19 +1021,6 @@ export async function handleExt(
         { code: "NOT_FOUND", message: "resource not found" },
         { status: 404 },
       );
-    }
-
-    if (actor.projectId === null && resolvedProjectId !== null) {
-      const refused = await refuseGlobalOwnerAction(
-        actor,
-        resolvedProjectId,
-        opts,
-        auditProjectId,
-        "resource not found",
-        d,
-      );
-
-      if (refused) return refused;
     }
   }
 
@@ -999,13 +1056,26 @@ export async function handleExt(
       })
     : opts.scopeLabel;
 
-  if (targetProjectId && (opts.publicCredentials ||
+  const isUserOwnedActor =
+    actor.tokenKind === "user" ||
+    actor.tokenKind === "librarian" ||
+    actor.tokenKind === "space_librarian";
+
+  if (
+    targetProjectId &&
+    (isUserOwnedActor ||
+      opts.publicCredentials ||
       (opts.checkPublicAction && actor.publicCredential) ||
-      req.headers.has("x-maister-mcp-profile"))) {
+      req.headers.has("x-maister-mcp-profile"))
+  ) {
     const denied = await refusePublicProjectAction(
-      actor, targetProjectId, { ...opts, scopeLabel }, d,
+      actor,
+      targetProjectId,
+      { ...opts, scopeLabel },
+      d,
       opts.slug ? "project not found" : "resource not found",
     );
+
     if (denied) return denied;
   }
 
@@ -1127,6 +1197,36 @@ export async function handleExt(
     try {
       body = await opts.idempotency.parseBody(req.clone(), turn.id);
     } catch (err) {
+      if (isMaisterError(err)) {
+        const reason =
+          err.details &&
+          typeof err.details === "object" &&
+          "reason" in err.details
+            ? String((err.details as { reason?: unknown }).reason ?? "")
+            : "";
+        const status =
+          reason === "json_body_too_large" || reason === "body_too_large"
+            ? 413
+            : httpStatusForExtCode(err.code);
+
+        await recordRequiredTokenAudit(
+          {
+            ...tokenAuditIdentity(actor),
+            projectId: auditProjectId,
+            scopeUsed: scopeLabel,
+            endpoint: opts.endpoint,
+            method: opts.method,
+            result: "error",
+            statusCode: status,
+          },
+          d,
+        );
+
+        return NextResponse.json(
+          { code: err.code, message: err.message, details: err.details },
+          { status },
+        );
+      }
       if (!(err instanceof SyntaxError || err instanceof ZodError)) throw err;
 
       await recordRequiredTokenAudit(

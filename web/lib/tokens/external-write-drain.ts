@@ -9,6 +9,11 @@ const families = [
   "scratch",
   "spaces",
   "initiatives",
+  "decisions",
+  "memory",
+  "knowledge",
+  "assignments",
+  "targets",
 ] as const;
 
 type Family = (typeof families)[number];
@@ -24,6 +29,18 @@ export function externalFamilyPaused(family: Family): boolean {
   // A misspelled family must never silently enable admission.
   return paused.some(
     (value) => value === family || !families.some((name) => value === name),
+  );
+}
+
+function externalAllOrUnknownPaused(): boolean {
+  const setting = process.env.MAISTER_EXTERNAL_WRITE_DRAIN?.trim();
+
+  if (!setting) return false;
+  const paused = setting.split(",").map((value) => value.trim());
+
+  return (
+    paused.includes("all") ||
+    paused.some((value) => !families.some((name) => value === name))
   );
 }
 
@@ -53,11 +70,24 @@ function writeFamily(scope: string): Family | undefined {
       return "spaces";
     case "initiatives":
       return "initiatives";
+    case "decisions":
+      return "decisions";
+    case "memory":
+    case "agent_memory":
+      return "memory";
+    case "knowledge":
+      return "knowledge";
+    case "assignments":
+      return "assignments";
+    case "targets":
+      return "targets";
   }
 }
 
 const reads = new Set([
+  "POST /api/v1/ext/operations/lookup",
   "POST /api/v1/ext/event-references/resolve",
+  "POST /api/v1/ext/notification-subscriptions/preview",
   "POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/answer/retry-delivery",
   "POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/review-feedback-preview",
   "POST /api/v1/ext/projects/[slug]/tasks/creation-preview",
@@ -74,6 +104,10 @@ const reads = new Set([
   "externalSpaceImpact",
   "externalSpaceDiscussionBindPreview",
 ]);
+
+export function isExternalReadOnlyEndpoint(endpoint: string): boolean {
+  return reads.has(endpoint);
+}
 
 export function externalWritePaused({
   method,
@@ -97,5 +131,7 @@ export function externalWritePaused({
   if (scopeLabel === "agents:trigger") return false;
   const family = writeFamily(scopeLabel);
 
-  return family !== undefined && externalFamilyPaused(family);
+  return family !== undefined
+    ? externalFamilyPaused(family)
+    : externalAllOrUnknownPaused();
 }

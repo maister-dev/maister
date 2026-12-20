@@ -204,9 +204,13 @@ export async function intakeSpecialistAssignmentInTransaction(
 
   if (previous) return previous;
   if (source.kind === "webhook" && externalFamilyPaused("signals"))
-    throw new MaisterError("PRECONDITION", "New webhook intake is paused", {
-      details: { reason: "external_write_paused" },
-    });
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "New webhook intake is paused",
+      {
+        details: { reason: "external_write_paused" },
+      },
+    );
   const prepared = await prepare(tx);
   const { expectedResult: _expectedResult, ...objective } =
     prepared.objectiveInput;

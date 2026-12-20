@@ -249,4 +249,34 @@ describe("librarian operator message", () => {
       },
     ]);
   });
+
+  it("refuses with an error (never false 202) when agent message transaction rolls back on a non-persistent run", async () => {
+    const owner = await fixture();
+    const { secret } = await issueToken(
+      {
+        name: "personal-rollback",
+        projectId: null,
+        tokenKind: "user",
+        ownerUserId: owner.userId,
+        scopes: ["runs:message"],
+      },
+      db,
+    );
+    const runId = await seedRun(db as unknown as NodePgDatabase, {
+      projectId: owner.projectId,
+      runKind: "agent",
+      status: "Done",
+    });
+    const res = await post(request(runId, secret, randomUUID()), {
+      params: Promise.resolve({ runId }),
+    });
+
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).not.toBe(202);
+    const turns = await db.execute(
+      sql`SELECT id FROM agent_turns WHERE run_id = ${runId}`,
+    );
+
+    expect(turns.rows).toHaveLength(0);
+  });
 });

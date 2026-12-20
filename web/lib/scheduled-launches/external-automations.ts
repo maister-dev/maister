@@ -21,7 +21,7 @@ import {
   agentAttemptOutcome,
   previewAgentRule,
 } from "@/lib/agents/external-schedules";
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { filterDisclosableRunIds } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
@@ -144,17 +144,28 @@ async function projectPage(db: Db, ctx: ExtCtx, request: Request) {
       SELECT g.id,g.claimed_at,g.run_id,g.outcome,g.reason_code,NULL FROM agent_trigger_attempts g
         WHERE p.owner='agent' AND g.schedule_id=p.id AND g.fence=p.fence AND g.project_id=${projectId} AND g.source_agent_id=p.agent_id
     ) a ON true ORDER BY p.owner,p.id`);
+  const pageRows = rows.slice(0, limit);
+  const canReadRuns = tokenHasScope(actor.scopes, "runs:read");
+  const candidateRunIds = canReadRuns
+    ? pageRows
+        .map((row) => row.run_id)
+        .filter((value): value is string => Boolean(value))
+    : [];
+  const readableRuns =
+    candidateRunIds.length > 0
+      ? await filterDisclosableRunIds(
+          db,
+          { kind: "token", tokenId: actor.tokenId },
+          candidateRunIds,
+        )
+      : new Set<string>();
   const items = [];
 
-  for (const row of rows.slice(0, limit)) {
-    const runId = tokenHasScope(actor.scopes, "runs:read") ? row.run_id : null;
-
-    if (runId)
-      await assertRunKnowledgeDisclosure(
-        db,
-        { kind: "token", tokenId: actor.tokenId },
-        runId,
-      );
+  for (const row of pageRows) {
+    const runId =
+      canReadRuns && row.run_id && readableRuns.has(row.run_id)
+        ? row.run_id
+        : null;
     const reason =
       row.reason &&
       (/^[A-Z0-9_]{1,128}$/.test(row.reason) ||

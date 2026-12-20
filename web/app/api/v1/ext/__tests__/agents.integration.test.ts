@@ -233,7 +233,7 @@ it("IT-EXAS-01 discovers only project-pinned, visible definitions with the real 
     sql`UPDATE projects SET archived_at=now() WHERE id=${projectId}`,
   );
   try {
-    expect([403, 404]).toContain((await list(issued.secret)).status);
+    expect((await list(issued.secret)).status).toBe(404);
   } finally {
     await pg.db.execute(
       sql`UPDATE projects SET archived_at=NULL WHERE id=${projectId}`,
@@ -760,14 +760,14 @@ it("IT-EXAS-07 guards project cron, event and mention rules and preserves privat
     filters: [{ field: "actorTypes", operator: "in", values: ["user"] }],
   };
 
-  expect([403, 404]).toContain(
+  expect(
     (
       await check(
         await draft([{ ...event, context: ["producing_run"] }]),
         limited,
       )
     ).status,
-  );
+  ).toBe(404);
   expect(
     (await check(await draft([{ ...event, requestAtLaunch: "secret" }])))
       .status,
@@ -780,7 +780,7 @@ it("IT-EXAS-07 guards project cron, event and mention rules and preserves privat
   expect((await save(await review([mention]))).status).toBe(201);
   const overlap = await check(await draft([event]));
 
-  expect([409, 422]).toContain(overlap.status);
+  expect(overlap.status).toBe(422);
   const rows = await db.execute(
     sql`SELECT creation_key FROM agent_schedules WHERE project_id=${projectId}`,
   );
@@ -840,6 +840,17 @@ it("IT-EXAS-07 guards project cron, event and mention rules and preserves privat
       ).json()
     ).items,
   ).toHaveLength(1);
+  // Unknown scheduleId returns 404 instead of an empty 200 list.
+  const unknownScheduleId = randomUUID();
+
+  expect(
+    (
+      await attempts(
+        request(secret, path + "/" + unknownScheduleId + "/attempts"),
+        at(unknownScheduleId),
+      )
+    ).status,
+  ).toBe(404);
   const page = await (await GET(request(secret, path), route)).json();
 
   expect(page.items.map((r: { kind: string }) => r.kind).sort()).toEqual([
@@ -1057,4 +1068,48 @@ it("IT-EDGE-EXAS-02 invalidates runner FK clears and preserves native detach aft
   ).rejects.toMatchObject({ code: "CONFLICT" });
   await detachAgent({ ...target, review }, db);
   expect((await readBindingImpact(db, target)).guard.linkId).toBeNull();
+});
+
+it("redacts hidden governed run-only attempts in GET /agents/[agentId]/attempts without leaking runId, status, or open_web", async () => {
+  const db = pg.db;
+  const { GET: listAttempts } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/attempts/route");
+  const governedRunId = randomUUID();
+
+  // Mark the run as knowledge-governed so a token lacking knowledge:read
+  // (or lacking access to the restricted source) cannot disclose it.
+  await db.execute(sql`SET maister.task_launch_writer='v3'`);
+  await db.execute(sql`
+    INSERT INTO runs(id, project_id, agent_id, source_agent_id, run_kind, flow_version, status, knowledge_access, activity_sort_at, activity_timestamp_provenance)
+    VALUES (
+      ${governedRunId},
+      ${projectId},
+      ${agentId},
+      ${agentId},
+      'agent',
+      'agent',
+      'Running',
+      ${JSON.stringify({
+        schemaVersion: 1,
+        state: "complete",
+        generation: 1,
+        restrictions: [],
+      })}::jsonb,
+      now(),
+      'migration_estimate'
+    )
+  `);
+
+  const { secret } = await token("P", ["agents:read", "runs:read"]);
+  const res = await listAttempts(
+    request(secret, "/" + encodeURIComponent(agentId) + "/attempts"),
+    { params: Promise.resolve({ slug, agentId }) },
+  );
+
+  expect(res.status, await res.clone().text()).toBe(200);
+  const body = (await res.json()) as {
+    items: Array<{ attemptId: string; runId: string | null }>;
+  };
+
+  expect(JSON.stringify(body)).not.toContain(governedRunId);
 });

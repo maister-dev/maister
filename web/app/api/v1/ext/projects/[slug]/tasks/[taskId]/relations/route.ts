@@ -6,6 +6,10 @@ import { z } from "zod";
 
 import { canAgentReachProject } from "@/lib/agents/cross-project-reach";
 import { httpStatusForAuthz, requireProjectActionForUser } from "@/lib/authz";
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -365,29 +369,49 @@ async function handleMutation(
       idempotency: {
         kind: mode === "add" ? "relation_add" : "relation_remove",
         target: { slug, taskId },
-        parseBody: async (request) => opBodySchema.parse(await request.json()),
+        parseBody: async (request) =>
+          opBodySchema.parse(
+            await readBoundedJson(request, 64 * 1024, undefined, {
+              requireContentType: false,
+            }),
+          ),
       },
       db,
     },
     async (ctx) => {
+      if (!(await taskInProject(db, taskId, ctx.projectId))) {
+        return NextResponse.json(
+          { code: "NOT_FOUND", message: "task not found" },
+          { status: 404 },
+        );
+      }
+
       let body: z.infer<typeof opBodySchema>;
 
       try {
-        body = opBodySchema.parse(await req.json());
+        body = opBodySchema.parse(
+          await readBoundedJson(req, 64 * 1024, undefined, {
+            requireContentType: false,
+          }),
+        );
       } catch (err) {
+        if (isJsonBodyTooLargeError(err)) {
+          return NextResponse.json(
+            {
+              code: "CONFIG",
+              message: err instanceof Error ? err.message : "body too large",
+              details: { reason: "json_body_too_large" },
+            },
+            { status: 413 },
+          );
+        }
+
         return NextResponse.json(
           {
             code: "CONFIG",
             message: `invalid body: ${(err as Error).message}`,
           },
           { status: 422 },
-        );
-      }
-
-      if (!(await taskInProject(db, taskId, ctx.projectId))) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "task not found" },
-          { status: 404 },
         );
       }
 

@@ -6,6 +6,10 @@ import pino from "pino";
 import { z } from "zod";
 
 import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
+import {
   issuanceFormat,
   publicTokenGrants,
 } from "@/lib/tokens/public-issuance";
@@ -39,6 +43,7 @@ function httpStatusForCode(code: string): number {
       return 401;
     case "UNAUTHORIZED":
     case "PASSWORD_CHANGE_REQUIRED":
+    case "ACCOUNT_INACTIVE":
       return 403;
     case "PRECONDITION":
     case "CONFLICT":
@@ -90,22 +95,6 @@ export async function POST(
   try {
     const user = await requireActiveSession();
     const format = issuanceFormat(req);
-    let body: z.infer<typeof postBodySchema>;
-
-    try {
-      body = postBodySchema.parse(await req.json());
-      if (format === "assistant" && !body.kind)
-        throw new MaisterError("CONFIG", "Assistant token kind required");
-    } catch (err) {
-      return errorResponse(
-        new MaisterError(
-          "CONFIG",
-          `invalid POST body: ${(err as Error).message}`,
-        ),
-        slug,
-      );
-    }
-
     const db = getDb() as unknown as { select: any; insert: any };
 
     const projectRows = await db
@@ -119,6 +108,37 @@ export async function POST(
     }
 
     await requireProjectAction(project.id, "editSettings");
+
+    let body: z.infer<typeof postBodySchema>;
+
+    try {
+      body = postBodySchema.parse(
+        await readBoundedJson(req, 64 * 1024, undefined, {
+          requireContentType: false,
+        }),
+      );
+      if (format === "assistant" && !body.kind)
+        throw new MaisterError("CONFIG", "Assistant token kind required");
+    } catch (err) {
+      if (isJsonBodyTooLargeError(err)) {
+        return NextResponse.json(
+          {
+            code: "CONFIG",
+            message: err instanceof Error ? err.message : "body too large",
+            details: { reason: "json_body_too_large" },
+          },
+          { status: 413 },
+        );
+      }
+
+      return errorResponse(
+        new MaisterError(
+          "CONFIG",
+          `invalid POST body: ${(err as Error).message}`,
+        ),
+        slug,
+      );
+    }
 
     const expiresAt = body.expiresAt ? new Date(body.expiresAt) : null;
     const issued = await issueToken({

@@ -5,7 +5,10 @@ import type { OperationTuple } from "./external-operation-key";
 
 import { NextResponse } from "next/server";
 
-import { lookupExternalOperation } from "./external-operation";
+import {
+  lookupExternalOperation,
+  resolveExternalOperationScope,
+} from "./external-operation";
 import { operationTuple } from "./external-operation-key";
 import { handleOwnedExt } from "./owned-ext-handler";
 
@@ -53,7 +56,10 @@ async function parseLookup(req: Request): Promise<OperationTuple> {
 
 function failure(error: unknown): NextResponse {
   if (!isMaisterError(error)) throw error;
-  if (error.code === "UNAUTHORIZED" || error.details?.reason === "run_unavailable")
+  if (
+    error.code === "UNAUTHORIZED" ||
+    error.details?.reason === "run_unavailable"
+  )
     return NextResponse.json(
       { code: "NOT_FOUND", message: "Operation not found" },
       { status: 404, headers },
@@ -71,7 +77,7 @@ export function operationResponse(
   request: Request,
   operationId?: string,
 ): Promise<NextResponse> {
-  let response: NextResponse | undefined;
+  let selector: string | OperationTuple | undefined;
 
   return handleOwnedExt(
     request,
@@ -84,27 +90,25 @@ export function operationResponse(
       publicCredentials: ["P", "U", "S"],
       scopeLabel: "original-operation-grants",
       resolveScopeLabel: async ({ actor }) => {
-        const selector = operationId ?? (await parseLookup(request));
+        selector = operationId ?? (await parseLookup(request));
 
         if (
           typeof selector === "string" &&
           (!selector || selector.length > 256)
         )
           throw new MaisterError("CONFIG", "Invalid operation ID");
-        const { scope, result } = await getDb().transaction((tx: Db) =>
-          lookupExternalOperation(tx, actor, selector),
-        );
 
-        response = NextResponse.json(result, { headers });
-
-        return scope;
+        return resolveExternalOperationScope(getDb(), actor, selector);
       },
     },
-    async () => {
-      if (!response)
+    async ({ actor }) => {
+      if (selector === undefined)
         throw new MaisterError("UNAUTHORIZED", "Operation was not authorized");
+      const { result } = await getDb().transaction((tx: Db) =>
+        lookupExternalOperation(tx, actor, selector!),
+      );
 
-      return response;
+      return NextResponse.json(result, { headers });
     },
     failure,
   );

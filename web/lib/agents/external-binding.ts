@@ -105,10 +105,8 @@ async function inspectBinding(
     if (input.runnerOverrideId)
       await validateRunnerOverride(tx, input.runnerOverrideId);
     if (input.configuration) {
-      config = publicAgentConfiguration(
-        effective.parsed.config,
-        input.configuration,
-      );
+      let existingPrivateFields: Record<string, unknown> | undefined;
+
       if (input.action === "update") {
         const [link] = await tx
           .select({ config: agentProjectLinks.config })
@@ -119,12 +117,18 @@ async function inspectBinding(
         const visible = new Set(
           publicAgentFields(effective.parsed.config).map((field) => field.name),
         );
-        const privateFields = Object.entries(link.config ?? {}).filter(
-          ([name]) => !visible.has(name),
-        );
 
-        config = { ...Object.fromEntries(privateFields), ...config };
+        existingPrivateFields = Object.fromEntries(
+          Object.entries(link.config ?? {}).filter(
+            ([name]) => !visible.has(name),
+          ),
+        );
       }
+      config = publicAgentConfiguration(
+        effective.parsed.config,
+        input.configuration,
+        existingPrivateFields,
+      );
     }
   }
 

@@ -39,7 +39,7 @@ import {
   utcTimestamp,
 } from "@/lib/agents/activity-queries";
 import { encodeAgentActivityCursor } from "@/lib/agents/activity-cursor";
-import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { filterDisclosableRunIds } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
@@ -177,19 +177,29 @@ async function history(
     WHERE l.project_id=${ctx.projectId} AND l.id=${scheduleId} AND c.created_at<=${upper}::timestamptz
     ${at ? sql`AND (c.created_at,c.id)<(${at}::timestamptz,${id})` : sql``}
     ORDER BY c.created_at DESC,c.id DESC LIMIT ${limit + 1}`);
+  const pageRows = rows.slice(0, limit);
+  const canReadRuns = tokenHasScope(ctx.actor.scopes, "runs:read");
+  const candidateRunIds = canReadRuns
+    ? pageRows
+        .map((row) => row.run_id)
+        .filter((value): value is string => Boolean(value))
+    : [];
+  const readableRuns =
+    candidateRunIds.length > 0
+      ? await filterDisclosableRunIds(
+          db,
+          { kind: "token", tokenId: ctx.actor.tokenId },
+          candidateRunIds,
+        )
+      : new Set<string>();
   const items = [];
 
-  for (const row of rows.slice(0, limit)) {
-    const runId = tokenHasScope(ctx.actor.scopes, "runs:read")
-      ? row.run_id
-      : null;
+  for (const row of pageRows) {
+    const runId =
+      canReadRuns && row.run_id && readableRuns.has(row.run_id)
+        ? row.run_id
+        : null;
 
-    if (runId)
-      await assertRunKnowledgeDisclosure(
-        db,
-        { kind: "token", tokenId: ctx.actor.tokenId },
-        runId,
-      );
     items.push({
       attemptId: row.id,
       createdAt: row.stamp,

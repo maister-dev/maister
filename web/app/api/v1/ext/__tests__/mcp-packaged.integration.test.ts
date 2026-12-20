@@ -527,7 +527,10 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     });
     const starterCred = await credential("P", ["scratch:start"]);
     const starter = await connect(starterCred.secret);
-    const scratchBytes = Buffer.from("packaged-scratch-file-" + randomUUID(), "utf8");
+    const scratchBytes = Buffer.from(
+      "packaged-scratch-file-" + randomUUID(),
+      "utf8",
+    );
     const scratchSha = createHash("sha256").update(scratchBytes).digest("hex");
     const reserveArgs = {
       slug,
@@ -570,14 +573,12 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
           uploadId: reservedDraft.uploadId,
         }),
       );
-    const { nativeId: runId } = z
-      .object({ nativeId: z.string() })
-      .parse(
-        await call(starter, "scratch_start", {
-          ...start,
-          inputIds: [sealedDraft.inputId],
-        }),
-      );
+    const { nativeId: runId } = z.object({ nativeId: z.string() }).parse(
+      await call(starter, "scratch_start", {
+        ...start,
+        inputIds: [sealedDraft.inputId],
+      }),
+    );
 
     await call(reader, "scratch_get", { slug, runId });
     await publishScratchQuestion(runId);

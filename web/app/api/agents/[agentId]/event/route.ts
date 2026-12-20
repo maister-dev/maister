@@ -218,9 +218,10 @@ export async function POST(
 
         if (existing) return duplicate(existing);
         const result = await launchAgentRun(input);
-        const current = await receipt();
 
         if ("deduped" in result) {
+          const current = await receipt();
+
           if (current) return duplicate(current);
 
           return NextResponse.json(

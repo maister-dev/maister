@@ -1,9 +1,6 @@
 import "server-only";
 
-
 import type { Db } from "@/lib/execution-host/db";
-import { budgetExportConflict, budgetExportSchema, type BudgetExport } from "@/lib/execution-host/budget-park-authority";
-import { exportBudgetPark, reviewBudgetExport } from "@/lib/workbench-lifecycle/budget-park";
 import type {
   BudgetAxis,
   BudgetScope,
@@ -47,8 +44,30 @@ import {
   assertPersonalReviewWorkspaceReady,
   isSpecialPlanReview,
 } from "./personal-hitl-review";
-import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
+import {
+  acceptedAnswer,
+  beginDeliveryRetry,
+  markDeliveryFailure,
+  recordApiAnswer,
+} from "./hitl-answer-receipt";
+import {
+  authorizePendingReplay,
+  authorizeStoredRecovery,
+  currentAnswerAttempt,
+  type RecoveryIdentity,
+} from "./hitl-delivery-recovery";
+import { bindAnswerContinuation } from "./hitl-continuation";
 
+import {
+  budgetExportConflict,
+  budgetExportSchema,
+  type BudgetExport,
+} from "@/lib/execution-host/budget-park-authority";
+import {
+  exportBudgetPark,
+  reviewBudgetExport,
+} from "@/lib/workbench-lifecycle/budget-park";
+import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
 import { claimStructuredAskMedia } from "@/lib/services/hitl-media-claim";
@@ -176,9 +195,6 @@ import {
   takeSchedulerLock,
 } from "@/lib/scheduler";
 import { sendTaskToTriageInTransaction } from "@/lib/services/triage";
-import { acceptedAnswer, beginDeliveryRetry, markDeliveryFailure, recordApiAnswer } from "./hitl-answer-receipt";
-import { authorizePendingReplay, authorizeStoredRecovery, currentAnswerAttempt, type RecoveryIdentity } from "./hitl-delivery-recovery";
-import { bindAnswerContinuation } from "./hitl-continuation";
 import { requireNoLiveGateChatTurn } from "@/lib/services/gate-chat";
 import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
 import { addTaskComment } from "@/lib/social/comments";
@@ -428,7 +444,9 @@ export async function claimAgentResumeSlot(
   executionHosts?: ExecutionHosts,
 ): Promise<AgentResumeClaim> {
   const hosts = executionHosts ?? createExecutionHosts({ db });
-  const placementHost = await resolveRunPlacementHost(db, runId, { transport: hosts.transport });
+  const placementHost = await resolveRunPlacementHost(db, runId, {
+    transport: hosts.transport,
+  });
   const [current] = await db
     .select({ status: runs.status })
     .from(runs)
@@ -1348,7 +1366,13 @@ async function handlePermissionResponse(
     if (args.recovery)
       await authorizeStoredRecovery(tx, lockedRun, lockedHitl, args.recovery);
     else if (lockedHitl.response?.optionId === optionId)
-      await authorizePendingReplay(tx, lockedRun, lockedHitl, hitlRow, args.actor);
+      await authorizePendingReplay(
+        tx,
+        lockedRun,
+        lockedHitl,
+        hitlRow,
+        args.actor,
+      );
     if (claimUnderLock)
       assignmentClaim = await claimAssignmentForResponse({
         ...assignmentInput,
@@ -1385,13 +1409,26 @@ async function handlePermissionResponse(
       await assertFlowPermissionDelivery(tx, lockedHitl.schema ?? {});
       const deliverySchema = lockedHitl.schema as typeof schema;
       const client = await args.executionHosts.forRun(runId);
-      if (args.recovery || (lockedHitl.deliveryCommandId && args.actor.kind === "api_token" &&
-          args.actor.publicCredential === "P")) {
+
+      if (
+        args.recovery ||
+        (lockedHitl.deliveryCommandId &&
+          args.actor.kind === "api_token" &&
+          args.actor.publicCredential === "P")
+      ) {
         await assertAgentPermissionDelivery(tx, deliverySchema);
         const prepared = await client.reattachPermissionInput(
-          tx, lockedHitl.deliveryCommandId, deliverySchema.supervisorSessionId,
-          { kind: "permission", action: "select", requestId: deliverySchema.requestId, optionId },
+          tx,
+          lockedHitl.deliveryCommandId,
+          deliverySchema.supervisorSessionId,
+          {
+            kind: "permission",
+            action: "select",
+            requestId: deliverySchema.requestId,
+            optionId,
+          },
         );
+
         return { client, prepared };
       }
       const prepared =
@@ -1440,7 +1477,12 @@ async function handlePermissionResponse(
       .update(hitlRequests)
       .set({
         ...receipt,
-        answerAttribution: await resolveAnswerAttribution(tx, args.actor, lockedRun.projectId, lockedRun.companyId),
+        answerAttribution: await resolveAnswerAttribution(
+          tx,
+          args.actor,
+          lockedRun.projectId,
+          lockedRun.companyId,
+        ),
         response: {
           optionId,
           ...(companyConsent ? { _audit: { companyConsent } } : {}),
@@ -1455,10 +1497,20 @@ async function handlePermissionResponse(
       );
 
     const delivery = await prepareDelivery();
+
     if (delivery?.prepared.commandId)
-      await tx.update(hitlRequests).set({ deliveryCommandId: delivery.prepared.commandId })
+      await tx
+        .update(hitlRequests)
+        .set({ deliveryCommandId: delivery.prepared.commandId })
         .where(eq(hitlRequests.id, hitlRequestId));
-    await recordApiAnswer(tx, hitlRequestId, args.actor, receipt.answerAcceptedAt, { optionId });
+    await recordApiAnswer(
+      tx,
+      hitlRequestId,
+      args.actor,
+      receipt.answerAcceptedAt,
+      { optionId },
+    );
+
     return {
       kind: "claimed",
       runStatus: lockedRun.status as string,
@@ -1708,7 +1760,11 @@ async function handlePermissionResponse(
     } catch (err) {
       if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE")
         throw err;
-      await markDeliveryFailure(db, hitlRequestId, deliveryUnavailableReason(err));
+      await markDeliveryFailure(
+        db,
+        hitlRequestId,
+        deliveryUnavailableReason(err),
+      );
       log.warn(
         {
           runId,
@@ -2246,12 +2302,19 @@ async function handlePermissionResponse(
           if (runRow.runKind === "scratch") {
             await tx
               .update(runSessionIncarnations)
-              .set({ state: "checkpointed", terminalReason: { reason: "checkpoint" } })
-              .where(and(
-                eq(runSessionIncarnations.runId, runId),
-                eq(runSessionIncarnations.hostSessionId, schema.supervisorSessionId),
-                inArray(runSessionIncarnations.state, ["created", "active"]),
-                sql`EXISTS (
+              .set({
+                state: "checkpointed",
+                terminalReason: { reason: "checkpoint" },
+              })
+              .where(
+                and(
+                  eq(runSessionIncarnations.runId, runId),
+                  eq(
+                    runSessionIncarnations.hostSessionId,
+                    schema.supervisorSessionId,
+                  ),
+                  inArray(runSessionIncarnations.state, ["created", "active"]),
+                  sql`EXISTS (
                   SELECT 1 FROM execution_commands c
                   JOIN runs r ON r.id = c.run_id AND r.execution_assignment_id = c.execution_assignment_id
                   WHERE c.id = ${prepared.commandId} AND c.kind = 'session.input'
@@ -2261,7 +2324,8 @@ async function handlePermissionResponse(
                     AND c.execution_host_id = ${runSessionIncarnations.executionHostId}
                     AND c.target_session_id = ${runSessionIncarnations.hostSessionId}
                 )`,
-              ));
+                ),
+              );
           }
           await withdrawRefusedDelivery();
 
@@ -2439,7 +2503,11 @@ async function handlePermissionResponse(
     }
 
     if (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
-      await markDeliveryFailure(db, hitlRequestId, deliveryUnavailableReason(err));
+      await markDeliveryFailure(
+        db,
+        hitlRequestId,
+        deliveryUnavailableReason(err),
+      );
       log.warn(
         {
           runId,
@@ -3821,16 +3889,28 @@ async function handleFormHumanResponse(
       lockedRun.projectId,
       lockedRun.companyId,
     );
+
     if (reviewPreviewFingerprints && lockedRun.projectId)
-      await authorizeReviewFeedback(tx, runId, lockedRun.projectId, answerAttribution);
+      await authorizeReviewFeedback(
+        tx,
+        runId,
+        lockedRun.projectId,
+        answerAttribution,
+      );
     else await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
 
     if (args.recovery) {
       await authorizeStoredRecovery(tx, lockedRun, lockedHitl, args.recovery);
     } else if (args.retryStoredStructuredAnswer && args.actor.kind === "user") {
-      if (lockedHitl.response && !lockedHitl.respondedAt &&
-          !(await currentAnswerAttempt(tx, lockedHitl, lockedRun)))
-        throw new MaisterError("CONFLICT", "This request no longer owns the active attempt");
+      if (
+        lockedHitl.response &&
+        !lockedHitl.respondedAt &&
+        !(await currentAnswerAttempt(tx, lockedHitl, lockedRun))
+      )
+        throw new MaisterError(
+          "CONFLICT",
+          "This request no longer owns the active attempt",
+        );
       if (
         lockedRun.projectId &&
         !(await lockProjectWriteGrant(
@@ -3890,7 +3970,14 @@ async function handleFormHumanResponse(
       }
 
       // same payload — idempotent retry. Fall through to artifact write.
-      if (!args.recovery) await authorizePendingReplay(tx, lockedRun, lockedHitl, hitlRow, args.actor);
+      if (!args.recovery)
+        await authorizePendingReplay(
+          tx,
+          lockedRun,
+          lockedHitl,
+          hitlRow,
+          args.actor,
+        );
       await beginDeliveryRetry(tx, lockedHitl);
       const assignmentClaim = await claimAssignmentForResponse({
         db: tx,
@@ -3939,7 +4026,13 @@ async function handleFormHumanResponse(
         lockedHitl.schema,
         rawResponse,
       );
-    if (answerAttribution) await claimStructuredAskMedia(tx, lockedHitl, answerAttribution, rawResponse);
+    if (answerAttribution)
+      await claimStructuredAskMedia(
+        tx,
+        lockedHitl,
+        answerAttribution,
+        rawResponse,
+      );
     if (
       answerAttribution?.answeredVia === "personal_token" &&
       isReviewSchema(lockedHitl.schema)
@@ -4028,9 +4121,17 @@ async function handleFormHumanResponse(
         ),
       );
 
-    await recordApiAnswer(tx, hitlRequestId, args.actor, receipt.answerAcceptedAt, {
-      response: responseToStore, additionalNote, ...confidenceFields,
-    });
+    await recordApiAnswer(
+      tx,
+      hitlRequestId,
+      args.actor,
+      receipt.answerAcceptedAt,
+      {
+        response: responseToStore,
+        additionalNote,
+        ...confidenceFields,
+      },
+    );
     if (answerAttribution?.answeredVia === "personal_token") {
       await args.recordSuccessAudit?.(tx, 202);
     }
@@ -4061,7 +4162,10 @@ async function handleFormHumanResponse(
 
   if (claim.kind === "claimed" && claim.auditedAtAcceptance)
     args.onAcceptanceAuditCommitted?.();
-  if (claim.kind === "claimed" && structuredAskDeclaration(hitlRow.schema) !== undefined)
+  if (
+    claim.kind === "claimed" &&
+    structuredAskDeclaration(hitlRow.schema) !== undefined
+  )
     runEventWakeBus.wake(runId);
 
   if (claim.kind === "already-delivered") {
@@ -4164,16 +4268,26 @@ async function handleFormHumanResponse(
     // Keep Run -> question lock order. The scheduler must see an idle wake
     // even if this responder exits before it can claim immediate capacity.
     if (structuredAskDeclaration(hitlRow.schema) !== undefined) {
-      await tx.update(runs)
-        .set({ resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())` })
-        .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle"),
-          eq(runs.currentStepId, hitlRow.stepId)));
+      await tx
+        .update(runs)
+        .set({
+          resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
+        })
+        .where(
+          and(
+            eq(runs.id, runId),
+            eq(runs.status, "NeedsInputIdle"),
+            eq(runs.currentStepId, hitlRow.stepId),
+          ),
+        );
     }
     const stamped = await tx
       .update(hitlRequests)
       .set({
         respondedAt: new Date(),
-        ...(structuredAskDeclaration(hitlRow.schema) !== undefined && { continuationOutcome: "queued" }),
+        ...(structuredAskDeclaration(hitlRow.schema) !== undefined && {
+          continuationOutcome: "queued",
+        }),
       })
       .where(
         and(
@@ -5091,7 +5205,13 @@ async function preflightParkExportBranch(args: {
     );
   }
   if (workspace.ownershipKind === "host_owned")
-    return reviewBudgetExport(args.db, workspace, args.pauseId, args.actorId, args.branchName);
+    return reviewBudgetExport(
+      args.db,
+      workspace,
+      args.pauseId,
+      args.actorId,
+      args.branchName,
+    );
 
   if (!workspace.worktreePath || !workspace.parentRepoPath) {
     throw new MaisterError(
@@ -5474,12 +5594,19 @@ async function handleBudgetBreachResponse(args: {
   }
 
   let reviewedExport: BudgetExport | undefined;
+
   if (decision.optionId === "park" && decision.mode === "export") {
     if (args.actor.kind !== "user" || args.actor.personalTokenId)
-      throw new MaisterError("UNAUTHORIZED", "Budget export requires an interactive user");
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Budget export requires an interactive user",
+      );
     if (needsPreClaimChecks)
       reviewedExport = await preflightParkExportBranch({
-        db, runId, pauseId: hitlRequestId, actorId: args.actor.userId,
+        db,
+        runId,
+        pauseId: hitlRequestId,
+        actorId: args.actor.userId,
         branchName: decision.branchName ?? "",
       });
   }
@@ -5539,8 +5666,10 @@ async function handleBudgetBreachResponse(args: {
       if (decision.optionId === "park") {
         return {
           transition: "park-claimed",
-          parkExport: locked.response?.parkExport === undefined ? undefined :
-            budgetExportSchema.parse(locked.response.parkExport),
+          parkExport:
+            locked.response?.parkExport === undefined
+              ? undefined
+              : budgetExportSchema.parse(locked.response.parkExport),
           reDrive: true,
           stage: claim.stage,
           ref: budgetBreachClaimRef(locked.response),
@@ -5692,21 +5821,25 @@ async function handleBudgetBreachResponse(args: {
         throw new MaisterError("CONFIG", "budget park decision lost narrowing");
       }
 
-      if (outcome.parkExport && (args.actor.kind !== "user" ||
-        outcome.parkExport.actorId !== args.actor.userId ||
-        outcome.parkExport.pauseId !== hitlRequestId)) budgetExportConflict();
+      if (
+        outcome.parkExport &&
+        (args.actor.kind !== "user" ||
+          outcome.parkExport.actorId !== args.actor.userId ||
+          outcome.parkExport.pauseId !== hitlRequestId)
+      )
+        budgetExportConflict();
       const parked =
         outcome.reDrive && outcome.stage === "terminalized"
           ? { runStatus: "Abandoned", ref: outcome.ref ?? null }
           : outcome.parkExport
             ? await exportBudgetPark(db, runId, outcome.parkExport)
             : await performBudgetPark({
-              db,
-              executionHosts,
-              decision,
-              runId,
-              hitlRequestId,
-            });
+                db,
+                executionHosts,
+                decision,
+                runId,
+                hitlRequestId,
+              });
 
       if (!(outcome.reDrive && outcome.stage === "terminalized")) {
         await setBudgetBreachStage({
@@ -6128,7 +6261,9 @@ export async function claimNodeInterruptResume(
   }
   if (current?.status !== "NeedsInputIdle") return "noop";
   const hosts = executionHosts ?? createExecutionHosts({ db });
-  const placementHost = await resolveRunPlacementHost(db, runId, { transport: hosts.transport });
+  const placementHost = await resolveRunPlacementHost(db, runId, {
+    transport: hosts.transport,
+  });
   const claim = await db.transaction(
     async (tx: any): Promise<NodeInterruptResumeClaim> => {
       await takeSchedulerLock(tx);
@@ -6793,6 +6928,7 @@ async function handleNodeInterruptResponse(args: {
 
     let addressedRestore:
       { checkpointId: string; actorId: string; attemptId: string } | undefined;
+
     if (addressedCheckpoint) {
       if (actor.kind !== "user" || !targetNodeId)
         throw new MaisterError(
@@ -6806,6 +6942,7 @@ async function handleNodeInterruptResponse(args: {
         runId,
         targetNodeId,
       );
+
       if (checkpoint.ref !== addressedCheckpoint)
         throw new MaisterError(
           "CHECKPOINT",
@@ -7029,6 +7166,7 @@ async function handleAgentQuestionResponse(
         humanActor,
         task.projectId,
       );
+
       await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
 
       const reTriggerMode = lockedHitl.reTriggerMode;
@@ -7173,12 +7311,23 @@ async function handleAgentQuestionResponse(
       }
 
       if (answerAttribution)
-        await claimStructuredAskMedia(tx, lockedHitl, answerAttribution, response);
+        await claimStructuredAskMedia(
+          tx,
+          lockedHitl,
+          answerAttribution,
+          response,
+        );
       const now = new Date();
 
       await tx
         .update(hitlRequests)
-        .set({ ...acceptedAnswer(now), response, additionalNote, answerAttribution, respondedAt: now })
+        .set({
+          ...acceptedAnswer(now),
+          response,
+          additionalNote,
+          answerAttribution,
+          respondedAt: now,
+        })
         .where(
           and(
             eq(hitlRequests.id, hitlRequestId),
@@ -7322,8 +7471,13 @@ async function handleAgentQuestionResponse(
         },
       });
 
-      await bindAnswerContinuation(tx, runId, hitlRequestId, task.id,
-        source.agentKind === "operational" ? "operational" : reTriggerMode);
+      await bindAnswerContinuation(
+        tx,
+        runId,
+        hitlRequestId,
+        task.id,
+        source.agentKind === "operational" ? "operational" : reTriggerMode,
+      );
       await args.recordSuccessAudit?.(
         tx,
         source.agentKind === "operational" ? 202 : 200,
@@ -7459,6 +7613,34 @@ export async function respondToHitl(
     }
   }
 
+  // AUTHZ before loading or validating HITL request details so unauthorized
+  // callers never learn whether a request belongs to the run or its schema kind.
+  if (actor.kind === "user") {
+    // ADR-097: a project-less local-package assistant run (projectId NULL)
+    // carries member-level RBAC (any active user, per ADR-096); a project run
+    // keeps its project-scoped answerHitl gate. requireActiveSession is already
+    // enforced by the calling route, so this branch only needs the project gate.
+    if (typeof runRow.companyId === "string") {
+      await authorizeCompanyHitlResponder(
+        db,
+        actor.userId,
+        runId,
+        runRow.companyId,
+      );
+    } else if (
+      runRow.projectId &&
+      actor.preauthorizedProjectId !== runRow.projectId &&
+      runRow.runKind !== "scratch"
+    ) {
+      await requireProjectAction(runRow.projectId, "answerHitl");
+    }
+  } else if (actor.projectId !== runRow.projectId) {
+    // Defense-in-depth project scope (the ext route already existence-hides a
+    // cross-project run as 404; this re-check guarantees the service alone never
+    // answers across projects).
+    throw new MaisterError("UNAUTHORIZED", "actor project mismatch");
+  }
+
   const hitlRows = await db
     .select()
     .from(hitlRequests)
@@ -7477,6 +7659,45 @@ export async function respondToHitl(
       `hitl request ${hitlRequestId} does not belong to run ${runId}`,
     );
   }
+
+  // Request-kind authority gates before body shape validation.
+  if (
+    actor.kind === "user" &&
+    actor.personalTokenId &&
+    isSpecialPlanReview(hitlRow.schema)
+  )
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Plan review requires a browser session",
+    );
+
+  if (actor.kind !== "user") {
+    // D7 (ADR-055): a `human`-kind HITL (incl. graph human_review) is a Flow gate
+    // that ONLY a human actor may satisfy. A machine token can never answer it,
+    // even holding hitl:respond scope. Enforced here (the shared chokepoint),
+    // BEFORE any mutation — so neither the session route nor the ext route can
+    // bypass it.
+    if (
+      requiresPersonalHumanGrant(hitlRow.kind, hitlRow.schema) ||
+      hitlRow.kind === "decision_request" ||
+      hitlRow.kind === "infra_recovery" ||
+      hitlRow.kind === "budget_breach" ||
+      // ADR-108 (M40): a guardrail trip is a safety escalation only a human may
+      // resolve — a machine/agent token must never dismiss its own trip
+      // (dispatched to handleHookTripResponse below).
+      hitlRow.kind === "hook_trip" ||
+      // ADR-161: an operator node interrupt is a human judgement call about a
+      // live agent. Same posture as hook_trip — a machine/agent token must
+      // never answer its own interruption. No ext-API / MCP surface exists.
+      hitlRow.kind === "node_interrupt"
+    ) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        `a ${hitlRow.kind}-kind HITL request requires a human actor`,
+      );
+    }
+  }
+
   const structured = structuredAskDeclaration(hitlRow.schema) !== undefined;
   const retryStoredStructuredAnswer = body.retryDelivery === true;
 
@@ -7508,69 +7729,6 @@ export async function respondToHitl(
       "CONFIG",
       "A Structured Ask accepts response and an optional additional note",
     );
-
-  // AUTHZ branch on actor kind
-  if (
-    actor.kind === "user" &&
-    actor.personalTokenId &&
-    isSpecialPlanReview(hitlRow.schema)
-  )
-    throw new MaisterError(
-      "UNAUTHORIZED",
-      "Plan review requires a browser session",
-    );
-
-  if (actor.kind === "user") {
-    // ADR-097: a project-less local-package assistant run (projectId NULL)
-    // carries member-level RBAC (any active user, per ADR-096); a project run
-    // keeps its project-scoped answerHitl gate. requireActiveSession is already
-    // enforced by the calling route, so this branch only needs the project gate.
-    if (typeof runRow.companyId === "string") {
-      await authorizeCompanyHitlResponder(
-        db,
-        actor.userId,
-        runId,
-        runRow.companyId,
-      );
-    } else if (
-      runRow.projectId &&
-      actor.preauthorizedProjectId !== runRow.projectId &&
-      runRow.runKind !== "scratch"
-    ) {
-      await requireProjectAction(runRow.projectId, "answerHitl");
-    }
-  } else {
-    // D7 (ADR-055): a `human`-kind HITL (incl. graph human_review) is a Flow gate
-    // that ONLY a human actor may satisfy. A machine token can never answer it,
-    // even holding hitl:respond scope. Enforced here (the shared chokepoint),
-    // BEFORE any mutation — so neither the session route nor the ext route can
-    // bypass it.
-    if (
-      requiresPersonalHumanGrant(hitlRow.kind, hitlRow.schema) ||
-      hitlRow.kind === "decision_request" ||
-      hitlRow.kind === "infra_recovery" ||
-      hitlRow.kind === "budget_breach" ||
-      // ADR-108 (M40): a guardrail trip is a safety escalation only a human may
-      // resolve — a machine/agent token must never dismiss its own trip
-      // (dispatched to handleHookTripResponse below).
-      hitlRow.kind === "hook_trip" ||
-      // ADR-161: an operator node interrupt is a human judgement call about a
-      // live agent. Same posture as hook_trip — a machine/agent token must
-      // never answer its own interruption. No ext-API / MCP surface exists.
-      hitlRow.kind === "node_interrupt"
-    ) {
-      throw new MaisterError(
-        "UNAUTHORIZED",
-        `a ${hitlRow.kind}-kind HITL request requires a human actor`,
-      );
-    }
-    // Defense-in-depth project scope (the ext route already existence-hides a
-    // cross-project run as 404; this re-check guarantees the service alone never
-    // answers across projects).
-    if (actor.projectId !== runRow.projectId) {
-      throw new MaisterError("UNAUTHORIZED", "actor project mismatch");
-    }
-  }
 
   if (hitlRow.kind === "permission") {
     log.debug({ runId, hitlRequestId, branch: "permission" }, "dispatch");

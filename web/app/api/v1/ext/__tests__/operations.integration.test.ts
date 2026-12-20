@@ -345,6 +345,7 @@ it("IT-EDGE-EXTI-04 drains new writes independently while retaining receipt look
 
       expect(blocked.status).toBe(503);
       expect(await blocked.json()).toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
         details: { reason: "external_write_paused" },
       });
       expect((await fetchReceipt(secret, id)).status).toBe(200);
@@ -357,6 +358,39 @@ it("IT-EDGE-EXTI-04 drains new writes independently while retaining receipt look
         ).status,
       ).toBe(200);
     }
+
+    // Fail-closed check across newly mapped write families (memory, assignments,
+    // decisions, knowledge, targets) under MAISTER_EXTERNAL_WRITE_DRAIN=all.
+    vi.stubEnv("MAISTER_EXTERNAL_WRITE_DRAIN", "all");
+    const { externalWritePaused } =
+      await import("@/lib/tokens/external-write-drain");
+
+    for (const [method, endpoint, scopeLabel] of [
+      ["POST", "/api/v1/ext/projects/:slug/memory", "memory:write"],
+      ["POST", "/api/v1/ext/projects/:slug/assignments", "assignments:submit"],
+      ["POST", "/api/v1/ext/decisions/:decisionId/review", "decisions:review"],
+      ["POST", "/api/v1/ext/knowledge/proposals", "knowledge:propose"],
+      [
+        "POST",
+        "/api/v1/ext/projects/:slug/targets/:id/restart",
+        "targets:restart",
+      ],
+      ["POST", "/api/v1/ext/future/unmapped-mutation", "future:write"],
+    ] as const) {
+      expect(
+        externalWritePaused({ method, endpoint, scopeLabel }),
+        scopeLabel,
+      ).toBe(true);
+    }
+    // POST /api/v1/ext/operations/lookup stays allowed even under drain=all.
+    expect(
+      externalWritePaused({
+        method: "POST",
+        endpoint: "POST /api/v1/ext/operations/lookup",
+        scopeLabel: "",
+      }),
+    ).toBe(false);
+
     vi.stubEnv("MAISTER_EXTERNAL_WRITE_DRAIN", "");
     expect((await post(key)).headers.get("x-maister-operation-id")).toBe(id);
     expect(

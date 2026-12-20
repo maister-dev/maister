@@ -19,6 +19,12 @@ const log = pino({
 
 export type IssuanceFormat = "assistant" | "legacy";
 
+export function assertBrowserOriginIfPresent(req: Request): void {
+  if (req.headers.has("origin") || req.headers.has("sec-fetch-site")) {
+    assertInteractiveLaunchOrigin(req);
+  }
+}
+
 export function issuanceFormat(req: Request): IssuanceFormat {
   const type = req.headers
     .get("content-type")
@@ -26,12 +32,11 @@ export function issuanceFormat(req: Request): IssuanceFormat {
     .trim()
     .toLowerCase();
 
-  if (
-    type === ASSISTANT_TOKEN_MEDIA ||
-    req.headers.has("origin") ||
-    req.headers.has("sec-fetch-site")
-  )
+  if (type === ASSISTANT_TOKEN_MEDIA) {
     assertInteractiveLaunchOrigin(req);
+  } else {
+    assertBrowserOriginIfPresent(req);
+  }
   if (type === ASSISTANT_TOKEN_MEDIA) return "assistant";
   if (type === "application/json" || !type) return "legacy";
   throw new MaisterError("CONFIG", "Unsupported token request format");
@@ -104,15 +109,27 @@ export function replacementScopes(
     return publicTokenGrants(actor, format, {
       scopes: patch.scopes,
       broadConsent: patch.broadConsent,
+      humanHitl: patch.humanHitl,
     });
-  if (patch.broadConsent === undefined) return undefined;
-  if (format !== "assistant")
+  if (patch.broadConsent === undefined && patch.humanHitl === undefined)
+    return undefined;
+  if (patch.broadConsent !== undefined && format !== "assistant")
     refuse(actor, "Use the assistant token media type for broadConsent");
+  if (actor !== "P" && patch.humanHitl !== undefined)
+    refuse(actor, "Human consent requires a personal account");
 
+  const hadBroad = stored.includes("*");
+  const hadHumanHitl = stored.includes("hitl:respond:human");
   const named = stored.filter((s) => s !== "*" && s !== "hitl:respond:human");
+  const nextBroad = patch.broadConsent ?? hadBroad;
+  const nextHumanHitl = patch.humanHitl ?? hadHumanHitl;
 
-  if (!named.length && !patch.broadConsent)
+  if (!named.length && !nextBroad && !nextHumanHitl)
     refuse(actor, "Select named scopes before removing broad access");
 
-  return patch.broadConsent ? [...named, "*"] : named;
+  return [
+    ...named,
+    ...(nextBroad ? ["*"] : []),
+    ...(nextHumanHitl ? ["hitl:respond:human"] : []),
+  ];
 }

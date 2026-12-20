@@ -14,8 +14,13 @@ import {
   operationTuple,
   qualifiedNativeKey,
 } from "./external-operation-key";
-import { tokenHasScope } from "./scopes";
-import { operatorDelivery } from "./operator-delivery";
+import {
+  reconcileAgentOperationReceipt,
+  reconcileOperatorMessageReceipt,
+  reconcileScheduleReceipt,
+  reconcileScratchReceipt,
+  type ReconcilerDeps,
+} from "./external-operation-reconcilers";
 import { lockPublicProjectAuthority } from "./public-project-authority";
 import { PROJECT_ACTION_BY_SCOPE } from "./ext-handler";
 
@@ -29,7 +34,6 @@ import {
   type SpaceOperation,
   type SpaceProof,
 } from "@/lib/spaces/external-authority";
-import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
 
 const log = pino({
   name: "external-operation",
@@ -249,7 +253,6 @@ async function authorize(
           ? [action, "launchRun"]
           : [action],
     );
-
   }
 
   return scope;
@@ -290,6 +293,15 @@ function receipt(row: Row): ExternalReceipt {
   };
 }
 
+const reconcilerDeps: ReconcilerDeps = {
+  hidden,
+  scopeForKind: (kind) => scopes[kind as Kind],
+  parseProjection: (raw) => storedOutcome.parse(raw),
+  storageState,
+  toReceipt: receipt,
+  settleScratchControl,
+};
+
 async function currentReceipt(
   tx: Db,
   row: Row,
@@ -308,259 +320,36 @@ async function currentReceipt(
     return value;
   }
 
-  if (
-    row.operationKind.startsWith("externalScratch") &&
-    row.operationKind !== "externalScratchStart"
-  ) {
-    if (!row.projectId || !actor.ownerUserId) hidden();
-    const encoded = row.destinationKey.match(
-      /\/scratch-runs\/([^/]+)\/[a-z]+$/,
-    )?.[1];
-
-    if (!encoded) hidden();
-    const runId = decodeURIComponent(encoded);
-    const { ownScratch } = await import("@/lib/scratch-runs/external-view");
-    const context = {
-      actor,
-      projectId: row.projectId,
-      scopeLabel: scopes[row.operationKind as Kind],
-    };
-
-    await ownScratch(tx, context, runId);
-    if (row.operationKind === "externalScratchBranch")
-      await ownScratch(tx, context, value.nativeId);
-    if (value.nativeKind === "scratch_excerpt") {
-      await lockPublicProjectAuthority(
-        tx,
-        { kind: "P", ownerUserId: actor.ownerUserId, tokenId: actor.tokenId },
-        row.projectId,
-        ["comments:create"],
-        ["commentTask"],
-      );
-      const target =
-        await tx.execute(sql`SELECT c.id FROM task_comments c JOIN tasks t ON t.id=c.task_id AND c.project_id=t.project_id
-        WHERE c.id=${value.nativeId} AND t.project_id=${row.projectId} AND c.actor_type='user' AND c.actor_id=${actor.ownerUserId} FOR SHARE OF t,c`);
-
-      if (!target.rows.length) hidden();
-    } else if (row.operationKind === "externalScratchHandoff") {
-      const target =
-        await tx.execute(sql`SELECT t.id FROM scratch_runs s JOIN tasks t ON t.id=s.linked_task_id
-        WHERE s.run_id=${runId} AND t.project_id=${row.projectId} FOR SHARE OF s,t`);
-
-      if (!target.rows.length) hidden();
-    }
-  }
-
-  if (value.nativeKind === "scratch_run" && value.status === "unknown") {
-    const { controlAttempt, controlCommand } = storedOutcome.parse(
-      row.projection,
-    );
-
-    if (controlAttempt && controlCommand) {
-      const interrupt = row.operationKind === "externalScratchInterrupt";
-      const {
-        rows: [command],
-      } = await tx.execute<{
-        state: string;
-        cancelled: boolean | null;
-      }>(sql`SELECT state,(result->>'cancelled')::boolean as cancelled
-        FROM execution_commands WHERE id=${controlCommand} AND run_id=${value.nativeId}
-        AND execution_assignment_id=${controlAttempt} AND kind=${interrupt ? "session.cancel" : "session.delete"}`);
-
-      if (command?.state === "fenced" || command?.state === "failed")
-        return settleScratchControl(tx, row.id, value.nativeId, false);
-      if (
-        interrupt &&
-        command?.state === "succeeded" &&
-        typeof command.cancelled === "boolean"
-      )
-        return settleScratchControl(
-          tx,
-          row.id,
-          value.nativeId,
-          command.cancelled,
-        );
-    }
-  }
-  if (value.nativeKind === "scratch_run") {
-    const { rows } =
-      await tx.execute(sql`SELECT s.run_id FROM scratch_runs s JOIN runs r ON r.id=s.run_id
-      WHERE s.run_id=${value.nativeId} AND s.created_by_user_id=${row.actorUserId} AND s.personal_memory_protected_at IS NULL
-      AND r.created_by_user_id=s.created_by_user_id AND s.project_id=${row.projectId} AND r.project_id=s.project_id`);
-
-    if (!rows.length) hidden();
-  }
-
-  if (
-    row.operationKind === "externalTaskScheduleRunNow" &&
-    row.status === "pending"
-  ) {
-    const {
-      rows: [attempt],
-    } = await tx.execute<{
-      outcome: string;
-      error_reason: string | null;
-    }>(sql`SELECT outcome,error_reason FROM run_schedule_attempts
-      WHERE id=${value.nativeId} AND project_id=${row.projectId} AND manual_operation_id=${row.id}`);
-
-    if (!attempt) hidden();
-    if (
-      attempt.outcome === "dispatching" ||
-      attempt.outcome === "catchup_queued"
-    )
-      return value;
-    const status: Outcome["status"] = [
-      "launch_failed",
-      "incompatible_disabled",
-    ].includes(attempt.outcome)
-      ? "launch_failed"
-      : attempt.outcome.startsWith("skipped_")
-        ? "refused"
-        : "stored";
-    const reason = attempt.error_reason ?? attempt.outcome;
-    const projection = { status, reason, revision: value.revision };
-
-    await tx
-      .update(ops)
-      .set({
-        status: storageState(status),
-        projection,
-        updatedAt: sql`now()`,
-        expiresAt: sql`now()+interval '30 days'`,
-      })
-      .where(eq(ops.id, row.id));
-
-    return { ...value, ...projection };
-  }
-  if (row.operationKind === "externalAgentRetry") {
-    if (
-      !tokenHasScope(actor.scopes, "agents:launch") ||
-      !tokenHasScope(actor.scopes, "runs:read") ||
-      !tokenHasScope(actor.scopes, "agents:read")
-    )
-      hidden();
-    const {
-      rows: [intent],
-    } = await tx.execute(
-      sql`SELECT i.state,r.status FROM agent_retry_intents i LEFT JOIN runs r ON r.id=i.created_run_id
-        WHERE i.id=${value.nativeId} AND i.project_id=${row.projectId} AND i.actor_user_id=${row.actorUserId}`,
-    );
-
-    if (!intent) hidden();
-    if (value.status === "queued" && intent.state !== "accepted") {
-      // Preserve the originating credential until the successor settles.
-      if (
-        intent.state === "launched" &&
-        !isTerminalRunStatus(String(intent.status))
-      ) {
-        if (!intent.status) return { ...value, status: "unknown" };
-
-        return {
-          ...value,
-          status: intent.status === "Pending" ? "queued" : "running",
-        };
-      }
-      const status = intent.state === "launched" ? "stored" : "refused";
-
-      await tx
-        .update(ops)
-        .set({
-          status: status === "stored" ? "succeeded" : "refused",
-          projection: { status },
-          updatedAt: sql`now()`,
-          expiresAt: sql`now()+interval '30 days'`,
-        })
-        .where(eq(ops.id, row.id));
-
-      return { ...value, status };
-    }
-  }
-  if (row.operationKind === "externalAgentLaunch") {
-    const task = value.nativeKind === "task_launch";
-
-    if (task && !tokenHasScope(actor.scopes, "runs:launch")) hidden();
-    const {
-      rows: [current],
-    } = await tx.execute(
-      task
-        ? sql`SELECT coalesce(i.state,q.state) AS state,r.status FROM task_launch_requests q
-      LEFT JOIN task_launch_intents i ON i.id=q.id LEFT JOIN runs r ON r.id=i.run_id
-      WHERE q.id=${value.nativeId} AND q.project_id=${row.projectId} AND q.principal_id=${actor.tokenId}`
-        : sql`SELECT status FROM runs WHERE id=${value.nativeId} AND project_id=${row.projectId}`,
-    );
-    const status: Outcome["status"] = !current
-      ? "unknown"
-      : ["cancelled", "expired", "replaced", "failed"].includes(
-            String(current.state),
-          )
-        ? "launch_failed"
-        : current.state === "held"
-          ? "blocked"
-          : !current.status || current.status === "Pending"
-            ? "queued"
-            : ["Failed", "Crashed", "Abandoned"].includes(
-                  String(current.status),
-                )
-              ? "failed"
-              : ["Done", "Review"].includes(String(current.status))
-                ? "stored"
-                : "running";
-
-    if (
-      row.status === "pending" &&
-      (status === "launch_failed" ||
-        isTerminalRunStatus(String(current?.status)))
-    )
-      await tx
-        .update(ops)
-        .set({
-          status: "succeeded",
-          projection: { ...storedOutcome.parse(row.projection), status },
-          updatedAt: sql`now()`,
-          expiresAt: sql`now()+interval '30 days'`,
-        })
-        .where(eq(ops.id, row.id));
-
-    return {
-      ...value,
-      status: tokenHasScope(actor.scopes, "runs:read") ? status : "accepted",
-    };
-  }
-
-  if (
-    (row.operationKind !== "extSendOperatorMessage" &&
-      row.operationKind !== "externalScratchSend") ||
-    value.status === "refused_requires_rework"
-  )
-    return value;
-  if (!row.actorUserId || !row.projectId) hidden();
-  const delivery = await operatorDelivery(
+  const afterScratch = await reconcileScratchReceipt(
     tx,
-    value.nativeKind,
-    value.nativeId,
-    row.actorUserId,
-    row.projectId,
+    row,
+    actor,
+    value,
+    reconcilerDeps,
   );
 
-  if (value.status !== "queued" || delivery === "queued") return value;
-  // Preserve the operator endpoint's historical three-value response.
-  if (row.operationKind !== "externalScratchSend" && delivery !== "delivered")
-    return value;
-  if (delivery === "unknown") return { ...value, status: "unknown" };
-  const [updated] = await tx
-    .update(ops)
-    .set({
-      status: delivery === "delivered" ? "succeeded" : "refused",
-      projection: { status: delivery },
-      updatedAt: sql`clock_timestamp()`,
-      expiresAt: sql`clock_timestamp()+interval '30 days'`,
-    })
-    .where(and(eq(ops.id, row.id), eq(ops.status, "pending")))
-    .returning();
+  if (afterScratch !== value) return afterScratch;
 
-  if (!updated) hidden();
+  const afterSchedule = await reconcileScheduleReceipt(
+    tx,
+    row,
+    afterScratch,
+    reconcilerDeps,
+  );
 
-  return receipt(updated);
+  if (afterSchedule) return afterSchedule;
+
+  const afterAgent = await reconcileAgentOperationReceipt(
+    tx,
+    row,
+    actor,
+    afterScratch,
+    reconcilerDeps,
+  );
+
+  if (afterAgent) return afterAgent;
+
+  return reconcileOperatorMessageReceipt(tx, row, afterScratch, reconcilerDeps);
 }
 
 function trace(row: Row, result: string): void {
@@ -756,13 +545,16 @@ export async function settleScratchControl(
   id: string,
   runId: string,
   applied: boolean,
+  settled?: { status?: Outcome["status"]; httpStatus?: number },
 ) {
+  const outcomeStatus = settled?.status ?? (applied ? "stored" : "refused");
+  const httpStatus = settled?.httpStatus ?? 200;
   const [row] = await tx
     .update(ops)
     .set({
-      projection: sql`${ops.projection} || jsonb_build_object('status',${applied ? "stored" : "refused"}::text)`,
+      projection: sql`${ops.projection} || jsonb_build_object('status',${outcomeStatus}::text)`,
       status: applied ? "succeeded" : "refused",
-      httpStatus: 200,
+      httpStatus,
       updatedAt: sql`clock_timestamp()`,
       expiresAt: sql`clock_timestamp()+interval '30 days'`,
     })
@@ -779,6 +571,39 @@ export async function settleScratchControl(
   if (!row) throw new MaisterError("CONFLICT", "Control settlement changed");
 
   return receipt(row);
+}
+
+/** Read-only scope lookup for `handleOwnedExt.resolveScopeLabel` (no locks or mutations). */
+export async function resolveExternalOperationScope(
+  db: Db,
+  actor: TokenActor,
+  selector: string | OperationTuple,
+): Promise<string> {
+  const predicate =
+    typeof selector === "string"
+      ? and(
+          eq(ops.integrationScopeKey, "token:" + actor.tokenId),
+          eq(ops.id, selector),
+        )
+      : match(operationIdentity(actor.tokenId, selector));
+  const [row] = await db
+    .select({
+      operationKind: ops.operationKind,
+      operationVersion: ops.operationVersion,
+      actorUserId: ops.actorUserId,
+    })
+    .from(ops)
+    .where(predicate);
+
+  if (
+    !row ||
+    row.actorUserId !== actor.ownerUserId ||
+    row.operationVersion !== 1 ||
+    !Object.hasOwn(scopes, row.operationKind)
+  )
+    hidden();
+
+  return scopes[row.operationKind as Kind];
 }
 
 export async function lookupExternalOperation(

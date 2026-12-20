@@ -1,4 +1,5 @@
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+
 import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
@@ -448,7 +449,10 @@ import {
   readDraftSource,
 } from "@/lib/execution-host/consensus-draft-workspace";
 import { assertBoundTaskLaunchHost } from "@/lib/execution-host/project-preference";
-import { hostForSelection, resolveRunPlacementHost } from "@/lib/execution-host/resolver";
+import {
+  hostForSelection,
+  resolveRunPlacementHost,
+} from "@/lib/execution-host/resolver";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import {
   assertChildPlacement,
@@ -458,7 +462,10 @@ import {
   prepareInteractiveProjectPlacement,
 } from "@/lib/execution-host/project-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
-import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
+import {
+  launchSourceHostIds,
+  readLaunchSourceHost,
+} from "@/lib/tasks/launch-source-authority";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
 import { haltRuleFromEvent } from "@/lib/runs/hook-trip-rule";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
@@ -1151,13 +1158,29 @@ async function launchAgentDrivenFlowRun(
   if (!taskId) {
     if (input.trigger.source === "manual" && !input.parentRunId) {
       const hostDb = _db as unknown as ExecutionDb;
-      const placement = await interactiveProjectPlacementPolicy(hostDb, ctx.project);
+      const placement = await interactiveProjectPlacementPolicy(
+        hostDb,
+        ctx.project,
+      );
+
       if (placement?.kind === "pinned") {
-        await readLaunchSourceHost(hostDb, ctx.project.id, placement.executionHostId);
-      } else if (placement && (await launchSourceHostIds(hostDb, ctx.project.id, placement)).length === 0) {
-        throw new MaisterError("EXECUTOR_UNAVAILABLE", "No supervisor has the current approved project source", {
-          details: { reason: "launch_source_host_unavailable" },
-        });
+        await readLaunchSourceHost(
+          hostDb,
+          ctx.project.id,
+          placement.executionHostId,
+        );
+      } else if (
+        placement &&
+        (await launchSourceHostIds(hostDb, ctx.project.id, placement))
+          .length === 0
+      ) {
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "No supervisor has the current approved project source",
+          {
+            details: { reason: "launch_source_host_unavailable" },
+          },
+        );
       }
     }
     const created = await createTasklessAgentFlowCarrier(
@@ -1770,6 +1793,7 @@ async function launchAgentRunWithAdmission(
   const participant = input.consensusDispatchDb
     ? consensusDraftPayload({ triggerPayload: input.trigger.payload })
     : null;
+
   if (input.consensusDispatchDb && participant?.participantKind !== "agent")
     throw new MaisterError(
       "PRECONDITION",
@@ -1896,7 +1920,8 @@ async function launchAgentRunWithAdmission(
           taskId: input.taskId,
         })
       : null);
-  const localRepoPath = () => requireLocalProjectPath(ctx.project.repoPath, "agents/launch");
+  const localRepoPath = () =>
+    requireLocalProjectPath(ctx.project.repoPath, "agents/launch");
   let taskQualificationSnapshot: TaskQualificationLaunchSnapshot | null = null;
 
   if (ctx.effective.parsed.taskQualification) {
@@ -2005,7 +2030,10 @@ async function launchAgentRunWithAdmission(
   }
 
   const runnerIds = [resolution.runnerId];
-  const workspaceDemand = { agentId: input.agentId, readOnlyCheckout: workspace === "repo_read" };
+  const workspaceDemand = {
+    agentId: input.agentId,
+    readOnlyCheckout: workspace === "repo_read",
+  };
   // A delegated writer queues on the root owner. Charging it before the
   // parent can park would deadlock a one-slot supervisor.
   const inheritedPlacement = sharedRoot && !acceptedExecution;
@@ -2024,11 +2052,16 @@ async function launchAgentRunWithAdmission(
     sharedRoot?.executionHostId ??
     (acceptedExecution
       ? effectiveTaskLaunchHostId(acceptedExecution.intent)
-      : interactivePlacement?.hostId ?? ctx.project.defaultExecutionHostId);
+      : (interactivePlacement?.hostId ?? ctx.project.defaultExecutionHostId));
+
   if (ctx.project.sourceKind === "remote" && !selectedHostId)
-    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The project has no selected supervisor", {
-      details: { reason: "project_binding_required" },
-    });
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The project has no selected supervisor",
+      {
+        details: { reason: "project_binding_required" },
+      },
+    );
   const selectedHost = selectedHostId
     ? await hostForSelection(hostDb, selectedHostId)
     : configuredSelectedExecutionEndpoint() &&
@@ -2037,11 +2070,16 @@ async function launchAgentRunWithAdmission(
       : null;
 
   if (
-    selectedHost?.kind === "local_direct" && ctx.project.sourceKind === "remote"
+    selectedHost?.kind === "local_direct" &&
+    ctx.project.sourceKind === "remote"
   )
-    throw new MaisterError("EXECUTOR_UNAVAILABLE", "The remote project requires a bound outbound supervisor", {
-      details: { reason: "project_binding_required" },
-    });
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The remote project requires a bound outbound supervisor",
+      {
+        details: { reason: "project_binding_required" },
+      },
+    );
   if (
     selectedHost?.kind === "local_direct" &&
     !selectedEndpointAllowsProject(input.projectId, selectedHost.hostKey)
@@ -2169,7 +2207,9 @@ async function launchAgentRunWithAdmission(
     selectedHost ?? (await localHost({ db: _db as unknown as ExecutionDb }));
 
   assertBoundTaskLaunchHost(
-    acceptedExecution ? effectiveTaskLaunchHostId(acceptedExecution.intent) : null,
+    acceptedExecution
+      ? effectiveTaskLaunchHostId(acceptedExecution.intent)
+      : null,
     placementHost,
   );
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
@@ -2407,7 +2447,10 @@ async function launchAgentRunWithAdmission(
             baseCommit =
               acceptedExecution?.settings.agentSnapshot?.sharedRoot
                 ?.baseCommit ??
-              (await resolveVisibleProjectBase(gitSource(), resolvedBranchBase));
+              (await resolveVisibleProjectBase(
+                gitSource(),
+                resolvedBranchBase,
+              ));
 
             try {
               await addWorktree({
@@ -2718,7 +2761,14 @@ async function launchAgentRunWithAdmission(
           await input.externalAdmission.bind(tx, runId, ctx, resolution);
         if (interactivePlacement && placementPolicy) {
           await takeSchedulerLock(tx);
-          await assertInteractiveProjectPlacement(tx, ctx.project, runnerIds, interactivePlacement, placementPolicy, workspaceDemand);
+          await assertInteractiveProjectPlacement(
+            tx,
+            ctx.project,
+            runnerIds,
+            interactivePlacement,
+            placementPolicy,
+            workspaceDemand,
+          );
         }
         const work = input.delegatedWork
           ? (await retainDelegatedWorkInTransaction(tx, input.delegatedWork))
@@ -2823,6 +2873,7 @@ async function launchAgentRunWithAdmission(
                   participant.participantId,
                 ),
               );
+
             if (existing) return false;
           }
           await admitDelegatedChild(tx, {
@@ -2941,11 +2992,18 @@ async function launchAgentRunWithAdmission(
           reason: "launch",
           host: placementHost,
         });
+
         if (interactivePlacement) {
           const reason = await reserveRunHostCapacity(tx, runId);
-          if (reason) throw new MaisterError("EXECUTOR_UNAVAILABLE", "A supervisor slot is unavailable for this Agent Run", {
-            details: { reason },
-          });
+
+          if (reason)
+            throw new MaisterError(
+              "EXECUTOR_UNAVAILABLE",
+              "A supervisor slot is unavailable for this Agent Run",
+              {
+                details: { reason },
+              },
+            );
         }
 
         initialAssignmentId = placement.id;
@@ -2993,12 +3051,15 @@ async function launchAgentRunWithAdmission(
               .for("share");
 
             if (
-              !root?.executionWorkspaceId || !root.workspaceGeneration ||
-              !sharedRoot || root.id !== sharedRoot.id ||
+              !root?.executionWorkspaceId ||
+              !root.workspaceGeneration ||
+              !sharedRoot ||
+              root.id !== sharedRoot.id ||
               root.executionWorkspaceId !== sharedRoot.executionWorkspaceId ||
               root.workspaceGeneration !== sharedRoot.workspaceGeneration ||
               !root.workspaceMaterializationGeneration ||
-              root.workspaceMaterializationGeneration !== sharedRoot.workspaceMaterializationGeneration ||
+              root.workspaceMaterializationGeneration !==
+                sharedRoot.workspaceMaterializationGeneration ||
               root.gitRecoveryClaim
             )
               throw new MaisterError(
@@ -3995,6 +4056,7 @@ async function resolveStandaloneAgentAmbientBlock(args: {
     );
 
     await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText);
+
     return null;
   }
 
@@ -4021,6 +4083,7 @@ async function resolveStandaloneAgentAmbientBlock(args: {
     );
 
     await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText);
+
     return null;
   }
 
@@ -4036,6 +4099,7 @@ async function resolveStandaloneAgentAmbientBlock(args: {
     );
 
     await assertAmbientDeliveryCanBeOmitted(db, anchor, queryText);
+
     return null;
   }
 
@@ -4192,6 +4256,7 @@ async function startConsensusRunnerDraftSession(args: {
         args.project.repoPath,
         "agents/launch",
       );
+
       await materializeAgentReadOnlySettings(
         cwd,
         args.snapshot.adapter,
@@ -4402,7 +4467,9 @@ export async function sendAgentMessage(
   // successor a refusal left behind; nothing is issued again.
   if (turn.variant === "steer")
     return agentMessageAnswer(_db, childRunId, turn.id);
-  const host = await resolveRunPlacementHost(_db, childRunId, { transport: hosts.transport });
+  const host = await resolveRunPlacementHost(_db, childRunId, {
+    transport: hosts.transport,
+  });
   const claim = await claimAgentMessage(_db, turn.id, host);
 
   if (claim.kind === "claimed") {
@@ -4695,9 +4762,13 @@ export async function reworkChildRun(
   // F1 shipped the shared half; this adds the own half (sibling-sweep miss).
   // ADR-166 D3: a rework re-entry is a new driver generation (`rework_return`)
   // minted inside the claim transaction; the local host resolves first.
-  const placementHost = await resolveRunPlacementHost(_db as unknown as ExecutionDb, childRunId, {
-    transport: hosts.transport,
-  });
+  const placementHost = await resolveRunPlacementHost(
+    _db as unknown as ExecutionDb,
+    childRunId,
+    {
+      transport: hosts.transport,
+    },
+  );
   let claim: StateTransitionResult;
 
   if (run.workspaceMode === "shared" && run.agentWorkspace === "worktree") {
@@ -5069,28 +5140,52 @@ export async function agentFacadeMcpServerForRun(
     })
     .from(workspaces)
     .innerJoin(runs, eq(runs.id, workspaces.runId))
-    .leftJoin(executionAssignments, and(
-      eq(executionAssignments.id, runs.executionAssignmentId),
-      eq(executionAssignments.runId, runs.id),
-      eq(executionAssignments.state, "active"),
-    ))
-    .leftJoin(executionHostEnrollments, eq(executionHostEnrollments.hostId, workspaces.executionHostId))
-    .leftJoin(executionHostInstances, eq(executionHostInstances.instanceId, executionHostEnrollments.instanceId))
-    .where(and(
-      eq(workspaces.runId, runId),
-      eq(workspaces.ownershipKind, "host_owned"),
-      isNull(workspaces.removedAt),
-    ))
+    .leftJoin(
+      executionAssignments,
+      and(
+        eq(executionAssignments.id, runs.executionAssignmentId),
+        eq(executionAssignments.runId, runs.id),
+        eq(executionAssignments.state, "active"),
+      ),
+    )
+    .leftJoin(
+      executionHostEnrollments,
+      eq(executionHostEnrollments.hostId, workspaces.executionHostId),
+    )
+    .leftJoin(
+      executionHostInstances,
+      eq(
+        executionHostInstances.instanceId,
+        executionHostEnrollments.instanceId,
+      ),
+    )
+    .where(
+      and(
+        eq(workspaces.runId, runId),
+        eq(workspaces.ownershipKind, "host_owned"),
+        isNull(workspaces.removedAt),
+      ),
+    )
     .limit(1);
+
   if (owned?.enrolledHost) {
     if (owned.enrolledHost !== owned.assignedHost)
-      throw new MaisterError("PRECONDITION", "The façade requires the Run's current execution host owner", {
-        details: { reason: "workspace_facade_owner_changed" },
-      });
+      throw new MaisterError(
+        "PRECONDITION",
+        "The façade requires the Run's current execution host owner",
+        {
+          details: { reason: "workspace_facade_owner_changed" },
+        },
+      );
     if (!owned.origin)
-      throw new MaisterError("CONFIG", "The workspace supervisor has no enrollment origin", {
-        details: { reason: "workspace_facade_web_origin_missing" },
-      });
+      throw new MaisterError(
+        "CONFIG",
+        "The workspace supervisor has no enrollment origin",
+        {
+          details: { reason: "workspace_facade_web_origin_missing" },
+        },
+      );
+
     return agentFacadeDescriptor(tokenSecret, toolset, owned.origin);
   }
   if (!owned || !configuredSelectedExecutionEndpoint())
@@ -5122,6 +5217,7 @@ export async function prepareAgentSpecialistInputMedia(
   if (input.turn.variant !== "initial" || input.turn.ordinal !== 0) {
     return { contentBlocks: [], objectIds: [] };
   }
+
   return materializeSpecialistInputAttachments(db, {
     client: input.client,
     runId: input.turn.runId,
@@ -5189,7 +5285,8 @@ async function dispatchStoredAgentTurn(
   const handle = await execution.client.prompt(
     sessionId,
     {
-      stepId: "agent", prompt: turn.prompt,
+      stepId: "agent",
+      prompt: turn.prompt,
       ...(allMediaBlocks.length > 0 && {
         contentBlocks: [
           { type: "text" as const, text: turn.prompt },
@@ -5201,8 +5298,12 @@ async function dispatchStoredAgentTurn(
       admitOwner: async (tx) => {
         if (resources) await assertAgentQuestionMedia(tx, recipient, resources);
         if (specialistMedia.objectIds.length > 0) {
-          await assertRuntimeObjectsReferenceable(tx, specialistMedia.objectIds);
+          await assertRuntimeObjectsReferenceable(
+            tx,
+            specialistMedia.objectIds,
+          );
         }
+
         return draft
           ? admitConsensusDraftPrompt(tx, execution.client, sessionId, turn.id)
           : admitAgentTurnPrompt(tx, execution.client, sessionId, turn.id);
@@ -6169,7 +6270,10 @@ async function driveAgentSession(
               projectId: project.id,
               workspaceRef: effective.parsed.workspaceRef,
               taskQualificationSnapshot: run.taskQualificationSnapshot,
-              repoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
+              repoPath: requireLocalProjectPath(
+                project.repoPath,
+                "agents/launch",
+              ),
               trigger: {
                 source: run.triggerSource as AgentTriggerSource,
                 eventId: run.triggerEventId as number | bigint | null,
@@ -6237,7 +6341,10 @@ async function driveAgentSession(
             });
             if (!existing)
               await addDetachedWorktree({
-                projectRepoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
+                projectRepoPath: requireLocalProjectPath(
+                  project.repoPath,
+                  "agents/launch",
+                ),
                 worktreePath: cwd,
                 committish,
               });
@@ -6247,12 +6354,18 @@ async function driveAgentSession(
             });
           } else {
             await removeWorktree({
-              projectRepoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
+              projectRepoPath: requireLocalProjectPath(
+                project.repoPath,
+                "agents/launch",
+              ),
               worktreePath: cwd,
               force: true,
             });
             await addDetachedWorktree({
-              projectRepoPath: requireLocalProjectPath(project.repoPath, "agents/launch"),
+              projectRepoPath: requireLocalProjectPath(
+                project.repoPath,
+                "agents/launch",
+              ),
               worktreePath: cwd,
               committish,
             });
@@ -6273,7 +6386,9 @@ async function driveAgentSession(
         return;
       }
     } else if (workspace === "repo_read") {
-      cwd = preparationWorkspace?.cwd ?? requireLocalProjectPath(project.repoPath, "agents/launch");
+      cwd =
+        preparationWorkspace?.cwd ??
+        requireLocalProjectPath(project.repoPath, "agents/launch");
       if (replacementReadOnly) {
         if (!cwd)
           throw new MaisterError(
@@ -6891,21 +7006,51 @@ async function driveAgentSession(
 
         if (!companyContext?.installation) {
           let mediaOwner: "task" | "specialist" | undefined;
-          if (run.projectId && run.taskId && process.env.MAISTER_R3_TASK_FILE_QUESTIONS === "1")
+
+          if (
+            run.projectId &&
+            run.taskId &&
+            process.env.MAISTER_R3_TASK_FILE_QUESTIONS === "1"
+          )
             mediaOwner = "task";
-          if (run.projectId && !run.taskId && run.agentKind === "operational" &&
-              process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS === "1") {
-            const [appointment] = await _db.select({ runId: specialistRunLinks.runId })
+          if (
+            run.projectId &&
+            !run.taskId &&
+            run.agentKind === "operational" &&
+            process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS === "1"
+          ) {
+            const [appointment] = await _db
+              .select({ runId: specialistRunLinks.runId })
               .from(specialistRunLinks)
-              .where(and(eq(specialistRunLinks.runId, runId), isNull(specialistRunLinks.workId)))
+              .where(
+                and(
+                  eq(specialistRunLinks.runId, runId),
+                  isNull(specialistRunLinks.workId),
+                ),
+              )
               .limit(1);
+
             if (appointment) mediaOwner = "specialist";
           }
-          if (mediaOwner && await readMediaQuestionVersion(_db, execution.client.assignment.id, snapshot, { domain: mediaOwner }))
-            return [{
-              ...facadeServer,
-              env: { ...facadeServer.env, MAISTER_NATIVE_MEDIA_ASK_OWNER: mediaOwner },
-            }];
+          if (
+            mediaOwner &&
+            (await readMediaQuestionVersion(
+              _db,
+              execution.client.assignment.id,
+              snapshot,
+              { domain: mediaOwner },
+            ))
+          )
+            return [
+              {
+                ...facadeServer,
+                env: {
+                  ...facadeServer.env,
+                  MAISTER_NATIVE_MEDIA_ASK_OWNER: mediaOwner,
+                },
+              },
+            ];
+
           return [facadeServer];
         }
 

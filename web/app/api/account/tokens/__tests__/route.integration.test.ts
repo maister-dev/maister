@@ -226,6 +226,20 @@ describe("account personal API token routes", () => {
       "tasks:read",
       "hitl:respond:human",
     ]);
+
+    // Legacy application/json PATCH toggling humanHitl without re-sending scopes must succeed.
+    const legacyPatch = patchRequest(token.id, { humanHitl: false });
+
+    legacyPatch.headers.set(
+      "origin",
+      new URL(process.env.AUTH_URL || legacyPatch.url).origin,
+    );
+    const legacyRes = await accountPatch(legacyPatch, {
+      params: Promise.resolve({ tokenId: token.id }),
+    });
+
+    expect(legacyRes.status, await legacyRes.clone().text()).toBe(200);
+    expect((await tokenRow(token.id)).scopes).toEqual(["tasks:read"]);
     clearSession();
   });
   it("creates a global personal token and lists it without reusable secret material", async () => {

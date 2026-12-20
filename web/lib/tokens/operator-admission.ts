@@ -27,7 +27,11 @@ type Admission = Readonly<{
   write: ExternalWrite;
   runId: string;
   nativeKind: "scratch_message" | "agent_turn";
-  send: (key: string, reserve: ReserveMessage) => Promise<unknown>;
+  send: (
+    key: string,
+    reserve: ReserveMessage,
+    getOperationId: () => string | undefined,
+  ) => Promise<unknown>;
 }>;
 
 const log = pino({
@@ -95,11 +99,13 @@ export async function admitOperatorMessage(
   const prior = await read(true);
 
   if (prior) return prior;
+  let admittedOperationId: string | undefined;
   const reserve: ReserveMessage = async (tx) => {
     const claim = await claimExternalOperation(tx, actor, write);
 
     if (claim.replay)
       throw new MaisterError("CONFLICT", "Message already admitted");
+    admittedOperationId = claim.operationId;
 
     return async (nativeId) => {
       await bindExternalOperation(tx, claim, {
@@ -113,7 +119,11 @@ export async function admitOperatorMessage(
   };
 
   try {
-    await input.send(qualifiedNativeKey(actor.tokenId, write), reserve);
+    await input.send(
+      qualifiedNativeKey(actor.tokenId, write),
+      reserve,
+      () => admittedOperationId,
+    );
   } catch (error) {
     // A concurrent admission or post-commit transport failure is recoverable
     // only from this credential's committed, matching native receipt.

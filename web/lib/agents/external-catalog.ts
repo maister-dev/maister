@@ -60,6 +60,7 @@ export function publicAgentFields(
 export function publicAgentConfiguration(
   parameters: AgentConfigParam[] | null,
   values: { name: string; value: string }[],
+  existingPrivateFields?: Record<string, unknown>,
 ) {
   const allowed = publicAgentFields(parameters);
   const pairs = values.map(({ name, value }) => {
@@ -84,15 +85,19 @@ export function publicAgentConfiguration(
     ] as const;
   });
 
-  const config = Object.fromEntries(pairs);
+  const publicConfig = Object.fromEntries(pairs);
 
-  if (
-    Object.keys(config).length !== pairs.length ||
-    validateInstanceConfig(parameters, config)
-  )
+  if (Object.keys(publicConfig).length !== pairs.length)
     throw new MaisterError("CONFIG", "Invalid agent configuration");
 
-  return config;
+  const merged = existingPrivateFields
+    ? { ...existingPrivateFields, ...publicConfig }
+    : publicConfig;
+
+  if (validateInstanceConfig(parameters, merged))
+    throw new MaisterError("CONFIG", "Invalid agent configuration");
+
+  return merged;
 }
 
 export async function resolveExternalRunner(

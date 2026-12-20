@@ -10,7 +10,13 @@ import type {
 
 import { sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
+import pino from "pino";
 import { z } from "zod";
+
+const log = pino({
+  name: "scheduled-launches-ext-http",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 import { revisionHeaders } from "./http";
 
@@ -206,23 +212,37 @@ export async function writeSchedule(
   });
 
   // Only dispatch a durable native claim. Its worker owns crash recovery.
-  await committed.dispatch?.();
-  if (
-    committed.receipt.nativeKind === "run_schedule_attempt" &&
-    committed.receipt.status === "queued"
-  ) {
-    const { result } = await input.db.transaction((tx) =>
-      lookupExternalOperation(
-        tx,
-        input.context.actor,
-        committed.receipt.operationId,
-      ),
-    );
+  // Never let a post-commit dispatch or lookup error overwrite a committed
+  // receipt or trigger a duplicate error audit in handleExt.
+  try {
+    await committed.dispatch?.();
+    if (
+      (committed.receipt.nativeKind === "run_schedule_attempt" ||
+        committed.receipt.nativeKind === "agent_trigger_attempt") &&
+      committed.receipt.status === "queued"
+    ) {
+      const { result } = await input.db.transaction((tx) =>
+        lookupExternalOperation(
+          tx,
+          input.context.actor,
+          committed.receipt.operationId,
+        ),
+      );
 
-    return NextResponse.json(result, {
-      status: committed.receipt.httpStatus,
-      headers: committed.response.headers,
-    });
+      return NextResponse.json(result, {
+        status: committed.receipt.httpStatus,
+        headers: committed.response.headers,
+      });
+    }
+  } catch (error) {
+    log.warn(
+      {
+        operationId: committed.receipt.operationId,
+        nativeKind: committed.receipt.nativeKind,
+        errorType: error instanceof Error ? error.name : typeof error,
+      },
+      "post-commit schedule dispatch or refresh failed; returning committed receipt",
+    );
   }
 
   return committed.response;

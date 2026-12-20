@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -10,12 +10,13 @@ import {
 } from "../../../ext-run-visibility";
 
 import { getDb } from "@/lib/db/client";
-import { gateResults, runs } from "@/lib/db/schema";
+import { gateResults, projects, runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
   GateNotReportableError,
   reportExternalGate,
 } from "@/lib/flows/graph/gate-store";
+import { readBoundedJson } from "@/lib/http/bounded-json";
 import { resolveGateExternalConfig } from "@/lib/queries/readiness";
 import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { projectWrite } from "@/lib/tokens/project-write";
@@ -63,10 +64,25 @@ type RouteParams = { params: Promise<{ runId: string; gateId: string }> };
 // token holder would bloat the DB. The whole schema reaches the same inline
 // sink, so the sibling fields are capped together.
 const MAX_PAYLOAD_BYTES = 65_536;
+const MAX_REPORT_BODY_BYTES = 128 * 1024;
+
+function isHttpOrHttpsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 const bodySchema = z.object({
   status: z.enum(["passed", "failed"]),
-  externalRunUrl: z.string().max(2048).nullish(),
+  externalRunUrl: z
+    .string()
+    .max(2048)
+    .refine(isHttpOrHttpsUrl, "externalRunUrl must be an http or https URL")
+    .nullish(),
   commitSha: z.string().max(200).nullish(),
   summary: z.string().max(4000).nullish(),
   payload: z
@@ -94,27 +110,32 @@ export async function POST(
         : {}),
       endpoint: ENDPOINT,
       method: "POST",
+      resolveProjectId: async ({ db: d }) => {
+        const [row] = await d
+          .select({ projectId: runs.projectId })
+          .from(runs)
+          .innerJoin(
+            projects,
+            and(eq(projects.id, runs.projectId), isNull(projects.archivedAt)),
+          )
+          .where(eq(runs.id, runId))
+          .limit(1);
+
+        return row?.projectId ?? null;
+      },
       successAuditInWork: true,
       db,
     },
     async (ctx) => {
-      const raw = await req.json().catch(() => undefined);
-      const parsed = bodySchema.safeParse(raw);
-
-      if (!parsed.success) {
-        return NextResponse.json(
-          { code: "CONFIG", message: parsed.error.message },
-          { status: 422 },
-        );
-      }
-
-      const body = parsed.data;
-
-      // Existence-hide: a run outside the token's project is indistinguishable
-      // from a missing run (both 404).
+      // Existence-hide before parsing the request body: a run outside the
+      // token's project (or on an archived project) answers 404.
       const runRows = await db
         .select({ id: runs.id, status: runs.status })
         .from(runs)
+        .innerJoin(
+          projects,
+          and(eq(projects.id, runs.projectId), isNull(projects.archivedAt)),
+        )
         .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
 
       if (runRows.length === 0) {
@@ -134,6 +155,42 @@ export async function POST(
 
         throw err;
       }
+
+      let raw: unknown;
+
+      try {
+        raw = await readBoundedJson(req, MAX_REPORT_BODY_BYTES, undefined, {
+          requireContentType: false,
+        });
+      } catch (err) {
+        if (isMaisterError(err)) {
+          const tooLarge =
+            err.details &&
+            typeof err.details === "object" &&
+            (err.details as { reason?: unknown }).reason ===
+              "json_body_too_large";
+
+          return NextResponse.json(
+            { code: err.code, message: err.message, details: err.details },
+            { status: tooLarge ? 413 : httpStatusForExtCode(err.code) },
+          );
+        }
+
+        return NextResponse.json(
+          { code: "CONFIG", message: "invalid JSON body" },
+          { status: 422 },
+        );
+      }
+      const parsed = bodySchema.safeParse(raw);
+
+      if (!parsed.success) {
+        return NextResponse.json(
+          { code: "CONFIG", message: parsed.error.message },
+          { status: 422 },
+        );
+      }
+
+      const body = parsed.data;
 
       const response = (artifactId: string) => ({
         gateId,
@@ -166,6 +223,13 @@ export async function POST(
             const lockedRun = await tx
               .select({ id: runs.id, status: runs.status })
               .from(runs)
+              .innerJoin(
+                projects,
+                and(
+                  eq(projects.id, runs.projectId),
+                  isNull(projects.archivedAt),
+                ),
+              )
               .where(
                 and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)),
               );
@@ -267,7 +331,6 @@ export async function POST(
 
         throw err;
       }
-
     },
   );
 }

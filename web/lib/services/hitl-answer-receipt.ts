@@ -8,7 +8,13 @@ import { randomUUID } from "node:crypto";
 import { and, eq, isNotNull, isNull, or, gt, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { hitlApiAnswerReceipts, hitlRequests, projectTokens } from "@/lib/db/schema";
+import {
+  hitlApiAnswerReceipts,
+  hitlRequests,
+  projects,
+  projectTokens,
+  runs,
+} from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { classifyPublicCredential } from "@/lib/tokens/verify";
@@ -29,6 +35,20 @@ export async function recordApiAnswer(
   tx: Db, questionId: string, actor: HitlActor, acceptedAt: Date, response: unknown,
 ): Promise<void> {
   if (actor.kind !== "api_token" || !actor.publicCredential) return;
+  const [activeProject] = await tx
+    .select({ id: projects.id })
+    .from(hitlRequests)
+    .innerJoin(runs, eq(runs.id, hitlRequests.runId))
+    .innerJoin(
+      projects,
+      and(eq(projects.id, runs.projectId), isNull(projects.archivedAt)),
+    )
+    .where(eq(hitlRequests.id, questionId))
+    .for("share", { of: projects });
+
+  if (!activeProject)
+    throw new MaisterError("PRECONDITION", "Project is archived or unavailable");
+
   const [token] = await tx.select().from(projectTokens).where(and(
     eq(projectTokens.id, actor.tokenId), isNull(projectTokens.revoked_at),
     or(isNull(projectTokens.expires_at), gt(projectTokens.expires_at, sql`clock_timestamp()`)),
