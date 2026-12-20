@@ -71,8 +71,12 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
   `memoryEnabled` is set. No inline
   editing — the row carries data only; an action cluster on the right reads
   left→right **Edit (⚙) · Memory (📄, ADR-152 — Implemented) · Launch (▶) ·
-  Disable/Enable (toggle) · Detach (trash, danger tone)**, all icon buttons
-  with `aria-label`.
+  Disable/Enable (toggle) · Detach (danger-soft button opening the shared
+  portaled `ConfirmDeleteDialog` with `variant="danger"` confirm)**, all action
+  buttons with accessible labels. On initial **Attach**, `memoryEnabled` and
+  `memoryWritePolicy` are omitted from the follow-up settings `PATCH` (the
+  Memory toggle is edit-only) so `attachAgent` preserves package-declared
+  `memory: true` defaults and subagent-mode exclusions server-side.
 - **Memory drawer** (ADR-152 — Implemented) — the row's Memory action opens a
   **dedicated portaled drawer**, deliberately NOT the 520–760px instance-config
   modal: a memory file is a document up to

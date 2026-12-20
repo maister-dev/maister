@@ -12,6 +12,8 @@ The [event claim](../db/agents-domain.md) identifies an initial carrier. The [op
 
 ## State machine
 
+The state transitions below describe how an authorized external event or keyed operation moves from claim acquisition to settlement.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Authorized
@@ -24,6 +26,8 @@ stateDiagram-v2
 ```
 
 ## Process flows
+
+The flow below traces authority verification, identity qualification, deduplication comparison, atomic commit, and receipt reconciliation.
 
 ```mermaid
 flowchart LR
@@ -42,6 +46,17 @@ starts an independent namespace. Unkeyed submissions have no replay guarantee.
 Comment and relation receipts commit with their native effects. Comment replay reads write-time mention metadata. Edge replay requires both current project grants and leaves later edits intact. Public operator messages reserve a token-qualified `ext:` identity inside the Scratch append or Agent turn transaction. This keeps the `scratch-ask:` namespace private. Recheck the native command on replay and lookup. A pending steer remains queued until confirmed. Flow rework refusal writes only the receipt and audit.
 
 Compare the semantic digest before checking mutable preconditions on a retry. Reconcile a lost acknowledgement through the existing owner. Keep a tombstone after sensitive projection expiry.
+
+## Error codes and reasons
+
+| HTTP | Code | `details.reason` | When |
+| --- | --- | --- | --- |
+| 401 | `UNAUTHENTICATED` | — | Missing, invalid, expired, or revoked bearer credential. |
+| 403 | `UNAUTHORIZED` | `public_credential_required` | Missing scope, revoked live owner membership, or non-public credential class. |
+| 404 | `PRECONDITION` | — | Unknown or inaccessible operation receipt, project, or target resource. |
+| 409 | `CONFLICT` / `PRECONDITION` | `idempotency_payload_mismatch`, `external_key_expired`, `agent_event_identity_unknown` | Idempotency key reused with changed canonical payload, expired tombstone reused, or pre-cutover ambiguous agent event quarantined. |
+| 422 | `CONFIG` | `external_scope_selection_required` | Missing/invalid `Idempotency-Key`, invalid scope selection, or malformed operation lookup selector. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `external_write_paused` | External write family is paused under operator drain. |
 
 ## Expectations
 

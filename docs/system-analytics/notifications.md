@@ -152,7 +152,7 @@ flowchart TD
   and an actually-delivered push is therefore proven at the ledger by
   `IT-NTF-04`/`IT-NTF-05` rather than in a browser.
 
-### External assistant access (Designed)
+### External assistant access (Implemented)
 
 [ADR-250](../decisions/adr-250.md) separates each personal consent and target revision. Only eligible sources emit signed pointers. Query each connection independently after reconnect. Preserve Web Push, project callbacks, specialist assignments and the existing browser stream.
 

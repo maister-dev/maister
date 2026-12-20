@@ -63,12 +63,14 @@ servers:
 channels:
   /api/v1/ext/activity/stream:
     x-maister-designed: false
+    x-credential-classes: [P]
     x-required-scope: activity:read
     description: |
       Personal bearer only. Verify the current source before every frame.
       Resume exclusively after Last-Event-ID, bound to viewer, filter and
-      scope. Reconcile by stable event ID. On reset fetch a new authorized
-      snapshot. Close on access loss without reporting hidden activity.
+      scope. Reconcile by stable event ID. Closes the stream on scope/version
+      change or cursor expiry so the client fetches a fresh snapshot; never
+      reports hidden activity.
     bindings: { http: { type: response, method: GET } }
     subscribe:
       operationId: externalActivityPointers
@@ -79,7 +81,7 @@ channels:
           additionalProperties: false
           required: [type, cursor, eventId]
           properties:
-            type: { type: string, enum: [changed, reset] }
+            type: { type: string, enum: [changed] }
             cursor: { type: string, minLength: 1, maxLength: 2048 }
             eventId: { type: string, minLength: 1, maxLength: 256 }
   /api/attention/stream:

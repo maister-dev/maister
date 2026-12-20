@@ -12,6 +12,8 @@ A transport owns one request or stdio process. A profile selects dispatchable to
 
 ## State machine
 
+The state diagram below tracks a single stateless MCP HTTP request or stdio invocation from arrival to completion or refusal.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
@@ -25,12 +27,27 @@ stateDiagram-v2
 
 ## Process flows
 
+The request flow below shows authentication, profile allowlist filtering, upstream Web authorization, and bounded result emission.
+
 ```mermaid
 flowchart LR
     A["Receive request"] --> B["Check bearer or stdio identity"] --> C["Select allowed tool"] --> D["Authorize in Web"] --> E["Emit bounded result"]
 ```
 
 A disconnect cancels downstream I/O. After a possible write, reconcile its original identity. Session IDs and process credentials never cross HTTP requests.
+
+## Error codes and reasons
+
+| HTTP / Transport | Code | `details.reason` | When |
+| --- | --- | --- | --- |
+| 401 (HTTP) | — (bodyless, `WWW-Authenticate: Bearer`) | — | Missing or duplicate `Authorization: Bearer` header before SDK dispatch. |
+| 401 (REST proxy) | `UNAUTHENTICATED` | — | Invalid, expired, or revoked bearer credential rejected by `/api/v1/ext`. |
+| 403 (HTTP) | `UNAUTHORIZED` | — | Disallowed or malformed `Host`/`Origin` header refused by `/mcp` DNS-rebinding guard (`Forbidden host or origin`). |
+| 403 (REST proxy) | `UNAUTHORIZED` | `public_credential_required` | Runtime or unauthorized credential rejected by Web `/api/v1/ext`. |
+| 200 (MCP JSON-RPC) | `isError: true` | — | Unknown or profile-disallowed tool name (`Tool <name> not found`) rejected before REST dispatch. |
+| 405 (HTTP) | — | — | Unsupported HTTP method (`GET` / `DELETE`) on stateless `/mcp`. |
+| 422 (MCP tool) | `CONFIG` | `task_launch_arguments_invalid`, `delegation_launch_arguments_invalid`, `knowledge_tool_input_invalid` | Invalid tool arguments, invalid `operationKey`, or rejected path segment traversal before upstream REST dispatch. |
+| `status: 0` / `503` | `NETWORK` / `UPSTREAM` / `EXECUTOR_UNAVAILABLE` | `request_interrupted`, `invalid_upstream_response`, `external_write_paused` | Transport interrupted (`NETWORK`), truncated/invalid upstream response (`UPSTREAM`), or write family drained (`503 EXECUTOR_UNAVAILABLE`); reconcile write receipts before retrying. |
 
 ## Expectations
 

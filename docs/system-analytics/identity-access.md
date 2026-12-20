@@ -422,7 +422,7 @@ memoized readers below.
 - **MEMO-04:** A session user row MUST be read at most once per render across `getSessionUser()` and the `jwt` callback, and on every call outside a render.
 - **MEMO-05:** A memoized list MUST be returned as a fresh array on every call, so a caller mutating its result cannot change another caller's result.
 
-### External assistant access (Designed)
+### External assistant access (Implemented)
 
 A public caller is classified from immutable verified bindings under the [external authority rules](external-operations.md). Issue exact grants only to eligible classes. Opt into the new setup contract explicitly, reject missing or empty selections there, and preserve stored grants and the separate Human switch. Recheck active membership and effective project action on replay. Never infer continuity from a shared user after token replacement.
 
@@ -452,8 +452,9 @@ A public caller is classified from immutable verified bindings under the [extern
   per request on both ends) and reach-granted `token_kind='agent'` tokens may
   cross. *(Implemented — ADR-156.)*
 - Every member of `CROSS_PROJECT_AGENT_SCOPES` MUST have a
-  `PROJECT_ACTION_BY_SCOPE` entry, because an unmapped scope silently resolves to
-  the viewer-level `readBoard` action. *(Implemented — ADR-156.)*
+  `PROJECT_ACTION_BY_SCOPE` entry. Unmapped scopes fail closed (`undefined` →
+  403 `UNAUTHORIZED`), never falling back to `readBoard` (see
+  [`external-operations.md`](external-operations.md)). *(Implemented — ADR-156 / ADR-249.)*
 - `tasks:create` MUST be a member of `AGENT_TOKEN_SCOPES` and MUST map to
   `PROJECT_ACTION_BY_SCOPE["tasks:create"] = "createTask"`, and the grant MUST
   apply to every agent token in every project, not only to cross-project calls.

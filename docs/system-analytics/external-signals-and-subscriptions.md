@@ -12,6 +12,8 @@ Send a bound event, signal or observation and recover signed notifications after
 
 ## State machine
 
+The state diagram below tracks a personal notification delivery from eligibility capture through queueing, dispatch, retry, cancellation, or acknowledgement.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Eligible
@@ -29,6 +31,8 @@ stateDiagram-v2
 ```
 
 ## Process flows
+
+The flow below shows atomic signal/outbox capture, pre-dispatch consent rechecks, signed reference delivery, and reauthorized reads.
 
 ```mermaid
 flowchart LR
@@ -81,6 +85,17 @@ All three require `agents:trigger`. Both assignments require `assignments:submit
 ## Signal receipts
 
 Use [wait status](waits.md#external-signals) for a signal, [gate reporting](external-operations.md#gate-report-gate-flip-test_report-artifact-review-refusal) for a CI verdict and [release observation](coordinated-release.md) for independent evidence. These credentials and effects are separate. A receipt alone never grants release authority.
+
+## Error codes and reasons
+
+| HTTP | Code | `details.reason` | When |
+| --- | --- | --- | --- |
+| 401 | `UNAUTHENTICATED` | — | Missing, invalid, expired, or revoked bearer credential. |
+| 403 | `UNAUTHORIZED` | `public_credential_required` | Missing `notifications:subscriptions`, `notifications:events`, `agents:trigger`, `waits:signal`, `gates:report`, or `spaces:release:observe` grant. |
+| 404 | `PRECONDITION` | — | Unknown or inaccessible subscription, delivery receipt, event reference, wait, gate, or release target. |
+| 409 | `CONFLICT` | `destination_revision_changed`, `external_resync_required`, `stale_revision`, `idempotency_payload_mismatch` | Destination/intent revision or consent digest drifted, snapshot cursor expired, or replay key payload mismatch. |
+| 422 | `CONFIG` | — | Blocked destination IP/URL (SSRF), invalid `env:NAME` secret reference, or invalid event filter/variant (including combining `initiative.hold_changed` with `projectIds`). |
+| 503 | `EXECUTOR_UNAVAILABLE` | `external_write_paused`, `delivery_unavailable` | Signals write family is paused under drain or upstream dispatch is unavailable. |
 
 ## Expectations
 

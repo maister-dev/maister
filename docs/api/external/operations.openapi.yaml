@@ -4339,6 +4339,7 @@ paths:
 
   /api/v1/ext/runs/{runId}/gates/{gateId}/report:
     post:
+      x-credential-classes: [S, U]
       x-required-scope: gates:report
       tags: [gates]
       summary: Report result for an external gate
@@ -4368,8 +4369,9 @@ paths:
         `commitSha` never appends duplicate superseding rows.
 
         Writes a `token_audit_log` row with scope `gates:report`.
-        With an S credential use an optional Idempotency-Key. An exact retry
-        returns the original verdict and artifact even after Run settlement.
+        With an S credential use an optional `Idempotency-Key` header (providing
+        `Idempotency-Key` restricts admission to service `S` credentials). An exact
+        retry returns the original verdict and artifact even after Run settlement.
         A different body conflicts. Fresh reports require a live Run.
       operationId: extReportGate
       security:
@@ -11435,6 +11437,7 @@ paths:
                   nextCursor: { type: string, format: uuid, nullable: true }
         "404": { description: The Run is unavailable under current access. }
     post:
+      operationId: publishRunAttachment
       x-required-scope: run_attachment:publish
       summary: Publish Run material
       description: Only the originating Run-bound producer with run_attachment:publish can publish. Named Flow files resolve through the exact attempt and its pinned output declaration.
@@ -14872,7 +14875,7 @@ paths:
   /api/v1/ext/projects/{slug}/scratch-runs/inputs/{uploadId}/content:
     put:
       operationId: externalScratchUploadBytes
-      description: "Use the same owner grant as reservation. Transfer bytes only over HTTP using the server-issued path. Require the original digest and current generation."
+      description: "Use the same owner grant as reservation (`scratch:start` or `scratch:message`). Transfer bytes only over HTTP using the server-issued path. Verify the SHA-256 digest against the reservation (and optional Content-Digest header) before sealing the draft."
       summary: Scratch Upload Bytes
       x-maister-tool: http-only
       x-credential-classes: [P]
@@ -14881,6 +14884,7 @@ paths:
       parameters:
         - { $ref: "#/components/parameters/AssistantSlug" }
         - { $ref: "#/components/parameters/AssistantUploadId" }
+        - { name: Content-Digest, in: header, required: false, schema: { type: string, minLength: 1 } }
       requestBody:
         required: true
         content: { application/octet-stream: { schema: { type: string, format: binary } } }
@@ -14890,6 +14894,7 @@ paths:
         "401": { $ref: "#/components/responses/AssistantError401" }
         "403": { $ref: "#/components/responses/AssistantError403" }
         "404": { $ref: "#/components/responses/AssistantError404" }
+        "408": { $ref: "#/components/responses/AssistantError408" }
         "409": { $ref: "#/components/responses/AssistantError409" }
         "413": { $ref: "#/components/responses/AssistantError413" }
         "415": { $ref: "#/components/responses/AssistantError415" }
@@ -15378,7 +15383,10 @@ components:
             required: [message]
             properties:
               message: { type: string, enum: ["not found"] }
-              code: { type: string, enum: [NOT_FOUND] }
+              code: { type: string, enum: [NOT_FOUND, PRECONDITION] }
+    AssistantError408:
+      description: Request or upload body timed out before completion.
+      content: { application/json: { schema: { $ref: "#/components/schemas/AssistantExternalFailure" } } }
     AssistantError409:
       description: Stale version, key conflict or failed precondition.
       content: { application/json: { schema: { $ref: "#/components/schemas/AssistantExternalFailure" } } }
@@ -16609,7 +16617,7 @@ components:
       additionalProperties: false
       required: [code, message]
       properties:
-        code: { type: string, enum: [UNAUTHENTICATED, UNAUTHORIZED, CONFIG, PRECONDITION, CONFLICT, EXECUTOR_UNAVAILABLE] }
+        code: { type: string, enum: [UNAUTHENTICATED, UNAUTHORIZED, CONFIG, PRECONDITION, CONFLICT, BUDGET_EXCEEDED, EXECUTOR_UNAVAILABLE] }
         message: { type: string, minLength: 1, maxLength: 512 }
         details: { $ref: "#/components/schemas/AssistantExternalDetails" }
     AssistantExternalDetails:
@@ -16621,7 +16629,7 @@ components:
         reason:
           oneOf:
             - { $ref: "#/components/schemas/HitlRespondReason" }
-            - { type: string, enum: [public_credential_required, external_key_expired, external_resync_required, scratch_turn_changed, scratch_checkpoint_unavailable, agent_event_identity_unknown, destination_revision_changed, answer_identity_changed, external_scope_selection_required, stale_revision, idempotency_payload_mismatch, scope_generation_mismatch, review_basis_stale, schedule_changed, schedule_dispatching, schedule_admitted, task_revision_changed, json_required, json_body_too_large, public_project_grant_changed, operation_expired, agent_binding_changed, launch_review_required, retry_preview_stale, retry_launch_upgrade_required] }
+            - { type: string, enum: [public_credential_required, external_write_paused, external_key_expired, external_resync_required, scratch_turn_changed, scratch_checkpoint_unavailable, agent_event_identity_unknown, destination_revision_changed, answer_identity_changed, external_scope_selection_required, stale_revision, idempotency_payload_mismatch, scope_generation_mismatch, review_basis_stale, schedule_changed, schedule_dispatching, schedule_admitted, task_revision_changed, json_required, json_body_too_large, public_project_grant_changed, operation_expired, agent_binding_changed, launch_review_required, retry_preview_stale, retry_launch_upgrade_required, unsupported_media_type, upload_size_mismatch, upload_digest_mismatch, upload_timeout, upload_expired, upload_not_sealed, upload_already_consumed, upload_quota_exceeded, transfer_interrupted, file_limit_exceeded, multi_window_upload_unsupported, host_unavailable, scratch_unavailable, scratch_share_blocked] }
         occurrence: { type: string, minLength: 1, maxLength: 256 }
         nextAction: { type: string, enum: [open_web] }
         currentRevision: { type: integer, minimum: 0 }
@@ -17068,7 +17076,7 @@ components:
       required: [uploadId, status, expiresAt]
       properties:
         uploadId: { type: string, minLength: 1, maxLength: 256 }
-        status: { type: string, enum: [reserved, staged, sealed, expired, failed] }
+        status: { type: string, enum: [reserved, staged, sealed, consumed, expired, failed] }
         inputId: { type: string, minLength: 1, maxLength: 256 }
         putPath: { type: string, pattern: "^/[^/]", maxLength: 2048 }
         expiresAt: { type: string, format: date-time }

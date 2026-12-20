@@ -1248,6 +1248,9 @@ on `:3001` (override with `MCP_PORT`) at `POST /mcp` and `GET /health`.
 ```bash
 export MAISTER_API_BASE_URL=https://maister.example.com
 export MAISTER_MCP_TOOLSET=personal-assistant
+export MCP_ALLOWED_HOSTS=mcp.example.com,localhost,127.0.0.1
+# Optional if browser-based MCP clients send an Origin header:
+export MCP_ALLOWED_ORIGINS=https://mcp.example.com
 pnpm --filter @maister/mcp start
 ```
 
@@ -1259,12 +1262,18 @@ The MCP server **never holds an ambient token** under this transport. Each
 `POST /mcp` request must carry an `Authorization: Bearer <token>` header, which
 the server forwards verbatim to `/api/v1/ext`. A request without a bearer
 header returns HTTP 401 before MCP dispatch and makes zero REST calls
-(ADR-042).
+(ADR-047 / ADR-247).
 
-**Binding / exposure:** the server binds `0.0.0.0:3001`. Put it behind your
-reverse proxy (e.g. nginx) and enforce TLS before exposing it externally. The
-`Authorization` header must be forwarded by the proxy (`proxy_set_header
-Authorization $http_authorization` in nginx).
+**Binding / exposure & DNS-rebinding guard:** the server binds `0.0.0.0:3001`
+(override with `MCP_HOST` and `MCP_PORT`). To prevent DNS rebinding on local
+deployments, `/mcp` defaults to allowing only loopback `Host` (`localhost`,
+`127.0.0.1`, `[::1]`) and loopback `Origin` headers (plus an explicit
+non-loopback `MCP_HOST`). When running behind a reverse proxy (e.g. nginx) on a
+non-loopback hostname, set `MCP_ALLOWED_HOSTS` to the comma-separated proxy
+hostnames (and `MCP_ALLOWED_ORIGINS` for browser clients sending `Origin`, or
+`*` to opt out explicitly). Enforce TLS at the proxy and forward the
+`Authorization` header (`proxy_set_header Authorization $http_authorization` in
+nginx).
 
 **Reject-unauthenticated guarantee:** the server never falls back to an env
 token when the inbound bearer is missing. There is no `MAISTER_PROJECT_TOKEN` or

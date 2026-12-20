@@ -12,6 +12,8 @@ Operate an author-owned Scratch Run or a shared Space through a personal credent
 
 ## State machine
 
+The state diagram below models the visibility, selection, preview confirmation, and recording lifecycle shared by personal Scratch, Space, and initiative writes.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Visible
@@ -24,6 +26,8 @@ stateDiagram-v2
 ```
 
 ## Process flows
+
+The flow below illustrates how visible scope reads lead to audience selection, impact preview, locked authority checks, and receipt emission.
 
 ```mermaid
 flowchart LR
@@ -77,6 +81,18 @@ After response loss repeat the original operation with identical input. Authoriz
 ### Evidence and review
 
 Read `initiative_review_inputs` with `initiatives:read` to obtain the Space generation, eligible artifact revisions and review basis. Submit `initiative_evidence` with `initiatives:evidence` and the expected agreement and review generations. The named reviewer needs `initiatives:review` and repository read access to every participating project. A return requires a comment. Supply new evidence captured after that decision and read the new basis before acceptance. A release-coupled decision also requires independent installed-state verification. Evidence and review keys resolve through `operation_get`.
+
+## Error codes and reasons
+
+| HTTP | Code | `details.reason` | When |
+| --- | --- | --- | --- |
+| 400 / 408 | `CONFIG` | `upload_size_mismatch`, `upload_digest_mismatch`, `upload_timeout`, `transfer_interrupted` | Binary upload bytes disagree with reservation metadata or stream aborts/times out. |
+| 403 | `UNAUTHORIZED` | `public_credential_required`, `sender_grant_revoked` | Missing exact `scratch:*`, `spaces:*`, or `initiatives:*` grant or revoked project/Space role. |
+| 404 | `PRECONDITION` | — | Unknown or inaccessible Scratch Run, upload draft, Space, discussion, or initiative (checked before cursor resync). |
+| 409 | `CONFLICT` / `PRECONDITION` | `upload_expired`, `upload_not_sealed`, `upload_already_consumed`, `scratch_unavailable`, `scratch_share_blocked`, `scope_generation_mismatch`, `review_basis_stale`, `external_resync_required`, `stale_revision` | Expired or unsealed draft, stale Space generation/revision, expired preview, or expired cursor. |
+| 413 / 415 | `CONFIG` / `PRECONDITION` | `file_limit_exceeded`, `multi_window_upload_unsupported`, `unsupported_media_type` | Attachment count/size exceeds host or turn limits, or upload lacks `application/octet-stream`. |
+| 429 | `BUDGET_EXCEEDED` | `upload_quota_exceeded` | Per-token (32) or per-user (64) active Scratch upload draft cap reached. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `host_unavailable`, `outbound_lease_inactive`, `external_write_paused` | Addressed execution host unavailable/disconnected or external write family drained. |
 
 ## Expectations
 

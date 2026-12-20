@@ -397,25 +397,39 @@ Apply main-line migrations 0402–0409 before starting the new writers. Historic
 
 Adopting an earlier package revision changes the attachment for future executions. Existing Run inventory, retry snapshots and retained questions keep their captured owners and pins. Deployment rollback must retain these columns and stop new writers before running readers that predate the new question and command kinds.
 
-## External operation migration order (Designed)
+## External operation migration order (Implemented)
 
-Start from main journal `0505` and Brain `0019`. Reserve no ordinal across independent branches. Re-read both journals at integration, generate each main step once from its delivering schema and regenerate canonical functions, triggers and ERD. No Brain migration is required. Use `SET LOCAL lock_timeout = '5s'` in each bounded DDL transaction. Abort on contention, leave the feature disabled and retry the whole step after checking the journal. Expand with nullable references, positive revision defaults and checks. Backfill in resumable primary-key batches, verify orphan and duplicate counts, then validate constraints. Use the project's transactional index path only after measuring the populated predecessor. If that exceeds the lock budget, split index construction into an explicit prevalidated deployment step before enabling the consuming writer.
+Start from main journal `0525` and Brain `0019`. Reserve no ordinal across independent branches. Re-read both journals at integration, generate each main step once from its delivering schema and regenerate canonical functions, triggers and ERD. No Brain migration is required. Use `SET LOCAL lock_timeout = '5s'` in each bounded DDL transaction. Abort on contention, leave the feature disabled and retry the whole step after checking the journal. Expand with nullable references, positive revision defaults and checks. Backfill in resumable primary-key batches, verify orphan and duplicate counts, then validate constraints. Use the project's transactional index path only after measuring the populated predecessor. If that exceeds the lock budget, split index construction into an explicit prevalidated deployment step before enabling the consuming writer.
 
 | Family | Authority for DDL and recovery | Cutover prerequisite |
 | --- | --- | --- |
-| M-HITL | [Accepted answers and clarification receipts](db/hitl-domain.md) | Older rows remain readable with unknown delivery. |
-| M-EVT | [Scoped claims, agent_event_quarantine and writer fence](db/agents-domain.md) | Drain legacy conflict targets before replacing either index. |
-| M-OPS | [0530 external_operations ledger and native keys, 0533 dispatch index](db/integrations-domain.md) | A unique native identity or a fenced intent must precede each effect. |
+| M-HITL (0526–0527) | [Accepted answers and clarification receipts](db/hitl-domain.md) | Older rows remain readable with unknown delivery. |
+| M-EVT (0528–0529) | [Scoped claims, agent_event_quarantine and writer fence](db/agents-domain.md) | Drain legacy conflict targets before replacing either index. |
+| M-OPS (0530, 0533) | [0530 external_operations ledger and native keys, 0533 dispatch index](db/integrations-domain.md) | A unique native identity or a fenced intent must precede each effect. |
 | M-SCRATCH-IN (0540) | `0540_external_scratch_input_drafts` transient external upload drafts (`external_scratch_input_drafts`, `bytea <= 25 MiB`, SHA-256 + sealed `input_id` check) | Additive expand-first table; bytes cleared atomically upon consumption into SID `scratch_turn_input_bytes` or on expiry. |
 | M-AGLINK (0532, 0534) | [Agent binding revisions](db/agents-domain.md) | All link writers participate in comparison and advancement. |
 | M-RSCHED (0535) | [Occurrence and attempt history](db/scheduler-domain.md) | Capture the original occurrence before admission or deletion. |
-| M-NTF (0536–0538) | [Connection consent](db/attention-domain.md) and [delivery history](db/webhooks.md) with [initiative_hold_transitions](db/spaces-domain.md) | Drain owner-only upserts, fan-out and old senders. |
-| Private publication | [Selection and recovery](db/librarian-domain.md) | Reuse the reviewed attachment producer for bytes and retention. |
+| M-NTF (0536–0539) | [Connection consent](db/attention-domain.md) and [delivery history](db/webhooks.md) with [initiative_hold_transitions](db/spaces-domain.md) | Drain owner-only upserts, fan-out and old senders. |
+| Private publication (0531) | [Selection and recovery](db/librarian-domain.md) | Reuse the reviewed attachment producer for bytes and retention. |
 | Initiative edits | [Existing revision and receipt fields](db/spaces-domain.md) | No new columns. Verify the populated predecessor with two direct edits. |
 
 For every family compare fresh install, populated upgrade and a second migration run. Assert both sides of each race over separate connections with a barrier before the contested lock. Check the native effect, consumer receipt and audit counts after commit and after a forced rollback. Validate the oldest supported writer against the expanded schema, then prove its explicit refusal at a fence. Roll back by disabling new admissions, draining or reconciling in-flight effects and deploying a compatible binary carrying the full forward migration journal. Never remove a journal entry, silently disable a trigger or resurrect an obsolete conflict target.
 
 ## Tables
+
+### External API and assistant operation tables (Implemented, migrations 0528–0540)
+
+Summary index for the tables introduced by migrations `0528`–`0540` (full DDL in `web/lib/db/schema.ts` and domain ERDs under [`docs/db/`](db/README.md)):
+
+- **`agent_event_claims`** (`0528`, [`db/agents-domain.md`](db/agents-domain.md#m-evt)) — scoped project event-trigger deduplication claims keyed by `(project_id, source_agent_id, trigger_source, issuer_key, external_event_id)` with immutable `task_id` / `run_id` locators and `guard_agent_event_writer` (`0529`).
+- **`agent_event_quarantine`** (`0528`, [`db/agents-domain.md`](db/agents-domain.md#m-evt)) — retained tombstones for ambiguous pre-cutover agent event numbers (`agent_event_identity_unknown`).
+- **`external_operations`** (`0530`, `0533`, [`db/integrations-domain.md`](db/integrations-domain.md#public-operation-persistence-m-ops)) — public external-operation idempotency and reconciliation ledger keyed by `(integration_scope_key, operation_kind, operation_version, destination_key, idempotency_key)` with 30-day terminal projection expiry.
+- **`librarian_task_selections`** (`0531`, [`db/librarian-domain.md`](db/librarian-domain.md)) — private Librarian file-selection proofs bridging private conversation turns to project task attachments, indexed by turn, owner, and target task.
+- **`run_schedule_attempts`** (`0535`, [`db/scheduler-domain.md`](db/scheduler-domain.md)) — immutable per-occurrence dispatch attempts keyed by `(original_schedule_id, occurrence_stamp)` (surviving schedule deletion, cascading on project delete), indexed by `(project_id, original_schedule_id, created_at, id)`, partial `(schedule_id) WHERE schedule_id IS NOT NULL`, and active `(created_at, id) WHERE outcome IN ('dispatching', 'catchup_queued')`.
+- **`notification_destination_reviews`** (`0536`, [`db/attention-domain.md`](db/attention-domain.md#connection-scoped-notification-intent-implemented-m-ntf-05360537)) — expiring consent previews binding action, destination, normalized filters, and revisions before personal notification destination mutations; expired rows are pruned by `sweepNotificationDeliveryRetention`.
+- **`notification_delivery_receipts`** & **`notification_delivery_attempts`** (`0536`, `0538`, [`db/webhooks.md`](db/webhooks.md#personal-delivery-snapshots-implemented-m-ntf-05360538)) — immutable per-owner delivery receipts and cascaded attempt history decoupled from mutable `webhook_subscriptions`, indexed by `(owner_user_id, subscription_id, created_at DESC, delivery_id DESC)`, partial `(event_id) WHERE state = 'queued'`, and partial `(updated_at) WHERE state IN ('sent', 'failed', 'cancelled')`, with 30-day terminal retention sweep.
+- **`initiative_hold_transitions`** (`0536`, trigger in `0538` / audience function in `0539`, [`db/spaces-domain.md`](db/spaces-domain.md#direct-proposal-edits-and-confirmation-receipts-implemented)) — durable hold-transition ledger keyed by `(initiative_id, agreement_revision, review_basis_id, proof_version)` for `initiative.hold_changed` outbox capture.
+- **`external_scratch_input_drafts`** (`0540`, [`db/runs-domain.md`](db/runs-domain.md#external-scratch-input-drafts-implemented--migration-0540)) — transient two-step external Scratch upload drafts (`reserved` → `staged` → `sealed` → consumed/expired/failed) with `bytea <= 25 MiB`, SHA-256 verification, partial active-quota/expiry/prune indexes, and `sweepExpiredScratchInputDrafts` reclamation.
 
 ### Vault decision rationale (Implemented)
 

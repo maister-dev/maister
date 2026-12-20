@@ -14,13 +14,18 @@ info:
     this AsyncAPI doc therefore models the channel from the **consumer's**
     perspective, so the `subscribe` operation = "events the consumer receives".
 
-    **Curated taxonomy, not raw session noise.** Events are 23 curated
-    lifecycle facts mapped from MAIster DB transitions (run started, needs
+    **Curated taxonomy, not raw session noise.** Events are 31 curated
+    lifecycle, attention, assignment, and reference facts mapped from MAIster
+    DB transitions (18 project/ping lifecycle facts: run started, needs
     input, HITL requested/responded, review, promoted, done, failed, crashed,
     abandoned, PR merged/closed/conflicts, rework claimed/returned, escalated,
-    gate decided, ping), plus the four **user-scoped** `attention.*` facts
-    (ADR-173). Low-level ACP `session/*` stream events are
-    NEVER delivered here — see `../async/web-runs.asyncapi.yaml` for those.
+    gate decided, ping; 4 **user-scoped** `attention.*` facts per ADR-173;
+    1 native `assignment.result_available` fact; and 8 signed reference
+    events: `task.changed`, `comment.created`, `clarification.changed`,
+    `hitl.delivery_changed`, `schedule.changed`, `launch.changed`,
+    `result.changed`, and `initiative.hold_changed`). Low-level ACP `session/*`
+    stream events are NEVER delivered here — see
+    `../async/web-runs.asyncapi.yaml` for those.
 
     **Two scope axes (ADR-173).** A `run.*`/`gate.*` event is project-scoped and
     carries both `project` and `run`. An `attention.*` event is **user-scoped**:
@@ -347,9 +352,37 @@ components:
             `"${t}.${deliveryId}.${rawBody}"`. A second `v1=` appears during
             signing-secret rotation.
 
+    WebhookEnvelopeEventType:
+      type: string
+      description: "The 23 curated outbound envelope event types delivered as `WebhookEnvelope` (`apiVersion: 1`). Personal pointer types use the separate `assistant-reference` channel (`AssistantReference`)."
+      enum:
+        - run.started
+        - run.needs_input
+        - run.escalated
+        - run.rework_claimed
+        - run.rework_returned
+        - hitl.requested
+        - hitl.responded
+        - run.review
+        - run.promoted
+        - run.done
+        - run.failed
+        - run.crashed
+        - run.abandoned
+        - run.pr_merged
+        - run.pr_closed
+        - run.pr_conflicts
+        - gate.decided
+        - ping
+        - attention.decision_opened
+        - attention.decision_closed
+        - attention.decisions_changed
+        - attention.digest
+        - assignment.result_available
+
     WebhookEventType:
       type: string
-      description: The 31 curated outbound event types. Use the separate reference payload for the eight personal pointer types.
+      description: All 31 curated outbound event types (23 `WebhookEnvelopeEventType` envelope types plus 8 `AssistantReference` personal pointer types).
       enum:
         - task.changed
         - comment.created
@@ -412,12 +445,13 @@ components:
           type: string
           nullable: true
           description: Flow id; `null` for scratch runs.
-        branch: { type: string }
+        branch: { type: string, nullable: true }
         status:
           type: string
           enum:
             - Pending
             - Running
+            - WaitingOnChildren
             - NeedsInput
             - NeedsInputIdle
             - HumanWorking
@@ -457,7 +491,7 @@ components:
           type: string
           description: Stable event id (`webhook_events.id`); same across retries/replays.
         type:
-          $ref: "#/components/schemas/WebhookEventType"
+          $ref: "#/components/schemas/WebhookEnvelopeEventType"
         occurredAt:
           type: string
           format: date-time
@@ -501,7 +535,31 @@ components:
             - $ref: "#/components/schemas/DataRunPrConflicts"
             - $ref: "#/components/schemas/DataGateDecided"
             - $ref: "#/components/schemas/DataPing"
+            - $ref: "#/components/schemas/DataAttentionDecisions"
+            - $ref: "#/components/schemas/DataAttentionDigest"
             - $ref: "#/components/schemas/DataAssignmentResultAvailable"
+
+    DataAttentionDecisions:
+      type: object
+      description: "`attention.decision_opened`, `attention.decision_closed`, `attention.decisions_changed` — user-scoped decision count delta (ADR-173)."
+      additionalProperties: false
+      required: [decisions, previous]
+      properties:
+        ownerUserId: { type: string, minLength: 1, maxLength: 128 }
+        decisions: { type: integer, minimum: 0 }
+        previous: { type: integer, minimum: 0 }
+
+    DataAttentionDigest:
+      type: object
+      description: "`attention.digest` — user-scoped periodic catch-up digest summary (ADR-173). Includes tile counter fields keyed by NOW tile ID."
+      required: [title, sentence, url, since]
+      properties:
+        ownerUserId: { type: string, minLength: 1, maxLength: 128 }
+        title: { type: string }
+        sentence: { type: string }
+        url: { type: string }
+        since: { type: string, format: date-time }
+      additionalProperties: { type: integer, minimum: 0 }
 
     DataAssignmentResultAvailable:
       type: object
@@ -563,7 +621,7 @@ components:
       properties:
         reason:
           type: string
-          enum: [permission, form, human, budget_breach, node_interrupt]
+          enum: [permission, form, human, budget_breach, node_interrupt, infra_recovery]
           description: >-
             `budget_breach` (ADR-101) — the budget watchdog paused the run for a
             Raise/Abandon HITL. `node_interrupt` (ADR-161) — an operator paused a
@@ -696,6 +754,14 @@ components:
           nullable: true
           description: Remote fetched from, when one was resolved.
 
+    HitlPlanReviewBlock:
+      type: object
+      description: Optional ADR-137 plan-review linkage metadata (never includes plan text or answers).
+      additionalProperties: true
+      properties:
+        parentHitlRequestId: { type: string }
+        state: { type: string }
+
     DataHitlRequested:
       type: object
       description: "`hitl.requested` — a `hitl_requests` row was inserted."
@@ -705,10 +771,12 @@ components:
         hitlRequestId: { type: string }
         kind:
           type: string
-          enum: [permission, form, human]
+          enum: [permission, form, human, infra_recovery]
         nodeId:
           type: string
           nullable: true
+        planReview:
+          $ref: "#/components/schemas/HitlPlanReviewBlock"
 
     DataHitlResponded:
       type: object
@@ -719,11 +787,13 @@ components:
         hitlRequestId: { type: string }
         kind:
           type: string
-          enum: [permission, form, human]
+          enum: [permission, form, human, infra_recovery]
         via:
           type: string
           enum: [user, auto]
           description: "`user` = human response; `auto` = stored-intent auto-deliver on resume."
+        planReview:
+          $ref: "#/components/schemas/HitlPlanReviewBlock"
 
     DataRunReview:
       type: object

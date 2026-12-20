@@ -12,6 +12,8 @@ Allow the authorized owner to discover, answer and reconcile native Human reques
 
 ## State machine
 
+The state diagram below shows how an open HITL decision or addressed clarification progresses through acceptance, delivery, recovery, and continuation.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Open
@@ -35,6 +37,8 @@ stateDiagram-v2
 
 ## Process flows
 
+The flow below outlines recipient authorization, declaration projection, answer validation, durable commit, and delivery reconciliation.
+
 ```mermaid
 flowchart LR
     A["Authorize recipient"] --> B["Project declaration and visible references"] --> C["Validate selected answer"] --> D["Commit winning identity"] --> E["Reconcile delivery and continuation"]
@@ -57,6 +61,17 @@ delivery. A live permission additionally requires `hitl:respond` and the origina
 host command, assignment and session. A closed permission, unknown legacy
 answer, protected handoff or superseded attempt never issues another command.
 Check file delivery and continuation independently from decision acceptance.
+
+## Error codes and reasons
+
+| HTTP | Code | `details.reason` | When |
+| --- | --- | --- | --- |
+| 401 | `UNAUTHENTICATED` | — | Missing, invalid, expired, or revoked bearer credential. |
+| 403 | `UNAUTHORIZED` | `public_credential_required`, `human_hitl_session_only` | Missing `hitl:respond:human`, session-only human decision, or missing live project/company responder authority. |
+| 404 | `PRECONDITION` | — | Unknown or inaccessible Run, HITL request, upload draft, or task clarification. |
+| 409 | `CONFLICT` | `answer_identity_changed`, `stale_revision`, `idempotency_payload_mismatch` | Question already answered with a different identity, draft version drifted, or retry payload changed. |
+| 422 | `CONFIG` | — | Invalid Structured Ask answer payload, upload metadata, or clarification input. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `delivery_unavailable`, `external_write_paused` | Answer was durably accepted (`202`) or blocked on host delivery; reconcile via `hitl_answer_get` and `hitl_delivery_retry`. |
 
 ## Expectations
 

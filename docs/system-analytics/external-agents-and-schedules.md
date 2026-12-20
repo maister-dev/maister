@@ -12,6 +12,8 @@ Manage effective project agents and user-configured schedules without exposing p
 
 ## State machine
 
+The lifecycle below tracks an external agent binding or schedule mutation from preview through reservation, admission, and observation.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Previewed
@@ -24,6 +26,8 @@ stateDiagram-v2
 ```
 
 ## Process flows
+
+The request flow below shows how configuration reads, previews, revision checks, occurrence claims, and attempt reporting compose.
 
 ```mermaid
 flowchart LR
@@ -73,6 +77,17 @@ Only an enabled cron rule offers manual firing. The operation claims one durable
 `schedule_list` pages all three project stores by owner and immutable ID. Its signed cursor belongs to one token and project. The collection includes mention grants. It omits platform maintenance jobs, private request text and mutation credentials. Use the owner detail to inspect permitted changes. The last attempt uses the native ID, including the same one-time reservation after a worker takes over.
 
 `schedule_preview` accepts a `schedule` containing one owner draft. Optional `from` selects an absolute reference instant for calculation only. Calendar previews give the next five instants in the chosen timezone. The cron calculator shifts a skipped wall time forward by the gap and fires once in a repeated hour. For a one-time launch the absolute offset selects the occurrence. Events and mentions have no invented next fire. Submission always rechecks the current target.
+
+## Error codes and reasons
+
+| HTTP | Code | `details.reason` | When |
+| --- | --- | --- | --- |
+| 401 | `UNAUTHENTICATED` | — | Missing, malformed, expired, or revoked bearer token. |
+| 403 | `UNAUTHORIZED` | `public_credential_required` | Missing required scope (`agents:*` / `schedules:*`), revoked project membership, or non-public credential. |
+| 404 | `PRECONDITION` | — | Unknown or inaccessible project, agent, link, schedule, or attempt (existence-hidden). |
+| 409 | `CONFLICT` | `agent_binding_changed`, `stale_revision`, `external_resync_required`, `idempotency_payload_mismatch` | Link, schedule, or installation revision drifted since preview, cursor expired, or operation key reused with different payload. |
+| 422 | `CONFIG` | — | Invalid cron expression, timezone, configuration schema field, or request body. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `external_write_paused`, `delivery_unavailable` | External writes for this family are drained or the target host is unavailable. |
 
 ## Expectations
 

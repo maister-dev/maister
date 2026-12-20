@@ -5,6 +5,8 @@ Created: 2026-12-16
 Base: `13e11e1c7` (local `master`, including SID and RPE; pre-rebase backup at `backup/external-api-mcp-p0-p1-pre-rebase-5c15e22d2`; renumbered branch ADRs `ADR-247..250` and migrations `0526..0540`)
 Status: **Partial · release blocked** · 50/57 tasks complete · T23–25 (DFA-blocked) and T52–55 open · 68/74 requirements implemented
 
+> **Historical numbering note:** Inline task sections below preserve their original pre-rebase numbering (`ADR-245..248` and migrations `0506..0520`) as historical planning record. On the rebased branch, those artifacts live at `ADR-247..250` and migrations `0526..0540`.
+
 ## Settings
 
 - **Testing: yes (strict TDD: RED → GREEN → REFACTOR).** Freeze SDD contracts, formal requirement IDs (`PREFIX-NN` / `EDGE-PREFIX-NN`), API schemas and DB migration designs before writing implementation code. Write minimal non-overlapping tests first (`UT-*`, `CT-*`, `IT-*`, `E2E-*`, `QL-*`) with zero trivial mock-passthrough tests, verify RED for the exact contract reason via a single-file run, implement the spec-exact minimal GREEN solution, and REFACTOR for SOLID, KISS, DRY and project conventions while keeping the required cases green. T03 records expected baseline failures. The release gate separately checks the full candidate.
@@ -774,7 +776,7 @@ Use the exact candidate SHA, dependency lock, Node version, OS, topology, actor 
 
 | Evidence | Required observation |
 | --- | --- |
-| Local and hosted contracts | DOC, MC, WIRE, EXT-MCP and WIDE plus CI jobs `lint-typecheck-unit`, `integration` (note: PR-label-gated via label `integration`, does not run on unlabeled PRs or `master` pushes!) and `node26-web-unit`. Check newly added cases in actual runner output. Record SITE and full `test:e2e` locally and in CI. The full `browser-acceptance` job requires the same PR label as `integration`. |
+| Local and hosted contracts | DOC, MC, WIRE, EXT-MCP and WIDE plus mandatory CI jobs `lint-typecheck-unit`, `external-api-integration` (39 external API, packaged MCP, and migration integration suites + `validate-external-collection.mjs integration`), `external-browser-acceptance` (`run-schedules`, `m16-external-operations`, `r1-structured-ask`, `scratch-detail` + `validate-external-collection.mjs browser`), and `node26-web-unit`. Label-gated `integration` and full `browser-acceptance` jobs run the broader remainder and full Playwright matrix. Check newly added cases in actual runner output and record SITE locally and in CI. |
 | User journeys | `librarian-acceptance`, `company-brain-specialist-acceptance`, `structured-ask-artifact-acceptance` and `studio-catalog-acceptance` at the same source revision. Confirm focus, readable reason, retry path, task state and history after navigation. |
 | Host and runtime | `execution-data-plane` (2 shards), `execution-runtime-supervisor` (Node 24 & 26), `node26-compatibility`, `execution-image`, `execution-stage-d-replicas`, plus `execution-isolation`, `execution-supervisor-native-install` and `execution-stage-d-artifacts` whenever their boundaries change. Preserve packaged and physical evidence separately. |
 | Real provider and destination | LIVE plus the actual controlled receiver, Agent and Flow attempt, host assignment and post-publication read. Record provider identity, terminal disposition and verified byte equality. Verify the outbound signature and correlate the controlled recipient’s acknowledgement with its exact destination revision and event ID. |

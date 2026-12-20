@@ -12,6 +12,8 @@ A [private selection](../db/librarian-domain.md) links a turn to an ordered [med
 
 ## State machine
 
+The state diagram below shows how a private Librarian file selection moves from explicit owner review through staging and atomic commit to independent task retention.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Selected
@@ -25,6 +27,8 @@ stateDiagram-v2
 
 ## Process flows
 
+The flow below traces source/audience review, retained copy staging, destination revalidation, manifest commit, and recipient digest verification.
+
 ```mermaid
 flowchart LR
     A["Review source and audience"] --> B["Stage retained copy"] --> C["Revalidate owner and task"] --> D["Commit manifest and receipt"] --> E["Verify recipient digest"]
@@ -33,6 +37,15 @@ flowchart LR
 A `task_files` proposal on the active owner turn names one-based composer positions or accepted answer fields by question key. The answer path requires the file-question flag, claimed upload, answer use and the same available publication generation. A complete owner copy instruction can select directly. Ambiguity requires clarification and changed proposals require fresh confirmation. Selection currently supports the empty task manifest. Until the project attachment contract is available, native task edits and creation with a selection return `409 task_attachment_publication_unavailable` with no task write.
 
 Clear or expiry invalidates pending private references. Reauthorize the destination before returning a committed receipt. Staging compensation cannot remove a retained copy.
+
+## Error codes and reasons
+
+| HTTP | Code | `details.reason` | When |
+| --- | --- | --- | --- |
+| 403 | `UNAUTHORIZED` | `public_credential_required` | Missing `tasks:attachments:read` or repository read authority on project task attachment download. |
+| 404 | `PRECONDITION` | — | Unknown or inaccessible private selection, conversation turn, or target project task. |
+| 409 | `CONFLICT` / `PRECONDITION` | `task_attachment_publication_unavailable`, `stale_revision`, `idempotency_payload_mismatch` | Project attachment publication contract unavailable, task/statement revision drifted, or conversation reset invalidated pending selection. |
+| 422 | `CONFIG` | — | Ambiguous file position, invalid selection payload, or disallowed logical filename. |
 
 ## Expectations
 

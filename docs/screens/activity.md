@@ -77,8 +77,10 @@ As built (`web/lib/queries/activity-feed.ts`, `getCrossProjectActivityFeed`):
   project exists.
 - **C2 browser continuation (Implemented).** The browser reads at most 100
   events on a page. Next preserves the filters. First clears the continuation
-  and keeps the filters. The Desk and bearer Activity feed retain their
-  bounded head reads.
+  and keeps the filters. The Desk retains its bounded head read, while the
+  bearer Activity feed also supports opt-in `pagination=snapshot` continuation,
+  `resumeCursor`/`waitMs` waits, and `/api/v1/ext/activity/stream` SSE
+  ([external signals and subscriptions](../system-analytics/external-signals-and-subscriptions.md)).
 
 Freshness comes from the attention stream (ADR-171): `AttentionLiveRefresh`
 holds one `EventSource`, and a pushed tick becomes `router.refresh()`. There is

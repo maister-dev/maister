@@ -99,14 +99,14 @@ MAIster checks project permissions at use time. Losing access can make earlier l
 
 If sending is disabled, check the displayed reason: administrator disabled the feature, missing or unready runner, active context reset, or daily limit reached. History stays readable while the librarian is disabled. A failed reply does not undo completed task operations; inspect **Recent operations** before trying again.
 
-## Action history (planned)
+## Action history
 
 Action history keeps completed actions and linked tasks reachable after a context reset. Confirmations and operations with uncertain outcomes stay visible in the attention cue.
 
 ## Relay a task clarification to a personal assistant
 
 Keep the private Librarian conversation in MAIster. Give the assistant a
-global personal token. It can discover an addressed question with `hitl_inbox` and `hitl:inbox:read`. Use
+global personal token. It can discover an addressed question with `decisions_list` and `decisions:read`. Use
 `clarification_list` with `tasks:read` to check the project, task and recipient.
 Have the recipient approve the exact answer before `clarification_answer`
 with `hitl:respond:human`. Keep the original key on retry. Check whether the

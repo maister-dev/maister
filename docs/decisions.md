@@ -87,7 +87,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-043](#adr-043-capability-import-reuses-the-flow-install-fetchtrustexecute-pipeline)                                                                     | Capability import reuses the flow-install fetch→trust→execute pipeline                                                                         | Accepted                                                             | 2026-06-02 |
 | [ADR-045](#adr-045-externalcheck-enforcement-via-the-review-chokepoint-m16m15m18-carve)                                                                      | External_check enforcement via the Review chokepoint; M16/M15/M18 carve                                                                        | Accepted                                                             | 2026-06-02 |
 | [ADR-046](#adr-046-project-api-token-model)                                                                                                                  | Project API token model                                                                                                                        | Accepted                                                             | 2026-06-02 |
-| [ADR-047](#adr-047-thin-mcp-facade-as-a-standalone-rest-client-package)                                                                                      | Thin MCP facade as a standalone REST-client package                                                                                            | Accepted                                                             | 2026-06-02 |
+| [ADR-047](#adr-047-thin-mcp-facade-as-a-standalone-rest-client-package)                                                                                      | Thin MCP facade as a standalone REST-client package                                                                                            | Implemented; amended by ADR-247                                      | 2026-06-02 |
 | [ADR-048](#adr-048-readiness-enforcement-over-all-blocking-gate-kinds--verdict-calibration-m15)                                                              | Readiness enforcement over all blocking gate kinds + verdict calibration (M15)                                                                 | Accepted                                                             | 2026-06-03 |
 | [ADR-044](#adr-044-capability-delivery-via-settingslocaljson--acp-newsession-cli-flag-mechanism-disproven)                                                   | Capability delivery via `settings.local.json` + ACP `newSession` (CLI-flag mechanism disproven)                                                | Accepted                                                             | 2026-06-03 |
 | [ADR-058](#adr-058-branch-targeting-at-launch-shared-promotion-service-promote-time-readiness-re-gate-m18m15-carve)                                          | Branch targeting at launch, shared promotion service, promote-time readiness re-gate (M18/M15 carve)                                           | Accepted                                                             | 2026-06-03 |
@@ -130,7 +130,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-086](#adr-086-domain-event-outbox-as-the-shared-trigger-bus)                                                                                            | Domain-event outbox as the shared trigger bus                                                                                                  | Implemented                                                          | 2026-06-11 |
 | [ADR-087](#adr-087-multi-run-launch-cost-accounting-and-delivery-policy-surfaces)                                                                            | Multi-run launch, cost accounting, and delivery-policy surfaces                                                                                | Implemented                                                          | 2026-06-11 |
 | [ADR-088](#adr-088-multi-flow-package-management)                                                                                                            | Multi-flow package management                                                                                                                  | Implemented                                                          | 2026-06-12 |
-| [ADR-089](#adr-089-platform-agent-catalog-with-per-agent-runner-and-a-five-source-trigger-model)                                                             | Platform agent catalog with per-agent runner and a five-source trigger model                                                                   | Implemented                                                          | 2026-06-12 |
+| [ADR-089](#adr-089-platform-agent-catalog-with-per-agent-runner-and-a-five-source-trigger-model)                                                             | Platform agent catalog with per-agent runner and a five-source trigger model                                                                   | Implemented; event isolation superseded by ADR-248                   | 2026-06-12 |
 | [ADR-090](#adr-090-agent-workspace-axis-with-three-layer-read-only-enforcement-and-quarantine)                                                               | Agent workspace axis with three-layer read-only enforcement and quarantine                                                                     | Accepted                                                             | 2026-06-12 |
 | [ADR-091](#adr-091-flow-requirements-launch-precondition)                                                                                                    | Flow requirements launch precondition                                                                                                          | Accepted                                                             | 2026-06-13 |
 | [ADR-092](#adr-092-flow-studio-redesign--unified-studio-ia--editable-local-package-model)                                                                    | Flow Studio redesign — unified Studio IA + editable-local-package model                                                                        | Accepted                                                             | 2026-06-15 |
@@ -214,7 +214,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-170](#adr-170-derived-work-stage-vocabulary-distinct-from-the-board-columns) | Derived work-stage vocabulary distinct from the board columns | Accepted | 2026-09-10 |
 | [ADR-171](#adr-171-user-scoped-attention-sse-stream) | User-scoped attention SSE stream | Accepted | 2026-09-10 |
 | [ADR-172](#adr-172-desk-home-information-architecture-and-the-member-default-route) | Desk home information architecture and the member default route | Accepted; D1 partially superseded by ADR-174 | 2026-09-10 |
-| [ADR-173](#adr-173-user-notification-subscriptions-and-web-push-over-the-widened-outbound-webhook-engine) | User notification subscriptions and web push over the widened outbound-webhook engine | Accepted | 2026-09-10 |
+| [ADR-173](#adr-173-user-notification-subscriptions-and-web-push-over-the-widened-outbound-webhook-engine) | User notification subscriptions and web push over the widened outbound-webhook engine | Implemented; amended by ADR-250 | 2026-09-10 |
 | [ADR-174](#adr-174-the-desk-renders-one-object-per-work-item) | The Desk renders one object per work item | Accepted | 2026-09-17 |
 | [ADR-175](#adr-175-operator-recover-of-a-crashed-agent-node-re-enters-the-flow-graph) | Operator Recover of a crashed agent node re-enters the flow graph | Accepted; amended by ADR-176 and ADR-177; amended 2026-09-26 | 2026-09-18 |
 | [ADR-176](#adr-176-automated-crash-recover-re-entry--the-flow-continuation-worker-owns-the-committed-intent-under-a-bounded-per-run-budget) | Automated crash-recover re-entry — the flow continuation worker owns the committed intent under a bounded per-run budget | Implemented | 2026-09-21 |
@@ -228,7 +228,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-184](#adr-184-an-open-prompt-does-not-pin-the-outbox--the-span-feed-reads-its-acked-prefix-canonically) | An open prompt does not pin the outbox — the span feed reads its ACKed prefix canonically | Implemented; amended 2026-09-28 | 2026-09-27 |
 | [ADR-185](#adr-185-librarian-runtime-a-project-less-run-kind-with-per-turn-acp-sessions) | Librarian runtime: a project-less run kind with per-turn ACP sessions | Accepted | 2026-09-26 |
 | [ADR-186](#adr-186-librarian-delegated-authority-per-turn-owner-bound-tokens-with-live-rbac) | Librarian delegated authority: per-turn owner-bound tokens with live RBAC | Accepted | 2026-09-26 |
-| [ADR-187](#adr-187-librarian-operation-ledger-confirmation-cards-and-launch-intent) | Librarian operation ledger, confirmation cards and launch intent | Accepted | 2026-09-26 |
+| [ADR-187](#adr-187-librarian-operation-ledger-confirmation-cards-and-launch-intent) | Librarian operation ledger, confirmation cards and launch intent | Implemented; extended by ADR-249 | 2026-09-26 |
 | [ADR-188](#adr-188-task-statements-task-revision-and-conversation-provenance) | Task statements, task revision and conversation provenance | Accepted | 2026-09-26 |
 | [ADR-189](#adr-189-addressed-task-clarification-before-execution) | Addressed task clarification before execution | Accepted | 2026-09-26 |
 | [ADR-190](#adr-190-librarian-memory-summaries-reset-barrier-and-history-deletion) | Librarian memory, summaries, reset barrier and history deletion | Accepted | 2026-09-26 |
@@ -286,10 +286,10 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-244](#adr-244-browser-authorization-for-personal-execution-hosts) | Browser authorization for personal execution hosts | Implemented | 2026-12-14 |
 | [ADR-245](#adr-245-authoritative-file-capabilities-multi-window-runtime-objects-and-durable-scratch-input-delivery) | Authoritative file capabilities, multi-window runtime objects, and durable Scratch input delivery | Implemented (qualification pending) | 2026-12-15 |
 | [ADR-246](#adr-246-remote-project-source-and-execution-authority) | Remote project source and execution authority | Partially implemented | 2026-12-15 |
-| [ADR-247](#adr-247-stateless-mcp-requests-and-explicit-tool-profiles) | Stateless MCP requests and explicit tool profiles | Proposed | 2026-12-16 |
-| [ADR-248](#adr-248-scoped-claims-for-agent-trigger-events) | Scoped claims for agent trigger events | Accepted | 2026-12-16 |
-| [ADR-249](#adr-249-external-operation-identity-and-recovery) | External operation identity and recovery | Accepted | 2026-12-16 |
-| [ADR-250](#adr-250-personal-notification-destinations-and-delivery-revisions) | Personal notification destinations and delivery revisions | Accepted | 2026-12-16 |
+| [ADR-247](#adr-247-stateless-mcp-requests-and-explicit-tool-profiles) | Stateless MCP requests and explicit tool profiles | Implemented | 2026-12-16 |
+| [ADR-248](#adr-248-scoped-claims-for-agent-trigger-events) | Scoped claims for agent trigger events | Implemented | 2026-12-16 |
+| [ADR-249](#adr-249-external-operation-identity-and-recovery) | External operation identity and recovery | Implemented | 2026-12-16 |
+| [ADR-250](#adr-250-personal-notification-destinations-and-delivery-revisions) | Personal notification destinations and delivery revisions | Implemented | 2026-12-16 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -702,7 +702,7 @@ Full record: [`decisions/adr-046.md`](decisions/adr-046.md)
 
 ### ADR-047: Thin MCP facade as a standalone REST-client package
 
-**Status:** Accepted
+**Status:** Implemented; amended by ADR-247
 **Date:** 2026-06-02
 
 Full record: [`decisions/adr-047.md`](decisions/adr-047.md)
@@ -1089,7 +1089,7 @@ Full record: [`decisions/adr-088.md`](decisions/adr-088.md)
 
 ### ADR-089: Platform agent catalog with per-agent runner and a five-source trigger model
 
-**Status:** Implemented
+**Status:** Implemented; event isolation superseded by ADR-248
 **Date:** 2026-06-12
 
 Full record: [`decisions/adr-089.md`](decisions/adr-089.md)
@@ -1827,7 +1827,7 @@ Full record: [`decisions/adr-172.md`](decisions/adr-172.md)
 
 ### ADR-173: User notification subscriptions and web push over the widened outbound-webhook engine
 
-**Status:** Accepted
+**Status:** Implemented; amended by ADR-250
 **Date:** 2026-09-10
 
 Full record: [`decisions/adr-173.md`](decisions/adr-173.md)
@@ -1960,7 +1960,7 @@ Full record: [`decisions/adr-186.md`](decisions/adr-186.md)
 
 ### ADR-187: Librarian operation ledger, confirmation cards and launch intent
 
-**Status:** Accepted
+**Status:** Implemented; extended by ADR-249
 **Date:** 2026-09-26
 
 Full record: [`decisions/adr-187.md`](decisions/adr-187.md)
@@ -2790,7 +2790,7 @@ Full record: [`decisions/adr-246.md`](decisions/adr-246.md)
 
 ### ADR-247: Stateless MCP requests and explicit tool profiles
 
-**Status:** Proposed
+**Status:** Implemented
 **Date:** 2026-12-16
 
 Full record: [`decisions/adr-247.md`](decisions/adr-247.md)
@@ -2799,7 +2799,7 @@ Full record: [`decisions/adr-247.md`](decisions/adr-247.md)
 
 ### ADR-248: Scoped claims for agent trigger events
 
-**Status:** Accepted
+**Status:** Implemented
 **Date:** 2026-12-16
 
 Full record: [`decisions/adr-248.md`](decisions/adr-248.md)
@@ -2808,7 +2808,7 @@ Full record: [`decisions/adr-248.md`](decisions/adr-248.md)
 
 ### ADR-249: External operation identity and recovery
 
-**Status:** Accepted
+**Status:** Implemented
 **Date:** 2026-12-16
 
 Full record: [`decisions/adr-249.md`](decisions/adr-249.md)
@@ -2817,7 +2817,7 @@ Full record: [`decisions/adr-249.md`](decisions/adr-249.md)
 
 ### ADR-250: Personal notification destinations and delivery revisions
 
-**Status:** Accepted
+**Status:** Implemented
 **Date:** 2026-12-16
 
 Full record: [`decisions/adr-250.md`](decisions/adr-250.md)

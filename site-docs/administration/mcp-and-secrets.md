@@ -24,6 +24,10 @@ An unknown name prevents startup.
 For stdio supply `MAISTER_ACCESS_TOKEN` or `MAISTER_PROJECT_TOKEN`.
 For Streamable HTTP send exactly one `Authorization: Bearer <token>` header
 on every `POST /mcp`, including initialization. No session ID is required.
+When exposing Streamable HTTP behind a reverse proxy on a non-loopback
+hostname, set `MCP_ALLOWED_HOSTS` to the proxy hostname(s) (and
+`MCP_ALLOWED_ORIGINS` if browser clients send an `Origin` header); otherwise
+`/mcp` rejects non-loopback `Host`/`Origin` headers with HTTP 403.
 Check `tools/list` and call `task_list` for an accessible project.
 A missing header returns HTTP 401. For a refused tool inspect `isError`
 and `_meta.httpStatus`. Reconcile a write before retrying it.
@@ -198,7 +202,7 @@ recorded answer. Instance policy can require browser approval.
 | Untrusted | Review and trust the platform definition; MAIster offers no per-launch bypass. |
 | Withheld | Open the Run's capability details to see why MAIster excluded an optional server. |
 
-### Answer a Structured Ask v2 request
+## Answer a Structured Ask v2 request
 
 Use a global personal token with `hitl:inbox:read`, `hitl:read` and explicit
 `hitl:respond:human`. Read the current form, including correction fields.
@@ -217,7 +221,7 @@ Inbox. Check delivery, file delivery and continuation independently. If
 Run and question IDs and `acceptedId`. Never send a new decision to recover
 delivery. Follow a successor only when its locator is visible.
 
-### Recover an operation after a disconnect
+## Recover an operation after a disconnect
 
 Initialize MCP and use the negotiated protocol version on subsequent HTTP
 requests. For example, a client negotiating `2025-03-26` sends
