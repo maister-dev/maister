@@ -26,11 +26,14 @@ import {
   STAGE_D_LAUNCH_REQUEST_VALIDATION,
 } from "./stage-d-launch-backfill";
 import {
+  ALL_MIGRATION_STAGE_NAMES,
   EXECUTION_AB_STAGES,
-  EXECUTION_AB_STAGE_NAMES,
   isExecutionAbStage,
-  planExecutionAbStage,
+  isExternalCutoverStage,
+  isMigrationStage,
+  planMigrationStage,
   type ExecutionAbStage,
+  type MigrationStage,
 } from "./migration-stages";
 import {
   M43_CUTOVER_MIGRATION,
@@ -57,6 +60,8 @@ const MIGRATIONS_FOLDER = "./lib/db/migrations";
 const MIGRATIONS_DIR = join(process.cwd(), "lib/db/migrations");
 const STAGE_B_DESTRUCTIVE_CUTOVER_MIGRATION = "0134_lovely_tarot";
 const SCRATCH_VISIBILITY_CUTOVER = "0440_scratch_run_visibility";
+const AGENT_EVENT_WRITER_CUTOVER = "0529_agent_event_writer_cutover";
+const PERSONAL_DESTINATION_CUTOVER = "0537_personal_destination_cutover";
 
 function canReadM43Telemetry(pending: readonly string[]): boolean {
   return pending[0] === M43_CUTOVER_MIGRATION;
@@ -93,9 +98,66 @@ function logM43CutoverTelemetry(telemetry: M43CutoverTelemetry): void {
 type MigrationDb = Parameters<typeof findPendingMigrations>[0] &
   Parameters<typeof migrate>[0];
 
+async function assertDrainedDatabase(
+  db: MigrationDb,
+  migration: string,
+  reason: string,
+): Promise<void> {
+  const [activity] = (
+    await db.execute<{ otherSessions: number }>(sql`
+      SELECT count(*)::integer AS "otherSessions"
+      FROM pg_stat_activity
+      WHERE datname = current_database()
+        -- PostgreSQL can hide the backend type of sessions owned by another role.
+        AND (backend_type IS NULL OR backend_type = 'client backend')
+        AND pid <> pg_backend_pid()
+    `)
+  ).rows;
+
+  if (activity.otherSessions > 0) {
+    log.warn({ migration, reason, ...activity }, "cutover migration refused");
+    throw new MaisterError(
+      "PRECONDITION",
+      `Migration ${migration} requires a drained database. Stop all previous Web processes, disconnect other database clients, then retry.`,
+      { details: { reason, ...activity } },
+    );
+  }
+  log.info({ migration }, "cutover migration has no other database sessions");
+}
+
+async function assertPersonalDestinationLeasesDrained(
+  db: MigrationDb,
+): Promise<void> {
+  const [leases] = (
+    await db.execute<{ activeLeases: number }>(sql`
+      SELECT count(*)::integer AS "activeLeases"
+      FROM webhook_deliveries d
+      JOIN webhook_subscriptions w ON d.subscription_id = w.id
+      WHERE w.owner_user_id IS NOT NULL
+        AND d.status = 'pending'
+        AND d.lease_expires_at > clock_timestamp()
+    `)
+  ).rows;
+
+  if (leases.activeLeases > 0) {
+    const reason = "personal_destination_cutover_requires_drained_leases";
+
+    log.warn(
+      { migration: PERSONAL_DESTINATION_CUTOVER, reason, ...leases },
+      "personal destination cutover refused",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `Migration ${PERSONAL_DESTINATION_CUTOVER} requires drained personal webhook delivery leases. Stop legacy delivery workers and wait for active leases to expire before retrying.`,
+      { details: { reason, ...leases } },
+    );
+  }
+}
+
 async function applyMainLineage(
   db: MigrationDb,
   pending: readonly string[],
+  migrationsFolder: string = MIGRATIONS_FOLDER,
 ): Promise<void> {
   if (pending.includes(SCRATCH_VISIBILITY_CUTOVER)) {
     if (pending[0] !== SCRATCH_VISIBILITY_CUTOVER) {
@@ -111,33 +173,10 @@ async function applyMainLineage(
       }
     }
 
-    const [activity] = (
-      await db.execute<{ otherSessions: number }>(sql`
-      SELECT count(*)::integer AS "otherSessions"
-      FROM pg_stat_activity
-      WHERE datname = current_database()
-        -- PostgreSQL can hide the backend type of sessions owned by another role.
-        AND (backend_type IS NULL OR backend_type = 'client backend')
-        AND pid <> pg_backend_pid()
-    `)
-    ).rows;
-
-    if (activity.otherSessions > 0) {
-      const reason = "scratch_visibility_requires_drained_database";
-
-      log.warn(
-        { migration: SCRATCH_VISIBILITY_CUTOVER, reason, ...activity },
-        "scratch visibility cutover refused",
-      );
-      throw new MaisterError(
-        "PRECONDITION",
-        `Migration ${SCRATCH_VISIBILITY_CUTOVER} requires a drained database. Stop all previous Web processes, disconnect other database clients, then retry.`,
-        { details: { reason, ...activity } },
-      );
-    }
-    log.info(
-      { migration: SCRATCH_VISIBILITY_CUTOVER },
-      "scratch visibility cutover has no other database sessions",
+    await assertDrainedDatabase(
+      db,
+      SCRATCH_VISIBILITY_CUTOVER,
+      "scratch_visibility_requires_drained_database",
     );
   }
 
@@ -146,6 +185,7 @@ async function applyMainLineage(
       MIGRATIONS_DIR,
       STAGE_D_LAUNCH_REQUEST_VALIDATION,
     );
+
     try {
       await migrate(db, { migrationsFolder: expansionRoot });
     } finally {
@@ -157,7 +197,56 @@ async function applyMainLineage(
     }
   }
 
-  await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+  if (pending.includes(AGENT_EVENT_WRITER_CUTOVER)) {
+    const remainingBefore0529 = await findPendingMigrations(db);
+
+    if (remainingBefore0529[0] !== AGENT_EVENT_WRITER_CUTOVER) {
+      const root = await createMigrationRootBefore(
+        MIGRATIONS_DIR,
+        AGENT_EVENT_WRITER_CUTOVER,
+      );
+
+      try {
+        await migrate(db, { migrationsFolder: root });
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    }
+
+    // Pre-run backfill outside ACCESS EXCLUSIVE so 0529's locked catch-up is bounded.
+    await db.execute(sql`SELECT backfill_agent_event_claims()`);
+    await assertDrainedDatabase(
+      db,
+      AGENT_EVENT_WRITER_CUTOVER,
+      "agent_event_cutover_requires_drained_database",
+    );
+  }
+
+  if (pending.includes(PERSONAL_DESTINATION_CUTOVER)) {
+    const remainingBefore0537 = await findPendingMigrations(db);
+
+    if (remainingBefore0537[0] !== PERSONAL_DESTINATION_CUTOVER) {
+      const root = await createMigrationRootBefore(
+        MIGRATIONS_DIR,
+        PERSONAL_DESTINATION_CUTOVER,
+      );
+
+      try {
+        await migrate(db, { migrationsFolder: root });
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    }
+
+    await assertDrainedDatabase(
+      db,
+      PERSONAL_DESTINATION_CUTOVER,
+      "personal_destination_cutover_requires_drained_database",
+    );
+    await assertPersonalDestinationLeasesDrained(db);
+  }
+
+  await migrate(db, { migrationsFolder });
 }
 
 // D9 step 2: the destructive stages remove the compatibility state an active
@@ -195,7 +284,7 @@ async function assertLegacyWorkDrained(
   );
 }
 
-function parseStageArgument(argv: readonly string[]): ExecutionAbStage | null {
+function parseStageArgument(argv: readonly string[]): MigrationStage | null {
   const index = argv.findIndex(
     (arg) => arg === "--stage" || arg.startsWith("--stage="),
   );
@@ -205,7 +294,7 @@ function parseStageArgument(argv: readonly string[]): ExecutionAbStage | null {
 
     if (unknown.length > 0) {
       throw new Error(
-        `unknown migration argument ${unknown[0]}; the only supported flag is --stage <${EXECUTION_AB_STAGE_NAMES.join("|")}>`,
+        `unknown migration argument ${unknown[0]}; the only supported flag is --stage <${ALL_MIGRATION_STAGE_NAMES.join("|")}>`,
       );
     }
 
@@ -217,9 +306,9 @@ function parseStageArgument(argv: readonly string[]): ExecutionAbStage | null {
     ? arg.slice("--stage=".length)
     : (argv[index + 1] ?? "");
 
-  if (!isExecutionAbStage(value)) {
+  if (!isMigrationStage(value)) {
     throw new Error(
-      `unknown migration stage ${JSON.stringify(value)}; expected one of ${EXECUTION_AB_STAGE_NAMES.join(", ")}`,
+      `unknown migration stage ${JSON.stringify(value)}; expected one of ${ALL_MIGRATION_STAGE_NAMES.join(", ")}`,
     );
   }
 
@@ -231,9 +320,9 @@ function parseStageArgument(argv: readonly string[]): ExecutionAbStage | null {
 // guessing when the ledger disagrees with the journal.
 async function applyExecutionAbStage(
   db: MigrationDb,
-  stage: ExecutionAbStage,
+  stage: MigrationStage,
 ): Promise<void> {
-  const plan = planExecutionAbStage({
+  const plan = planMigrationStage({
     stage,
     journal: readMainMigrationJournal(),
     pending: await findPendingMigrations(db),
@@ -263,8 +352,14 @@ async function applyExecutionAbStage(
     return;
   }
 
-  if (EXECUTION_AB_STAGES[stage].requiresDrainedLegacyWork) {
-    await assertLegacyWorkDrained(db, stage);
+  if (isExecutionAbStage(stage)) {
+    if (EXECUTION_AB_STAGES[stage].requiresDrainedLegacyWork) {
+      await assertLegacyWorkDrained(db, stage);
+    }
+  } else if (isExternalCutoverStage(stage)) {
+    if (plan.plannedTags.includes("0134_lovely_tarot")) {
+      await assertLegacyWorkDrained(db, "execution-ab-associations");
+    }
   }
 
   log.info(
@@ -286,8 +381,7 @@ async function applyExecutionAbStage(
     stageRoot = plan.boundaryTag
       ? await createMigrationRootThrough(MIGRATIONS_DIR, plan.boundaryTag)
       : null;
-    if (stageRoot) await migrate(db, { migrationsFolder: stageRoot });
-    else await applyMainLineage(db, plan.plannedTags);
+    await applyMainLineage(db, plan.plannedTags, stageRoot ?? MIGRATIONS_FOLDER);
   } finally {
     if (stageRoot) await rm(stageRoot, { force: true, recursive: true });
   }
@@ -415,6 +509,7 @@ async function main(): Promise<void> {
       preM43MigrationRoot || preStageBMigrationRoot
         ? await findPendingMigrations(db)
         : pending;
+
     await applyMainLineage(db, pendingToApply);
 
     if (pendingToApply.length > 0) {

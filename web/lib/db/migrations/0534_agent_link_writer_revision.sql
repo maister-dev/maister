@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 -- FK SET NULL and older writers must invalidate existing binding reviews.
 CREATE FUNCTION advance_agent_link_revision() RETURNS trigger
 LANGUAGE plpgsql AS $$

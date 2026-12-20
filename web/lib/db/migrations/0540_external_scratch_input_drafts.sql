@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 CREATE TABLE "external_scratch_input_drafts" (
 	"id" text PRIMARY KEY DEFAULT gen_random_uuid()::text NOT NULL,
 	"token_id" text NOT NULL,
@@ -29,4 +31,9 @@ ALTER TABLE "external_scratch_input_drafts" ADD CONSTRAINT "external_scratch_inp
 ALTER TABLE "external_scratch_input_drafts" ADD CONSTRAINT "external_scratch_input_drafts_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "external_scratch_input_drafts" ADD CONSTRAINT "external_scratch_input_drafts_run_id_scratch_runs_run_id_fk" FOREIGN KEY ("run_id") REFERENCES "public"."scratch_runs"("run_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "external_scratch_input_drafts_idem_uq" ON "external_scratch_input_drafts" USING btree ("token_id","project_id","idempotency_key");--> statement-breakpoint
-CREATE INDEX "external_scratch_input_drafts_owner_idx" ON "external_scratch_input_drafts" USING btree ("owner_user_id","project_id","expires_at");
+CREATE INDEX "external_scratch_input_drafts_owner_idx" ON "external_scratch_input_drafts" USING btree ("owner_user_id","project_id","expires_at");--> statement-breakpoint
+CREATE INDEX "external_scratch_input_drafts_active_quota_idx" ON "external_scratch_input_drafts" USING btree ("owner_user_id","expires_at") WHERE "external_scratch_input_drafts"."consumed_at" IS NULL AND "external_scratch_input_drafts"."status" IN ('reserved','staged','sealed');--> statement-breakpoint
+CREATE INDEX "external_scratch_input_drafts_expiry_idx" ON "external_scratch_input_drafts" USING btree ("expires_at") WHERE "external_scratch_input_drafts"."consumed_at" IS NULL AND ("external_scratch_input_drafts"."bytes" IS NOT NULL OR "external_scratch_input_drafts"."status" IN ('reserved','staged','sealed'));--> statement-breakpoint
+CREATE INDEX "external_scratch_input_drafts_prune_idx" ON "external_scratch_input_drafts" USING btree ("updated_at") WHERE "external_scratch_input_drafts"."bytes" IS NULL AND ("external_scratch_input_drafts"."status" IN ('expired','failed') OR "external_scratch_input_drafts"."consumed_at" IS NOT NULL);--> statement-breakpoint
+CREATE INDEX "external_scratch_input_drafts_run_idx" ON "external_scratch_input_drafts" USING btree ("run_id") WHERE "external_scratch_input_drafts"."run_id" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "external_scratch_input_drafts_project_idx" ON "external_scratch_input_drafts" USING btree ("project_id");

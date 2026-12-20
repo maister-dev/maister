@@ -2532,6 +2532,11 @@ table external_scratch_input_drafts {
   indexes {
     (token_id, project_id, idempotency_key) [name: 'external_scratch_input_drafts_idem_uq', unique]
     (owner_user_id, project_id, expires_at) [name: 'external_scratch_input_drafts_owner_idx']
+    (owner_user_id, expires_at) [name: 'external_scratch_input_drafts_active_quota_idx']
+    expires_at [name: 'external_scratch_input_drafts_expiry_idx']
+    updated_at [name: 'external_scratch_input_drafts_prune_idx']
+    run_id [name: 'external_scratch_input_drafts_run_idx']
+    project_id [name: 'external_scratch_input_drafts_project_idx']
 
   }
 }
@@ -3271,6 +3276,9 @@ table librarian_task_selections {
   indexes {
 
     expires_at [name: 'librarian_task_selection_expiry_idx']
+    (turn_id, conversation_id, segment_id) [name: 'librarian_task_selection_turn_idx']
+    owner_id [name: 'librarian_task_selection_owner_idx']
+    task_id [name: 'librarian_task_selection_task_idx']
 
 
   }
@@ -3613,7 +3621,8 @@ table notification_delivery_receipts {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
-    (owner_user_id, connection_id, created_at, delivery_id) [name: 'notification_receipt_history_idx']
+    (owner_user_id, subscription_id, created_at, delivery_id) [name: 'notification_receipt_history_idx']
+    event_id [name: 'notification_receipt_queued_event_idx']
     updated_at [name: 'notification_receipt_retention_idx']
     (connection_id, event_id, destination_revision) [name: 'notification_receipt_event_uq', unique]
 
@@ -3653,6 +3662,7 @@ table notification_subscriptions {
   indexes {
     connection_id [name: 'notification_connection_uq', unique]
     webhook_subscription_id [name: 'notification_personal_target_uq', unique]
+    id [name: 'notification_subscriptions_reference_enabled_idx']
 
     (owner_user_id, transport) [name: 'notification_subscriptions_push_owner_uq', unique]
 
@@ -4862,6 +4872,8 @@ table run_schedule_attempts {
 
   indexes {
     (project_id, original_schedule_id, created_at, id) [name: 'run_schedule_attempt_history_idx']
+    schedule_id [name: 'run_schedule_attempt_schedule_idx']
+    (created_at, id) [name: 'run_schedule_attempt_active_idx']
     (original_schedule_id, occurrence_stamp) [name: 'run_schedule_attempt_occurrence_uq', unique]
     manual_operation_id [name: 'run_schedule_attempt_manual_uq', unique]
 
@@ -8173,7 +8185,7 @@ ref agent_schedules_company_flow_fk: agent_schedules.company_flow_binding_id > c
 
 ref agent_trigger_attempts_project_id_projects_id_fk: agent_trigger_attempts.project_id > projects.id [delete: cascade, update: no action]
 
-ref agent_trigger_attempts_agent_event_claim_id_agent_event_claims_id_fk: agent_trigger_attempts.agent_event_claim_id > agent_event_claims.id [delete: restrict, update: no action]
+ref agent_trigger_attempts_agent_event_claim_id_agent_event_claims_id_fk: agent_trigger_attempts.agent_event_claim_id > agent_event_claims.id [delete: no action, update: no action]
 
 ref agent_trigger_attempts_run_id_runs_id_fk: agent_trigger_attempts.run_id > runs.id [delete: set null, update: no action]
 
@@ -9043,6 +9055,8 @@ ref run_results_node_attempt_id_node_attempts_id_fk: run_results.node_attempt_id
 
 ref run_results_superseded_by_id_run_results_id_fk: run_results.superseded_by_id > run_results.id [delete: set null, update: no action]
 
+ref run_schedule_attempts_project_id_projects_id_fk: run_schedule_attempts.project_id > projects.id [delete: cascade, update: no action]
+
 ref run_schedule_attempts_schedule_id_run_schedules_id_fk: run_schedule_attempts.schedule_id > run_schedules.id [delete: set null, update: no action]
 
 ref run_schedules_project_id_projects_id_fk: run_schedules.project_id > projects.id [delete: cascade, update: no action]
@@ -9099,7 +9113,7 @@ ref runs_task_launch_intent_id_task_launch_intents_id_fk: runs.task_launch_inten
 
 ref runs_agent_id_agents_id_fk: runs.agent_id > agents.id [delete: set null, update: no action]
 
-ref runs_agent_event_claim_id_agent_event_claims_id_fk: runs.agent_event_claim_id > agent_event_claims.id [delete: restrict, update: no action]
+ref runs_agent_event_claim_id_agent_event_claims_id_fk: runs.agent_event_claim_id > agent_event_claims.id [delete: no action, update: no action]
 
 ref runs_scheduled_launch_id_scheduled_task_launches_id_fk: runs.scheduled_launch_id > scheduled_task_launches.id [delete: set null, update: no action]
 
@@ -9567,7 +9581,7 @@ ref tasks_runner_id_platform_acp_runners_id_fk: tasks.runner_id > platform_acp_r
 
 ref tasks_agent_id_agents_id_fk: tasks.agent_id > agents.id [delete: set null, update: no action]
 
-ref tasks_agent_event_claim_id_agent_event_claims_id_fk: tasks.agent_event_claim_id > agent_event_claims.id [delete: restrict, update: no action]
+ref tasks_agent_event_claim_id_agent_event_claims_id_fk: tasks.agent_event_claim_id > agent_event_claims.id [delete: no action, update: no action]
 
 ref tasks_created_by_user_id_users_id_fk: tasks.created_by_user_id > users.id [delete: set null, update: no action]
 

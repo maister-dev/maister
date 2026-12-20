@@ -1,6 +1,7 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 
 import { sql, TransactionRollbackError } from "drizzle-orm";
 import { expect, it } from "vitest";
@@ -46,19 +47,23 @@ it("IT-EDGE-EXTI-01 upgrades only proven native sources and preserves unknown nu
       [project],
     );
     await pool.query(
-      `INSERT INTO runs(id,project_id,agent_id,source_agent_id,activity_sort_at,activity_timestamp_provenance,run_kind,flow_version,trigger_source,trigger_event_id)
-      VALUES ('native',$1,'a','a',now(),'migration_estimate','agent','agent','domain_event',8000),
-       ('legacy',$1,'a','a',now(),'migration_estimate','agent','agent','webhook',8001),
-       ('unkeyed',$1,'a','a',now(),'migration_estimate','agent','agent','webhook',null)`,
+      `INSERT INTO runs(id,project_id,agent_id,source_agent_id,activity_sort_at,activity_timestamp_provenance,run_kind,flow_version,trigger_source,trigger_event_id,retry_of_run_id)
+      VALUES ('native',$1,'a','a',now(),'migration_estimate','agent','agent','domain_event',8000,null),
+       ('native-retry',$1,'a','a',now(),'migration_estimate','agent','agent','domain_event',null,'native'),
+       ('legacy',$1,'a','a',now(),'migration_estimate','agent','agent','webhook',8001,null),
+       ('unkeyed',$1,'a','a',now(),'migration_estimate','agent','agent','webhook',null,null)`,
       [project],
     );
     await upgradeMainTestDb(database, predecessor);
     expect(
       (
-        await pool.query(`SELECT c.run_id,c.issuer_kind FROM agent_event_claims c
-      JOIN runs r ON r.agent_event_claim_id=c.id`)
+        await pool.query(`SELECT r.id,c.run_id,c.issuer_kind FROM agent_event_claims c
+      JOIN runs r ON r.agent_event_claim_id=c.id ORDER BY r.id`)
       ).rows,
-    ).toEqual([{ run_id: "native", issuer_kind: "native" }]);
+    ).toEqual([
+      { id: "native", run_id: "native", issuer_kind: "native" },
+      { id: "native-retry", run_id: "native", issuer_kind: "native" },
+    ]);
     await pool.query("DELETE FROM tasks WHERE id='unknown'");
     expect(
       (
@@ -512,6 +517,77 @@ it("IT-EDGE-EXTI-01 keeps both conflict targets usable on the expanded schema", 
         'tasks_agent_event_claim_uq','runs_agent_event_claim_uq')`)
       ).rows[0].arbiters,
     ).toBe(4);
+  } finally {
+    await database.stop();
+  }
+}, 180_000);
+
+it("allows DELETE FROM agents and DELETE FROM projects on claimed rows while blocking raw UPDATE runs SET task_id", async () => {
+  const database = await startMainPostgresTestDbUpTo(
+    { databaseName: "event_triggers_cascade" },
+    "0540_external_scratch_input_drafts",
+  );
+  const { db, pool } = database;
+
+  try {
+    const projectId = await seedProject(db);
+    const claimId = randomUUID();
+    const taskId = randomUUID();
+    const otherTaskId = randomUUID();
+    const runId = randomUUID();
+
+    await pool.query(`INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path)
+      VALUES('ag-del','migration','v1','git','Observer','Project source','none','session','["domain_event"]','read_only','/tmp/agent.md')`);
+    await pool.query(
+      `INSERT INTO agent_event_claims(id,project_id,source_agent_id,trigger_source,issuer_kind,issuer_key,external_event_id,payload_digest)
+       VALUES ($1,$2,'ag-del','domain_event','native','domain_events',9001,repeat('a',64))`,
+      [claimId, projectId],
+    );
+    const writer = await pool.connect();
+
+    try {
+      await writer.query("BEGIN");
+      await writer.query(
+        "SET LOCAL maister.agent_event_claim_writer='v1'; SET LOCAL maister.task_launch_writer='v3'; SET LOCAL maister.agent_preparation_writer='v2'",
+      );
+      await writer.query(
+        `INSERT INTO tasks(id,project_id,number,title,prompt,agent_id,trigger_event_id,agent_event_claim_id)
+         VALUES ($1,$2,1,'Claimed','P','ag-del',9001,$3),($4,$2,2,'Other','P',NULL,NULL,NULL)`,
+        [taskId, projectId, claimId, otherTaskId],
+      );
+      await writer.query(
+        `INSERT INTO runs(id,project_id,task_id,agent_id,source_agent_id,activity_sort_at,activity_timestamp_provenance,run_kind,flow_version,trigger_source,trigger_event_id,agent_event_claim_id)
+         VALUES ($1,$2,$3,'ag-del','ag-del',now(),'migration_estimate','agent','agent','domain_event',9001,$4)`,
+        [runId, projectId, taskId, claimId],
+      );
+      await writer.query("COMMIT");
+    } finally {
+      writer.release();
+    }
+
+    // 1. Raw UPDATE runs SET task_id without writer GUC MUST be rejected by agent_event_run_writer
+    await expect(
+      pool.query("UPDATE runs SET task_id=$1 WHERE id=$2", [
+        otherTaskId,
+        runId,
+      ]),
+    ).rejects.toMatchObject({ code: "23514" });
+
+    // 2. DELETE FROM agents cascades ON DELETE SET NULL without trigger rejection
+    await pool.query("DELETE FROM agents WHERE id='ag-del'");
+    expect(
+      (await pool.query("SELECT agent_id FROM runs WHERE id=$1", [runId])).rows,
+    ).toEqual([{ agent_id: null }]);
+
+    // 3. DELETE FROM projects cascades cleanly without 23503 abort on agent_event_claims
+    await pool.query("DELETE FROM projects WHERE id=$1", [projectId]);
+    expect(
+      (
+        await pool.query("SELECT id FROM agent_event_claims WHERE id=$1", [
+          claimId,
+        ])
+      ).rowCount,
+    ).toBe(0);
   } finally {
     await database.stop();
   }

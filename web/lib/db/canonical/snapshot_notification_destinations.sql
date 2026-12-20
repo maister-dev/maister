@@ -13,7 +13,7 @@ BEGIN
     SELECT gen_random_uuid()::text,n.owner_user_id,n.id,w.id,n.connection_id,NEW.id,n.purpose,
       w.destination_revision,n.intent_revision,NEW.type,jsonb_build_object('eventId',NEW.id),NEW.occurred_at
     FROM notification_subscriptions n
-    JOIN users u ON u.id=n.owner_user_id AND u.account_status='active'
+    JOIN users u ON u.id=n.owner_user_id AND u.account_status='active' AND NOT u.must_change_password
     JOIN webhook_subscriptions w ON w.id=n.webhook_subscription_id AND w.owner_user_id=n.owner_user_id
     WHERE n.owner_user_id=NEW.data->>'ownerUserId' AND n.transport='webhook' AND n.purpose='attention'
       AND n.enabled AND w.enabled AND n.held_reason IS NULL AND w.purpose=n.purpose AND n.connection_id IS NOT NULL

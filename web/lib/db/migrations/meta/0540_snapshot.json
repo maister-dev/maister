@@ -5033,7 +5033,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "restrict",
+          "onDelete": "no action",
           "onUpdate": "no action"
         },
         "agent_trigger_attempts_run_id_runs_id_fk": {
@@ -19140,6 +19140,91 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "external_scratch_input_drafts_expiry_idx": {
+          "name": "external_scratch_input_drafts_expiry_idx",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"external_scratch_input_drafts\".\"consumed_at\" IS NULL AND (\"external_scratch_input_drafts\".\"bytes\" IS NOT NULL OR \"external_scratch_input_drafts\".\"status\" IN ('reserved','staged','sealed'))",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "external_scratch_input_drafts_run_idx": {
+          "name": "external_scratch_input_drafts_run_idx",
+          "columns": [
+            {
+              "expression": "run_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"external_scratch_input_drafts\".\"run_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "external_scratch_input_drafts_project_idx": {
+          "name": "external_scratch_input_drafts_project_idx",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "external_scratch_input_drafts_active_quota_idx": {
+          "name": "external_scratch_input_drafts_active_quota_idx",
+          "columns": [
+            {
+              "expression": "owner_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"external_scratch_input_drafts\".\"consumed_at\" IS NULL AND \"external_scratch_input_drafts\".\"status\" IN ('reserved','staged','sealed')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "external_scratch_input_drafts_prune_idx": {
+          "name": "external_scratch_input_drafts_prune_idx",
+          "columns": [
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"external_scratch_input_drafts\".\"bytes\" IS NULL AND (\"external_scratch_input_drafts\".\"status\" IN ('expired','failed') OR \"external_scratch_input_drafts\".\"consumed_at\" IS NOT NULL)",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -24700,6 +24785,64 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "librarian_task_selection_turn_idx": {
+          "name": "librarian_task_selection_turn_idx",
+          "columns": [
+            {
+              "expression": "turn_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "conversation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "segment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "librarian_task_selection_owner_idx": {
+          "name": "librarian_task_selection_owner_idx",
+          "columns": [
+            {
+              "expression": "owner_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "librarian_task_selection_task_idx": {
+          "name": "librarian_task_selection_task_idx",
+          "columns": [
+            {
+              "expression": "task_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"librarian_task_selections\".\"task_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -27335,7 +27478,7 @@
               "nulls": "last"
             },
             {
-              "expression": "connection_id",
+              "expression": "subscription_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -27343,17 +27486,33 @@
             {
               "expression": "created_at",
               "isExpression": false,
-              "asc": true,
+              "asc": false,
               "nulls": "last"
             },
             {
               "expression": "delivery_id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "notification_receipt_queued_event_idx": {
+          "name": "notification_receipt_queued_event_idx",
+          "columns": [
+            {
+              "expression": "event_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": false,
+          "where": "\"notification_delivery_receipts\".\"state\" = 'queued'",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -27371,7 +27530,8 @@
           "isUnique": false,
           "concurrently": false,
           "method": "btree",
-          "with": {}
+          "with": {},
+          "where": "\"notification_delivery_receipts\".\"state\" IN ('sent','failed','cancelled')"
         },
         "notification_receipt_event_uq": {
           "name": "notification_receipt_event_uq",
@@ -27621,6 +27781,22 @@
           ],
           "isUnique": true,
           "where": "\"notification_subscriptions\".\"webhook_subscription_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "notification_subscriptions_reference_enabled_idx": {
+          "name": "notification_subscriptions_reference_enabled_idx",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"notification_subscriptions\".\"purpose\" = 'reference' AND \"notification_subscriptions\".\"enabled\"",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -37253,6 +37429,44 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "run_schedule_attempt_schedule_idx": {
+          "name": "run_schedule_attempt_schedule_idx",
+          "columns": [
+            {
+              "expression": "schedule_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"run_schedule_attempts\".\"schedule_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "run_schedule_attempt_active_idx": {
+          "name": "run_schedule_attempt_active_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"run_schedule_attempts\".\"outcome\" IN ('dispatching','catchup_queued')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -37267,6 +37481,19 @@
             "id"
           ],
           "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "run_schedule_attempts_project_id_projects_id_fk": {
+          "name": "run_schedule_attempts_project_id_projects_id_fk",
+          "tableFrom": "run_schedule_attempts",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
@@ -40188,7 +40415,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "restrict",
+          "onDelete": "no action",
           "onUpdate": "no action"
         },
         "runs_scheduled_launch_id_scheduled_task_launches_id_fk": {
@@ -55491,7 +55718,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "restrict",
+          "onDelete": "no action",
           "onUpdate": "no action"
         },
         "tasks_created_by_user_id_users_id_fk": {

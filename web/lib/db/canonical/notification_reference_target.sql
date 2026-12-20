@@ -20,14 +20,13 @@ BEGIN
       AND t.origin_kind IS NULL AND t.bound_run_id IS NULL AND t.agent_id IS NULL
       AND t.knowledge_node_attempt_id IS NULL AND t.company_id IS NULL AND t.company_run_id IS NULL
       AND t.installation_run_id IS NULL AND t.librarian_turn_id IS NULL AND t.space_discussion_turn_id IS NULL
-      AND t.name<>'' AND t.name !~ '^(agent|orchestrator)-run:' AND u.account_status='active'
+      AND t.name<>'' AND t.name !~ '^(agent|orchestrator)-run:' AND u.account_status='active' AND NOT u.must_change_password
       AND t.scopes ? 'notifications:events' AND t.scopes ?| ARRAY['notifications:subscriptions','*'];
   IF NOT FOUND OR resource IS NULL THEN RETURN NULL; END IF;
   IF fact='initiative.hold_changed' THEN
     IF grants ? 'initiatives:read' AND EXISTS (
       SELECT FROM space_initiatives i JOIN spaces s ON s.id=i.space_id
         JOIN space_members m ON m.space_id=s.id AND m.user_id=viewer
-        JOIN users recipient ON recipient.id=m.user_id AND NOT recipient.must_change_password
       WHERE i.id=resource AND s.status='active' AND s.retired_at IS NULL
         AND i.current_agreement_revision::text=source->>'agreementRevision'
         AND EXISTS (

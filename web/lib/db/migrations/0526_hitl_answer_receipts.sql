@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 CREATE TABLE "hitl_api_answer_receipts" (
 	"hitl_request_id" text PRIMARY KEY NOT NULL,
 	"token_id" text NOT NULL,
@@ -26,9 +28,12 @@ CREATE UNIQUE INDEX "hitl_delivery_command_uq" ON "hitl_requests" USING btree ("
 CREATE INDEX "hitl_retrigger_event_idx" ON "hitl_requests" USING btree ("retrigger_event_id") WHERE "hitl_requests"."retrigger_event_id" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "hitl_successor_run_idx" ON "hitl_requests" USING btree ("successor_run_id") WHERE "hitl_requests"."successor_run_id" IS NOT NULL;--> statement-breakpoint
 ALTER TABLE "hitl_requests" ADD CONSTRAINT "hitl_requests_accepted_id_unique" UNIQUE("accepted_id");--> statement-breakpoint
-ALTER TABLE "hitl_requests" ADD CONSTRAINT "hitl_accepted_pair" CHECK (("hitl_requests"."accepted_id" IS NULL) = ("hitl_requests"."answer_accepted_at" IS NULL));--> statement-breakpoint
-ALTER TABLE "hitl_requests" ADD CONSTRAINT "hitl_delivery_attempts" CHECK ("hitl_requests"."delivery_attempt_count" >= 0);--> statement-breakpoint
-ALTER TABLE "hitl_requests" ADD CONSTRAINT "hitl_continuation_outcome" CHECK ("hitl_requests"."continuation_outcome" IN ('pending','queued','continued','refused','skipped','terminal'));
+ALTER TABLE "hitl_requests" ADD CONSTRAINT "hitl_accepted_pair" CHECK (("hitl_requests"."accepted_id" IS NULL) = ("hitl_requests"."answer_accepted_at" IS NULL)) NOT VALID;--> statement-breakpoint
+ALTER TABLE "hitl_requests" VALIDATE CONSTRAINT "hitl_accepted_pair";--> statement-breakpoint
+ALTER TABLE "hitl_requests" ADD CONSTRAINT "hitl_delivery_attempts" CHECK ("hitl_requests"."delivery_attempt_count" >= 0) NOT VALID;--> statement-breakpoint
+ALTER TABLE "hitl_requests" VALIDATE CONSTRAINT "hitl_delivery_attempts";--> statement-breakpoint
+ALTER TABLE "hitl_requests" ADD CONSTRAINT "hitl_continuation_outcome" CHECK ("hitl_requests"."continuation_outcome" IN ('pending','queued','continued','refused','skipped','terminal')) NOT VALID;--> statement-breakpoint
+ALTER TABLE "hitl_requests" VALIDATE CONSTRAINT "hitl_continuation_outcome";
 --> statement-breakpoint
 CREATE FUNCTION guard_hitl_answer_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

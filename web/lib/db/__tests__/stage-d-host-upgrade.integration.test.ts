@@ -14,7 +14,6 @@ import { Client } from "pg";
 
 import { declareWriterCapability } from "@/lib/db/writer-capability";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
-
 import {
   assertDatabaseNotAheadOfBinary,
   findPendingMigrations,
@@ -65,6 +64,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
 
     async function acceptLegacyIntent(number: number) {
       const taskId = randomUUID();
+
       await fixture.pool.query(
         `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, runner_id, launch_intent)
          VALUES ($1, $2, $5, 'Stage D retained intent', 'Preserve the frozen input', $3, $4, 'triage_then_launch')`,
@@ -235,6 +235,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     const pendingAssignment = randomUUID();
     const workspace = randomUUID();
     const command = randomUUID();
+
     await fixture.pool.query(
       `INSERT INTO projects (id, slug, name, repo_path, task_key)
        VALUES ($1, 'stage-d-fixture', 'Stage D upgrade', '/tmp/stage-d-fixture', 'STGD')`,
@@ -307,6 +308,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       (await fixture.pool.query("SELECT * FROM execution_hosts ORDER BY id"))
         .rows;
     const originalRegistry = await registry();
+
     // A legacy worker could skip the debit whenever its capacity feature was not configured.
     await fixture.pool.query("DELETE FROM execution_host_slot_reservations");
     const retained = async () => {
@@ -346,6 +348,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     );
     await migrate(fixture.db, { migrationsFolder: expansionRoot });
     const worker = await fixture.pool.connect();
+
     try {
       await expect(
         backfillStageDLaunchRequestPage(drizzle(worker), 1),
@@ -357,6 +360,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       // v1 admissions remain authoritative even when their ID lands before
       // the current cursor. The mirror must commit in the admission itself.
       const late = await acceptLegacyIntent(2);
+
       expect(
         (
           await fixture.pool.query(
@@ -366,6 +370,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
         ).rows,
       ).toEqual([{ request_key: late.requestKey, policy_version: 1 }]);
       const comesAfter = late.intent.intentId > intent.intentId;
+
       await expect(
         backfillStageDLaunchRequestPage(fixture.db, 10),
       ).resolves.toEqual({
@@ -410,10 +415,14 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       code: "23514",
       constraint: "stage_d_launch_policy_writer",
     });
-    expect((await fixture.pool.query(
-      "SELECT count(*)::int AS count FROM task_launch_requests WHERE project_id=$1",
-      [launchFixture.projectId],
-    )).rows).toEqual([{ count: 2 }]);
+    expect(
+      (
+        await fixture.pool.query(
+          "SELECT count(*)::int AS count FROM task_launch_requests WHERE project_id=$1",
+          [launchFixture.projectId],
+        )
+      ).rows,
+    ).toEqual([{ count: 2 }]);
     const rejectedWriter = await fixture.db
       .transaction(async (tx) => {
         await declareExecutionHostRegistryWriter(tx);
@@ -426,12 +435,14 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
         () => null,
         (error: unknown) => pgErrorOf(error),
       );
+
     expect(rejectedWriter).toMatchObject({
       code: "23514",
       constraint: "stage_d_host_registry_writer",
     });
 
     const enrolledHost = randomUUID();
+
     await fixture.db.transaction(async (tx) => {
       await declareExecutionHostRegistryWriter(tx);
       await tx.execute(sql`
@@ -462,10 +473,15 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       [launchFixture.projectId],
     );
     const compatible = await acceptLegacyIntent(5);
-    expect((await fixture.pool.query(
-      "SELECT request_key, policy_version FROM task_launch_requests WHERE id=$1",
-      [compatible.intent.intentId],
-    )).rows).toEqual([{ request_key: compatible.requestKey, policy_version: 1 }]);
+
+    expect(
+      (
+        await fixture.pool.query(
+          "SELECT request_key, policy_version FROM task_launch_requests WHERE id=$1",
+          [compatible.intent.intentId],
+        )
+      ).rows,
+    ).toEqual([{ request_key: compatible.requestKey, policy_version: 1 }]);
   } finally {
     await legacyWriter.end();
     await fixture.stop();

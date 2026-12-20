@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 -- The same live source policy applies at capture, dispatch, history and redemption.
 -- The caller locks the token, account and subscription at irreversible boundaries.
 CREATE FUNCTION notification_reference_target(viewer text, issuer text, fact text, source jsonb)
@@ -19,7 +21,7 @@ BEGIN
       AND t.origin_kind IS NULL AND t.bound_run_id IS NULL AND t.agent_id IS NULL
       AND t.knowledge_node_attempt_id IS NULL AND t.company_id IS NULL AND t.company_run_id IS NULL
       AND t.installation_run_id IS NULL AND t.librarian_turn_id IS NULL AND t.space_discussion_turn_id IS NULL
-      AND t.name<>'' AND t.name !~ '^(agent|orchestrator)-run:' AND u.account_status='active'
+      AND t.name<>'' AND t.name !~ '^(agent|orchestrator)-run:' AND u.account_status='active' AND NOT u.must_change_password
       AND t.scopes ? 'notifications:events' AND t.scopes ?| ARRAY['notifications:subscriptions','*'];
   IF NOT FOUND OR resource IS NULL THEN RETURN NULL; END IF;
   IF fact='initiative.hold_changed' THEN
@@ -154,15 +156,15 @@ CREATE TRIGGER notification_task_clarifications_update AFTER UPDATE OF status ON
   FOR EACH ROW WHEN (ROW(OLD.status) IS DISTINCT FROM ROW(NEW.status))
   EXECUTE FUNCTION capture_notification_reference('clarification.changed');
 --> statement-breakpoint
-CREATE CONSTRAINT TRIGGER notification_hitl_requests_update AFTER UPDATE OF answer_accepted_at,responded_at,closed_undelivered_at,continuation_outcome,flow_reconciled_at,delivery_attempt_count,superseded_at ON hitl_requests
-  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (ROW(OLD.answer_accepted_at,OLD.responded_at,OLD.closed_undelivered_at,OLD.continuation_outcome,OLD.flow_reconciled_at,OLD.delivery_attempt_count,OLD.superseded_at) IS DISTINCT FROM ROW(NEW.answer_accepted_at,NEW.responded_at,NEW.closed_undelivered_at,NEW.continuation_outcome,NEW.flow_reconciled_at,NEW.delivery_attempt_count,NEW.superseded_at))
+CREATE CONSTRAINT TRIGGER notification_hitl_requests_update AFTER UPDATE OF answer_accepted_at,responded_at,closed_undelivered_at,continuation_outcome,delivery_attempt_count,superseded_at ON hitl_requests
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (ROW(OLD.answer_accepted_at,OLD.responded_at,OLD.closed_undelivered_at,OLD.continuation_outcome,OLD.delivery_attempt_count,OLD.superseded_at) IS DISTINCT FROM ROW(NEW.answer_accepted_at,NEW.responded_at,NEW.closed_undelivered_at,NEW.continuation_outcome,NEW.delivery_attempt_count,NEW.superseded_at))
   EXECUTE FUNCTION capture_notification_reference('hitl.delivery_changed');
 --> statement-breakpoint
 CREATE TRIGGER notification_agent_schedules_insert AFTER INSERT ON agent_schedules
   FOR EACH ROW EXECUTE FUNCTION capture_notification_reference('schedule.changed');
 --> statement-breakpoint
-CREATE TRIGGER notification_agent_schedules_update AFTER UPDATE OF enabled,updated_at ON agent_schedules
-  FOR EACH ROW WHEN (ROW(OLD.enabled,OLD.updated_at) IS DISTINCT FROM ROW(NEW.enabled,NEW.updated_at))
+CREATE TRIGGER notification_agent_schedules_update AFTER UPDATE OF enabled,trigger_type,cron_expr,timezone,event_match,request_at_launch,stand_inspection,project_source_review,installation_review ON agent_schedules
+  FOR EACH ROW WHEN (ROW(OLD.enabled,OLD.trigger_type,OLD.cron_expr,OLD.timezone,OLD.event_match,OLD.request_at_launch,OLD.stand_inspection,OLD.project_source_review,OLD.installation_review) IS DISTINCT FROM ROW(NEW.enabled,NEW.trigger_type,NEW.cron_expr,NEW.timezone,NEW.event_match,NEW.request_at_launch,NEW.stand_inspection,NEW.project_source_review,NEW.installation_review))
   EXECUTE FUNCTION capture_notification_reference('schedule.changed');
 --> statement-breakpoint
 CREATE TRIGGER notification_run_schedules_insert AFTER INSERT ON run_schedules

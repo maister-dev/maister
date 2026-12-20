@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 CREATE TABLE "librarian_task_selections" (
 	"id" text PRIMARY KEY NOT NULL,
 	"owner_id" text NOT NULL,
@@ -39,4 +41,7 @@ ALTER TABLE "librarian_task_selections" ADD CONSTRAINT "librarian_task_selection
 ALTER TABLE "librarian_task_selections" ADD CONSTRAINT "librarian_task_selections_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "librarian_task_selections" ADD CONSTRAINT "librarian_task_selections_task_id_tasks_id_fk" FOREIGN KEY ("task_id") REFERENCES "public"."tasks"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "librarian_task_selections" ADD CONSTRAINT "librarian_task_selection_turn_fk" FOREIGN KEY ("turn_id","conversation_id","segment_id") REFERENCES "public"."librarian_turns"("id","conversation_id","segment_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "librarian_task_selection_expiry_idx" ON "librarian_task_selections" USING btree ("expires_at") WHERE "librarian_task_selections"."state" <> 'consumed';
+CREATE INDEX "librarian_task_selection_expiry_idx" ON "librarian_task_selections" USING btree ("expires_at") WHERE "librarian_task_selections"."state" <> 'consumed';--> statement-breakpoint
+CREATE INDEX "librarian_task_selection_turn_idx" ON "librarian_task_selections" USING btree ("turn_id","conversation_id","segment_id");--> statement-breakpoint
+CREATE INDEX "librarian_task_selection_owner_idx" ON "librarian_task_selections" USING btree ("owner_id");--> statement-breakpoint
+CREATE INDEX "librarian_task_selection_task_idx" ON "librarian_task_selections" USING btree ("task_id") WHERE "librarian_task_selections"."task_id" IS NOT NULL;

@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 CREATE TABLE "initiative_hold_transitions" (
 	"initiative_id" text NOT NULL,
 	"agreement_revision" integer NOT NULL,
@@ -67,19 +69,26 @@ ALTER TABLE "webhook_subscriptions" ADD COLUMN "destination_revision" integer DE
 ALTER TABLE "notification_delivery_attempts" ADD CONSTRAINT "notification_delivery_attempts_delivery_id_notification_delivery_receipts_delivery_id_fk" FOREIGN KEY ("delivery_id") REFERENCES "public"."notification_delivery_receipts"("delivery_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "notification_destination_reviews" ADD CONSTRAINT "notification_destination_reviews_owner_user_id_users_id_fk" FOREIGN KEY ("owner_user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "initiative_hold_event_uq" ON "initiative_hold_transitions" USING btree ("event_id");--> statement-breakpoint
-CREATE INDEX "notification_receipt_history_idx" ON "notification_delivery_receipts" USING btree ("owner_user_id","connection_id","created_at","delivery_id");--> statement-breakpoint
-CREATE INDEX "notification_receipt_retention_idx" ON "notification_delivery_receipts" USING btree ("updated_at");--> statement-breakpoint
+CREATE INDEX "notification_receipt_history_idx" ON "notification_delivery_receipts" USING btree ("owner_user_id","subscription_id","created_at" DESC,"delivery_id" DESC);--> statement-breakpoint
+CREATE INDEX "notification_receipt_queued_event_idx" ON "notification_delivery_receipts" USING btree ("event_id") WHERE "notification_delivery_receipts"."state" = 'queued';--> statement-breakpoint
+CREATE INDEX "notification_receipt_retention_idx" ON "notification_delivery_receipts" USING btree ("updated_at") WHERE "notification_delivery_receipts"."state" IN ('sent','failed','cancelled');--> statement-breakpoint
 CREATE UNIQUE INDEX "notification_receipt_event_uq" ON "notification_delivery_receipts" USING btree ("connection_id","event_id","destination_revision");--> statement-breakpoint
 CREATE INDEX "notification_review_expiry_idx" ON "notification_destination_reviews" USING btree ("expires_at");--> statement-breakpoint
-ALTER TABLE "notification_subscriptions" ADD CONSTRAINT "notification_subscriptions_webhook_subscription_id_webhook_subscriptions_id_fk" FOREIGN KEY ("webhook_subscription_id") REFERENCES "public"."webhook_subscriptions"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "notification_subscriptions" ADD CONSTRAINT "notification_subscriptions_webhook_subscription_id_webhook_subscriptions_id_fk" FOREIGN KEY ("webhook_subscription_id") REFERENCES "public"."webhook_subscriptions"("id") ON DELETE restrict ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "notification_subscriptions" VALIDATE CONSTRAINT "notification_subscriptions_webhook_subscription_id_webhook_subscriptions_id_fk";--> statement-breakpoint
 CREATE UNIQUE INDEX "notification_connection_uq" ON "notification_subscriptions" USING btree ("connection_id") WHERE "notification_subscriptions"."connection_id" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "notification_personal_target_uq" ON "notification_subscriptions" USING btree ("webhook_subscription_id") WHERE "notification_subscriptions"."webhook_subscription_id" IS NOT NULL;--> statement-breakpoint
-ALTER TABLE "notification_subscriptions" ADD CONSTRAINT "notification_intent_check" CHECK ("notification_subscriptions"."intent_revision" >= 1 AND "notification_subscriptions"."purpose" IN ('attention','reference'));--> statement-breakpoint
+CREATE INDEX "notification_subscriptions_reference_enabled_idx" ON "notification_subscriptions" USING btree ("id") WHERE "notification_subscriptions"."purpose" = 'reference' AND "notification_subscriptions"."enabled";--> statement-breakpoint
+ALTER TABLE "notification_subscriptions" ADD CONSTRAINT "notification_intent_check" CHECK ("notification_subscriptions"."intent_revision" >= 1 AND "notification_subscriptions"."purpose" IN ('attention','reference')) NOT VALID;--> statement-breakpoint
+ALTER TABLE "notification_subscriptions" VALIDATE CONSTRAINT "notification_intent_check";--> statement-breakpoint
 ALTER TABLE "webhook_deliveries" ADD CONSTRAINT "webhook_deliveries_snapshot_check" CHECK (num_nonnulls("webhook_deliveries"."target_destination_revision","webhook_deliveries"."target_intent_revision","webhook_deliveries"."connection_id") = 0 OR
-      ("webhook_deliveries"."subscription_id" IS NOT NULL AND "webhook_deliveries"."connection_id" IS NOT NULL AND "webhook_deliveries"."target_destination_revision" IS NOT NULL AND "webhook_deliveries"."target_intent_revision" IS NOT NULL AND "webhook_deliveries"."target_destination_revision">=1 AND "webhook_deliveries"."target_intent_revision">=1));--> statement-breakpoint
-ALTER TABLE "webhook_subscriptions" ADD CONSTRAINT "webhook_subscriptions_revision_check" CHECK ("webhook_subscriptions"."destination_revision" >= 1);--> statement-breakpoint
+      ("webhook_deliveries"."subscription_id" IS NOT NULL AND "webhook_deliveries"."connection_id" IS NOT NULL AND "webhook_deliveries"."target_destination_revision" IS NOT NULL AND "webhook_deliveries"."target_intent_revision" IS NOT NULL AND "webhook_deliveries"."target_destination_revision">=1 AND "webhook_deliveries"."target_intent_revision">=1)) NOT VALID;--> statement-breakpoint
+ALTER TABLE "webhook_deliveries" VALIDATE CONSTRAINT "webhook_deliveries_snapshot_check";--> statement-breakpoint
+ALTER TABLE "webhook_subscriptions" ADD CONSTRAINT "webhook_subscriptions_revision_check" CHECK ("webhook_subscriptions"."destination_revision" >= 1) NOT VALID;--> statement-breakpoint
+ALTER TABLE "webhook_subscriptions" VALIDATE CONSTRAINT "webhook_subscriptions_revision_check";--> statement-breakpoint
 ALTER TABLE "webhook_subscriptions" ADD CONSTRAINT "webhook_subscriptions_purpose_check" CHECK ("webhook_subscriptions"."purpose" IS NULL OR
-      ("webhook_subscriptions"."owner_user_id" IS NOT NULL AND "webhook_subscriptions"."project_id" IS NULL AND "webhook_subscriptions"."purpose" IN ('attention','reference')));
+      ("webhook_subscriptions"."owner_user_id" IS NOT NULL AND "webhook_subscriptions"."project_id" IS NULL AND "webhook_subscriptions"."purpose" IN ('attention','reference'))) NOT VALID;--> statement-breakpoint
+ALTER TABLE "webhook_subscriptions" VALIDATE CONSTRAINT "webhook_subscriptions_purpose_check";
 --> statement-breakpoint
 -- A destination change always invalidates snapshots, including direct administrative edits.
 CREATE FUNCTION advance_webhook_destination_revision() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -113,7 +122,7 @@ BEGIN
     SELECT gen_random_uuid()::text,n.owner_user_id,n.id,w.id,n.connection_id,NEW.id,n.purpose,
       w.destination_revision,n.intent_revision,NEW.type,jsonb_build_object('eventId',NEW.id),NEW.occurred_at
     FROM notification_subscriptions n
-    JOIN users u ON u.id=n.owner_user_id AND u.account_status='active'
+    JOIN users u ON u.id=n.owner_user_id AND u.account_status='active' AND NOT u.must_change_password
     JOIN webhook_subscriptions w ON w.id=n.webhook_subscription_id AND w.owner_user_id=n.owner_user_id
     WHERE n.owner_user_id=NEW.data->>'ownerUserId' AND n.transport='webhook' AND n.purpose='attention'
       AND n.enabled AND w.enabled AND n.held_reason IS NULL AND w.purpose=n.purpose AND n.connection_id IS NOT NULL

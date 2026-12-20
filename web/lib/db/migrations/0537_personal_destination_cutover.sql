@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 -- Drain legacy senders and owner-only writers before this cutover. An already leased
 -- delivery can have an irreversible request in flight and must be reconciled first.
 LOCK TABLE notification_subscriptions,webhook_subscriptions,webhook_deliveries IN ACCESS EXCLUSIVE MODE;
@@ -63,4 +65,5 @@ CREATE UNIQUE INDEX "notification_subscriptions_push_owner_uq" ON "notification_
 ALTER TABLE "notification_subscriptions" ADD CONSTRAINT "notification_subscription_binding_check" CHECK (
       ("notification_subscriptions"."transport"='web_push' AND "notification_subscriptions"."connection_id" IS NULL AND "notification_subscriptions"."webhook_subscription_id" IS NULL AND "notification_subscriptions"."purpose"='attention')
       OR ("notification_subscriptions"."transport"='webhook' AND (("notification_subscriptions"."held_reason" IS NOT NULL AND NOT "notification_subscriptions"."enabled")
-        OR ("notification_subscriptions"."connection_id" IS NOT NULL AND "notification_subscriptions"."webhook_subscription_id" IS NOT NULL AND "notification_subscriptions"."held_reason" IS NULL))));
+        OR ("notification_subscriptions"."connection_id" IS NOT NULL AND "notification_subscriptions"."webhook_subscription_id" IS NOT NULL AND "notification_subscriptions"."held_reason" IS NULL)))) NOT VALID;--> statement-breakpoint
+ALTER TABLE "notification_subscriptions" VALIDATE CONSTRAINT "notification_subscription_binding_check";

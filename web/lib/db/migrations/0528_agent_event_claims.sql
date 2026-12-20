@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 CREATE TABLE "agent_event_claims" (
 	"id" text PRIMARY KEY DEFAULT gen_random_uuid()::text NOT NULL,
 	"project_id" text NOT NULL,
@@ -32,9 +34,12 @@ ALTER TABLE "runs" ADD COLUMN "agent_event_claim_id" text;--> statement-breakpoi
 ALTER TABLE "tasks" ADD COLUMN "agent_event_claim_id" text;--> statement-breakpoint
 ALTER TABLE "agent_event_claims" ADD CONSTRAINT "agent_event_claims_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "agent_event_quarantine" ADD CONSTRAINT "agent_event_quarantine_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "agent_trigger_attempts" ADD CONSTRAINT "agent_trigger_attempts_agent_event_claim_id_agent_event_claims_id_fk" FOREIGN KEY ("agent_event_claim_id") REFERENCES "public"."agent_event_claims"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "runs" ADD CONSTRAINT "runs_agent_event_claim_id_agent_event_claims_id_fk" FOREIGN KEY ("agent_event_claim_id") REFERENCES "public"."agent_event_claims"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "tasks" ADD CONSTRAINT "tasks_agent_event_claim_id_agent_event_claims_id_fk" FOREIGN KEY ("agent_event_claim_id") REFERENCES "public"."agent_event_claims"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "agent_trigger_attempts" ADD CONSTRAINT "agent_trigger_attempts_agent_event_claim_id_agent_event_claims_id_fk" FOREIGN KEY ("agent_event_claim_id") REFERENCES "public"."agent_event_claims"("id") ON DELETE no action ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "agent_trigger_attempts" VALIDATE CONSTRAINT "agent_trigger_attempts_agent_event_claim_id_agent_event_claims_id_fk";--> statement-breakpoint
+ALTER TABLE "runs" ADD CONSTRAINT "runs_agent_event_claim_id_agent_event_claims_id_fk" FOREIGN KEY ("agent_event_claim_id") REFERENCES "public"."agent_event_claims"("id") ON DELETE no action ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "runs" VALIDATE CONSTRAINT "runs_agent_event_claim_id_agent_event_claims_id_fk";--> statement-breakpoint
+ALTER TABLE "tasks" ADD CONSTRAINT "tasks_agent_event_claim_id_agent_event_claims_id_fk" FOREIGN KEY ("agent_event_claim_id") REFERENCES "public"."agent_event_claims"("id") ON DELETE no action ON UPDATE no action NOT VALID;--> statement-breakpoint
+ALTER TABLE "tasks" VALIDATE CONSTRAINT "tasks_agent_event_claim_id_agent_event_claims_id_fk";--> statement-breakpoint
 CREATE INDEX "agent_trigger_attempt_claim_idx" ON "agent_trigger_attempts" USING btree ("agent_event_claim_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "runs_agent_event_claim_uq" ON "runs" USING btree ("agent_event_claim_id") WHERE "runs"."agent_event_claim_id" IS NOT NULL AND "runs"."company_id" IS NULL AND "runs"."retry_of_run_id" IS NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "tasks_agent_event_claim_uq" ON "tasks" USING btree ("agent_event_claim_id") WHERE "tasks"."agent_event_claim_id" IS NOT NULL;
@@ -109,6 +114,18 @@ BEGIN
 
   UPDATE runs r SET agent_event_claim_id=c.id FROM agent_event_claims c
   WHERE r.id=c.run_id AND r.agent_event_claim_id IS NULL AND c.issuer_kind='native';
+  WITH RECURSIVE retry_chain AS (
+    SELECT r.id, r.project_id, r.agent_event_claim_id
+    FROM runs r
+    WHERE r.agent_event_claim_id IS NOT NULL AND r.company_id IS NULL
+    UNION ALL
+    SELECT child.id, child.project_id, rc.agent_event_claim_id
+    FROM runs child
+    JOIN retry_chain rc ON child.retry_of_run_id = rc.id AND child.project_id = rc.project_id
+    WHERE child.agent_event_claim_id IS NULL AND child.company_id IS NULL
+  )
+  UPDATE runs r SET agent_event_claim_id=rc.agent_event_claim_id FROM retry_chain rc
+  WHERE r.id=rc.id AND r.agent_event_claim_id IS NULL;
   UPDATE tasks t SET agent_event_claim_id=c.id FROM agent_event_claims c
   WHERE t.id=c.task_id AND t.agent_event_claim_id IS NULL AND c.issuer_kind='native';
   UPDATE agent_trigger_attempts a SET agent_event_claim_id=c.id FROM agent_event_claims c
@@ -172,6 +189,22 @@ BEGIN
     IF OLD.agent_event_claim_id IS DISTINCT FROM NEW.agent_event_claim_id
        OR OLD.trigger_event_id IS DISTINCT FROM NEW.trigger_event_id THEN
       RAISE EXCEPTION 'Immutable project event identity' USING ERRCODE='23514';
+    END IF;
+    -- Allow FK ON DELETE SET NULL on agent_id when the referenced agent row was deleted.
+    IF TG_TABLE_NAME='tasks' AND OLD.agent_id IS NOT NULL AND NEW.agent_id IS NULL
+       AND OLD.project_id IS NOT DISTINCT FROM NEW.project_id
+       AND NOT EXISTS (SELECT 1 FROM agents WHERE id=OLD.agent_id) THEN
+      RETURN NEW;
+    END IF;
+    IF TG_TABLE_NAME='runs' AND OLD.agent_id IS NOT NULL AND NEW.agent_id IS NULL
+       AND OLD.project_id IS NOT DISTINCT FROM NEW.project_id
+       AND OLD.company_id IS NOT DISTINCT FROM NEW.company_id
+       AND OLD.source_agent_id IS NOT DISTINCT FROM NEW.source_agent_id
+       AND OLD.trigger_source IS NOT DISTINCT FROM NEW.trigger_source
+       AND OLD.retry_of_run_id IS NOT DISTINCT FROM NEW.retry_of_run_id
+       AND OLD.task_id IS NOT DISTINCT FROM NEW.task_id
+       AND NOT EXISTS (SELECT 1 FROM agents WHERE id=OLD.agent_id) THEN
+      RETURN NEW;
     END IF;
   END IF;
   IF TG_TABLE_NAME <> 'tasks' THEN

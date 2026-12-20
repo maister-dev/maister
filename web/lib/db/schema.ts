@@ -1968,7 +1968,7 @@ export const agentTriggerAttempts = pgTable(
     triggerEventId: bigint("trigger_event_id", { mode: "number" }),
     agentEventClaimId: text("agent_event_claim_id").references(
       () => agentEventClaims.id,
-      { onDelete: "restrict" },
+      { onDelete: "no action" },
     ),
     provenance: text("provenance", { enum: ["claim", "legacy_latest"] })
       .notNull()
@@ -2454,7 +2454,7 @@ export const tasks = pgTable(
     triggerEventId: bigint("trigger_event_id", { mode: "number" }),
     agentEventClaimId: text("agent_event_claim_id").references(
       () => agentEventClaims.id,
-      { onDelete: "restrict" },
+      { onDelete: "no action" },
     ),
     createdByUserId: text("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
@@ -2860,7 +2860,7 @@ export const runs = pgTable(
     triggerEventId: bigint("trigger_event_id", { mode: "number" }),
     agentEventClaimId: text("agent_event_claim_id").references(
       () => agentEventClaims.id,
-      { onDelete: "restrict" },
+      { onDelete: "no action" },
     ),
     scheduledRequestSnapshot: jsonb(
       "scheduled_request_snapshot",
@@ -7923,7 +7923,9 @@ export const runScheduleAttempts = pgTable(
   "run_schedule_attempts",
   {
     id: text("id").primaryKey(),
-    projectId: text("project_id").notNull(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
     originalScheduleId: text("original_schedule_id").notNull(),
     scheduleId: text("schedule_id").references(() => runSchedules.id, {
       onDelete: "set null",
@@ -7950,6 +7952,12 @@ export const runScheduleAttempts = pgTable(
       t.createdAt,
       t.id,
     ),
+    scheduleIdx: index("run_schedule_attempt_schedule_idx")
+      .on(t.scheduleId)
+      .where(sql`${t.scheduleId} IS NOT NULL`),
+    activeIdx: index("run_schedule_attempt_active_idx")
+      .on(t.createdAt, t.id)
+      .where(sql`${t.outcome} IN ('dispatching','catchup_queued')`),
     occurrence: unique("run_schedule_attempt_occurrence_uq").on(
       t.originalScheduleId,
       t.occurrenceStamp,
@@ -12066,6 +12074,27 @@ export const externalScratchInputDrafts = pgTable(
       t.projectId,
       t.expiresAt,
     ),
+    activeQuotaIdx: index("external_scratch_input_drafts_active_quota_idx")
+      .on(t.ownerUserId, t.expiresAt)
+      .where(
+        sql`${t.consumedAt} IS NULL AND ${t.status} IN ('reserved','staged','sealed')`,
+      ),
+    expiryIdx: index("external_scratch_input_drafts_expiry_idx")
+      .on(t.expiresAt)
+      .where(
+        sql`${t.consumedAt} IS NULL AND (${t.bytes} IS NOT NULL OR ${t.status} IN ('reserved','staged','sealed'))`,
+      ),
+    pruneIdx: index("external_scratch_input_drafts_prune_idx")
+      .on(t.updatedAt)
+      .where(
+        sql`${t.bytes} IS NULL AND (${t.status} IN ('expired','failed') OR ${t.consumedAt} IS NOT NULL)`,
+      ),
+    runIdx: index("external_scratch_input_drafts_run_idx")
+      .on(t.runId)
+      .where(sql`${t.runId} IS NOT NULL`),
+    projectIdx: index("external_scratch_input_drafts_project_idx").on(
+      t.projectId,
+    ),
     shapeCheck: check(
       "external_scratch_input_drafts_shape_check",
       sql`${t.idempotencyKey} ~ '^v1:[0-9a-f]{64}$' AND ${t.requestDigest} ~ '^[0-9a-f]{64}$' AND ${t.declaredSize} BETWEEN 0 AND 26214400 AND ${t.maxBytesAllowed} BETWEEN 0 AND 26214400 AND ${t.declaredSha256} ~ '^[0-9a-f]{64}$' AND ${t.status} IN ('reserved','staged','sealed','expired','failed') AND (${t.status}<>'sealed' OR ${t.inputId} IS NOT NULL) AND (${t.bytes} IS NULL OR octet_length(${t.bytes}) <= 26214400)`,
@@ -13102,6 +13131,9 @@ export const notificationSubscriptions = pgTable(
     target: uniqueIndex("notification_personal_target_uq")
       .on(t.webhookSubscriptionId)
       .where(sql`${t.webhookSubscriptionId} IS NOT NULL`),
+    referenceEnabled: index("notification_subscriptions_reference_enabled_idx")
+      .on(t.id)
+      .where(sql`${t.purpose} = 'reference' AND ${t.enabled}`),
     intentCheck: check(
       "notification_intent_check",
       sql`${t.intentRevision} >= 1 AND ${t.purpose} IN ('attention','reference')`,
@@ -13155,11 +13187,16 @@ export const notificationDeliveryReceipts = pgTable(
   (t) => ({
     history: index("notification_receipt_history_idx").on(
       t.ownerUserId,
-      t.connectionId,
-      t.createdAt,
-      t.deliveryId,
+      t.subscriptionId,
+      t.createdAt.desc(),
+      t.deliveryId.desc(),
     ),
-    retention: index("notification_receipt_retention_idx").on(t.updatedAt),
+    queuedEvent: index("notification_receipt_queued_event_idx")
+      .on(t.eventId)
+      .where(sql`${t.state} = 'queued'`),
+    retention: index("notification_receipt_retention_idx")
+      .on(t.updatedAt)
+      .where(sql`${t.state} IN ('sent','failed','cancelled')`),
     event: uniqueIndex("notification_receipt_event_uq").on(
       t.connectionId,
       t.eventId,
@@ -13835,6 +13872,15 @@ export const librarianTaskSelections = pgTable(
     expiry: index("librarian_task_selection_expiry_idx")
       .on(t.expiresAt)
       .where(sql`${t.state} <> 'consumed'`),
+    turnIdx: index("librarian_task_selection_turn_idx").on(
+      t.turnId,
+      t.conversationId,
+      t.segmentId,
+    ),
+    ownerIdx: index("librarian_task_selection_owner_idx").on(t.ownerId),
+    taskIdx: index("librarian_task_selection_task_idx")
+      .on(t.taskId)
+      .where(sql`${t.taskId} IS NOT NULL`),
     target: check(
       "librarian_task_selection_target_check",
       sql`(

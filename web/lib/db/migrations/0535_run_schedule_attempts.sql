@@ -26,9 +26,13 @@ CREATE TABLE "run_schedule_attempts" (
 );
 --> statement-breakpoint
 ALTER TABLE "run_schedules" ADD COLUMN "revision" integer DEFAULT 1 NOT NULL;--> statement-breakpoint
+ALTER TABLE "run_schedule_attempts" ADD CONSTRAINT "run_schedule_attempts_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "run_schedule_attempts" ADD CONSTRAINT "run_schedule_attempts_schedule_id_run_schedules_id_fk" FOREIGN KEY ("schedule_id") REFERENCES "public"."run_schedules"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "run_schedule_attempt_history_idx" ON "run_schedule_attempts" USING btree ("project_id","original_schedule_id","created_at","id");--> statement-breakpoint
-ALTER TABLE "run_schedules" ADD CONSTRAINT "run_schedules_revision_check" CHECK ("run_schedules"."revision" >= 1);
+CREATE INDEX "run_schedule_attempt_schedule_idx" ON "run_schedule_attempts" USING btree ("schedule_id") WHERE "run_schedule_attempts"."schedule_id" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "run_schedule_attempt_active_idx" ON "run_schedule_attempts" USING btree ("created_at","id") WHERE "run_schedule_attempts"."outcome" IN ('dispatching','catchup_queued');--> statement-breakpoint
+ALTER TABLE "run_schedules" ADD CONSTRAINT "run_schedules_revision_check" CHECK ("run_schedules"."revision" >= 1) NOT VALID;--> statement-breakpoint
+ALTER TABLE "run_schedules" VALIDATE CONSTRAINT "run_schedules_revision_check";
 --> statement-breakpoint
 INSERT INTO run_schedule_attempts
   (id, project_id, original_schedule_id, schedule_id, schedule_revision, trigger_kind,
@@ -43,6 +47,8 @@ BEGIN
   IF ROW(NEW.name,NEW.cron_expr,NEW.timezone,NEW.runner_id,NEW.task_id,NEW.enabled,NEW.overlap_policy)
      IS DISTINCT FROM ROW(OLD.name,OLD.cron_expr,OLD.timezone,OLD.runner_id,OLD.task_id,OLD.enabled,OLD.overlap_policy) THEN
     NEW.revision := OLD.revision + 1;
+  ELSE
+    NEW.revision := OLD.revision;
   END IF;
   RETURN NEW;
 END;
