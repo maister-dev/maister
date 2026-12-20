@@ -149,7 +149,7 @@ async function send(
     runId,
     write,
     nativeKind: "scratch_message",
-    send: async (_viaOperationId, reserveMessage) => {
+    send: async (_viaOperationId, reserveMessage, getOperationId) => {
       const uploadedFiles =
         inputIds.length > 0
           ? await loadSealedScratchInputDrafts(db, {
@@ -174,7 +174,7 @@ async function send(
               projectId: context.projectId,
               runId,
               inputIds,
-              operationId: nativeRequestId,
+              operationId: getOperationId() ?? nativeRequestId,
             });
           }
         },
@@ -381,6 +381,7 @@ async function stream(reader: Reader, request: Request) {
     headers: {
       "Content-Type": "text/event-stream",
       "Cache-Control": "private, no-store",
+      Vary: "Authorization",
       "X-Accel-Buffering": "no",
     },
   });

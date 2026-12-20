@@ -68,6 +68,7 @@ export const recoverBodySchema = z
   .strict();
 
 type RecoverBody = z.infer<typeof recoverBodySchema>;
+// FIXME(any): route tests use a minimal drizzle-like fake DB.
 type Db = {
   select: any;
   update: any;
@@ -103,6 +104,7 @@ export async function recoverScratchRun({
   body: providedBody,
   parseBody,
   onAdmission,
+  backgroundPrompt,
 }: {
   runId: string;
   userId: string;
@@ -110,6 +112,8 @@ export async function recoverScratchRun({
   body?: RecoverBody;
   parseBody?: () => Promise<RecoverBody>;
   onAdmission?: (tx: ExecutionDb) => Promise<void>;
+  /** Return 202 as soon as the session is respawned and prompt delivery is scheduled. */
+  backgroundPrompt?: boolean;
 }) {
   const user = { id: userId };
 
@@ -313,6 +317,7 @@ export async function recoverScratchRun({
         reason: "scratch_recover",
         host: placementHost,
       });
+
       if (rows.workspaceOwnershipKind === "host_owned")
         await verifyCurrentScratchSetup(tx, runId, assignment.id);
       const capacityWaitReason = await reserveRunHostCapacity(tx, runId);
@@ -403,106 +408,119 @@ export async function recoverScratchRun({
       );
     }
 
-    try {
-      const promptResult = completed
-        ? await dispatchOwnedScratchCreatePrompt(
-            db as unknown as ExecutionDb,
-            execution,
-            createOwner,
-            session.sessionId,
-            completed,
-          )
-        : null;
-
-      const dialogStatus = await readScratchDialogStatus(db as never, runId);
-
-      return outcome(
-        {
-          runId,
-          action,
-          dialogStatus,
-          stopReason: promptResult?.stopReason,
-        },
-        { status: 202 },
-      );
-    } catch (err) {
-      // A fenced, superseded or owner-retained turn belongs to another owner —
-      // its run state is not ours to crash (E-EH-11).
-      if (isYieldedScratchTurn(err)) {
-        log.warn(
-          {
-            runId,
-            assignmentId: claimed.id,
-            reason: isMaisterError(err) ? err.details?.reason : undefined,
-          },
-          "driver-yielded",
-        );
-        // The recovery prompt was issued and its owner applies the outcome:
-        // the recovery is under way, not refused. A fenced or superseded
-        // turn is another generation's, and stays a refusal.
-        if (err instanceof ScratchPromptContinuationPending)
-          return outcome(
+    const runPromptDispatch = async () => {
+      try {
+        return completed
+          ? await dispatchOwnedScratchCreatePrompt(
+              db as unknown as ExecutionDb,
+              execution,
+              createOwner,
+              session.sessionId,
+              completed,
+            )
+          : null;
+      } catch (err) {
+        if (isYieldedScratchTurn(err)) {
+          log.warn(
             {
               runId,
-              action,
-              dialogStatus: await readScratchDialogStatus(db as never, runId),
+              assignmentId: claimed.id,
+              reason: isMaisterError(err) ? err.details?.reason : undefined,
             },
-            { status: 202 },
+            "driver-yielded",
           );
-        throw err;
-      }
-      // The recovered session is live and nothing was admitted: keep the run
-      // rather than crashing a recovery that worked. The Recover text goes
-      // back to the queue, so the answer is the accepted state, not an error
-      // that would invite a second copy of it.
-      if (err instanceof PromptIncarnationPending) {
-        noteScratchAdmissionYield(runId, err);
-        const { requeued } = await markScratchPromptRetryable({
+          if (err instanceof ScratchPromptContinuationPending) return null;
+          throw err;
+        }
+        if (err instanceof PromptIncarnationPending) {
+          noteScratchAdmissionYield(runId, err);
+          const { requeued } = await markScratchPromptRetryable({
+            db,
+            runId,
+            err,
+            messageId: persisted.messageId,
+          }).catch((markErr) => {
+            log.error(
+              {
+                runId,
+                errorType:
+                  markErr instanceof Error ? markErr.name : typeof markErr,
+              },
+              "failed to mark scratch recovery prompt retryable",
+            );
+
+            return { requeued: false };
+          });
+
+          if (requeued) return { requeued: true as const };
+          throw err;
+        }
+        await markScratchCrashed({
           db,
           runId,
           err,
-          messageId: persisted.messageId,
-        }).catch((markErr) => {
+        }).catch((markErr) =>
           log.error(
             {
               runId,
               errorType:
                 markErr instanceof Error ? markErr.name : typeof markErr,
             },
-            "failed to mark scratch recovery prompt retryable",
-          );
-
-          return { requeued: false };
-        });
-
-        if (requeued)
-          return outcome(
-            {
-              runId,
-              action,
-              dialogStatus: "WaitingForUser",
-              delivery: "queued",
-            },
-            { status: 202 },
-          );
+            "failed to mark scratch recovery prompt failure",
+          ),
+        );
         throw err;
       }
-      await markScratchCrashed({
-        db,
-        runId,
-        err,
-      }).catch((markErr) =>
-        log.error(
+    };
+
+    if (backgroundPrompt) {
+      void runPromptDispatch().catch((err) => {
+        log.warn(
           {
             runId,
-            errorType:
-              markErr instanceof Error ? markErr.name : typeof markErr,
+            assignmentId: claimed.id,
+            errorType: err instanceof Error ? err.name : typeof err,
           },
-          "failed to mark scratch recovery prompt failure",
-        ),
+          "background scratch recovery prompt dispatch ended with error",
+        );
+      });
+
+      return outcome(
+        {
+          runId,
+          action,
+          dialogStatus: "Running",
+          delivery: "prompted",
+        },
+        { status: 202 },
       );
-      throw err;
     }
+
+    const promptResult = await runPromptDispatch();
+
+    if (promptResult && "requeued" in promptResult) {
+      return outcome(
+        {
+          runId,
+          action,
+          dialogStatus: "WaitingForUser",
+          delivery: "queued",
+        },
+        { status: 202 },
+      );
+    }
+
+    const dialogStatus = await readScratchDialogStatus(db as never, runId);
+
+    return outcome(
+      {
+        runId,
+        action,
+        dialogStatus,
+        stopReason: promptResult?.stopReason,
+      },
+      { status: 202 },
+    );
   } catch (err) {
     if (
       err instanceof SessionCreatePending ||

@@ -1,7 +1,6 @@
 import "server-only";
 
 import type { ScratchAdmission } from "./service";
-import { requireLocalProjectPath } from "@/lib/project-source";
 import type { ScratchBranchRequest } from "./branch-request";
 
 import { and, eq, isNull } from "drizzle-orm";
@@ -16,6 +15,7 @@ import {
   unavailableScratchRun,
 } from "./visibility";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
 import { getDb } from "@/lib/db/client";
 import {
   projects,
@@ -156,7 +156,10 @@ export async function launchScratchBranch(
     {
       ...input,
       sourceWorktreePath: source.worktreePath,
-      repoPath: requireLocalProjectPath(source.repoPath, "scratch-runs/branch-launch"),
+      repoPath: requireLocalProjectPath(
+        source.repoPath,
+        "scratch-runs/branch-launch",
+      ),
     },
   );
   const result = await launchCheckpointBranchUntilReady({

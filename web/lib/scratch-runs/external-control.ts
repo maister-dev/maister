@@ -6,6 +6,7 @@ import type {
   ExternalReceipt,
 } from "@/lib/tokens/external-operation";
 
+import { eq } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -22,6 +23,7 @@ import { interruptScratchRun, stopScratchWorkbench } from "./service";
 import { lockScratchRunRows } from "./turn-completion";
 
 import { getDb } from "@/lib/db/client";
+import { executionAssignments, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { handleExt } from "@/lib/tokens/ext-handler";
@@ -107,8 +109,9 @@ async function execute(
     return view;
   };
 
-  const launches = action === "branch" || action === "recover";
+  const isBranch = action === "branch";
   let admission: ExternalReceipt | undefined;
+  let priorAttemptId: string | undefined;
   const onAdmission = async (tx: Db, nativeId = runId) => {
     const claim = await claimExternalOperation(tx, actor, write);
 
@@ -117,11 +120,13 @@ async function execute(
     await lockScratchRunRows(tx, runId);
     const view = await validate(tx);
 
+    priorAttemptId = view.attemptId ?? undefined;
+
     admission = await bindExternalOperation(tx, claim, {
       nativeId,
       nativeKind: "scratch_run",
-      status: launches ? "accepted" : "unknown",
-      controlAttempt: launches ? undefined : view.attemptId,
+      status: isBranch ? "accepted" : "unknown",
+      controlAttempt: isBranch ? undefined : view.attemptId,
       httpStatus: 202,
     });
     await respond(tx, admission);
@@ -163,7 +168,16 @@ async function execute(
         authMode: "user",
         body: { prompt: input.prompt },
         onAdmission,
+        backgroundPrompt: true,
       });
+      if (admission) {
+        await db.transaction(async (tx) => {
+          await settleScratchControl(tx, admission!.operationId, runId, true, {
+            status: "accepted",
+            httpStatus: 202,
+          });
+        });
+      }
     } else if (action === "discard") {
       await discardScratchRun({
         runId,
@@ -184,6 +198,46 @@ async function execute(
       await interruptScratchRun(runId, { userId }, { onAdmission, onIssued });
     }
   } catch (error) {
+    if (action === "recover" && admission) {
+      const rolledBack = await db.transaction(async (tx) => {
+        await lockScratchRunRows(tx, runId);
+        const [runRow] = await tx
+          .select({
+            status: runs.status,
+            assignmentId: runs.executionAssignmentId,
+          })
+          .from(runs)
+          .where(eq(runs.id, runId))
+          .limit(1);
+        const [assignmentRow] = runRow?.assignmentId
+          ? await tx
+              .select({
+                state: executionAssignments.state,
+                releasedReason: executionAssignments.releasedReason,
+              })
+              .from(executionAssignments)
+              .where(eq(executionAssignments.id, runRow.assignmentId))
+              .limit(1)
+          : [];
+
+        if (
+          runRow?.status === "Crashed" &&
+          (!priorAttemptId ||
+            !runRow.assignmentId ||
+            runRow.assignmentId === priorAttemptId ||
+            (assignmentRow?.state === "released" &&
+              assignmentRow.releasedReason === "scratch_recover_rollback"))
+        ) {
+          await settleScratchControl(tx, admission!.operationId, runId, false);
+
+          return true;
+        }
+
+        return false;
+      });
+
+      if (rolledBack) throw error;
+    }
     const recovered = await replay();
 
     if (!recovered) throw error;

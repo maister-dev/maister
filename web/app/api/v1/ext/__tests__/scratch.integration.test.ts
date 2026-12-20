@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -342,9 +342,7 @@ it("IT-EXPW-01 launches with a personal token alone and recovers the allocated R
     { visibility: "project" },
     { inputIds: ["invalid"] },
   ]) {
-    expect([400, 409, 422]).toContain(
-      (await start(token, key, "Ask once", extra)).status,
-    );
+    expect((await start(token, key, "Ask once", extra)).status).toBe(422);
   }
   const first = await start(token, key);
 
@@ -448,7 +446,7 @@ it("IT-EXPW-01 launches with a personal token alone and recovers the allocated R
     .set({ archivedAt: new Date() })
     .where(eq(schema.projects.id, projectId));
   try {
-    expect([403, 404, 409]).toContain((await start(token, key)).status);
+    expect((await start(token, key)).status).toBe(404);
   } finally {
     await db
       .update(schema.projects)
@@ -897,10 +895,22 @@ it("IT-EXPW-03 protects stop in the service, refuses stale attempts, and branche
 
   expect(remove.status, await remove.clone().text()).toBe(200);
   expect((await read()).status).toBe("Abandoned");
-  const {GET:operation}=await import("@/app/api/v1/ext/operations/[operationId]/route");
-  const lookup=()=>operation(new NextRequest("http://localhost/api/v1/ext/operations/"+receipt.operationId,{headers:{authorization:"Bearer "+token}}),{params:Promise.resolve({operationId:receipt.operationId})});
+  const { GET: operation } =
+    await import("@/app/api/v1/ext/operations/[operationId]/route");
+  const lookup = () =>
+    operation(
+      new NextRequest(
+        "http://localhost/api/v1/ext/operations/" + receipt.operationId,
+        { headers: { authorization: "Bearer " + token } },
+      ),
+      { params: Promise.resolve({ operationId: receipt.operationId }) },
+    );
+
   expect((await lookup()).status).toBe(200);
-  await db.update(schema.scratchRuns).set({personalMemoryProtectedAt:new Date()}).where(eq(schema.scratchRuns.runId,runId));
+  await db
+    .update(schema.scratchRuns)
+    .set({ personalMemoryProtectedAt: new Date() })
+    .where(eq(schema.scratchRuns.runId, runId));
   expect((await lookup()).status).toBe(404);
 }, 120000);
 
@@ -931,15 +941,21 @@ it("IT-EXPW-03 fences live interrupt and racing recovery versus discard at the f
   const live = await create("cancel active");
   const read = async (runId: string) =>
     (await get(request(token, "/" + runId), context(runId))).json();
-  // Wait for both projections that contribute to the reviewed revision.
-  await expect.poll(async () => {
-    const result = await testDatabase.pool.query(
-      "SELECT 1 FROM run_messages m JOIN execution_commands c ON c.run_id=m.run_id WHERE m.run_id=$1 AND m.role='assistant' AND m.content LIKE $2 AND c.kind='session.prompt' AND c.state='accepted'",
-      [live, "%" + PRE_HOLD + "%"],
-    );
 
-    return result.rowCount;
-  }, { timeout: 30000 }).toBe(1);
+  // Wait for both projections that contribute to the reviewed revision.
+  await expect
+    .poll(
+      async () => {
+        const result = await testDatabase.pool.query(
+          "SELECT 1 FROM run_messages m JOIN execution_commands c ON c.run_id=m.run_id WHERE m.run_id=$1 AND m.role='assistant' AND m.content LIKE $2 AND c.kind='session.prompt' AND c.state='accepted'",
+          [live, "%" + PRE_HOLD + "%"],
+        );
+
+        return result.rowCount;
+      },
+      { timeout: 30000 },
+    )
+    .toBe(1);
   const running = await read(live);
   const cancelKey = randomUUID();
   const cancel = () =>
@@ -1040,6 +1056,7 @@ it("IT-EXPW-03 fences live interrupt and racing recovery versus discard at the f
     JSON.stringify(await Promise.all(results.map((r) => r.text()))),
   ).toEqual([expect.any(Number), 409]);
   expect([200, 202]).toContain(statuses[0]);
+  if (statuses[0] === 202) await awaitDialog(runId, "WaitingForUser");
   const state = await read(runId);
 
   expect(state.status).toBe(
@@ -1253,11 +1270,15 @@ it("IT-EXPW-04 reserves, verifies HTTP bytes, launches and sends files with lost
     ).status,
   ).toBe(404);
   expect(
-    (await putContent(putReq(secondPat, draft1.uploadId, launchBytes), uploadCtx(draft1.uploadId)))
-      .status,
+    (
+      await putContent(
+        putReq(secondPat, draft1.uploadId, launchBytes),
+        uploadCtx(draft1.uploadId),
+      )
+    ).status,
   ).toBe(404);
 
-  // Wrong content-type -> 415, wrong digest -> 422, wrong size -> 422
+  // Wrong content-type -> 415, wrong digest -> 400 CONFIG, wrong size -> 400 CONFIG
   expect(
     (
       await putContent(
@@ -1266,26 +1287,30 @@ it("IT-EXPW-04 reserves, verifies HTTP bytes, launches and sends files with lost
       )
     ).status,
   ).toBe(415);
-  expect(
-    (
-      await putContent(
-        putReq(
-          fullToken,
-          draft1.uploadId,
-          Buffer.alloc(launchBytes.byteLength, 0x42),
-        ),
-        uploadCtx(draft1.uploadId),
-      )
-    ).status,
-  ).toBe(422);
-  expect(
-    (
-      await putContent(
-        putReq(fullToken, draft1.uploadId, Buffer.from("short")),
-        uploadCtx(draft1.uploadId),
-      )
-    ).status,
-  ).toBe(422);
+  const badDigestRes = await putContent(
+    putReq(
+      fullToken,
+      draft1.uploadId,
+      Buffer.alloc(launchBytes.byteLength, 0x42),
+    ),
+    uploadCtx(draft1.uploadId),
+  );
+
+  expect(badDigestRes.status).toBe(400);
+  expect(await badDigestRes.json()).toMatchObject({
+    code: "CONFIG",
+    details: { reason: "upload_digest_mismatch" },
+  });
+  const badSizeRes = await putContent(
+    putReq(fullToken, draft1.uploadId, Buffer.from("short")),
+    uploadCtx(draft1.uploadId),
+  );
+
+  expect(badSizeRes.status).toBe(400);
+  expect(await badSizeRes.json()).toMatchObject({
+    code: "CONFIG",
+    details: { reason: "upload_size_mismatch" },
+  });
 
   // 3. Seal launch draft with exact bytes over HTTP PUT, verify status and idempotent PUT
   const putOk = await putContent(
@@ -1337,9 +1362,14 @@ it("IT-EXPW-04 reserves, verifies HTTP bytes, launches and sends files with lost
 
   // 4. Launch private Scratch Run with sealed1.inputId
   const launchKeyOp = randomUUID();
-  const started = await start(fullToken, launchKeyOp, "Inspect attached launch file", {
-    inputIds: [sealed1.inputId],
-  });
+  const started = await start(
+    fullToken,
+    launchKeyOp,
+    "Inspect attached launch file",
+    {
+      inputIds: [sealed1.inputId],
+    },
+  );
 
   expect(started.status, await started.clone().text()).toBe(202);
   const launchReceipt = (await started.json()) as {
@@ -1455,7 +1485,9 @@ it("IT-EXPW-04 reserves, verifies HTTP bytes, launches and sends files with lost
   );
   const { turnId } = (await viewRes.json()) as { turnId: string };
 
-  // Inject lost file transfer ACK on Supervisor runtime-object content PUT
+  // Inject deterministic lost file transfer ACK on Supervisor runtime-object content PUT:
+  // Supervisor commits the upload and writes its durable command receipt, the proxy drops
+  // the HTTP PUT response, and deliverRetained recovers via GET /commands/:id/receipt.
   const droppedUpload = proxy.arm(
     {
       caseId: "IT-EXPW-04-lost-upload-ack",
@@ -1472,8 +1504,8 @@ it("IT-EXPW-04 reserves, verifies HTTP bytes, launches and sends files with lost
     inputIds: [followSealed.inputId],
   };
 
-  let sentMsgId: string | undefined;
   let firstSend: Response;
+
   try {
     firstSend = await send(
       request(msgOnlyToken, "/" + runId + "/messages", sendBody, followMsgKey),
@@ -1483,19 +1515,15 @@ it("IT-EXPW-04 reserves, verifies HTTP bytes, launches and sends files with lost
     droppedUpload.release();
   }
   expect(droppedUpload.observations.length).toBeGreaterThanOrEqual(1);
-  if (firstSend.status === 202) {
-    sentMsgId = (await firstSend.json()).nativeId;
-  } else {
-    // Lost transfer ack failed before commit; draft remained sealed and retry succeeds
-    expect([409, 502, 503]).toContain(firstSend.status);
-    const retrySend = await send(
-      request(msgOnlyToken, "/" + runId + "/messages", sendBody, followMsgKey),
-      context(runId),
-    );
+  expect(firstSend.status, await firstSend.clone().text()).toBe(503);
+  const retrySend = await send(
+    request(msgOnlyToken, "/" + runId + "/messages", sendBody, followMsgKey),
+    context(runId),
+  );
 
-    expect(retrySend.status, await retrySend.clone().text()).toBe(202);
-    sentMsgId = (await retrySend.json()).nativeId;
-  }
+  expect(retrySend.status, await retrySend.clone().text()).toBe(202);
+  const sentMsgId = ((await retrySend.json()) as { nativeId: string }).nativeId;
+
   await releasePrompt(runId, 2);
   await awaitDialog(runId, "WaitingForUser");
 
@@ -1564,12 +1592,9 @@ it("IT-EXPW-04 reserves, verifies HTTP bytes, launches and sends files with lost
       )
     ).status,
   ).toBe(409);
-  const expLaunch = await start(
-    fullToken,
-    randomUUID(),
-    "Try expired input",
-    { inputIds: [expSealed.inputId] },
-  );
+  const expLaunch = await start(fullToken, randomUUID(), "Try expired input", {
+    inputIds: [expSealed.inputId],
+  });
 
   expect(expLaunch.status).toBe(409);
   expect(await expLaunch.json()).toMatchObject({
@@ -1646,7 +1671,7 @@ it("IT-EXPW-04 reserves, verifies HTTP bytes, launches and sends files with lost
       descriptor: {
         version: 1,
         runners: [],
-      } as unknown as typeof schema.executionHostObservations.$inferInsert["descriptor"],
+      } as unknown as (typeof schema.executionHostObservations.$inferInsert)["descriptor"],
     });
     await tx.insert(schema.executionHostCredentials).values({
       id: randomUUID(),
@@ -1735,9 +1760,10 @@ it("IT-EXPW-04 reserves, verifies HTTP bytes, launches and sends files with lost
     outboundCtx,
   );
 
-  expect(withinSingleWindow.status, await withinSingleWindow.clone().text()).toBe(
-    200,
-  );
+  expect(
+    withinSingleWindow.status,
+    await withinSingleWindow.clone().text(),
+  ).toBe(200);
 
   // Strip runtime-object operations -> unsupported placement refused explicitly (503)
   await db.transaction(async (tx) => {
@@ -1936,8 +1962,10 @@ it("QL-EDGE-EXPW-04 proves replacement-host rebind delivers verified bytes once 
       await import("@/lib/scratch-runs/messages");
     const { persistScratchTurnInputCaptureInTx } =
       await import("@/lib/scratch-runs/launch-commit");
-    const { publishScratchTurnInputCaptureById } =
-      await import("@/lib/scratch-runs/input-publication");
+    const {
+      abandonScratchTurnInputCapture,
+      publishScratchTurnInputCaptureById,
+    } = await import("@/lib/scratch-runs/input-publication");
     const { normalizeScratchTurnInputs } =
       await import("@/lib/scratch-runs/canonical-input");
 
@@ -1995,7 +2023,8 @@ it("QL-EDGE-EXPW-04 proves replacement-host rebind delivers verified bytes once 
       throw new Error("Expected staged captureId");
     }
 
-    // Superseded Host A (epoch 1) CANNOT publish once Replacement Host B (epoch 2) is active!
+    // Superseded Host A (epoch 1) CANNOT publish once Replacement Host B (epoch 2) is active,
+    // and Replacement Host B also fences the stale Host A capture rather than reusing it silently.
     const supersededAttempt = await publishScratchTurnInputCaptureById(
       db as unknown as Db,
       captureIdForHostA,
@@ -2003,19 +2032,58 @@ it("QL-EDGE-EXPW-04 proves replacement-host rebind delivers verified bytes once 
     );
 
     expect(supersededAttempt.outcome).toBe("skipped");
+    const staleCrossHostAttempt = await publishScratchTurnInputCaptureById(
+      db as unknown as Db,
+      captureIdForHostA,
+      { client: replacementClient, executionHosts: hosts },
+    );
 
-    // Re-target staged capture to active Replacement Host B (epoch 2) and publish once
-    await db
-      .update(schema.scratchTurnInputCaptures)
-      .set({
+    expect(staleCrossHostAttempt.outcome).toBe("skipped");
+
+    // Cleanly abandon the superseded Host A capture through the production lifecycle helper,
+    // then admit and publish the turn on active Replacement Host B (epoch 2) without raw SQL.
+    await abandonScratchTurnInputCapture(
+      db as unknown as Db,
+      captureIdForHostA,
+      "abandoned",
+      "superseded_host",
+      { client: supersededClient },
+    );
+
+    const replacementTurnMsgId = randomUUID();
+    const persistedForHostB = await db.transaction(async (tx) => {
+      await appendScratchMessage(tx as unknown as Db, {
+        id: replacementTurnMsgId,
+        runId,
+        role: "user",
+        senderUserId: USER_ID,
+        content: "Queued on replacement host B",
+        delivery: "queued",
+      });
+
+      return persistScratchTurnInputCaptureInTx(tx as unknown as Db, {
+        runId,
+        messageId: replacementTurnMsgId,
+        turnScopeKey: `message:${replacementTurnMsgId}`,
+        actorUserId: USER_ID,
         executionAssignmentId: replacementAssignment.id,
         assignmentEpoch: replacementAssignment.epoch,
-      })
-      .where(eq(schema.scratchTurnInputCaptures.id, captureIdForHostA));
+        workspaceId: wsRow.id,
+        requestId: randomUUID(),
+        requestDigest: replacementSha,
+        items: replacementItems,
+        now: new Date(),
+      });
+    });
+    const captureIdForHostB = persistedForHostB.captureId;
+
+    if (!captureIdForHostB) {
+      throw new Error("Expected staged captureId for replacement host B");
+    }
 
     const pubB = await publishScratchTurnInputCaptureById(
       db as unknown as Db,
-      captureIdForHostA,
+      captureIdForHostB,
       { client: replacementClient, executionHosts: hosts },
     );
 
@@ -2081,7 +2149,7 @@ it("QL-EDGE-EXPW-04 proves replacement-host rebind delivers verified bytes once 
     const rebound = await rebindScratchTurnUploadsForEpoch({
       db: db as unknown as Db,
       runId,
-      messageId: replacementMsgId,
+      messageId: replacementTurnMsgId,
       client: clientB3,
       executionHosts: hosts,
     });
@@ -2107,7 +2175,7 @@ it("QL-EDGE-EXPW-04 proves replacement-host rebind delivers verified bytes once 
     const reboundAgain = await rebindScratchTurnUploadsForEpoch({
       db: db as unknown as Db,
       runId,
-      messageId: replacementMsgId,
+      messageId: replacementTurnMsgId,
       client: clientB3,
       executionHosts: hosts,
     });
@@ -2120,7 +2188,7 @@ it("QL-EDGE-EXPW-04 proves replacement-host rebind delivers verified bytes once 
       rebindScratchTurnUploadsForEpoch({
         db: db as unknown as Db,
         runId,
-        messageId: replacementMsgId,
+        messageId: replacementTurnMsgId,
         client: replacementClient,
         executionHosts: hosts,
       }),
@@ -2138,4 +2206,771 @@ it("QL-EDGE-EXPW-04 proves replacement-host rebind delivers verified bytes once 
     }
     await replacementSupervisor.kill();
   }
+}, 120000);
+
+it("persists expired draft cleanup, sweeps overdue bytea in bounded batches, and enforces quotas, caps, peer isolation, placement and aborted PUT audits", async () => {
+  const { POST: reserve } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/route");
+  const { PUT: putContent } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/[uploadId]/content/route");
+  const { sweepExpiredScratchInputDrafts } =
+    await import("@/lib/scratch-runs/external-input-sweep");
+
+  const token = (
+    await issueUserAccessToken(
+      {
+        ownerUserId: USER_ID,
+        name: randomUUID(),
+        scopes: ["scratch:read", "scratch:start", "scratch:message"],
+      },
+      db,
+    )
+  ).secret;
+  const peerToken = (
+    await issueUserAccessToken(
+      {
+        ownerUserId: "peer",
+        name: randomUUID(),
+        scopes: ["scratch:read", "scratch:start", "scratch:message"],
+      },
+      db,
+    )
+  ).secret;
+  const uploadCtx = (uploadId: string) => ({
+    params: Promise.resolve({ slug: slugOf(), uploadId }),
+  });
+  const putReq = (
+    secret: string,
+    uploadId: string,
+    bytes: Uint8Array | Buffer,
+  ) =>
+    new NextRequest(
+      "http://localhost/api/v1/ext/projects/" +
+        slugOf() +
+        "/scratch-runs/inputs/" +
+        encodeURIComponent(uploadId) +
+        "/content",
+      {
+        method: "PUT",
+        headers: {
+          authorization: "Bearer " + secret,
+          "Content-Type": "application/octet-stream",
+        },
+        body: Buffer.from(bytes),
+      },
+    );
+
+  // 1. Expired draft PUT /content returns 409 upload_expired AND persists status='expired', bytes=NULL
+  const expPayload = Buffer.from("expire-on-put-" + randomUUID(), "utf8");
+  const expSha = createHash("sha256").update(expPayload).digest("hex");
+  const expDraft = (await (
+    await reserve(
+      request(token, "/inputs", {
+        name: "exp-put.txt",
+        size: expPayload.byteLength,
+        sha256: expSha,
+        mediaType: "text/plain",
+      }),
+      context(),
+    )
+  ).json()) as { uploadId: string };
+
+  await putContent(
+    putReq(token, expDraft.uploadId, expPayload),
+    uploadCtx(expDraft.uploadId),
+  );
+  await testDatabase.pool.query(
+    "UPDATE external_scratch_input_drafts SET expires_at = now() - interval '1 minute' WHERE id = $1",
+    [expDraft.uploadId],
+  );
+  const expiredPut = await putContent(
+    putReq(token, expDraft.uploadId, expPayload),
+    uploadCtx(expDraft.uploadId),
+  );
+
+  expect(expiredPut.status).toBe(409);
+  expect(await expiredPut.json()).toMatchObject({
+    details: { reason: "upload_expired" },
+  });
+  const [expiredRow] = await db
+    .select({
+      status: schema.externalScratchInputDrafts.status,
+      bytes: schema.externalScratchInputDrafts.bytes,
+    })
+    .from(schema.externalScratchInputDrafts)
+    .where(eq(schema.externalScratchInputDrafts.id, expDraft.uploadId));
+
+  expect(expiredRow).toEqual({ status: "expired", bytes: null });
+
+  // 2. Bounded sweepExpiredScratchInputDrafts reclaims overdue sealed bytea drafts
+  const sweepIds: string[] = [];
+
+  for (let i = 0; i < 2; i++) {
+    const buf = Buffer.from(`sweep-me-${i}-${randomUUID()}`, "utf8");
+    const sha = createHash("sha256").update(buf).digest("hex");
+    const d = (await (
+      await reserve(
+        request(token, "/inputs", {
+          name: `sweep-${i}.txt`,
+          size: buf.byteLength,
+          sha256: sha,
+          mediaType: "text/plain",
+        }),
+        context(),
+      )
+    ).json()) as { uploadId: string };
+
+    await putContent(putReq(token, d.uploadId, buf), uploadCtx(d.uploadId));
+    sweepIds.push(d.uploadId);
+  }
+  await testDatabase.pool.query(
+    "UPDATE external_scratch_input_drafts SET expires_at = now() - interval '2 minutes' WHERE id = ANY($1::text[])",
+    [sweepIds],
+  );
+  const batch1 = await sweepExpiredScratchInputDrafts(db as unknown as Db, {
+    batchSize: 1,
+  });
+
+  expect(batch1.expired).toBe(1);
+  const batch2 = await sweepExpiredScratchInputDrafts(db as unknown as Db, {
+    batchSize: 10,
+  });
+
+  expect(batch2.expired).toBeGreaterThanOrEqual(1);
+  const sweptRows = await testDatabase.pool.query(
+    "SELECT status, bytes IS NULL AS cleared FROM external_scratch_input_drafts WHERE id = ANY($1::text[])",
+    [sweepIds],
+  );
+
+  expect(sweptRows.rows).toEqual([
+    { status: "expired", cleared: true },
+    { status: "expired", cleared: true },
+  ]);
+
+  // 2b. Prune arm deletes finalized rows older than retentionHours once bytes IS NULL
+  await testDatabase.pool.query(
+    "UPDATE external_scratch_input_drafts SET updated_at = now() - interval '48 hours' WHERE id = ANY($1::text[])",
+    [sweepIds],
+  );
+  const prunedBatch = await sweepExpiredScratchInputDrafts(db as unknown as Db, {
+    batchSize: 10,
+    retentionHours: 24,
+  });
+
+  expect(prunedBatch.pruned).toBeGreaterThanOrEqual(2);
+  expect(
+    (
+      await testDatabase.pool.query(
+        "SELECT id FROM external_scratch_input_drafts WHERE id = ANY($1::text[])",
+        [sweepIds],
+      )
+    ).rowCount,
+  ).toBe(0);
+
+  // 3. Unsealed draft consumption -> 409 upload_not_sealed
+  const unsealedBuf = Buffer.from("never-uploaded", "utf8");
+  const unsealedDraft = (await (
+    await reserve(
+      request(token, "/inputs", {
+        name: "unsealed.txt",
+        size: unsealedBuf.byteLength,
+        sha256: createHash("sha256").update(unsealedBuf).digest("hex"),
+        mediaType: "text/plain",
+      }),
+      context(),
+    )
+  ).json()) as { uploadId: string };
+  const syntheticInputId = "in_unsealed_" + randomUUID().replaceAll("-", "");
+
+  await testDatabase.pool.query(
+    "UPDATE external_scratch_input_drafts SET input_id = $1 WHERE id = $2",
+    [syntheticInputId, unsealedDraft.uploadId],
+  );
+  const unsealedLaunch = await start(token, randomUUID(), "try unsealed", {
+    inputIds: [syntheticInputId],
+  });
+
+  expect(unsealedLaunch.status, await unsealedLaunch.clone().text()).toBe(409);
+  expect(await unsealedLaunch.json()).toMatchObject({
+    details: { reason: "upload_not_sealed" },
+  });
+
+  // 4. >10 files cap (413) and >100 MiB total turn cap (413)
+  const elevenIds = Array.from(
+    { length: 11 },
+    (_, i) => `in_many_${i}_${randomUUID().slice(0, 8)}`,
+  );
+  const tooManyFiles = await start(token, randomUUID(), "eleven files", {
+    inputIds: elevenIds,
+  });
+
+  expect(tooManyFiles.status, await tooManyFiles.clone().text()).toBe(413);
+  expect(await tooManyFiles.json()).toMatchObject({
+    details: { reason: "file_limit_exceeded" },
+  });
+
+  const bigChunk = Buffer.alloc(21 * 1024 * 1024, 0x61);
+  const bigSha = createHash("sha256").update(bigChunk).digest("hex");
+  const bigInputIds: string[] = [];
+
+  for (let i = 0; i < 5; i++) {
+    const r = await reserve(
+      request(token, "/inputs", {
+        name: `big-${i}.bin`,
+        size: bigChunk.byteLength,
+        sha256: bigSha,
+        mediaType: "application/octet-stream",
+      }),
+      context(),
+    );
+
+    expect(r.status, await r.clone().text()).toBe(200);
+    const { uploadId } = (await r.json()) as { uploadId: string };
+    const p = await putContent(
+      putReq(token, uploadId, bigChunk),
+      uploadCtx(uploadId),
+    );
+
+    expect(p.status, await p.clone().text()).toBe(200);
+    bigInputIds.push(((await p.json()) as { inputId: string }).inputId);
+  }
+  const overTotalCap = await start(token, randomUUID(), "over 100 MiB", {
+    inputIds: bigInputIds,
+  });
+
+  expect(overTotalCap.status, await overTotalCap.clone().text()).toBe(413);
+  expect(await overTotalCap.json()).toMatchObject({
+    details: { reason: "file_limit_exceeded" },
+  });
+  // Expire those 5 big drafts so they do not occupy quota below
+  await testDatabase.pool.query(
+    "UPDATE external_scratch_input_drafts SET status = 'expired', bytes = NULL, expires_at = now() - interval '1 minute' WHERE input_id = ANY($1::text[])",
+    [bigInputIds],
+  );
+
+  // 5. Non-author peer cannot reserve a draft targeting USER_ID's runId (404)
+  const ownedStart = await start(token, randomUUID(), "peer isolation target");
+
+  expect(ownedStart.status).toBe(202);
+  const { nativeId: ownedRunId } = (await ownedStart.json()) as {
+    nativeId: string;
+  };
+
+  await releasePrompt(ownedRunId, 1);
+  await awaitDialog(ownedRunId, "WaitingForUser");
+  const peerReserve = await reserve(
+    request(peerToken, "/inputs", {
+      name: "peer-probe.txt",
+      size: 5,
+      sha256: createHash("sha256").update("hello").digest("hex"),
+      mediaType: "text/plain",
+      runId: ownedRunId,
+    }),
+    context(),
+  );
+
+  expect(peerReserve.status, await peerReserve.clone().text()).toBe(404);
+
+  // 6. Unresolved addressed placement returns 503
+  const offlineProjectId = randomUUID();
+  const offlineSlug = "offline-placement-" + offlineProjectId.slice(0, 8);
+  const offlineHostId = randomUUID();
+
+  await db.transaction(async (tx) => {
+    const { declareStageDHostRegistryWriter } =
+      await import("@/lib/db/stage-d-writer-capability");
+
+    await declareStageDHostRegistryWriter(tx as unknown as Db);
+    await tx.insert(schema.executionHosts).values({
+      id: offlineHostId,
+      hostKey: "ext-offline-" + offlineHostId.slice(0, 8),
+      displayName: "Retired Host",
+      kind: "outbound",
+      transport: { kind: "outbound" },
+      readiness: "unavailable",
+      retiredAt: new Date(),
+    });
+  });
+  await db.insert(schema.projects).values({
+    id: offlineProjectId,
+    slug: offlineSlug,
+    name: "Offline Placement Project",
+    repoPath: join(logDir, "offline-" + offlineProjectId.slice(0, 8)),
+    taskKey: "OFF",
+    defaultExecutionHostId: offlineHostId,
+  });
+  await db.insert(schema.projectMembers).values({
+    projectId: offlineProjectId,
+    userId: USER_ID,
+    role: "owner",
+  });
+  const unresolvedPlacement = await reserve(
+    new NextRequest(
+      "http://localhost/api/v1/ext/projects/" +
+        offlineSlug +
+        "/scratch-runs/inputs",
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+          "Idempotency-Key": randomUUID(),
+        },
+        body: JSON.stringify({
+          name: "offline.txt",
+          size: 5,
+          sha256: createHash("sha256").update("hello").digest("hex"),
+          mediaType: "text/plain",
+        }),
+      },
+    ),
+    { params: Promise.resolve({ slug: offlineSlug }) },
+  );
+
+  expect(
+    unresolvedPlacement.status,
+    await unresolvedPlacement.clone().text(),
+  ).toBe(503);
+
+  // 7. Aborted PUT stream returns typed error AND writes a token_audit_log row
+  const abortDraft = (await (
+    await reserve(
+      request(token, "/inputs", {
+        name: "aborted.bin",
+        size: 1024,
+        sha256: "e".repeat(64),
+        mediaType: "application/octet-stream",
+      }),
+      context(),
+    )
+  ).json()) as { uploadId: string };
+  const auditBefore = Number(
+    (
+      await testDatabase.pool.query(
+        "SELECT count(*)::int AS n FROM token_audit_log WHERE endpoint = $1",
+        [
+          "PUT /api/v1/ext/projects/[slug]/scratch-runs/inputs/[uploadId]/content",
+        ],
+      )
+    ).rows[0].n,
+  );
+  const brokenStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([1, 2, 3]));
+      controller.error(new Error("client socket reset"));
+    },
+  });
+  const abortedRes = await putContent(
+    new NextRequest(
+      "http://localhost/api/v1/ext/projects/" +
+        slugOf() +
+        "/scratch-runs/inputs/" +
+        encodeURIComponent(abortDraft.uploadId) +
+        "/content",
+      {
+        method: "PUT",
+        headers: {
+          authorization: "Bearer " + token,
+          "Content-Type": "application/octet-stream",
+        },
+        body: brokenStream,
+        duplex: "half",
+      } as ConstructorParameters<typeof NextRequest>[1],
+    ),
+    uploadCtx(abortDraft.uploadId),
+  );
+
+  expect(abortedRes.status, await abortedRes.clone().text()).toBe(400);
+  expect(await abortedRes.json()).toMatchObject({
+    code: "CONFIG",
+    details: { reason: "transfer_interrupted" },
+  });
+  const auditAfter = Number(
+    (
+      await testDatabase.pool.query(
+        "SELECT count(*)::int AS n FROM token_audit_log WHERE endpoint = $1",
+        [
+          "PUT /api/v1/ext/projects/[slug]/scratch-runs/inputs/[uploadId]/content",
+        ],
+      )
+    ).rows[0].n,
+  );
+
+  expect(auditAfter).toBe(auditBefore + 1);
+
+  // 8. Active draft quota (32 per token) returns 429 upload_quota_exceeded
+  const quotaToken = (
+    await issueUserAccessToken(
+      {
+        ownerUserId: USER_ID,
+        name: randomUUID(),
+        scopes: ["scratch:read", "scratch:start"],
+      },
+      db,
+    )
+  ).secret;
+
+  for (let i = 0; i < 32; i++) {
+    const r = await reserve(
+      request(quotaToken, "/inputs", {
+        name: `q-${i}.txt`,
+        size: 4,
+        sha256: createHash("sha256").update("abcd").digest("hex"),
+        mediaType: "text/plain",
+      }),
+      context(),
+    );
+
+    expect(r.status, await r.clone().text()).toBe(200);
+  }
+  const overQuota = await reserve(
+    request(quotaToken, "/inputs", {
+      name: "q-33.txt",
+      size: 4,
+      sha256: createHash("sha256").update("abcd").digest("hex"),
+      mediaType: "text/plain",
+    }),
+    context(),
+  );
+
+  expect(overQuota.status, await overQuota.clone().text()).toBe(429);
+  expect(await overQuota.json()).toMatchObject({
+    code: "BUDGET_EXCEEDED",
+    details: { reason: "upload_quota_exceeded" },
+  });
+
+  // 8b. Concurrent reservation race under advisory lock enforces exact 32-draft cap
+  await testDatabase.pool.query(
+    "DELETE FROM external_scratch_input_drafts WHERE owner_user_id = $1",
+    [USER_ID],
+  );
+  const concurrentQuotaResults = await Promise.all(
+    Array.from({ length: 35 }, (_, i) =>
+      reserve(
+        request(quotaToken, "/inputs", {
+          name: `race-${i}.txt`,
+          size: 4,
+          sha256: createHash("sha256").update("abcd").digest("hex"),
+          mediaType: "text/plain",
+        }),
+        context(),
+      ),
+    ),
+  );
+  const okCount = concurrentQuotaResults.filter((r) => r.status === 200).length;
+  const limitedCount = concurrentQuotaResults.filter(
+    (r) => r.status === 429,
+  ).length;
+
+  expect(okCount).toBe(32);
+  expect(limitedCount).toBe(3);
+}, 120000);
+
+it("serializes concurrent PUT /content and concurrent POST /scratch-runs racing for the same sealed inputId", async () => {
+  const { POST: reserve } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/route");
+  const { PUT: putContent } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/[uploadId]/content/route");
+
+  const token = (
+    await issueUserAccessToken(
+      {
+        ownerUserId: USER_ID,
+        name: randomUUID(),
+        scopes: ["scratch:read", "scratch:start"],
+      },
+      db,
+    )
+  ).secret;
+  const payload = Buffer.from(
+    "concurrent-seal-and-consume-" + randomUUID(),
+    "utf8",
+  );
+  const sha = createHash("sha256").update(payload).digest("hex");
+  const { uploadId } = (await (
+    await reserve(
+      request(token, "/inputs", {
+        name: "race.txt",
+        size: payload.byteLength,
+        sha256: sha,
+        mediaType: "text/plain",
+      }),
+      context(),
+    )
+  ).json()) as { uploadId: string };
+  const makePut = () =>
+    putContent(
+      new NextRequest(
+        "http://localhost/api/v1/ext/projects/" +
+          slugOf() +
+          "/scratch-runs/inputs/" +
+          encodeURIComponent(uploadId) +
+          "/content",
+        {
+          method: "PUT",
+          headers: {
+            authorization: "Bearer " + token,
+            "Content-Type": "application/octet-stream",
+          },
+          body: Buffer.from(payload),
+        },
+      ),
+      { params: Promise.resolve({ slug: slugOf(), uploadId }) },
+    );
+
+  // Concurrent PUT /content with identical valid bytes -> both succeed with same inputId
+  const [putA, putB] = await Promise.all([makePut(), makePut()]);
+
+  expect(putA.status, await putA.clone().text()).toBe(200);
+  expect(putB.status, await putB.clone().text()).toBe(200);
+  const bodyA = (await putA.json()) as { inputId: string };
+  const bodyB = (await putB.json()) as { inputId: string };
+
+  expect(bodyA.inputId).toBe(bodyB.inputId);
+
+  // Concurrent POST /scratch-runs racing for the same sealed inputId -> exactly one 202 and one 409
+  const [launchA, launchB] = await Promise.all([
+    start(token, randomUUID(), "race launch A", { inputIds: [bodyA.inputId] }),
+    start(token, randomUUID(), "race launch B", { inputIds: [bodyA.inputId] }),
+  ]);
+  const sortedStatuses = [launchA.status, launchB.status].sort();
+
+  expect(sortedStatuses).toEqual([202, 409]);
+  const winner = launchA.status === 202 ? launchA : launchB;
+  const { nativeId: winnerRunId } = (await winner.json()) as {
+    nativeId: string;
+  };
+
+  await releasePrompt(winnerRunId, 1);
+  await awaitDialog(winnerRunId, "WaitingForUser");
+  const attachedRows = await db
+    .select()
+    .from(schema.scratchAttachments)
+    .where(eq(schema.scratchAttachments.sha256, sha));
+
+  expect(attachedRows).toHaveLength(1);
+  expect(attachedRows[0].runId).toBe(winnerRunId);
+}, 120000);
+
+it("does not replay 202 Accepted when recover rolls back after claiming the run", async () => {
+  const token = await controllerToken();
+  const { GET: get } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/route");
+  const { POST: recover } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/recover/route");
+
+  const started = await start(
+    token,
+    randomUUID(),
+    "crash before recover rollback",
+  );
+
+  expect(started.status).toBe(202);
+  const { nativeId: runId } = (await started.json()) as { nativeId: string };
+
+  await expect
+    .poll(async () => (await adapterCalls(runId, "session/prompt")).length, {
+      timeout: 30000,
+    })
+    .toBe(1);
+  process.kill((await adapterCalls(runId, "session/prompt"))[0].pid, "SIGUSR2");
+  await awaitDialog(runId, "Crashed");
+
+  const failed = (await (
+    await get(request(token, "/" + runId), context(runId))
+  ).json()) as { revision: number; attemptId: string };
+  const recoverKey = randomUUID();
+
+  // Force respawnScratchSession to fail after claim + rollback the run to Crashed:
+  // remove the managed worktree path on disk? Even cleaner: point workspace.removedAt? No —
+  // break session.create with an unrecoverable adapter/config fault? Use vi.spyOn on
+  // respawnScratchSession? Better: mark the run's runner unavailable or spy on
+  // respawnScratchSession to invoke real rollbackScratchClaim and throw!
+  const respawnMod = await import("@/lib/scratch-runs/respawn");
+  const { MaisterError } = await import("@/lib/errors");
+  const respawnSpy = vi
+    .spyOn(respawnMod, "respawnScratchSession")
+    .mockImplementationOnce(async (args) => {
+      await respawnMod.rollbackScratchClaim(
+        args.db as unknown as Db,
+        args.runId,
+        args.assignmentId,
+        args.observed,
+        args.releaseReason,
+      );
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "forced respawn failure");
+    });
+
+  let firstRes: Response;
+
+  try {
+    firstRes = await recover(
+      request(
+        token,
+        "/" + runId + "/recover",
+        {
+          expectedRevision: failed.revision,
+          attemptId: failed.attemptId,
+          prompt: "try resume",
+        },
+        recoverKey,
+      ),
+      context(runId),
+    );
+  } finally {
+    respawnSpy.mockRestore();
+  }
+
+  expect(firstRes.status, await firstRes.clone().text()).toBe(503);
+  const opRows = await testDatabase.pool.query(
+    "SELECT status, http_status FROM external_operations WHERE native_receipt_id = $1 AND operation_kind = 'externalScratchRecover'",
+    [runId],
+  );
+
+  expect(opRows.rows).toHaveLength(1);
+  expect(opRows.rows[0].status).toBe("refused");
+
+  // Replaying the same Idempotency-Key must NOT return 202 Accepted
+  const replayRes = await recover(
+    request(
+      token,
+      "/" + runId + "/recover",
+      {
+        expectedRevision: failed.revision,
+        attemptId: failed.attemptId,
+        prompt: "try resume",
+      },
+      recoverKey,
+    ),
+    context(runId),
+  );
+
+  expect(replayRes.status).not.toBe(202);
+  expect(await replayRes.json()).toMatchObject({ status: "refused" });
+}, 120000);
+
+it("reconcileScratchReceipt stays unknown during in-flight recover and settles refused after rollback", async () => {
+  const { GET: getOp } =
+    await import("@/app/api/v1/ext/operations/[operationId]/route");
+  const { secret: token, tokenId } = await issueUserAccessToken(
+    {
+      ownerUserId: USER_ID,
+      name: randomUUID(),
+      scopes: ["scratch:read", "scratch:start", "scratch:control"],
+    },
+    db,
+  );
+  const started = await start(token, randomUUID(), "reconcile recover");
+
+  expect(started.status).toBe(202);
+  const { nativeId: runId } = (await started.json()) as { nativeId: string };
+
+  await releasePrompt(runId, 1);
+  await awaitDialog(runId, "WaitingForUser");
+  const {
+    rows: [priorAssignment],
+  } = await testDatabase.pool.query<{
+    id: string;
+    execution_host_id: string;
+    epoch: number;
+    placement_reason: string;
+  }>(
+    `SELECT ea.id, ea.execution_host_id, ea.epoch, ea.placement_reason
+     FROM runs r
+     JOIN execution_assignments ea ON ea.id = r.execution_assignment_id
+     WHERE r.id = $1`,
+    [runId],
+  );
+
+  // Simulate an in-flight recover receipt: the prior assignment was superseded
+  // and a new active assignment was minted with runs.status = 'Running', before
+  // session.create succeeds (no run_session or succeeded session.create yet).
+  const operationId = randomUUID();
+  const newAssignmentId = randomUUID();
+
+  await db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SET LOCAL maister.execution_host_registry_writer = 'v2'`,
+    );
+    await tx.execute(
+      sql`UPDATE execution_assignments
+          SET state = 'superseded', ended_at = now(), updated_at = now()
+          WHERE id = ${priorAssignment.id}`,
+    );
+    await tx.execute(
+      sql`INSERT INTO execution_assignments(
+            id, run_id, execution_host_id, epoch, state, placement_reason
+          ) VALUES (
+            ${newAssignmentId}, ${runId}, ${priorAssignment.execution_host_id},
+            ${priorAssignment.epoch + 1}, 'active', ${priorAssignment.placement_reason}
+          )`,
+    );
+    await tx
+      .update(schema.runs)
+      .set({ status: "Running", executionAssignmentId: newAssignmentId })
+      .where(eq(schema.runs.id, runId));
+  });
+  await testDatabase.pool.query(
+    `INSERT INTO external_operations(
+      id, integration_scope_key, operation_kind, operation_version, destination_key,
+      idempotency_key, request_digest, actor_user_id, project_id,
+      status, http_status, native_receipt_kind, native_receipt_id, projection, expires_at
+    ) VALUES (
+      $1, $2, 'externalScratchRecover', 1, $3,
+      $4, $5, $6, $7,
+      'unknown', 202, 'scratch_run', $8, $9::jsonb, NULL
+    )`,
+    [
+      operationId,
+      `token:${tokenId}`,
+      `/api/v1/ext/projects/${slugOf()}/scratch-runs/${runId}/recover`,
+      `v1:${"a".repeat(64)}`,
+      "b".repeat(64),
+      USER_ID,
+      projectId,
+      runId,
+      JSON.stringify({ status: "unknown", controlAttempt: priorAssignment.id }),
+    ],
+  );
+
+  const readOp = () =>
+    getOp(
+      new NextRequest(
+        `http://localhost/api/v1/ext/operations/${operationId}`,
+        { headers: { authorization: "Bearer " + token } },
+      ),
+      { params: Promise.resolve({ operationId }) },
+    );
+
+  const inFlightRes = await readOp();
+
+  expect(inFlightRes.status, await inFlightRes.clone().text()).toBe(200);
+  expect(await inFlightRes.json()).toMatchObject({
+    operationId,
+    status: "unknown",
+  });
+
+  // After recover rollback releases the new assignment with scratch_recover_rollback
+  // and restores the run to Crashed, reconcileScratchReceipt settles to refused.
+  await db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SET LOCAL maister.execution_host_registry_writer = 'v2'`,
+    );
+    await tx.execute(
+      sql`UPDATE execution_assignments
+          SET state = 'released', released_reason = 'scratch_recover_rollback', ended_at = now(), updated_at = now()
+          WHERE id = ${newAssignmentId}`,
+    );
+    await tx
+      .update(schema.runs)
+      .set({ status: "Crashed" })
+      .where(eq(schema.runs.id, runId));
+  });
+  const rolledBackRes = await readOp();
+
+  expect(rolledBackRes.status, await rolledBackRes.clone().text()).toBe(200);
+  expect(await rolledBackRes.json()).toMatchObject({
+    operationId,
+    status: "refused",
+  });
 }, 120000);

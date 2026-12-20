@@ -6,7 +6,7 @@ import type { ScratchUploadedFileInput } from "./types";
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -60,6 +60,8 @@ const log = pino({
 
 const DRAFT_TTL_MS = 15 * 60_000;
 const PUT_BODY_TIMEOUT_MS = 60_000;
+const MAX_ACTIVE_DRAFTS_PER_TOKEN = 32;
+const MAX_ACTIVE_DRAFTS_PER_USER = 64;
 
 const reserveBodySchema = z.strictObject({
   name: z.string().min(1).max(512),
@@ -71,7 +73,7 @@ const reserveBodySchema = z.strictObject({
 
 export const externalScratchInputIdsSchema = z
   .array(z.string().min(1).max(256))
-  .max(SCRATCH_MAX_UPLOAD_FILES)
+  .max(100)
   .refine((ids) => new Set(ids).size === ids.length, "Duplicate inputId");
 
 type DraftRow = typeof externalScratchInputDrafts.$inferSelect;
@@ -110,10 +112,10 @@ function draftPutPath(slug: string, uploadId: string): string {
 }
 
 function serializeDraft(slug: string, row: DraftRow, nowMs = Date.now()) {
+  const consumed = row.consumedAt !== null;
   const expired =
-    row.consumedAt === null &&
-    (row.status === "expired" || row.expiresAt.getTime() <= nowMs);
-  const status = expired ? "expired" : row.status;
+    !consumed && (row.status === "expired" || row.expiresAt.getTime() <= nowMs);
+  const status = consumed ? "consumed" : expired ? "expired" : row.status;
 
   return {
     uploadId: row.id,
@@ -134,6 +136,53 @@ async function resolveProjectOrUnavailable(db: Db, projectId: string) {
   if (!target || target.archivedAt) throw unavailableScratchRun();
 
   return target;
+}
+
+async function resolveHostUploadCap(
+  tx: Db,
+  hostId: string,
+  declaredSize: number,
+): Promise<number> {
+  const [host] = await tx
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, hostId))
+    .limit(1);
+  const lease =
+    host?.kind === "outbound"
+      ? await readActiveDeliveryLease(tx, host.id)
+      : null;
+  const baseDecision = evaluateHostCapability(host, lease, {
+    kind: "data_plane_media",
+  });
+
+  if (!baseDecision.allowed) {
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The execution host does not support uploaded file attachments",
+      { details: { reason: baseDecision.reason } },
+    );
+  }
+
+  const multiWindowAllowed =
+    host!.kind !== "outbound" ||
+    evaluateHostCapability(host, lease, {
+      kind: "data_plane_media",
+      requireMultiWindowUpload: true,
+    }).allowed;
+  const maxBytesAllowed = multiWindowAllowed
+    ? SCRATCH_MAX_UPLOAD_FILE_BYTES
+    : MAX_OBJECT_RESPONSE_BYTES;
+
+  if (declaredSize > maxBytesAllowed) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "The execution host does not support uploads larger than 8 MiB",
+      { details: { reason: "multi_window_upload_unsupported" } },
+    );
+  }
+
+  return maxBytesAllowed;
 }
 
 async function resolveNegotiatedMaxUploadBytes(
@@ -192,44 +241,11 @@ async function resolveNegotiatedMaxUploadBytes(
       );
     }
 
-    const [host] = await tx
-      .select()
-      .from(executionHosts)
-      .where(eq(executionHosts.id, row.hostId))
-      .limit(1);
-    const lease =
-      host?.kind === "outbound"
-        ? await readActiveDeliveryLease(tx, host.id)
-        : null;
-    const baseDecision = evaluateHostCapability(host, lease, {
-      kind: "data_plane_media",
-    });
-
-    if (!baseDecision.allowed) {
-      throw new MaisterError(
-        "EXECUTOR_UNAVAILABLE",
-        "The execution host does not support uploaded file attachments",
-        { details: { reason: baseDecision.reason } },
-      );
-    }
-
-    const multiWindowAllowed =
-      host!.kind !== "outbound" ||
-      evaluateHostCapability(host, lease, {
-        kind: "data_plane_media",
-        requireMultiWindowUpload: true,
-      }).allowed;
-    const maxBytesAllowed = multiWindowAllowed
-      ? SCRATCH_MAX_UPLOAD_FILE_BYTES
-      : MAX_OBJECT_RESPONSE_BYTES;
-
-    if (args.declaredSize > maxBytesAllowed) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "The execution host does not support uploads larger than 8 MiB",
-        { details: { reason: "multi_window_upload_unsupported" } },
-      );
-    }
+    const maxBytesAllowed = await resolveHostUploadCap(
+      tx,
+      row.hostId,
+      args.declaredSize,
+    );
 
     return {
       maxBytesAllowed,
@@ -250,44 +266,11 @@ async function resolveNegotiatedMaxUploadBytes(
   }
 
   if (effective.targetHostId) {
-    const [host] = await tx
-      .select()
-      .from(executionHosts)
-      .where(eq(executionHosts.id, effective.targetHostId))
-      .limit(1);
-    const lease =
-      host?.kind === "outbound"
-        ? await readActiveDeliveryLease(tx, host.id)
-        : null;
-    const baseDecision = evaluateHostCapability(host, lease, {
-      kind: "data_plane_media",
-    });
-
-    if (!baseDecision.allowed) {
-      throw new MaisterError(
-        "EXECUTOR_UNAVAILABLE",
-        "The execution host does not support uploaded file attachments",
-        { details: { reason: baseDecision.reason } },
-      );
-    }
-
-    const multiWindowAllowed =
-      host!.kind !== "outbound" ||
-      evaluateHostCapability(host, lease, {
-        kind: "data_plane_media",
-        requireMultiWindowUpload: true,
-      }).allowed;
-    const maxBytesAllowed = multiWindowAllowed
-      ? SCRATCH_MAX_UPLOAD_FILE_BYTES
-      : MAX_OBJECT_RESPONSE_BYTES;
-
-    if (args.declaredSize > maxBytesAllowed) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "The execution host does not support uploads larger than 8 MiB",
-        { details: { reason: "multi_window_upload_unsupported" } },
-      );
-    }
+    const maxBytesAllowed = await resolveHostUploadCap(
+      tx,
+      effective.targetHostId,
+      args.declaredSize,
+    );
 
     return { maxBytesAllowed, attempt: null, epoch: null };
   }
@@ -353,11 +336,21 @@ async function resolveNegotiatedMaxUploadBytes(
     return { maxBytesAllowed, attempt: null, epoch: null };
   }
 
-  return {
-    maxBytesAllowed: SCRATCH_MAX_UPLOAD_FILE_BYTES,
-    attempt: null,
-    epoch: null,
-  };
+  // Unresolved addressed placement (e.g. implicit_configured_direct or
+  // project_default_outbound with targetHostId: null) must refuse rather than
+  // silently advertising a 25 MiB cap for an unavailable host.
+  throw new MaisterError(
+    "EXECUTOR_UNAVAILABLE",
+    "No eligible execution host is available for Scratch uploads",
+    {
+      details: {
+        reason:
+          effective.mode === "project_default_outbound"
+            ? "outbound_lease_inactive"
+            : "host_unavailable",
+      },
+    },
+  );
 }
 
 async function enforceDraftScopeInTx(
@@ -446,8 +439,24 @@ async function readBoundedBinaryBody(
 
   const deadline = AbortSignal.timeout(PUT_BODY_TIMEOUT_MS);
   const signal = streamAbortSignal(request.signal, deadline);
+  const translateAbort = (error: unknown): never => {
+    if (error instanceof MaisterError) throw error;
+    if (deadline.aborted) {
+      throw new MaisterError("CONFIG", "Upload body timed out", {
+        details: { reason: "upload_timeout" },
+      });
+    }
+    throw new MaisterError("CONFIG", "Upload body was interrupted", {
+      cause: error,
+      details: { reason: "transfer_interrupted" },
+    });
+  };
 
-  signal.throwIfAborted();
+  try {
+    signal.throwIfAborted();
+  } catch (error) {
+    translateAbort(error);
+  }
   const reader = request.body.getReader();
   const abort = () => {
     void reader.cancel(signal.reason).catch(() => {});
@@ -457,6 +466,7 @@ async function readBoundedBinaryBody(
   const chunks: Uint8Array[] = [];
   const hasher = createHash("sha256");
   let totalRead = 0;
+  let complete = false;
 
   try {
     for (;;) {
@@ -464,7 +474,10 @@ async function readBoundedBinaryBody(
       const next = await reader.read();
 
       signal.throwIfAborted();
-      if (next.done) break;
+      if (next.done) {
+        complete = true;
+        break;
+      }
       totalRead += next.value.byteLength;
       if (
         totalRead > SCRATCH_MAX_UPLOAD_FILE_BYTES ||
@@ -484,8 +497,11 @@ async function readBoundedBinaryBody(
       hasher.update(next.value);
       chunks.push(next.value);
     }
+  } catch (error) {
+    translateAbort(error);
   } finally {
     signal.removeEventListener("abort", abort);
+    if (!complete) void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 
@@ -525,9 +541,24 @@ async function reserveDraft(db: Db, audit: Audit, slug: string) {
     throw new MaisterError("CONFIG", "Missing or invalid Idempotency-Key");
   }
 
-  const parsed = reserveBodySchema.safeParse(
-    await readBoundedJson(request, 65536),
-  );
+  const rawBody = await readBoundedJson(request, 65536);
+  const rawRunId =
+    rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+      ? (rawBody as Record<string, unknown>).runId
+      : undefined;
+  const requiredScope =
+    typeof rawRunId === "string" && rawRunId.length > 0
+      ? "scratch:message"
+      : "scratch:start";
+
+  if (!tokenHasScope(actor.scopes, requiredScope)) {
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      `Missing required scope ${requiredScope}`,
+    );
+  }
+
+  const parsed = reserveBodySchema.safeParse(rawBody);
 
   if (!parsed.success) {
     throw new MaisterError("CONFIG", "Invalid Scratch upload reservation");
@@ -576,6 +607,44 @@ async function reserveDraft(db: Db, audit: Audit, slug: string) {
         return auditedResponse(tx, audit, payload, 200);
       }
 
+      const now = new Date();
+
+      // Serialize per-owner active draft quota checks across concurrent
+      // launch/follow-up/cross-project reservations.
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${"scratch-input-quota:" + ownerUserId}, 0))`,
+      );
+
+      const [activeCounts] = await tx
+        .select({
+          tokenActive: sql<number>`count(*) filter (where ${externalScratchInputDrafts.tokenId} = ${actor.tokenId})::int`,
+          userActive: sql<number>`count(*)::int`,
+        })
+        .from(externalScratchInputDrafts)
+        .where(
+          and(
+            eq(externalScratchInputDrafts.ownerUserId, ownerUserId),
+            isNull(externalScratchInputDrafts.consumedAt),
+            inArray(externalScratchInputDrafts.status, [
+              "reserved",
+              "staged",
+              "sealed",
+            ]),
+            gt(externalScratchInputDrafts.expiresAt, now),
+          ),
+        );
+
+      if (
+        (activeCounts?.tokenActive ?? 0) >= MAX_ACTIVE_DRAFTS_PER_TOKEN ||
+        (activeCounts?.userActive ?? 0) >= MAX_ACTIVE_DRAFTS_PER_USER
+      ) {
+        throw new MaisterError(
+          "BUDGET_EXCEEDED",
+          "Too many active Scratch upload drafts",
+          { details: { reason: "upload_quota_exceeded" } },
+        );
+      }
+
       const { maxBytesAllowed, attempt, epoch } =
         await resolveNegotiatedMaxUploadBytes(tx, {
           project: targetProject,
@@ -584,7 +653,6 @@ async function reserveDraft(db: Db, audit: Audit, slug: string) {
           declaredSize: body.size,
         });
 
-      const now = new Date();
       const expiresAt = new Date(now.getTime() + DRAFT_TTL_MS);
       const [inserted] = await tx
         .insert(externalScratchInputDrafts)
@@ -717,9 +785,8 @@ async function uploadDraftBytes(
         .update(externalScratchInputDrafts)
         .set({ status: "expired", bytes: null, updatedAt: now })
         .where(eq(externalScratchInputDrafts.id, row.id));
-      throw new MaisterError("CONFLICT", "Upload draft expired", {
-        details: { reason: "upload_expired" },
-      });
+
+      return { expired: true as const };
     }
     if (row.status === "failed") {
       throw new MaisterError("CONFLICT", "Upload draft failed", {
@@ -727,16 +794,22 @@ async function uploadDraftBytes(
       });
     }
 
-    return row;
+    return { expired: false as const, row };
   });
+
+  if (preCheck.expired) {
+    throw new MaisterError("CONFLICT", "Upload draft expired", {
+      details: { reason: "upload_expired" },
+    });
+  }
 
   const buffer = await readBoundedBinaryBody(request, {
-    declaredSize: preCheck.declaredSize,
-    maxBytesAllowed: preCheck.maxBytesAllowed,
-    declaredSha256: preCheck.declaredSha256,
+    declaredSize: preCheck.row.declaredSize,
+    maxBytesAllowed: preCheck.row.maxBytesAllowed,
+    declaredSha256: preCheck.row.declaredSha256,
   });
 
-  return db.transaction(async (tx) => {
+  const sealed = await db.transaction(async (tx) => {
     const [locked] = await tx
       .select()
       .from(externalScratchInputDrafts)
@@ -768,15 +841,22 @@ async function uploadDraftBytes(
         .update(externalScratchInputDrafts)
         .set({ status: "expired", bytes: null, updatedAt: now })
         .where(eq(externalScratchInputDrafts.id, locked.id));
-      throw new MaisterError("CONFLICT", "Upload draft expired", {
-        details: { reason: "upload_expired" },
+
+      return { expired: true as const };
+    }
+    if (locked.status === "failed") {
+      throw new MaisterError("CONFLICT", "Upload draft failed", {
+        details: { reason: "upload_not_sealed" },
       });
     }
 
     if (locked.status === "sealed" && locked.inputId) {
       const payload = serializeDraft(slug, locked, now.getTime());
 
-      return auditedResponse(tx, audit, payload, 200);
+      return {
+        expired: false as const,
+        response: await auditedResponse(tx, audit, payload, 200),
+      };
     }
 
     const inputId = randomUUID();
@@ -805,8 +885,19 @@ async function uploadDraftBytes(
       "scratch-external-input-sealed",
     );
 
-    return auditedResponse(tx, audit, payload, 200);
+    return {
+      expired: false as const,
+      response: await auditedResponse(tx, audit, payload, 200),
+    };
   });
+
+  if (sealed.expired) {
+    throw new MaisterError("CONFLICT", "Upload draft expired", {
+      details: { reason: "upload_expired" },
+    });
+  }
+
+  return sealed.response;
 }
 
 async function resolveInputScopeLabel(args: {

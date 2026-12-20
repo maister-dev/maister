@@ -1,7 +1,5 @@
 import "server-only";
 
-import { requireLocalProjectPath } from "@/lib/project-source";
-
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { LocalScratchLaunch } from "./launch-commit";
 import type { ReserveMessage } from "@/lib/tokens/operator-admission";
@@ -57,7 +55,10 @@ import {
   readStagedBranchUploads,
   type ScratchCheckpointBranch,
 } from "./branch-history";
-import { findScratchLaunchReplay, scratchLaunchIdentity } from "./launch-replay";
+import {
+  findScratchLaunchReplay,
+  scratchLaunchIdentity,
+} from "./launch-replay";
 import {
   assembleScratchTurnPrompt,
   resolveScratchWorkspaceSkillsPrompt,
@@ -75,13 +76,13 @@ import {
 } from "./owned-create-dispatch";
 import { scratchQuestionFacade } from "./question-facade";
 import { issueScratchKnowledgeFacade } from "./knowledge-credential";
-
-import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import {
   requireScratchFileSupport,
   throwScratchFileCapabilityRefusal,
 } from "./workspace-files";
 
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import { requireLocalProjectPath } from "@/lib/project-source";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { canSteerPrompt } from "@/lib/execution-host/steer-admission";
 import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
@@ -1561,10 +1562,7 @@ function isDefinitiveLocalPreCreateError(err: unknown): boolean {
 }
 
 type LocalLaunchPreCreateReleaseOutcome =
-  | "retained"
-  | "terminated"
-  | "create_issued"
-  | "unowned";
+  "retained" | "terminated" | "create_issued" | "unowned";
 
 export const SCRATCH_LAUNCH_REQUEST_LOCK_SEED = 297312;
 
@@ -1748,7 +1746,8 @@ export async function* launchScratchRunStaged(
 ): AsyncGenerator<LaunchProgressEvent, ScratchRunResponse, void> {
   const db = getDb() as Db;
   const project = await loadProject(db, args.body.projectId);
-  const localRepoPath = () => requireLocalProjectPath(project.repoPath, "scratch-runs/service");
+  const localRepoPath = () =>
+    requireLocalProjectPath(project.repoPath, "scratch-runs/service");
 
   if (args.checkpointBranch || args.onAllocation)
     await requireProjectActionForUser(args.userId, project.id, "launchRun");
@@ -1777,13 +1776,26 @@ export async function* launchScratchRunStaged(
 
   const branchSource = args.checkpointBranch;
   const uploadedFiles = args.uploadedFiles ?? [];
-  const identity = scratchLaunchIdentity(args.body, effectiveVisibility, uploadedFiles, branchSource);
-  const { launchKey, launchRequestId, launchDigest, launchRequestDigest } = identity;
+  const identity = scratchLaunchIdentity(
+    args.body,
+    effectiveVisibility,
+    uploadedFiles,
+    branchSource,
+  );
+  const { launchKey, launchRequestId, launchDigest, launchRequestDigest } =
+    identity;
 
   async function replay(tx: Db): Promise<ScratchRunResponse | null> {
-    const match = await findScratchLaunchReplay(tx, project.id, args.userId, identity);
+    const match = await findScratchLaunchReplay(
+      tx,
+      project.id,
+      args.userId,
+      identity,
+    );
+
     if (!match) return null;
     const { receipt, keyKind, matchKind } = match;
+
     log.debug(
       {
         runId: receipt.runId,
@@ -1917,7 +1929,10 @@ export async function* launchScratchRunStaged(
           throw new MaisterError(
             "PRECONDITION",
             "The selected execution host does not support workspace preparation",
-            { cause: err, details: { reason: "workspace_protocol_unsupported" } },
+            {
+              cause: err,
+              details: { reason: "workspace_protocol_unsupported" },
+            },
           );
         }
         throw err;
@@ -2057,6 +2072,7 @@ export async function* launchScratchRunStaged(
     },
     { allowWorkspaceFileRef: useRelativeFiles },
   );
+
   if (useRelativeFiles)
     await requireScratchFileSupport(db, placementHost.id, validatedAttachments);
   const canonicalTurnItems = normalizeScratchTurnInputs({
@@ -2748,6 +2764,7 @@ export async function* launchScratchRunStaged(
             { runId, code: isMaisterError(error) ? error.code : "CRASH" },
             "published scratch launch handed to recovery after a lost response",
           );
+
           return null;
         });
 
@@ -5573,6 +5590,7 @@ async function appendScratchUserMessage(args: {
     args.uploadedFiles.length > 0
       ? Math.max(...args.uploadedFiles.map((f) => f.bytes.byteLength))
       : 0;
+
   if (preRows.workspace.ownershipKind === "host_owned") {
     const lease =
       execution.client.host.kind === "outbound"
@@ -5729,6 +5747,7 @@ async function appendScratchUserMessage(args: {
           leaseToken: publicationToken,
         },
       );
+
       if (pubResult.outcome !== "published") {
         if (pubResult.reason === "not_claimable") {
           await abandonProvisional("not_claimable", true);
@@ -5775,6 +5794,7 @@ async function appendScratchUserMessage(args: {
 
     const committed = await args.db.transaction(async (tx: Db) => {
       const bind = await args.reserveMessage?.(tx);
+
       await lockScratchRunRows(tx, args.runId);
 
       if (resolvedAmbient?.userId) {
@@ -5838,6 +5858,7 @@ async function appendScratchUserMessage(args: {
       const hostSessionId = activeSession?.hostSessionId as string;
       const capabilityAgent = activeSession?.capabilityAgent ?? null;
       const isHostOwned = workspace.ownershipKind === "host_owned";
+
       if (isHostOwned)
         await requireScratchFileSupport(
           tx,
@@ -6783,7 +6804,10 @@ export async function stopScratchSlotAsAdmin(
 // requiring an HTTP session or re-checking revoked interactive membership.
 export async function stopCommittedAddressedScratchStop(
   runId: string,
-  opts: Pick<StopOptions, "db" | "executionHosts" | "requestedBy" | "settleTimeoutMs">,
+  opts: Pick<
+    StopOptions,
+    "db" | "executionHosts" | "requestedBy" | "settleTimeoutMs"
+  >,
 ): Promise<StopScratchWorkbenchResult> {
   return stopAuthorizedScratch(runId, opts, async (client, run) => {
     if (!run.executionAssignmentId) throw unavailableScratchRun();
@@ -6886,7 +6910,9 @@ async function stopAuthorizedScratch(
   // `executionWorkspaceId` exists), retain addressed stop intent first so
   // background upload/prepare/create workers fence immediately, stop any live
   // supervisor session, and PROVE host quiescence BEFORE releasing capacity.
-  let addressedStopClaim: Awaited<ReturnType<typeof claimAddressedRunStop>> | undefined;
+  let addressedStopClaim:
+    Awaited<ReturnType<typeof claimAddressedRunStop>> | undefined;
+
   if (workspace?.ownershipKind === "host_owned" && !workspace.removedAt) {
     if (!opts.requestedBy)
       throw new MaisterError(

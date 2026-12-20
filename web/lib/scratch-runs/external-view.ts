@@ -50,6 +50,8 @@ const reasons = new Set([
   "upload_expired",
   "upload_not_sealed",
   "upload_already_consumed",
+  "upload_quota_exceeded",
+  "upload_timeout",
   "unsupported_media_type",
   "data_plane_unsupported",
   "outbound_lease_inactive",
@@ -66,7 +68,7 @@ const reasons = new Set([
 
 export function scratchError(error: unknown) {
   if (isRunUnavailableError(error) || isRunKnowledgeUnavailable(error))
-    return privateJson({ code: "NOT_FOUND", message: "not found" }, 404);
+    return privateJson({ code: "PRECONDITION", message: "not found" }, 404);
   if (!isMaisterError(error)) throw error;
   const reason = String(error.details?.reason ?? "");
   const details = reasons.has(reason) ? { reason } : undefined;
@@ -77,11 +79,17 @@ export function scratchError(error: unknown) {
       ? 413
       : reason === "unsupported_media_type"
         ? 415
-        : reason === "invalid_file_reference" ||
-            reason === "upload_digest_mismatch" ||
-            reason === "upload_size_mismatch"
-          ? 422
-          : httpStatusForExtCode(error.code);
+        : reason === "upload_timeout"
+          ? 408
+          : reason === "upload_quota_exceeded"
+            ? 429
+            : reason === "transfer_interrupted" ||
+                reason === "upload_digest_mismatch" ||
+                reason === "upload_size_mismatch"
+              ? 400
+              : reason === "invalid_file_reference"
+                ? 422
+                : httpStatusForExtCode(error.code);
 
   return privateJson(
     { code: error.code, message: "Scratch operation unavailable", details },
@@ -239,7 +247,7 @@ async function readScratchPage(tx: Db, ctx: ExtCtx, query: ScratchPage) {
           string | null
         >`coalesce(${runs.executionAssignmentId}, (select id from execution_assignments where run_id=${scratch.runId} order by epoch desc limit 1))`,
         legacy: sql<boolean>`exists(select 1 from workspaces where run_id=${scratch.runId} and ownership_kind='legacy_path' and removed_at is null)`,
-        hostOwnedPrepared: sql<boolean>`exists(select 1 from workspaces where run_id=${scratch.runId} and ownership_kind='host_owned' and execution_workspace_id is not null and removed_at is null)`,
+        hostOwnedPrepared: sql<boolean>`exists(select 1 from workspaces where run_id=${scratch.runId} and ownership_kind='host_owned' and execution_workspace_id is not null and removed_at is null and workspace_materialization_generation is not null and workspace_materialization_generation = workspace_generation) and exists(select 1 from run_sessions where run_id=${scratch.runId} and acp_session_id is not null)`,
         transcript: sql<
           string | null
         >`(SELECT md5(string_agg(id||':'||xmin::text,',' ORDER BY sequence)) FROM run_messages WHERE run_id=${scratch.runId} AND role IN ('user','assistant'))`,

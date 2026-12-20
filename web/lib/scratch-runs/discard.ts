@@ -26,10 +26,7 @@ import {
 } from "@/lib/scratch-runs/visibility";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { cleanupLocalPackageAssistantMaterialization } from "@/lib/scratch-runs/local-package-materialization";
-import {
-  createExecutionHosts,
-  isFencedError,
-} from "@/lib/execution-host";
+import { createExecutionHosts, isFencedError } from "@/lib/execution-host";
 import { removeOwnedWorktree } from "@/lib/worktree";
 import {
   claimLifecycleOperation,

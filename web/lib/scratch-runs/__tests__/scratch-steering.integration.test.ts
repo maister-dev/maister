@@ -23,7 +23,15 @@ import { and, asc, eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import sharp from "sharp";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import * as schema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
@@ -506,58 +514,137 @@ function recover() {
 
 describe("scratch message while the agent is busy — steering session (ADR-182)", () => {
   it("IT-PVE-07 QL-PVE-08 retains the exact confirmed PNG through the native Scratch upload after workspace cleanup", async () => {
-    const [membership] = await db.insert(schema.projectMembers)
-      .values({ id: randomUUID(), projectId, userId: USER_ID, role: "member" }).onConflictDoNothing().returning();
+    const [membership] = await db
+      .insert(schema.projectMembers)
+      .values({ id: randomUUID(), projectId, userId: USER_ID, role: "member" })
+      .onConflictDoNothing()
+      .returning();
     const formerKey = process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY;
-    process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY = "scratch-live-preview-fixture-control-key-1234567";
+
+    process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY =
+      "scratch-live-preview-fixture-control-key-1234567";
     try {
       const { runId, done } = await launchHeld("review a captured frame");
+
       await runningTurn(runId);
-      const png = await sharp({ create: { width: 320, height: 320, channels: 3, background: "#5865ab" } }).png().toBuffer();
+      const png = await sharp({
+        create: { width: 320, height: 320, channels: 3, background: "#5865ab" },
+      })
+        .png()
+        .toBuffer();
       const capture = {
-        kind: "live_preview_frame" as const, leaseId: randomUUID(), sessionId: randomUUID(), frameId: randomUUID(),
-        viewport: { width: 320, height: 320 }, sha256: createHash("sha256").update(png).digest("hex"),
+        kind: "live_preview_frame" as const,
+        leaseId: randomUUID(),
+        sessionId: randomUUID(),
+        frameId: randomUUID(),
+        viewport: { width: 320, height: 320 },
+        sha256: createHash("sha256").update(png).digest("hex"),
       };
-      const receipt = issueLivePreviewCapture({ runId, userId: USER_ID, capture });
-      const { POST: sendMessage } = await import("@/app/api/scratch-runs/[runId]/messages/route");
-      const { GET: readCapture } = await import("@/app/api/scratch-runs/[runId]/captures/[captureId]/route");
-      const { POST: discard } = await import("@/app/api/scratch-runs/[runId]/discard/route");
+      const receipt = issueLivePreviewCapture({
+        runId,
+        userId: USER_ID,
+        capture,
+      });
+      const { POST: sendMessage } =
+        await import("@/app/api/scratch-runs/[runId]/messages/route");
+      const { GET: readCapture } =
+        await import("@/app/api/scratch-runs/[runId]/captures/[captureId]/route");
+      const { POST: discard } =
+        await import("@/app/api/scratch-runs/[runId]/discard/route");
       const sendFrame = (bytes: Uint8Array<ArrayBuffer>) => {
         const body = new FormData();
-        body.set("payload", JSON.stringify({ content: "Keep this review draft" }));
-        body.append("files", new File([bytes], "live-preview.png", { type: "image/png" }));
+
+        body.set(
+          "payload",
+          JSON.stringify({ content: "Keep this review draft" }),
+        );
+        body.append(
+          "files",
+          new File([bytes], "live-preview.png", { type: "image/png" }),
+        );
         body.set("livePreviewCapture.0", receipt);
-        return sendMessage(new NextRequest(`http://localhost/api/scratch-runs/${runId}/messages`, {
-          method: "POST", headers: { origin: "http://localhost" }, body,
-        }), { params: Promise.resolve({ runId }) });
+
+        return sendMessage(
+          new NextRequest(
+            `http://localhost/api/scratch-runs/${runId}/messages`,
+            {
+              method: "POST",
+              headers: { origin: "http://localhost" },
+              body,
+            },
+          ),
+          { params: Promise.resolve({ runId }) },
+        );
       };
       const before = await userRows(runId);
-      expect((await sendFrame(new Uint8Array(png.subarray(1)))).status).toBe(409);
+
+      expect((await sendFrame(new Uint8Array(png.subarray(1)))).status).toBe(
+        409,
+      );
       expect(await userRows(runId)).toEqual(before);
       const response = await sendFrame(new Uint8Array(png));
+
       expect(response.status, await response.clone().text()).toBe(202);
       const { messageId } = await response.json();
-      const [attachment] = await db.select().from(schema.scratchAttachments)
+      const [attachment] = await db
+        .select()
+        .from(schema.scratchAttachments)
         .where(eq(schema.scratchAttachments.messageId, messageId));
-      expect(attachment).toMatchObject({ sourceProvenance: capture, sha256: capture.sha256 });
+
+      expect(attachment).toMatchObject({
+        sourceProvenance: capture,
+        sha256: capture.sha256,
+      });
       expect((await row(messageId)).content).toBe("Keep this review draft");
       await releasePrompt(runId, 1);
       await done;
       await awaitDialog(runId, "WaitingForUser");
-      const [sourceWorkspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.runId, runId));
-      const checkpointRefs = () => git(sourceWorkspace.parentRepoPath!, "for-each-ref", "--format=%(refname)", "refs/maister/checkpoints/" + runId);
-      expect((await checkpointRefs()).trim().split("\n")).toEqual(["refs/maister/checkpoints/" + runId + "/" + before[0].id]);
-      const discarded = await discard(new Request(`http://localhost/api/scratch-runs/${runId}/discard`, { method: "POST", headers: { origin: "http://localhost" } }),
-        { params: Promise.resolve({ runId }) });
+      const [sourceWorkspace] = await db
+        .select()
+        .from(schema.workspaces)
+        .where(eq(schema.workspaces.runId, runId));
+      const checkpointRefs = () =>
+        git(
+          sourceWorkspace.parentRepoPath!,
+          "for-each-ref",
+          "--format=%(refname)",
+          "refs/maister/checkpoints/" + runId,
+        );
+
+      expect((await checkpointRefs()).trim().split("\n")).toEqual([
+        "refs/maister/checkpoints/" + runId + "/" + before[0].id,
+      ]);
+      const discarded = await discard(
+        new Request(`http://localhost/api/scratch-runs/${runId}/discard`, {
+          method: "POST",
+          headers: { origin: "http://localhost" },
+        }),
+        { params: Promise.resolve({ runId }) },
+      );
+
       expect(discarded.status, await discarded.clone().text()).toBe(200);
       expect(await discarded.json()).toMatchObject({ workspaceRemoved: true });
       expect(await checkpointRefs()).toBe("");
-      const open = (suffix = "") => readCapture(new Request(`http://localhost/api/scratch-runs/${runId}/captures/${attachment.id}${suffix}`),
-        { params: Promise.resolve({ runId, captureId: attachment.id }) });
+      const open = (suffix = "") =>
+        readCapture(
+          new Request(
+            `http://localhost/api/scratch-runs/${runId}/captures/${attachment.id}${suffix}`,
+          ),
+          { params: Promise.resolve({ runId, captureId: attachment.id }) },
+        );
       const retained = await open();
-      expect(retained.status, await retained.clone().text().then((body) => retained.ok ? "" : body)).toBe(200);
+
+      expect(
+        retained.status,
+        await retained
+          .clone()
+          .text()
+          .then((body) => (retained.ok ? "" : body)),
+      ).toBe(200);
       expect(Buffer.from(await retained.arrayBuffer())).toEqual(png);
-      expect((await open("?view=original")).headers.get("content-disposition")).toContain("attachment");
+      expect(
+        (await open("?view=original")).headers.get("content-disposition"),
+      ).toContain("attachment");
 
       const peer = {
         ...MOCK_SESSION_USER,
@@ -565,20 +652,32 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
         email: `scratch-capture-${randomUUID()}@example.test`,
         role: "member" as const,
       };
+
       await db.insert(schema.users).values(peer);
-      await db.insert(schema.projectMembers).values({ projectId, userId: peer.id, role: "member" });
+      await db
+        .insert(schema.projectMembers)
+        .values({ projectId, userId: peer.id, role: "member" });
       const { requireActiveSession } = await import("@/lib/authz");
-      const { updateScratchRunVisibility } = await import("@/lib/scratch-runs/visibility-service");
+      const { updateScratchRunVisibility } =
+        await import("@/lib/scratch-runs/visibility-service");
       const readAsPeer = () => {
         vi.mocked(requireActiveSession).mockResolvedValueOnce(peer);
+
         return open();
       };
       const setVisibility = (visibility: "project" | "private") =>
-        updateScratchRunVisibility({ db, runId, viewerUserId: USER_ID, visibility });
+        updateScratchRunVisibility({
+          db,
+          runId,
+          viewerUserId: USER_ID,
+          visibility,
+        });
+
       try {
         expect((await readAsPeer()).status).toBe(404);
         await setVisibility("project");
         const shared = await readAsPeer();
+
         expect(shared.status).toBe(200);
         expect(Buffer.from(await shared.arrayBuffer())).toEqual(png);
         await setVisibility("private");
@@ -587,13 +686,23 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
         await db.delete(schema.users).where(eq(schema.users.id, peer.id));
       }
 
-      await db.delete(schema.projectMembers).where(and(eq(schema.projectMembers.projectId, projectId),
-        eq(schema.projectMembers.userId, USER_ID)));
+      await db
+        .delete(schema.projectMembers)
+        .where(
+          and(
+            eq(schema.projectMembers.projectId, projectId),
+            eq(schema.projectMembers.userId, USER_ID),
+          ),
+        );
       expect((await open()).status).toBe(404);
     } finally {
-      if (formerKey === undefined) delete process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY;
+      if (formerKey === undefined)
+        delete process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY;
       else process.env.MAISTER_LIVE_PREVIEW_CONTROL_KEY = formerKey;
-      if (membership) await db.delete(schema.projectMembers).where(eq(schema.projectMembers.id, membership.id));
+      if (membership)
+        await db
+          .delete(schema.projectMembers)
+          .where(eq(schema.projectMembers.id, membership.id));
     }
   }, 90_000);
 
@@ -750,49 +859,112 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
   }, 120_000);
 
   it("IT-MP-02 publishes a Scratch screenshot through its native turn grant", async () => {
-    const { productScratchFacade } = await import("@/lib/product-workspace/scratch-publication-capability");
-    const { scratchQuestionFacade } = await import("@/lib/scratch-runs/question-facade");
+    const { productScratchFacade } =
+      await import("@/lib/product-workspace/scratch-publication-capability");
+    const { scratchQuestionFacade } =
+      await import("@/lib/scratch-runs/question-facade");
     const { verifyToken } = await import("@/lib/tokens/verify");
-    const { GET: sources } = await import("@/app/api/v1/ext/runs/[runId]/attachments/sources/route");
-    const { POST: publish } = await import("@/app/api/v1/ext/runs/[runId]/attachments/route");
-    const { GET: status } = await import("@/app/api/v1/ext/runs/[runId]/attachments/intents/[intentKey]/route");
-    const { POST: openQuestion } = await import("@/app/api/v1/ext/scratch/human-asks/route");
-    const [member] = await db.insert(schema.projectMembers)
-      .values({ id: randomUUID(), projectId, userId: USER_ID, role: "member" }).onConflictDoNothing().returning();
-    if (member) onTestFinished(async () => {
-      await db.delete(schema.projectMembers).where(eq(schema.projectMembers.id, member.id));
-    });
-    const { runId, done } = await launchHeld("Capture the proposed checkout screen", { launchKey: randomUUID() });
+    const { GET: sources } =
+      await import("@/app/api/v1/ext/runs/[runId]/attachments/sources/route");
+    const { POST: publish } =
+      await import("@/app/api/v1/ext/runs/[runId]/attachments/route");
+    const { GET: status } =
+      await import("@/app/api/v1/ext/runs/[runId]/attachments/intents/[intentKey]/route");
+    const { POST: openQuestion } =
+      await import("@/app/api/v1/ext/scratch/human-asks/route");
+    const [member] = await db
+      .insert(schema.projectMembers)
+      .values({ id: randomUUID(), projectId, userId: USER_ID, role: "member" })
+      .onConflictDoNothing()
+      .returning();
+
+    if (member)
+      onTestFinished(async () => {
+        await db
+          .delete(schema.projectMembers)
+          .where(eq(schema.projectMembers.id, member.id));
+      });
+    const { runId, done } = await launchHeld(
+      "Capture the proposed checkout screen",
+      { launchKey: randomUUID() },
+    );
+
     try {
       await runningTurn(runId);
       const executionDb = db as unknown as Db;
-      const { client } = await createExecutionHosts({ db: executionDb }).executionFor(runId);
+      const { client } = await createExecutionHosts({
+        db: executionDb,
+      }).executionFor(runId);
       const facade = await productScratchFacade(executionDb, client);
       const token = facade?.env?.MAISTER_PROJECT_TOKEN;
-      if (!token) throw new Error("The Scratch facade did not issue publication authority");
-      expect(facade.env?.MAISTER_RUN_ATTACHMENT_PUBLISH).toBe("1");
-      expect((await verifyToken(token, executionDb)).scopes).toContain("run_attachment:publish");
 
-      const [workspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.runId, runId));
-      if (!workspace.worktreePath) throw new Error("The Scratch fixture requires a shared worktree");
-      const png = await sharp({ create: { width: 12, height: 12, channels: 3, background: "#2563eb" } }).png().toBuffer();
+      if (!token)
+        throw new Error(
+          "The Scratch facade did not issue publication authority",
+        );
+      expect(facade.env?.MAISTER_RUN_ATTACHMENT_PUBLISH).toBe("1");
+      expect((await verifyToken(token, executionDb)).scopes).toContain(
+        "run_attachment:publish",
+      );
+
+      const [workspace] = await db
+        .select()
+        .from(schema.workspaces)
+        .where(eq(schema.workspaces.runId, runId));
+
+      if (!workspace.worktreePath)
+        throw new Error("The Scratch fixture requires a shared worktree");
+      const png = await sharp({
+        create: { width: 12, height: 12, channels: 3, background: "#2563eb" },
+      })
+        .png()
+        .toBuffer();
       const screenshot = join(workspace.worktreePath, "layout.png");
+
       await writeFile(screenshot, png);
       await git(workspace.worktreePath, "add", "--", "layout.png");
       await writeFile(screenshot, await sharp(png).negate().png().toBuffer());
       const origin = "http://localhost:3000";
       const url = `${origin}/api/v1/ext/runs/${runId}/attachments`;
-      const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-      const sourcesResponse = await sources(new Request(`${url}/sources`, { headers }), { params: Promise.resolve({ runId }) });
-      expect(sourcesResponse.status, await sourcesResponse.clone().text()).toBe(200);
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      };
+      const sourcesResponse = await sources(
+        new Request(`${url}/sources`, { headers }),
+        { params: Promise.resolve({ runId }) },
+      );
+
+      expect(sourcesResponse.status, await sourcesResponse.clone().text()).toBe(
+        200,
+      );
       const page = await sourcesResponse.json();
-      expect(page).toMatchObject({ workspaceId: workspace.id, sourceWitness: expect.stringMatching(/^[a-f0-9]{64}$/), indexWitness: expect.stringMatching(/^[a-f0-9]{64}$/) });
+
+      expect(page).toMatchObject({
+        workspaceId: workspace.id,
+        sourceWitness: expect.stringMatching(/^[a-f0-9]{64}$/),
+        indexWitness: expect.stringMatching(/^[a-f0-9]{64}$/),
+      });
       const intentKey = "scratch-layout";
-      const opened = await publish(new Request(url, {
-        method: "POST", headers, body: JSON.stringify({ intentKey, name: "layout.png", source: {
-          kind: "workspace_capture", workspaceId: workspace.id, path: "layout.png", side: "index", witness: page.indexWitness,
-        } }),
-      }), { params: Promise.resolve({ runId }) });
+      const opened = await publish(
+        new Request(url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            intentKey,
+            name: "layout.png",
+            source: {
+              kind: "workspace_capture",
+              workspaceId: workspace.id,
+              path: "layout.png",
+              side: "index",
+              witness: page.indexWitness,
+            },
+          }),
+        }),
+        { params: Promise.resolve({ runId }) },
+      );
+
       expect([201, 202], await opened.clone().text()).toContain(opened.status);
       const accepted = await opened.json();
       const readPublication = async () => {
@@ -801,31 +973,78 @@ describe("scratch message while the agent is busy — steering session (ADR-182)
           { params: Promise.resolve({ runId, intentKey }) },
         );
 
-        return { status: response.status, state: (await response.json()).state };
+        return {
+          status: response.status,
+          state: (await response.json()).state,
+        };
       };
 
       // A 202 acknowledges the intent before the host has sealed its bytes.
       await expect
         .poll(readPublication, { timeout: 10_000 })
         .toEqual({ status: 200, state: "sealed" });
-      const [attachment] = await db.select().from(schema.mediaPublications).where(eq(schema.mediaPublications.id, accepted.intentId));
-      expect(attachment).toMatchObject({ state: "available", verifiedMediaType: "image/png", sha256: createHash("sha256").update(png).digest("hex") });
-      const questionFacade = await scratchQuestionFacade(executionDb, client, null);
+      const [attachment] = await db
+        .select()
+        .from(schema.mediaPublications)
+        .where(eq(schema.mediaPublications.id, accepted.intentId));
+
+      expect(attachment).toMatchObject({
+        state: "available",
+        verifiedMediaType: "image/png",
+        sha256: createHash("sha256").update(png).digest("hex"),
+      });
+      const questionFacade = await scratchQuestionFacade(
+        executionDb,
+        client,
+        null,
+      );
       const askToken = questionFacade?.env?.MAISTER_PROJECT_TOKEN;
-      if (!askToken) throw new Error("The Scratch facade did not issue question authority");
-      const ask = await openQuestion(new NextRequest(`${origin}/api/v1/ext/scratch/human-asks`, {
-        method: "POST", headers: { ...headers, Authorization: `Bearer ${askToken}` },
-        body: JSON.stringify({ requestKey: "scratch-review-layout", question: "Can we ship this layout?", schema: {
-          kind: "structured_ask", version: 2, sections: [{ title: "Review", questions: [{
-            id: "approve", label: "Approve", type: "boolean", required: true,
-            attachments: [{ kind: "run_attachment", attachmentId: accepted.intentId }],
-          }] }],
-        } }),
-      }));
+
+      if (!askToken)
+        throw new Error("The Scratch facade did not issue question authority");
+      const ask = await openQuestion(
+        new NextRequest(`${origin}/api/v1/ext/scratch/human-asks`, {
+          method: "POST",
+          headers: { ...headers, Authorization: `Bearer ${askToken}` },
+          body: JSON.stringify({
+            requestKey: "scratch-review-layout",
+            question: "Can we ship this layout?",
+            schema: {
+              kind: "structured_ask",
+              version: 2,
+              sections: [
+                {
+                  title: "Review",
+                  questions: [
+                    {
+                      id: "approve",
+                      label: "Approve",
+                      type: "boolean",
+                      required: true,
+                      attachments: [
+                        {
+                          kind: "run_attachment",
+                          attachmentId: accepted.intentId,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        }),
+      );
+
       expect(ask.status, await ask.clone().text()).toBe(202);
       const { questionId } = await ask.json();
-      expect(await db.select({ publicationId: schema.hitlMediaUses.publicationId }).from(schema.hitlMediaUses)
-        .where(eq(schema.hitlMediaUses.requestId, questionId))).toEqual([{ publicationId: accepted.intentId }]);
+
+      expect(
+        await db
+          .select({ publicationId: schema.hitlMediaUses.publicationId })
+          .from(schema.hitlMediaUses)
+          .where(eq(schema.hitlMediaUses.requestId, questionId)),
+      ).toEqual([{ publicationId: accepted.intentId }]);
     } finally {
       await releasePrompt(runId, 1);
       await done;
@@ -1625,18 +1844,32 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
     const third = await send(runId, "message three");
 
     expect([second.delivery, third.delivery]).toEqual(["queued", "queued"]);
-    const [workspace] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.runId, runId));
+    const [workspace] = await db
+      .select()
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.runId, runId));
     const cwd = workspace.worktreePath!;
     const stagedPath = join(cwd, "base.txt");
     const head = await git(cwd, "rev-parse", "HEAD");
+
     await writeFile(stagedPath, "staged before second");
     await git(cwd, "add", "base.txt");
     await writeFile(stagedPath, "working before second");
-    const tool = await db.transaction(tx => appendRunMessage(tx, {
-      runId, nodeAttemptId: null, role: "tool", content: "earlier tool result",
-    }));
-    const checkpoints = () => db.select().from(schema.scratchTurnCheckpoints)
-      .where(eq(schema.scratchTurnCheckpoints.runId, runId)).orderBy(asc(schema.scratchTurnCheckpoints.ordinal));
+    const tool = await db.transaction((tx) =>
+      appendRunMessage(tx, {
+        runId,
+        nodeAttemptId: null,
+        role: "tool",
+        content: "earlier tool result",
+      }),
+    );
+    const checkpoints = () =>
+      db
+        .select()
+        .from(schema.scratchTurnCheckpoints)
+        .where(eq(schema.scratchTurnCheckpoints.runId, runId))
+        .orderBy(asc(schema.scratchTurnCheckpoints.ordinal));
+
     expect(await checkpoints()).toHaveLength(1);
     await releasePrompt(runId, 1);
     await done;
@@ -1659,21 +1892,47 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
 
     expect(retained).toHaveLength(2);
     const secondSnapshot = retained[1];
+
     expect(secondSnapshot.sourceMessageId).toBe(second.messageId);
-    expect(await git(cwd, "show", secondSnapshot.checkpointCommit + ":base.txt")).toBe("working before second");
+    expect(
+      await git(cwd, "show", secondSnapshot.checkpointCommit + ":base.txt"),
+    ).toBe("working before second");
     expect(await git(cwd, "show", ":base.txt")).toBe("staged before second");
     expect(await git(cwd, "rev-parse", "HEAD")).toBe(head);
-    const secondHistory = () => readScratchCheckpointHistory(db, { runId, sourceMessageId: second.messageId });
+    const secondHistory = () =>
+      readScratchCheckpointHistory(db, {
+        runId,
+        sourceMessageId: second.messageId,
+      });
     const beforeSecond = await secondHistory();
-    expect(beforeSecond.some(entry => entry.content === "earlier tool result")).toBe(true);
-    expect(beforeSecond.filter(entry => entry.role === "user").map(entry => entry.content)).toEqual(["message one"]);
-    await db.update(schema.runMessages).set({ content: "revised tool result" }).where(
-      and(eq(schema.runMessages.runId, runId), eq(schema.runMessages.sequence, tool.sequence)));
+
+    expect(
+      beforeSecond.some((entry) => entry.content === "earlier tool result"),
+    ).toBe(true);
+    expect(
+      beforeSecond
+        .filter((entry) => entry.role === "user")
+        .map((entry) => entry.content),
+    ).toEqual(["message one"]);
+    await db
+      .update(schema.runMessages)
+      .set({ content: "revised tool result" })
+      .where(
+        and(
+          eq(schema.runMessages.runId, runId),
+          eq(schema.runMessages.sequence, tool.sequence),
+        ),
+      );
     await writeFile(stagedPath, "working before third");
-    expect(await captureScratchCheckpoint({
-      worktreePath: cwd, projectRepoPath: workspace.parentRepoPath!, branch: workspace.branch,
-      runId, messageId: second.messageId,
-    })).toBe(secondSnapshot.checkpointCommit);
+    expect(
+      await captureScratchCheckpoint({
+        worktreePath: cwd,
+        projectRepoPath: workspace.parentRepoPath!,
+        branch: workspace.branch,
+        runId,
+        messageId: second.messageId,
+      }),
+    ).toBe(secondSnapshot.checkpointCommit);
     await releasePrompt(runId, 2);
     await expect
       .poll(async () => (await row(third.messageId)).delivery, {
@@ -1900,13 +2159,29 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
                       required: true,
                     },
                     {
-                      id: "related", type: "lookup", label: "Related task", mode: "single",
-                      required: false, source: { kind: "server", catalog: "tasks" },
+                      id: "related",
+                      type: "lookup",
+                      label: "Related task",
+                      mode: "single",
+                      required: false,
+                      source: { kind: "server", catalog: "tasks" },
                     },
-                    ...(media ? [
-                      { id: "correction", type: "image", label: "Correction", required: requestKey === "second" },
-                      { id: "notes", type: "file", label: "Notes", required: false },
-                    ] : []),
+                    ...(media
+                      ? [
+                          {
+                            id: "correction",
+                            type: "image",
+                            label: "Correction",
+                            required: requestKey === "second",
+                          },
+                          {
+                            id: "notes",
+                            type: "file",
+                            label: "Notes",
+                            required: false,
+                          },
+                        ]
+                      : []),
                   ],
                 },
               ],
@@ -1914,6 +2189,7 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
           }),
         }),
       );
+
     expect((await askRound("first", personal.secret)).status).toBe(403);
     const initial = await askRound("first");
 
@@ -1925,9 +2201,12 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       state: "checkpoint_pending",
     });
     const { GET: pendingInbox } = await import("@/app/api/v1/ext/hitl/route");
-    const beforeReady = await pendingInbox(new NextRequest("http://localhost/api/v1/ext/hitl", {
-      headers: { authorization: "Bearer " + personal.secret },
-    }));
+    const beforeReady = await pendingInbox(
+      new NextRequest("http://localhost/api/v1/ext/hitl", {
+        headers: { authorization: "Bearer " + personal.secret },
+      }),
+    );
+
     expect(beforeReady.status).toBe(200);
     expect(await beforeReady.text()).not.toContain(questionId);
     await releasePrompt(runId, 1);
@@ -1939,56 +2218,123 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       .where(eq(schema.hitlRequests.id, questionId));
 
     expect(opened.scratchQuestionSource?.commandId).toBe(firstPrompt.id);
-    const { GET: runQuestions } = await import("@/app/api/v1/ext/runs/[runId]/hitl/route");
+    const { GET: runQuestions } =
+      await import("@/app/api/v1/ext/runs/[runId]/hitl/route");
     const { GET: inbox } = await import("@/app/api/v1/ext/hitl/route");
     const headers = { authorization: "Bearer " + personal.secret };
     const runResponse = await runQuestions(
-      new NextRequest(`http://localhost/api/v1/ext/runs/${runId}/hitl`, { headers }),
+      new NextRequest(`http://localhost/api/v1/ext/runs/${runId}/hitl`, {
+        headers,
+      }),
       { params: Promise.resolve({ runId }) },
     );
+
     expect(runResponse.status).toBe(200);
     expect((await runResponse.json()).hitl).toContainEqual(
       expect.objectContaining({ hitlRequestId: questionId }),
     );
-    const { updateScratchRunVisibility } = await import("@/lib/scratch-runs/visibility-service");
-    const peer = { ...MOCK_SESSION_USER, id: randomUUID(), email: randomUUID() + "@example.test" };
+    const { updateScratchRunVisibility } =
+      await import("@/lib/scratch-runs/visibility-service");
+    const peer = {
+      ...MOCK_SESSION_USER,
+      id: randomUUID(),
+      email: randomUUID() + "@example.test",
+    };
+
     await db.insert(schema.users).values(peer);
-    await db.insert(schema.projectMembers).values({ projectId, userId: peer.id, role: "member" });
-    const peerToken = await issueToken({
-      name: "shared peer", tokenKind: "user", projectId: null, ownerUserId: peer.id,
-      scopes: ["hitl:read", "hitl:inbox:read", "tasks:read"],
-    }, db);
-    const boundOwner = await issueToken({
-      name: "project-scoped owner", tokenKind: "user", projectId, ownerUserId: USER_ID, scopes: ["hitl:read"],
-    }, db);
-    const serviceToken = await issueToken({ name: "shared service", projectId, scopes: ["hitl:read"] }, db);
-    const { GET: options } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/lookup/[questionId]/route");
-    const lookup = (secret: string) => options(new NextRequest(
-      `http://localhost/api/v1/ext/runs/${runId}/hitl/${questionId}/lookup/related`,
-      { headers: { authorization: "Bearer " + secret } },
-    ), { params: Promise.resolve({ runId, hitlRequestId: questionId, questionId: "related" }) });
+    await db
+      .insert(schema.projectMembers)
+      .values({ projectId, userId: peer.id, role: "member" });
+    const peerToken = await issueToken(
+      {
+        name: "shared peer",
+        tokenKind: "user",
+        projectId: null,
+        ownerUserId: peer.id,
+        scopes: ["hitl:read", "hitl:inbox:read", "tasks:read"],
+      },
+      db,
+    );
+    const boundOwner = await issueToken(
+      {
+        name: "project-scoped owner",
+        tokenKind: "user",
+        projectId,
+        ownerUserId: USER_ID,
+        scopes: ["hitl:read"],
+      },
+      db,
+    );
+    const serviceToken = await issueToken(
+      { name: "shared service", projectId, scopes: ["hitl:read"] },
+      db,
+    );
+    const { GET: options } =
+      await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/lookup/[questionId]/route");
+    const lookup = (secret: string) =>
+      options(
+        new NextRequest(
+          `http://localhost/api/v1/ext/runs/${runId}/hitl/${questionId}/lookup/related`,
+          { headers: { authorization: "Bearer " + secret } },
+        ),
+        {
+          params: Promise.resolve({
+            runId,
+            hitlRequestId: questionId,
+            questionId: "related",
+          }),
+        },
+      );
+
     expect((await lookup(personal.secret)).status).toBe(200);
-    await updateScratchRunVisibility({ db, runId, viewerUserId: USER_ID, visibility: "project" });
+    await updateScratchRunVisibility({
+      db,
+      runId,
+      viewerUserId: USER_ID,
+      visibility: "project",
+    });
     try {
       expect((await lookup(peerToken.secret)).status).toBe(404);
       for (const token of [peerToken, serviceToken, boundOwner]) {
-        const query = (suffix: string) => runQuestions(
-          new NextRequest(`http://localhost/api/v1/ext/runs/${runId}/hitl${suffix}`, {
-            headers: { authorization: "Bearer " + token.secret },
-          }), { params: Promise.resolve({ runId }) },
-        );
+        const query = (suffix: string) =>
+          runQuestions(
+            new NextRequest(
+              `http://localhost/api/v1/ext/runs/${runId}/hitl${suffix}`,
+              {
+                headers: { authorization: "Bearer " + token.secret },
+              },
+            ),
+            { params: Promise.resolve({ runId }) },
+          );
         const peerRead = await query("");
+
         expect([200, 404]).toContain(peerRead.status);
         expect(await peerRead.text()).not.toContain(questionId);
-        expect((await query("?schemaRequestId=" + questionId)).status).toBe(404);
+        expect((await query("?schemaRequestId=" + questionId)).status).toBe(
+          404,
+        );
       }
     } finally {
-      await updateScratchRunVisibility({ db, runId, viewerUserId: USER_ID, visibility: "private" });
+      await updateScratchRunVisibility({
+        db,
+        runId,
+        viewerUserId: USER_ID,
+        visibility: "private",
+      });
     }
-    await db.update(schema.runs).set({ status: "Failed" }).where(eq(schema.runs.id, runId));
+    await db
+      .update(schema.runs)
+      .set({ status: "Failed" })
+      .where(eq(schema.runs.id, runId));
     expect((await lookup(personal.secret)).status).toBe(404);
-    await db.update(schema.runs).set({ status: "NeedsInput" }).where(eq(schema.runs.id, runId));
-    const page = await inbox(new NextRequest("http://localhost/api/v1/ext/hitl", { headers }));
+    await db
+      .update(schema.runs)
+      .set({ status: "NeedsInput" })
+      .where(eq(schema.runs.id, runId));
+    const page = await inbox(
+      new NextRequest("http://localhost/api/v1/ext/hitl", { headers }),
+    );
+
     expect(page.status).toBe(200);
     expect((await page.json()).items).toContainEqual(
       expect.objectContaining({ runId, hitlRequestId: questionId }),
@@ -2053,14 +2399,22 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       );
 
     expect(answerMessage.content).toContain(answer.additionalNote);
-    const deliveryFault = proxy.arm({
-      caseId: "r1-scratch-answer-delivery-" + runId,
-      method: "POST", path: /^\/sessions\/[^/]+\/prompts$/,
-    }, "hold-request");
+    const deliveryFault = proxy.arm(
+      {
+        caseId: "r1-scratch-answer-delivery-" + runId,
+        method: "POST",
+        path: /^\/sessions\/[^/]+\/prompts$/,
+      },
+      "hold-request",
+    );
+
     try {
       service.wakeQueuedScratchDispatch(db, runId);
       await deliveryFault.awaitReached();
-      expect(await answerScratchQuestion(db, answer)).toMatchObject({ state: "accepted", status: 202 });
+      expect(await answerScratchQuestion(db, answer)).toMatchObject({
+        state: "accepted",
+        status: 202,
+      });
       expect(await adapterCalls(runId, "session/prompt")).toHaveLength(1);
     } finally {
       deliveryFault.release();
@@ -2070,12 +2424,20 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
         timeout: 30000,
       })
       .toBe(2);
-    const [assignment] = await db.select().from(schema.executionAssignments)
-      .where(eq(schema.executionAssignments.id, firstPrompt.executionAssignmentId!));
-    const [host] = await db.select().from(schema.executionHosts)
+    const [assignment] = await db
+      .select()
+      .from(schema.executionAssignments)
+      .where(
+        eq(schema.executionAssignments.id, firstPrompt.executionAssignmentId!),
+      );
+    const [host] = await db
+      .select()
+      .from(schema.executionHosts)
       .where(eq(schema.executionHosts.id, assignment.executionHostId));
+
     expect(host.capabilities).toMatchObject({
-      structuredAskMediaVersion: 2, structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
+      structuredAskMediaVersion: 2,
+      structuredAskFileRunners: ["claude:claude-sonnet-4-6"],
     });
     const next = await askRound("second", issuer.secret, true);
 
@@ -2106,197 +2468,475 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
           answerMessage.id,
       ),
     ).toHaveLength(1);
-    await expect(answerScratchQuestion(db, {
-      runId, questionId: nextId, userId: USER_ID,
-      response: { answers: { approve: false, correction: { attachmentId: randomUUID() } } },
-    })).rejects.toMatchObject({ code: "NEEDS_INPUT", details: { reason: "upload_unavailable" } });
-    for (const answers of [{ approve: false }, { approve: false, correction: "correction.png" }]) {
-      await expect(answerScratchQuestion(db, {
-        runId, questionId: nextId, userId: USER_ID, response: { answers },
-      })).rejects.toMatchObject({ code: "NEEDS_INPUT" });
+    await expect(
+      answerScratchQuestion(db, {
+        runId,
+        questionId: nextId,
+        userId: USER_ID,
+        response: {
+          answers: {
+            approve: false,
+            correction: { attachmentId: randomUUID() },
+          },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "NEEDS_INPUT",
+      details: { reason: "upload_unavailable" },
+    });
+    for (const answers of [
+      { approve: false },
+      { approve: false, correction: "correction.png" },
+    ]) {
+      await expect(
+        answerScratchQuestion(db, {
+          runId,
+          questionId: nextId,
+          userId: USER_ID,
+          response: { answers },
+        }),
+      ).rejects.toMatchObject({ code: "NEEDS_INPUT" });
     }
-    const [secondQuestion] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, nextId));
+    const [secondQuestion] = await db
+      .select()
+      .from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, nextId));
+
     expect(secondQuestion.response).toBeNull();
-    const { POST: reserve, GET: restore } = await import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/fields/[fieldId]/uploads/route");
-    const { PUT: upload } = await import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/fields/[fieldId]/uploads/[uploadId]/content/route");
-    const { DELETE: remove } = await import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/fields/[fieldId]/uploads/[uploadId]/route");
+    const { POST: reserve, GET: restore } =
+      await import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/fields/[fieldId]/uploads/route");
+    const { PUT: upload } =
+      await import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/fields/[fieldId]/uploads/[uploadId]/content/route");
+    const { DELETE: remove } =
+      await import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/fields/[fieldId]/uploads/[uploadId]/route");
     const path = { runId, hitlRequestId: nextId, fieldId: "correction" };
     const origin = "http://localhost";
     const draftUrl = `${origin}/api/runs/${runId}/hitl/${nextId}/fields/correction/uploads`;
-    const image = await readFile(new URL("../../../app/apple-icon.png", import.meta.url));
+    const image = await readFile(
+      new URL("../../../app/apple-icon.png", import.meta.url),
+    );
     const sha256 = createHash("sha256").update(image).digest("hex");
-    const request = { intentKey: "correction", expectedDraftVersion: 0, name: "correction.png", byteSize: image.length, sha256, declaredMediaType: "image/png" };
+    const request = {
+      intentKey: "correction",
+      expectedDraftVersion: 0,
+      name: "correction.png",
+      byteSize: image.length,
+      sha256,
+      declaredMediaType: "image/png",
+    };
     const notePath = { ...path, fieldId: "notes" };
     const noteUrl = draftUrl.replace("/correction/", "/notes/");
-    const noteDraft = await reserve(new Request(noteUrl, {
-      method: "POST", headers: { origin, "content-type": "application/json" },
-      body: JSON.stringify({ ...request, intentKey: "expiring-note" }),
-    }), { params: Promise.resolve(notePath) });
+    const noteDraft = await reserve(
+      new Request(noteUrl, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify({ ...request, intentKey: "expiring-note" }),
+      }),
+      { params: Promise.resolve(notePath) },
+    );
+
     expect(noteDraft.status).toBe(201);
     const { uploadId: expiredDraft } = await noteDraft.json();
     const bodyStarted = Promise.withResolvers<void>();
     const continueBody = Promise.withResolvers<void>();
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        bodyStarted.resolve();
-        await continueBody.promise;
-        controller.enqueue(new Uint8Array(image));
-        controller.close();
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          bodyStarted.resolve();
+          await continueBody.promise;
+          controller.enqueue(new Uint8Array(image));
+          controller.close();
+        },
       },
-    }, { highWaterMark: 0 });
+      { highWaterMark: 0 },
+    );
     const uploadInput: RequestInit & { duplex: "half" } = {
-      method: "PUT", duplex: "half", body,
-      headers: { origin, "content-type": "application/octet-stream",
-        "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:` },
+      method: "PUT",
+      duplex: "half",
+      body,
+      headers: {
+        origin,
+        "content-type": "application/octet-stream",
+        "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:`,
+      },
     };
-    const expiring = upload(new Request(`${noteUrl}/${expiredDraft}/content`, uploadInput),
-      { params: Promise.resolve({ ...notePath, uploadId: expiredDraft }) });
+    const expiring = upload(
+      new Request(`${noteUrl}/${expiredDraft}/content`, uploadInput),
+      { params: Promise.resolve({ ...notePath, uploadId: expiredDraft }) },
+    );
+
     try {
-      await Promise.race([bodyStarted.promise, expiring.then(() => { throw new Error("The body never opened"); })]);
-      await db.update(schema.hitlMediaUploads).set({ expiresAt: new Date(0) })
+      await Promise.race([
+        bodyStarted.promise,
+        expiring.then(() => {
+          throw new Error("The body never opened");
+        }),
+      ]);
+      await db
+        .update(schema.hitlMediaUploads)
+        .set({ expiresAt: new Date(0) })
         .where(eq(schema.hitlMediaUploads.id, expiredDraft));
     } finally {
       continueBody.resolve();
     }
     const expired = await expiring;
+
     expect(expired.status, await expired.clone().text()).toBe(410);
-    expect(await expired.json()).toMatchObject({ details: { reason: "stage_expired" } });
-    const [cleared] = await db.select({ lease: schema.hitlMediaUploads.ingressUntil })
-      .from(schema.hitlMediaUploads).where(eq(schema.hitlMediaUploads.id, expiredDraft));
+    expect(await expired.json()).toMatchObject({
+      details: { reason: "stage_expired" },
+    });
+    const [cleared] = await db
+      .select({ lease: schema.hitlMediaUploads.ingressUntil })
+      .from(schema.hitlMediaUploads)
+      .where(eq(schema.hitlMediaUploads.id, expiredDraft));
+
     expect(cleared).toEqual({ lease: null });
 
-    const reserveDraft = (body = request) => reserve(new Request(draftUrl, {
-      method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body),
-    }), { params: Promise.resolve(path) });
+    const reserveDraft = (body = request) =>
+      reserve(
+        new Request(draftUrl, {
+          method: "POST",
+          headers: { origin, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        { params: Promise.resolve(path) },
+      );
     const reserved = await reserveDraft();
+
     expect(reserved.status, await reserved.clone().text()).toBe(201);
     const { uploadId: abandonedDraft } = await reserved.json();
+
     expect((await reserveDraft()).status).toBe(200);
-    expect((await reserveDraft({ ...request, name: "unequal.png" })).status).toBe(409);
-    expect(await (await restore(new Request(draftUrl), { params: Promise.resolve(path) })).json())
-      .toMatchObject({ uploadId: abandonedDraft, draftVersion: 1, state: "reserved" });
-    const [otherResponder] = await db.insert(schema.users).values({
-      email: `${randomUUID()}@example.test`, accountStatus: "active",
-    }).returning();
-    await db.insert(schema.projectMembers).values({
-      projectId, userId: otherResponder.id, role: "member",
+    expect(
+      (await reserveDraft({ ...request, name: "unequal.png" })).status,
+    ).toBe(409);
+    expect(
+      await (
+        await restore(new Request(draftUrl), { params: Promise.resolve(path) })
+      ).json(),
+    ).toMatchObject({
+      uploadId: abandonedDraft,
+      draftVersion: 1,
+      state: "reserved",
     });
-    const { reserveStructuredAskUpload } = await import("@/lib/services/structured-ask-uploads");
-    await expect(reserveStructuredAskUpload(db, {
-      runId, requestId: nextId, fieldId: "correction", userId: otherResponder.id,
-    }, request)).rejects.toMatchObject({ code: "PRECONDITION", details: { reason: "upload_unavailable" } });
-    const put = (bytes: Buffer, stageId: string) => upload(new Request(`${draftUrl}/${stageId}/content`, {
-      method: "PUT", headers: { origin, "content-type": "application/octet-stream",
-        "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:` },
-      body: new Uint8Array(bytes),
-    }), { params: Promise.resolve({ ...path, uploadId: stageId }) });
-    const delayedSeal = proxy.arm({
-      caseId: "r3-scratch-delayed-seal-" + runId,
-      method: "PUT", path: /^\/runtime-objects\/[^/]+\/content$/,
-    }, "hold-response");
+    const [otherResponder] = await db
+      .insert(schema.users)
+      .values({
+        email: `${randomUUID()}@example.test`,
+        accountStatus: "active",
+      })
+      .returning();
+
+    await db.insert(schema.projectMembers).values({
+      projectId,
+      userId: otherResponder.id,
+      role: "member",
+    });
+    const { reserveStructuredAskUpload } =
+      await import("@/lib/services/structured-ask-uploads");
+
+    await expect(
+      reserveStructuredAskUpload(
+        db,
+        {
+          runId,
+          requestId: nextId,
+          fieldId: "correction",
+          userId: otherResponder.id,
+        },
+        request,
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "upload_unavailable" },
+    });
+    const put = (bytes: Buffer, stageId: string) =>
+      upload(
+        new Request(`${draftUrl}/${stageId}/content`, {
+          method: "PUT",
+          headers: {
+            origin,
+            "content-type": "application/octet-stream",
+            "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:`,
+          },
+          body: new Uint8Array(bytes),
+        }),
+        { params: Promise.resolve({ ...path, uploadId: stageId }) },
+      );
+    const delayedSeal = proxy.arm(
+      {
+        caseId: "r3-scratch-delayed-seal-" + runId,
+        method: "PUT",
+        path: /^\/runtime-objects\/[^/]+\/content$/,
+      },
+      "hold-response",
+    );
     const lateUpload = put(image, abandonedDraft);
     const replacements = await (async () => {
       try {
         await delayedSeal.awaitReached();
-        const parallel = await put(image.subarray(0, image.length - 1), abandonedDraft);
-        expect(parallel.status).toBe(409);
-        expect(await parallel.json()).toMatchObject({ details: { reason: "upload_in_progress" } });
+        const parallel = await put(
+          image.subarray(0, image.length - 1),
+          abandonedDraft,
+        );
 
-        return await Promise.all(["replace-a", "replace-b"].map((intentKey) => reserveDraft({ ...request, intentKey, expectedDraftVersion: 1 })));
+        expect(parallel.status).toBe(409);
+        expect(await parallel.json()).toMatchObject({
+          details: { reason: "upload_in_progress" },
+        });
+
+        return await Promise.all(
+          ["replace-a", "replace-b"].map((intentKey) =>
+            reserveDraft({ ...request, intentKey, expectedDraftVersion: 1 }),
+          ),
+        );
       } finally {
         delayedSeal.release();
       }
     })();
+
     expect((await lateUpload).status).toBe(409);
-    expect(replacements.map((entry) => entry.status).sort()).toEqual([201, 409]);
+    expect(replacements.map((entry) => entry.status).sort()).toEqual([
+      201, 409,
+    ]);
     const replacement = replacements.find((entry) => entry.status === 201)!;
     const { uploadId } = await replacement.json();
-    expect(await (await remove(new Request(`${draftUrl}/${abandonedDraft}?expectedDraftVersion=1`, {
-      method: "DELETE", headers: { origin },
-    }), { params: Promise.resolve({ ...path, uploadId: abandonedDraft }) })).status).toBe(409);
+
+    expect(
+      await (
+        await remove(
+          new Request(`${draftUrl}/${abandonedDraft}?expectedDraftVersion=1`, {
+            method: "DELETE",
+            headers: { origin },
+          }),
+          { params: Promise.resolve({ ...path, uploadId: abandonedDraft }) },
+        )
+      ).status,
+    ).toBe(409);
     expect((await put(image, abandonedDraft)).status).toBe(409);
-    expect((await put(Buffer.alloc(8 * 1024 * 1024 + 1), uploadId)).status).toBe(413);
-    expect((await put(image.subarray(0, image.length - 1), uploadId)).status).toBe(409);
+    expect(
+      (await put(Buffer.alloc(8 * 1024 * 1024 + 1), uploadId)).status,
+    ).toBe(413);
+    expect(
+      (await put(image.subarray(0, image.length - 1), uploadId)).status,
+    ).toBe(409);
     // A new request can recover the same reserved bytes after a Web process loses its lease.
-    await db.update(schema.hitlMediaUploads).set({ ingressUntil: new Date(0) })
+    await db
+      .update(schema.hitlMediaUploads)
+      .set({ ingressUntil: new Date(0) })
       .where(eq(schema.hitlMediaUploads.id, uploadId));
     const staged = await put(image, uploadId);
+
     expect([200, 202], await staged.clone().text()).toContain(staged.status);
-    const readDraft = async () => (await restore(new Request(draftUrl), { params: Promise.resolve(path) })).json();
-    await expect.poll(readDraft, { timeout: 10_000 }).toMatchObject({ uploadId, state: "sealed" });
+    const readDraft = async () =>
+      (
+        await restore(new Request(draftUrl), { params: Promise.resolve(path) })
+      ).json();
+
+    await expect
+      .poll(readDraft, { timeout: 10_000 })
+      .toMatchObject({ uploadId, state: "sealed" });
     const { attachmentId } = await readDraft();
-    const mediaAnswer = { runId, questionId: nextId, userId: USER_ID,
+    const mediaAnswer = {
+      runId,
+      questionId: nextId,
+      userId: USER_ID,
       response: { answers: { approve: true, correction: { attachmentId } } },
     };
+
     for (const notes of [{ attachmentId }, { attachmentId: randomUUID() }]) {
-      await expect(answerScratchQuestion(db, {
-        ...mediaAnswer,
-        response: { answers: { ...mediaAnswer.response.answers, notes } },
-      })).rejects.toMatchObject({ code: "NEEDS_INPUT", details: { reason: "upload_unavailable" } });
+      await expect(
+        answerScratchQuestion(db, {
+          ...mediaAnswer,
+          response: { answers: { ...mediaAnswer.response.answers, notes } },
+        }),
+      ).rejects.toMatchObject({
+        code: "NEEDS_INPUT",
+        details: { reason: "upload_unavailable" },
+      });
     }
     const injectedFailure = new Error("abort answer audit transaction");
-    await expect(answerScratchQuestion(db, {
-      ...mediaAnswer, audit: async () => { throw injectedFailure; },
-    })).rejects.toBe(injectedFailure);
+
+    await expect(
+      answerScratchQuestion(db, {
+        ...mediaAnswer,
+        audit: async () => {
+          throw injectedFailure;
+        },
+      }),
+    ).rejects.toBe(injectedFailure);
     expect(await readDraft()).toMatchObject({ state: "sealed", attachmentId });
-    expect(await db.select().from(schema.hitlMediaUses).where(eq(schema.hitlMediaUses.requestId, nextId))).toEqual([]);
-    expect(await db.select().from(schema.runMessages).where(eq(schema.runMessages.viaOperationId, "scratch-ask:" + nextId))).toEqual([]);
-    expect(await Promise.all([answerScratchQuestion(db, mediaAnswer), answerScratchQuestion(db, mediaAnswer)]))
-      .toEqual([expect.objectContaining({ state: "accepted" }), expect.objectContaining({ state: "accepted" })]);
-    const [claimed] = await db.select().from(schema.hitlMediaUploads).where(eq(schema.hitlMediaUploads.id, uploadId));
-    expect(claimed).toMatchObject({ state: "claimed", publicationId: attachmentId });
-    expect(await (await remove(new Request(`${draftUrl}/${uploadId}?expectedDraftVersion=2`, { method: "DELETE", headers: { origin } }),
-      { params: Promise.resolve({ ...path, uploadId }) })).status).toBe(409);
-    const { readScratchQuestionMediaForPrompt } = await import("@/lib/scratch-runs/question-media-delivery");
-    const recipient = { runId, assignmentId: assignment.id, assignmentEpoch: assignment.epoch, operationId: "scratch-ask:" + nextId };
-    await expect(db.transaction((tx) => readScratchQuestionMediaForPrompt(tx, {
-      ...recipient, assignmentEpoch: assignment.epoch + 1,
-    }))).rejects.toMatchObject({ details: { reason: "answer_media_delivery_unavailable" } });
-    await db.update(schema.projectMembers).set({ role: "viewer" }).where(and(
-      eq(schema.projectMembers.projectId, projectId), eq(schema.projectMembers.userId, USER_ID),
-    ));
-    await expect(db.transaction((tx) => readScratchQuestionMediaForPrompt(tx, recipient)))
-      .rejects.toMatchObject({ details: { reason: "answer_media_delivery_unavailable" } });
-    await expect(service.dispatchQueuedScratchMessages(db, runId))
-      .rejects.toMatchObject({ details: { reason: "answer_media_delivery_unavailable" } });
-    const [retained] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, nextId));
+    expect(
+      await db
+        .select()
+        .from(schema.hitlMediaUses)
+        .where(eq(schema.hitlMediaUses.requestId, nextId)),
+    ).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(schema.runMessages)
+        .where(eq(schema.runMessages.viaOperationId, "scratch-ask:" + nextId)),
+    ).toEqual([]);
+    expect(
+      await Promise.all([
+        answerScratchQuestion(db, mediaAnswer),
+        answerScratchQuestion(db, mediaAnswer),
+      ]),
+    ).toEqual([
+      expect.objectContaining({ state: "accepted" }),
+      expect.objectContaining({ state: "accepted" }),
+    ]);
+    const [claimed] = await db
+      .select()
+      .from(schema.hitlMediaUploads)
+      .where(eq(schema.hitlMediaUploads.id, uploadId));
+
+    expect(claimed).toMatchObject({
+      state: "claimed",
+      publicationId: attachmentId,
+    });
+    expect(
+      await (
+        await remove(
+          new Request(`${draftUrl}/${uploadId}?expectedDraftVersion=2`, {
+            method: "DELETE",
+            headers: { origin },
+          }),
+          { params: Promise.resolve({ ...path, uploadId }) },
+        )
+      ).status,
+    ).toBe(409);
+    const { readScratchQuestionMediaForPrompt } =
+      await import("@/lib/scratch-runs/question-media-delivery");
+    const recipient = {
+      runId,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      operationId: "scratch-ask:" + nextId,
+    };
+
+    await expect(
+      db.transaction((tx) =>
+        readScratchQuestionMediaForPrompt(tx, {
+          ...recipient,
+          assignmentEpoch: assignment.epoch + 1,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      details: { reason: "answer_media_delivery_unavailable" },
+    });
+    await db
+      .update(schema.projectMembers)
+      .set({ role: "viewer" })
+      .where(
+        and(
+          eq(schema.projectMembers.projectId, projectId),
+          eq(schema.projectMembers.userId, USER_ID),
+        ),
+      );
+    await expect(
+      db.transaction((tx) => readScratchQuestionMediaForPrompt(tx, recipient)),
+    ).rejects.toMatchObject({
+      details: { reason: "answer_media_delivery_unavailable" },
+    });
+    await expect(
+      service.dispatchQueuedScratchMessages(db, runId),
+    ).rejects.toMatchObject({
+      details: { reason: "answer_media_delivery_unavailable" },
+    });
+    const [retained] = await db
+      .select()
+      .from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, nextId));
+
     expect(retained.response).toEqual(mediaAnswer.response);
-    const [withheld] = await db.select().from(schema.runMessages)
+    const [withheld] = await db
+      .select()
+      .from(schema.runMessages)
       .where(eq(schema.runMessages.viaOperationId, "scratch-ask:" + nextId));
+
     expect(withheld.delivery).toBe("queued");
     expect(await adapterCalls(runId, "session/prompt")).toHaveLength(2);
-    await db.update(schema.projectMembers).set({ role: "member" }).where(and(
-      eq(schema.projectMembers.projectId, projectId), eq(schema.projectMembers.userId, USER_ID),
-    ));
+    await db
+      .update(schema.projectMembers)
+      .set({ role: "member" })
+      .where(
+        and(
+          eq(schema.projectMembers.projectId, projectId),
+          eq(schema.projectMembers.userId, USER_ID),
+        ),
+      );
     service.wakeQueuedScratchDispatch(db, runId);
-    await expect.poll(async () => (await adapterCalls(runId, "session/prompt")).at(-1)?.stagedImageSha256,
-      { timeout: 5_000 }).toBe(sha256);
+    await expect
+      .poll(
+        async () =>
+          (await adapterCalls(runId, "session/prompt")).at(-1)
+            ?.stagedImageSha256,
+        { timeout: 5_000 },
+      )
+      .toBe(sha256);
     await releasePrompt(runId, 3);
     await awaitDialog(runId, "WaitingForUser");
-    expect(await answerScratchQuestion(db, mediaAnswer)).toMatchObject({ state: "delivered", status: 200 });
+    expect(await answerScratchQuestion(db, mediaAnswer)).toMatchObject({
+      state: "delivered",
+      status: 200,
+    });
 
     const sendOptionalRound = send(runId, "Start the optional upload round.");
-    await expect.poll(async () => {
-      const commands = await prompts(runId);
-      return commands.length >= 4 && commands.at(-1)?.state === "accepted";
-    }, { timeout: 30_000 }).toBe(true);
-    const checkpointMessage = (await userRows(runId)).find(m => m.content === "Start the optional upload round.")!;
-    const earlier = await readScratchCheckpointHistory(db, { runId, sourceMessageId: checkpointMessage.id });
-    expect(earlier.find(m => m.id === pinned!.id)?.content).toContain("Proceed with first?");
-    expect(earlier.find(m => m.id === answerMessage.id)?.content).toBe("Approve? — false\nApply the second round.");
-    expect(earlier.find(m => m.id === withheld.id)?.content).toBe("Approve? — true");
-    expect(earlier.map(m => m.content).join("\n")).not.toContain(attachmentId);
+
+    await expect
+      .poll(
+        async () => {
+          const commands = await prompts(runId);
+
+          return commands.length >= 4 && commands.at(-1)?.state === "accepted";
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    const checkpointMessage = (await userRows(runId)).find(
+      (m) => m.content === "Start the optional upload round.",
+    )!;
+    const earlier = await readScratchCheckpointHistory(db, {
+      runId,
+      sourceMessageId: checkpointMessage.id,
+    });
+
+    expect(earlier.find((m) => m.id === pinned!.id)?.content).toContain(
+      "Proceed with first?",
+    );
+    expect(earlier.find((m) => m.id === answerMessage.id)?.content).toBe(
+      "Approve? — false\nApply the second round.",
+    );
+    expect(earlier.find((m) => m.id === withheld.id)?.content).toBe(
+      "Approve? — true",
+    );
+    expect(earlier.map((m) => m.content).join("\n")).not.toContain(
+      attachmentId,
+    );
     const omitted = await askRound("omitted", issuer.secret, true);
+
     expect(omitted.status, await omitted.clone().text()).toBe(202);
     const omittedQuestion = (await omitted.json()).questionId;
+
     await releasePrompt(runId, 4);
     await sendOptionalRound;
     await awaitDialog(runId, "NeedsInput");
-    expect(await answerScratchQuestion(db, {
-      runId, questionId: omittedQuestion, userId: USER_ID,
-      response: { answers: { approve: false } },
-    })).toMatchObject({ state: "accepted" });
-    expect(await db.select().from(schema.hitlMediaUses).where(eq(schema.hitlMediaUses.requestId, omittedQuestion))).toEqual([]);
+    expect(
+      await answerScratchQuestion(db, {
+        runId,
+        questionId: omittedQuestion,
+        userId: USER_ID,
+        response: { answers: { approve: false } },
+      }),
+    ).toMatchObject({ state: "accepted" });
+    expect(
+      await db
+        .select()
+        .from(schema.hitlMediaUses)
+        .where(eq(schema.hitlMediaUses.requestId, omittedQuestion)),
+    ).toEqual([]);
     service.wakeQueuedScratchDispatch(db, runId);
     await releasePrompt(runId, 5);
     await awaitDialog(runId, "WaitingForUser");
