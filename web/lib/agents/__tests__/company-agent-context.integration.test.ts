@@ -9566,6 +9566,289 @@ describe("company admission, reservation and preflight guards", () => {
     }
   });
 
+  it("IT-ISO-04 refuses required company isolation before dispatch and freezes optional company admissions", async () => {
+    const db: Db = database.db;
+    const { hosts, host, fake } = await fakeExecutionHosts(db);
+    const runnerId = randomUUID();
+    const rollback = new Error("Discard company admission fixture settings");
+
+    try {
+      await expect(
+        db.transaction(async (tx) => {
+          await tx.execute(sql`SET LOCAL maister.isolation_writer='v1'`);
+          await tx.insert(platformAcpRunners).values({
+            id: runnerId,
+            adapter: "claude",
+            capabilityAgent: "claude",
+            model: "company-isolation-fixture",
+            provider: { kind: "anthropic" },
+            readinessStatus: "Ready",
+          });
+          await tx
+            .insert(platformRuntimeSettings)
+            .values({ id: "singleton", defaultRunnerId: runnerId })
+            .onConflictDoUpdate({
+              target: platformRuntimeSettings.id,
+              set: { defaultRunnerId: runnerId },
+            });
+          const reserve = async (isolationTx: Db) => {
+            const assignment = await createSpecialistAssignmentInTransaction(
+              isolationTx,
+              userId,
+              assignmentInput,
+            );
+
+            return reserveCompanyAgentRunInTransaction(
+              isolationTx,
+              userId,
+              { ...request, assignmentId: assignment.id },
+              hosts,
+              host,
+            );
+          };
+          const { expectedResult: _expectedResult, ...objective } =
+            assignmentInput.objectiveInput;
+          const manualRequest = {
+            ...objective,
+            owner: assignmentInput.owner,
+            specialistBindingId: assignmentInput.specialistBindingId,
+            idempotencyKey: randomUUID(),
+          };
+          const observeEffects = async () =>
+            (
+              await tx.execute(sql`SELECT
+          (SELECT count(*) FROM runs) AS runs,
+          (SELECT count(*) FROM run_sessions) AS sessions,
+          (SELECT count(*) FROM execution_assignments) AS placements,
+          (SELECT count(*) FROM execution_commands) AS commands,
+          (SELECT count(*) FROM specialist_run_links) AS links,
+          (SELECT count(*) FROM specialist_intake_receipts) AS receipts`)
+            ).rows;
+
+          await tx
+            .update(platformRuntimeSettings)
+            .set({ isolationAdmissionState: "active" })
+            .where(eq(platformRuntimeSettings.id, "singleton"));
+          await tx
+            .update(platformAcpRunners)
+            .set({ isolationRevision: 1n, isolationPolicy: { required: true } })
+            .where(eq(platformAcpRunners.id, runnerId));
+
+          const effectsBefore = await observeEffects();
+          const diagnosticsBefore = fake.callsOf("diagnostics").length;
+
+          await expect(
+            reserveCompanyManualAssignment(tx, userId, manualRequest, hosts),
+          ).rejects.toMatchObject({
+            code: "PRECONDITION",
+            details: { reason: "launch_isolation_unavailable" },
+          });
+          await expect(tx.transaction(reserve)).rejects.toMatchObject({
+            code: "PRECONDITION",
+            details: { reason: "launch_isolation_unavailable" },
+          });
+          expect(fake.callsOf("diagnostics")).toHaveLength(diagnosticsBefore);
+          expect(await observeEffects()).toEqual(effectsBefore);
+
+          await tx
+            .update(platformAcpRunners)
+            .set({ isolationRevision: 2n, isolationPolicy: null })
+            .where(eq(platformAcpRunners.id, runnerId));
+          const receipt = await reserveCompanyManualAssignment(
+            tx,
+            userId,
+            manualRequest,
+            hosts,
+          );
+          const [runId] = receipt.assignment.runIds;
+
+          expect(runId).toBeDefined();
+          const [run] = await tx
+            .select({
+              companyId: runs.companyId,
+              projectId: runs.projectId,
+              version: runs.isolationCaptureVersion,
+              capture: runs.isolationDecisions,
+              companyExecutionSnapshot: runs.companyExecutionSnapshot,
+            })
+            .from(runs)
+            .where(eq(runs.id, runId!));
+
+          expect(run).toMatchObject({
+            companyId: request.companyId,
+            projectId: null,
+            version: 1,
+            capture: {
+              slots: [
+                {
+                  slot: "default",
+                  runnerId,
+                  required: false,
+                  policy: { workspace: "none" },
+                  sourceRevisions: {
+                    authorityDigest: contentDigest(
+                      run?.companyExecutionSnapshot,
+                    ),
+                    project: null,
+                    runner: { id: runnerId, revision: 2 },
+                  },
+                },
+              ],
+              workspace: null,
+            },
+          });
+          await tx
+            .update(platformRuntimeSettings)
+            .set({ isolationAdmissionState: "drain" })
+            .where(eq(platformRuntimeSettings.id, "singleton"));
+          const drained = await reserve(tx);
+          const [drainedRun] = await tx
+            .select({
+              version: runs.isolationCaptureVersion,
+              capture: runs.isolationDecisions,
+            })
+            .from(runs)
+            .where(eq(runs.id, drained.runId));
+
+          expect(drainedRun).toMatchObject({
+            version: 1,
+            capture: {
+              slots: [{ slot: "default", runnerId, required: false }],
+            },
+          });
+          await tx
+            .update(platformRuntimeSettings)
+            .set({
+              isolationRevision: sql`${platformRuntimeSettings.isolationRevision} + 1`,
+              isolationPolicy: { required: true },
+            })
+            .where(eq(platformRuntimeSettings.id, "singleton"));
+          const diagnosticsBeforeReplay = fake.callsOf("diagnostics").length;
+          const effectsBeforeReplay = await observeEffects();
+
+          await expect(
+            reserveCompanyManualAssignment(tx, userId, manualRequest, hosts),
+          ).resolves.toMatchObject({
+            duplicate: true,
+            receiptId: receipt.receiptId,
+            assignment: { runIds: [runId] },
+          });
+          await expect(
+            reserveCompanyManualAssignment(
+              tx,
+              userId,
+              {
+                ...manualRequest,
+                idempotencyKey: randomUUID(),
+              },
+              hosts,
+            ),
+          ).rejects.toMatchObject({
+            code: "PRECONDITION",
+            details: { reason: "launch_isolation_unavailable" },
+          });
+          expect(fake.callsOf("diagnostics")).toHaveLength(
+            diagnosticsBeforeReplay,
+          );
+          expect(await observeEffects()).toEqual(effectsBeforeReplay);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    } finally {
+      resetResolverForTests();
+      setDefaultTransportForTests(null);
+    }
+  });
+
+  it("IT-ISO-04 rolls back company intake when the committed runner changes after host preflight", async () => {
+    const db: Db = database.db;
+    const { hosts, fake } = await fakeExecutionHosts(db);
+    const selectedRunnerId = randomUUID();
+    const replacementRunnerId = randomUUID();
+    const [previous] = await db
+      .select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
+      .from(platformRuntimeSettings)
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+
+    await db.insert(platformAcpRunners).values(
+      [selectedRunnerId, replacementRunnerId].map((id) => ({
+        id,
+        adapter: "claude" as const,
+        capabilityAgent: "claude" as const,
+        model: "company-placement-drift-fixture",
+        provider: { kind: "anthropic" as const },
+        readinessStatus: "Ready" as const,
+      })),
+    );
+    await db
+      .insert(platformRuntimeSettings)
+      .values({ id: "singleton", defaultRunnerId: selectedRunnerId })
+      .onConflictDoUpdate({
+        target: platformRuntimeSettings.id,
+        set: { defaultRunnerId: selectedRunnerId },
+      });
+    const observeEffects = async () =>
+      (
+        await db.execute(sql`SELECT
+      (SELECT count(*) FROM specialist_intake_receipts) AS receipts,
+      (SELECT count(*) FROM specialist_assignments) AS assignments,
+      (SELECT count(*) FROM specialist_run_links) AS links,
+      (SELECT count(*) FROM runs) AS runs,
+      (SELECT count(*) FROM run_sessions) AS sessions,
+      (SELECT count(*) FROM execution_assignments) AS placements,
+      (SELECT count(*) FROM execution_commands) AS commands`)
+      ).rows;
+    const effectsBefore = await observeEffects();
+    const diagnosticsBefore = fake.callsOf("diagnostics").length;
+    const { expectedResult: _expectedResult, ...objective } =
+      assignmentInput.objectiveInput;
+    const removeHook = fake.onCall("diagnostics", async () => {
+      const updated = await database.pool.query(
+        "UPDATE platform_runtime_settings SET default_runner_id=$1 WHERE id='singleton' AND default_runner_id=$2 RETURNING default_runner_id",
+        [replacementRunnerId, selectedRunnerId],
+      );
+
+      expect(updated.rows).toEqual([
+        { default_runner_id: replacementRunnerId },
+      ]);
+    });
+
+    try {
+      await expect(
+        reserveCompanyManualAssignment(
+          db,
+          userId,
+          {
+            ...objective,
+            owner: assignmentInput.owner,
+            specialistBindingId: assignmentInput.specialistBindingId,
+            idempotencyKey: randomUUID(),
+          },
+          hosts,
+        ),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "launch_settings_changed" },
+      });
+      expect(fake.callsOf("diagnostics")).toHaveLength(diagnosticsBefore + 1);
+      expect(await observeEffects()).toEqual(effectsBefore);
+    } finally {
+      removeHook();
+      if (previous) {
+        await db
+          .update(platformRuntimeSettings)
+          .set({ defaultRunnerId: previous.defaultRunnerId })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+      } else {
+        await db
+          .delete(platformRuntimeSettings)
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+      }
+      resetResolverForTests();
+      setDefaultTransportForTests(null);
+    }
+  });
+
   it("IT-CBS-02 atomically reserves one company execution with frozen session and placement under concurrent admission", async () => {
     const db: Db = database.db;
     const { hosts, hostId } = await fakeExecutionHosts(db);

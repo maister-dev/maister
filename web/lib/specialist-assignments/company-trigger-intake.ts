@@ -101,6 +101,7 @@ export async function reserveCompanyTriggerAssignment(
     const { host, preflight } = await resolveCompanyExecutionHost(db, {
       companyId: retained.source.companyId,
       runnerIds: demand.runnerIds,
+      standaloneRunnerId: demand.standaloneRunnerId,
       hasInstallationGrant:
         retained.hasAppointment || demand.hasInstallationGrant,
       requireSessionResume: demand.requireSessionResume,

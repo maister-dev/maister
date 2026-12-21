@@ -24,6 +24,8 @@ import pino from "pino";
 import { OperationalWorkspaceCapabilitySchema } from "../../../runtime/operational-workspace";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
+import { agentDefinitionSha256 } from "./activity-snapshot";
+
 import {
   companySpecialistBindingRevisions,
   companySpecialistBindings,
@@ -42,6 +44,10 @@ import { inspectFlowRunners } from "@/lib/acp-runners/flow-preflight";
 import type { ParsedAgentDefinition } from "@/lib/agents/definition";
 import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { MaisterError } from "@/lib/errors";
+import {
+  preflightCompanyAgentIsolation,
+  supportsCompanyAgentIsolationCapture,
+} from "@/lib/execution-isolation/company-agent-admission";
 import { assertLaunchIsolationBeforePreparation } from "@/lib/execution-isolation/preflight";
 import { requireCompanyExecutionHost } from "@/lib/execution-host/company-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
@@ -66,6 +72,7 @@ const log = pino({
 
 export type CompanyLaunchPreflight = Readonly<{
   diagnostics?: SupervisorDiagnosticsStatus;
+  standaloneRunnerId?: string;
 }>;
 
 export type ResolvedCompanyExecutionHost = Readonly<{
@@ -123,15 +130,28 @@ export async function resolveCompanyExecutionHost(
     companyId: string;
     placement?: CompanyPlacementPolicy;
     runnerIds?: readonly string[];
+    standaloneRunnerId?: string;
     hasInstallationGrant?: boolean;
     requireSessionResume?: boolean;
     transport?: ExecutionHostTransport;
   }>,
 ): Promise<ResolvedCompanyExecutionHost> {
-  await assertLaunchIsolationBeforePreparation(db, {
-    projectId: null,
-    runnerIds: input.runnerIds,
-  });
+  const standaloneRunnerId =
+    !input.hasInstallationGrant &&
+    input.runnerIds?.length === 1 &&
+    input.runnerIds[0] === input.standaloneRunnerId
+      ? input.standaloneRunnerId
+      : undefined;
+
+  if (standaloneRunnerId) {
+    await preflightCompanyAgentIsolation(db, standaloneRunnerId);
+  } else {
+    await assertLaunchIsolationBeforePreparation(db, {
+      projectId: null,
+      runnerIds: input.runnerIds,
+    });
+  }
+
   const selected = await requireCompanyExecutionHost(db, {
     companyId: input.companyId,
     placement: input.placement ?? { kind: "inherit" },
@@ -171,11 +191,12 @@ export async function resolveCompanyExecutionHost(
 
   const preflight = await prefetchCompanyLaunchPreflight(host, input.transport);
 
-  return { host, selected, preflight };
+  return { host, selected, preflight: { ...preflight, standaloneRunnerId } };
 }
 
 export type CompanyPlacementDemand = Readonly<{
   runnerIds: readonly string[];
+  standaloneRunnerId?: string;
   hasInstallationGrant: boolean;
   requireSessionResume: boolean;
 }>;
@@ -203,12 +224,22 @@ export async function resolveCompanyAgentPlacementDemand(
       .limit(1);
     runnerId = runtime?.defaultRunnerId ?? null;
   }
+  const hasInstallationGrant = Boolean(input.hasInstallationGrant);
   const requireSessionResume = input.definition
     ? operationalRequiresSessionResume({ definition: input.definition })
     : false;
+
   return {
     runnerIds: runnerId ? [runnerId] : [],
-    hasInstallationGrant: Boolean(input.hasInstallationGrant),
+    standaloneRunnerId:
+      runnerId &&
+      supportsCompanyAgentIsolationCapture(
+        input.definition,
+        hasInstallationGrant,
+      )
+        ? runnerId
+        : undefined,
+    hasInstallationGrant,
     requireSessionResume,
   };
 }
@@ -318,12 +349,20 @@ export async function resolveCompanyBindingPlacementDemand(
   const hasInstallationGrant = Boolean(snapshot.installationGrant);
 
   let effectiveDefinition: ParsedAgentDefinition | null = null;
+  let currentStandaloneBinding = false;
   try {
     const resolved = await resolveInstalledAgentDefinition(db, {
       agentId: head.agentId,
       packageInstallId: snapshot.packageInstallId,
     });
     effectiveDefinition = resolved.parsed;
+    currentStandaloneBinding =
+      targetRevision === head.revision &&
+      snapshot.enabled &&
+      snapshot.detachedAt === null &&
+      snapshot.coordinatorFlowRevisionId === null &&
+      resolved.resolvedRevision === snapshot.packageRevision &&
+      agentDefinitionSha256(resolved.parsed) === snapshot.definitionSha256;
   } catch {
     effectiveDefinition = null;
   }
@@ -350,12 +389,16 @@ export async function resolveCompanyBindingPlacementDemand(
     }
   }
 
-  return resolveCompanyAgentPlacementDemand(db, {
+  const demand = await resolveCompanyAgentPlacementDemand(db, {
     bindingRunnerId: snapshot.runnerId,
     agentRunnerId: effectiveDefinition?.runner ?? null,
     definition: effectiveDefinition,
     hasInstallationGrant,
   });
+
+  return currentStandaloneBinding
+    ? demand
+    : { ...demand, standaloneRunnerId: undefined };
 }
 
 /**

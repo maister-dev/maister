@@ -512,6 +512,10 @@ export async function acceptCompanyAgentRetry(
   const { host, preflight } = await resolveCompanyExecutionHost(db, {
     companyId: source.companyId,
     runnerIds: retryRunnerIds,
+    standaloneRunnerId:
+      snapshotParsed.success && snapshotParsed.data.schemaVersion === 1
+        ? bindingDemand?.standaloneRunnerId
+        : undefined,
     hasInstallationGrant: bindingDemand?.hasInstallationGrant,
     requireSessionResume: bindingDemand?.requireSessionResume,
     transport: hosts.transport,

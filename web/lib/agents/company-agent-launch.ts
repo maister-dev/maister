@@ -81,6 +81,10 @@ import { createExecutionHosts, mintPlacement } from "@/lib/execution-host";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import {
+  captureCompanyAgentIsolation,
+  companyAgentIsolationUnavailable,
+} from "@/lib/execution-isolation/company-agent-admission";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { assertCompanyStandTargetsRoutable } from "@/lib/stand-operations/target-registry";
 import { bindDelegatedWorkRunInTransaction } from "@/lib/specialist-assignments/delegated-intake";
@@ -117,6 +121,7 @@ export async function reserveCompanyAgentRun(
       companyId: input.companyId,
       placement,
       runnerIds: demand.runnerIds,
+      standaloneRunnerId: demand.standaloneRunnerId,
       hasInstallationGrant: demand.hasInstallationGrant,
       requireSessionResume: demand.requireSessionResume,
       transport: hosts.transport,
@@ -334,6 +339,7 @@ export async function reserveCompanyDelegatedAgentRun(
         companyId,
         placement,
         runnerIds: demand?.runnerIds,
+        standaloneRunnerId: demand?.standaloneRunnerId,
         hasInstallationGrant: demand?.hasInstallationGrant,
         requireSessionResume: demand?.requireSessionResume,
         transport: hosts.transport,
@@ -462,10 +468,12 @@ async function insertCompanyAgentRun(
   }
 
   const [runtime] = await tx
-    .select()
-    .from(platformRuntimeSettings)
-    .where(eq(platformRuntimeSettings.id, "singleton"))
-    .for("share");
+    .select({
+      defaultRunnerId: sql`settings.default_runner_id`.mapWith(
+        platformRuntimeSettings.defaultRunnerId,
+      ),
+    })
+    .from(sql`public.isolation_platform_settings() AS settings`);
 
   const runners = await loadCompanyHostRunnerCatalog(
     tx,
@@ -490,20 +498,40 @@ async function insertCompanyAgentRun(
   )
     throw retryRefusal("retry_runner_changed");
 
+  const preflightRunnerId = execution.preflight?.standaloneRunnerId;
+
+  if (preflightRunnerId && preflightRunnerId !== resolution.runnerId)
+    throw new MaisterError("CONFLICT", "Launch settings have changed", {
+      details: { reason: "launch_settings_changed" },
+    });
+
+  const snapshot = captureCompanyAgentExecution(context);
+  const isolationCapture = await captureCompanyAgentIsolation(tx, {
+    runner: resolution.runnerSnapshot,
+    snapshot,
+    definition,
+    installationGrant: Boolean(installationGrant),
+  });
+
+  if (isolationCapture && execution.preflight && !preflightRunnerId)
+    companyAgentIsolationUnavailable();
+
   if (host.kind !== "outbound") {
     await assertReadOnlySessionEvidence({
-      checkDiagnostics: () =>
-        execution.preflight?.diagnostics
-          ? Promise.resolve(execution.preflight.diagnostics)
-          : transportForExecutionHost(host, hosts.transport).diagnostics({
-              refresh: true,
-            }),
+      checkDiagnostics: async () => {
+        if (execution.preflight?.diagnostics)
+          return execution.preflight.diagnostics;
+        if (isolationCapture) companyAgentIsolationUnavailable();
+
+        return transportForExecutionHost(host, hosts.transport).diagnostics({
+          refresh: true,
+        });
+      },
       adapterId: resolution.runnerSnapshot.adapter,
       runnerId: resolution.runnerId,
       workspace: definition.workspace,
     });
   }
-  const snapshot = captureCompanyAgentExecution(context);
   const trigger = { source: execution.triggerSource };
   // A replacement reserves the exact predecessor assignment and source capture.
   const inheritedSourceCapture =
@@ -524,6 +552,10 @@ async function insertCompanyAgentRun(
     agentChainDepth: execution.triggerReservation?.agentChainDepth ?? 0,
     runKind: "agent",
     companyId: context.owner.companyId,
+    ...(isolationCapture && {
+      isolationCaptureVersion: 1,
+      isolationDecisions: isolationCapture,
+    }),
     retryOfRunId: execution.retryOfRunId,
     companyExecutionSnapshot: snapshot,
     agentId: definition.id,
