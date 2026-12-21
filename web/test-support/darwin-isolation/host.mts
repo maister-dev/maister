@@ -138,3 +138,51 @@ export const bootNativeHost: typeof NativeEntry = async (root, runnerId) => {
     throw error;
   }
 };
+
+/** Reopen the original developer store for receipt reads and retirement. */
+export const reopenNativeReceiptHost: typeof import("./host-contract.d.mts").reopenNativeReceiptHost =
+  async (root) => {
+    assert.equal(process.platform, "darwin");
+    assert.ok(process.arch === "arm64" || process.arch === "x64");
+    const installedRelease = await fixtureSupervisorRelease(root);
+    const state = openHostState({ stateDir: join(root, "db") });
+
+    try {
+      const capability = {
+        ...fixtureIsolationCapability(state),
+        osVersion: release(),
+        arch: process.arch,
+      };
+      const supervisor = await bootHost({
+        runtimeRoot: root,
+        hostState: state,
+        spawnOverrides: {},
+        installedRelease,
+        verifiedIsolation: () => capability,
+      });
+
+      return {
+        url: supervisor.url,
+        capability,
+        phase: (id) => state.isolation.get(id)?.phase,
+        retirementKind: (id) => state.isolation.get(id)?.retirement_kind,
+        isScopeCompacted(executionId) {
+          const scope = state.isolation.get(executionId);
+
+          return Boolean(scope?.compacted_at && scope.native_witness_json === null);
+        },
+        processPhases: (runId) =>
+          state.sessionProcessesForRun(runId).map(({ phase }) => phase),
+        async stop() {
+          try {
+            await supervisor.stop();
+          } finally {
+            state.close();
+          }
+        },
+      };
+    } catch (error) {
+      state.close();
+      throw error;
+    }
+  };

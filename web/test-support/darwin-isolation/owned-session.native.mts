@@ -18,9 +18,10 @@ import { expect, it, vi } from "vitest";
 
 import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
 
+import { verifyNativeCompactionAcrossRestart } from "./compaction.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
-import { bootNativeHost } from "#darwin-host";
+import { bootNativeHost, reopenNativeReceiptHost } from "#darwin-host";
 import { admitInitialAgentPrompt } from "@/lib/agents/prompt-owner";
 import {
   executionCommands,
@@ -45,7 +46,7 @@ import {
   startMainPostgresTestDb,
 } from "@/test-support/pg-container";
 
-it("T16 Web recovers a lost protected HTTP create reply and reviews the assigned Darwin edit", async () => {
+it("T15/T16 Web recovers the Darwin edit and compacts its protected receipt across a supervisor restart", async () => {
   if (
     process.platform !== "darwin" ||
     (process.arch !== "arm64" && process.arch !== "x64")
@@ -59,7 +60,7 @@ it("T16 Web recovers a lost protected HTTP create reply and reviews the assigned
   const db = database.db as unknown as Db;
   const root = await realpath(await mkdtemp("/tmp/ms-web."));
   const checkout = join(root, "checkout");
-  let host: NativeHost | undefined;
+  let host: Pick<NativeHost, "stop"> | undefined;
   let projection: ProjectionWorker | undefined;
 
   try {
@@ -273,6 +274,20 @@ it("T16 Web recovers a lost protected HTTP create reply and reviews the assigned
         .from(executionEventConsumers)
         .where(eq(executionEventConsumers.state, "poisoned")),
     ).toEqual([]);
+    await verifyNativeCompactionAcrossRestart(db, supervisor, assignment.runId, async () => {
+      await stopRuntimeEventConsumers();
+      await projection?.stop();
+      projection = undefined;
+      await supervisor.stop();
+      host = undefined;
+      resetRegistrarStateForTests();
+      resetResolverForTests();
+      const reopened = await reopenNativeReceiptHost(root);
+
+      host = reopened;
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", reopened.url);
+      return reopened;
+    });
   } finally {
     try {
       try {

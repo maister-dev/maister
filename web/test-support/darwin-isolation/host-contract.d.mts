@@ -30,3 +30,14 @@ export declare function bootNativeHost(
   root: string,
   runnerId?: string,
 ): Promise<NativeHost>;
+
+export type NativeReceiptHost = Pick<
+  NativeHost,
+  "url" | "capability" | "phase" | "retirementKind" | "processPhases" | "stop"
+> & Readonly<{
+  isScopeCompacted: (executionId: string) => boolean;
+}>;
+
+export declare function reopenNativeReceiptHost(
+  root: string,
+): Promise<NativeReceiptHost>;
