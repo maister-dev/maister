@@ -345,7 +345,7 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
           } finally {
             await wronglyAuthorized.dispose();
           }
-        }, /does not match its accepted fresh session/u);
+        }, /does not match its accepted session/u);
       }
       const broaderProfile =
         profile.source +

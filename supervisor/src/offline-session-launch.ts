@@ -15,6 +15,10 @@ import type { WorkspaceFileRoot } from "./workspace-file-root";
 
 import { assertDarwinOwnedProtectedEnvironment } from "./darwin-owned-scope";
 import { createDurableDarwinScopeOwner } from "./isolation-darwin-bridge";
+import {
+  resolveProtectedSessionHome,
+  retainProtectedSessionHome,
+} from "./protected-session-home";
 import { provisionProtectedCodexRequest } from "./runner-provisioner";
 import { SupervisorError } from "./types";
 import { verifyWorkspaceSessionInputs } from "./workspace-input-materialization";
@@ -62,7 +66,6 @@ export function assertOfflineReady(
     intent.policy.destinationIds.length ||
     request.enforcementProfile ||
     request.hooksConfig ||
-    request.resumeSessionId !== undefined ||
     request.autoApprovePermissions ||
     request.readOnlySession ||
     request.packageSkillView ||
@@ -77,7 +80,7 @@ export function assertOfflineReady(
   driver.assertRunnerReady(provisionProtectedCodexRequest(request, {}), intent);
 }
 
-export function offlineSessionOptions(
+export async function offlineSessionOptions(
   input: Readonly<{
     state: HostState;
     runtimeRoot: string;
@@ -85,13 +88,17 @@ export function offlineSessionOptions(
     request: StartSessionRequest;
     admission: QualifiedProtectedCreateLaunch;
   }>,
-): Readonly<{
-  protectedLaunch: ProtectedCodexLaunchContext;
-  verifyProtectedLaunch: (launch: ProtectedCodexSessionLaunch) => void;
-  startProtected: (
-    launch: ProtectedCodexSessionLaunch,
-  ) => Promise<DarwinOwnedSessionTransport>;
-}> {
+): Promise<
+  Readonly<{
+    protectedLaunch: ProtectedCodexLaunchContext;
+    verifyProtectedLaunch: (
+      launch: ProtectedCodexSessionLaunch,
+    ) => Promise<void>;
+    startProtected: (
+      launch: ProtectedCodexSessionLaunch,
+    ) => Promise<DarwinOwnedSessionTransport>;
+  }>
+> {
   const { state, runtimeRoot, driver, request, admission } = input;
   const { intent, reservation, hostSessionId, signal, assertCurrent } =
     admission;
@@ -115,7 +122,15 @@ export function offlineSessionOptions(
   if (!retained?.inputDigest || !retained.materializationDigest)
     return unavailable();
   assertCurrent();
-  const owner = createDurableDarwinScopeOwner(state, {
+  const approvedAdapterEnvironment = Object.freeze({});
+  const home = await resolveProtectedSessionHome(state, {
+    intent,
+    request,
+    homeParent: driver.homeParent,
+    approvedAdapterEnvironment,
+  });
+  assertCurrent();
+  const durable = createDurableDarwinScopeOwner(state, {
     reservation,
     hostSessionId,
     workspace: root,
@@ -141,22 +156,24 @@ export function offlineSessionOptions(
       assertCurrent();
     },
   });
+  const owner: DarwinOwnedScopeOwner =
+    home.kind === "resume" ? { ...durable, resume: home } : durable;
 
   return {
     protectedLaunch: {
       intent,
-      approvedAdapterEnvironment: {},
+      approvedAdapterEnvironment,
       workspaceGeneration: address.generation,
-      home: {
-        kind: "fresh",
-        owner: {
-          originCommandId: reservation.owner.commandId,
-          parent: driver.homeParent,
-        },
-      },
+      home,
     },
-    verifyProtectedLaunch(launch) {
+    async verifyProtectedLaunch(launch) {
       assertDarwinOwnedProtectedEnvironment(owner, { intent, launch });
+      assertCurrent();
+      await retainProtectedSessionHome(state, {
+        intent,
+        launch,
+        selection: home,
+      });
       assertCurrent();
     },
     startProtected(launch) {

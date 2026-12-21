@@ -3795,7 +3795,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
                 : null;
 
             const protectedOptions = admission && driver
-              ? offlineSessionOptions({
+              ? await offlineSessionOptions({
                   state: hostState, runtimeRoot, driver, request, admission,
                 })
               : undefined;

@@ -1,5 +1,6 @@
 import type { Socket } from "node:net";
 import type { IsolationReservation } from "./isolation-store";
+import type { ProtectedSessionHome } from "./protected-session-home";
 import type { DarwinOwnedScopeRegistration } from "./session-process-transport";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
 import type {
@@ -33,6 +34,7 @@ export type DarwinOwnedScopeLifecycle = Readonly<{
 }>;
 
 export type DarwinOwnedScopeOwner = Readonly<{
+  resume?: Extract<ProtectedSessionHome, { kind: "resume" }>;
   hostSessionId?: string;
   reservation: IsolationReservation;
   target: Pick<IsolationTarget, "hostKey" | "storeId" | "bootId">;
@@ -112,6 +114,7 @@ export function assertDarwinOwnedProtectedEnvironment(
     claimed.runId !== admitted.runId ||
     claimed.assignmentId !== admitted.assignmentId ||
     claimed.assignmentEpoch !== admitted.epoch ||
+    (admitted.slot !== undefined && claimed.slot !== admitted.slot) ||
     claimed.slot !== (launch.request.sessionName ?? "default") ||
     intent.target.hostKey !== target.hostKey ||
     intent.target.storeId !== target.storeId ||
@@ -131,13 +134,17 @@ export function assertDarwinOwnedProtectedEnvironment(
     ].some((grants) => grants.length > 0) ||
     launch.request.executor.agent !== "codex" ||
     launch.request.executionWorkspaceId !== reservation.workspace?.handle ||
-    launch.request.resumeSessionId !== undefined ||
-    launch.home.owner.originCommandId !== admitted.commandId ||
+    (owner.resume
+      ? launch.request.resumeSessionId !== owner.resume.acpSessionId ||
+        launch.home !== owner.resume.prepared ||
+        launch.home.owner.originCommandId === admitted.commandId
+      : launch.request.resumeSessionId !== undefined ||
+        launch.home.owner.originCommandId !== admitted.commandId) ||
     launch.childEnv !== launch.home.environment ||
     !Object.isFrozen(launch.childEnv)
   )
     throw new Error(
-      "Protected Darwin environment does not match its accepted fresh session",
+      "Protected Darwin environment does not match its accepted session",
     );
 
   encodeAuthorization(value);

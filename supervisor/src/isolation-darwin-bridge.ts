@@ -44,7 +44,7 @@ export function createDurableDarwinScopeOwner(
       "A durable Darwin scope requires its accepted ACP create owner",
     );
 
-  const { commandId, runId, assignmentId, epoch } = owner;
+  const { commandId, runId, assignmentId, epoch, slot } = owner;
   const { handle, generation } = address;
   const { key: physicalKey, generation: physicalGeneration } = physical;
   const target = Object.freeze({
@@ -68,6 +68,7 @@ export function createDurableDarwinScopeOwner(
       !scope ||
       scope.owner_kind !== "acp_session" ||
       scope.command_id !== commandId ||
+      scope.acp_slot !== (slot ?? null) ||
       scope.run_id !== runId ||
       scope.assignment_id !== assignmentId ||
       scope.epoch !== epoch ||

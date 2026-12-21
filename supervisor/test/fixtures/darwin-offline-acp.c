@@ -1,6 +1,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,32 @@
 #include <unistd.h>
 
 static const char session_id[] = "maister-offline-acp";
+
+// A fresh adapter must have a new HOME. A resume must see the original session.
+static int start_session(void) {
+    const char *home = getenv("CODEX_HOME");
+    char path[PATH_MAX];
+    if (!home || snprintf(path, sizeof(path), "%s/session.fixture", home) >= (int)sizeof(path))
+        return -1;
+    const int descriptor = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
+    if (descriptor < 0) return -1;
+    const ssize_t written = write(descriptor, session_id, sizeof(session_id));
+    const int closed = close(descriptor);
+    return written == sizeof(session_id) && closed == 0 ? 0 : -1;
+}
+
+static int reopen_session(void) {
+    const char *home = getenv("CODEX_HOME");
+    char path[PATH_MAX], retained[sizeof(session_id) + 1];
+    if (!home || snprintf(path, sizeof(path), "%s/session.fixture", home) >= (int)sizeof(path))
+        return -1;
+    const int descriptor = open(path, O_RDONLY | O_NOFOLLOW);
+    if (descriptor < 0) return -1;
+    const ssize_t length = read(descriptor, retained, sizeof(retained));
+    const int closed = close(descriptor);
+    return length == sizeof(session_id) && closed == 0 &&
+        memcmp(retained, session_id, sizeof(session_id)) == 0 ? 0 : -1;
+}
 
 static int respond(long id, const char *result) {
     return printf("{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":%s}\n", id, result) < 0 ||
@@ -92,14 +119,20 @@ int main(int argc, char **argv) {
         int status;
         if (stage == 0 && strstr(request, "\"method\":\"initialize\"") != NULL) {
             stage = 1;
-            status = respond(id, "{\"protocolVersion\":1,\"agentCapabilities\":{},"
+            status = respond(id, "{\"protocolVersion\":1,\"agentCapabilities\":{\"sessionCapabilities\":{\"resume\":{}}},"
                 "\"agentInfo\":{\"name\":\"maister-offline-acp\",\"version\":\"1.0.0\"}}");
         } else if (stage == 1 && strstr(request, "\"method\":\"session/new\"") != NULL &&
             strstr(request, "\"mcpServers\":[]") != NULL) {
+            if (start_session() != 0) return 125;
             stage = 2;
             char result[80];
             snprintf(result, sizeof(result), "{\"sessionId\":\"%s\"}", session_id);
             status = respond(id, result);
+        } else if (stage == 1 && strstr(request, "\"method\":\"session/resume\"") != NULL &&
+            strstr(request, "\"sessionId\":\"maister-offline-acp\"") != NULL) {
+            if (reopen_session() != 0) return 125;
+            stage = 2;
+            status = respond(id, "{}");
         } else if (stage == 2 && strstr(request, "\"method\":\"session/prompt\"") != NULL &&
             strstr(request, "\"sessionId\":\"maister-offline-acp\"") != NULL) {
             status = run_prompt(id, argv[1], (unsigned short)port);

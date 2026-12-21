@@ -33,6 +33,7 @@ import { commandRequestDigest } from "./command-receipts";
 import { terminateSessionProcess } from "./execution-fence";
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { workspaceIsolationKey } from "./isolation-store";
+import { sessionHomeRequest } from "./protected-session-home";
 import {
   persistProtectedSessionCreated,
   prepareProtectedSessionCreated,
@@ -218,7 +219,6 @@ export async function executeQualifiedProtectedCreate(
       request.data.executor.agent !== "codex" ||
       (request.data.runner !== undefined &&
         request.data.runner.adapter !== "codex") ||
-      request.data.resumeSessionId !== undefined ||
       Boolean(
         request.data.mcpServers?.length || request.data.outputObjects?.length,
       ) ||
@@ -238,11 +238,20 @@ export async function executeQualifiedProtectedCreate(
       );
 
     const { address, workspace } = assertWorkspaceAndCapability(intent);
+    if (
+      request.data.resumeSessionId !== undefined &&
+      !state.protectedSessionHomes.findResume(
+        sessionHomeRequest(intent, request.data),
+        request.data.resumeSessionId,
+      )
+    )
+      unavailable("Protected resume requires the original confirmed checkpoint");
     const reservation: IsolationReservation = Object.freeze({
       executionId: randomUUID(),
       owner: Object.freeze({
         kind: "acp_session",
         commandId: command.id,
+        slot: owner.slot,
         runId: fence.runId,
         assignmentId: fence.assignmentId,
         epoch: fence.assignmentEpoch,

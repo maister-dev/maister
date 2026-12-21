@@ -45,6 +45,7 @@ import {
 
 for (const scenario of [
   "apply and replay",
+  "checkpoint across supervisor boots",
   "before native start",
   "after handshake",
   "Stop before gate authorization",
@@ -57,7 +58,8 @@ for (const scenario of [
       assert.ok(process.arch === "arm64" || process.arch === "x64");
       const root = await realpath(await mkdtemp("/tmp/ms-http."));
       const homeRoot = join(root, "homes");
-      const state = openHostState({ stateDir: join(root, "db") });
+      const stateDir = join(root, "db");
+      let state = openHostState({ stateDir });
       let host: BootedHost | undefined;
       let gateReachedAuthorization = false;
       let releaseGate: () => void = () => {};
@@ -78,12 +80,12 @@ for (const scenario of [
         const workspace = await assertCanonicalDirectoryNoFollow(
           worktree.checkout,
         );
-        const capability = {
+        let capability = {
           ...fixtureIsolationCapability(state),
           osVersion: release(),
           arch: process.arch,
         };
-        const capabilityDigest = isolationCapabilityDigest(capability);
+        let capabilityDigest = isolationCapabilityDigest(capability);
         const commandId = randomUUID();
         let launches = 0;
         const options = {
@@ -332,7 +334,10 @@ for (const scenario of [
         }
         const created = await creating;
 
-        if (scenario !== "apply and replay") {
+        if (
+          scenario !== "apply and replay" &&
+          scenario !== "checkpoint across supervisor boots"
+        ) {
           assert.notEqual(created.status, 201);
           assert.equal(launches, scenario === "before native start" ? 0 : 1);
           await waitFor(
@@ -375,6 +380,135 @@ for (const scenario of [
         assert.equal(replay.headers.get(REPLAYED_HEADER), "true");
         assert.deepEqual(replay.body, result);
         assert.equal(launches, 1);
+        if (scenario === "checkpoint across supervisor boots") {
+          const checkpoint = await postJson(
+            `${host.url}/sessions/${result.sessionId}/checkpoint`,
+            envelope("session.checkpoint", fence),
+          );
+
+          assert.equal(checkpoint.status, 200, JSON.stringify(checkpoint.body));
+          assert.equal(
+            state.isolation.getCommand(commandId)?.retirement_kind,
+            "scope_empty",
+          );
+          await host.stop();
+          host = undefined;
+          const oldBoot = state.bootId;
+          state.close();
+          state = openHostState({ stateDir });
+          assert.notEqual(oldBoot, state.bootId);
+          capability = { ...capability, bootId: state.bootId };
+          capabilityDigest = isolationCapabilityDigest(capability);
+          host = await bootHost({ ...options, hostState: state });
+          const next = (acpSessionId?: string) => {
+            const id = randomUUID();
+
+            return envelope(
+              "session.create",
+              fence,
+              {
+                ...create.payload,
+                ...(acpSessionId ? { resumeSessionId: acpSessionId } : {}),
+                isolationIntent: {
+                  ...intent,
+                  owner: { ...intent.owner, commandId: id },
+                  target: {
+                    ...intent.target,
+                    bootId: state.bootId,
+                    capabilityDigest,
+                  },
+                },
+              },
+              id,
+            );
+          };
+          const wrong = await postJson(
+            host.url + "/sessions",
+            next("different-session"),
+          );
+
+          assert.equal(wrong.status, 409, JSON.stringify(wrong.body));
+          assert.equal(launches, 1);
+          const resumedRequest = next(result.acpSessionId);
+          const resumed = await postJson(
+            host.url + "/sessions",
+            resumedRequest,
+          );
+
+          assert.equal(resumed.status, 201, JSON.stringify(resumed.body));
+          const successor = ProtectedSessionCreateResultSchema.parse(
+            resumed.body,
+          );
+
+          assert.equal(successor.acpSessionId, result.acpSessionId);
+          assert.notEqual(successor.sessionId, result.sessionId);
+          assert.notEqual(
+            successor.isolationApplied.executionId,
+            result.isolationApplied.executionId,
+          );
+          assert.equal(launches, 2);
+          const send = (createCommandId: string, executionId: string) =>
+            envelope("session.prompt", fence, {
+              prompt: "Edit after the checkpoint",
+              stepId: "fixture",
+              isolationBinding: {
+                version: 1,
+                createCommandId,
+                executionId,
+                policyDigest: intent.policyDigest,
+              },
+            });
+          const stale = await postJson(
+            `${host.url}/sessions/${successor.sessionId}/prompts`,
+            send(commandId, result.isolationApplied.executionId),
+          );
+
+          assert.equal(stale.status, 409);
+          assert.equal(
+            await readFile(join(worktree.checkout, offlineEditPath), "utf8"),
+            "original\n",
+          );
+          const edit = await completePrompt(
+            host,
+            successor.sessionId,
+            send(
+              resumedRequest.command.id,
+              successor.isolationApplied.executionId,
+            ),
+          );
+
+          assert.equal(edit.status, 200, JSON.stringify(edit.body));
+          assert.match(await worktree.diff(), /^\+Darwin offline ACP edit$/mu);
+          const stop = (id: string) =>
+            postJson(
+              `${host?.url}/sessions/${id}`,
+              envelope("session.delete", fence),
+              "DELETE",
+            );
+
+          assert.equal((await stop(successor.sessionId)).status, 204);
+          const reused = await postJson(
+            host.url + "/sessions",
+            next(result.acpSessionId),
+          );
+
+          assert.equal(reused.status, 409);
+          assert.equal(launches, 2);
+          const fresh = await postJson(host.url + "/sessions", next());
+
+          assert.equal(fresh.status, 201, JSON.stringify(fresh.body));
+          assert.equal(launches, 3);
+          assert.equal(
+            (
+              await stop(
+                ProtectedSessionCreateResultSchema.parse(fresh.body).sessionId,
+              )
+            ).status,
+            204,
+          );
+
+          return;
+        }
         const prompts = `${host.url}/sessions/${result.sessionId}/prompts`;
         const prompt = {
           stepId: "fixture",

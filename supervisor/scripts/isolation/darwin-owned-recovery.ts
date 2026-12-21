@@ -356,6 +356,7 @@ export function readDurableDarwinOwnedRecovery(
       runId: row.run_id,
       assignmentId: row.assignment_id,
       epoch: row.epoch,
+      ...(row.acp_slot === null ? {} : { slot: row.acp_slot }),
     },
     proof: {
       executionId,
