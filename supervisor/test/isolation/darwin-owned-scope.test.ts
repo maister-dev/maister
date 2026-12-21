@@ -6,7 +6,7 @@ import type {
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import {
   copyFile,
   mkdir,
@@ -25,6 +25,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import pino from "pino";
+
 import {
   captureDarwinExecutableIdentity,
   startDarwinIsolationProbe,
@@ -36,7 +38,12 @@ import {
 import { workspaceIsolationKey } from "../../src/isolation-store";
 import { openHostState } from "../../src/host-state";
 import { createDurableDarwinScopeOwner } from "../../src/isolation-darwin-bridge";
+import { terminateSessionProcess } from "../../src/execution-fence";
+import { attachHeartbeat } from "../../src/heartbeat";
+import { SessionRegistry } from "../../src/registry";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import { createOwnedDarwinSessionProcess } from "../../src/session-process";
+import { reconcileRunSessionProcesses } from "../../src/session-process-ownership";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
 
 const execute = promisify(execFile);
@@ -496,14 +503,73 @@ test(
                   stream.registration.reservation.executionId,
                   reservation.executionId,
                 );
+                const logger = pino({ level: "silent" });
+                const registry = new SessionRegistry(logger);
+                const child =
+                  outcome === "session-natural" ||
+                  outcome === "session-stop" ||
+                  outcome === "session-ambiguous"
+                    ? createOwnedDarwinSessionProcess(
+                        stream,
+                        hostSessionId,
+                        logger,
+                      )
+                    : undefined;
+                const drained = deferred<void>();
+                const exited = deferred<number | null>();
+
+                if (child) {
+                  registry.register(
+                    {
+                      sessionId: hostSessionId,
+                      runId: owner.runId,
+                      assignmentId: owner.assignmentId,
+                      assignmentEpoch: owner.epoch,
+                      createdByCommandId: owner.commandId,
+                      executionWorkspaceId: workspace.handle,
+                      workspaceGeneration: 1,
+                      isolationExpiresAt: new Date(
+                        Date.now() + 5000,
+                      ).toISOString(),
+                      adapter: "codex",
+                      projectSlug: "fixture",
+                      stepId: "step",
+                      sessionName: "default",
+                      status: "live",
+                      startedAt: stamp,
+                      pid: child.pid,
+                      logPath: join(root, "unused.log"),
+                      worktreePath: control.workspace.realPath,
+                      monotonicId: 0,
+                      outputDrained: drained.promise,
+                    },
+                    child,
+                    new EventEmitter(),
+                  );
+                  attachHeartbeat({
+                    sessionId: hostSessionId,
+                    child,
+                    registry,
+                    logger,
+                    hostState: state,
+                  });
+                  child.once("exit", (code) => exited.resolve(code));
+                  await reconcileRunSessionProcesses(
+                    state,
+                    registry,
+                    owner.runId,
+                  );
+                }
+                const outputStream = child?.stdout ?? stream.io;
+                const errorStream = child?.stderr ?? stream.stderr;
                 const readOptions = {
                   signal: AbortSignal.timeout(1500),
                 };
-                const output = once(stream.io, "data", readOptions);
-                const errors = once(stream.stderr, "data", readOptions);
+                const output = once(outputStream, "data", readOptions);
+                const errors = once(errorStream, "data", readOptions);
 
-                stream.io.resume();
-                stream.stderr.resume();
+                outputStream.resume();
+                errorStream.resume();
                 const [[stdout], [stderr]] = await Promise.all([
                   output,
                   errors,
@@ -513,10 +579,24 @@ test(
                 assert.equal(String(stderr), "stderr\n");
 
                 const retired = stream.waitForRetirement();
+                const entry = registry.get(hostSessionId);
+                let stopping:
+                  ReturnType<typeof terminateSessionProcess> | undefined;
 
                 assert.equal(stream.waitForRetirement(), retired);
-                if (outcome === "session-stop") stream.stop();
-                if (outcome === "session-natural") stream.io.write("N");
+                if (outcome === "session-stop") {
+                  assert.ok(entry);
+                  registry.markIntentionalShutdown(hostSessionId);
+                  stopping = terminateSessionProcess(entry, 3500, logger);
+                  assert.equal(
+                    state.isolation.get(reservation.executionId)?.phase,
+                    "retiring",
+                  );
+                }
+                if (outcome === "session-natural") {
+                  assert.ok(child);
+                  child.stdin.write("N");
+                }
                 if (outcome === "session-dispose") {
                   // A stopped consumer can race disposal with an observation already in progress.
                   stream.io.pause();
@@ -524,8 +604,12 @@ test(
                   await stream.dispose();
                 }
                 if (outcome === "session-ambiguous") {
-                  stream.io.write("Q");
+                  assert.ok(entry && child);
+                  child.stdin.write("Q");
                   await assert.rejects(retired, /125/u);
+                  assert.equal(child.exitCode, null);
+                  assert.equal(entry.record.outputTerminal, undefined);
+                  assert.deepEqual(registry.snapshotEvents(hostSessionId), []);
                   assert.equal(
                     state.isolation.get(reservation.executionId)?.phase,
                     "held",
@@ -561,6 +645,30 @@ test(
                   exitCode: outcome === "session-natural" ? 0 : 137,
                   signal: null,
                 });
+                if (entry && child) {
+                  assert.equal(
+                    await exited.promise,
+                    outcome === "session-natural" ? 0 : 137,
+                  );
+                  assert.equal(
+                    state.isolation.get(reservation.executionId)?.phase,
+                    "retired",
+                  );
+                  assert.equal(entry.record.terminalPublished, undefined);
+                  drained.resolve();
+                  await entry.record.outputTerminal;
+                  assert.equal(entry.record.status, "exited");
+                  assert.equal(
+                    registry
+                      .snapshotEvents(hostSessionId)
+                      .filter(({ type }) => type === "session.exited").length,
+                    1,
+                  );
+                  assert.equal(child.killed, outcome === "session-stop");
+                  child.requestStop();
+                  assert.equal(child.killed, outcome === "session-stop");
+                  if (stopping) assert.equal(await stopping, "confirmed");
+                }
                 stream.stop();
                 assert.equal(
                   state.isolation.get(reservation.executionId)?.phase,

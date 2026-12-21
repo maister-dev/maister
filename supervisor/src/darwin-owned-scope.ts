@@ -1,8 +1,6 @@
 import type { Socket } from "node:net";
-import type {
-  IsolationRegistration,
-  IsolationReservation,
-} from "./isolation-store";
+import type { IsolationReservation } from "./isolation-store";
+import type { DarwinOwnedScopeRegistration } from "./session-process-transport";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
 import type {
   IsolationIntent,
@@ -18,16 +16,7 @@ import { workspaceIsolationKey } from "./isolation-store";
 import { validateProtectedCodexEnvironment } from "./workspace-adapter-environment";
 import { verifyWorkspaceFileRoot } from "./workspace-file-root";
 
-export type DarwinOwnedScopeRegistration = Readonly<{
-  reservation: IsolationReservation;
-  registration: Omit<IsolationRegistration, "witness"> & {
-    witness: Extract<
-      IsolationRegistration["witness"],
-      { driver: "darwin_seatbelt" }
-    >;
-  };
-  workerPid: number;
-}>;
+export type { DarwinOwnedScopeRegistration } from "./session-process-transport";
 
 export type DarwinVerifiedScopeRetirement = Readonly<{
   scope: DarwinOwnedScopeRegistration;

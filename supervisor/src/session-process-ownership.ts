@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import type { HostState, SessionProcessObligation } from "./host-state";
+import type { IsolationProcessScope } from "./isolation-store";
 import type { RegistryEntry, SessionRegistry } from "./registry";
 import type { SessionRecord } from "./types";
 import type { Logger } from "pino";
@@ -19,6 +20,10 @@ import {
   readHostProcessContext,
   type HostProcessContext,
 } from "./session-process-context";
+import {
+  isOwnedDarwinSessionProcess,
+  ownsDarwinSession,
+} from "./session-process";
 import { SupervisorError } from "./types";
 
 export const SESSION_PROCESS_GATE_PATH = fileURLToPath(
@@ -96,6 +101,15 @@ export function startGatedSessionProcess(
 ): Promise<void> {
   const { child, record, state, registry } = input;
 
+  if (
+    record.isolationExpiresAt !== undefined ||
+    state.isolation.getCommand(record.createdByCommandId)
+  )
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Protected sessions require their native isolation gate",
+      { details: { reason: "isolation_unavailable" } },
+    );
   if (!child.pid || record.processGroup !== child.pid)
     throw new SupervisorError(
       "SPAWN",
@@ -282,16 +296,59 @@ function processOwnershipRefusal(
   );
 }
 
-/** Natural exit releases only the exact recorded owner after positive whole-group absence. */
+function matchesNativeOwner(
+  state: HostState,
+  scope: IsolationProcessScope,
+  obligation: SessionProcessObligation,
+  entry: RegistryEntry,
+): boolean {
+  const { child, record } = entry;
+
+  return (
+    isOwnedDarwinSessionProcess(child) &&
+    ownsDarwinSession(child, record) &&
+    child.owner.executionId === scope.execution_id &&
+    child.owner.nativeScopeKey === scope.native_scope_key &&
+    child.owner.hostSessionId === obligation.hostSessionId &&
+    child.owner.commandId === obligation.commandId &&
+    child.owner.runId === obligation.runId &&
+    child.owner.assignmentId === obligation.assignmentId &&
+    child.owner.epoch === obligation.epoch &&
+    scope.owner_kind === "acp_session" &&
+    scope.driver === "darwin_seatbelt" &&
+    scope.session_process_command_id === obligation.commandId &&
+    scope.workspace_handle === child.owner.workspaceId &&
+    scope.workspace_generation === child.owner.workspaceGeneration &&
+    scope.host_key === state.hostKey &&
+    scope.store_id === state.storeId &&
+    scope.supervisor_boot_id === state.bootId
+  );
+}
+
+/** Protected exit observes durable native retirement. Legacy exit still proves whole-group absence. */
 export function retireExitedSessionProcess(
   state: HostState,
   entry: RegistryEntry,
 ): boolean {
   const { child, record } = entry;
-  const context = readHostProcessContext();
+  const scope = state.isolation.getCommand(record.createdByCommandId);
   const obligation = state
     .sessionProcessesForRun(record.runId)
     .find((candidate) => candidate.commandId === record.createdByCommandId);
+
+  if (scope)
+    return (
+      scope.phase === "retired" &&
+      obligation?.phase === "released" &&
+      matchesNativeOwner(state, scope, obligation, entry) &&
+      child.exitCode !== null
+    );
+  if (
+    isOwnedDarwinSessionProcess(child) ||
+    record.isolationExpiresAt !== undefined
+  )
+    return false;
+  const context = readHostProcessContext();
 
   if (
     !obligation ||
@@ -317,7 +374,7 @@ export function retireExitedSessionProcess(
   return true;
 }
 
-/** Live registry owners remain inspectable; missing owners require positive group or OS-boot retirement. */
+/** A protected obligation always needs its retained native owner or a durable retirement proof. */
 export async function reconcileRunSessionProcesses(
   state: HostState,
   registry: SessionRegistry,
@@ -327,9 +384,42 @@ export async function reconcileRunSessionProcesses(
   const context = readHostProcessContext();
 
   for (const obligation of state.sessionProcessesForRun(runId)) {
-    if (obligation.phase === "released") {
+    const scope = state.isolation.getCommand(obligation.commandId);
+
+    if (
+      obligation.phase === "released" &&
+      (!scope || scope.phase === "retired")
+    ) {
       state.recoverReleasedSessionProcess(obligation.commandId);
       continue;
+    }
+    const entry = obligation.hostSessionId
+      ? registry.get(obligation.hostSessionId)
+      : undefined;
+
+    if (scope) {
+      if (
+        obligation.phase === "registered" &&
+        (scope.phase === "registered" || scope.phase === "applied") &&
+        entry && matchesNativeOwner(state, scope, obligation, entry) &&
+        entry.child.exitCode === null
+      )
+        continue;
+      throw new SupervisorError(
+        "EXECUTOR_UNAVAILABLE",
+        "The original native isolation scope still holds this session",
+        {
+          details: {
+            reason: "session_process_owner_unconfirmed",
+            runId,
+            ...(obligation.hostSessionId
+              ? { sessionId: obligation.hostSessionId }
+              : {}),
+            commandEpoch: obligation.epoch,
+            stage: "process_exit",
+          },
+        },
+      );
     }
     if (
       obligation.processGroup === null ||
@@ -337,9 +427,12 @@ export async function reconcileRunSessionProcesses(
       obligation.pidNamespace !== context.pidNamespace
     )
       throw processOwnershipRefusal(obligation, context);
-    const entry = obligation.hostSessionId
-      ? registry.get(obligation.hostSessionId)
-      : undefined;
+    if (
+      entry &&
+      (isOwnedDarwinSessionProcess(entry.child) ||
+        entry.record.isolationExpiresAt !== undefined)
+    )
+      throw processOwnershipRefusal(obligation, context);
     const exact =
       entry &&
       entry.record.createdByCommandId === obligation.commandId &&

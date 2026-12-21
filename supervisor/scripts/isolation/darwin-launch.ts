@@ -1,3 +1,8 @@
+import type {
+  DarwinOwnedSessionRetirement,
+  DarwinOwnedSessionTransport,
+} from "../../src/session-process-transport.ts";
+
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -39,6 +44,7 @@ export type {
   DarwinFixtureState,
   InstalledDarwinLaunchControl,
 } from "./darwin-launch-control.ts";
+export type { DarwinOwnedSessionTransport } from "../../src/session-process-transport.ts";
 
 type LaunchMode =
   | Readonly<{ kind: "developer" }>
@@ -98,20 +104,6 @@ export type DarwinIsolationProbe = Readonly<{
   waitForKilledMonitorRetirement: (
     verifyAbsence: () => Promise<void>,
   ) => Promise<DarwinIsolationProbeResult>;
-  dispose: () => Promise<void>;
-}>;
-
-type DarwinOwnedSessionRetirement = Readonly<{
-  exitCode: 0 | 137;
-  signal: null;
-}>;
-
-export type DarwinOwnedSessionTransport = Readonly<{
-  registration: DarwinOwnedScopeRegistration;
-  io: Socket;
-  stderr: Socket;
-  stop: () => void;
-  waitForRetirement: () => Promise<DarwinOwnedSessionRetirement>;
   dispose: () => Promise<void>;
 }>;
 
