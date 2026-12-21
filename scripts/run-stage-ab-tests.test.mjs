@@ -682,11 +682,26 @@ test("every lane still declares its owning suites and package", () => {
   ]) {
     assert.ok(laneSuites.web.includes(file), `ADR-251 remote operational suite is mandatory: ${file}`);
   }
-  assert.equal(laneSuites.web.length, 84);
-  assert.equal(laneSuites.supervisor.length, 21);
+  for (const file of [
+    "lib/db/__tests__/isolation-upgrade.integration.test.ts",
+    "lib/acp-runners/__tests__/isolation-settings.integration.test.ts",
+    "app/api/admin/execution-isolation/__tests__/settings.integration.test.ts",
+    "app/api/__tests__/task-launch-admission.integration.test.ts",
+    "lib/execution-host/__tests__/isolation-create-ack.integration.test.ts",
+    "lib/execution-host/__tests__/isolation-create-race.integration.test.ts",
+    "lib/execution-host/__tests__/isolation-follow-up.integration.test.ts",
+    "lib/execution-isolation/__tests__/agent-authority.integration.test.ts",
+    "lib/execution-isolation/__tests__/preflight.integration.test.ts",
+  ]) assert.ok(laneSuites.web.includes(file), `Isolation owner is mandatory: ${file}`);
+  for (const owner of [
+    "isolation-upgrade", "protected-create-admission", "protected-session-created",
+    "session-isolation-authority", "session-process-isolation",
+  ]) assert.ok(laneSuites.supervisor.includes(`src/__tests__/${owner}.integration.test.ts`));
+  assert.equal(laneSuites.web.length, 93);
+  assert.equal(laneSuites.supervisor.length, 26);
   assert.deepEqual(
     [1, 2, 3].map((i) => webShardFiles(laneSuites.web, i, 3).length),
-    [28, 28, 28],
+    [31, 31, 31],
   );
   const restartControl = "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts";
   assert.ok(laneSuites.isolation.includes(restartControl));
