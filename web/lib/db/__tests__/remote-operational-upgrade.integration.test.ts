@@ -19,7 +19,6 @@ import {
   executionAssignments,
   executionCommands,
   executionHosts,
-  platformAcpRunners,
   platformRuntimeSettings,
   runs,
   workspaces,
@@ -79,6 +78,26 @@ function makeResultContract(): RunResultContract {
     provenance: { source: "test" },
     promptAppendix: "",
   } as unknown as RunResultContract;
+}
+
+// The latest Drizzle insert builders also name columns absent from 0540/0541.
+async function seedHistoricalOperationalRun(
+  database: StartedPostgresTestDb,
+  row: Pick<typeof runs.$inferInsert,
+    "id" | "projectId" | "flowVersion" | "status" | "workspaceMode" |
+    "operationalIntegrityBaseline" | "operationalTerminal"
+  >,
+): Promise<void> {
+  await database.pool.query(
+    `INSERT INTO runs (
+       id, project_id, flow_version, run_kind, agent_kind, agent_workspace, status,
+       workspace_mode, result_contract, operational_integrity_baseline, operational_terminal
+     ) VALUES ($1, $2, $3, 'agent', 'operational', 'none', $4, $5, $6, $7, $8)`,
+    [
+      row.id, row.projectId, row.flowVersion, row.status, row.workspaceMode ?? null,
+      makeResultContract(), row.operationalIntegrityBaseline ?? null, row.operationalTerminal ?? null,
+    ],
+  );
 }
 
 function makeV1Baseline() {
@@ -185,24 +204,18 @@ describe("Migration OA (0541_remote_operational_integrity) schema, triggers, wri
     });
 
     preUpgradeV1RunId = randomUUID();
-    await fixture.db.insert(runs).values({
+    await seedHistoricalOperationalRun(fixture, {
       id: preUpgradeV1RunId,
       projectId,
-      runKind: "agent",
       flowVersion: "agent",
-      agentKind: "operational",
-      agentWorkspace: "none",
-      persistent: false,
       status: "Pending",
-      resultContract: makeResultContract(),
       operationalIntegrityBaseline: makeV1Baseline(),
     });
 
     // Ensure singleton platform_runtime_settings row exists for settings mutation test
-    await fixture.db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton" })
-      .onConflictDoNothing();
+    await fixture.pool.query(
+      "INSERT INTO platform_runtime_settings (id) VALUES ('singleton') ON CONFLICT DO NOTHING",
+    );
 
     // 2. Upgrade populated DB from 0540 -> latest (0541+)
     await migrate(fixture.db, { migrationsFolder });
@@ -814,18 +827,12 @@ describe("Migration OA (0541_remote_operational_integrity) schema, triggers, wri
 
       const runId = randomUUID();
       const assignmentId = randomUUID();
-      await db.db.insert(runs).values({
+      await seedHistoricalOperationalRun(db, {
         id: runId,
         projectId,
-        flowId: null,
         flowVersion: "1.0.0",
-        runKind: "agent",
-        agentId: null,
-        agentKind: "operational",
-        agentWorkspace: "none",
         workspaceMode: "own",
         status: "Pending",
-        resultContract: makeResultContract(),
       });
       await db.db.insert(executionAssignments).values({
         id: assignmentId,
@@ -874,18 +881,12 @@ describe("Migration OA (0541_remote_operational_integrity) schema, triggers, wri
       // Second operational run WITHOUT a failed workspace.prepare to test rejection
       const runIdNoFail = randomUUID();
       const assignmentIdNoFail = randomUUID();
-      await db.db.insert(runs).values({
+      await seedHistoricalOperationalRun(db, {
         id: runIdNoFail,
         projectId,
-        flowId: null,
         flowVersion: "1.0.0",
-        runKind: "agent",
-        agentId: null,
-        agentKind: "operational",
-        agentWorkspace: "none",
         workspaceMode: "own",
         status: "Failed",
-        resultContract: makeResultContract(),
         operationalTerminal: {
           version: 1,
           status: "Failed",
@@ -1923,10 +1924,16 @@ describe("Migration OA (0541_remote_operational_integrity) schema, triggers, wri
         [userId, `t39-${userId}@example.test`],
       );
       const projectId = await seedProject(db.db as never);
-      await db.db
-        .insert(platformAcpRunners)
-        .values(testPlatformRunnerRow("t39-runner", "claude"))
-        .onConflictDoNothing();
+      const runner = testPlatformRunnerRow("t39-runner", "claude");
+      await db.pool.query(
+        `INSERT INTO platform_acp_runners (
+           id, adapter, capability_agent, model, provider, permission_policy, readiness_status, enabled
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`,
+        [
+          runner.id, runner.adapter, runner.capabilityAgent, runner.model, runner.provider,
+          runner.permissionPolicy, runner.readinessStatus, runner.enabled,
+        ],
+      );
       const { rows: companyRows } = await db.pool.query<{ id: string }>(
         `SELECT id FROM companies LIMIT 1`,
       );
