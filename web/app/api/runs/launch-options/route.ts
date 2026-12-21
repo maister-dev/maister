@@ -461,7 +461,11 @@ async function readLaunchOptions(
         )
       : await requireProjectAction(project.id, "launchRun");
   const { hosts: enrolledChoices, nextCursor: enrolledChoicesCursor } = await projectEnrolledLaunchChoices(client, project, user.id);
-  const versioned = selection.placement !== undefined || await requiresVersionedTaskLaunchPlacement(client, project, selection.executionHostId);
+  const [platformRuntime] = await client.select()
+    .from(platformRuntimeSettings).where(eq(platformRuntimeSettings.id, "singleton"));
+  const versioned = selection.placement !== undefined ||
+    (platformRuntime !== undefined && platformRuntime.isolationAdmissionState !== "prepare") ||
+    await requiresVersionedTaskLaunchPlacement(client, project, selection.executionHostId);
   const placement = versioned ? null : await resolveTaskLaunchPlacement(client, project, selection.executionHostId);
   if (selection.branchCursor !== undefined && !placement && !versioned)
     throw new MaisterError("CONFIG", "A branch cursor requires an addressed supervisor");
@@ -525,12 +529,8 @@ async function readLaunchOptions(
     }
   }
 
-  const [runtimeRows, runnerRows, runnerBinding, bindings, flowRowsForProject] =
+  const [runnerRows, runnerBinding, bindings, flowRowsForProject] =
     await Promise.all([
-      db
-        .select()
-        .from(platformRuntimeSettings)
-        .where(eq(platformRuntimeSettings.id, "singleton")),
       db.select().from(platformAcpRunners),
       flow ? readFlowRunnerBinding(client, flow.id) : Promise.resolve(null),
       revision && flowIssue === null
@@ -549,7 +549,6 @@ async function readLaunchOptions(
         .from(flows)
         .where(eq(flows.projectId, project.id)),
     ]);
-  const platformRuntime = runtimeRows[0];
   const manifestCompatibility = revision
     ? classifyStoredFlowManifest(revision.manifest)
     : null;

@@ -21,6 +21,7 @@ import type {
 import type { TokenTaskLaunchPrincipal } from "./launch-token";
 import type { TaskLaunchPlacement } from "@/lib/execution-host/project-preference";
 import type { LaunchSourceHost } from "./launch-source-authority";
+import type { TaskLaunchFlowAssetsSnapshot } from "./launch-flow-assets";
 
 import { randomUUID } from "node:crypto";
 
@@ -255,6 +256,7 @@ export type VerifiedTaskLaunchSource = Readonly<{
   sourceRevision: string;
   metadataToken: string;
   isolation?: TaskIsolationWitness;
+  flowAssets?: TaskLaunchFlowAssetsSnapshot;
   sourceHost: LaunchSourceHost;
   placement?: TaskLaunchPlacementPolicy;
 }>;
@@ -319,6 +321,58 @@ function selectionWithVerifiedPlacement(
   };
 }
 
+function assertProtectedFlowLaunchAuthority(
+  authority: LaunchAcceptanceAuthority,
+): void {
+  if (
+    authority.principalKind !== "session_user" ||
+    authority.launchSource !== "api" ||
+    authority.basisKind !== "manual" ||
+    authority.reservationLane !== "ordinary" ||
+    authority.serverSource ||
+    authority[sourceHandoffAuthority]
+  )
+    throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
+}
+
+async function assertProtectedTaskLaunchPlacement(
+  db: Db,
+  projectId: string,
+  settings: Pick<
+    TaskLaunchSettingsV2Snapshot,
+    "kind" | "flowRevisionId" | "agentId" | "sessions" | "workspace"
+  >,
+  source: VerifiedTaskLaunchSource,
+): Promise<void> {
+  const placement =
+    settings.kind === "flow"
+      ? { kind: "pinned" as const, executionHostId: source.sourceHost.hostId }
+      : (source.placement ?? null);
+  const isolation = await previewTaskIsolation(db, {
+    projectId,
+    placement,
+    flowRevisionId: settings.flowRevisionId ?? undefined,
+    agentId: settings.agentId ?? undefined,
+    slots: settings.sessions.map(
+      ({ sessionName, runnerSnapshot, isolationDecision }) => ({
+        slotKey: sessionName,
+        runner: runnerSnapshot,
+        workspace: settings.workspace,
+        decision: isolationDecision,
+      }),
+    ),
+  });
+  const refusal = isolation.slots.find(
+    (slot) => !slot.eligible || slot.class !== "isolated",
+  );
+
+  if (refusal)
+    throw launchRefusal(
+      refusal.reason ?? "launch_isolation_unavailable",
+      "PRECONDITION",
+    );
+}
+
 async function resolveSettingsForAuthority(
   db: Db,
   task: typeof tasks.$inferSelect,
@@ -326,6 +380,7 @@ async function resolveSettingsForAuthority(
   request: Partial<TaskLaunchV2Request>,
   authority: LaunchAcceptanceAuthority,
   captureDelivery?: PackageDeliveryCapture,
+  flowAssets?: TaskLaunchFlowAssetsSnapshot,
 ): Promise<ResolvedTaskLaunchSettings> {
   if (
     !authority.serverSource &&
@@ -347,6 +402,7 @@ async function resolveSettingsForAuthority(
       project,
       request,
       captureDelivery,
+      flowAssets,
     );
   const settings = await resolveSourceTaskLaunchSettings(
     db,
@@ -420,6 +476,7 @@ async function resolvePreparedSettingsForAuthority(
         selectionWithVerifiedPlacement(request, prepared.verifiedSource),
         prepared.authority,
         prepared.recheckPackageDelivery,
+        prepared.verifiedSource?.isolation ? prepared.resolved.flowAssets : undefined,
       );
 }
 
@@ -666,6 +723,7 @@ export async function prepareTaskLaunchRequest(
     selectionWithVerifiedPlacement(request, verifiedSource),
     acceptanceAuthority,
     packageDelivery.prepare,
+    verifiedSource?.isolation ? verifiedSource.flowAssets : undefined,
   );
   const flowAssets =
     target.kind === "flow"
@@ -704,6 +762,13 @@ export async function prepareTaskLaunchRequest(
       : bindTaskLaunchPlacementToken(resolved.resolutionToken, placement) !== request.expectedSettingsToken
   )
     throw launchRefusal("launch_settings_changed");
+  if (verifiedSource?.isolation && resolved.kind === "flow") {
+    assertProtectedFlowLaunchAuthority(acceptanceAuthority);
+    if (resolved.capabilityBundles?.length)
+      throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
+    if (resolved.sessions.some(({ isolationDecision }) => isolationDecision?.required))
+      await assertProtectedTaskLaunchPlacement(db, initial.project.id, resolved, verifiedSource);
+  }
   const sourceHostId = verifiedSource?.sourceHost.hostId ?? placement?.selection.effectiveExecutionHostId;
   const { baseCommit, currentBaseCommit: resourceCommit } = await resolveTaskLaunchBase(
     db, initial.project, resolved, request, sourceHostId,
@@ -1025,18 +1090,10 @@ export async function applyPreparedTaskLaunch(
     throw launchRefusal("launch_settings_changed");
   if (capture?.slots.some(({ required }) => required)) {
     if (authority.principalKind !== "session_user" || authority.launchSource !== "api" ||
-        settings.kind !== "agent" || !prepared.verifiedSource?.placement)
+        !prepared.verifiedSource?.placement)
       throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
-    const isolation = await previewTaskIsolation(tx, {
-      projectId,
-      placement: prepared.verifiedSource.placement,
-      agentId: settings.agentId,
-      slots: settings.sessions.map(({ sessionName, runnerSnapshot, isolationDecision }) => ({
-        slotKey: sessionName, runner: runnerSnapshot, workspace: settings.workspace, decision: isolationDecision,
-      })),
-    });
-    const refusal = isolation.slots.find((slot) => !slot.eligible || slot.class !== "isolated");
-    if (refusal) throw launchRefusal(refusal.reason ?? "launch_isolation_unavailable", "PRECONDITION");
+    if (settings.kind === "flow") assertProtectedFlowLaunchAuthority(authority);
+    await assertProtectedTaskLaunchPlacement(tx, projectId, settings, prepared.verifiedSource);
   }
   const { snapshot } = await loadTaskSemanticInput(
     tx,

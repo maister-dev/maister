@@ -215,6 +215,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
           requestId: row.id, stateVersion: row.stateVersion, payloadDigest: row.payloadDigest,
           sourceRevision: input.sourceRevision, metadataToken: input.metadataToken, sourceHost,
           placement: policy, isolation: input.isolation,
+          flowAssets: preview.isolationFlowAssets ?? undefined,
         }, scheduledSource ?? restoredServerSource);
         if (accepted) runEventWakeBus.wakeProjection();
         return;

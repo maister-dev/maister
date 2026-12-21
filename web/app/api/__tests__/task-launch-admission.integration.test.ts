@@ -16,12 +16,14 @@ import { GET as PREVIEW } from "@/app/api/runs/launch-options/route";
 import { GET } from "@/app/api/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/task-launch-intents/[intentId]/cancel/route";
 import { POST as REPLACE } from "@/app/api/task-launch-intents/[intentId]/replace/route";
-import { executionHosts, platformAcpRunners, platformRuntimeSettings, projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
+import { executionHosts, flowRevisions, flows, platformAcpRunners, platformRuntimeSettings, projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { ISOLATION_WRITER_CAPABILITY, ISOLATION_WRITER_SETTING } from "@/lib/db/writer-capability";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
-import { git } from "@/test-support/git-fixture";
+import { manifestDigest } from "@/lib/flows/digest";
+import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
+import { git, initRepo } from "@/test-support/git-fixture";
 import { updateTask } from "@/lib/services/tasks";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { qualificationFixture } from "@/test-support/task-qualification";
@@ -31,7 +33,7 @@ import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { mintPlacement } from "@/lib/execution-host/placement";
 import { dispatchQueuedWorkspaceCommand } from "@/lib/execution-host/workspace-dispatch";
 import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
-import { seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
+import { seedProjectRow, seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
 import { MaisterError } from "@/lib/errors";
 import { taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
@@ -50,7 +52,7 @@ import {
   claimScheduledLaunch, createScheduledLaunch, dispatchClaimedScheduledLaunch,
 } from "@/lib/scheduled-launches/service";
 import { acceptVersionedInteractiveTaskLaunch, findVersionedScheduledTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
-import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
+import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
 import { loadScheduledTaskLaunchScope } from "@/lib/scheduled-launches/launch-authority";
 import { eq, sql } from "drizzle-orm";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
@@ -137,9 +139,9 @@ async function body() {
   };
 }
 
-async function healthyDirectCapabilities(host: typeof executionHosts.$inferSelect) {
+async function healthyDirectCapabilities(host: typeof executionHosts.$inferSelect, runnerId = fixture.runnerId) {
   const [runner] = await database.db.select().from(platformAcpRunners)
-    .where(eq(platformAcpRunners.id, fixture.runnerId));
+    .where(eq(platformAcpRunners.id, runnerId));
   return {
     ...host.capabilities,
     workspaceProtocol: [1],
@@ -2068,5 +2070,354 @@ it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flig
     expect((await pool.query("SELECT id FROM task_launch_requests WHERE task_id=$1", [taskId])).rowCount).toBe(0);
   } finally {
     setDefaultTransportForTests(fixtureTransport);
+  }
+});
+
+it("T16 freezes an offline Flow slot through board preview and source promotion", async () => {
+  const { db, pool } = database;
+  const repo = await initRepo(path.join(root, "offline-flow-project"));
+  const { id: projectId } = await seedProjectRow(db, { repoPath: repo });
+  const runnerId = randomUUID();
+  await db
+    .insert(platformAcpRunners)
+    .values(testPlatformRunnerRow(runnerId, "codex"));
+  const installed = path.join(root, "offline-repair-flow");
+  const asset = path.join(installed, "README.md");
+  const manifest = parseExecutableStoredFlowManifest(
+    {
+      schemaVersion: 1,
+      name: "Offline repair",
+      compat: { engine_min: "3.18.0" },
+      sessions: {
+        default: {
+          runner: { capability_agent: "codex", permission_policy: "default" },
+        },
+      },
+      ambient_memory_enabled: false,
+      nodes: [
+        {
+          id: "repair",
+          type: "ai_coding",
+          session: "default",
+          action: { prompt: "Repair the assigned checkout" },
+          settings: { workspaceAccess: "write", mcps: [] },
+          output: {
+            produces: [
+              {
+                id: "offline-edit",
+                kind: "generic_file",
+                path: "offline-edit.txt",
+              },
+            ],
+            repair: { enabled: true },
+          },
+          transitions: { success: "done" },
+        },
+      ],
+    },
+    {
+      code: "CONFIG",
+      surface: "launch-service",
+      manifestLabel: "offline test fixture",
+    },
+  );
+
+  await mkdir(installed);
+  await writeFile(asset, "Reviewed offline flow\n");
+  const install = async (
+    manifest: ReturnType<typeof parseExecutableStoredFlowManifest>,
+  ) => {
+    const flowId = randomUUID();
+    const revisionId = randomUUID();
+
+    await db.insert(flowRevisions).values({
+      id: revisionId,
+      flowRefId: flowId,
+      source: "local",
+      versionLabel: "v1",
+      resolvedRevision: "1".repeat(40),
+      manifestDigest: manifestDigest(manifest),
+      manifest,
+      schemaVersion: 1,
+      installedPath: installed,
+      packageStatus: "Installed",
+      execTrust: "trusted",
+      setupStatus: "not_required",
+    });
+    await db.insert(flows).values({
+      id: flowId,
+      projectId,
+      flowRefId: flowId,
+      source: "local",
+      version: "v1",
+      manifest,
+      schemaVersion: 1,
+      installedPath: installed,
+      enabledRevisionId: revisionId,
+      enablementState: "Enabled",
+      trustStatus: "trusted",
+    });
+
+    return { flowId, revisionId };
+  };
+  const { flowId, revisionId } = await install(manifest);
+  const { flowId: commandFlowId } = await install({
+    ...manifest,
+    nodes: [
+      { ...manifest.nodes[0], transitions: { success: "command" } },
+      {
+        id: "command",
+        type: "cli",
+        action: { command: "true" },
+        transitions: { success: "done" },
+      },
+    ],
+  });
+  await db
+    .update(platformRuntimeSettings)
+    .set({ isolationAdmissionState: "active" })
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+  await db
+    .update(projects)
+    .set({
+      isolationRevision: sql`${projects.isolationRevision} + 1`,
+      isolationPolicy: {
+        required: true,
+        network: "none",
+        workspace: "worktree",
+      },
+    })
+    .where(eq(projects.id, projectId));
+  const [host] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, fixtureHostId));
+  if (!host.lastBootId) throw new Error("Missing direct host fixture boot ID");
+  const storeId = randomUUID();
+  const observedAt = new Date().toISOString();
+  const env = {
+    MAISTER_SELECTED_EXECUTION_HOST_KEY:
+      process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY,
+    MAISTER_SUPERVISOR_URL: process.env.MAISTER_SUPERVISOR_URL,
+    MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS:
+      process.env.MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS,
+  };
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+  await db
+    .update(executionHosts)
+    .set({
+      capabilities: {
+        ...(await healthyDirectCapabilities(host, runnerId)),
+        workspaceOutputVerification: 1,
+        capabilityEvidence: {
+          evidenceVersion: 1,
+          sourceMode: "direct",
+          storeId,
+          bootId: host.lastBootId,
+          observedAt,
+        },
+        isolation: {
+          version: 1,
+          hostKey: host.hostKey,
+          storeId,
+          bootId: host.lastBootId,
+          build: "offline-flow-admission-fixture",
+          os: "darwin",
+          osVersion: "26.6.2",
+          arch: "arm64",
+          driver: "darwin_seatbelt",
+          driverVersion: "1",
+          profiles: [
+            {
+              workloadClass: "acp_session",
+              workspace: "worktree",
+              network: "none",
+              hardLimits: [],
+            },
+          ],
+        },
+      },
+    })
+    .where(eq(executionHosts.id, fixtureHostId));
+  const resolveWorkspaceRevision = vi.fn<
+    NonNullable<FakeTransport["resolveWorkspaceRevision"]>
+  >(async (repositoryId, ref) => ({
+    repositoryId,
+    ref,
+    commit: await git(repo, "rev-parse", "--verify", ref),
+  }));
+  setDefaultTransportForTests({
+    ...fixtureTransport,
+    resolveWorkspaceRevision,
+  });
+  const base = "http://localhost/api/task-launch-intents";
+  const placement = { kind: "pinned", executionHostId: fixtureHostId } as const;
+  const previewRequest = async (selectedFlow: string) => {
+    const taskId = randomUUID();
+    await db
+      .insert(tasks)
+      .values({
+        id: taskId,
+        projectId,
+        number: ++seq,
+        title: "Protected Flow",
+        prompt: "Repair offline",
+        flowId: selectedFlow,
+        runnerId,
+      });
+    const query = new URLSearchParams({
+      taskId,
+      placement: placement.kind,
+      executionHostId: placement.executionHostId,
+    });
+    const options = await TASK_OPTIONS(
+      new Request(`${base}/options?${query}`, {
+        headers: { Accept: TASK_LAUNCH_V2_MEDIA_TYPE },
+      }),
+    );
+    const preview = await options.json();
+    expect(options.status, JSON.stringify(preview)).toBe(200);
+    const submit = () =>
+      POST(
+        new Request(base, {
+          method: "POST",
+          headers: {
+            Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
+            "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE,
+            Origin: "http://localhost",
+            "Idempotency-Key": randomUUID(),
+          },
+          body: JSON.stringify({
+            taskId,
+            placement,
+            expectedTaskRevision: preview.taskRevision,
+            expectedSettingsToken: preview.settingsToken,
+          }),
+        }),
+      );
+
+    return { taskId, preview, submit };
+  };
+  const reserve = async () => {
+    const { taskId, preview, submit } = await previewRequest(flowId);
+    expect(preview, JSON.stringify(preview)).toMatchObject({
+      placement,
+      isolation: {
+        slots: [{ slotKey: "default", class: "isolated", eligible: true }],
+      },
+    });
+    const board = await PREVIEW(
+      new NextRequest(
+        `http://localhost/api/runs/launch-options?taskId=${taskId}`,
+      ),
+    );
+    const boardPreview = await board.json();
+    expect(board.status, JSON.stringify(boardPreview)).toBe(200);
+    expect(boardPreview).toMatchObject({
+      placementV2: placement,
+      settingsToken: preview.settingsToken,
+      isolation: preview.isolation,
+    });
+    const post = await submit();
+    const receiptBody: unknown = await post.json();
+    expect(post.status, JSON.stringify(receiptBody)).toBe(202);
+    const receipt = taskLaunchV2ReceiptSchema.parse(receiptBody);
+
+    if (receipt.kind !== "pendingSource")
+      throw new Error("Missing pending Flow launch receipt");
+    return receipt.requestId;
+  };
+  const read = async (requestId: string) =>
+    (
+      await pool.query(
+        `
+    SELECT r.state, r.isolation_capture_version AS reservation, r.terminal_witness,
+           r.request_witness->'isolation' AS witness, i.settings_snapshot AS settings,
+           i.isolation_capture_version AS capture,
+           public.isolation_json_digest(i.settings_snapshot->'sessions'->0->'isolationDecision') AS digest
+    FROM task_launch_requests r LEFT JOIN task_launch_intents i USING (id) WHERE r.id=$1
+  `,
+        [requestId],
+      )
+    ).rows[0];
+
+  try {
+    const unsupported = await previewRequest(commandFlowId);
+    expect(unsupported.preview).toMatchObject({
+      isolation: { slots: [{ eligible: false }] },
+    });
+    const blocked = await unsupported.submit();
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toMatchObject({
+      details: { reason: "launch_isolation_unavailable" },
+    });
+    expect(
+      (
+        await pool.query(
+          "SELECT id FROM task_launch_requests WHERE task_id=$1",
+          [unsupported.taskId],
+        )
+      ).rows,
+    ).toEqual([]);
+
+    const stale = await reserve();
+    await writeFile(asset, "Changed after preview and reservation\n");
+    await reconcilePendingTaskLaunchSources(db);
+    expect(await read(stale)).toMatchObject({
+      state: "held",
+      reservation: 1,
+      capture: null,
+      terminal_witness: { reason: "launch_settings_changed" },
+    });
+    expect(resolveWorkspaceRevision).not.toHaveBeenCalled();
+    const current = await reserve();
+    const pending = await read(current);
+    expect(pending).toMatchObject({
+      state: "pending_source",
+      reservation: 1,
+      capture: null,
+      witness: { version: 1, workspace: null },
+    });
+    await reconcilePendingTaskLaunchSources(db);
+    expect(resolveWorkspaceRevision).toHaveBeenCalled();
+    const accepted = await read(current);
+    expect(accepted).toMatchObject({
+      state: "accepted",
+      capture: 1,
+      witness: pending.witness,
+      settings: {
+        kind: "flow",
+        version: 2,
+        flowRevisionId: revisionId,
+        isolationWorkspaceDecision: null,
+        sessions: [
+          {
+            sessionName: "default",
+            runnerId,
+            isolationDecision: {
+              required: true,
+              policy: { workspace: "worktree", network: "none" },
+            },
+          },
+        ],
+      },
+    });
+    expect(accepted.witness.slots).toEqual([
+      {
+        slot: "default",
+        sourceRevisions:
+          accepted.settings.sessions[0].isolationDecision.sourceRevisions,
+        decisionDigest: accepted.digest,
+      },
+    ]);
+  } finally {
+    setDefaultTransportForTests(fixtureTransport);
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    await db
+      .update(executionHosts)
+      .set({ capabilities: host.capabilities })
+      .where(eq(executionHosts.id, fixtureHostId));
   }
 });

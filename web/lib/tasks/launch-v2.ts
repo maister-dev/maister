@@ -689,7 +689,8 @@ async function acceptVersionedTaskLaunch(
       throw launchRefusal("launch_settings_changed");
     const witness = lockedTaskIsolationWitness(isolationSettings, prepared.isolationCapture);
     if (witness) {
-      if (actor.kind !== "session_user" || actor.serverSource)
+      if (actor.kind !== "session_user" || actor.serverSource ||
+          (!request.agentId && reservationLane !== "ordinary"))
         throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
       if (prepared.isolationCapture?.slots.some(({ required }) => required))
         await assertIsolationEligibility(tx);

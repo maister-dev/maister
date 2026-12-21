@@ -17,6 +17,8 @@ import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
 import type { ResolvedAgentLaunchSettings } from "./launch-agent-resolution";
 import type { TaskLaunchFlowAssetsSnapshot } from "./launch-flow-assets";
 import type { PackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
+import type { FlowYamlV1 } from "@/lib/config.schema";
+import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
 
 import { and, eq } from "drizzle-orm";
 
@@ -27,6 +29,7 @@ import { flowIsolationPreviewSlots, taskIsolationRevisionFence, type TaskIsolati
 import { resolveTaskLaunchCapabilities } from "./launch-capabilities";
 import { selectedTaskLaunchRevision } from "./launch-package-selection";
 import { captureTaskLaunchFlowAssets } from "./launch-flow-assets";
+import { taskIsolationMetadataToken } from "./launch-isolation-capture";
 import {
   agentTaskLaunchMetadataToken,
   agentTaskLaunchSettingsToken,
@@ -39,7 +42,13 @@ import {
   requireReadyDeclaredFlowRunner,
 } from "@/lib/acp-runners/declared-flow-runner";
 import { assertProjectFlowCapabilities } from "@/lib/flows/project-capability-refs";
+import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
+import { offlineAgentIsolationDecision } from "@/lib/execution-isolation/agent-authority";
+import { resolveOfflineFlowAuthority } from "@/lib/execution-isolation/flow-authority";
+import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
+import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
 import {
+  capabilityImports,
   executionHosts,
   flows,
   flowRevisions,
@@ -60,7 +69,7 @@ import { runnerAdmissionError } from "@/lib/flows/runner-admission-error";
 import { resolveConsensusAgentSlots } from "@/lib/flows/graph/consensus/agent-slots";
 import { classifyStoredFlowManifest, parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { resolveFlowRef } from "@/lib/flows/resolve-flow-ref";
-import { assertFlowLaunchable } from "@/lib/flows/launchability-gate";
+import { assertFlowLaunchable, evaluateFlowLaunchability } from "@/lib/flows/launchability-gate";
 import {
   deliveryPolicyForLaunch,
   resolveDeliveryPolicy,
@@ -79,12 +88,8 @@ import {
 import { resolvePinnedFlowRevisionForRefId } from "@/lib/packages/pin";
 import { resolveAgentExecutionPolicy } from "@/lib/agents/execution-policy";
 import { applyDefaultBudgetForUnattended } from "@/lib/runs/budget-default";
-import {
-  launchRefusal,
-  taskLaunchSelectedConfiguration,
-} from "./launch-refusal";
-import { retryDigest } from "@/lib/agents/retry-digest";
-import { MaisterError } from "@/lib/errors";
+import { retryDigest } from "@/lib/agents/retry-guards";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
 
 export { launchRefusal, taskLaunchSelectedConfiguration };
@@ -351,6 +356,7 @@ export async function taskLaunchPolicyNeutralPreview(
       isolationSlots,
       isolationFlowRevisionId: undefined,
       isolationCapture: taskAgentIsolationCapture(settings),
+      isolationFlowAssets: null,
     };
   }
   const metadataToken = await taskLaunchSettingsMetadataToken(db, taskId, selection);
@@ -366,31 +372,45 @@ export async function taskLaunchPolicyNeutralPreview(
         flowRevisionId: selected.revision.id,
       })
     : null;
-  const isolationSlots = await taskFlowIsolationPreviewSlots(db, task, project, selection, flow, selected?.revision);
+  const { slots: isolationSlots, capture: isolationCapture } = await taskFlowIsolationPreview(
+    db, task, project, selection, flow, selected?.revision, selected?.packageInstallId, assets,
+  );
 
   return {
-    metadataToken: composeTaskLaunchSettingsToken(metadataToken, assets),
+    metadataToken: composeTaskLaunchSettingsToken(taskIsolationMetadataToken(metadataToken, isolationCapture), assets),
     rawMetadata: metadataToken,
     project,
     task,
     isolationSlots,
     isolationFlowRevisionId: selected?.revision?.id,
-    isolationCapture: null,
+    isolationCapture,
+    isolationFlowAssets: assets,
   };
 }
 
-async function taskFlowIsolationPreviewSlots(
+async function taskFlowIsolationPreview(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
   flow: typeof flows.$inferSelect | null,
   revision: typeof flowRevisions.$inferSelect | null | undefined,
-): Promise<readonly TaskIsolationPreviewSlot[]> {
-  const [runtime] = await db.select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
-    .from(platformRuntimeSettings).where(eq(platformRuntimeSettings.id, "singleton"));
-  const catalog = await loadProjectRunnerCatalog(db, project, { executionHostId: selection.executionHostId });
-  const stored = revision ? classifyStoredFlowManifest(revision.manifest) : null;
+  packageInstallId: string | null | undefined,
+  flowAssets: TaskLaunchFlowAssetsSnapshot | null,
+): Promise<{
+  slots: readonly TaskIsolationPreviewSlot[];
+  capture: StoredIsolationCapture | null;
+}> {
+  const [runtime] = await db
+    .select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
+    .from(platformRuntimeSettings)
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+  const catalog = await loadProjectRunnerCatalog(db, project, {
+    executionHostId: selection.executionHostId,
+  });
+  const stored = revision
+    ? classifyStoredFlowManifest(revision.manifest)
+    : null;
   if (flow && revision && stored?.compatible) {
     const binding = await readFlowRunnerBinding(db, flow.id);
     const inspection = inspectFlowRunners({
@@ -406,11 +426,158 @@ async function taskFlowIsolationPreviewSlots(
       runners: catalog,
     });
 
-    return flowIsolationPreviewSlots(stored.manifest, inspection);
-  }
-  const runnerId = selection.runnerId ?? task.runnerId ?? project.defaultRunnerId ?? runtime?.defaultRunnerId;
+    const slots = flowIsolationPreviewSlots(stored.manifest, inspection);
+    const capture =
+      flowAssets && !packageInstallId
+        ? await offlineFlowIsolationCapture(db, {
+            project,
+            flow,
+            revision,
+            flowAssets,
+            selection,
+            inspection,
+            manifest: stored.manifest,
+            executionPolicy: flowLaunchExecutionPolicy(
+              task,
+              project,
+              selection,
+            ),
+            readCapabilities: async () =>
+              (
+                await resolveTaskLaunchCapabilities(db, {
+                  projectId: project.id,
+                  flowRevisionId: revision.id,
+                  flowSource: revision.source,
+                  flowPackageInstallId: null,
+                  flowManifest: revision.manifest,
+                })
+              ).resolvedCapabilitySet,
+          })
+        : null;
 
-  return [{ slotKey: "default", runner: catalog.find(({ id }) => id === runnerId) ?? null, workspace: "worktree" }];
+    return {
+      slots: capture ? [{ ...slots[0], decision: capture.slots[0] }] : slots,
+      capture,
+    };
+  }
+  const runnerId =
+    selection.runnerId ??
+    task.runnerId ??
+    project.defaultRunnerId ??
+    runtime?.defaultRunnerId;
+
+  return {
+    slots: [
+      {
+        slotKey: "default",
+        runner: catalog.find(({ id }) => id === runnerId) ?? null,
+        workspace: "worktree",
+      },
+    ],
+    capture: null,
+  };
+}
+
+function flowLaunchExecutionPolicy(
+  task: typeof tasks.$inferSelect,
+  project: typeof projects.$inferSelect,
+  selection: Partial<TaskLaunchV2Request>,
+  source?: TaskLaunchServerSourceSnapshot | null,
+): ResolvedFlowLaunchSettings["executionPolicy"] {
+  const base = resolveExecutionPolicy({
+    launchOverride: selection.executionPolicy,
+    taskDefault: task.executionPolicy,
+    projectDefault: project.executionPolicyDefault,
+  });
+  const overlay = source?.execution.agentPolicyOverlay;
+
+  return applyDefaultBudgetForUnattended(
+    overlay
+      ? resolveAgentExecutionPolicy({ instanceOverride: overlay, base })
+      : base,
+  );
+}
+
+async function offlineFlowIsolationCapture(
+  db: Db,
+  input: Readonly<{
+    project: typeof projects.$inferSelect;
+    flow: typeof flows.$inferSelect;
+    revision: typeof flowRevisions.$inferSelect;
+    flowAssets: TaskLaunchFlowAssetsSnapshot;
+    manifest: FlowYamlV1;
+    selection: Partial<TaskLaunchV2Request>;
+    inspection: FlowRunnerInspection;
+    executionPolicy: ResolvedFlowLaunchSettings["executionPolicy"];
+    readCapabilities: () => Promise<
+      ResolvedFlowLaunchSettings["resolvedCapabilitySet"]
+    >;
+  }>,
+): Promise<StoredIsolationCapture | null> {
+  const { project, flow, revision, selection, inspection } = input;
+  const [session] = inspection.sessions;
+  if (
+    inspection.sessions.length !== 1 ||
+    inspection.consensus.length ||
+    session?.status !== "resolved" ||
+    session.sessionName !== "default" ||
+    flow.enabledRevisionId !== revision.id ||
+    !evaluateFlowLaunchability(flow, revision).ok ||
+    selection.relaunchOfRunId ||
+    selection.flowRunnerDraft ||
+    selection.brainContext ||
+    selection.allowFlowPublication ||
+    Object.keys(selection.packageVersions ?? {}).length
+  )
+    return null;
+
+  const { runnerSnapshot: runner } = session.resolution;
+  const settings = await readRunnerIsolationSettings(
+    { projectId: project.id, runnerIds: [runner.id] },
+    db,
+  );
+  if (
+    settings.admissionState !== "active" ||
+    (await projectNeedsDependencySetup(db, project.id))
+  )
+    return null;
+  const [bundle] = await db
+    .select({ id: capabilityImports.id })
+    .from(capabilityImports)
+    .where(eligibleProjectImport(project.id))
+    .limit(1);
+  if (bundle) return null;
+  const authorization = resolveOfflineFlowAuthority({
+    projectId: project.id,
+    flowId: flow.id,
+    revision,
+    manifest: input.manifest,
+    flowAssets: input.flowAssets,
+    runner,
+    sessionName: session.sessionName,
+    resolvedCapabilitySet: await input.readCapabilities(),
+    executionPolicy: input.executionPolicy,
+  });
+  if (!authorization) return null;
+
+  try {
+    const decision = offlineAgentIsolationDecision(settings, {
+      slotKey: session.sessionName,
+      runner,
+      workspace: "worktree",
+      authorization,
+      executionPolicy: input.executionPolicy,
+    });
+
+    return decision ? { slots: [decision], workspace: null } : null;
+  } catch (error) {
+    if (
+      isMaisterError(error) &&
+      error.details?.reason === "launch_isolation_access_exceeds_ceiling"
+    )
+      return null;
+    throw error;
+  }
 }
 
 export async function taskLaunchSettingsToken(
@@ -442,10 +609,11 @@ export async function resolveTaskLaunchSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchV2Request>,
   captureDelivery?: PackageDeliveryCapture,
+  flowAssets?: TaskLaunchFlowAssetsSnapshot,
 ): Promise<ResolvedTaskLaunchSettings> {
   return selection.agentId
     ? resolveAgentTaskLaunchSettings(db, task, project, selection)
-    : resolveFlowLaunchSettings(db, task, project, selection, captureDelivery);
+    : resolveFlowLaunchSettings(db, task, project, selection, captureDelivery, flowAssets);
 }
 
 /** Resolve through the existing Flow runner/policy authorities; never materialize or launch. */
@@ -455,6 +623,7 @@ export async function resolveFlowLaunchSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchV2Request>,
   captureDelivery = preparePackageDeliveryCapture().prepare,
+  flowAssets?: TaskLaunchFlowAssetsSnapshot,
 ): Promise<ResolvedFlowLaunchSettings> {
   return resolveFlowLaunchSettingsForSource(
     db,
@@ -463,6 +632,7 @@ export async function resolveFlowLaunchSettings(
     selection,
     null,
     captureDelivery,
+    flowAssets,
   );
 }
 
@@ -492,6 +662,7 @@ async function resolveFlowLaunchSettingsForSource(
   selection: Partial<TaskLaunchV2Request>,
   source: TaskLaunchServerSourceSnapshot | null,
   captureDelivery: PackageDeliveryCapture,
+  flowAssets?: TaskLaunchFlowAssetsSnapshot,
 ): Promise<ResolvedFlowLaunchSettings> {
   const flowId = selection.flowId ?? task.flowId;
 
@@ -700,19 +871,7 @@ async function resolveFlowLaunchSettingsForSource(
       },
     }),
   );
-  const basePolicy = resolveExecutionPolicy({
-    launchOverride: selection.executionPolicy,
-    taskDefault: task.executionPolicy,
-    projectDefault: project.executionPolicyDefault,
-  });
-  const executionPolicy = applyDefaultBudgetForUnattended(
-    execution?.agentPolicyOverlay
-      ? resolveAgentExecutionPolicy({
-          instanceOverride: execution.agentPolicyOverlay,
-          base: basePolicy,
-        })
-      : basePolicy,
-  );
+  const executionPolicy = flowLaunchExecutionPolicy(task, project, selection, source);
 
   assertNoBlindShip(executionPolicy);
   const hasPublication = manifest.nodes.some((node) => node.type === "publish");
@@ -769,6 +928,17 @@ async function resolveFlowLaunchSettingsForSource(
     };
   }
 
+  const capabilities = await resolveTaskLaunchCapabilities(db, {
+    projectId: project.id, flowRevisionId: revision.id, flowSource: revision.source,
+    flowPackageInstallId: packageInstallId, flowManifest: revision.manifest,
+  }, captureDelivery);
+  const isolationCapture = !source && !packageInstallId && flowAssets && !consensus.length
+    ? await offlineFlowIsolationCapture(db, {
+        project, flow, revision, manifest, flowAssets, selection, inspection, executionPolicy,
+        readCapabilities: async () => capabilities.resolvedCapabilitySet,
+      })
+    : null;
+
   return {
     version: 2,
     kind: "flow",
@@ -779,7 +949,10 @@ async function resolveFlowLaunchSettingsForSource(
     flowRefId: flow.flowRefId,
     flowRevisionId: revision.id,
     packageInstallId,
-    sessions: [...sessions, ...consensus],
+    sessions: isolationCapture
+      ? [{ ...sessions[0], isolationDecision: isolationCapture.slots[0] }]
+      : [...sessions, ...consensus],
+    ...(isolationCapture ? { isolationWorkspaceDecision: null } : {}),
     baseBranch,
     targetBranch,
     deliveryPolicy,
@@ -808,17 +981,7 @@ async function resolveFlowLaunchSettingsForSource(
           taskId: task.id,
         })
       : null,
-    ...(await resolveTaskLaunchCapabilities(
-      db,
-      {
-        projectId: project.id,
-        flowRevisionId: revision.id,
-        flowSource: revision.source,
-        flowPackageInstallId: packageInstallId,
-        flowManifest: revision.manifest,
-      },
-      captureDelivery,
-    )),
+    ...capabilities,
     taskSettingsDigest: retryDigest(taskLaunchSelectedConfiguration(task)),
     resolutionToken: source
       ? retryDigest({
@@ -853,11 +1016,11 @@ async function resolveFlowLaunchSettingsForSource(
             selection.flowRunnerDraft,
             inspection,
           )
-        : await taskLaunchSettingsMetadataToken(
+        : taskIsolationMetadataToken(await taskLaunchSettingsMetadataToken(
             db,
             task.id,
             selection,
             captureDelivery,
-          ),
+          ), isolationCapture),
   };
 }
