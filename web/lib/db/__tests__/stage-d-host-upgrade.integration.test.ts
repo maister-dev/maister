@@ -220,7 +220,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     const { intent, requestKey } = await acceptLegacyIntent(1);
     const frozenIntent = async () =>
       (
-        await fixture.pool.query(
+        await fixture.pool.query<{ row: Record<string, unknown> }>(
           "SELECT to_jsonb(i) AS row FROM task_launch_intents i WHERE id = $1",
           [intent.intentId],
         )
@@ -391,15 +391,25 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
 
     expect(await retained()).toEqual(before);
     expect(await registry()).toEqual(originalRegistry);
-    expect(await frozenIntent()).toEqual(beforeIntent);
+    expect(await frozenIntent()).toEqual(
+      beforeIntent.map(({ row }) => ({
+        row: { ...row, isolation_capture_version: null },
+      })),
+    );
     expect(
       (
         await fixture.pool.query(
-          "SELECT request_key, policy_version FROM task_launch_requests WHERE id = $1",
+          "SELECT request_key, policy_version, isolation_capture_version FROM task_launch_requests WHERE id = $1",
           [intent.intentId],
         )
       ).rows,
-    ).toEqual([{ request_key: requestKey, policy_version: 1 }]);
+    ).toEqual([
+      {
+        request_key: requestKey,
+        policy_version: 1,
+        isolation_capture_version: null,
+      },
+    ]);
     expect(
       (
         await fixture.pool.query(

@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 // the type-only clash (matches evaluation-schema.integration.test.ts).
 import * as fullSchema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { insertHistoricalPlatformRunner } from "@/test-support/historical-platform-runners";
 import {
   startMainPostgresTestDbUpTo,
   type StartedPostgresTestDb,
@@ -45,9 +46,10 @@ beforeAll(async () => {
     INSERT INTO "projects" ("id", "slug", "name", "repo_path", "maister_yaml_path", "task_key")
     VALUES (${projectId}, ${`proj-${projectId.slice(0, 8)}`}, 'Test', ${`/tmp/proj-${projectId.slice(0, 8)}`}, '/tmp/m.yaml', ${`T${randomUUID().slice(0, 8)}`.toUpperCase()})
   `);
-  await db
-    .insert(schema.platformAcpRunners)
-    .values(testPlatformRunnerRow(executorId, "claude"));
+  await insertHistoricalPlatformRunner(
+    db,
+    testPlatformRunnerRow(executorId, "claude"),
+  );
   await db.insert(schema.flows).values({
     id: flowId,
     projectId,

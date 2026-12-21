@@ -124,6 +124,7 @@ import { closeDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import * as orchestratorCascade from "@/lib/workbench-lifecycle/orchestrator-cascade";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { insertHistoricalPlatformRunner } from "@/test-support/historical-platform-runners";
 import { reserveHistoricalHostWorkspace } from "@/test-support/historical-host-workspace";
 
 let root: string | undefined;
@@ -326,25 +327,8 @@ async function reserveWorkspaceFixture(options?: {
         : {}),
       ...(cutoff
         ? {
-            insertRunner: async (runner) => {
-              await testDb.pool.query(
-                `INSERT INTO platform_acp_runners
-                 (id, adapter, capability_agent, model, provider, permission_policy,
-                  readiness_status, readiness_reasons, enabled)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-                [
-                  runner.id,
-                  runner.adapter,
-                  runner.capabilityAgent,
-                  runner.model,
-                  JSON.stringify(runner.provider),
-                  runner.permissionPolicy,
-                  runner.readinessStatus,
-                  JSON.stringify(runner.readinessReasons),
-                  runner.enabled,
-                ],
-              );
-            },
+            insertRunner: (runner) =>
+              insertHistoricalPlatformRunner(testDb.db, runner),
             insertTask: async (task) => {
               await testDb.pool.query(
                 `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id)

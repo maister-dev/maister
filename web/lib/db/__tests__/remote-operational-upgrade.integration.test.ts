@@ -46,6 +46,7 @@ import {
   loadFreshIntegrityLimitsSnapshot,
 } from "@/lib/execution-host/operational-integrity";
 import type { RunResultContract } from "@/lib/run-results/types";
+import { insertHistoricalPlatformRunner } from "@/test-support/historical-platform-runners";
 import { seedProject } from "@/test-support/execution-host-seed";
 import {
   loadHostRow,
@@ -1924,15 +1925,9 @@ describe("Migration OA (0541_remote_operational_integrity) schema, triggers, wri
         [userId, `t39-${userId}@example.test`],
       );
       const projectId = await seedProject(db.db as never);
-      const runner = testPlatformRunnerRow("t39-runner", "claude");
-      await db.pool.query(
-        `INSERT INTO platform_acp_runners (
-           id, adapter, capability_agent, model, provider, permission_policy, readiness_status, enabled
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`,
-        [
-          runner.id, runner.adapter, runner.capabilityAgent, runner.model, runner.provider,
-          runner.permissionPolicy, runner.readinessStatus, runner.enabled,
-        ],
+      await insertHistoricalPlatformRunner(
+        db.db,
+        testPlatformRunnerRow("t39-runner", "claude"),
       );
       const { rows: companyRows } = await db.pool.query<{ id: string }>(
         `SELECT id FROM companies LIMIT 1`,

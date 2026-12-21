@@ -9,14 +9,9 @@ import { eq } from "drizzle-orm";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
-import {
-  flows,
-  flowRevisions,
-  platformAcpRunners,
-  taskLaunchIntents,
-  runs,
-} from "@/lib/db/schema";
+import { flows, flowRevisions, taskLaunchIntents, runs } from "@/lib/db/schema";
 import { initRepo } from "@/test-support/git-fixture";
+import { insertHistoricalPlatformRunner } from "@/test-support/historical-platform-runners";
 
 export type TaskLaunchFixture = Readonly<{
   userId: string;
@@ -149,14 +144,10 @@ export async function seedTaskLaunchFixture(
       "INSERT INTO projects(id,slug,name,repo_path,task_key,task_qualification_baseline) VALUES($1,$1,'Launch',$2,'LAUNCH','required')",
       [projectId, repo],
     );
-  await database.db
-    .insert(platformAcpRunners)
-    .values(
-      testPlatformRunnerRow(
-        runnerId,
-        "codex",
-      ) as typeof platformAcpRunners.$inferInsert,
-    );
+  await insertHistoricalPlatformRunner(
+    database.db,
+    testPlatformRunnerRow(runnerId, "codex"),
+  );
   // Upgrade fixtures also seed this runner before later settings columns exist.
   await database.pool.query(
     `INSERT INTO platform_runtime_settings(id, default_runner_id) VALUES ('singleton', $1)

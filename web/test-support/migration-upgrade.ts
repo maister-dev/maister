@@ -13,6 +13,12 @@ export const memoryAuthoringRunDefaults = {
   memory_authoring_revision_id: null,
 } as const;
 
+/** The isolation migration preserves unknown authority for historical Runs. */
+export const isolationRunDefaults = {
+  isolation_capture_version: null,
+  isolation_decisions: null,
+} as const;
+
 /** Additive Run fields after the launch intent schema in 0226. */
 export const postLaunchIntentRunDefaults = {
   knowledge_access: null,
@@ -25,6 +31,7 @@ export const postLaunchIntentRunDefaults = {
   project_agent_profile: null,
   agent_event_claim_id: null,
   ...memoryAuthoringRunDefaults,
+  ...isolationRunDefaults,
 } as const;
 
 /** Seed the production migrator's ledger for a fresh partial-schema fixture, then apply its remaining migrations. */
