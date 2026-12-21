@@ -502,7 +502,7 @@ socket.once("error", error => {
 `;
 
 test(
-  "T17 pinned Codex completes a synthetic HTTPS Responses turn and closes its isolated CONNECT tunnel",
+  "T17/T18 pinned Codex cancels an unfinished HTTPS turn, closes its tunnel, and reconnects after restart",
   { timeout: 30_000 },
   async (t) => {
     assert.equal(process.platform, "darwin");
@@ -586,110 +586,175 @@ enabled = false
         egress: [],
         tunnels: 0,
         requests: 0,
+        completedResponses: 0,
         refused: 2,
         tlsErrors: 1,
       });
-      const child = spawn(gate, [profile, node, adapterFile], {
-        cwd,
-        env,
-        detached: true,
-        stdio: ["pipe", "pipe", "pipe"],
-        timeout: 15_000,
-        killSignal: "SIGKILL",
-      });
-      const closed = once(child, "close");
+      type RoutedSession = Readonly<{
+        connection: ReturnType<typeof connectAcpClient>;
+        sessionId: string;
+        updates: readonly string[];
+        partialSeen: Promise<void>;
+      }>;
+      let step = "initialize cancellation client";
+      const withClient = async (
+        run: (session: RoutedSession) => Promise<void>,
+      ) => {
+        const child = spawn(gate, [profile, node, adapterFile], {
+          cwd,
+          env,
+          detached: true,
+          stdio: ["pipe", "pipe", "pipe"],
+          timeout: 15_000,
+          killSignal: "SIGKILL",
+        });
+        const closed = once(child, "close");
 
-      void closed.catch(() => {});
-      verified = false;
-      let step = "initialize";
-
-      child.stderr.resume();
-      try {
-        assert.ok(child.pid !== undefined && child.pid > 1);
-        const updates: string[] = [];
-        const connection = connectAcpClient(
-          acp.ndJsonStream(
-            Writable.toWeb(child.stdin),
-            Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-          ),
-          {
-            async sessionUpdate({ update }) {
-              if (
-                update.sessionUpdate === "agent_message_chunk" &&
-                update.content.type === "text"
-              )
-                updates.push(update.content.text);
+        void closed.catch(() => {});
+        verified = false;
+        child.stderr.resume();
+        try {
+          const pid = child.pid;
+          assert.ok(pid !== undefined && pid > 1);
+          const updates: string[] = [];
+          const partialSeen = Promise.withResolvers<void>();
+          const connection = connectAcpClient(
+            acp.ndJsonStream(
+              Writable.toWeb(child.stdin),
+              Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+            ),
+            {
+              async sessionUpdate({ update }) {
+                if (
+                  update.sessionUpdate === "agent_message_chunk" &&
+                  update.content.type === "text"
+                ) {
+                  updates.push(update.content.text);
+                  if (updates.join("").includes(probe.partialAnswer))
+                    partialSeen.resolve();
+                }
+              },
             },
+          );
+          const initialized = await connection.initialize({
+            protocolVersion: acp.PROTOCOL_VERSION,
+            clientCapabilities: clientCapabilitiesForAdapter("codex"),
+          });
+
+          assert.equal(initialized.agentInfo?.version, "2.9.0");
+          const { sessionId } = await connection.newSession({
+            cwd,
+            mcpServers: [],
+          });
+
+          await run({
+            connection,
+            sessionId,
+            updates,
+            partialSeen: partialSeen.promise,
+          });
+          await probe.waitForTurnSocketsClosed();
+          assert.equal(child.exitCode, null);
+          assert.equal(child.signalCode, null);
+          child.stdin.end();
+          assert.deepEqual(await waitForClose(closed, 3_000), [0, null]);
+
+          return { pid, sessionId };
+        } finally {
+          if (!child.stdin.writableEnded) child.stdin.end();
+          await waitForClose(closed, 2_000).catch(async (error: unknown) => {
+            if (!child.kill("SIGKILL")) throw error;
+            await waitForClose(closed, 2_000);
+          });
+          if (child.pid !== undefined) {
+            const deadline = AbortSignal.timeout(2_000);
+
+            while (processGroupAbsent(child.pid) === false)
+              await delay(25, undefined, { signal: deadline });
+            assert.equal(processGroupAbsent(child.pid), true);
+          }
+          verified = true;
+        }
+      };
+
+      try {
+        const cancelled = await withClient(
+          async ({ connection, sessionId, partialSeen }) => {
+            step = "unfinished stream";
+            const pending = connection.prompt({
+              sessionId,
+              prompt: [{ type: "text", text: probe.cancelPrompt }],
+            });
+            const first = await Promise.race([
+              partialSeen.then(() => "partial received"),
+              pending.then(() => "turn completed"),
+            ]);
+
+            assert.equal(first, "partial received");
+            probe.assertTurnSocketsOpen();
+            assert.deepEqual(probe.evidence(), {
+              egress: [
+                { kind: "service", destinationId: "codex-probe", count: 1 },
+              ],
+              tunnels: 1,
+              requests: 1,
+              completedResponses: 0,
+              refused: 2,
+              tlsErrors: 1,
+            });
+            step = "cancellation and socket closure";
+            await connection.cancel({ sessionId });
+            assert.equal((await pending).stopReason, "cancelled");
+            assert.equal(probe.evidence().completedResponses, 0);
           },
         );
-        const initialized = await connection.initialize({
-          protocolVersion: acp.PROTOCOL_VERSION,
-          clientCapabilities: clientCapabilitiesForAdapter("codex"),
-        });
 
-        assert.equal(initialized.agentInfo?.version, "2.9.0");
-        step = "session";
-        const { sessionId } = await connection.newSession({
-          cwd,
-          mcpServers: [],
-        });
+        step = "restart under the same configuration";
+        const restarted = await withClient(
+          async ({ connection, sessionId, updates }) => {
+            const response = await connection.prompt({
+              sessionId,
+              prompt: [{ type: "text", text: probe.prompt }],
+            });
 
-        step = "prompt";
-        const response = await connection.prompt({
-          sessionId,
-          prompt: [{ type: "text", text: probe.prompt }],
-        });
+            assert.equal(response.stopReason, "end_turn");
+            // The pinned adapter may prepend a notice about its disabled code-mode host.
+            const messages = updates.join("").split("\n\n");
 
-        step = "receipt";
-        assert.equal(response.stopReason, "end_turn");
-        // The pinned adapter may prepend a notice about its disabled code-mode host.
-        const messages = updates.join("").split("\n\n");
-
-        assert.equal(messages.at(-1), probe.answer);
-        assert.ok(
-          messages
-            .slice(0, -1)
-            .every((message) =>
-              message.startsWith(
-                "Warning: Code Mode is unavailable because code-mode host is disabled.",
-              ),
-            ),
+            assert.equal(messages.at(-1), probe.answer);
+            assert.ok(
+              messages
+                .slice(0, -1)
+                .every((message) =>
+                  message.startsWith(
+                    "Warning: Code Mode is unavailable because code-mode host is disabled.",
+                  ),
+                ),
+            );
+            assert.deepEqual(probe.evidence(), {
+              egress: [
+                { kind: "service", destinationId: "codex-probe", count: 2 },
+              ],
+              tunnels: 2,
+              requests: 2,
+              completedResponses: 1,
+              refused: 2,
+              tlsErrors: 1,
+            });
+            step = "reconnected turn socket cleanup";
+          },
         );
-        assert.deepEqual(probe.evidence(), {
-          egress: [{ kind: "service", destinationId: "codex-probe", count: 1 }],
-          tunnels: 1,
-          requests: 1,
-          refused: 2,
-          tlsErrors: 1,
-        });
-        step = "post-turn socket cleanup";
-        await probe.waitForTurnSocketsClosed();
-        assert.equal(child.exitCode, null);
-        assert.equal(child.signalCode, null);
+
+        assert.notEqual(restarted.pid, cancelled.pid);
+        assert.notEqual(restarted.sessionId, cancelled.sessionId);
         step = "lease shutdown";
         probe.shutdownLease();
         assert.deepEqual(probe.evidence().egress, [
-          { kind: "service", destinationId: "codex-probe", count: 1 },
+          { kind: "service", destinationId: "codex-probe", count: 2 },
         ]);
-        step = "shutdown";
-        child.stdin.end();
-        assert.deepEqual(await waitForClose(closed, 3_000), [0, null]);
         assert.equal(await readFile(fixture.config, "utf8"), configText);
       } finally {
         t.diagnostic(JSON.stringify({ step, ...probe.evidence() }));
-        if (!child.stdin.writableEnded) child.stdin.end();
-        await waitForClose(closed, 2_000).catch(async (error: unknown) => {
-          if (!child.kill("SIGKILL")) throw error;
-          await waitForClose(closed, 2_000);
-        });
-        if (child.pid !== undefined) {
-          const deadline = AbortSignal.timeout(2_000);
-
-          while (processGroupAbsent(child.pid) === false)
-            await delay(25, undefined, { signal: deadline });
-          assert.equal(processGroupAbsent(child.pid), true);
-        }
-        verified = true;
       }
     } finally {
       await probe.close();

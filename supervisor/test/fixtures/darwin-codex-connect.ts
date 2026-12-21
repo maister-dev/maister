@@ -120,7 +120,9 @@ subjectAltName = DNS:${host}
   };
 }
 
-function responseEvents(text: string): string {
+function responseEvents(
+  text: string,
+): Readonly<{ partial: string; completion: string }> {
   const item = { type: "message", id: "msg_probe", role: "assistant" };
   const message = {
     ...item,
@@ -157,12 +159,15 @@ function responseEvents(text: string): string {
     },
   ];
 
-  return events
-    .map(
-      (event, sequence_number) =>
-        `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number })}\n\n`,
-    )
-    .join("");
+  const records = events.map(
+    (event, sequence_number) =>
+      `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number })}\n\n`,
+  );
+
+  return {
+    partial: records.slice(0, 3).join(""),
+    completion: records.slice(3).join(""),
+  };
 }
 
 async function listen(server: Server): Promise<number> {
@@ -184,13 +189,17 @@ export type CodexConnectProbe = Readonly<{
   originPort: number;
   prompt: string;
   answer: string;
+  cancelPrompt: string;
+  partialAnswer: string;
   evidence: () => Readonly<{
     egress: ReturnType<HostEgressLease["counts"]>;
     tunnels: number;
     requests: number;
+    completedResponses: number;
     refused: number;
     tlsErrors: number;
   }>;
+  assertTurnSocketsOpen: () => void;
   waitForTurnSocketsClosed: () => Promise<void>;
   shutdownLease: () => void;
   close: () => Promise<void>;
@@ -271,6 +280,9 @@ export async function openCodexConnectProbe(
   const { caPath, key, cert } = await testCertificates(root);
   const prompt = "Local probe " + randomUUID();
   const answer = "Local reply " + randomUUID();
+  const cancelPrompt = "Local cancellation probe " + randomUUID();
+  const partialAnswer = "Local unfinished reply " + randomUUID();
+  const promptLength = Math.max(prompt.length, cancelPrompt.length);
   const sockets = new Set<Socket>();
   const track = (socket: Socket): void => {
     sockets.add(socket);
@@ -278,6 +290,7 @@ export async function openCodexConnectProbe(
   };
   let tunnels = 0;
   let requests = 0;
+  let completedResponses = 0;
   let refused = 0;
   let tlsErrors = 0;
   let tunnelSocket: Socket | undefined;
@@ -300,6 +313,7 @@ export async function openCodexConnectProbe(
     const socket = request.socket;
     let size = 0;
     let matched = false;
+    let cancelMatched = false;
     let tail = "";
 
     request.setEncoding("utf8");
@@ -312,10 +326,11 @@ export async function openCodexConnectProbe(
         return;
       }
       matched ||= (tail + chunk).includes(prompt);
-      tail = (tail + chunk).slice(-prompt.length);
+      cancelMatched ||= (tail + chunk).includes(cancelPrompt);
+      tail = (tail + chunk).slice(-promptLength);
     });
     request.on("end", () => {
-      if (!matched) {
+      if (matched === cancelMatched) {
         refused++;
         response.writeHead(400).end();
 
@@ -327,7 +342,15 @@ export async function openCodexConnectProbe(
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-store",
       });
-      response.end(responseEvents(answer));
+      if (cancelMatched) {
+        response.write(responseEvents(partialAnswer).partial);
+
+        return;
+      }
+      const { partial, completion } = responseEvents(answer);
+
+      response.end(partial + completion);
+      completedResponses++;
     });
   });
 
@@ -417,13 +440,22 @@ export async function openCodexConnectProbe(
       caPath,
       prompt,
       answer,
+      cancelPrompt,
+      partialAnswer,
       evidence: () => ({
         egress: lease.counts(),
         tunnels,
         requests,
+        completedResponses,
         refused,
         tlsErrors,
       }),
+      assertTurnSocketsOpen() {
+        assert.ok(tunnelSocket && originSocket);
+        assert.equal(lease.signal.aborted, false);
+        assert.equal(tunnelSocket.destroyed, false);
+        assert.equal(originSocket.destroyed, false);
+      },
       async waitForTurnSocketsClosed() {
         assert.ok(
           tunnelSocket && originSocket,
