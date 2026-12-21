@@ -1,0 +1,1051 @@
+# Remote operational execution profile (ADR-251 — Implemented).
+# All request and response shapes are closed (additionalProperties: false).
+# All four transport operations and five variant tokens are registered in runtime/execution-host-operations.json.
+$schema: http://json-schema.org/draft-07/schema#
+$id: https://maister.dev/contracts/remote-operational/v1
+title: Remote operational agent execution
+description: |
+  Closed wire, Stage C integrity, diagnostic_archive disposal, opt-in capabilities,
+  and company host authorization contracts for ADR-251. Older peers that do not
+  negotiate these tokens or opt-in headers never receive unsolicited fields.
+  Integrity envelopes are stored directly in execution_commands.payload
+  (commandReceiptFamily = "workspace"); execution_command_requests is untouched.
+x-remain-direct-only: [writeSharedMedia, "*Stand*"]
+x-variants:
+  - workspace.integrity.v1
+  - workspace.retained.diagnostic.v1
+  - workspace.prepare.branch.v1
+  - company.execution.v1
+  - workspace.prepare.company.v1
+x-transport-operations:
+  sendWorkspaceIntegrityCommand:
+    profile: control
+    direction: webToHost
+    authority: assignmentOrRetainedCleanup
+    owner: operational_integrity_observations and command_receipts
+    deadlineMs: 30000
+    outcome: reconcileReceipt
+    requiredVariant: workspace.integrity.v1
+  applyCompanyBinding:
+    profile: control
+    direction: webToHost
+    authority: companyHostAdmin
+    owner: host_company_bindings and execution_host_company_grants
+    deadlineMs: 15000
+    outcome: reconcileReceipt
+    requiredVariant: company.execution.v1
+  probeCompanyFacade:
+    profile: control
+    direction: webToHost
+    authority: companyHostAdmin
+    owner: execution_host_company_grants
+    deadlineMs: 15000
+    outcome: read
+    requiredVariant: company.execution.v1
+  checkCompanyRunner:
+    profile: control
+    direction: webToHost
+    authority: companyHostAdmin
+    owner: execution_host_company_readiness
+    deadlineMs: 75000
+    outcome: read
+    requiredVariant: company.execution.v1
+x-operations:
+  stageCIntegrityCapture:
+    scope: supervisor
+    method: POST
+    path: "/v1/workspaces/{id}/integrity/capture"
+    request: IntegrityCaptureRequest
+    response: IntegrityCommandAccepted
+    result: IntegrityReceipt
+    status: 202
+    variant: workspace.integrity.v1
+  stageCIntegrityAdvance:
+    scope: supervisor
+    method: POST
+    path: "/v1/workspaces/{id}/integrity/advance"
+    request: IntegrityAdvanceRequest
+    response: IntegrityCommandAccepted
+    result: IntegrityReceipt
+    status: 202
+    variant: workspace.integrity.v1
+  stageCIntegrityVerify:
+    scope: supervisor
+    method: POST
+    path: "/v1/workspaces/{id}/integrity/verify"
+    request: IntegrityVerifyRequest
+    response: IntegrityCommandAccepted
+    result: IntegrityReceipt
+    status: 202
+    variant: workspace.integrity.v1
+  applyCompanyBinding:
+    scope: supervisor
+    method: POST
+    path: /_workload/company-bindings
+    request: CompanyBindingRequest
+    response: CompanyBindingResponse
+    status: 200
+    variant: company.execution.v1
+  probeCompanyFacade:
+    scope: supervisor
+    method: POST
+    path: "/_workload/company-facade/{companyId}"
+    request: CompanyFacadeProbeRequest
+    response: CompanyFacadeProbeResponse
+    status: 200
+    variant: company.execution.v1
+  checkCompanyRunner:
+    scope: supervisor
+    method: POST
+    path: /_workload/company-runner-checks
+    request: CompanyRunnerCheckRequest
+    response: CompanyRunnerCheckResponse
+    status: 200
+    variant: company.execution.v1
+  launchOperationalAgent:
+    scope: web
+    method: POST
+    path: "/api/projects/{slug}/agents/{agentId}/launch"
+    request: OperationalLaunchPlacementPatch
+    response: null
+    status: 202
+  upsertCompanyHostGrant:
+    scope: web
+    method: PUT
+    path: "/api/admin/execution-hosts/{id}/company-grants/{companyId}"
+    request: CompanyHostGrantRequest
+    response: CompanyHostGrantResponse
+    status: 200
+  revokeCompanyHostGrant:
+    scope: web
+    method: DELETE
+    path: "/api/admin/execution-hosts/{id}/company-grants/{companyId}"
+    request: null
+    response: CompanyHostGrantResponse
+    status: 200
+  upsertCompanyHostOffer:
+    scope: web
+    method: PUT
+    path: "/api/execution-hosts/{id}/company-offers/{companyId}"
+    request: CompanyHostOfferRequest
+    response: CompanyHostOfferResponse
+    status: 200
+  withdrawCompanyHostOffer:
+    scope: web
+    method: DELETE
+    path: "/api/execution-hosts/{id}/company-offers/{companyId}"
+    request: null
+    response: CompanyHostOfferResponse
+    status: 200
+  readCompanyHostPreferences:
+    scope: web
+    method: GET
+    path: "/api/companies/{id}/execution-host-preferences"
+    request: null
+    response: CompanyHostPreferencesResponse
+    status: 200
+  updateCompanyHostPreferences:
+    scope: web
+    method: PATCH
+    path: "/api/companies/{id}/execution-host-preferences"
+    request: CompanyHostPreferencesPatch
+    response: CompanyHostPreferencesResponse
+    status: 200
+x-errors:
+  - { status: 403, code: UNAUTHORIZED, reason: execution_host_not_authorized }
+  - { status: 409, code: PRECONDITION, reason: project_binding_required }
+  - { status: 403, code: UNAUTHORIZED, reason: company_host_grant_required }
+  - { status: 403, code: UNAUTHORIZED, reason: company_host_offer_required }
+  - { status: 409, code: PRECONDITION, reason: company_binding_required }
+  - { status: 409, code: PRECONDITION, reason: context_project_grant_required }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: stand_connector_route_unavailable }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: execution_host_unavailable }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: execution_host_draining }
+  - { status: 429, code: EXECUTOR_UNAVAILABLE, reason: execution_host_capacity_exhausted }
+  - { status: 409, code: PRECONDITION, reason: execution_host_runner_unavailable }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: git_source_unavailable }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: workspace_protocol_unsupported }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: operational_integrity_unsupported }
+  - { status: 409, code: PRECONDITION, reason: operational_workspace_ref_required }
+  - { status: 409, code: PRECONDITION, reason: read_only_process_unavailable }
+  - { status: 409, code: PRECONDITION, reason: unsupported_adapter_skill_discovery }
+  - { status: 409, code: PRECONDITION, reason: adapter_resume_unsupported }
+  - { status: 409, code: PRECONDITION, reason: workload_probe_required }
+  - { status: 409, code: PRECONDITION, reason: operational_delivery_forbidden }
+  - { status: 422, code: CONFIG, reason: operational_combination_unsupported }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: launch_source_host_unavailable }
+  - { status: 409, code: CONFLICT, reason: qualification_evidence_stale }
+  - { status: 409, code: CONFLICT, reason: qualification_stale }
+  - { status: 409, code: CONFLICT, reason: operational_context_snapshot_changed }
+  - { status: 409, code: PRECONDITION, reason: retry_source_unsupported }
+  - { status: 409, code: PRECONDITION, reason: operational_integrity_refused }
+  - { status: 409, code: PRECONDITION, reason: operational_context_integrity_refused }
+  - { status: 409, code: PRECONDITION, reason: operational_source_changed }
+  - { status: 409, code: PRECONDITION, reason: operational_history_changed }
+  - { status: 409, code: PRECONDITION, reason: operational_index_changed }
+  - { status: 409, code: PRECONDITION, reason: operational_owned_refs_changed }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: operational_integrity_probe_failed }
+  - { status: 409, code: PRECONDITION, reason: operational_integrity_limit }
+  - { status: 409, code: CONFLICT, reason: operational_execution_not_quiescent }
+  - { status: 409, code: PRECONDITION, reason: operational_evidence_limit }
+  - { status: 409, code: CONFLICT, reason: operational_evidence_race }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: operational_preservation_failed }
+  - { status: 409, code: CONFLICT, reason: operational_cleanup_fenced }
+  - { status: 409, code: PRECONDITION, reason: retained_disposition_required }
+  - { status: 409, code: PRECONDITION, reason: operational_integrity_limits_expired }
+  - { status: 409, code: PRECONDITION, reason: operational_materialization_conflict }
+  - { status: 409, code: PRECONDITION, reason: operational_preparation_path_unsafe }
+  - { status: 409, code: CONFLICT, reason: operation_busy }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: host_transport_operations_unavailable }
+  - { status: 403, code: UNAUTHORIZED, reason: host_owner_required }
+  - { status: 409, code: CONFLICT, reason: grant_revision_mismatch }
+  - { status: 409, code: CONFLICT, reason: offer_revision_mismatch }
+  - { status: 409, code: CONFLICT, reason: settings_revision_mismatch }
+  - { status: 409, code: PRECONDITION, reason: installation_toolset_remote_unsupported }
+  - { status: 503, code: EXECUTOR_UNAVAILABLE, reason: workload_probe_failed }
+  - { status: 409, code: PRECONDITION, reason: gh_auth_missing }
+  - { status: 409, code: PRECONDITION, reason: mcp_prepare_unsupported }
+  - { status: 409, code: PRECONDITION, reason: mcp_distribution_untrusted }
+  - { status: 409, code: CONFLICT, reason: runner_check_drained }
+
+definitions:
+  OpaqueId: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" }
+  HostKey: { type: string, minLength: 8, maxLength: 64, pattern: "^[A-Za-z0-9_-]+$" }
+  Uuid: { type: string, format: uuid }
+  Time: { type: string, format: date-time }
+  Digest: { type: string, pattern: "^[a-f0-9]{64}$" }
+  Sha: { type: string, pattern: "^([a-f0-9]{40}|[a-f0-9]{64})$" }
+  WorkspaceHandle: { type: string, pattern: "^ws_[a-f0-9]{32}$" }
+  OwnedBranchRef: { type: string, pattern: "^refs/heads/maister-op/[A-Za-z0-9._-]{1,128}$" }
+  SafeRelPath: { type: string, minLength: 1, maxLength: 1024, pattern: '^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[^\\\u0000-\u001f\u007f]+$' }
+  PositiveInt: { type: integer, minimum: 1, maximum: 2147483647 }
+  NonNegInt: { type: integer, minimum: 0, maximum: 9007199254740991 }
+  VerifyPhase:
+    type: string
+    enum: [pre_create, pre_prompt, post_checkpoint, pre_resume, terminal, cleanup]
+  ActiveOwnerFence:
+    type: object
+    additionalProperties: false
+    required: [kind, hostKey, runId, assignmentId, assignmentEpoch]
+    properties:
+      kind: { const: assignment }
+      hostKey: { $ref: "#/definitions/HostKey" }
+      runId: { $ref: "#/definitions/OpaqueId" }
+      assignmentId: { $ref: "#/definitions/Uuid" }
+      assignmentEpoch: { $ref: "#/definitions/PositiveInt" }
+  RetainedOwnerFence:
+    type: object
+    additionalProperties: false
+    required: [kind, hostKey, runId, workspaceHandle, workspaceGeneration, claimId, fence, releasedAssignmentId, releasedEpoch]
+    properties:
+      kind: { const: retained }
+      hostKey: { $ref: "#/definitions/HostKey" }
+      runId: { $ref: "#/definitions/OpaqueId" }
+      workspaceHandle: { $ref: "#/definitions/WorkspaceHandle" }
+      workspaceGeneration: { $ref: "#/definitions/PositiveInt" }
+      claimId: { $ref: "#/definitions/Uuid" }
+      fence: { $ref: "#/definitions/PositiveInt" }
+      releasedAssignmentId: { $ref: "#/definitions/Uuid" }
+      releasedEpoch: { $ref: "#/definitions/PositiveInt" }
+  IntegrityLimits:
+    type: object
+    additionalProperties: false
+    required: [maxSizeMiB, maxDurationSeconds, maxEntries, worktreeConfigBytes, provenance, digest, expiresAt]
+    properties:
+      maxSizeMiB: { type: integer, minimum: 1, maximum: 8192 }
+      maxDurationSeconds: { type: integer, minimum: 1, maximum: 240 }
+      maxEntries: { type: integer, minimum: 1, maximum: 500000 }
+      worktreeConfigBytes: { const: 1048576 }
+      provenance:
+        type: object
+        additionalProperties: false
+        required: [maxSizeMiB, maxDurationSeconds, maxEntries]
+        properties:
+          maxSizeMiB: { enum: [default, env, db] }
+          maxDurationSeconds: { enum: [default, env, db] }
+          maxEntries: { enum: [default, env, db] }
+      digest: { $ref: "#/definitions/Digest" }
+      expiresAt: { $ref: "#/definitions/Time" }
+  ContextMountTarget:
+    type: object
+    additionalProperties: false
+    required: [ordinal, digest, expectedHead]
+    properties:
+      ordinal: { type: integer, minimum: 0, maximum: 63 }
+      digest: { $ref: "#/definitions/Digest" }
+      expectedHead: { $ref: "#/definitions/Sha" }
+  IntegrityCaptureRequest:
+    type: object
+    additionalProperties: false
+    required: [workspaceProtocol, command, owner, payload]
+    properties:
+      workspaceProtocol: { const: 1 }
+      command:
+        type: object
+        additionalProperties: false
+        required: [id, kind, issuedAt]
+        properties:
+          id: { $ref: "#/definitions/Uuid" }
+          kind: { const: workspace.integrity.capture }
+          issuedAt: { $ref: "#/definitions/Time" }
+      owner: { $ref: "#/definitions/ActiveOwnerFence" }
+      payload:
+        type: object
+        additionalProperties: false
+        required: [workspaceGeneration, stage, attempt, expectedHead, ownedBranchRef, limits]
+        properties:
+          workspaceGeneration: { $ref: "#/definitions/PositiveInt" }
+          stage: { const: capture }
+          attempt: { $ref: "#/definitions/PositiveInt" }
+          expectedHead: { oneOf: [{ $ref: "#/definitions/Sha" }, { type: "null" }] }
+          ownedBranchRef: { oneOf: [{ $ref: "#/definitions/OwnedBranchRef" }, { type: "null" }] }
+          limits: { $ref: "#/definitions/IntegrityLimits" }
+  IntegrityAdvanceRequest:
+    type: object
+    additionalProperties: false
+    required: [workspaceProtocol, command, owner, payload]
+    properties:
+      workspaceProtocol: { const: 1 }
+      command:
+        type: object
+        additionalProperties: false
+        required: [id, kind, issuedAt]
+        properties:
+          id: { $ref: "#/definitions/Uuid" }
+          kind: { const: workspace.integrity.advance }
+          issuedAt: { $ref: "#/definitions/Time" }
+      owner: { $ref: "#/definitions/ActiveOwnerFence" }
+      payload:
+        type: object
+        additionalProperties: false
+        required: [workspaceGeneration, stage, attempt, expectedBaselineGeneration, expectedBaselineDigest, materializationDigest, limits]
+        properties:
+          workspaceGeneration: { $ref: "#/definitions/PositiveInt" }
+          stage: { const: advance }
+          attempt: { $ref: "#/definitions/PositiveInt" }
+          expectedBaselineGeneration: { type: integer, minimum: 0, maximum: 2147483647 }
+          expectedBaselineDigest: { $ref: "#/definitions/Digest" }
+          materializationDigest: { $ref: "#/definitions/Digest" }
+          contextMounts:
+            type: array
+            maxItems: 64
+            items: { $ref: "#/definitions/ContextMountTarget" }
+          limits: { $ref: "#/definitions/IntegrityLimits" }
+  IntegrityVerifyRequest:
+    type: object
+    additionalProperties: false
+    required: [workspaceProtocol, command, owner, payload]
+    properties:
+      workspaceProtocol: { const: 1 }
+      command:
+        type: object
+        additionalProperties: false
+        required: [id, kind, issuedAt]
+        properties:
+          id: { $ref: "#/definitions/Uuid" }
+          kind: { const: workspace.integrity.verify }
+          issuedAt: { $ref: "#/definitions/Time" }
+      owner:
+        oneOf:
+          - { $ref: "#/definitions/ActiveOwnerFence" }
+          - { $ref: "#/definitions/RetainedOwnerFence" }
+      payload:
+        type: object
+        additionalProperties: false
+        required: [workspaceGeneration, stage, verifyPhase, attempt, expectedBaselineGeneration, expectedBaselineDigest, limits]
+        properties:
+          workspaceGeneration: { $ref: "#/definitions/PositiveInt" }
+          stage: { const: verify }
+          verifyPhase: { $ref: "#/definitions/VerifyPhase" }
+          attempt: { $ref: "#/definitions/PositiveInt" }
+          expectedBaselineGeneration: { type: integer, minimum: 1, maximum: 2147483647 }
+          expectedBaselineDigest: { $ref: "#/definitions/Digest" }
+          expectedHead: { oneOf: [{ $ref: "#/definitions/Sha" }, { type: "null" }] }
+          ownedBranchRef: { oneOf: [{ $ref: "#/definitions/OwnedBranchRef" }, { type: "null" }] }
+          materializationDigest: { oneOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }] }
+          contextVectorDigest: { oneOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }] }
+          contextMounts:
+            type: array
+            maxItems: 64
+            items: { $ref: "#/definitions/ContextMountTarget" }
+          limits: { $ref: "#/definitions/IntegrityLimits" }
+    allOf:
+      - if:
+          properties:
+            owner:
+              properties:
+                kind: { const: retained }
+              required: [kind]
+        then:
+          properties:
+            payload:
+              properties:
+                verifyPhase: { const: cleanup }
+  IntegrityVerifyCleanupRequest:
+    $ref: "#/definitions/IntegrityVerifyRequest"
+  IntegrityDispatchPrecondition:
+    type: object
+    additionalProperties: false
+    required: [baselineVersion, baselineGeneration]
+    properties:
+      baselineVersion: { const: 3 }
+      baselineGeneration: { type: integer, minimum: 1, maximum: 2147483647 }
+  IntegrityCommandAccepted:
+    type: object
+    additionalProperties: false
+    required: [commandId, state]
+    properties:
+      commandId: { $ref: "#/definitions/Uuid" }
+      state: { const: accepted }
+  WorkspaceOperationOwner:
+    type: object
+    additionalProperties: false
+    required: [kind, hostKey, workspaceHandle, workspaceGeneration, claimId, fence]
+    properties:
+      kind: { const: workspaceOperation }
+      hostKey: { $ref: "#/definitions/HostKey" }
+      workspaceHandle: { $ref: "#/definitions/WorkspaceHandle" }
+      workspaceGeneration: { $ref: "#/definitions/PositiveInt" }
+      claimId: { $ref: "#/definitions/Uuid" }
+      fence: { $ref: "#/definitions/PositiveInt" }
+  WorkspaceIntegrityLimit:
+    type: object
+    additionalProperties: false
+    required: [reason, stage, resource, limitAxis, unit, observed, maximum, observedEntries, observedBytes, elapsedMs]
+    properties:
+      reason: { const: operational_integrity_limit }
+      stage: { enum: [baseline, materialization, dispatch, final_verification, cleanup, evidence_capture] }
+      resource: { enum: [primary, context] }
+      limitAxis: { enum: [bytes, entries, time, worktree_config_bytes] }
+      unit: { enum: [B, entries, ms] }
+      observed: { $ref: "#/definitions/NonNegInt" }
+      maximum: { $ref: "#/definitions/PositiveInt" }
+      observedEntries: { $ref: "#/definitions/NonNegInt" }
+      observedBytes: { $ref: "#/definitions/NonNegInt" }
+      elapsedMs: { $ref: "#/definitions/NonNegInt" }
+    oneOf:
+      - properties:
+          limitAxis: { enum: [bytes, worktree_config_bytes] }
+          unit: { const: B }
+      - properties:
+          limitAxis: { const: entries }
+          unit: { const: entries }
+      - properties:
+          limitAxis: { const: time }
+          unit: { const: ms }
+  IntegrityReceipt:
+    type: object
+    additionalProperties: false
+    required:
+      - commandId
+      - runId
+      - hostKey
+      - storeId
+      - bootId
+      - workspaceHandle
+      - workspaceGeneration
+      - requestSha256
+      - stage
+      - generation
+      - verdict
+      - reasonCodes
+      - baselineDigest
+      - sourceDigest
+      - sourceEntryCount
+      - head
+      - branch
+      - gitIdentity
+      - indexDigest
+      - indexContentDigest
+      - historyDigest
+      - gitConfigDigest
+      - worktreeConfigDigest
+      - refs
+      - changedPaths
+      - counters
+      - receiptDigest
+    properties:
+      commandId: { $ref: "#/definitions/Uuid" }
+      runId: { $ref: "#/definitions/OpaqueId" }
+      hostKey: { $ref: "#/definitions/HostKey" }
+      storeId: { $ref: "#/definitions/OpaqueId" }
+      bootId: { $ref: "#/definitions/OpaqueId" }
+      workspaceHandle: { $ref: "#/definitions/WorkspaceHandle" }
+      workspaceGeneration: { $ref: "#/definitions/PositiveInt" }
+      requestSha256: { $ref: "#/definitions/Digest" }
+      stage: { enum: [capture, advance, verify] }
+      verifyPhase: { $ref: "#/definitions/VerifyPhase" }
+      generation: { type: integer, minimum: 0, maximum: 2147483647 }
+      verdict: { enum: [clean, changed, indeterminate] }
+      reasonCodes:
+        type: array
+        maxItems: 32
+        items: { type: string, minLength: 1, maxLength: 64 }
+      baselineDigest: { $ref: "#/definitions/Digest" }
+      sourceDigest: { $ref: "#/definitions/Digest" }
+      sourceEntryCount: { $ref: "#/definitions/NonNegInt" }
+      materializationDigest: { oneOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }] }
+      contextVectorDigest: { oneOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }] }
+      head: { oneOf: [{ $ref: "#/definitions/Sha" }, { type: "null" }] }
+      branch: { oneOf: [{ type: string, minLength: 1, maxLength: 256 }, { type: "null" }] }
+      gitIdentity: { oneOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }] }
+      indexDigest: { oneOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }] }
+      indexContentDigest: { oneOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }] }
+      historyDigest: { oneOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }] }
+      gitConfigDigest: { oneOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }] }
+      worktreeConfigDigest: { oneOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }] }
+      refs:
+        type: object
+        additionalProperties: { $ref: "#/definitions/Sha" }
+      changedPaths:
+        type: array
+        maxItems: 100
+        items: { $ref: "#/definitions/SafeRelPath" }
+      integrityLimit: { oneOf: [{ $ref: "#/definitions/WorkspaceIntegrityLimit" }, { type: "null" }] }
+      counters:
+        type: object
+        additionalProperties: false
+        required: [entries, bytes, durationMs]
+        properties:
+          entries: { $ref: "#/definitions/NonNegInt" }
+          bytes: { $ref: "#/definitions/NonNegInt" }
+          durationMs: { $ref: "#/definitions/NonNegInt" }
+      snapshotId: { oneOf: [{ type: string, minLength: 1, maxLength: 128 }, { type: "null" }] }
+      receiptDigest: { $ref: "#/definitions/Digest" }
+  PrepareOperationalBranchPatch:
+    type: object
+    additionalProperties: false
+    required: [mode, branch]
+    properties:
+      mode: { const: ownWorktree }
+      branch:
+        type: object
+        additionalProperties: false
+        required: [ref, exclusive]
+        properties:
+          ref: { $ref: "#/definitions/OwnedBranchRef" }
+          exclusive: { const: true }
+  PrepareCompanyPatch:
+    type: object
+    additionalProperties: false
+    required: [mode, companyId]
+    properties:
+      mode: { const: emptyDirectory }
+      companyId: { $ref: "#/definitions/OpaqueId" }
+  DiagnosticArchivePreserveRequest:
+    type: object
+    additionalProperties: false
+    required: [workspaceProtocol, command, owner, payload]
+    properties:
+      workspaceProtocol: { const: 1 }
+      command:
+        type: object
+        additionalProperties: false
+        required: [id, kind, issuedAt]
+        properties:
+          id: { $ref: "#/definitions/Uuid" }
+          kind: { const: workspace.preserve }
+          issuedAt: { $ref: "#/definitions/Time" }
+      owner: { $ref: "#/definitions/WorkspaceOperationOwner" }
+      payload:
+        type: object
+        additionalProperties: false
+        required: [generation, quiescenceId, disposition]
+        properties:
+          generation: { $ref: "#/definitions/PositiveInt" }
+          quiescenceId: { $ref: "#/definitions/OpaqueId" }
+          disposition: { const: diagnostic_archive }
+  DiagnosticArchivePreserveResult:
+    type: object
+    additionalProperties: false
+    required: [handle, generation, claimId, fence, quiescenceId, dispositionId, disposition, proof, diagnosticManifestId, evidenceObjectIds, evidenceDigest]
+    properties:
+      handle: { $ref: "#/definitions/WorkspaceHandle" }
+      generation: { $ref: "#/definitions/PositiveInt" }
+      claimId: { $ref: "#/definitions/Uuid" }
+      fence: { $ref: "#/definitions/PositiveInt" }
+      quiescenceId: { $ref: "#/definitions/OpaqueId" }
+      dispositionId: { $ref: "#/definitions/Uuid" }
+      disposition: { const: diagnostic_archive }
+      proof: { $ref: "#/definitions/Digest" }
+      diagnosticManifestId: { $ref: "#/definitions/Uuid" }
+      evidenceObjectIds:
+        type: array
+        minItems: 1
+        maxItems: 64
+        items: { $ref: "#/definitions/Uuid" }
+      evidenceDigest: { $ref: "#/definitions/Digest" }
+      retainedCommit: { $ref: "#/definitions/Sha" }
+      retainedRef: { type: string, pattern: "^refs/maister/retained-archives/[^\\s\\x00-\\x1f]+$" }
+  DiagnosticArchiveReleaseResult:
+    type: object
+    additionalProperties: false
+    required: [handle, generation, claimId, fence, quiescenceId, dispositionId, disposition, proof, removed, gitRegistration]
+    properties:
+      handle: { $ref: "#/definitions/WorkspaceHandle" }
+      generation: { $ref: "#/definitions/PositiveInt" }
+      claimId: { $ref: "#/definitions/Uuid" }
+      fence: { $ref: "#/definitions/PositiveInt" }
+      quiescenceId: { $ref: "#/definitions/OpaqueId" }
+      dispositionId: { $ref: "#/definitions/Uuid" }
+      disposition: { const: diagnostic_archive }
+      proof: { $ref: "#/definitions/Digest" }
+      removed: { const: true }
+      gitRegistration: { enum: [removed, never_registered] }
+  OperationalCapabilitiesOptIn:
+    type: object
+    additionalProperties: false
+    required: [hostKey, bootId, storeId, operationalWorkspace]
+    properties:
+      hostKey: { $ref: "#/definitions/HostKey" }
+      bootId: { $ref: "#/definitions/OpaqueId" }
+      storeId: { $ref: "#/definitions/OpaqueId" }
+      operationalWorkspace:
+        type: object
+        additionalProperties: false
+        required: [version, diagnosticArchive, worktreeBranch, companyWorkspace]
+        properties:
+          version: { const: 1 }
+          diagnosticArchive: { type: boolean }
+          worktreeBranch: { type: boolean }
+          companyWorkspace: { type: boolean }
+  CompanyBindingRequest:
+    type: object
+    additionalProperties: false
+    required: [companyId, grantRevision, bindingDigest, action]
+    properties:
+      companyId: { $ref: "#/definitions/OpaqueId" }
+      grantRevision: { $ref: "#/definitions/PositiveInt" }
+      bindingDigest: { $ref: "#/definitions/Digest" }
+      action: { enum: [install, remove] }
+  CompanyBindingResponse:
+    type: object
+    additionalProperties: false
+    required: [applied, revision, digest, action]
+    properties:
+      applied: { const: true }
+      revision: { $ref: "#/definitions/PositiveInt" }
+      digest: { $ref: "#/definitions/Digest" }
+      action: { enum: [install, remove] }
+  CompanyFacadeProbeRequest:
+    type: object
+    additionalProperties: false
+    required: [companyId, grantRevision, toolset]
+    properties:
+      companyId: { $ref: "#/definitions/OpaqueId" }
+      grantRevision: { $ref: "#/definitions/PositiveInt" }
+      toolset: { const: company }
+  CompanyFacadeProbeResponse:
+    type: object
+    additionalProperties: false
+    required: [ok, toolset, observedAt]
+    properties:
+      ok: { type: boolean }
+      toolset: { const: company }
+      observedAt: { $ref: "#/definitions/Time" }
+      reason: { type: string, minLength: 1, maxLength: 64 }
+  CompanyRunnerCheckRequest:
+    type: object
+    additionalProperties: false
+    required: [companyId, grantRevision, runnerId, profileDigest]
+    properties:
+      companyId: { $ref: "#/definitions/OpaqueId" }
+      grantRevision: { $ref: "#/definitions/PositiveInt" }
+      runnerId: { $ref: "#/definitions/OpaqueId" }
+      profileDigest: { $ref: "#/definitions/Digest" }
+      runner: { type: object }
+  CompanyRunnerCheckResponse:
+    type: object
+    additionalProperties: false
+    required: [ready, runnerId, effectiveProfileDigest, observedAt]
+    properties:
+      ready: { type: boolean }
+      runnerId: { $ref: "#/definitions/OpaqueId" }
+      effectiveProfileDigest: { $ref: "#/definitions/Digest" }
+      reason: { oneOf: [{ type: string, minLength: 1, maxLength: 64 }, { type: "null" }] }
+      observedAt: { $ref: "#/definitions/Time" }
+  CompanyHostGrantRequest:
+    type: object
+    additionalProperties: false
+    required: [expectedRevision]
+    properties:
+      expectedRevision: { type: integer, minimum: 0, maximum: 2147483647 }
+  CompanyHostGrantResponse:
+    type: object
+    additionalProperties: false
+    required: [hostId, companyId, revision, bindingDigest, appliedAt, revokedAt]
+    properties:
+      hostId: { $ref: "#/definitions/OpaqueId" }
+      companyId: { $ref: "#/definitions/OpaqueId" }
+      revision: { $ref: "#/definitions/PositiveInt" }
+      bindingDigest: { $ref: "#/definitions/Digest" }
+      appliedAt: { oneOf: [{ $ref: "#/definitions/Time" }, { type: "null" }] }
+      revokedAt: { oneOf: [{ $ref: "#/definitions/Time" }, { type: "null" }] }
+  CompanyHostOfferRequest:
+    type: object
+    additionalProperties: false
+    required: [expectedRevision]
+    properties:
+      expectedRevision: { type: integer, minimum: 0, maximum: 2147483647 }
+  CompanyHostOfferResponse:
+    type: object
+    additionalProperties: false
+    required: [hostId, companyId, revision, offeredAt, withdrawnAt]
+    properties:
+      hostId: { $ref: "#/definitions/OpaqueId" }
+      companyId: { $ref: "#/definitions/OpaqueId" }
+      revision: { $ref: "#/definitions/PositiveInt" }
+      offeredAt: { $ref: "#/definitions/Time" }
+      withdrawnAt: { oneOf: [{ $ref: "#/definitions/Time" }, { type: "null" }] }
+  CompanyHostPreferencesPatch:
+    type: object
+    additionalProperties: false
+    required: [expectedRevision]
+    properties:
+      expectedRevision: { $ref: "#/definitions/PositiveInt" }
+      defaultExecutionHostId: { oneOf: [{ $ref: "#/definitions/OpaqueId" }, { type: "null" }] }
+      executionHostAutoPlacement: { type: boolean }
+    not:
+      required: [defaultExecutionHostId, executionHostAutoPlacement]
+      properties:
+        defaultExecutionHostId: { type: string }
+        executionHostAutoPlacement: { const: true }
+  CompanyHostPreferencesResponse:
+    type: object
+    additionalProperties: false
+    required: [companyId, defaultExecutionHostId, executionHostPreferenceRevision, executionHostAutoPlacement]
+    properties:
+      companyId: { $ref: "#/definitions/OpaqueId" }
+      defaultExecutionHostId: { oneOf: [{ $ref: "#/definitions/OpaqueId" }, { type: "null" }] }
+      executionHostPreferenceRevision: { $ref: "#/definitions/PositiveInt" }
+      executionHostAutoPlacement: { type: boolean }
+    not:
+      properties:
+        defaultExecutionHostId: { type: string }
+        executionHostAutoPlacement: { const: true }
+  OperationalLaunchPlacementPatch:
+    type: object
+    additionalProperties: false
+    properties:
+      placement:
+        oneOf:
+          - type: object
+            additionalProperties: false
+            required: [kind]
+            properties:
+              kind: { const: anyEligible }
+          - type: object
+            additionalProperties: false
+            required: [kind, executionHostId]
+            properties:
+              kind: { const: pinned }
+              executionHostId: { $ref: "#/definitions/OpaqueId" }
+  DiagnosticObjectAvailableTag:
+    type: object
+    additionalProperties: false
+    required: [workspacePreserveCommandId, kind, logicalName, mimeType, sizeBytes]
+    properties:
+      workspacePreserveCommandId: { $ref: "#/definitions/Uuid" }
+      kind: { const: diagnostic }
+      logicalName: { type: string, minLength: 1, maxLength: 128 }
+      mimeType: { enum: [application/x-ndjson, application/json] }
+      sizeBytes: { type: integer, minimum: 1, maximum: 26214400 }
+  OperationalFailure:
+    type: object
+    additionalProperties: false
+    required: [status, code, reason]
+    properties:
+      status: { type: integer, minimum: 400, maximum: 599 }
+      code: { enum: [PRECONDITION, CONFLICT, CONFIG, UNAUTHORIZED, EXECUTOR_UNAVAILABLE] }
+      reason: { type: string, pattern: "^[a-z][a-z0-9_]{2,63}$" }
+
+x-examples:
+  IntegrityCaptureRequest:
+    workspaceProtocol: 1
+    command:
+      id: "11111111-2222-4333-8444-555555555501"
+      kind: workspace.integrity.capture
+      issuedAt: "2026-12-19T11:55:00Z"
+    owner:
+      kind: assignment
+      hostKey: "eh_0123456789abcdef"
+      runId: "run_op_01"
+      assignmentId: "22222222-2222-4333-8444-555555555501"
+      assignmentEpoch: 1
+    payload:
+      workspaceGeneration: 1
+      stage: capture
+      attempt: 1
+      expectedHead: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ownedBranchRef: "refs/heads/maister-op/run_op_01"
+      limits:
+        maxSizeMiB: 1024
+        maxDurationSeconds: 120
+        maxEntries: 100000
+        worktreeConfigBytes: 1048576
+        provenance: { maxSizeMiB: default, maxDurationSeconds: default, maxEntries: default }
+        digest: "86a0452c6d7a549efa7bc7fdcd1d1fcdcb1076a62dc6cb18b7209a3a16414708"
+        expiresAt: "2026-12-19T12:00:00Z"
+  IntegrityAdvanceRequest:
+    workspaceProtocol: 1
+    command:
+      id: "11111111-2222-4333-8444-555555555502"
+      kind: workspace.integrity.advance
+      issuedAt: "2026-12-19T11:56:00Z"
+    owner:
+      kind: assignment
+      hostKey: "eh_0123456789abcdef"
+      runId: "run_op_01"
+      assignmentId: "22222222-2222-4333-8444-555555555501"
+      assignmentEpoch: 1
+    payload:
+      workspaceGeneration: 1
+      stage: advance
+      attempt: 1
+      expectedBaselineGeneration: 0
+      expectedBaselineDigest: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      materializationDigest: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      contextMounts:
+        - ordinal: 0
+          digest: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          expectedHead: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      limits:
+        maxSizeMiB: 1024
+        maxDurationSeconds: 120
+        maxEntries: 100000
+        worktreeConfigBytes: 1048576
+        provenance: { maxSizeMiB: default, maxDurationSeconds: default, maxEntries: default }
+        digest: "86a0452c6d7a549efa7bc7fdcd1d1fcdcb1076a62dc6cb18b7209a3a16414708"
+        expiresAt: "2026-12-19T12:00:00Z"
+  IntegrityVerifyRequest:
+    workspaceProtocol: 1
+    command:
+      id: "11111111-2222-4333-8444-555555555503"
+      kind: workspace.integrity.verify
+      issuedAt: "2026-12-19T11:57:00Z"
+    owner:
+      kind: assignment
+      hostKey: "eh_0123456789abcdef"
+      runId: "run_op_01"
+      assignmentId: "22222222-2222-4333-8444-555555555501"
+      assignmentEpoch: 1
+    payload:
+      workspaceGeneration: 1
+      stage: verify
+      verifyPhase: pre_create
+      attempt: 1
+      expectedBaselineGeneration: 1
+      expectedBaselineDigest: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      expectedHead: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ownedBranchRef: "refs/heads/maister-op/run_op_01"
+      materializationDigest: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      contextVectorDigest: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      limits:
+        maxSizeMiB: 1024
+        maxDurationSeconds: 120
+        maxEntries: 100000
+        worktreeConfigBytes: 1048576
+        provenance: { maxSizeMiB: default, maxDurationSeconds: default, maxEntries: default }
+        digest: "86a0452c6d7a549efa7bc7fdcd1d1fcdcb1076a62dc6cb18b7209a3a16414708"
+        expiresAt: "2026-12-19T12:00:00Z"
+  IntegrityVerifyCleanupRequest:
+    workspaceProtocol: 1
+    command:
+      id: "11111111-2222-4333-8444-555555555504"
+      kind: workspace.integrity.verify
+      issuedAt: "2026-12-19T11:58:00Z"
+    owner:
+      kind: retained
+      hostKey: "eh_0123456789abcdef"
+      runId: "run_op_01"
+      workspaceHandle: "ws_0123456789abcdef0123456789abcdef"
+      workspaceGeneration: 1
+      claimId: "33333333-2222-4333-8444-555555555501"
+      fence: 1
+      releasedAssignmentId: "22222222-2222-4333-8444-555555555501"
+      releasedEpoch: 1
+    payload:
+      workspaceGeneration: 1
+      stage: verify
+      verifyPhase: cleanup
+      attempt: 1
+      expectedBaselineGeneration: 1
+      expectedBaselineDigest: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      limits:
+        maxSizeMiB: 1024
+        maxDurationSeconds: 120
+        maxEntries: 100000
+        worktreeConfigBytes: 1048576
+        provenance: { maxSizeMiB: db, maxDurationSeconds: db, maxEntries: db }
+        digest: "ee630ae2eb81fa3ddb3f445a4467e2631f805dfd4e470bc369a73b49314e2709"
+        expiresAt: "2026-12-19T12:05:00Z"
+  IntegrityCommandAccepted:
+    commandId: "11111111-2222-4333-8444-555555555503"
+    state: accepted
+  WorkspaceIntegrityLimit:
+    reason: operational_integrity_limit
+    stage: final_verification
+    resource: primary
+    limitAxis: entries
+    unit: entries
+    observed: 100001
+    maximum: 100000
+    observedEntries: 100001
+    observedBytes: 8388608
+    elapsedMs: 1450
+  IntegrityReceipt:
+    commandId: "11111111-2222-4333-8444-555555555503"
+    runId: "run_op_01"
+    hostKey: "eh_0123456789abcdef"
+    storeId: "store_01"
+    bootId: "boot_01"
+    workspaceHandle: "ws_0123456789abcdef0123456789abcdef"
+    workspaceGeneration: 1
+    requestSha256: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    stage: verify
+    verifyPhase: pre_create
+    generation: 1
+    verdict: clean
+    reasonCodes: []
+    baselineDigest: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    sourceDigest: "1111111111111111111111111111111111111111111111111111111111111111"
+    sourceEntryCount: 42
+    materializationDigest: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    contextVectorDigest: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    branch: "maister-op/run_op_01"
+    gitIdentity: "2222222222222222222222222222222222222222222222222222222222222222"
+    indexDigest: "3333333333333333333333333333333333333333333333333333333333333333"
+    indexContentDigest: "4444444444444444444444444444444444444444444444444444444444444444"
+    historyDigest: "5555555555555555555555555555555555555555555555555555555555555555"
+    gitConfigDigest: "6666666666666666666666666666666666666666666666666666666666666666"
+    worktreeConfigDigest: "7777777777777777777777777777777777777777777777777777777777777777"
+    refs:
+      "refs/heads/maister-op/run_op_01": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    changedPaths: []
+    integrityLimit: null
+    counters: { entries: 42, bytes: 16384, durationMs: 85 }
+    snapshotId: "snap_01"
+    receiptDigest: "0ea660ca6ce3f2254fb30068bd027a33a074da989387889c1398f97eb4e2c84d"
+  PrepareOperationalBranchPatch:
+    mode: ownWorktree
+    branch:
+      ref: "refs/heads/maister-op/run_op_01"
+      exclusive: true
+  PrepareCompanyPatch:
+    mode: emptyDirectory
+    companyId: "company_01"
+  DiagnosticArchivePreserveRequest:
+    workspaceProtocol: 1
+    command:
+      id: "11111111-2222-4333-8444-555555555505"
+      kind: workspace.preserve
+      issuedAt: "2026-12-19T11:59:00Z"
+    owner:
+      kind: workspaceOperation
+      hostKey: "eh_0123456789abcdef"
+      workspaceHandle: "ws_0123456789abcdef0123456789abcdef"
+      workspaceGeneration: 1
+      claimId: "33333333-2222-4333-8444-555555555501"
+      fence: 1
+    payload:
+      generation: 1
+      quiescenceId: "q_01"
+      disposition: diagnostic_archive
+  DiagnosticArchivePreserveResult:
+    handle: "ws_0123456789abcdef0123456789abcdef"
+    generation: 1
+    claimId: "33333333-2222-4333-8444-555555555501"
+    fence: 1
+    quiescenceId: "q_01"
+    dispositionId: "44444444-2222-4333-8444-555555555501"
+    disposition: diagnostic_archive
+    proof: "9999999999999999999999999999999999999999999999999999999999999999"
+    diagnosticManifestId: "55555555-2222-4333-8444-555555555501"
+    evidenceObjectIds: ["66666666-2222-4333-8444-555555555501"]
+    evidenceDigest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  DiagnosticArchiveReleaseResult:
+    handle: "ws_0123456789abcdef0123456789abcdef"
+    generation: 1
+    claimId: "33333333-2222-4333-8444-555555555501"
+    fence: 1
+    quiescenceId: "q_01"
+    dispositionId: "44444444-2222-4333-8444-555555555501"
+    disposition: diagnostic_archive
+    proof: "9999999999999999999999999999999999999999999999999999999999999999"
+    removed: true
+    gitRegistration: never_registered
+  OperationalCapabilitiesOptIn:
+    hostKey: "eh_0123456789abcdef"
+    bootId: "boot_01"
+    storeId: "store_01"
+    operationalWorkspace:
+      version: 1
+      diagnosticArchive: true
+      worktreeBranch: true
+      companyWorkspace: true
+  CompanyBindingRequest:
+    companyId: "company_01"
+    grantRevision: 1
+    bindingDigest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    action: install
+  CompanyBindingResponse:
+    applied: true
+    revision: 1
+    digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    action: install
+  CompanyFacadeProbeRequest:
+    companyId: "company_01"
+    grantRevision: 1
+    toolset: company
+  CompanyFacadeProbeResponse:
+    ok: true
+    toolset: company
+    observedAt: "2026-12-19T12:00:00Z"
+  CompanyRunnerCheckRequest:
+    companyId: "company_01"
+    grantRevision: 1
+    runnerId: "runner_claude_01"
+    profileDigest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  CompanyRunnerCheckResponse:
+    ready: true
+    runnerId: "runner_claude_01"
+    effectiveProfileDigest: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    reason: null
+    observedAt: "2026-12-19T12:00:00Z"
+  CompanyHostGrantRequest:
+    expectedRevision: 0
+  CompanyHostGrantResponse:
+    hostId: "host_01"
+    companyId: "company_01"
+    revision: 1
+    bindingDigest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    appliedAt: "2026-12-19T12:00:00Z"
+    revokedAt: null
+  CompanyHostOfferRequest:
+    expectedRevision: 0
+  CompanyHostOfferResponse:
+    hostId: "host_01"
+    companyId: "company_01"
+    revision: 1
+    offeredAt: "2026-12-19T12:00:00Z"
+    withdrawnAt: null
+  CompanyHostPreferencesPatch:
+    expectedRevision: 1
+    defaultExecutionHostId: "host_01"
+    executionHostAutoPlacement: false
+  CompanyHostPreferencesResponse:
+    companyId: "company_01"
+    defaultExecutionHostId: "host_01"
+    executionHostPreferenceRevision: 2
+    executionHostAutoPlacement: false
+  OperationalLaunchPlacementPatch:
+    placement:
+      kind: pinned
+      executionHostId: "host_01"
+  DiagnosticObjectAvailableTag:
+    workspacePreserveCommandId: "88888888-2222-4333-8444-555555555501"
+    kind: diagnostic
+    logicalName: "operational-diagnosis-manifest.ndjson"
+    mimeType: application/x-ndjson
+    sizeBytes: 4096

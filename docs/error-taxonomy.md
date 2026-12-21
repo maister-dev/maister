@@ -1307,3 +1307,65 @@ Use the existing public error envelope and `details.reason` only after authorizi
 | `operation_expired` | `PRECONDITION` 409 | The recorded operation receipt passed its retention window; inspect current resource state before issuing a new key. |
 | `launch_review_required` | `PRECONDITION` 409 | Complete the required binding/source review preview before launching. |
 | `retry_preview_stale` | `CONFLICT` 409 | Re-read retry options and confirm with the current retry selector. |
+
+## Remote operational agent execution (ADR-251)
+
+Allowlisted sanitized `details.reason` tokens emitted across remote operational placement, preparation, integrity verification, qualification, company host governance, stand-connector routing, and `diagnostic_archive` disposal. Never include host paths, secrets, tokens, or raw URLs. See the [remote operational profile](api/remote-operational-execution.schema.yaml) and [ADR-251](decisions/adr-251.md).
+
+| HTTP | Code | Reason | Recovery |
+| --- | --- | --- | --- |
+| 403 | `UNAUTHORIZED` | `execution_host_not_authorized` | Grant the execution host access to the project or company before retrying. |
+| 409 | `PRECONDITION` | `project_binding_required` | Approve and apply the project host binding on the selected supervisor. |
+| 403 | `UNAUTHORIZED` | `company_host_grant_required` | Grant the execution host explicitly to the company under host-admin and company `hosts:manage` authority. |
+| 403 | `UNAUTHORIZED` | `company_host_offer_required` | Ask the personal host owner to offer the host to the company first. |
+| 409 | `PRECONDITION` | `company_binding_required` | Wait for or reconcile the applied company binding on the selected supervisor. |
+| 409 | `PRECONDITION` | `context_project_grant_required` | Authorize and bind every declared sibling context project on the selected supervisor. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `stand_connector_route_unavailable` | Restore the direct stand-connector host owning the target stand before relaunching. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `execution_host_unavailable` | Reconnect the selected supervisor or choose an online eligible host for a new Run. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `execution_host_draining` | Wait for draining to complete or choose a non-draining host for a new Run. |
+| 429 | `EXECUTOR_UNAVAILABLE` | `execution_host_capacity_exhausted` | Wait for an execution slot on the host; parked continuations remain queued on the original host. |
+| 409 | `PRECONDITION` | `execution_host_runner_unavailable` | Run Check runner on the target host or select a host with a ready compatible runner. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `git_source_unavailable` | Restore repository connectivity on the host (applies only when `repo_read` or `worktree` requires Git). |
+| 503 | `EXECUTOR_UNAVAILABLE` | `workspace_protocol_unsupported` | Upgrade the supervisor to a release supporting workspace protocol v1 and required operational tokens. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `operational_integrity_unsupported` | Upgrade the supervisor to a release advertising `workspace.integrity.v1`. |
+| 409 | `PRECONDITION` | `operational_workspace_ref_required` | Declare an explicit `workspace_ref` (such as `task_target`) on remote `repo_read` operational agents. |
+| 409 | `PRECONDITION` | `read_only_process_unavailable` | Select a macOS (`sandbox-exec`) or Linux (`bwrap`) host for `readOnlyCheckout` execution. |
+| 409 | `PRECONDITION` | `unsupported_adapter_skill_discovery` | Select a runner adapter supported by supervisor skill homes for packaged skill delivery. |
+| 409 | `PRECONDITION` | `adapter_resume_unsupported` | Select an adapter with qualified `session_resume` support (`claude` or `codex`) for interactive operational runs. |
+| 409 | `PRECONDITION` | `workload_probe_required` | Satisfy the required external CLI (`gh`) or MCP binding probe on the target host before launch. |
+| 409 | `PRECONDITION` | `operational_delivery_forbidden` | Operational runs cannot publish, merge, or promote branches; inspect the operational result instead. |
+| 422 | `CONFIG` | `operational_combination_unsupported` | Fix the agent declaration; persistent operational agents or shared-writable operational worktrees are unsupported. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `launch_source_host_unavailable` | Reconnect the authorized host capable of observing the target repository revision. |
+| 409 | `CONFLICT` | `qualification_evidence_stale` | Requalify the task against the current repository tip and task input revision. |
+| 409 | `CONFLICT` | `qualification_stale` | Re-run qualification because task input, target tip, or qualification authority changed. |
+| 409 | `CONFLICT` | `operational_context_snapshot_changed` | Retry after refreshing the sibling context repository snapshot and permissions. |
+| 409 | `PRECONDITION` | `retry_source_unsupported` | Start a new operational Run; the historical source cannot be safely retried under the selected strategy. |
+| 409 | `PRECONDITION` | `operational_integrity_refused` | Inspect the preserved integrity violation and quarantine state before re-enabling the agent. |
+| 409 | `PRECONDITION` | `operational_context_integrity_refused` | Inspect the preserved context repository diagnostic pack before retrying. |
+| 409 | `PRECONDITION` | `operational_source_changed` | Review the preserved source changes recorded in the `diagnostic_archive` pack. |
+| 409 | `PRECONDITION` | `operational_history_changed` | Review the preserved Git reflog/history drift recorded in the `diagnostic_archive` pack. |
+| 409 | `PRECONDITION` | `operational_index_changed` | Review the preserved staged index modification recorded in the `diagnostic_archive` pack. |
+| 409 | `PRECONDITION` | `operational_owned_refs_changed` | Review the preserved owned operational branch mutation recorded in the `diagnostic_archive` pack. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `operational_integrity_probe_failed` | Reconnect or inspect the supervisor integrity store; indeterminate checks do not trigger quarantine. |
+| 409 | `PRECONDITION` | `operational_integrity_limit` | Review the reported stage, resource, limit axis, and threshold in platform integrity settings; no quarantine occurs. |
+| 409 | `CONFLICT` | `operational_execution_not_quiescent` | Wait for positive process retirement or active command completion before retrying verification or disposal. |
+| 409 | `PRECONDITION` | `operational_evidence_limit` | Inspect the retained workspace on the supervisor; diagnostic packing exceeded the `384 MiB` / `256 MiB` / `64`-head cap. |
+| 409 | `CONFLICT` | `operational_evidence_race` | Retry cleanup once concurrent filesystem activity ceases; the workspace stays retained until preserved cleanly. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `operational_preservation_failed` | Retry cleanup once supervisor storage or connectivity recovers; committed business status is unchanged. |
+| 409 | `CONFLICT` | `operational_cleanup_fenced` | Refresh the Run and retry cleanup with the current expected revision if still exhausted. |
+| 409 | `PRECONDITION` | `retained_disposition_required` | Complete verified preservation before attempting workspace disposal. |
+| 409 | `PRECONDITION` | `operational_integrity_limits_expired` | Re-issue the integrity command with a fresh Web-side integrity limits snapshot before scanning. |
+| 409 | `PRECONDITION` | `operational_materialization_conflict` | Inspect unexpected workspace mutations detected during platform materialization advance. |
+| 409 | `PRECONDITION` | `operational_preparation_path_unsafe` | Verify supervisor workspace roots and private integrity storage contain no symlink or replaced ancestors. |
+| 409 | `CONFLICT` | `operation_busy` | Wait for the concurrent repository or workspace operation lock to release and retry (uncharged during cleanup). |
+| 503 | `EXECUTOR_UNAVAILABLE` | `host_transport_operations_unavailable` | Reconnect the execution host or upgrade it to advertise the required operational transport operations. |
+| 403 | `UNAUTHORIZED` | `host_owner_required` | Authenticate as the enrolled owner of the personal execution host to manage its company offers. |
+| 409 | `CONFLICT` | `grant_revision_mismatch` | Reload the current company execution-host grant revision and retry the update. |
+| 409 | `CONFLICT` | `offer_revision_mismatch` | Reload the current personal execution-host offer revision and retry the update. |
+| 409 | `CONFLICT` | `settings_revision_mismatch` | Reload the current company placement preferences revision and retry the update. |
+| 409 | `PRECONDITION` | `installation_toolset_remote_unsupported` | Run installation-scoped toolsets on the local direct host rather than a remote company host. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `workload_probe_failed` | Reconnect or inspect the target supervisor before re-running the workload readiness probe. |
+| 409 | `PRECONDITION` | `gh_auth_missing` | Authenticate `gh` under the workload service account on the selected execution host. |
+| 409 | `PRECONDITION` | `mcp_prepare_unsupported` | Upgrade the supervisor or select a host supporting remote MCP server preparation. |
+| 409 | `PRECONDITION` | `mcp_distribution_untrusted` | Approve the MCP package digest in `MAISTER_MCP_ALLOWED_DIGESTS` on the target execution host. |
+| 409 | `CONFLICT` | `runner_check_drained` | Retry the company runner readiness check after the supervisor drain cycle completes. |

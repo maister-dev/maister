@@ -383,3 +383,37 @@ runtime, and host approval before retrying. Bind per-server secrets with
 `env:MAISTER_MCP_SECRET_<NAME>` on the selected MCP server. See
 [Package sources and versions](/guides/package-sources-and-versions) for the
 import and adoption workflow.
+
+## Run operational agents and company specialists on remote hosts
+
+Authorized remote supervisors execute project operational agents (`none`,
+explicit-ref `repo_read`, and dedicated-branch `worktree` with optional sibling
+context repositories) and company specialists or coordinator Flows without
+requiring a repository checkout, toolchain, or workload credentials on Web.
+
+- **Operating system support:** Repository-free (`none`) and dedicated-branch
+  `worktree` operational agents run on every supported supervisor platform.
+  Read-only repository execution (`repo_read`) requires OS read-only process
+  isolation (`sandbox-exec` on macOS or `bwrap` on Linux); Windows and Linux
+  hosts without `bwrap` refuse `repo_read` explicitly while still serving `none`
+  and `worktree` workloads.
+- **Integrity storage and limits:** The supervisor captures and verifies
+  workspace integrity locally inside a private `0700` directory owned by the
+  workload service account (inaccessible to the connector process and outside
+  agent workspaces). Configure integrity size, entry, and duration limits only
+  on Web under **Settings → Workspace integrity checks** (or
+  `MAISTER_WORKSPACE_INTEGRITY_*` in Web's environment); never set those
+  variables on supervisor or connector units.
+- **Company host authorization and placement:** In **Settings → Execution host**,
+  an administrator with company host-management authority can grant or revoke
+  enrolled remote hosts under **Company execution host grants** and set the
+  default company host or automatic placement under **Company placement
+  preferences** without binding any project. Personal hosts require an active
+  offer from their owner in **Settings → Personal execution hosts** before an
+  administrator can authorize them for the company.
+- **Stand-connector routing:** Configured stand operations (`observe`, `logs`,
+  `verify`, and approved `restart`) remain routed through the direct connector
+  owning each target stand, independent of which remote host runs the company
+  specialist or coordinator Flow. See
+  [Operational agents](/guides/operational-agents) and
+  [Stand maintenance](/guides/stand-maintenance).

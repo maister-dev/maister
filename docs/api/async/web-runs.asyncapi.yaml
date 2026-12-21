@@ -1,6 +1,8 @@
 asyncapi: 2.6.0
 x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
 x-remote-project-scope: "DeliveryState is replayed by the existing Run SSE cursor after projection. Recheck authorization on replay."
+x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml
+x-remote-operational-scope: "Replays canonical per-run SSE ticks (including workspace.command.terminal and cleanup transitions) so connected clients refetch authorized graph-status (`preparationStage`: prepare/capture/materialize/advance/ready) and operational outcome projections without polling."
 info:
   title: MAIster Web — canonical per-run SSE
   version: "1.0.0"

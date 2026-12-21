@@ -35,6 +35,7 @@ A disconnected row gives the operator the start command when the configured
 Web origin is available. Otherwise it directs them to the instance administrator.
 Select the host and project to **Offer to project** or **Withdraw offer**.
 Withdrawal requires confirmation naming the host and project.
+When the signed-in owner belongs to a company, a separate **Company** offer row lets them **Offer to company** (`PUT /api/execution-hosts/{id}/company-offers/{companyId}`) or **Withdraw company offer** (`DELETE` with `If-Match`, confirmed via dialog), and shows whether company administrators have authorized the offered host.
 **Refresh status** reloads the inventory and clears invalid selections.
 
 ## States
@@ -66,8 +67,8 @@ still needs a project runner check.
 
 The Settings server page calls [readPersonalHostInventory](../../web/lib/execution-host/personal-inventory.ts).
 `PUT` and `DELETE` on `/api/me/execution-hosts/{id}/offers/{projectId}`
-carry the observed revision in `If-Match`. The route requires an active
-session and interactive origin. [Offer operations](../../web/lib/execution-host/project-offers.ts)
+carry the observed revision in `If-Match`, and `PUT`/`DELETE` on `/api/execution-hosts/{id}/company-offers/{companyId}` manage personal-host company offers with CAS revision checks (`expectedRevision` / `If-Match`). Both routes require an active
+session and interactive origin. [Project offer operations](../../web/lib/execution-host/project-offers.ts) and [company offer operations](../../web/lib/execution-host/company-offers.ts)
 check current ownership and authority. Refresh is explicit or follows a write.
 
 ## i18n

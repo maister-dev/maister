@@ -443,3 +443,12 @@ erDiagram
 See the [browser authorization contract](../system-analytics/execution-host-browser-authorization.md) and the [generated ERD](erd.dbml).
 
 Migration `0505_stage_d_browser_authorization_indexes` indexes reviewer ownership, committed approvals by owner and settlement time, and rate buckets by kind and expiry.
+
+## Remote operational integrity and company SQLite storage (Implemented — ADR-251)
+
+- **Command ledger (`OA` / `0541`):** `execution_commands_kind_check` adds `'workspace.integrity.capture'`, `'workspace.integrity.advance'`, and `'workspace.integrity.verify'` (classified `"workspace"` in `commandReceiptFamily`, non-retired under `WORKSPACE_COMMAND_SCHEMA`). Non-secret integrity request envelopes and fresh per-scan `readIntegrityCheckSettings(db)` snapshots live directly in `execution_commands.payload` via `redact.ts`; `execution_command_requests` is unchanged.
+- **Diagnostic preservation index (`OD` / `0542`):** Adds `'diagnostic_archived'` to `workspaces_preservation_outcome_check` and partial index `execution_runtime_objects_diagnostic_available_idx` on `execution_runtime_objects(run_id) WHERE kind = 'diagnostic' AND state = 'available'`.
+- **Supervisor SQLite `v30` (`29 -> 30`, Phase 1):** Adds `STRICT` tables `operational_integrity_snapshots` (`UNIQUE (workspace_id, workspace_generation, resource_role, resource_ordinal, generation)`, pointing to `<stateDirReal>/operational-integrity/` `0o700` blobs with `blob_sha256` and post-commit `acked_at`), `operational_integrity_commands`, and `operational_worktree_branches` (`branch_ref UNIQUE`). `assertSupportedHostStore` retains strict rejection of legacy isolation-pilot tables.
+- **Supervisor SQLite `v31` (`30 -> 31`, Phase 5):** Adds `STRICT` table `host_company_bindings` (`company_id TEXT PK`, `revision`, `digest`, `applied_at`, `removed_at`) mirroring `host_project_bindings`.
+
+See [remote operational integrity](../system-analytics/remote-operational-integrity.md), [remote operational company](../system-analytics/remote-operational-company.md), and [ADR-251](../decisions/adr-251.md).

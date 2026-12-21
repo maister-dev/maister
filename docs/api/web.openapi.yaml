@@ -1,6 +1,8 @@
 openapi: 3.0.3
 x-designed-remote-project-profile: remote-project-execution.schema.yaml
 x-remote-project-scope: "Web registration, consent and binding status. The remote variant forbids a Web path or token."
+x-designed-remote-operational-profile: remote-operational-execution.schema.yaml
+x-remote-operational-scope: "Operational launch placement, sanitized refusal details, and default-deny company host grants/offers/preferences (ADR-251)."
 x-designed-stage-c-workspace-profile: stage-c-workspace.schema.yaml
 info:
   title: MAIster Web HTTP API
@@ -5771,21 +5773,16 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              properties:
-                taskId: { type: string, format: uuid }
-                runnerId: { type: string, minLength: 1, maxLength: 128 }
-                expectedTaskRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
-                expectedSettingsToken: { type: string, minLength: 1, maxLength: 256 }
-                workspace: { type: string, enum: [none, repo_read, worktree] }
               oneOf:
                 - type: object
                   additionalProperties: false
                   properties:
                     taskId: { type: string, format: uuid }
-                    runnerId: { type: string }
+                    runnerId: { type: string, minLength: 1, maxLength: 128 }
+                    expectedTaskRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+                    expectedSettingsToken: { type: string, minLength: 1, maxLength: 256 }
                     workspace: { type: string, enum: [none, repo_read, worktree] }
+                    placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
                 - $ref: "#/components/schemas/CBProjectManualAssignmentEnvelope"
       responses:
         "202":
@@ -31801,6 +31798,306 @@ paths:
             type: string
             minLength: 1
             maxLength: 256
+  /api/admin/execution-hosts/{id}/company-grants/{companyId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$
+      - name: companyId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$
+    put:
+      operationId: upsertCompanyHostGrant
+      summary: Authorize an enrolled execution host for company-scoped operational workloads
+      description: >-
+        Requires an active browser session (Authorization bearer tokens rejected), canonical same-origin
+        Origin, platform host-admin role, and company `hosts:manage` authority. For personal hosts,
+        an active non-withdrawn owner offer (`execution_host_company_offers`) is required first.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: { type: integer, minimum: 0, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Committed company execution host grant state.
+          headers:
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [hostId, companyId, revision, bindingDigest, appliedAt, revokedAt]
+                properties:
+                  hostId: { type: string, minLength: 1, maxLength: 128 }
+                  companyId: { type: string, minLength: 1, maxLength: 128 }
+                  revision: { type: integer, minimum: 1, maximum: 2147483647 }
+                  bindingDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+                  appliedAt: { type: string, format: date-time, nullable: true }
+                  revokedAt: { type: string, format: date-time, nullable: true }
+        "400": { description: Invalid identifier or request body (`CONFIG`). }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: "Missing platform host-admin or company `hosts:manage` authority, or personal host lacks an active owner offer (`company_host_offer_required`)." }
+        "409": { description: Stale revision (`grant_revision_mismatch`) or host precondition conflict. }
+    delete:
+      operationId: revokeCompanyHostGrant
+      summary: Revoke an execution host's company operational workload grant
+      description: >-
+        Requires an active browser session, canonical same-origin Origin, host-admin role, and company
+        `hosts:manage` authority. Accepts expected revision via `If-Match` header or JSON body.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: { type: integer, minimum: 0, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Revoked company execution host grant state (exact current revision replay is idempotent).
+          headers:
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [hostId, companyId, revision, bindingDigest, appliedAt, revokedAt]
+                properties:
+                  hostId: { type: string, minLength: 1, maxLength: 128 }
+                  companyId: { type: string, minLength: 1, maxLength: 128 }
+                  revision: { type: integer, minimum: 1, maximum: 2147483647 }
+                  bindingDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+                  appliedAt: { type: string, format: date-time, nullable: true }
+                  revokedAt: { type: string, format: date-time, nullable: true }
+        "400": { description: Invalid identifier or request body (`CONFIG`). }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: Stale revision (`grant_revision_mismatch`) or missing revision precondition. }
+  /api/execution-hosts/{id}/company-offers/{companyId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$
+      - name: companyId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$
+    put:
+      operationId: upsertCompanyHostOffer
+      summary: Offer a personal execution host to a company
+      description: >-
+        Requires an active browser session owned by the personal host's enrolled owner, canonical
+        same-origin Origin, and active company membership. Enables company administrators to grant
+        the host for company workloads.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: { type: integer, minimum: 0, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Committed personal-host company offer state.
+          headers:
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [hostId, companyId, revision, offeredAt, withdrawnAt]
+                properties:
+                  hostId: { type: string, minLength: 1, maxLength: 128 }
+                  companyId: { type: string, minLength: 1, maxLength: 128 }
+                  revision: { type: integer, minimum: 1, maximum: 2147483647 }
+                  offeredAt: { type: string, format: date-time }
+                  withdrawnAt: { type: string, format: date-time, nullable: true }
+        "400": { description: Invalid identifier or request body (`CONFIG`). }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Caller does not own this personal host (`host_owner_required`) or lacks active company membership. }
+        "409": { description: Stale revision (`offer_revision_mismatch`) or host not eligible for personal company offer. }
+    delete:
+      operationId: withdrawCompanyHostOffer
+      summary: Withdraw a personal execution host's company offer
+      description: >-
+        Withdraws the owner's offer for the company and immediately revokes any active company host
+        grant for that personal host. Accepts expected revision via `If-Match` header or JSON body.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: { type: integer, minimum: 0, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Withdrawn personal-host company offer state.
+          headers:
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [hostId, companyId, revision, offeredAt, withdrawnAt]
+                properties:
+                  hostId: { type: string, minLength: 1, maxLength: 128 }
+                  companyId: { type: string, minLength: 1, maxLength: 128 }
+                  revision: { type: integer, minimum: 1, maximum: 2147483647 }
+                  offeredAt: { type: string, format: date-time }
+                  withdrawnAt: { type: string, format: date-time, nullable: true }
+        "400": { description: Invalid identifier or request body (`CONFIG`). }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Caller does not own this personal host (`host_owner_required`) or lacks active company membership. }
+        "409": { description: Stale revision (`offer_revision_mismatch`) or missing revision precondition. }
+  /api/companies/{id}/execution-host-preferences:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$
+    get:
+      operationId: readCompanyHostPreferences
+      summary: Read company execution host default and auto-placement preferences
+      description: Requires an active browser session and company `hosts:manage` authority.
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Current company execution host preferences and CAS revision.
+          headers:
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [companyId, defaultExecutionHostId, executionHostPreferenceRevision, executionHostAutoPlacement]
+                properties:
+                  companyId: { type: string, minLength: 1, maxLength: 128 }
+                  defaultExecutionHostId: { type: string, minLength: 1, maxLength: 128, nullable: true }
+                  executionHostPreferenceRevision: { type: integer, minimum: 1, maximum: 2147483647 }
+                  executionHostAutoPlacement: { type: boolean }
+        "400": { description: Invalid company identifier (`CONFIG`). }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: updateCompanyHostPreferences
+      summary: Update company default execution host and auto-placement preferences
+      description: Requires an active browser session, canonical same-origin Origin, platform host-admin role, company `hosts:manage` authority, and matching `expectedRevision`.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: { type: integer, minimum: 1, maximum: 2147483647 }
+                defaultExecutionHostId: { type: string, minLength: 1, maxLength: 128, nullable: true }
+                executionHostAutoPlacement: { type: boolean }
+      responses:
+        "200":
+          description: Updated company execution host preferences and incremented CAS revision.
+          headers:
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [companyId, defaultExecutionHostId, executionHostPreferenceRevision, executionHostAutoPlacement]
+                properties:
+                  companyId: { type: string, minLength: 1, maxLength: 128 }
+                  defaultExecutionHostId: { type: string, minLength: 1, maxLength: 128, nullable: true }
+                  executionHostPreferenceRevision: { type: integer, minimum: 1, maximum: 2147483647 }
+                  executionHostAutoPlacement: { type: boolean }
+        "400": { description: Invalid company identifier or request payload (`CONFIG`). }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: "Missing platform host-admin or company `hosts:manage` authority, or selected default host is not authorized for the company (`company_host_grant_required`)." }
+        "409": { description: Stale revision (`settings_revision_mismatch`) or conflicting default-host and auto-placement combination. }
   /api/me/execution-hosts/{id}/offers/{projectId}:
     parameters:
       - name: id
@@ -43728,6 +44025,35 @@ components:
           enum:
             - pending
             - terminal
+        workspaceProfile:
+          type: string
+          nullable: true
+          enum:
+            - none
+            - repo_read
+            - worktree
+            - null
+        preparationStage:
+          type: string
+          nullable: true
+          enum:
+            - prepare
+            - capture
+            - materialize
+            - advance
+            - ready
+            - null
+        selectedHost:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [id, displayName, kind]
+          properties:
+            id: { type: string, minLength: 1, maxLength: 128 }
+            displayName: { type: string, minLength: 1, maxLength: 256 }
+            kind: { type: string, enum: [local_direct, outbound] }
+        quarantined:
+          type: boolean
         continuationAttention:
           description: Present while a project operational Run awaits settlement evidence. The observation is an opaque concurrency token and confers no authority.
           type: object
@@ -43837,9 +44163,10 @@ components:
               nullable: true
               enum: [null]
       description:
-        Designed — platform terminal receipt joined to the exact validated
-        result revision. Failed ordinary result remains unavailable; this diagnostic
-        projection never makes it a successful answer.
+        Implemented — platform terminal receipt joined to the exact validated
+        result revision, host placement, preparation stage, and quarantine status.
+        Failed ordinary result remains unavailable; this diagnostic projection
+        never makes it a successful answer.
 
     InboxCardContext:
       type: object
@@ -57649,6 +57976,9 @@ components:
           minLength: 8
           maxLength: 128
           pattern: ^[A-Za-z0-9._:-]+$
+        placement:
+          $ref: "#/components/schemas/TaskLaunchPlacementV2"
+          description: Optional execution host placement policy for company-owned specialist assignments.
     CBRef:
       type: object
       additionalProperties: false

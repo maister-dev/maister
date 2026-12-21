@@ -107,5 +107,6 @@ original prompt after new guidance is shipped.
 ## Linked artifacts
 
 - [Results](operational-agent-results.md), [lifecycle](operational-agent-lifecycle.md), [traceability](operational-agents-traceability.md).
+- Remote execution (Implemented, [ADR-251](../decisions/adr-251.md)): [remote integrity](remote-operational-integrity.md), [remote execution](remote-operational-execution.md), [remote company](remote-operational-company.md), [remote traceability](remote-operational-agents-traceability.md).
 - [Agent ERD](../db/agents-domain.md), [operational persistence](../db/operational-agents-domain.md).
 - Source seams: `web/lib/agents/definition.ts`, `effective.ts`, `registry.ts`, `launch.ts` and `web/scripts/validate-package-compatibility.ts`.

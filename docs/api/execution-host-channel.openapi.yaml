@@ -1,6 +1,8 @@
 openapi: 3.0.3
 x-designed-remote-project-profile: remote-project-execution.schema.yaml
 x-remote-project-scope: "Both modes use the same proposed variants, closure rules and unknown outcome."
+x-designed-remote-operational-profile: remote-operational-execution.schema.yaml
+x-remote-operational-scope: "Negotiates workspace.integrity.v1, workspace.retained.diagnostic.v1, workspace.prepare.branch.v1, company.execution.v1, and workspace.prepare.company.v1 over the existing execution-host lease. Abandoned host-owned specialist retry disposal commands (`workspace.preserve` / `workspace.release`) are authorized server-side against durable PostgreSQL `agent_retry_intents.retry_context` (`retry-disposal-ledger.ts`) so any Web replica can dispatch and reconcile receipts without in-memory state."
 info:
   title: MAIster outbound execution-host channel
   version: 1.0.0
@@ -1824,6 +1826,7 @@ components:
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
                 - sendRetainedWorkspaceCommand
+                - sendWorkspaceIntegrityCommand
                 - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
@@ -1833,6 +1836,9 @@ components:
                 - acknowledgeRuntimeEvents
                 - openRuntimeObjectContent
                 - applyProjectBinding
+                - applyCompanyBinding
+                - probeCompanyFacade
+                - checkCompanyRunner
             arguments:
               type: array
               maxItems: 8
@@ -1925,6 +1931,7 @@ components:
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
                 - sendRetainedWorkspaceCommand
+                - sendWorkspaceIntegrityCommand
                 - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
@@ -1934,6 +1941,9 @@ components:
                 - acknowledgeRuntimeEvents
                 - openRuntimeObjectContent
                 - applyProjectBinding
+                - applyCompanyBinding
+                - probeCompanyFacade
+                - checkCompanyRunner
             result:
               type: object
               additionalProperties: false

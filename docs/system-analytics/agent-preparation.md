@@ -267,6 +267,7 @@ quiescence keeps the assignment in reconciliation.
 
 - [ADR-201](../decisions/adr-201.md), [launch admission](task-launch-admission.md), [persistence](../db/task-launch-domain.md).
 - [Operational lifecycle](operational-agent-lifecycle.md), [execution prompt lifecycle](execution-prompt-lifecycle.md), [execution hosts](execution-hosts.md).
+- Remote operational preparation and V3 integrity (Implemented, [ADR-251](../decisions/adr-251.md)): [remote integrity](remote-operational-integrity.md), [remote execution](remote-operational-execution.md), [remote traceability](remote-operational-agents-traceability.md).
 - Implementation owners: `web/lib/agents/launch.ts`, `web/lib/agents/finalization.ts`, `web/lib/gc/operational-disposition.ts`, existing context/materialization lock and command/session owners.
 
 ## Preparation recovery traceability

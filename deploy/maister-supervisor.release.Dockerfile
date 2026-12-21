@@ -34,6 +34,7 @@ RUN apt-get update  && apt-get install -y --no-install-recommends ca-certificate
     && useradd --uid 1001 --gid 1001 --no-create-home --home-dir /var/lib/maister-workload --shell /usr/sbin/nologin maister-workload \
     && install -d -m 0700 -o node -g node /var/lib/maister-connector \
     && install -d -m 0700 -o maister-workload -g maister-workload /var/lib/maister-workload \
+    && install -d -m 0700 -o maister-workload -g maister-workload /var/lib/maister-workload/operational-integrity \
     && install -d -m 0755 /run/maister-supervisor
 COPY --from=verified-release /installed/ /opt/maister/
 ENV NODE_ENV=production MAISTER_RUNTIME_ROOT=/var/lib/maister

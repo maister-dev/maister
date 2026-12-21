@@ -1279,6 +1279,15 @@ nginx).
 token when the inbound bearer is missing. There is no `MAISTER_PROJECT_TOKEN` or
 `MAISTER_ACCESS_TOKEN` fallback under HTTP.
 
+## Remote operational agent supervisor packaging (ADR-251)
+
+Remote operational agents ([ADR-251](decisions/adr-251.md)) store full private integrity manifests and baseline snapshots outside agent workspaces, input mounts, context mounts, and adapter homes under `<stateDirReal>/operational-integrity/` with mode `0700` owned strictly by the workload account (`maister-workload` on systemd/release containers, the workload service account on macOS, or an explicit protected DACL on Windows).
+
+- **Connector isolation:** `deploy/maister-supervisor-connector.service`, `deploy/compose.enrolled-supervisor.yml`, `deploy/maister-supervisor.mjs`, and `deploy/maister-supervisor-darwin.mjs` never mount or access the workload state directory (`workload_state` / `/var/lib/maister-supervisor-workload`).
+- **Private permissions:** `deploy/maister-supervisor.service`, `deploy/maister-supervisor-workload.service`, and `deploy/maister-supervisor-connector.service` set `UMask=0077`; `deploy/maister-supervisor.release.Dockerfile` pre-creates `/var/lib/maister-workload/operational-integrity` as `0700 maister-workload:maister-workload`.
+- **Web-only integrity limits:** `MAISTER_WORKSPACE_INTEGRITY_*` environment variables belong exclusively on Web (`/etc/maister/maister.env`) and are never injected into supervisor or connector units.
+- **Stand-connector separation:** Stand operations (`stand_operation_*`) remain routed to each stand target's owning direct connector (`directOnly = 6`), even when the company specialist or coordinator Flow executes on an enrolled remote supervisor.
+
 ## Linked artifacts
 
 - [`deploy/`](../deploy) — systemd units, env template, nginx config.

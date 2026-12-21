@@ -1,6 +1,8 @@
 asyncapi: 2.6.0
 x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
 x-remote-project-scope: "Eligibility invalidates only the visible host generation. Keep private diagnostics off the stream."
+x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml
+x-remote-operational-scope: "Invalidates host operational capability and company-grant visibility pointers without exposing private company or diagnostic data."
 info:
   title: MAIster execution-host inventory replay
   version: 1.0.0

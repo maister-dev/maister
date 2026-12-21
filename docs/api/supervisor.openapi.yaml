@@ -1,6 +1,8 @@
 openapi: 3.0.3
 x-designed-remote-project-profile: remote-project-execution.schema.yaml
 x-remote-project-scope: "Private project operations require a scoped workload decision. A connector credential alone grants no repository access."
+x-designed-remote-operational-profile: remote-operational-execution.schema.yaml
+x-remote-operational-scope: "Stage C integrity capture/advance/verify, operational branch prepare, diagnostic_archive preserve/release, opt-in operationalWorkspace capabilities, and company workload bindings (ADR-251)."
 x-designed-stage-c-workspace-profile: stage-c-workspace.schema.yaml
 info:
   title: MAIster Supervisor HTTP API
@@ -566,6 +568,78 @@ paths:
               schema: { type: string }
         "400": { description: Invalid archive request or owner. }
         "409": { description: Different host or command digest. }
+  /v1/workspaces/{id}/integrity/capture:
+    post:
+      tags: [execution-host]
+      operationId: stageCIntegrityCapture
+      summary: Capture initial operational workspace integrity baseline (generation 0)
+      description: Executes supervisor-owned generation-0 integrity capture under an active assignment fence and frozen Web limits snapshot (`workspace.integrity.v1`). Private manifests remain outside agent mounts under `<stateDir>/operational-integrity` (`0700`).
+      x-remote-operational-schema: remote-operational-execution.schema.yaml#/definitions/IntegrityCaptureRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^ws_[a-f0-9]{32}$' } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-operational-execution.schema.yaml#/definitions/IntegrityCaptureRequest' }
+      responses:
+        "202":
+          description: Accepted. Poll the Location receipt or consume the canonical outbox event for the signed IntegrityReceipt.
+          headers:
+            Location:
+              schema: { type: string }
+        "400": { description: Invalid integrity capture request. }
+        "409": { description: "Expired limits snapshot (`operational_integrity_limits_expired`), assignment fence mismatch, workspace generation conflict, or command digest conflict." }
+        "503": { description: "Operational integrity protocol disabled or unsupported (`workspace_protocol_unsupported`)." }
+  /v1/workspaces/{id}/integrity/advance:
+    post:
+      tags: [execution-host]
+      operationId: stageCIntegrityAdvance
+      summary: Advance operational workspace integrity baseline after authorized platform materialization
+      description: Records the post-materialization baseline (generation 1) including sealed inputs and declared context repository mounts (`workspace.integrity.v1`).
+      x-remote-operational-schema: remote-operational-execution.schema.yaml#/definitions/IntegrityAdvanceRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^ws_[a-f0-9]{32}$' } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-operational-execution.schema.yaml#/definitions/IntegrityAdvanceRequest' }
+      responses:
+        "202":
+          description: Accepted. Poll the Location receipt or consume the canonical outbox event for the signed IntegrityReceipt.
+          headers:
+            Location:
+              schema: { type: string }
+        "400": { description: Invalid integrity advance request. }
+        "409": { description: "Expired limits snapshot (`operational_integrity_limits_expired`), baseline generation/digest mismatch, assignment fence mismatch, or command digest conflict." }
+        "503": { description: "Operational integrity protocol disabled or unsupported (`workspace_protocol_unsupported`)." }
+  /v1/workspaces/{id}/integrity/verify:
+    post:
+      tags: [execution-host]
+      operationId: stageCIntegrityVerify
+      summary: Verify operational workspace integrity under assignment or retained cleanup ownership
+      description: Executes read-only, quiescence-gated integrity verification (`pre_create`, `pre_prompt`, `post_checkpoint`, `pre_resume`, `terminal`, or retained `cleanup`) and returns a signed `clean`, `changed`, or `indeterminate` IntegrityReceipt (`workspace.integrity.v1`).
+      x-remote-operational-schema: remote-operational-execution.schema.yaml#/definitions/IntegrityVerifyRequest
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^ws_[a-f0-9]{32}$' } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-operational-execution.schema.yaml#/definitions/IntegrityVerifyRequest' }
+      responses:
+        "202":
+          description: Accepted. Poll the Location receipt or consume the canonical outbox event for the signed IntegrityReceipt.
+          headers:
+            Location:
+              schema: { type: string }
+        "400": { description: "Invalid integrity verify request or invalid retained/phase combination." }
+        "409": { description: "Expired limits snapshot (`operational_integrity_limits_expired`), assignment/retained fence mismatch, workspace not quiescent, or command digest conflict." }
+        "503": { description: "Operational integrity protocol disabled or unsupported (`workspace_protocol_unsupported`)." }
   /v1/workspaces/{id}/sync:
     post:
       tags: [execution-host]
@@ -1004,6 +1078,80 @@ paths:
         "400": { description: Malformed project operation. }
         "403": { description: Incorrect workload identity. }
         "409": { description: Operation scope or digest conflict. }
+  /_workload/company-bindings:
+    post:
+      tags: [execution-host]
+      operationId: applyCompanyBinding
+      summary: Install or remove a durable company execution binding on this supervisor
+      description: Applies or removes a company grant binding revision in supervisor SQLite v31 (`company.execution.v1`). Monotonic grant revisions prevent stale replay.
+      x-remote-operational-request: remote-operational-execution.schema.yaml#/definitions/CompanyBindingRequest
+      x-remote-operational-response: remote-operational-execution.schema.yaml#/definitions/CompanyBindingResponse
+      parameters:
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-operational-execution.schema.yaml#/definitions/CompanyBindingRequest' }
+      responses:
+        "200":
+          description: Company binding revision applied or removed.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-operational-execution.schema.yaml#/definitions/CompanyBindingResponse' }
+        "400": { description: Malformed company binding payload. }
+        "403": { description: Incorrect workload host identity. }
+        "409": { description: Stale or conflicting company binding revision. }
+  /_workload/company-facade/{companyId}:
+    post:
+      tags: [execution-host]
+      operationId: probeCompanyFacade
+      summary: Probe company-scoped platform MCP facade reachability from this supervisor
+      description: Verifies that the host holds an active company binding at `grantRevision` and can initialize the installed `maister-mcp` facade for `toolset=company` against the trusted HTTPS Web origin (`company.execution.v1`).
+      x-remote-operational-request: remote-operational-execution.schema.yaml#/definitions/CompanyFacadeProbeRequest
+      x-remote-operational-response: remote-operational-execution.schema.yaml#/definitions/CompanyFacadeProbeResponse
+      parameters:
+        - { name: companyId, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+        - { name: X-Maister-Workload-Web-Origin, in: header, required: false, schema: { type: string, format: uri } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-operational-execution.schema.yaml#/definitions/CompanyFacadeProbeRequest' }
+      responses:
+        "200":
+          description: Facade probe observation (ready or structured unready reason).
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-operational-execution.schema.yaml#/definitions/CompanyFacadeProbeResponse' }
+        "400": { description: Malformed probe payload or path/body companyId mismatch. }
+        "403": { description: Incorrect host identity or missing matching applied company binding. }
+  /_workload/company-runner-checks:
+    post:
+      tags: [execution-host]
+      operationId: checkCompanyRunner
+      summary: Run a company-scoped ACP runner readiness check on this supervisor
+      description: Executes a company-bound runner smoke check against an installed company binding (`company.execution.v1`) without requiring any project checkout or Git repository.
+      x-remote-operational-request: remote-operational-execution.schema.yaml#/definitions/CompanyRunnerCheckRequest
+      x-remote-operational-response: remote-operational-execution.schema.yaml#/definitions/CompanyRunnerCheckResponse
+      parameters:
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+        - { name: X-Maister-Runner-Epoch, in: header, required: false, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-operational-execution.schema.yaml#/definitions/CompanyRunnerCheckRequest' }
+      responses:
+        "200":
+          description: Company runner readiness observation.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-operational-execution.schema.yaml#/definitions/CompanyRunnerCheckResponse' }
+        "400": { description: "Malformed company runner check payload or invalid profile (`invalid_runner_check_profile`)." }
+        "403": { description: Incorrect host identity. }
+        "409": { description: "Missing matching applied company binding (`company_binding_required`) or drained runner check epoch (`runner_check_drained`)." }
   /v1/projects/{id}/setup:
     post:
       tags: [execution-host]
@@ -1269,9 +1417,9 @@ paths:
         ADR-245) correlate the snapshot with `/health` to eliminate restart
         races; all three must appear together whenever any profile-2 identity
         field or flag (`multiWindowUploadV2`, `workspaceFileRefV1`,
-        `workspaceGitRecovery`) is present.
+        `workspaceGitRecovery`, `operationalWorkspace`) is present.
         Responses vary on `x-maister-capability-profile`,
-        `x-maister-workspace-git-recovery`, and
+        `x-maister-workspace-git-recovery`, `x-maister-operational-workspace`, and
         `x-maister-execution-host-key`. A 404 is the only bounded legacy signal.
         Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` degrades fail-closed
         (omitting AI file-runner qualification with WARN logging, never HTTP
@@ -1296,16 +1444,24 @@ paths:
             Opt in to workspaceGitRecovery with capability profile 2.
             Connectors require an active lease that negotiated Git recovery.
             Earlier profile 2 clients continue receiving their original shape.
+        - name: x-maister-operational-workspace
+          in: header
+          required: false
+          schema: { type: string, enum: ["1"] }
+          description: |
+            Opt in to operationalWorkspace with capability profile 2 (ADR-251).
+            Connectors require an active lease that negotiated workspace.integrity.v1.
+            Earlier profile 2 clients continue receiving their original shape.
       responses:
         "200":
           description: Versioned features and fixed negotiated limits.
           headers:
             Vary:
               required: true
-              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-execution-host-key`.
+              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-execution-host-key`.
               schema:
                 type: string
-                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-execution-host-key"]
+                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-execution-host-key"]
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExecutionHostCapabilities" }
@@ -6745,10 +6901,10 @@ components:
       description: |
         Additive Stage B execution-host capability payload. The profile-2 fields
         (`hostKey`, `bootId`, `storeId`, `multiWindowUploadV2`,
-        `workspaceFileRefV1`, `workspaceGitRecovery`) remain optional at top
-        level for legacy v1 peers, but `hostKey`, `bootId`, and `storeId` are
-        coupled and MUST all be present together whenever any of those six
-        fields appears.
+        `workspaceFileRefV1`, `workspaceGitRecovery`, `operationalWorkspace`)
+        remain optional at top level for legacy v1 peers, but `hostKey`, `bootId`,
+        and `storeId` are coupled and MUST all be present together whenever any
+        of those seven fields appears.
       anyOf:
         - not:
             anyOf:
@@ -6758,6 +6914,7 @@ components:
               - required: [multiWindowUploadV2]
               - required: [workspaceFileRefV1]
               - required: [workspaceGitRecovery]
+              - required: [operationalWorkspace]
         - required: [hostKey, bootId, storeId]
       properties:
         dataPlaneVersion: { type: string, enum: ["execution-host-data-plane.v1"] }
@@ -6773,6 +6930,16 @@ components:
           items: { type: integer, enum: [1] }
           description: Present for an addressed manager request when approved workspace sources are configured.
         workspaceGitRecovery: { type: integer, enum: [1], description: "Supports claim-bound workspace.git.recovery.v1 on the addressed host." }
+        operationalWorkspace:
+          type: object
+          additionalProperties: false
+          required: [version, diagnosticArchive, worktreeBranch, companyWorkspace]
+          description: Opt-in remote operational integrity and workspace capabilities (ADR-251).
+          properties:
+            version: { type: integer, enum: [1] }
+            diagnosticArchive: { type: boolean }
+            worktreeBranch: { type: boolean }
+            companyWorkspace: { type: boolean }
         workspaceSyncResolver:
           type: integer
           enum: [1]
@@ -7029,6 +7196,34 @@ components:
         - steer_unsupported
         - steer_no_active_turn
         - steer_timeout
+        - operational_preparation_path_unsafe
+        - operation_busy
+        - operational_integrity_limits_expired
+        - operational_execution_not_quiescent
+        - operational_integrity_probe_failed
+        - operational_integrity_limit
+        - operational_source_changed
+        - operational_history_changed
+        - operational_index_changed
+        - operational_owned_refs_changed
+        - operational_context_integrity_refused
+        - operational_materialization_conflict
+        - operational_integrity_refused
+        - operational_evidence_limit
+        - operational_evidence_race
+        - operational_delivery_forbidden
+        - company_binding_required
+        - runner_check_drained
+        - invalid_runner_check_profile
+        - operational_integrity_file_race
+        - operational_integrity_symlink_race
+        - operational_integrity_root_replaced
+        - operational_baseline_missing
+        - gh_cli_missing
+        - gh_auth_missing
+        - gh_probe_timeout
+        - workload_origin_unavailable
+        - facade_not_installed
       description: |
         (Implemented — ADR-166) Machine-readable refusal discriminator carried in
         `SupervisorErrorBody.details.reason`. Tests assert the token, never

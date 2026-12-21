@@ -79,7 +79,11 @@ schedule. Claimed and terminal intents stay in history without edit controls.
 2. Confirm that no blocking relation holds the task and that its Flow, runners,
    package trust, and MCP bindings are ready.
 3. For an agent trigger, open the attachment in **Project → Agents** and
-   confirm that both the agent and the trigger binding are enabled.
+   confirm that both the agent and the trigger binding are enabled. If a
+   scheduled or event-driven operational agent was refused before creating a
+   Run (for example, missing host authorization, unsupported workspace profile,
+   unavailable runner, or exhausted host capacity), the localized refusal reason
+   appears directly on its row in **Project → Automations**.
 4. Open the global **Scheduler** screen to inspect the dispatcher job, recent
    ticks, failure count, and last error code.
 

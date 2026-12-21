@@ -35,6 +35,7 @@ KillSignal=SIGTERM
 KillMode=mixed
 TimeoutStopSec=30
 NoNewPrivileges=true
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

@@ -1,6 +1,8 @@
 asyncapi: 2.6.0
 x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
 x-remote-project-scope: "Use the same profile as HTTPS with direction and lease correlation intact."
+x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml
+x-remote-operational-scope: "Carries sendWorkspaceIntegrityCommand and company host bindings/probes over WSS with the same negotiated capability tokens and 16384-byte profile reply limit as HTTPS polling."
 info:
   title: MAIster execution-host WebSocket frames
   version: 1.0.0
@@ -150,6 +152,7 @@ components:
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
                 - sendRetainedWorkspaceCommand
+                - sendWorkspaceIntegrityCommand
                 - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
@@ -159,6 +162,9 @@ components:
                 - acknowledgeRuntimeEvents
                 - openRuntimeObjectContent
                 - applyProjectBinding
+                - applyCompanyBinding
+                - probeCompanyFacade
+                - checkCompanyRunner
             arguments:
               type: array
               maxItems: 8
@@ -251,6 +257,7 @@ components:
                 - sendWorkspaceMaterialization
                 - sendWorkspaceWorkload
                 - sendRetainedWorkspaceCommand
+                - sendWorkspaceIntegrityCommand
                 - sendWorkspaceGitCommand
                 - cancelWorkspaceWorkload
                 - reserveRuntimeObject
@@ -260,6 +267,9 @@ components:
                 - acknowledgeRuntimeEvents
                 - openRuntimeObjectContent
                 - applyProjectBinding
+                - applyCompanyBinding
+                - probeCompanyFacade
+                - checkCompanyRunner
             result:
               type: object
               additionalProperties: false

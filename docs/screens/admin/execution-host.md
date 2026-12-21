@@ -6,9 +6,12 @@
 - **Source:** `web/app/(app)/admin/execution-host/page.tsx`,
   `web/components/admin/execution-host-status.tsx`,
   `web/components/admin/execution-host-invitation.tsx`,
-  `web/components/admin/execution-host-active-slots.tsx`.
+  `web/components/admin/execution-host-active-slots.tsx`,
+  `web/components/admin/execution-host-company-grants.tsx`.
 - **Behavior:** [`../../system-analytics/execution-hosts.md`](../../system-analytics/execution-hosts.md),
-  [ADR-233](../../decisions.md#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs).
+  [`../../system-analytics/remote-operational-company.md`](../../system-analytics/remote-operational-company.md),
+  [ADR-233](../../decisions.md#adr-233-per-conversation-visibility-controls-for-project-scoped-scratch-runs),
+  [ADR-251](../../decisions/adr-251.md).
 
 ## Poison diagnostics navigation
 
@@ -207,3 +210,5 @@ returning `404 PRECONDITION { reason: "run_unavailable" }` to the global admin.
 The common installed command and installation links are specified in [ADR-243](../../decisions/adr-243.md).
 
 Personal host browser authorization is an instance opt-in. **Personal host registration** shows the current policy and allows an administrator to change it. A stale revision requires an explicit reload. Invitation issuance and cancellation remain available. See [Connect computer](../connect-computer.md).
+
+**Company execution host grants and placement preferences** *(Implemented — [ADR-251](../../decisions/adr-251.md))* appears when the active global administrator also holds `hosts:manage` for one or more companies (`listAdminCompanyHostGrants`). It excludes retired and credential-revoked hosts, lets multi-company administrators switch between managed companies, and lists active enrolled remote hosts with shared vs personal-owner-offer status. **Authorize for company** sends `PUT /api/admin/execution-hosts/{hostId}/company-grants/{companyId}` with `expectedRevision`; destructive **Revoke company grant** requires confirmation through the shared `ConfirmDialog` before sending `DELETE` with `If-Match`. Below the grants table, **Company placement preferences** configures the default company execution host and automatic placement (`PATCH /api/companies/{companyId}/execution-host-preferences` with `expectedRevision`). Unauthorized callers receive HTTP 403 on the page and zero company grant counts; outcomes emit shared toast feedback (`useOptionalFeedback`), render inline `role="status"`/`role="alert"` copy (`403 company_host_offer_required`, `409` stale revision), and restore keyboard focus to the triggering button after both success and error.

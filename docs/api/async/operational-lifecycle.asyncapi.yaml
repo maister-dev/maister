@@ -1,4 +1,6 @@
 asyncapi: 2.6.0
+x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml
+x-remote-operational-scope: "Extends content-free operational lifecycle pointers with remote diagnostic_archive cleanup disposition and pending preparation stage invalidations."
 info:
   title: Operational agent lifecycle facts
   version: 1.0.0

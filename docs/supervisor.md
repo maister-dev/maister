@@ -1887,6 +1887,15 @@ Supervisor boot requires Node >=24.15.0 <25. Runtime pressure and projection set
 
 Operational agents use the existing session/input/permission protocol and assignment fences. Multiple permission requests retain separate request IDs, choices and delivery receipts; checkpoint continuation does not grant unanswered requests. No operational-kind-specific supervisor wire field or automatic approval is introduced.
 
+### Remote operational integrity, worktrees, and company bindings (Implemented — ADR-251)
+
+When Web sends the opt-in capability header `X-Maister-Operational-Workspace: 1` (with `X-Maister-Capability-Profile: 2`), `GET /capabilities` returns `operationalWorkspace: { version: 1, diagnosticArchive, worktreeBranch, companyWorkspace }`. Exact wire schemas are defined in [supervisor OpenAPI](api/supervisor.openapi.yaml) and [remote operational integrity](system-analytics/remote-operational-integrity.md).
+
+- **Supervisor-owned integrity routes:** `POST /v1/workspaces/:handle/integrity/{capture,advance,verify}` execute `capture(0)`, `advance(1)`, and read-only quiescence-gated `verify` (`pre_create`, `pre_prompt`, `post_checkpoint`, `pre_resume`, `terminal`, `cleanup`) using Web's frozen per-command limits snapshot. Full private manifests live under `<stateDirReal>/operational-integrity/` (`0700`) and SQLite `v30` (`operational_integrity_snapshots`, `operational_integrity_commands`, `operational_worktree_branches`) outside agent mounts; private blobs are pruned only after Web commits and ACKs the canonical outbox event.
+- **Exclusive operational worktree branches (`workspace.prepare.branch.v1`):** `POST /v1/workspaces/prepare` with `branch: { ref: "refs/heads/maister-op/{runId}", exclusive: true }` creates `refs/heads/maister-op/{runId}` via `git worktree add -b` at the frozen base commit, refusing any preexisting branch; `DELETE /v1/workspaces/:handle` deletes the branch with an expected-old SHA check.
+- **Retained diagnostic preservation (`workspace.retained.diagnostic.v1`):** `POST /v1/workspaces/:handle/preserve` with `disposition: "diagnostic_archive"` seals bounded NDJSON diagnostic parts locally via `sealWorkspaceOutput` before `DELETE /v1/workspaces/:handle` removes the workspace; no remote Git push occurs.
+- **Company workload bindings (SQLite `v31`):** `/_workload/company-bindings`, `/_workload/company-facade/:companyId`, `/_workload/company-runner-checks`, and `workspace.prepare.company.v1` (`emptyDirectory` with `companyId` and zero repository access) serve authorized company specialists and coordinator Flows. Legacy isolation-pilot tables (`session_isolation_scopes`) remain fail-closed rejected by `assertSupportedHostStore`.
+
 ## Configured stand operation transport
 
 [Stand maintenance](system-analytics/stand-maintenance.md) extends the existing execution-host boundary with five routes; exact envelopes are in [supervisor OpenAPI](api/supervisor.openapi.yaml).

@@ -378,3 +378,78 @@ receipts, existing Run/intent identity or assignment Run links prohibit reuse;
 current source checks and the exact original intake/input proof remain mandatory.
 The queued-project partial index supports the existing job's bounded recovery and
 qualification passes. It adds no scheduler or attempt ledger.
+
+## Company execution-host grants and workspace ownership (Implemented — ADR-251, OC / 0543)
+
+Additive main-lineage migration `OC` (`0543_company_execution_host_grants`) enables explicit default-deny company host authorization and reuses `workspaces` and `workspace_input_captures` for repository-free company `emptyDirectory` runs without fabricating projects or touching `execution_host_run_token_grants.project_id NOT NULL`.
+
+This entity-relationship diagram shows the company host offer, grant, readiness, token-grant, and nullable `workspaces` ownership relationships added by migration `OC`.
+
+```mermaid
+erDiagram
+    EXECUTION_HOST_ENROLLMENTS ||--o{ EXECUTION_HOST_COMPANY_OFFERS : personal_offers
+    COMPANIES ||--o{ EXECUTION_HOST_COMPANY_OFFERS : offered_to
+    EXECUTION_HOST_ENROLLMENTS ||--o{ EXECUTION_HOST_COMPANY_GRANTS : grants
+    COMPANIES ||--o{ EXECUTION_HOST_COMPANY_GRANTS : authorizes
+    EXECUTION_HOST_COMPANY_OFFERS o|--o{ EXECUTION_HOST_COMPANY_GRANTS : backs_personal
+    EXECUTION_HOST_COMPANY_GRANTS ||--o{ EXECUTION_HOST_COMPANY_READINESS : checks_runner
+    EXECUTION_HOST_COMPANY_GRANTS ||--o{ EXECUTION_HOST_COMPANY_RUN_TOKEN_GRANTS : stamps_token
+    COMPANIES ||--o{ WORKSPACES : owns_host_empty_dir
+    WORKSPACES ||--o{ WORKSPACE_INPUT_CAPTURES : seals_inputs
+    COMPANIES {
+        text id PK
+        text default_execution_host_id FK "execution_hosts SET NULL"
+        integer execution_host_preference_revision "DEFAULT 1 CHECK >= 1"
+        boolean execution_host_auto_placement "DEFAULT false"
+    }
+    EXECUTION_HOST_COMPANY_OFFERS {
+        text host_id PK,FK "execution_host_enrollments"
+        text company_id PK,FK "companies RESTRICT"
+        bigint revision PK
+        text offered_by_user_id FK "users"
+        timestamptz offered_at
+        timestamptz withdrawn_at "partial UNIQUE where NULL"
+    }
+    EXECUTION_HOST_COMPANY_GRANTS {
+        text host_id PK,FK "execution_host_enrollments"
+        text company_id PK,FK "companies RESTRICT"
+        bigint revision PK
+        bigint offer_revision "nullable composite FK to offers"
+        text approved_by_user_id FK "users"
+        text binding_digest "64 hex"
+        timestamptz applied_at "nullable"
+        timestamptz revoked_at "partial UNIQUE where NULL"
+    }
+    EXECUTION_HOST_COMPANY_READINESS {
+        text host_id PK,FK "company grant CASCADE"
+        text company_id PK,FK
+        bigint grant_revision PK,FK
+        text runner_id PK
+        boolean ready
+        text reason "nullable"
+        timestamptz observed_at
+    }
+    EXECUTION_HOST_COMPANY_RUN_TOKEN_GRANTS {
+        text token_id PK
+        text run_id FK "runs"
+        text host_id FK "company grant"
+        text company_id FK "NOT NULL"
+        bigint grant_revision FK
+        timestamptz created_at
+    }
+    WORKSPACES {
+        text id PK
+        text project_id FK "nullable; XOR company_id"
+        text company_id FK "nullable; host_owned only"
+        text ownership_kind "legacy_path or host_owned"
+        text branch "NULL iff company host_owned"
+        text base_commit "NULL on company host_owned"
+    }
+```
+
+### Canonical SQL constraints (`OC` / `0543`)
+
+- **`workspaces_scope_owner_check`:** Enforces `(ownership_kind = 'legacy_path' AND project_id IS NOT NULL AND company_id IS NULL AND branch IS NOT NULL) OR (ownership_kind = 'host_owned' AND project_id IS NOT NULL AND company_id IS NULL AND branch IS NOT NULL) OR (ownership_kind = 'host_owned' AND company_id IS NOT NULL AND project_id IS NULL AND branch IS NULL AND base_commit IS NULL)`. Violations fail with SQLSTATE `23514`.
+- **Company guard updates:** `guard_addressed_stop_owner` admits company `host_owned` runs; `check_company_cancellation_command` blocks `workspace.prepare`, `workspace.materialize`, `workspace.run`, and `workspace.integrity.{capture,advance}`; `guard_company_replacement_retry` fences unsettled `workspace.*` commands; `company_flow_retry_has_dispatch_witness` excludes pre-prompt `workspace.*` commands; `guard_execution_host_company_run_token_grant` enforces active assignment and applied `install` grant; `attention_workspaces_*` wakes via `project_or_company`.
+
+See [remote operational company](../system-analytics/remote-operational-company.md) and [ADR-251](../decisions/adr-251.md).

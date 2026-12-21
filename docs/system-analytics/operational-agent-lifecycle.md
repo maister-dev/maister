@@ -205,6 +205,7 @@ policy is unchanged. Acknowledgement is not general unseen activity.
 ## Linked artifacts
 
 - [Definitions](operational-agents.md), [results](operational-agent-results.md), [traceability](operational-agents-traceability.md), [persistence](../db/operational-agents-domain.md).
+- Remote operational integrity and disposal (Implemented, [ADR-251](../decisions/adr-251.md)): [remote integrity](remote-operational-integrity.md), [remote execution](remote-operational-execution.md), [remote traceability](remote-operational-agents-traceability.md).
 - [Workspaces](workspaces.md), [reconciliation/GC](reconciliation-gc.md), [attention](attention.md), [execution runtime objects](execution-runtime-objects.md).
 - Source seams: `web/lib/agents/`, `web/lib/gc/`, `web/lib/queries/`, `web/lib/execution-host/`.
 
