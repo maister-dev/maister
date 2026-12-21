@@ -38,6 +38,7 @@ import { assertSessionIsolationEffect } from "./session-isolation-authority";
 import {
   executeQualifiedProtectedCreate,
   readOfflineIntent,
+  type PendingProtectedCreate,
   type QualifiedProtectedCreateLaunch,
 } from "./protected-create-admission";
 import {
@@ -905,6 +906,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   // route below exists, so no reclamation can precede it. Boot no longer prunes
   // receipts at all — the only reclamation is that explicit handshake.
   const receipts = new CommandReceipts(hostState, logger);
+  const pendingProtectedCreates = new Map<string, PendingProtectedCreate>();
   // Disconnecting a caller cannot cancel a durable host command.
   const hostLifetime = new AbortController();
   app.addHook("preClose", async () => hostLifetime.abort());
@@ -4052,6 +4054,14 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         killGraceMs,
         signal: hostLifetime.signal,
         logger,
+        trackPending(pending) {
+          pendingProtectedCreates.set(pending.hostSessionId, pending);
+
+          return () => {
+            if (pendingProtectedCreates.get(pending.hostSessionId) === pending)
+              pendingProtectedCreates.delete(pending.hostSessionId);
+          };
+        },
         qualification: {
           intent,
           readCurrentCapability() {
@@ -4186,9 +4196,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   });
 
   app.delete<SessionIdParams>("/sessions/:id", async (req, reply) => {
-    const entry = registry.get(req.params.id);
+    const target =
+      registry.get(req.params.id) ?? pendingProtectedCreates.get(req.params.id);
 
-    if (!entry) {
+    if (!target) {
       reply
         .status(404)
         .send({ code: "PRECONDITION", message: "unknown session" });
@@ -4202,6 +4213,51 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       EmptyPayloadSchema,
       { route: "DELETE /sessions/:id" },
     );
+
+    // The gate owns the accepted create before ACP can enter the registry.
+    // Stop this exact command without reconciling it as a missing process.
+    if (!("record" in target)) {
+      const { envelope } = parsed;
+      const { fence } = envelope;
+
+      if (
+        fence.hostKey !== target.fence.hostKey || fence.runId !== target.fence.runId ||
+        fence.assignmentId !== target.fence.assignmentId || fence.assignmentEpoch !== target.fence.assignmentEpoch
+      )
+        throw new SupervisorError(
+          "FENCED",
+          "Stop does not own the protected create assignment",
+          { details: { reason: "assignment_fenced" } },
+        );
+      applyFence({
+        state: hostState,
+        fence,
+        expectedRunId: target.fence.runId,
+        logger: fenceLog,
+      });
+      const outcome = await receipts.execute({
+        envelope,
+        hostSessionId: target.hostSessionId,
+        admission: { kind: "teardown", walletId: target.commandId },
+        async run() {
+          if (!(await target.stop()))
+            throw new SupervisorError(
+              "EXECUTOR_UNAVAILABLE",
+              "Stop could not confirm the protected create retired",
+              { details: { reason: "session_delete_exit_unconfirmed", stage: "process_exit" } },
+            );
+
+          return { status: 204, body: {} };
+        },
+      });
+
+      if (outcome.replayed) reply.header(REPLAYED_HEADER, "true");
+      if (outcome.status === 204) reply.status(204).send();
+      else reply.status(outcome.status).send(outcome.body);
+
+      return;
+    }
+    const entry = target;
 
     await runCommand({
       reply,

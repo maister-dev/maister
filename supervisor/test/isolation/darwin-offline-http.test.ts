@@ -47,6 +47,7 @@ for (const scenario of [
   "apply and replay",
   "before native start",
   "after handshake",
+  "Stop before gate authorization",
 ] as const)
   test(
     `ordinary protected HTTP create retains native ownership through ${scenario}`,
@@ -58,6 +59,12 @@ for (const scenario of [
       const homeRoot = join(root, "homes");
       const state = openHostState({ stateDir: join(root, "db") });
       let host: BootedHost | undefined;
+      let gateReachedAuthorization = false;
+      let releaseGate: () => void = () => {};
+      const gateBarrier = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      let creating: ReturnType<typeof postJson> | undefined;
 
       try {
         await mkdir(homeRoot, { mode: 0o700 });
@@ -95,6 +102,7 @@ for (const scenario of [
               host?.registry.list().some((record) => record.acpSessionId)
             )
               return null;
+
             return capability;
           },
           offlineIsolation: {
@@ -109,6 +117,19 @@ for (const scenario of [
             },
             async start(input: Parameters<typeof fixture.start>[0]) {
               launches++;
+
+              if (scenario === "Stop before gate authorization")
+                return fixture.start({
+                  ...input,
+                  owner: {
+                    ...input.owner,
+                    async assertCurrent() {
+                      gateReachedAuthorization = true;
+                      await gateBarrier;
+                      await input.owner.assertCurrent();
+                    },
+                  },
+                });
 
               return fixture.start(input);
             },
@@ -196,6 +217,7 @@ for (const scenario of [
           },
           commandId,
         );
+
         if (scenario === "apply and replay") {
           const mismatch = await postJson(host.url + "/sessions", {
             ...create,
@@ -204,11 +226,111 @@ for (const scenario of [
               runner: { ...runner, model: "unapproved" },
             },
           });
+
           assert.equal(mismatch.status, 409, JSON.stringify(mismatch.body));
           assert.equal(state.getReceipt(commandId), null);
           assert.equal(launches, 0);
         }
-        const created = await postJson(host.url + "/sessions", create);
+        creating = postJson(host.url + "/sessions", create);
+        if (scenario === "Stop before gate authorization") {
+          await waitFor(() => gateReachedAuthorization, 10_000);
+          const scope = state.isolation.getCommand(commandId);
+          const obligation = state.sessionProcessesForRun(fence.runId)[0];
+
+          assert.ok(scope);
+          assert.equal(scope.phase, "registered");
+          assert.equal(state.getReceipt(commandId)?.phase, "accepted");
+          assert.ok(obligation?.hostSessionId);
+          assert.ok(obligation.processGroup);
+          assert.equal(host.registry.get(obligation.hostSessionId), undefined);
+          assert.equal(
+            state.releaseWorkspace(handle, new Date().toISOString()),
+            false,
+          );
+          const inventory = await fetch(
+            `${host.url}/sessions?runId=${fence.runId}`,
+          );
+          const held = (await inventory.json()) as {
+            details?: { sessionId?: string };
+          };
+
+          assert.equal(inventory.status, 503);
+          assert.equal(held.details?.sessionId, obligation.hostSessionId);
+          const sessionUrl = `${host.url}/sessions/${obligation.hostSessionId}`;
+          const foreignStop = envelope("session.delete", {
+            ...fence,
+            assignmentId: randomUUID(),
+            assignmentEpoch: 2,
+          });
+          const fenced = await postJson(sessionUrl, foreignStop, "DELETE");
+
+          assert.equal(fenced.status, 409, JSON.stringify(fenced.body));
+          assert.equal(fenced.body.code, "FENCED");
+          assert.equal(state.getFence(fence.runId)?.epoch, 1);
+          assert.equal(state.getReceipt(foreignStop.command.id), null);
+          assert.equal(
+            state.isolation.getCommand(commandId)?.phase,
+            "registered",
+          );
+          const prompt = envelope("session.prompt", fence, {
+            stepId: "fixture",
+            prompt: "Edit the assigned offline fixture",
+            isolationBinding: {
+              version: 1,
+              createCommandId: commandId,
+              executionId: scope.execution_id,
+              policyDigest: intent.policyDigest,
+            },
+          });
+
+          const denied = await postJson(`${sessionUrl}/prompts`, prompt);
+
+          assert.equal(denied.status, 404, JSON.stringify(denied.body));
+          const stop = envelope("session.delete", fence);
+          const stopped = await postJson(sessionUrl, stop, "DELETE");
+
+          assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
+          releaseGate();
+          const cancelled = await creating;
+
+          assert.notEqual(
+            cancelled.status,
+            201,
+            JSON.stringify(cancelled.body),
+          );
+          assert.equal(state.getReceipt(stop.command.id)?.phase, "completed");
+          assert.equal(state.getReceipt(commandId)?.phase, "rejected");
+          assert.equal(state.getReceipt(prompt.command.id), null);
+          assert.equal(state.isolation.getCommand(commandId)?.phase, "retired");
+          assert.equal(
+            state.isolation.getCommand(commandId)?.retirement_kind,
+            "scope_empty",
+          );
+          assert.equal(
+            state.isolation.getCommand(commandId)?.applied_digest,
+            null,
+          );
+          assert.equal(
+            state.sessionProcessesForRun(fence.runId)[0]?.phase,
+            "released",
+          );
+          assert.throws(() => process.kill(obligation.processGroup!, 0), {
+            code: "ESRCH",
+          });
+          assert.equal(
+            state
+              .runtimeEventsAfter(state.getRuntimeEventStreamId(), null)
+              .some(({ envelope }) => envelope.eventType === "session.created"),
+            false,
+          );
+          assert.equal(
+            await readFile(join(worktree.checkout, offlineEditPath), "utf8"),
+            "original\n",
+          );
+
+          return;
+        }
+        const created = await creating;
 
         if (scenario !== "apply and replay") {
           assert.notEqual(created.status, 201);
@@ -229,6 +351,7 @@ for (const scenario of [
             await readFile(join(worktree.checkout, offlineEditPath), "utf8"),
             "original\n",
           );
+
           return;
         }
 
@@ -312,6 +435,8 @@ for (const scenario of [
         );
       } finally {
         try {
+          releaseGate();
+          if (creating) await Promise.allSettled([creating]);
           await host?.stop();
         } finally {
           state.close();

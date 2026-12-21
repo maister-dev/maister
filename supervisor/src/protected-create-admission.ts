@@ -7,7 +7,7 @@ import type { HostState } from "./host-state";
 import type { IsolationReservation } from "./isolation-store";
 import type { PreparedProtectedSessionCreated } from "./protected-session-created";
 import type { RegistryEntry, SessionRegistry } from "./registry";
-import type { CommandEnvelope } from "./types";
+import type { CommandEnvelope, CommandFence } from "./types";
 import type { Logger } from "pino";
 import type {
   IsolationApplied,
@@ -55,6 +55,13 @@ export type QualifiedProtectedCreateLaunch = Readonly<{
   assertCurrent: () => void;
 }>;
 
+export type PendingProtectedCreate = Readonly<{
+  hostSessionId: string;
+  commandId: string;
+  fence: Readonly<CommandFence>;
+  stop: () => Promise<boolean>;
+}>;
+
 export type QualifiedProtectedCreateInput = Readonly<{
   state: HostState;
   receipts: CommandReceipts;
@@ -67,6 +74,7 @@ export type QualifiedProtectedCreateInput = Readonly<{
   signal: AbortSignal;
   killGraceMs: number;
   logger?: Logger;
+  trackPending?: (pending: PendingProtectedCreate) => () => void;
   launch: (
     admission: QualifiedProtectedCreateLaunch,
   ) => Promise<IsolationApplied>;
@@ -112,10 +120,11 @@ export async function executeQualifiedProtectedCreate(
     receipts,
     registry,
     qualification,
-    signal,
     killGraceMs,
     launch,
   } = input;
+  const stopController = new AbortController();
+  const signal = AbortSignal.any([input.signal, stopController.signal]);
   const envelope = structuredClone(input.envelope);
   const now = input.now ?? (() => new Date());
   const logger = input.logger ?? defaultLog;
@@ -124,6 +133,11 @@ export async function executeQualifiedProtectedCreate(
   let native: QualifiedProtectedCreateLaunch | undefined;
   let prepared: PreparedProtectedSessionCreated | undefined;
   let acceptedHere = false;
+  let finish: () => void = () => {};
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let untrack: (() => void) | undefined;
   let termination:
     | Readonly<{
         entry: RegistryEntry;
@@ -293,6 +307,55 @@ export async function executeQualifiedProtectedCreate(
         reason: "scope_unverified",
         nextRetryAt: now().toISOString(),
       });
+  }
+
+  function trackPending(
+    current: QualifiedProtectedCreateLaunch,
+  ): (() => void) | undefined {
+    return input.trackPending?.({
+      hostSessionId: current.hostSessionId,
+      commandId: command.id,
+      fence: Object.freeze({ ...fence }),
+      async stop() {
+        const receipt = state.getReceipt(command.id);
+        const scope = state.isolation.getCommand(command.id);
+        const currentFence = state.getFence(fence.runId);
+
+        if (
+          currentFence?.assignmentId !== fence.assignmentId ||
+          currentFence.epoch !== fence.assignmentEpoch
+        )
+          throw new SupervisorError(
+            "FENCED",
+            "The protected create no longer owns this assignment",
+            { details: { reason: "assignment_fenced" } },
+          );
+        if (
+          receipt?.phase !== "accepted" ||
+          receipt.requestDigest !== current.reservation.requestDigest ||
+          scope?.execution_id !== current.reservation.executionId
+        )
+          return false;
+        stopController.abort(new SupervisorError(
+          "PRECONDITION",
+          "Stop cancelled the protected create",
+          { details: { reason: "isolation_unavailable" } },
+        ));
+        const reachedTerminal = await new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), killGraceMs);
+          void finished.then(() => {
+            clearTimeout(timer);
+            resolve(true);
+          });
+        });
+
+        return (
+          reachedTerminal &&
+          state.isolation.get(current.reservation.executionId)?.phase === "retired" &&
+          state.getReceipt(command.id)?.phase === "rejected"
+        );
+      },
+    });
   }
 
   function nativeEntry(
@@ -473,7 +536,7 @@ export async function executeQualifiedProtectedCreate(
     persistProtectedSessionCreated(state, transition, prepared);
   }
 
-  return receipts.execute({
+  const execution = receipts.execute({
     envelope,
     admission,
     beforeAdmission,
@@ -505,6 +568,7 @@ export async function executeQualifiedProtectedCreate(
           throw new UnstartedSessionProcessError(error);
         }
         current.signal.addEventListener("abort", onAbort, { once: true });
+        untrack = trackPending(current);
         const applied = await launch(current);
 
         current.assertCurrent();
@@ -529,4 +593,10 @@ export async function executeQualifiedProtectedCreate(
       }
     },
   });
+  try {
+    return await execution;
+  } finally {
+    finish();
+    untrack?.();
+  }
 }
