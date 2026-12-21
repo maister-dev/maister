@@ -15,6 +15,7 @@ import {
 import type { Db } from "@/lib/execution-host/db";
 import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
 import type { Run } from "@/lib/db/schema";
+import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
 import type { TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
 import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
@@ -25,6 +26,7 @@ import { and, eq, isNotNull } from "drizzle-orm";
 import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import { loadTaskQualificationInput } from "./qualification";
 import { taskIsolationRevisionFence } from "./launch-isolation";
+import { taskIsolationMetadataToken } from "./launch-isolation-capture";
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
 import { assertStoredTaskLaunchServerSource } from "./launch-server-source";
 
@@ -69,8 +71,11 @@ import {
 } from "@/lib/scratch-runs/project-git-visibility";
 import { resolveBaseCommit, assertBaseCommitReachable } from "@/lib/worktree";
 import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
+import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { splitQualifiedAgentId } from "@/lib/agents/effective";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
+import { offlineAgentIsolationDecision, resolveOfflineAgentAuthority } from "@/lib/execution-isolation/agent-authority";
+import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 
 export function taskAgentPackageChanged(cause: unknown): MaisterError {
@@ -125,6 +130,12 @@ export type ResolvedAgentLaunchSettings = Omit<
   "baseCommit"
 > &
   Readonly<{ agentSnapshot: TaskAgentLaunchSnapshot }>;
+
+export function taskAgentIsolationCapture(settings: ResolvedAgentLaunchSettings): StoredIsolationCapture | null {
+  const decision = settings.sessions[0]?.isolationDecision;
+
+  return decision ? { slots: [decision], workspace: null } : null;
+}
 
 /** Only reference identities and digests are retained; MCP credentials never enter an intent. */
 export async function agentTaskLaunchCapabilityDigest(
@@ -410,9 +421,9 @@ export async function resolvePreparedAgentTaskLaunchSettings(
   return {
     ...prepared,
     taskSettingsDigest: retryDigest(taskLaunchSelectedConfiguration(task)),
-    resolutionToken: agentResolutionToken(
-      metadataDigest,
-      prepared.agentSnapshot,
+    resolutionToken: taskIsolationMetadataToken(
+      agentResolutionToken(metadataDigest, prepared.agentSnapshot),
+      taskAgentIsolationCapture(prepared),
     ),
   };
 }
@@ -451,6 +462,7 @@ export async function resolveAgentTaskLaunchSettings(
     project,
     selection,
     { source: "manual" },
+    "board",
   );
 }
 
@@ -478,6 +490,7 @@ export async function resolveServerAgentTaskLaunchSettings(
     project,
     selection,
     storedTaskAgentLaunchTrigger(source),
+    "server",
   );
 
   if (
@@ -663,6 +676,7 @@ export async function resolveInteractiveTaskAgentHandoffSettings(
       eventId: source.triggerEventId,
       payload: source.triggerPayload,
     },
+    "handoff",
   );
 }
 
@@ -672,6 +686,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
   trigger: LaunchAgentRunInput["trigger"],
+  source: "board" | "server" | "handoff",
 ): Promise<ResolvedAgentLaunchSettings> {
   if (
     Object.values(selection.packageVersions ?? {}).some(
@@ -814,6 +829,36 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
       branchPrefix: project.branchPrefix,
     },
   };
+  const authorization =
+    source === "board" && !selection.relaunchOfRunId
+      ? resolveOfflineAgentAuthority({
+          projectId: project.id,
+          agentId: selection.agentId,
+          effective: runtime.effective,
+          runner: runtime.resolution.runnerSnapshot,
+          workspace,
+          packageContentDigest: agentSnapshot.packageContentDigest,
+          attachmentDigest: agentSnapshot.attachmentDigest,
+          configurationDigest: agentSnapshot.configurationDigest,
+        })
+      : null;
+  const currentIsolationSettings = authorization
+    ? await readRunnerIsolationSettings({
+        projectId: project.id,
+        runnerIds: [identity.id],
+      }, db)
+    : null;
+  const isolationDecision =
+    currentIsolationSettings?.admissionState === "active" &&
+    !await projectNeedsDependencySetup(db, project.id)
+      ? offlineAgentIsolationDecision(currentIsolationSettings, {
+          slotKey: "default",
+          runner: identity,
+          workspace,
+          authorization,
+          executionPolicy,
+        })
+      : null;
   const settings = {
     version: 2 as const,
     kind: "agent" as const,
@@ -832,8 +877,10 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
         runnerResolutionTier: runtime.resolution.runnerResolutionTier,
         runnerSnapshot: identity,
         runnerConfigDigest: retryDigest(runtime.resolution.runnerSnapshot),
+        ...(isolationDecision ? { isolationDecision } : {}),
       },
     ],
+    ...(isolationDecision ? { isolationWorkspaceDecision: null } : {}),
     baseBranch,
     targetBranch,
     deliveryPolicy,
@@ -865,7 +912,10 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
 
   return {
     ...settings,
-    resolutionToken: agentResolutionToken(metadataDigest, agentSnapshot),
+    resolutionToken: taskIsolationMetadataToken(
+      agentResolutionToken(metadataDigest, agentSnapshot),
+      isolationDecision ? { slots: [isolationDecision], workspace: null } : null,
+    ),
   };
 }
 

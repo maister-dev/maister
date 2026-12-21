@@ -15,6 +15,8 @@ import { isMaisterError } from "@/lib/errors";
 import { restoreScheduledTaskLaunchSource, scheduledTaskLaunchWitnessSchema } from "@/lib/scheduled-launches/launch-authority";
 import { assertTaskLaunchUserAuthority } from "./launch-authority";
 import { promoteStoredTaskLaunch, schedulerTaskLaunchAuthority } from "./launch-intent";
+import { taskIsolationWitness, taskIsolationWitnessSchema } from "./launch-isolation-capture";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { lockTaskLaunchReservation } from "./launch-locks";
 import { taskLaunchPolicyNeutralPreview } from "./launch-resolution";
 import { interactiveTaskLaunchV2BodySchema, storedTaskLaunchTokenOriginSchema, taskLaunchPlacementSchema } from "./launch-schema";
@@ -54,6 +56,7 @@ const pendingSourceSchema = z.strictObject({
   sourceRevision: z.string().regex(/^\d+$/u),
   preferenceRevision: z.number().int().nonnegative(),
   metadataToken: z.string().regex(/^[a-f0-9]{64}$/u),
+  isolation: taskIsolationWitnessSchema.optional(),
   replacement: z.strictObject({ requestId: z.string().min(1), expectedStateVersion: z.number().int().positive() }).optional(),
   tokenOrigin: storedTaskLaunchTokenOriginSchema.optional(),
   scheduledSource: scheduledTaskLaunchWitnessSchema.optional(),
@@ -194,7 +197,10 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       return;
     }
     const preview = await taskLaunchPolicyNeutralPreview(db, row.taskId, request);
-    if (input.metadataToken !== preview.metadataToken) {
+    const currentWitness = preview.isolationCapture ? taskIsolationWitness(preview.isolationCapture) : null;
+    if (input.metadataToken !== preview.metadataToken ||
+        row.isolationCaptureVersion !== (input.isolation?.version ?? null) ||
+        workspaceEvidenceDigest(input.isolation ?? null) !== workspaceEvidenceDigest(currentWitness)) {
       await finishPendingSource(db, row, "launch_settings_changed");
       return;
     }
@@ -208,7 +214,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
         const accepted = await promoteStoredTaskLaunch(db, request, {
           requestId: row.id, stateVersion: row.stateVersion, payloadDigest: row.payloadDigest,
           sourceRevision: input.sourceRevision, metadataToken: input.metadataToken, sourceHost,
-          placement: policy,
+          placement: policy, isolation: input.isolation,
         }, scheduledSource ?? restoredServerSource);
         if (accepted) runEventWakeBus.wakeProjection();
         return;

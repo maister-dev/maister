@@ -212,6 +212,7 @@ export async function taskLaunchOptionsSnapshot(
         slotKey: slot.sessionName,
         runner: slot.runnerSnapshot,
         workspace: settings.workspace,
+        decision: slot.isolationDecision,
       })),
       placement: placement ? { kind: "pinned", executionHostId: placement.selection.effectiveExecutionHostId } : null,
     }),

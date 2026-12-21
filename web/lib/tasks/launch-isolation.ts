@@ -25,9 +25,9 @@ import {
 } from "@/lib/acp-runners/isolation-settings";
 import { projectRunnerIsolation } from "@/lib/acp-runners/isolation-policy";
 import { executionHosts, platformAcpRunners } from "@/lib/db/schema";
-import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import { readQualifiedIsolationCapability } from "@/lib/execution-host/capability-evidence";
 import { evaluateOperationDemand } from "@/lib/execution-host/operation-demand";
-import { flowCompanionRefusal, type ProtectedCompanionInventory } from "@/lib/execution-isolation/preflight";
+import { flowCompanionRefusal, requireProtectedRunnerReadiness, type ProtectedCompanionInventory } from "@/lib/execution-isolation/preflight";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { compileManifest } from "@/lib/flows/graph/compile";
 
@@ -75,12 +75,12 @@ function isolationRevisionFence(settings: LoadedRunnerIsolationSettings) {
 export async function lockTaskLaunchIsolationSettings(
   db: Db,
   projectId: string,
-): Promise<void> {
+): Promise<LoadedRunnerIsolationSettings> {
   const runners = await db
     .select({ id: platformAcpRunners.id })
     .from(platformAcpRunners);
 
-  await loadRunnerIsolationSettings(
+  return loadRunnerIsolationSettings(
     { projectId, runnerIds: runners.map(({ id }) => id) },
     db,
   );
@@ -108,6 +108,7 @@ export type TaskIsolationPreviewSlot = Readonly<{
   slotKey: string;
   runner: Readonly<{ id: string; capabilityAgent: string }> | null;
   workspace: IsolationWorkspace;
+  decision?: StoredIsolationDecision;
   flowWorkspaceAccess?: FlowWorkspaceAccess;
   unqualifiedCompanion?: keyof ProtectedCompanionInventory;
   authorization?: Readonly<{
@@ -213,9 +214,19 @@ export async function previewTaskIsolation(
   );
   const protectedDecisions: StoredIsolationDecision[] = [];
   const results = slots.map((slot): PreviewSlot => {
-    const runnerPolicy = slot.runner
-      ? settings.runners.get(slot.runner.id)?.policy
-      : null;
+    const runnerSettings = slot.runner ? settings.runners.get(slot.runner.id) : null;
+    const runnerPolicy = runnerSettings?.policy;
+    const captured = slot.decision;
+    if (captured && (
+      settings.admissionState !== "active" ||
+      captured.sourceRevisions.platform !== settings.platform.revision ||
+      captured.sourceRevisions.project?.id !== settings.project?.id ||
+      captured.sourceRevisions.project?.revision !== settings.project?.revision ||
+      captured.sourceRevisions.runner?.id !== runnerSettings?.id ||
+      captured.sourceRevisions.runner?.revision !== runnerSettings?.revision
+    )) throw new MaisterError("CONFLICT", "Launch settings have changed", {
+      details: { reason: "launch_settings_changed" },
+    });
     const workload = slot.authorization?.workload;
     const requiredBy =
       workload?.demand.required || workload?.restriction?.required
@@ -228,7 +239,18 @@ export async function previewTaskIsolation(
               ? "platform"
               : null;
 
-    if (requiredBy === null) {
+    const hasSlotDecision =
+      captured !== undefined &&
+      captured.slot === slot.slotKey &&
+      captured.runnerId === slot.runner?.id;
+    const legacyEligible =
+      requiredBy === null &&
+      (settings.admissionState === "prepare" ||
+        (settings.admissionState === "active" &&
+          hasSlotDecision &&
+          captured.required === false));
+
+    if (legacyEligible) {
       return {
         slotKey: slot.slotKey,
         class: "legacy",
@@ -238,9 +260,9 @@ export async function previewTaskIsolation(
         action: null,
       };
     }
-    const unavailable = {
+    const unavailable: PreviewSlot = {
       slotKey: slot.slotKey,
-      class: "isolated",
+      class: requiredBy === null ? "legacy" : "isolated",
       eligible: false,
       limitingLayer: requiredBy,
       reason: "launch_isolation_unavailable",
@@ -250,10 +272,15 @@ export async function previewTaskIsolation(
     if (
       settings.admissionState !== "active" ||
       !slot.runner ||
-      !slot.authorization ||
       slot.unqualifiedCompanion !== undefined
     )
       return unavailable;
+    if (hasSlotDecision && captured.required) {
+      protectedDecisions.push(captured);
+
+      return { ...unavailable, limitingLayer: "host", action: "choose_host" };
+    }
+    if (!slot.authorization) return unavailable;
     const { authority, workload: authorizedWorkload } = slot.authorization;
     const workspaceCeilings = [
       authorizedWorkload.flowWorkspaceAccess,
@@ -382,12 +409,12 @@ async function hasQualifiedIsolationHost(
       .from(executionHosts)
       .where(eq(executionHosts.id, hostId));
 
-    if (!host || host.retiredAt) continue;
-    const lease =
-      host.kind === "outbound"
-        ? await readActiveDeliveryLease(db, host.id)
-        : null;
-    const result = await evaluateOperationDemand(db, host, lease ?? null, {
+    if (
+      !host ||
+      host.kind !== "local_direct" ||
+      readQualifiedIsolationCapability(host, null)?.capability.driver !== "darwin_seatbelt"
+    ) continue;
+    const result = await evaluateOperationDemand(db, host, null, {
       projectId,
       runnerIds,
       flowRevisionId,
@@ -397,7 +424,17 @@ async function hasQualifiedIsolationHost(
       isolation: { slots, workspace: null },
     });
 
-    if (!result.reason) return true;
+    if (result.reason) continue;
+    try {
+      await requireProtectedRunnerReadiness(db, host, {
+        runnerIds,
+        isolation: { slots, workspace: null },
+      });
+
+      return true;
+    } catch (error) {
+      if (!isMaisterError(error) || error.details?.reason !== "isolation_unavailable") throw error;
+    }
   }
 
   return false;

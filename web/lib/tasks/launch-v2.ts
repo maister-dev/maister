@@ -34,10 +34,11 @@ import {
 } from "./launch-token";
 import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchReservation } from "./launch-locks";
 import { lockTaskLaunchIsolationSettings, previewTaskIsolation } from "./launch-isolation";
+import { lockedTaskIsolationWitness } from "./launch-isolation-capture";
 import {
   launchRefusal,
   taskLaunchPolicyNeutralPreview,
-  taskLaunchSettingsMetadataToken,
+  taskLaunchPolicyRawMetadataToken,
 } from "./launch-resolution";
 import { interactiveTaskLaunchV2BodySchema, taskLaunchPlacementSchema } from "./launch-schema";
 import {
@@ -184,7 +185,7 @@ async function prepareTaskLaunchV2Preview(
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
 ) {
-  const { project, metadataToken, rawMetadata, task, isolationSlots, isolationFlowRevisionId } = await taskLaunchPolicyNeutralPreview(db, taskId, input);
+  const { project, metadataToken, rawMetadata, task, isolationSlots, isolationFlowRevisionId, isolationCapture } = await taskLaunchPolicyNeutralPreview(db, taskId, input);
   const policy = await resolvePolicy(db, project, input);
   await assertPinnedPolicyScope(db, project, policy);
   return {
@@ -197,6 +198,7 @@ async function prepareTaskLaunchV2Preview(
     projectId: project.id,
     isolationSlots,
     isolationFlowRevisionId,
+    isolationCapture,
   };
 }
 
@@ -205,14 +207,14 @@ export async function taskLaunchV2Preview(
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
 ) {
-  const { metadataToken: _metadataToken, rawMetadata, projectId, isolationSlots, isolationFlowRevisionId, ...snapshot } =
+  const { metadataToken: _metadataToken, rawMetadata, projectId, isolationSlots, isolationFlowRevisionId, isolationCapture: _capture, ...snapshot } =
     await prepareTaskLaunchV2Preview(db, taskId, input);
   const isolation = await previewTaskIsolation(db, {
     projectId, slots: isolationSlots, placement: snapshot.placement,
     flowRevisionId: isolationFlowRevisionId, agentId: input.agentId,
   });
   if (isolation.slots.some(({ class: isolationClass }) => isolationClass === "isolated") &&
-      await taskLaunchSettingsMetadataToken(db, taskId, input) !== rawMetadata)
+      await taskLaunchPolicyRawMetadataToken(db, taskId, input) !== rawMetadata)
     throw launchRefusal("launch_settings_changed");
 
   return { ...snapshot, isolation };
@@ -643,15 +645,18 @@ async function acceptVersionedTaskLaunch(
   const prepared = await prepareTaskLaunchV2Preview(db, request.taskId, request);
   if (prepared.settingsToken !== request.expectedSettingsToken)
     throw launchRefusal("launch_settings_changed");
-  const isolation = await previewTaskIsolation(db, {
-    projectId: scope.projectId,
-    slots: prepared.isolationSlots,
-    placement: prepared.placement,
-    flowRevisionId: prepared.isolationFlowRevisionId,
-    agentId: request.agentId,
-  });
-  const isolationRefusal = isolation.slots.find(({ eligible }) => !eligible);
-  if (isolationRefusal?.reason) throw launchRefusal(isolationRefusal.reason, "PRECONDITION");
+  const assertIsolationEligibility = async (reader: Db): Promise<void> => {
+    const isolation = await previewTaskIsolation(reader, {
+      projectId: scope.projectId,
+      slots: prepared.isolationSlots,
+      placement: prepared.placement,
+      flowRevisionId: prepared.isolationFlowRevisionId,
+      agentId: request.agentId,
+    });
+    const refusal = isolation.slots.find(({ eligible }) => !eligible);
+    if (refusal) throw launchRefusal(refusal.reason ?? "launch_isolation_unavailable", "PRECONDITION");
+  };
+  await assertIsolationEligibility(db);
   const receipt = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     await lockTaskLaunchReservation(tx, request.taskId);
@@ -676,12 +681,23 @@ async function acceptVersionedTaskLaunch(
     ));
     if (!project) throw launchRefusal("launch_not_found", "PRECONDITION");
     const policy = await resolvePolicy(tx, project, request);
-    await lockTaskLaunchIsolationSettings(tx, project.id);
+    const isolationSettings = await lockTaskLaunchIsolationSettings(tx, project.id);
     if (
       placementToken(prepared.metadataToken, project, policy) !== request.expectedSettingsToken ||
-      (await taskLaunchSettingsMetadataToken(tx, task.id, request)) !== prepared.rawMetadata
+      (await taskLaunchPolicyRawMetadataToken(tx, task.id, request)) !== prepared.rawMetadata
     )
       throw launchRefusal("launch_settings_changed");
+    const witness = lockedTaskIsolationWitness(isolationSettings, prepared.isolationCapture);
+    if (witness) {
+      if (actor.kind !== "session_user" || actor.serverSource)
+        throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
+      if (prepared.isolationCapture?.slots.some(({ required }) => required))
+        await assertIsolationEligibility(tx);
+      const { rows } = await tx.execute<{ bytes: number }>(
+        sql`SELECT octet_length(${JSON.stringify(witness)}::jsonb::text) AS bytes`,
+      );
+      if (rows[0].bytes > 65_536) throw launchRefusal("launch_input_limit", "CONFIG");
+    }
     await assertPinnedPolicyScope(tx, project, policy);
     const now = await databaseNow(tx);
     await declareStageDPlacementWriter(tx);
@@ -693,11 +709,13 @@ async function acceptVersionedTaskLaunch(
       state: "pending_source", stateVersion: 1n, reservationLane, policyVersion: 2,
       policyKind: policy.kind, policyHostId: policy.kind === "pinned" ? policy.executionHostId : null,
       requestedAt: now, sourceDeadline: new Date(now.getTime() + sourceWindowMs),
+      isolationCaptureVersion: witness?.version ?? null,
       requestWitness: {
         request, requestedRef: request.baseBranch ?? task.baseBranch ?? project.mainBranch,
         sourceRevision: project.executionHostSourceRevision.toString(),
         preferenceRevision: project.executionHostPreferenceRevision,
         metadataToken: prepared.metadataToken,
+        ...(witness ? { isolation: witness } : {}),
         ...(replacement ? { replacement } : {}),
         ...(scheduledSource ? { scheduledSource } : {}),
         ...(serverSource ? { serverSource } : {}),

@@ -28,8 +28,10 @@ import { resolveTaskLaunchCapabilities } from "./launch-capabilities";
 import { selectedTaskLaunchRevision } from "./launch-package-selection";
 import { captureTaskLaunchFlowAssets } from "./launch-flow-assets";
 import {
+  agentTaskLaunchMetadataToken,
   agentTaskLaunchSettingsToken,
   resolveAgentTaskLaunchSettings,
+  taskAgentIsolationCapture,
 } from "./launch-agent-resolution";
 
 import {
@@ -301,6 +303,24 @@ export async function taskLaunchSettingsPreview(
   return { metadataToken, placement, projectId: project.id, isolationSlots, isolationFlowRevisionId };
 }
 
+/** Recheck the SQL-owned rows without reopening the already prepared agent package. */
+export async function taskLaunchPolicyRawMetadataToken(
+  db: Db,
+  taskId: string,
+  selection: Partial<TaskLaunchRequest>,
+): Promise<string> {
+  if (!selection.agentId) return taskLaunchSettingsMetadataToken(db, taskId, selection);
+  const [row] = await db
+    .select({ task: tasks, project: projects })
+    .from(tasks)
+    .innerJoin(projects, eq(tasks.projectId, projects.id))
+    .where(eq(tasks.id, taskId));
+
+  if (!row) throw launchRefusal("launch_task_missing", "PRECONDITION");
+
+  return agentTaskLaunchMetadataToken(db, row.task, row.project, selection);
+}
+
 export async function taskLaunchPolicyNeutralPreview(
   db: Db,
   taskId: string,
@@ -320,9 +340,18 @@ export async function taskLaunchPolicyNeutralPreview(
       slotKey: session.sessionName,
       runner: session.runnerSnapshot,
       workspace: settings.workspace,
+      decision: session.isolationDecision,
     }));
 
-    return { metadataToken: settings.resolutionToken, rawMetadata: settings.resolutionToken, project, task, isolationSlots, isolationFlowRevisionId: undefined };
+    return {
+      metadataToken: settings.resolutionToken,
+      rawMetadata: settings.agentSnapshot.metadataDigest,
+      project,
+      task,
+      isolationSlots,
+      isolationFlowRevisionId: undefined,
+      isolationCapture: taskAgentIsolationCapture(settings),
+    };
   }
   const metadataToken = await taskLaunchSettingsMetadataToken(db, taskId, selection);
   const selector = selection.flowId ?? task.flowId;
@@ -346,6 +375,7 @@ export async function taskLaunchPolicyNeutralPreview(
     task,
     isolationSlots,
     isolationFlowRevisionId: selected?.revision?.id,
+    isolationCapture: null,
   };
 }
 

@@ -1,7 +1,7 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import Ajv from "ajv";
@@ -34,6 +34,7 @@ import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation
 import { seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
 import { MaisterError } from "@/lib/errors";
 import { taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { previewTaskIsolation } from "@/lib/tasks/launch-isolation";
 import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
 import { takeSchedulerLock } from "@/lib/scheduler";
@@ -48,7 +49,7 @@ import { claimTaskLaunchIntent, renewTaskLaunchClaim } from "@/lib/tasks/launch-
 import {
   claimScheduledLaunch, createScheduledLaunch, dispatchClaimedScheduledLaunch,
 } from "@/lib/scheduled-launches/service";
-import { findVersionedScheduledTaskLaunch } from "@/lib/tasks/launch-v2";
+import { acceptVersionedInteractiveTaskLaunch, findVersionedScheduledTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { loadScheduledTaskLaunchScope } from "@/lib/scheduled-launches/launch-authority";
 import { eq, sql } from "drizzle-orm";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
@@ -58,6 +59,7 @@ import {
   type TaskLaunchFixture,
 } from "@/test-support/task-launch-admission";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -99,6 +101,7 @@ beforeAll(async () => {
   database = await startMainPostgresTestDb({
     databaseName: "task_launch_http",
   });
+  await declareCurrentTestDatabaseWriter(database);
   root = await mkdtempReal("task-launch-http-");
   fixture = await seedTaskLaunchFixture(database, root);
   const { hostId, fake } = await fakeExecutionHosts(database.db);
@@ -1874,4 +1877,117 @@ it("projects required isolation as unavailable during drain on the board and V2 
 
   expect(denied.status).toBe(409);
   expect(await denied.json()).toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
+});
+
+it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flight settings edit", async () => {
+  const { db, pool } = database;
+  const { projectId, runnerId } = fixture;
+  const agentId = "offline:delivery";
+  const installed = path.join(root, "offline");
+  const source = path.join(installed, "maister-agents", "delivery.md");
+  const installId = randomUUID();
+
+  await mkdir(path.dirname(source), { recursive: true });
+  await writeFile(source, "---\nname: Delivery\ndescription: Offline editor\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nEdit the assigned workspace.\n");
+  await pool.query(
+    "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','offline','v1','offline-revision','{}','digest',$2,'Installed','trusted')",
+    [installId, installed],
+  );
+  await pool.query(
+    "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'offline')",
+    [randomUUID(), projectId, installId],
+  );
+  await pool.query(
+    "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,'offline','v1','authored','Delivery','Offline editor','worktree','session','[\"manual\"]','read_only',$2,true)",
+    [agentId, source],
+  );
+  await pool.query("INSERT INTO agent_project_links(id,agent_id,project_id) VALUES($1,$2,$3)", [randomUUID(), agentId, projectId]);
+  await db.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" }).where(eq(platformRuntimeSettings.id, "singleton"));
+  await db.update(projects).set({
+    isolationRevision: sql`${projects.isolationRevision} + 1`, isolationPolicy: { network: "none" },
+  }).where(eq(projects.id, projectId));
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, fixtureHostId));
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+  await db.update(executionHosts).set({ capabilities: await healthyDirectCapabilities(host) }).where(eq(executionHosts.id, fixtureHostId));
+  setDefaultTransportForTests({
+    ...fixtureTransport,
+    resolveWorkspaceRevision: async (repositoryId, ref) => ({
+      repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref),
+    }),
+  });
+  const actor = await interactiveTaskLaunchPrincipal();
+  const reserve = async () => {
+    const taskId = randomUUID();
+    await db.insert(tasks).values({ id: taskId, projectId, number: ++seq, title: "Agent", prompt: "Edit offline" });
+    const target = { taskId, agentId, runnerId, workspace: "worktree", placement: { kind: "pinned", executionHostId: fixtureHostId } } as const;
+    const preview = await taskLaunchV2Preview(db, taskId, target);
+    const payload = { ...target, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken };
+    const key = randomUUID();
+    const submit = () => acceptVersionedInteractiveTaskLaunch(db, actor, payload, key);
+    const receipt = await submit();
+    const read = async () => (await pool.query(
+      `SELECT r.state, r.terminal_witness, r.isolation_capture_version AS reservation,
+       r.request_witness->'isolation' AS witness, i.isolation_capture_version AS capture,
+       i.settings_snapshot->'sessions'->0->'isolationDecision' AS decision,
+       i.settings_snapshot->'isolationWorkspaceDecision' AS workspace,
+       public.isolation_json_digest(i.settings_snapshot->'sessions'->0->'isolationDecision') AS digest
+       FROM task_launch_requests r LEFT JOIN task_launch_intents i USING(id) WHERE r.id=$1`,
+      [receipt.requestId],
+    )).rows[0];
+    const pending = await read();
+    expect(pending).toMatchObject({ state: "pending_source", reservation: 1, witness: { version: 1, workspace: null } });
+    expect(preview).not.toHaveProperty("isolationCapture");
+    expect(preview).not.toHaveProperty("isolationWitness");
+    return { pending, read, receipt, submit };
+  };
+  try {
+    const incomplete = await body();
+    const selection = { placement: { kind: "pinned", executionHostId: fixtureHostId } } as const;
+    const unsupported = await taskLaunchV2Preview(db, incomplete.taskId, selection);
+    await expect(acceptVersionedInteractiveTaskLaunch(db, actor, {
+      ...incomplete, ...selection, expectedSettingsToken: unsupported.settingsToken,
+    }, randomUUID())).rejects.toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
+    expect((await pool.query("SELECT id FROM task_launch_requests WHERE task_id=$1", [incomplete.taskId])).rowCount).toBe(0);
+    const first = await reserve();
+    await reconcilePendingTaskLaunchSources(db);
+    const accepted = await first.read();
+    expect(accepted).toMatchObject({
+      state: "accepted", capture: 1, witness: first.pending.witness, workspace: null,
+      decision: { version: 1, runnerId, required: false, policy: { network: "none", workspace: "worktree" } },
+    });
+    expect(accepted.witness.slots).toEqual([{
+      slot: accepted.decision.slot, sourceRevisions: accepted.decision.sourceRevisions, decisionDigest: accepted.digest,
+    }]);
+    const stale = await reserve();
+    const editor = await pool.connect();
+    let promotion: Promise<unknown> | undefined;
+    try {
+      await editor.query("BEGIN");
+      const [{ pid }] = (await editor.query("SELECT pg_backend_pid() AS pid")).rows;
+      await editor.query(`UPDATE platform_acp_runners SET isolation_revision=isolation_revision+1,
+        isolation_policy='{"network":"none"}' WHERE id=$1`, [runnerId]);
+      promotion = reconcilePendingTaskLaunchSources(db);
+      await expect.poll(async () => (await pool.query(
+        "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) AND query ILIKE '%platform_acp_runners%for share%'",
+        [pid],
+      )).rowCount, { timeout: 5000 }).toBe(1);
+      await editor.query("COMMIT");
+    } catch (error) {
+      await editor.query("ROLLBACK");
+      throw error;
+    } finally {
+      editor.release();
+      await promotion;
+    }
+    expect(await stale.read()).toMatchObject({
+      state: "held", terminal_witness: { reason: "launch_settings_changed" }, capture: null, witness: stale.pending.witness,
+    });
+    expect(await first.submit()).toEqual(first.receipt);
+    expect(await stale.submit()).toEqual(stale.receipt);
+    expect(await first.read()).toEqual(accepted);
+  } finally {
+    setDefaultTransportForTests(fixtureTransport);
+  }
 });
