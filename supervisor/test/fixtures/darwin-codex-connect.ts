@@ -1,4 +1,8 @@
-import type { Server, Socket } from "node:net";
+import type { Server } from "node:net";
+import type {
+  HostEgressLease,
+  HostEgressOwner,
+} from "../../src/host-egress-lease";
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -7,14 +11,23 @@ import { once } from "node:events";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { createServer as createProxy } from "node:http";
 import { createServer as createOrigin } from "node:https";
-import { connect } from "node:net";
+import { Socket } from "node:net";
 import { join } from "node:path";
 import { TLSSocket } from "node:tls";
 import { promisify } from "node:util";
 
+import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+import {
+  isolationPolicyDigest,
+  parseEffectiveIsolationPolicy,
+} from "../../../runtime/isolation-access-policy";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { createHostEgressLease } from "../../src/host-egress-lease";
+
 const execute = promisify(execFile);
 const host = "codex-probe.maister.invalid";
 const loopback = "127.0.0.1";
+const serviceId = "codex-probe";
 
 /** Ephemeral test-only trust root. Only the public CA is granted to the adapter. */
 async function testCertificates(root: string): Promise<{
@@ -172,13 +185,84 @@ export type CodexConnectProbe = Readonly<{
   prompt: string;
   answer: string;
   evidence: () => Readonly<{
+    egress: ReturnType<HostEgressLease["counts"]>;
     tunnels: number;
     requests: number;
     refused: number;
     tlsErrors: number;
   }>;
+  waitForTurnSocketsClosed: () => Promise<void>;
+  shutdownLease: () => void;
   close: () => Promise<void>;
 }>;
+
+function issueTestLease(
+  authority: string,
+  proxyPort: number,
+  signal: AbortSignal,
+): Readonly<{ owner: HostEgressOwner; lease: HostEgressLease }> {
+  const catalogue = {
+    services: [{ id: serviceId, authority, address: loopback }],
+    destinations: [],
+    protectedEndpoints: [{ address: loopback, port: proxyPort }],
+    protectedAuthorities: [],
+    reservedLocalPorts: [proxyPort],
+  } as const;
+  const policy = parseEffectiveIsolationPolicy({
+    version: 1,
+    workspace: "worktree",
+    network: "allowlist",
+    destinationIds: [],
+    serviceIds: [serviceId],
+    toolIds: [],
+    mcpIds: [],
+    readOnlyRootIds: [],
+    writableRootIds: [],
+    hardLimits: [],
+    limits: {
+      timeoutMs: 30_000,
+      memoryBytes: 1_073_741_824,
+      processes: 16,
+      cpuMillicores: 1_000,
+    },
+  });
+  const target = {
+    hostKey: "eh_" + randomUUID().replaceAll("-", ""),
+    storeId: randomUUID(),
+    bootId: randomUUID(),
+    workspace: { id: "ws_" + randomUUID().replaceAll("-", ""), generation: 1 },
+  };
+  const owner = Object.freeze({
+    executionId: randomUUID(),
+    intent: parseIsolationIntent({
+      version: 1,
+      owner: {
+        kind: "acp_session",
+        commandId: randomUUID(),
+        runId: randomUUID(),
+        assignmentId: randomUUID(),
+        assignmentEpoch: 1,
+        slot: "default",
+      },
+      target: { ...target, capabilityDigest: workspaceEvidenceDigest(target) },
+      policy,
+      policyDigest: isolationPolicyDigest(policy),
+      authorityDigest: workspaceEvidenceDigest(catalogue),
+      expiresAt: new Date(Date.now() + policy.limits.timeoutMs).toISOString(),
+    }),
+  });
+  const lease = createHostEgressLease({
+    owner,
+    ownerSignal: signal,
+    isCurrent: (candidate) => candidate.executionId === owner.executionId,
+    catalogue,
+    async resolve() {
+      throw new Error("The test-only local service must never resolve DNS");
+    },
+  });
+
+  return { owner, lease };
+}
 
 /** A private test origin. No DNS lookup and no connection to a caller-supplied address. */
 export async function openCodexConnectProbe(
@@ -196,13 +280,15 @@ export async function openCodexConnectProbe(
   let requests = 0;
   let refused = 0;
   let tlsErrors = 0;
+  let tunnelSocket: Socket | undefined;
+  let originSocket: TLSSocket | undefined;
   const origin = createOrigin({ key, cert }, (request, response) => {
     if (
       !(request.socket instanceof TLSSocket) ||
       request.socket.servername !== host ||
       request.method !== "POST" ||
       request.url !== "/v1/responses" ||
-      request.headers.host !== host ||
+      request.headers.host !== `${host}:${request.socket.localPort}` ||
       request.headers.authorization !== undefined ||
       request.headers["proxy-authorization"] !== undefined
     ) {
@@ -211,6 +297,7 @@ export async function openCodexConnectProbe(
 
       return;
     }
+    const socket = request.socket;
     let size = 0;
     let matched = false;
     let tail = "";
@@ -235,6 +322,7 @@ export async function openCodexConnectProbe(
         return;
       }
       requests++;
+      originSocket = socket;
       response.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-store",
@@ -243,6 +331,7 @@ export async function openCodexConnectProbe(
     });
   });
 
+  origin.keepAliveTimeout = 10_000;
   origin.on("tlsClientError", () => {
     tlsErrors++;
   });
@@ -251,9 +340,11 @@ export async function openCodexConnectProbe(
     response.writeHead(405).end();
   });
   const servers = [origin, proxy];
+  const ownerSignal = new AbortController();
 
   for (const server of servers) server.on("connection", track);
   const close = async (): Promise<void> => {
+    ownerSignal.abort();
     const closing = servers
       .filter((server) => server.listening)
       .map(
@@ -278,10 +369,20 @@ export async function openCodexConnectProbe(
 
   try {
     const originPort = await listen(origin);
+    const proxyPort = await listen(proxy);
 
+    const authority = `${host}:${originPort}`;
+    const { owner, lease } = issueTestLease(
+      authority,
+      proxyPort,
+      ownerSignal.signal,
+    );
+
+    // This private fixture supplies the known owner for a single launched test.
     proxy.on("connect", (request, inbound, head) => {
       if (
-        request.url !== host + ":443" ||
+        !(inbound instanceof Socket) ||
+        request.url !== authority ||
         request.headers.host !== request.url ||
         request.headers.authorization !== undefined ||
         request.headers["proxy-authorization"] !== undefined
@@ -291,28 +392,59 @@ export async function openCodexConnectProbe(
 
         return;
       }
-      const outbound = connect(originPort, loopback, () => {
-        tunnels++;
-        inbound.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-        outbound.write(head);
-        inbound.pipe(outbound).pipe(inbound);
-      });
-
-      track(outbound);
-      inbound.once("error", () => outbound.destroy());
-      outbound.once("error", () => inbound.destroy());
-      inbound.once("close", () => outbound.destroy());
-      outbound.once("close", () => inbound.destroy());
+      inbound.pause();
+      if (head.length > 0) inbound.unshift(head);
+      void lease
+        .connect({
+          owner,
+          authority,
+          client: inbound,
+          accept() {
+            tunnels++;
+            tunnelSocket = inbound;
+            inbound.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+          },
+        })
+        .catch(() => {
+          refused++;
+        });
     });
 
     return {
-      baseUrl: "https://" + host + "/v1",
-      proxyPort: await listen(proxy),
+      baseUrl: `https://${authority}/v1`,
+      proxyPort,
       originPort,
       caPath,
       prompt,
       answer,
-      evidence: () => ({ tunnels, requests, refused, tlsErrors }),
+      evidence: () => ({
+        egress: lease.counts(),
+        tunnels,
+        requests,
+        refused,
+        tlsErrors,
+      }),
+      async waitForTurnSocketsClosed() {
+        assert.ok(
+          tunnelSocket && originSocket,
+          "The approved tunnel must reach the TLS origin",
+        );
+        const signal = AbortSignal.timeout(2_000);
+
+        await Promise.all(
+          [tunnelSocket, originSocket]
+            .filter((socket) => !socket.closed)
+            .map((socket) => once(socket, "close", { signal })),
+        );
+        assert.equal(lease.signal.aborted, false);
+        assert.equal(tunnelSocket.closed, true);
+        assert.equal(originSocket.closed, true);
+        assert.equal(sockets.size, 0);
+      },
+      shutdownLease() {
+        ownerSignal.abort();
+        assert.equal(lease.signal.aborted, true);
+      },
       close,
     };
   } catch (error) {

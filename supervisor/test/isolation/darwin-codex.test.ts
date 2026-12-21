@@ -462,15 +462,16 @@ socket.on("error", error => {
 });
 `;
 
-const unknownAuthority = `
+const refusedAuthority = `
 const assert = require("node:assert/strict");
 const { request } = require("node:http");
+const authority = process.argv[2];
 const req = request({
   host: "127.0.0.1",
   port: Number(process.argv[1]),
   method: "CONNECT",
-  path: "other.maister.invalid:443",
-  headers: { Host: "other.maister.invalid:443" },
+  path: authority,
+  headers: { Host: authority },
 });
 req.on("connect", (response, socket) => {
   socket.destroy();
@@ -479,8 +480,29 @@ req.on("connect", (response, socket) => {
 req.end();
 `;
 
+const ambientTrustDenied = `
+const assert = require("node:assert/strict");
+const { connect } = require("node:tls");
+const socket = connect({
+  host: "127.0.0.1",
+  port: Number(process.argv[1]),
+  servername: process.argv[2],
+});
+socket.once("secureConnect", () => {
+  socket.destroy();
+  assert.fail("The fixture certificate must require the explicit test CA");
+});
+socket.once("error", error => {
+  assert.ok([
+    "DEPTH_ZERO_SELF_SIGNED_CERT",
+    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  ].includes(error.code), error.message);
+});
+`;
+
 test(
-  "T17 pinned Codex completes a synthetic HTTPS Responses turn through the isolated CONNECT route",
+  "T17 pinned Codex completes a synthetic HTTPS Responses turn and closes its isolated CONNECT tunnel",
   { timeout: 30_000 },
   async (t) => {
     assert.equal(process.platform, "darwin");
@@ -518,6 +540,16 @@ enabled = false
       };
 
       await execute(
+        node,
+        [
+          "-e",
+          ambientTrustDenied,
+          String(probe.originPort),
+          new URL(probe.baseUrl).hostname,
+        ],
+        { cwd, env: fixture.env, timeout: 3_000 },
+      );
+      await execute(
         gate,
         [
           fixture.profileSource,
@@ -533,16 +565,29 @@ enabled = false
         [profile, node, "-e", directDenied, String(probe.originPort)],
         { cwd, env, timeout: 3_000 },
       );
-      await execute(
-        gate,
-        [profile, node, "-e", unknownAuthority, String(probe.proxyPort)],
-        { cwd, env, timeout: 3_000 },
-      );
+      for (const authority of [
+        "other.maister.invalid:443",
+        `${new URL(probe.baseUrl).hostname}:${probe.proxyPort}`,
+      ]) {
+        await execute(
+          gate,
+          [
+            profile,
+            node,
+            "-e",
+            refusedAuthority,
+            String(probe.proxyPort),
+            authority,
+          ],
+          { cwd, env, timeout: 3_000 },
+        );
+      }
       assert.deepEqual(probe.evidence(), {
+        egress: [],
         tunnels: 0,
         requests: 0,
-        refused: 1,
-        tlsErrors: 0,
+        refused: 2,
+        tlsErrors: 1,
       });
       const child = spawn(gate, [profile, node, adapterFile], {
         cwd,
@@ -610,15 +655,25 @@ enabled = false
               ),
             ),
         );
+        assert.deepEqual(probe.evidence(), {
+          egress: [{ kind: "service", destinationId: "codex-probe", count: 1 }],
+          tunnels: 1,
+          requests: 1,
+          refused: 2,
+          tlsErrors: 1,
+        });
+        step = "post-turn socket cleanup";
+        await probe.waitForTurnSocketsClosed();
+        assert.equal(child.exitCode, null);
+        assert.equal(child.signalCode, null);
+        step = "lease shutdown";
+        probe.shutdownLease();
+        assert.deepEqual(probe.evidence().egress, [
+          { kind: "service", destinationId: "codex-probe", count: 1 },
+        ]);
         step = "shutdown";
         child.stdin.end();
         assert.deepEqual(await waitForClose(closed, 3_000), [0, null]);
-        assert.deepEqual(probe.evidence(), {
-          tunnels: 1,
-          requests: 1,
-          refused: 1,
-          tlsErrors: 0,
-        });
         assert.equal(await readFile(fixture.config, "utf8"), configText);
       } finally {
         t.diagnostic(JSON.stringify({ step, ...probe.evidence() }));
