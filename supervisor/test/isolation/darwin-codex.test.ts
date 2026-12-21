@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
+import { constants } from "node:fs";
 import {
   copyFile,
   mkdir,
@@ -43,7 +44,9 @@ stream_max_retries = 0
 
 const sqliteProbe = `
 const assert = require("node:assert/strict");
+const { accessSync, constants } = require("node:fs");
 const { DatabaseSync } = require("node:sqlite");
+accessSync(process.env.SQLITE_TMPDIR, constants.W_OK);
 const db = new DatabaseSync(process.argv[1]);
 db.exec("PRAGMA auto_vacuum = INCREMENTAL");
 db.exec("PRAGMA synchronous = EXTRA");
@@ -148,33 +151,51 @@ async function waitForClose(
   ]);
 }
 
-function fixtureBoundary(profile: string, home: string): string {
-  const boundary = [
+type FixturePaths = Readonly<{
+  root: string;
+  node: string;
+  binary: string;
+}>;
+
+function fixtureBoundary(
+  _profile: string,
+  { root, node, binary }: FixturePaths,
+): string {
+  const reads = `(subpath ${JSON.stringify(root)} "/System/Library" "/usr/lib")`;
+  const executable = `(literal ${JSON.stringify(node)} ${JSON.stringify(binary)})`;
+
+  return [
+    "(version 1)",
     "(allow default)",
-    "(deny file-read* file-write* file-map-executable file-test-existence)",
-    "(deny process-exec process-info* signal)",
-    "(deny mach-lookup mach-register ipc* network*)",
+    "(deny network*)",
+    `(deny process-exec (require-not ${executable}))`,
+    `(deny file-read-data file-read-xattr (require-not (require-any ${reads} (literal "/" "/dev/null"))))`,
+    `(deny file-map-executable (require-not (require-any (subpath "/System/Library" "/usr/lib") ${executable})))`,
+    '(deny file-read* file-test-existence file-map-executable (subpath "/Users" "/Library/Keychains" "/private/var/root" "/private/var/db" "/private/var/folders" "/opt/maister-supervisor"))',
+    `(deny file-write* (require-not (require-any (subpath ${JSON.stringify(root)}) (literal "/dev/null"))))`,
+    "(deny mach-lookup mach-register ipc*)",
+    "(deny process-info* signal)",
+    codexRules,
   ].join("\n");
-  return `${profile.replace("(deny default)", boundary)}\n(allow file-write* (subpath ${JSON.stringify(home)}))`;
 }
 
 const comparisons = [
   {
-    title: "offline Codex ACP and stdio MCP with temporary fixture containment only",
+    title:
+      "offline Codex ACP and stdio MCP with temporary fixture containment only",
     policy: fixtureBoundary,
     configWriteDenied: false,
   },
   {
-    title: "developer compatibility for offline Codex ACP and stdio MCP under the Darwin gate",
+    title:
+      "developer compatibility for offline Codex ACP and stdio MCP under the Darwin gate",
     policy: (profile: string): string => profile,
     configWriteDenied: true,
   },
 ] as const;
 
-for (const comparison of comparisons) test(
-  comparison.title,
-  { timeout: 25_000 },
-  async (t) => {
+for (const comparison of comparisons)
+  test(comparison.title, { timeout: 25_000 }, async (t) => {
     assert.equal(process.platform, "darwin", "Run this native lane on macOS");
     assert.ok(process.arch === "arm64" || process.arch === "x64");
     const root = await realpath(
@@ -189,29 +210,42 @@ for (const comparison of comparisons) test(
 
     const home = join(root, "home");
     const cwd = join(root, "workspace");
-    const tmp = join(root, "tmp");
+    const temporaryRoot = join(root, "tmp");
+    // SQLite must be able to check the scratch directory as writable while
+    // Seatbelt continues to protect the granted root itself.
+    const tmp = join(temporaryRoot, "runtime");
     const sqliteHome = join(home, "state");
     const config = join(home, "config.toml");
     const witnessFile = join(tmp, "mcp.json");
     const gate = join(root, "maister-seatbelt-exec");
     const adapterFile = join(root, "codex-acp.mjs");
-    const node = await realpath(process.execPath);
-    const mcp = await realpath(
+    const installedNode = await realpath(process.execPath);
+    const installedMcp = await realpath(
       source("../fixtures/seatbelt-mcp-initialize.mjs"),
     );
-    const { adapter, binary } = await pinnedCodex();
+    const { adapter, binary: installedCodex } = await pinnedCodex();
+    const node = join(root, "node");
+    const binary = join(root, "codex");
+    const mcp = join(root, "mcp.mjs");
 
     await Promise.all(
-      [home, cwd, tmp].map((path) => mkdir(path, { mode: 0o700 })),
+      [home, cwd, temporaryRoot].map((path) => mkdir(path, { mode: 0o700 })),
     );
-    await mkdir(sqliteHome, { mode: 0o700 });
-    await copyFile(adapter, adapterFile);
+    await Promise.all(
+      [sqliteHome, tmp].map((path) => mkdir(path, { mode: 0o700 })),
+    );
+    await Promise.all([
+      copyFile(adapter, adapterFile, constants.COPYFILE_FICLONE),
+      copyFile(installedNode, node, constants.COPYFILE_FICLONE),
+      copyFile(installedCodex, binary, constants.COPYFILE_FICLONE),
+      copyFile(installedMcp, mcp, constants.COPYFILE_FICLONE),
+    ]);
     await writeFile(config, offlineConfig, { mode: 0o600, flag: "wx" });
     const profile = await prepareSeatbeltProfile({
       executables: [node, binary],
       readFiles: [adapterFile, config, mcp],
       readOnlyRoots: [],
-      writableRoots: [home, cwd, tmp],
+      writableRoots: [home, cwd, temporaryRoot],
     });
 
     await execute(
@@ -231,7 +265,10 @@ for (const comparison of comparisons) test(
     );
 
     const locks = `(allow file-lock (subpath ${JSON.stringify(home)}))`;
-    const sandbox = comparison.policy(`${profile.source}\n${codexRules}\n${locks}`, home);
+    const sandbox = comparison.policy(
+      `${profile.source}\n${codexRules}\n${locks}`,
+      { root, node, binary },
+    );
     const env = {
       HOME: home,
       CODEX_HOME: home,
@@ -338,7 +375,7 @@ for (const comparison of comparisons) test(
         { cause },
       );
     }
-    child.stdin.end();
+    if (!child.stdin.writableEnded) child.stdin.end();
     try {
       await waitForClose(closed, 2_000).catch(async (error: unknown) => {
         if (!child.kill("SIGKILL")) throw error;
@@ -361,5 +398,4 @@ for (const comparison of comparisons) test(
       );
     }
     if (failure !== undefined) throw failure;
-  },
-);
+  });

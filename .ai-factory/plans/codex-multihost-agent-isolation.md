@@ -6,7 +6,7 @@
 
 **Implementation prerequisite met** [PR #80](https://github.com/maister-dev/maister/pull/80) merged `ai_output_repair_plan`. The isolation branch was rebased onto `b0620f5e3`. Its tree matches `892565c69471d283ba20f98df345f69ecc2247f4`. ADR-252, PostgreSQL 0544, SQLite v31 and Flow 3.18.0 are present.
 
-**Current checkpoint** C1 design review passed at `50faf05bd`. C2 developer candidate, with installed-service, pinned Codex and production recovery acceptance open. Continue C3 behind disabled-by-default admission by owner decision. No production capability is advertised. Local commits only.
+**Current checkpoint** C1 design review passed at `50faf05bd`. The C2 signed developer archive at `d7fd20a1f` passed. Installed-service and production recovery acceptance remain open. Continue C3 behind disabled-by-default admission by owner decision. No production capability is advertised. Local commits only.
 
 ## Recommendation
 
@@ -234,7 +234,11 @@ Each phase ends at its named review checkpoint. Follow task order within each ph
 
 **C2 · Go or revise.** Require a packaged probe running as the installed identity, one authorized diff, independent denial controls and clean retirement. A developer-user pass is partial. If the installed launchd domain cannot provide the scope, resolve the supported service topology before enabling it. A general service coalition cannot be the unit of termination. Re-estimate here. Keep installed acceptance open if only the developer environment is available.
 
-**C2 decision.** Local development may proceed, qualification stays open. The signed developer archive test verified independent revocation under `gui/501` and refused a changed probe. This Mac lacks the installed `_maisterworkload` account. Use the guarded installed check on a disposable runner. Do not count package extraction as installation. Codex ACP 2.9.0 with Codex 0.171.0 currently fails initial state migration under the offline profile before MCP initialization. Keep this compatibility gate separate from the deterministic native suite. Re-estimate the production path at C4 once recovery and installed evidence exist.
+**C2 decision.** Local development may proceed, qualification stays open. The signed developer archive test verified independent revocation under `gui/501` and refused a changed probe. This Mac lacks the installed `_maisterworkload` account. Use the guarded installed check on a disposable runner. Do not count package extraction as installation. The separate offline compatibility probe now passes under a standalone Node 24.15.0 installation. Re-estimate the production path at C4 once recovery and installed evidence exist.
+
+**Clean developer package.** `pnpm qualify:supervisor:isolation d7fd20a1f50cb76e18e68be531827a75c108f908 darwin-arm64` returned `checkoutClean: true`, build `9f298211-dfd4-4414-9873-66e927da6620` on Darwin build `25G83`. Archive SHA-256 `2a7809e1de061238ff7d558716a4a5ddf0c4ca597adfa7e67581ece3a4ba6bbb`, driver SHA-256 `0200846c7196cf2f73d90a55136a3a1632480de9caff70add3b1a33c1acbd87d`. User launchd confirmed independent retirement (137 twice), cross-scope read denial and sibling survival. Both `installed` and `enrolled` were false.
+
+**T08 adapter compatibility.** Fresh Codex 0.171.0 state migration originally failed before Codex ACP 2.9.0 could initialize. A writable private descendant for `TMPDIR` and `SQLITE_TMPDIR` fixed it with the original protected root. With a standalone Node 24.15.0, the containment control and the reviewed profile both completed offline ACP and stdio MCP initialization. Only the reviewed profile denied configuration changes. Together with the gate suite, 5/5 passed. These fixtures establish compatibility only. The developer process group and controller simulation cannot establish installed-service or supervisor-restart acceptance.
 
 ### P2 · Policy, ownership and capability negotiation
 
