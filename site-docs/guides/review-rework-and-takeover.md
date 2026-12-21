@@ -86,12 +86,14 @@ the feedback packet, workspace policy, and target agent conversation eligibility
   from the new prompt context while keeping your rework comments, marks prior
   artifacts stale, and starts a new conversation.
 
-When the Flow allows session overrides and the target node has an eligible prior
-conversation (not context-exhausted and supported by the runner), you can choose
-between continuing the previous conversation and starting a new one. Destructive
-workspace policies require confirming the previewed state; if the workspace or
-feedback changed concurrently, MAIster prompts you to refresh the preview before
-continuing.
+When the target node has an eligible prior conversation (not context-exhausted
+and supported by the runner) and the workspace policy is not `fresh-attempt`,
+you can choose between continuing the previous conversation and starting a new
+one whenever the Flow resolves to `resume` (or explicitly sets
+`rework.allow_session_override: true` to unlock overriding a `new_session`
+default). Destructive workspace policies require confirming the previewed state;
+if the workspace or feedback changed concurrently, MAIster prompts you to
+refresh the preview before continuing.
 
 The target and all downstream node attempts, gates, results, and artifacts
 become stale. The next agent attempt receives your summary and open review

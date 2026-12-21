@@ -443,7 +443,7 @@ nodes:
 ### 6.3 Web & External HITL preview and respond
 
 - **`POST /api/runs/{runId}/hitl/{hitlRequestId}/review-feedback-preview`** (`operationId: previewRunReviewFeedback`, **POST-only**, `web.openapi.yaml:12109`) & **`POST /api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/review-feedback-preview`** (`operations.openapi.yaml`):
-  - **RBAC:** Existing session / external HITL-read scope (checked before any run/workspace lookup; never returns raw `acpSessionId` secrets or absolute host paths).
+  - **RBAC:** Existing session / exact personal human grant (`hitl:respond:human` on external routes; checked before any run/workspace lookup; never returns raw `acpSessionId` secrets or absolute host paths).
   - **Request body additions (optional; preserves server-derived locator invariant — caller still cannot name project/workspace/node/path/thread/target/template var):** `workspacePolicy?: "keep" | "rewind-to-node-checkpoint" | "fresh-attempt"`, `sessionPolicy?: "resume" | "new_session"`.
   - **Response `200 OK` additions:** `reworkTargets: Array<{ targetNodeId: string, allowedWorkspacePolicies: WorkspacePolicy[], resolvedSessionPolicy: "resume" | "new_session", policySource: "rework-transition" | "node" | "flow-defaults" | "engine-default", sessionLocked: boolean, allowSessionOverride: boolean, defaultSessionPolicyByWorkspace: Record<WorkspacePolicy, "resume" | "new_session">, eligibility: { eligible: boolean, reason: "ok" | "no_prior_session" | "context_exhausted" | "adapter_unsupported" | "session_unavailable" | "runner_incompatible", hint?: "previous_turn_hit_output_token_limit", sourceNodeId?: string, sourceSessionName?: string }, hasVerifiedCheckpoint: boolean }>` plus `confirmationFingerprint: hex64` (incorporating `getWorkspaceReviewFingerprint` + `verifiedAttemptCheckpoint` on `host_owned`, `targetNodeId`, `workspacePolicy`, `sessionPolicy`, `eligibility.reason`).
   - **Errors:** `400 invalid_request`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 conflict` (when `workspacePolicy !== "keep"` has no verified checkpoint on `host_owned` → `workspace_checkpoint_unknown`, or live Gate Chat turn / pending `gitRecoveryClaim`).
@@ -685,7 +685,7 @@ flowchart LR
 | **Liskov / Contract Preservation (L)** | `readConfinedWorkspaceFile` keeps throwing `invalidFileRefError()` on its default signature; `validateStructuredOutput` keeps returning first-error `message`; `sealMode` defaults to `"fail_fast"`. |
 | **Interface Segregation (I)** | `output_repair` (compact ≤ 64 KiB public-safe metadata) is cleanly split from `output_repair_snapshot` (private/large working state). `getRunTimeline` never selects `output_repair_snapshot`. |
 | **Dependency Inversion (D)** | `runner-graph.ts` depends on the execution-host transport contract (`verifyWorkspaceOutputs`, `readAddressedWorkspaceReviewSnapshot`), never on concrete transport or filesystem details. |
-| **KISS** | **0** new scheduler/queue; **0** new DB tables (4 nullable columns); **0** SQLite bump (stays v29); **0** new `COMMAND_KINDS`; **0** C/Go confined-reader edits; **1** host operation (`verifyWorkspaceOutputs` with `mode: "baseline" | "verify"`). |
+| **KISS** | **0** new scheduler/queue; **0** new DB tables (3 nullable columns); **0** SQLite bump (stays v29); **0** new `COMMAND_KINDS`; **0** C/Go confined-reader edits; **1** host operation (`verifyWorkspaceOutputs` with `mode: "baseline" | "verify"`). |
 | **DRY** | Reuse `readConfinedWorkspaceFile`, `verifyWorkspaceFileRoot`, `sealWorkspaceOutput`, `workspace-capture-control` pattern, `recordFiles`, `assertRuntimeObjectsReferenceable`, `workspaceCheckpointTargets`, `verifiedAttemptCheckpoint`, `getWorkspaceReviewFingerprint`, `workspace.restore` `fresh-attempt`, `templateReadsTopLevelVar`, `runtime/evidence-redaction.ts`, `hasAddressedStop`, `planReviewCaptureTargetForProducer`, and `reduceLedger`. |
 
 ### 11.3 TDD discipline (`RED → GREEN → REFACTOR`) & anti-trivial-test rules
@@ -1122,7 +1122,8 @@ This exact 47-row table seeds `docs/system-analytics/ai-output-repair-traceabili
   - LOGGING REQUIREMENTS: Verify every new `INFO`/`DEBUG`/`WARN`/`ERROR` event is documented and confirm zero ad-hoc `console.log` calls in changed server files (`LOG_LEVEL`).
   - Estimate: M
 
-- [x] **T29 — Execute live ACP adapter, Windows CI & physical multi-host qualification (aligned with T53)** (depends on T28)
+- [ ] **T29 — Execute live ACP adapter, Windows CI & physical multi-host qualification (aligned with T53)** (depends on T28)
+  - Status: All deterministic local gates pass; `QL-01..QL-03` remain `BLOCKED / NOT RUN` pending live ACP adapter credentials, Windows CI runner, and second physical host (`T53`) as recorded in `.ai-factory/qa/ai-output-repair-qualification.md`.
   - Requirements: `AOR-07`, `AOV-03`, `EDGE-AOV-02` (`QL-AOR-07`, `QL-AOV-03`, `QL-EDGE-AOV-02`)
   - Run live ACP adapter (`claude`/`codex` via `smoke:acp` / `test:qualification`) for Tier 1 live repair & Tier 2 `checkpoint → session/resume` (note R4 tracks `gemini`/`opencode`/`mimo`/`agy`). Record Windows CI `execution-supervisor-native-install` and, where a second physical host is available (`T53`), exercise `D`/`W`/`H` with an unrelated primary supervisor and `sourceKind === "remote"`.
   - Record honest evidence in `.ai-factory/qa/ai-output-repair-qualification.md` (marking any unavailable live lane `BLOCKED / NOT RUN` with prerequisites; promote the 3 `QL-*` traceability rows to `Implemented` only once their evidence passes).

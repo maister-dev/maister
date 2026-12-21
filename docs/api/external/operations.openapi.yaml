@@ -5049,7 +5049,14 @@ paths:
           description: |
             `CONFLICT` or `PRECONDITION`. In addition to existing stale/claimed
             outcomes, special plan reviews require the authenticated Review
-            Workspace. Eligible ordinary reviews retain their native checks.
+            Workspace; eligible ordinary reviews retain their native checks and
+            **(Implemented — ADR-252)** review rework additionally returns `409`
+            with `details.reason: session_policy_locked` when requesting
+            `resume` on a locked `new_session` target,
+            `stale_review_preview_fingerprint` on a missing or stale
+            `reviewSourceFingerprint` / `reviewFeedbackFingerprint` /
+            `confirmationFingerprint`, or `workspace_checkpoint_unknown` when a
+            destructive `workspacePolicy` has no verified host checkpoint.
             **(Implemented — ADR-177
             2026-09-26 amendment)** `CONFLICT` with `details.reason:
             session_ended` when the agent session ended before the answer
@@ -11150,6 +11157,11 @@ paths:
               properties:
                 response:
                   type: object
+                  additionalProperties: true
+                  description: |
+                    Proposed rework decision (`decision`), optional comments (or custom
+                    `commentsVar` field), optional `workspacePolicy`, and optional
+                    `sessionPolicy`. All resource locators are server-derived.
       responses:
         "200":
           description: Authorized result.
@@ -11170,7 +11182,7 @@ paths:
                       (Implemented — ADR-247) Server-derived per-target session eligibility
                       and allowed workspace policies (no raw `acpSessionId` secrets or
                       absolute host paths; logs emit correlation IDs and digests only).
-                    items: { type: object, additionalProperties: true }
+                    items: { $ref: "#/components/schemas/ExtReworkTargetPreview" }
                   confirmationFingerprint:
                     type: string
                     pattern: "^[a-f0-9]{64}$"
@@ -11219,7 +11231,10 @@ paths:
                 details:
                   reason: resource_unavailable
         "409":
-          description: stale source.
+          description: |
+            stale source, live gate-chat / git-recovery conflict, or
+            `workspace_checkpoint_unknown` when a destructive `workspacePolicy`
+            has no verified host checkpoint.
           content:
             application/json:
               schema:
@@ -25231,9 +25246,11 @@ components:
         sessionPolicy:
           type: string
           enum: [resume, new_session]
+          nullable: true
         workspacePolicy:
           type: string
           enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+          nullable: true
         state:
           type: string
           enum:
@@ -25245,6 +25262,61 @@ components:
               rework-scheduled,
             ]
           description: Present when the service reports a delivery or pending state.
+
+    ExtReworkTargetPreview:
+      type: object
+      additionalProperties: false
+      required:
+        - targetNodeId
+        - allowedWorkspacePolicies
+        - resolvedSessionPolicy
+        - policySource
+        - sessionLocked
+        - allowSessionOverride
+        - defaultSessionPolicyByWorkspace
+        - eligibility
+        - hasVerifiedCheckpoint
+      properties:
+        targetNodeId: { type: string, minLength: 1, maxLength: 128 }
+        allowedWorkspacePolicies:
+          type: array
+          items:
+            type: string
+            enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+        resolvedSessionPolicy: { type: string, enum: [resume, new_session] }
+        policySource:
+          type: string
+          enum: [rework-transition, node, flow-defaults, engine-default]
+        sessionLocked: { type: boolean }
+        allowSessionOverride: { type: boolean }
+        defaultSessionPolicyByWorkspace:
+          type: object
+          additionalProperties: false
+          properties:
+            keep: { type: string, enum: [resume, new_session] }
+            rewind-to-node-checkpoint: { type: string, enum: [resume, new_session] }
+            fresh-attempt: { type: string, enum: [resume, new_session] }
+        eligibility:
+          type: object
+          additionalProperties: false
+          required: [eligible, reason]
+          properties:
+            eligible: { type: boolean }
+            reason:
+              type: string
+              enum:
+                - ok
+                - no_prior_session
+                - context_exhausted
+                - adapter_unsupported
+                - session_unavailable
+                - runner_incompatible
+            hint:
+              type: string
+              enum: [previous_turn_hit_output_token_limit]
+            sourceNodeId: { type: string, minLength: 1, maxLength: 128 }
+            sourceSessionName: { type: string, minLength: 1, maxLength: 128 }
+        hasVerifiedCheckpoint: { type: boolean }
 
     ExtHitlRespondAccepted:
       allOf:

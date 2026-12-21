@@ -12725,6 +12725,16 @@ paths:
                   remainingDecisionCount:
                     type: integer
                     minimum: 0
+                  sessionPolicy:
+                    type: string
+                    enum: [resume, new_session]
+                    nullable: true
+                    description: (Implemented — ADR-247) Echoed review-rework session policy when present.
+                  workspacePolicy:
+                    type: string
+                    enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+                    nullable: true
+                    description: (Implemented — ADR-247) Echoed review-rework workspace policy when present.
         "401":
           description: No valid session (`UNAUTHENTICATED`).
           content:
@@ -12899,6 +12909,16 @@ paths:
                   remainingDecisionCount:
                     type: integer
                     minimum: 0
+                  sessionPolicy:
+                    type: string
+                    enum: [resume, new_session]
+                    nullable: true
+                    description: (Implemented — ADR-247) Echoed review-rework session policy when present.
+                  workspacePolicy:
+                    type: string
+                    enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+                    nullable: true
+                    description: (Implemented — ADR-247) Echoed review-rework workspace policy when present.
         "410":
           description: |
             Either the host answered 410 `permission_not_pending` — the
@@ -42013,6 +42033,11 @@ components:
         endedAt:
           type: string
           nullable: true
+        outputRepair:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/NodeAttemptOutputRepairPublic"
+          description: (Implemented — ADR-247) Compact public-safe repair summary for the node's latest attempt.
     RunPeekPublicResult:
       type: object
       additionalProperties: false
@@ -42266,6 +42291,8 @@ components:
         content: { type: string }
         createdAt: { type: string }
         attemptId: { type: string, nullable: true }
+        outputRepairTurn:
+          $ref: "#/components/schemas/TranscriptOutputRepairTurn"
         additionalInjectedMemory:
           type: array
           description: Further memory blocks delivered with this same prompt dispatch, following the primary block in injectedMemory.
@@ -49071,6 +49098,12 @@ components:
             incompatibility: { type: object, nullable: true, enum: [null] }
             currentStepId: { type: string, nullable: true }
             runStatus: { type: string }
+            outputRepairKey:
+              type: string
+              description: |
+                (Implemented — ADR-247) Compact `<status>:<usedTurns>:<roundCount>`
+                version key for `currentStepId` when output repair metadata exists,
+                allowing standalone Run SSE ticks to trigger a refresh without polling.
             nodes:
               type: object
               description: Per-node status map keyed by node id.
@@ -49187,6 +49220,8 @@ components:
         content: { type: string }
         createdAt: { type: string, format: date-time }
         attemptId: { type: string, nullable: true }
+        outputRepairTurn:
+          $ref: "#/components/schemas/TranscriptOutputRepairTurn"
         additionalInjectedMemory:
           type: array
           description: Further memory blocks delivered with this same prompt dispatch, following the primary block in injectedMemory.
@@ -49205,6 +49240,17 @@ components:
       additionalProperties:
         type: object
         additionalProperties: { type: string, maxLength: 256 }
+    TranscriptOutputRepairTurn:
+      type: object
+      additionalProperties: false
+      required: [round, maxTurns, sessionMode]
+      description: Public-safe badge metadata attached to corrective AI output-repair prompt rows (ADR-247, RWS-07).
+      properties:
+        round: { type: integer, minimum: 1, maximum: 5 }
+        maxTurns: { type: integer, minimum: 1, maximum: 5 }
+        sessionMode:
+          type: string
+          enum: [live_reuse, session_resume, fresh_fallback]
     TranscriptStructuredAsk:
       type: object
       additionalProperties: false
@@ -49902,7 +49948,7 @@ components:
         response:
           type: object
           required: [decision]
-          additionalProperties: false
+          additionalProperties: true
           properties:
             decision: { type: string, enum: [rework] }
             comments: { type: string, maxLength: 10000 }
@@ -50175,11 +50221,13 @@ components:
     ReviewDecisionResponse:
       type: object
       description: |
-        (M11a — Designed) The review-decision fields a graph `human_review`
-        HITL carries INSIDE the `respond` route's `response` object. Validated
-        against the row's server-state allow-list in `hitl_requests.schema`;
-        mirrored into `hitl_requests.decision`/`workspace_policy`/`rework_target`
-        on success.
+        (Implemented — M11a / ADR-247) The review-decision fields a graph
+        `human_review` HITL carries INSIDE the `respond` route's `response`
+        object. Validated against the row's server-state allow-list in
+        `hitl_requests.schema`; mirrored into
+        `hitl_requests.decision`/`workspace_policy`/`session_policy`/`rework_target`
+        on success (while transient `confirmationFingerprint` is stripped before
+        persistence).
       required: [decision]
       properties:
         decision:

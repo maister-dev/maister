@@ -1,6 +1,6 @@
 # AI output repair and rework session persistence
 
-**Status:** Designed ([ADR-247](../decisions/adr-247.md), forward-only PostgreSQL migration `0526_output_repair_and_rework_session.sql`).
+**Status:** Implemented ([ADR-247](../decisions/adr-247.md), forward-only PostgreSQL migration `0526_output_repair_and_rework_session.sql`).
 
 This domain adds **zero** new PostgreSQL tables and requires **no** supervisor SQLite schema bump (SQLite stays at `HOST_STATE_SCHEMA_VERSION = 29`, reusing `command_receipts` and `workspaces.file_roots`). It extends `node_attempts` and `hitl_requests` with three nullable columns and tightens CHECK constraints using `NOT VALID` followed by `VALIDATE CONSTRAINT`.
 
@@ -44,7 +44,7 @@ erDiagram
     ARTIFACT_INSTANCES {
         text id PK
         text node_attempt_id FK
-        text runtime_object_id
+        jsonb locator
         text validity
     }
 ```

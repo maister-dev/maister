@@ -6812,6 +6812,11 @@ components:
         path: { type: string, minLength: 1, maxLength: 1024 }
         status:
           type: string
+          description: |
+            Per-entry verification status. Note: `storage_unavailable` is
+            reserved for future partial-entry reporting; current supervisor
+            runtime-storage failures fail closed with HTTP `503 EXECUTOR_UNAVAILABLE`
+            (`details.reason: runtime_storage_unavailable`).
           enum:
             - baseline
             - sealed
