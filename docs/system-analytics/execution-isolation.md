@@ -23,7 +23,8 @@ transports and external network access need independent qualification.
 
 ### Offline Flow repair qualification
 
-The intended repair check starts with a user-authorized task and a pinned
+The [repair check](../../web/test-support/darwin-isolation/repair.native.mts)
+starts with a user-authorized task and a pinned
 Flow containing one `ai_coding` node on the default Codex session. A retained
 Run selects exactly one source authority by Run kind. The current assignment,
 project, source revision, runner, policy and checkout must match at preparation
@@ -36,8 +37,10 @@ receives no companion files. A supplied bundle must contain both immutable
 capability files for its own node attempt. The child may read those two files
 only. No parent listing, sibling access or write is granted. The
 [producer test](../../supervisor/test/isolation/darwin-output-producers.test.ts)
-qualifies exact file writes separately. A combined producer and capability
-grant remains unavailable.
+uses one private linked checkout and two exact output paths. The same
+native worker edits the checkout and writes the outputs. The host verifies
+retirement before sealing each revision. A capability bundle and producer
+outputs in the same protected ACP session remain unsupported.
 
 The first turn leaves the declared worktree file absent. The normal output
 reader must observe that failure before the corrective turn edits the file.
@@ -46,6 +49,17 @@ Live reuse keeps the applied incarnation. Resume retains the handle and needs
 a new applied incarnation. Only an explicit fresh-session policy can select
 a new handle with an empty private home. Each mode requires distinct native
 evidence and eventual retirement of every started scope.
+
+Before issuing a successor create, Web checks the original supervisor's
+receipt outside the Run transaction. It then rechecks the slot under the
+current owner lock. A pending, leased or contradictory observation never
+releases the slot. A refused resume can leave an exit record with no ACP
+handle. That record cannot own an applied binding or receive a prompt.
+The [checkpoint fixture](../../web/test-support/darwin-isolation/checkpoint.mts)
+observes the actual receipt lookup before the next create. The
+[restart fixture](../../web/test-support/darwin-isolation/compaction.mts)
+checks the independent recovery of an acknowledged receipt after the
+supervisor compacted it and the Web transaction failed.
 
 ## Purpose
 

@@ -1936,8 +1936,10 @@ the original private HOME only after verified retirement and an authorized
 successor claim in [SQLite v33](db/execution-isolation.md). The successor
 receives a new physical scope and application receipt.
 
-On a development Mac, run `pnpm --filter @maister/supervisor test:isolation:darwin`
-with the supported supervisor Node version. For the Web path, use
+On a development Mac, use the supported supervisor Node version. Run
+`pnpm --filter @maister/supervisor typecheck:isolation:darwin` for the
+native fixtures, then `pnpm --filter @maister/supervisor test:isolation:darwin`.
+For the Web path, use
 `pnpm --filter maister-web test:isolation:darwin` with Docker available
 for PostgreSQL. These checks use temporary jobs in the developer's launchd
 domain. Installed-service acceptance requires a separate workload identity.

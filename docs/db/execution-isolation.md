@@ -366,10 +366,25 @@ starts with a different HOME owner and no copied ACP handle.
 
 ## Recovery queries and populated upgrades
 
-1. Scan Web bindings for the exact original `execution_host_id,host_store_id`.
+1. Discover newly terminal Web bindings using bounded pages of the
+   `(run_id,assignment_id,id)` index. Inspect only a page of unresolved
+   command owners per transaction. Recheck eligibility under their existing
+   locks. Schedule a first lookup when the command and its lifecycle permit
+   one. Preserve a live lease and leave an expired hold with no due time
+   untouched. Advance past contended owners and wrap to revisit them.
+   Rotate through a bounded page of hosts. Keep discovery, host selection
+   and due cursors separate in `operational_cleanup_progress`. Use dedicated
+   isolation keys and leave the disposition worker's `default` row untouched.
+   A cursor determines scan order and confers no ownership.
+
+   Scan due bindings for the exact original `execution_host_id,host_store_id`.
    Filter to `state <> 'retired'`, `next_retry_at <= :now` and claim absent or
    expired. Order by `next_retry_at,id` and take at most the existing
-   command retirement batch size (100) `FOR UPDATE SKIP LOCKED`. Set a
+   command retirement batch size (100) `FOR UPDATE SKIP LOCKED`. Share the
+   claim budget among current stores. An inaccessible or replaced store
+   cannot consume the entire budget ahead of an eligible current owner.
+   Apply local backoff to an unavailable owner without issuing a transport
+   request to the replacement or marking the original scope retired. Set a
    unique token and expiry before release. The lease covers the bounded
    receipt lookup and fold. A timed-out lookup leaves the owner intact.
    Carry the returned owner keys to the original host receipt lookup outside
