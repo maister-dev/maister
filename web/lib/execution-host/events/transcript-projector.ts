@@ -26,6 +26,7 @@ import {
   prepareTranscriptContent,
   readAcpContextUpdate,
 } from "./session-content";
+import { isCreateRejectionEvent } from "./create-rejection";
 import { decodeJsonbSafe, encodeJsonbSafe } from "./jsonb-safe";
 import { advanceCompactionTranscriptRevision } from "./compaction-revisions";
 import { runEventWakeBus } from "./run-wake";
@@ -336,13 +337,7 @@ export async function projectTranscriptEvent(
   tx: Db,
   event: ExecutionEvent,
 ): Promise<boolean> {
-  if (isPrunedContextEvent(event)) return false;
-  if (
-    event.eventType !== "session.update" &&
-    !RESET_EVENTS.has(event.eventType) &&
-    !SCRATCH_BOUNDARY_EVENTS.has(event.eventType)
-  )
-    return false;
+  if (!isTranscriptRelevantEvent(event)) return false;
   const [run] = await tx
     .select({ kind: runs.runKind })
     .from(runs)
@@ -680,7 +675,7 @@ type PlannedTranscriptBatch = {
 };
 
 function isTranscriptRelevantEvent(event: ExecutionEvent): boolean {
-  if (isPrunedContextEvent(event)) return false;
+  if (isPrunedContextEvent(event) || isCreateRejectionEvent(event)) return false;
 
   return (
     event.eventType === "session.update" ||

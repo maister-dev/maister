@@ -1,0 +1,256 @@
+import "server-only";
+
+import type { ExecutionCommand, ExecutionHost } from "@/lib/db/schema";
+import type { IsolationRetirement } from "../../../runtime/execution-isolation";
+import type { CommandReceipt } from "./contracts";
+import type { Db } from "./db";
+
+import { and, eq, gt, ne, sql } from "drizzle-orm";
+
+import {
+  CommandEvidenceError,
+  parseCommandReceiptV2,
+} from "../../../runtime/command-evidence";
+import { canonicalCommandJson } from "../../../runtime/command-json";
+import { parseIsolationApplied } from "../../../runtime/execution-isolation";
+import { parseCapabilityEvidenceEnvelope } from "../../../runtime/structured-ask-capability";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { executionCommands, executionIsolationBindings } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
+import { createReceiptRequestDigest } from "./command-receipt";
+import { readCreateIntent } from "./create-intent";
+import { readActiveDeliveryLease } from "./enrollment/session-lease";
+
+type Binding = typeof executionIsolationBindings.$inferSelect;
+type CreateCommand = Parameters<typeof readCreateIntent>[0] &
+  Pick<ExecutionCommand, "executionHostId">;
+type AuthenticatedStore = Readonly<{
+  id: string;
+  hostKey: string;
+  storeId: string;
+}>;
+type RetirementFold = "retired" | "held" | "unowned" | "superseded";
+
+const RETIREMENT_RETRY_MS = 5_000;
+
+function retirementRetryAt(now: Date) {
+  const at = sql`${now.toISOString()}::timestamptz`;
+
+  return sql`CASE WHEN ${executionIsolationBindings.retryDeadlineAt} > ${at}
+    THEN LEAST(${at} + ${RETIREMENT_RETRY_MS} * interval '1 millisecond',
+      ${executionIsolationBindings.retryDeadlineAt})
+    ELSE NULL END`;
+}
+
+/** Settle a failed lookup under its claim without asserting physical retirement. */
+export async function holdClaimedIsolationRetirement(
+  db: Db,
+  input: Readonly<{
+    bindingId: string;
+    claimToken: string;
+    holdReason: "receipt_unavailable" | "owner_conflict";
+    now: Date;
+  }>,
+): Promise<void> {
+  await db
+    .update(executionIsolationBindings)
+    .set({
+      state: "held",
+      holdReason: input.holdReason,
+      nextRetryAt: retirementRetryAt(input.now),
+      claimToken: null,
+      claimExpiresAt: null,
+    })
+    .where(
+      and(
+        eq(executionIsolationBindings.id, input.bindingId),
+        eq(executionIsolationBindings.claimToken, input.claimToken),
+        gt(executionIsolationBindings.claimExpiresAt, sql`clock_timestamp()`),
+        ne(executionIsolationBindings.state, "retired"),
+      ),
+    );
+}
+
+export async function readIsolationReceiptStore(
+  db: Db,
+  host: ExecutionHost,
+): Promise<string | null> {
+  if (host.kind === "outbound")
+    return (await readActiveDeliveryLease(db, host.id))?.storeId ?? null;
+
+  const evidence = parseCapabilityEvidenceEnvelope(
+    host.capabilities.capabilityEvidence,
+  );
+  return evidence?.sourceMode === "direct" && evidence.bootId === host.lastBootId
+    ? evidence.storeId ?? null
+    : null;
+}
+
+/** Verify the native observation against the retained create, independently of its current boot. */
+export function matchSessionIsolationRetirement(
+  command: CreateCommand,
+  binding: Binding,
+  receipt: CommandReceipt,
+): IsolationRetirement | null {
+  if (!receipt.evidenceV2?.isolationRetirement || !binding.isolationIntent)
+    return null;
+  try {
+    const evidence = parseCommandReceiptV2(receipt.evidenceV2);
+    const proof = evidence.isolationRetirement;
+    const { intent, envelope } = readCreateIntent(command, binding.hostKey);
+    const admitted = intent.isolationIntent;
+
+    if (
+      !proof ||
+      !admitted ||
+      binding.ownerKind !== "acp_session" ||
+      binding.commandId !== command.id ||
+      binding.executionHostId !== command.executionHostId ||
+      binding.runId !== command.runId ||
+      binding.assignmentId !== command.executionAssignmentId ||
+      binding.assignmentEpoch !== command.assignmentEpoch ||
+      binding.createGeneration !== intent.generation ||
+      binding.requestDigest !== intent.requestSha256 ||
+      canonicalCommandJson(admitted) !== canonicalCommandJson(binding.isolationIntent) ||
+      evidence.commandId !== command.id ||
+      evidence.runId !== command.runId ||
+      evidence.assignmentId !== command.executionAssignmentId ||
+      evidence.assignmentEpoch !== command.assignmentEpoch ||
+      evidence.hostKey !== binding.hostKey ||
+      evidence.requestSha256 !== createReceiptRequestDigest(envelope) ||
+      proof.policyDigest !== binding.policyDigest ||
+      canonicalCommandJson(proof.owner) !== canonicalCommandJson(admitted.owner) ||
+      canonicalCommandJson(proof.target) !== canonicalCommandJson(admitted.target)
+    )
+      return null;
+
+    if (proof.reason === "no_start" && (binding.executionId || binding.appliedAt))
+      return null;
+    if (binding.executionId && proof.executionId !== binding.executionId)
+      return null;
+    const observedAt = Date.parse(proof.observedAt);
+    if (
+      observedAt < Date.parse(evidence.receivedAt) ||
+      (binding.appliedAt && observedAt < binding.appliedAt.getTime())
+    )
+      return null;
+    const result = evidence.terminal?.result;
+    const application = result?.isolationApplied;
+    if (
+      result?.retired === true && !binding.appliedAt && binding.state !== "retired"
+    )
+      return null;
+    if (application) {
+      const applied = parseIsolationApplied(application);
+      if (
+        applied.authorityDigest !== binding.authorityDigest ||
+        observedAt < Date.parse(applied.appliedAt) ||
+        (binding.appliedDigest &&
+          workspaceEvidenceDigest(applied) !== binding.appliedDigest)
+      )
+        return null;
+    }
+
+    return proof;
+  } catch (error) {
+    if (error instanceof CommandEvidenceError || isMaisterError(error)) return null;
+    throw error;
+  }
+}
+
+export function matchesStoredIsolationRetirement(
+  binding: Binding,
+  proof: IsolationRetirement,
+): boolean {
+  return (
+    binding.state === "retired" &&
+    binding.executionId === (proof.executionId ?? null) &&
+    binding.retirementKind === proof.reason &&
+    binding.retirementDigest === proof.evidenceDigest &&
+    binding.physicalRetiredAt?.getTime() === Date.parse(proof.observedAt)
+  );
+}
+
+/** Fold under the caller's owner transaction, before releasing the command and binding locks. */
+export async function foldSessionIsolationRetirement(
+  tx: Db,
+  input: Readonly<{
+    commandId: string;
+    host: AuthenticatedStore;
+    receipt: CommandReceipt | null;
+    claimToken?: string;
+    now?: Date;
+  }>,
+): Promise<RetirementFold> {
+  const [command] = await tx
+    .select()
+    .from(executionCommands)
+    .where(eq(executionCommands.id, input.commandId))
+    .for("update");
+  if (!command || command.kind !== "session.create") return "unowned";
+  const [binding] = await tx
+    .select()
+    .from(executionIsolationBindings)
+    .where(eq(executionIsolationBindings.commandId, command.id))
+    .for("update");
+  if (!binding) return "unowned";
+  const { host, receipt } = input;
+  if (
+    binding.executionHostId !== host.id ||
+    binding.hostKey !== host.hostKey ||
+    binding.hostStoreId !== host.storeId ||
+    binding.compactedAt
+  )
+    return "superseded";
+
+  const nativeProof = receipt && command.attempts > 0
+    ? matchSessionIsolationRetirement(command, binding, receipt)
+    : null;
+  if (binding.state === "retired")
+    return nativeProof && matchesStoredIsolationRetirement(binding, nativeProof)
+      ? "retired"
+      : "superseded";
+
+  if (binding.claimToken !== (input.claimToken ?? null)) return "superseded";
+  const { rows: [clock] } = await tx.execute<{ now: Date | string }>(
+    sql`SELECT clock_timestamp() AS now`,
+  );
+  const databaseNow = new Date(clock.now);
+  if (binding.claimExpiresAt && binding.claimExpiresAt <= databaseNow)
+    return "superseded";
+  const now = input.now ?? databaseNow;
+
+  if (nativeProof) {
+    await tx
+      .update(executionIsolationBindings)
+      .set({
+        state: "retired",
+        holdReason: null,
+        executionId: nativeProof.executionId ?? null,
+        retirementKind: nativeProof.reason,
+        retirementDigest: nativeProof.evidenceDigest,
+        physicalRetiredAt: new Date(nativeProof.observedAt),
+        nextRetryAt: null,
+        claimToken: null,
+        claimExpiresAt: null,
+      })
+      .where(eq(executionIsolationBindings.id, binding.id));
+    return "retired";
+  }
+
+  const holdReason =
+    receipt === null ? "receipt_unavailable"
+      : receipt.evidenceV2?.isolationRetirement ? "proof_mismatch"
+        : "scope_unverified";
+  await tx
+    .update(executionIsolationBindings)
+    .set({
+      state: "held",
+      holdReason,
+      nextRetryAt: retirementRetryAt(now),
+      claimToken: null,
+      claimExpiresAt: null,
+    })
+    .where(eq(executionIsolationBindings.id, binding.id));
+  return "held";
+}

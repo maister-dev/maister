@@ -18,6 +18,7 @@ import {
 import { applyCreateAck, IsolationCreateAckError } from "../create-ack";
 import { ADAPTER_IDS } from "@/lib/acp-runners/adapter-support";
 
+import { isCreateRejectionEvent, projectCreateRejection } from "./create-rejection";
 import { CANONICAL_PROJECTION_CONSUMERS } from "./projection-consumers";
 import { runEventWakeBus } from "./run-wake";
 import { applyWorkspaceEvidence, prepareWorkspaceEvidence } from "./workspace-prepare-projector";
@@ -100,7 +101,8 @@ export const canonicalLifecycleProjector: ExecutionEventProjector = {
         event.eventType === "session.created" ||
         event.eventType === "session.exited" ||
         event.eventType === "session.crashed" ||
-        event.eventType === "workspace.command.terminal",
+        event.eventType === "workspace.command.terminal" ||
+        isCreateRejectionEvent(event),
     );
 
     if (lifecycle) {
@@ -741,6 +743,11 @@ export async function reconcileHistoricalAgentLifecycle(
 }
 
 async function projectLifecycle(tx: Db, event: ExecutionEvent): Promise<void> {
+  if (isCreateRejectionEvent(event)) {
+    await projectCreateRejection(tx, event);
+
+    return;
+  }
   if (event.eventType === "workspace.command.terminal") {
     await applyWorkspaceEvidence(tx, event);
 

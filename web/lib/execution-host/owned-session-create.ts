@@ -36,6 +36,7 @@ import { hostPressuredError, isHostPressureRefusal } from "./host-pressure";
 import { buildEnvelope, issueCommand } from "./ledger";
 import { lockConsensusDraftCommandAdmission } from "./consensus-command-admission";
 import {
+  getCommand,
   markFailed,
   requeueDelivering,
   type CommandTransportState,
@@ -54,6 +55,7 @@ import { assertRuntimeObjectsReferenceable } from "./runtime-object-holds";
 import { lockLogicalRunSession, staleSessionBinding } from "./session-binding";
 import { asHostSessionId } from "./types";
 import { projectPrivateCreateFailure } from "./private-create-failure";
+import { foldProtectedCreateReceipt } from "./protected-create-receipt";
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
 import {
   assertCurrentSessionIsolation,
@@ -324,6 +326,10 @@ async function createOwnedSessionFromIntent(
         "owned-create-rejection-receipt-missing",
       );
 
+      return;
+    }
+    if (receipt.evidenceV2?.isolationRetirement) {
+      await foldProtectedCreateReceipt(db, command, client.host, receipt, { logger, now: new Date() });
       return;
     }
     assertCommandReceipt(command, client.host.hostKey, receipt);
@@ -690,6 +696,18 @@ async function createOwnedSessionFromIntent(
         throw new SessionCreatePending(current.id, error);
       }
       if (receipt) {
+        if (receipt.evidenceV2?.isolationRetirement) {
+          const retirement = await foldProtectedCreateReceipt(db, current, client.host, receipt, { logger, now: new Date() });
+          if (retirement === "retired" && receipt.phase === "completed")
+            throw staleSessionBinding(current.runId, current.executionAssignmentId);
+          if (retirement === "retired" && receipt.phase === "rejected") {
+            const settled = await getCommand(db, current.id);
+            if (!settled) throw createIntentError("create_command_missing");
+            original = settled;
+            continue;
+          }
+          throw new SessionCreatePending(current.id);
+        }
         assertCommandReceipt(current, client.host.hostKey, receipt);
         if (receipt.phase === "accepted") {
           // Neither V1 liveness nor an empty new registry proves the old OS

@@ -1,9 +1,9 @@
 import type { Db } from "@/lib/execution-host/db";
-import type { CommandRetirementAck } from "@/lib/execution-host/contracts";
+import type { CommandReceipt, CommandRetirementAck } from "@/lib/execution-host/contracts";
 
 import { randomUUID } from "node:crypto";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { commandRequestDigest } from "../../../../supervisor/src/command-receipts";
@@ -13,6 +13,7 @@ import {
   type IsolationApplied,
   type IsolationCapability,
   type IsolationIntent,
+  type IsolationRetirement,
 } from "../../../../runtime/execution-isolation";
 import {
   isolationPolicyDigest,
@@ -30,6 +31,7 @@ import {
   projects,
   runs,
   runSessionIncarnations,
+  runTranscriptStates,
   scratchRuns,
   users,
   workspaces,
@@ -37,6 +39,7 @@ import {
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { applyCreateAck } from "@/lib/execution-host/create-ack";
+import { normalizeCommandReceiptV2 } from "@/lib/execution-host/command-receipt";
 import {
   readCreateIntent,
   storeCreateIntent,
@@ -44,8 +47,12 @@ import {
 import { deliverCommand } from "@/lib/execution-host/deliverer";
 import { ingestRuntimeEvent } from "@/lib/execution-host/events/ingest";
 import { projectCanonicalSessionLifecycle } from "@/lib/execution-host/events/lifecycle-projector";
+import { projectCanonicalPromptCommands } from "@/lib/execution-host/events/prompt-projector";
+import { projectExecutionEvents } from "@/lib/execution-host/events/projector";
+import { canonicalTranscriptProjector } from "@/lib/execution-host/events/transcript-projector";
 import { redactPayload } from "@/lib/execution-host/redact";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
+import { foldSessionIsolationRetirement } from "@/lib/execution-host/isolation-retirement";
 import { retireEligibleCommands } from "@/lib/execution-host/retirement";
 import {
   primeResolverForTests,
@@ -134,7 +141,20 @@ it("IT-EDGE-ISO-15 refuses an unexpected native proof before binding a legacy cr
   expect(await incarnation(sessionId)).toBeUndefined();
 });
 
-it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late receipt", "new boot"])(
+it.each([
+  "event",
+  "direct ACK",
+  "retained receipt",
+  "retired first receipt",
+  "retired direct retry",
+  "retired terminal receipt",
+  "rejected event first",
+  "rejected receipt first",
+  "retirement replay",
+  "terminal retirement claims",
+  "late receipt",
+  "new boot",
+])(
   "IT-EDGE-ISO-15 only grants a current protected incarnation through %s",
   async (first) => {
     const runId = randomUUID();
@@ -536,6 +556,19 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
       eventId: null,
       inflight: false,
     } as const;
+    const evidenceIdentity = {
+      receiptVersion: 2,
+      commandId,
+      kind: receipt.kind,
+      hostKey: host.hostKey,
+      runId,
+      assignmentId,
+      assignmentEpoch: assignment.epoch,
+      hostSessionId: null,
+      requestSchema: "maister.command.request.v2",
+      requestSha256: commandRequestDigest(envelope, null),
+      receivedAt: receipt.receivedAt,
+    } as const;
     const recover = (
       body: Record<string, unknown>,
       evidenceV2?: CommandReceiptV2,
@@ -559,6 +592,135 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
 
     await recover({ ...result, sessionId: wrongSessionId });
     expect((await readCommand()).state).toBe("queued");
+    if (first === "rejected event first" || first === "rejected receipt first") {
+      const error = { code: "PRECONDITION", message: "fixture admission refused" };
+      const eventId = randomUUID();
+      const projectTranscript = () => projectExecutionEvents({
+        db, runId, projector: canonicalTranscriptProjector,
+      });
+      await projectTranscript();
+      const [previousTranscript] = await db.update(runTranscriptStates)
+        .set({ openTextSequence: 1 })
+        .where(eq(runTranscriptStates.runId, runId)).returning();
+      expect(previousTranscript?.openTextSequence).toBe(1);
+      const observation = normalizeCommandReceiptV2({
+        ...evidenceIdentity,
+        phase: "rejected",
+        httpStatus: 409,
+        terminal: {
+          outcomeVersion: 2,
+          status: "failed",
+          eventId,
+          streamId,
+          sequence: String(sequence),
+          result: null,
+          error,
+        },
+        isolationRetirement: {
+          version: 1,
+          owner: proof.owner,
+          target: proof.target,
+          policyDigest,
+          reason: "no_start",
+          evidenceDigest: "b".repeat(64),
+          observedAt: createdAt.toISOString(),
+        },
+      });
+      const observeReceipt = (retained = observation, when = new Date()) => recoverExecutionCommands({
+        db,
+        now: () => when,
+        graceMs: 0,
+        transport: {
+          ...fake.transport,
+          getCommandReceipt: async (id) => id === commandId ? retained : null,
+        },
+      });
+      if (first === "rejected receipt first")
+        await expect(observeReceipt()).resolves.toMatchObject({ folded: 1, errors: [] });
+      const rejection = {
+        envelopeVersion: 1,
+        eventId,
+        hostKey: host.hostKey,
+        hostBootId: bootId,
+        streamId,
+        sequence: String(sequence++),
+        runId,
+        assignmentId,
+        assignmentEpoch: assignment.epoch,
+        hostSessionId: null,
+        eventType: "session.command",
+        occurredAt: createdAt.toISOString(),
+        payloadSchema: "maister.session.command.v2",
+        payload: {
+          commandId,
+          sourceCommandId: commandId,
+          kind: "session.create",
+          phase: "rejected",
+          requestSchema: evidenceIdentity.requestSchema,
+          requestSha256: evidenceIdentity.requestSha256,
+          terminal: observation.evidenceV2!.terminal,
+        },
+      };
+      const input = { db, executionHostId: host.id, envelope: rejection };
+      await ingestRuntimeEvent(input);
+      await expect(projectCanonicalPromptCommands({ db, runId })).resolves.toMatchObject({ poisoned: false });
+      await expect(projectCanonicalSessionLifecycle({ db, runId })).resolves.toMatchObject({ poisoned: false });
+      await expect(projectTranscript()).resolves.toMatchObject({ poisoned: false });
+      const [transcript] = await db.select().from(runTranscriptStates)
+        .where(eq(runTranscriptStates.runId, runId));
+      expect(transcript).toEqual(previousTranscript);
+      expect(await readCommand()).toMatchObject({ state: "failed", lastError: error });
+      if (first === "rejected event first") {
+        const divergent = normalizeCommandReceiptV2({
+          ...observation.evidenceV2,
+          terminal: {
+            ...observation.evidenceV2?.terminal,
+            error: { ...error, message: "divergent result" },
+          },
+        });
+        await expect(observeReceipt(divergent)).resolves.toMatchObject({ folded: 0, errors: [] });
+        const [unconfirmed] = await db.select().from(executionIsolationBindings)
+          .where(eq(executionIsolationBindings.id, bindingId));
+        expect(unconfirmed).toMatchObject({
+          state: "held",
+          holdReason: "owner_conflict",
+          physicalRetiredAt: null,
+          nextRetryAt: expect.any(Date),
+        });
+        const due = unconfirmed.nextRetryAt!;
+        await expect(
+          observeReceipt(observation, new Date(due.getTime() - 1)),
+        ).resolves.toMatchObject({ folded: 0, errors: [] });
+        await expect(observeReceipt(observation, due)).resolves.toMatchObject({
+          folded: 1, errors: [],
+        });
+      }
+      await ingestRuntimeEvent(input);
+      await expect(projectCanonicalSessionLifecycle({ db, runId })).resolves.toMatchObject({ poisoned: false, projected: 0 });
+      expect(await readCommand()).toMatchObject({
+        state: "failed",
+        lastError: error,
+        receiptEvidence: observation,
+        terminalEventId: eventId,
+      });
+      const [binding] = await db.select().from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.id, bindingId));
+      expect(binding).toMatchObject({
+        state: "retired",
+        retirementKind: "no_start",
+        executionId: null,
+        incarnationId: null,
+      });
+      expect(await incarnation(sessionId)).toBeUndefined();
+      expect(await db.select().from(executionCommands).where(and(
+        eq(executionCommands.runId, runId),
+        eq(executionCommands.kind, "session.prompt"),
+      ))).toHaveLength(0);
+      const [stored] = await db.select().from(executionEvents)
+        .where(eq(executionEvents.id, eventId));
+      expect(stored).toMatchObject({ ingestDisposition: "accepted", hostSessionId: null, runSessionIncarnationId: null });
+      return;
+    }
     if (first === "late receipt" || first === "new boot") {
       const clock = first === "late receipt"
         ? vi.spyOn(Date, "now").mockReturnValue(expiresAt.getTime())
@@ -581,6 +743,107 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
           await db.update(executionHosts).set({ lastBootId: bootId })
             .where(eq(executionHosts.id, host.id));
       }
+      return;
+    }
+    if (first === "retired first receipt" || first === "retired direct retry" || first === "retired terminal receipt") {
+      const observedAt = new Date(createdAt.getTime() + 1_000).toISOString();
+      const retired: CommandReceiptV2 = {
+        ...evidenceIdentity,
+        phase: receipt.phase,
+        httpStatus: receipt.httpStatus,
+        terminal: {
+          outcomeVersion: 2,
+          status: "succeeded",
+          eventId: randomUUID(),
+          streamId,
+          sequence: String(sequence),
+          result,
+          error: null,
+        },
+        isolationRetirement: {
+          version: 1,
+          owner: proof.owner,
+          target: proof.target,
+          policyDigest,
+          reason: "scope_empty",
+          executionId: proof.executionId,
+          evidenceDigest: "b".repeat(64),
+          observedAt,
+        },
+      };
+
+      const readBinding = async () => (
+        await db.select().from(executionIsolationBindings)
+          .where(eq(executionIsolationBindings.id, bindingId))
+      )[0];
+      let priorIncarnation: Awaited<ReturnType<typeof incarnation>> | undefined;
+      if (first === "retired terminal receipt") {
+        await recover(result);
+        priorIncarnation = await incarnation(sessionId);
+        expect(priorIncarnation?.state).toBe("created");
+        await db.update(executionIsolationBindings)
+          .set({ state: "retiring", stopRequestedAt: createdAt })
+          .where(eq(executionIsolationBindings.id, bindingId));
+        expect(await recover(result, retired)).toMatchObject({ folded: 1, errors: [] });
+      } else if (first === "retired direct retry") {
+        const createSession = vi.fn(fake.transport.createSession);
+        const prepare = vi.fn(async () => envelope.payload);
+        const [observedHost] = await db.select().from(executionHosts)
+          .where(eq(executionHosts.id, host.id));
+        primeResolverForTests(observedHost);
+        try {
+          const client = await createExecutionHosts({
+            db,
+            transport: {
+              ...fake.transport,
+              createSession,
+              getCommandReceipt: async () => normalizeCommandReceiptV2(retired),
+            },
+          }).forAssignment(assignment);
+          await expect(client.createOwnedSession(createIntent.owner, prepare)).rejects.toMatchObject({
+            details: { reason: "assignment_fenced" },
+          });
+          expect(createSession).not.toHaveBeenCalled();
+          expect(prepare).not.toHaveBeenCalled();
+        } finally {
+          resetResolverForTests();
+        }
+      } else {
+        const target = { ...proof.target, bootId: randomUUID() };
+        const divergent = {
+          ...retired,
+          terminal: {
+            ...retired.terminal!,
+            result: { ...result, isolationApplied: { ...proof, target } },
+          },
+          isolationRetirement: { ...retired.isolationRetirement!, target },
+        };
+        const observation = normalizeCommandReceiptV2(divergent);
+        await recover(observation.body, observation.evidenceV2);
+        expect(await incarnation(sessionId)).toBeUndefined();
+        expect((await readCommand()).state).toBe("queued");
+        expect(await readBinding()).toMatchObject({
+          state: "held",
+          holdReason: "proof_mismatch",
+          executionId: null,
+          retirementDigest: null,
+        });
+        await recover(result, retired);
+      }
+      expect(await incarnation(sessionId)).toEqual(priorIncarnation);
+      expect(await readCommand()).toMatchObject({ state: "succeeded", result });
+      expect(await readBinding()).toMatchObject({
+        state: "retired",
+        executionId: proof.executionId,
+        retirementKind: "scope_empty",
+        retirementDigest: "b".repeat(64),
+        physicalRetiredAt: new Date(observedAt),
+        incarnationId: priorIncarnation?.id ?? null,
+      });
+      if (priorIncarnation) return;
+      await event(sequence++, sessionId, proof);
+      await projectCanonicalSessionLifecycle({ db, runId });
+      expect(await incarnation(sessionId)).toBeUndefined();
       return;
     }
     if (first === "retirement replay") {
@@ -615,7 +878,7 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
       expect(await incarnation(sessionId)).toBeUndefined();
       await expect(recover(result, evidenceV2)).resolves.toMatchObject({ folded: 1 });
     }
-    if (first === "retained receipt")
+    if (first === "retained receipt" || first === "terminal retirement claims")
       await expect(recover(result)).resolves.toMatchObject({ folded: 1 });
     if (first === "direct ACK")
       await expect(
@@ -666,6 +929,121 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
     });
     expect((await incarnation(sessionId)).id).toBe(active.id);
     expect(await incarnation(wrongSessionId)).toBeUndefined();
+    if (first === "terminal retirement claims") {
+      const readBinding = async () =>
+        (await db.select().from(executionIsolationBindings)
+          .where(eq(executionIsolationBindings.id, bindingId)))[0];
+      const at = new Date(createdAt.getTime() + 1_000);
+      const received = Promise.withResolvers<void>();
+      const waiting = Promise.withResolvers<CommandReceipt | null>();
+      const terminal = await readCommand();
+
+      await db.update(runs).set({ status: "Done" }).where(eq(runs.id, runId));
+      await db.update(executionIsolationBindings).set({ nextRetryAt: at })
+        .where(eq(executionIsolationBindings.id, bindingId));
+      const receiptLookup = vi.fn(async (id: string) => {
+        if (id !== commandId) return null;
+        received.resolve();
+        return waiting.promise;
+      });
+      const sweep = (when: Date, getCommandReceipt = receiptLookup) =>
+        recoverExecutionCommands({
+          db, now: () => when, graceMs: 0,
+          transport: { ...fake.transport, getCommandReceipt },
+        });
+      const locked = Promise.withResolvers<void>();
+      const unlock = Promise.withResolvers<void>();
+      const lockingWorker = db.transaction(async (tx) => {
+        await tx.select({ id: executionIsolationBindings.id })
+          .from(executionIsolationBindings)
+          .where(eq(executionIsolationBindings.id, bindingId))
+          .for("update");
+        locked.resolve();
+        await unlock.promise;
+      });
+      const otherReceiptLookup = vi.fn(async (_id: string) => null);
+      await locked.promise;
+      const lockedSweep = sweep(at, otherReceiptLookup);
+      const dbLockTimeout = Promise.withResolvers<never>();
+      const unlockTimer = setTimeout(
+        () => dbLockTimeout.reject(new Error("Sampler waited on a locked row")),
+        2_000,
+      );
+      try {
+        await Promise.race([lockedSweep, dbLockTimeout.promise]);
+        expect(otherReceiptLookup).not.toHaveBeenCalledWith(commandId);
+      } finally {
+        clearTimeout(unlockTimer);
+        unlock.resolve();
+        await lockingWorker;
+        await lockedSweep;
+      }
+
+      const firstWorker = sweep(at);
+
+      try {
+        await received.promise;
+        expect(await readBinding()).toMatchObject({
+          state: "applied",
+          claimToken: expect.any(String),
+          claimExpiresAt: expect.any(Date),
+        });
+        await sweep(at, otherReceiptLookup);
+        expect(otherReceiptLookup).not.toHaveBeenCalledWith(commandId);
+
+        const summary = await firstWorker;
+        expect(summary.errors).toContain(
+          `session isolation retirement ${commandId}: EXECUTOR_UNAVAILABLE`,
+        );
+        const closedClaim = await readBinding();
+        expect(closedClaim).toMatchObject({
+          state: "held",
+          holdReason: "receipt_unavailable",
+          claimToken: null,
+          claimExpiresAt: null,
+          physicalRetiredAt: null,
+          retryDeadlineAt: expiresAt,
+          nextRetryAt: expect.any(Date),
+        });
+        expect(closedClaim.nextRetryAt!.getTime()).toBeGreaterThan(at.getTime());
+        await sweep(at, otherReceiptLookup);
+        expect(otherReceiptLookup).not.toHaveBeenCalledWith(commandId);
+
+        const abandonedToken = randomUUID();
+        await db.update(executionIsolationBindings).set({
+          claimToken: abandonedToken,
+          claimExpiresAt: new Date(Date.now() - 1_000),
+          nextRetryAt: at,
+        }).where(eq(executionIsolationBindings.id, bindingId));
+        const poll = vi.fn(async (id: string) => {
+          if (id === commandId) {
+            expect(await readBinding()).toMatchObject({
+              claimToken: expect.any(String),
+              holdReason: "receipt_unavailable",
+            });
+            expect((await readBinding()).claimToken).not.toBe(abandonedToken);
+          }
+          return null;
+        });
+        await sweep(new Date(expiresAt.getTime() + 1), poll);
+        expect(poll).toHaveBeenCalledWith(commandId);
+        expect(await readBinding()).toMatchObject({
+          state: "held",
+          retryDeadlineAt: expiresAt,
+          nextRetryAt: null,
+          claimToken: null,
+          claimExpiresAt: null,
+          physicalRetiredAt: null,
+        });
+        poll.mockClear();
+        await sweep(new Date(expiresAt.getTime() + 2), poll);
+        expect(poll).not.toHaveBeenCalledWith(commandId);
+        expect(await readCommand()).toEqual(terminal);
+      } finally {
+        waiting.resolve(null);
+        await firstWorker;
+      }
+    }
     if (first === "retirement replay") {
       const readBinding = async () =>
         (
@@ -693,39 +1071,134 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
         retiredAt: now.toISOString(),
         compacted: false,
       };
+      const retirement: IsolationRetirement = {
+        version: 1,
+        owner: proof.owner,
+        target: proof.target,
+        policyDigest: proof.policyDigest,
+        executionId: proof.executionId,
+        reason: "scope_empty",
+        evidenceDigest: retirementDigest,
+        observedAt: new Date(now.getTime() - 1_000).toISOString(),
+      };
+      const retiredReceipt: CommandReceipt = {
+        ...receipt,
+        body: result,
+        evidenceV2: {
+          receiptVersion: 2,
+          commandId,
+          kind: "session.create",
+          hostKey: host.hostKey,
+          runId,
+          assignmentId,
+          assignmentEpoch: assignment.epoch,
+          hostSessionId: null,
+          requestSchema: "maister.command.request.v2",
+          requestSha256: hostRequestDigest,
+          phase: "completed",
+          httpStatus: 201,
+          receivedAt: receipt.receivedAt,
+          terminal: {
+            outcomeVersion: 2,
+            status: "succeeded",
+            eventId: randomUUID(),
+            streamId,
+            sequence: String(sequence),
+            result,
+            error: null,
+          },
+          isolationRetirement: retirement,
+        },
+      };
+      const retainedEvidence = retiredReceipt.evidenceV2!;
+      const getCommandReceipt = vi.fn(async (): Promise<CommandReceipt | null> => null);
       const retireCommand = vi.fn(async () => ack);
       const hosts = createExecutionHosts({
         db,
-        transport: { ...fake.transport, retireCommand },
+        transport: { ...fake.transport, getCommandReceipt, retireCommand },
       });
+      const originalStore = { id: host.id, hostKey: host.hostKey, storeId };
 
       try {
         await db.update(runs).set({ status: "Done" }).where(eq(runs.id, runId));
-        await db
-          .update(executionIsolationBindings)
-          .set({ state: "held", holdReason: "scope_unverified" })
-          .where(eq(executionIsolationBindings.id, bindingId));
+        await expect(db.transaction((tx) => foldSessionIsolationRetirement(tx, {
+          commandId, host: { ...originalStore, storeId: randomUUID() }, receipt: retiredReceipt,
+        }))).resolves.toBe("superseded");
+        expect(await readBinding()).toMatchObject({ state: "applied" });
+
+        await expect(db.transaction((tx) => foldSessionIsolationRetirement(tx, {
+          commandId,
+          host: originalStore,
+          receipt: {
+            ...retiredReceipt,
+            evidenceV2: {
+              ...retainedEvidence,
+              isolationRetirement: {
+                ...retirement,
+                observedAt: new Date(Date.parse(receipt.receivedAt) - 1).toISOString(),
+              },
+            },
+          },
+          now,
+        }))).resolves.toBe("held");
+        expect(await readBinding()).toMatchObject({
+          state: "held", holdReason: "proof_mismatch", retirementDigest: null,
+        });
+
+        await expect(db.transaction((tx) => foldSessionIsolationRetirement(tx, {
+          commandId, host: originalStore, receipt: null, now,
+        }))).resolves.toBe("held");
 
         const held = await readBinding();
+        expect(held).toMatchObject({
+          state: "held", holdReason: "receipt_unavailable", nextRetryAt: null,
+          retirementDigest: null, physicalRetiredAt: null, executionId: proof.executionId,
+        });
 
         await retireEligibleCommands({ db, hosts, now });
+        expect(getCommandReceipt).not.toHaveBeenCalled();
+        expect(retireCommand).not.toHaveBeenCalled();
         expect(await readCommand()).toEqual(completedCommand);
         expect(await readBinding()).toEqual(held);
 
+        const claimToken = randomUUID();
         await db
           .update(executionIsolationBindings)
-          .set({
-            state: "retired",
-            holdReason: null,
-            physicalRetiredAt: new Date(now.getTime() - 1_000),
-            retirementKind: "scope_empty",
-            retirementDigest,
-            nextRetryAt: null,
-          })
+          .set({ claimToken, claimExpiresAt: new Date(Date.now() + 60_000) })
           .where(eq(executionIsolationBindings.id, bindingId));
+        const fold = (token: string) =>
+          db.transaction((tx) => foldSessionIsolationRetirement(tx, {
+            commandId, host: originalStore, receipt: retiredReceipt, claimToken: token, now,
+          }));
+        await expect(fold(randomUUID())).resolves.toBe("superseded");
+        expect(await readBinding()).toMatchObject({ state: "held", claimToken });
+        await expect(fold(claimToken)).resolves.toBe("retired");
 
         const physicallyRetired = await readBinding();
+        expect(physicallyRetired).toMatchObject({
+          state: "retired", retirementKind: "scope_empty", retirementDigest,
+          physicalRetiredAt: new Date(retirement.observedAt), claimToken: null,
+        });
 
+      const unverified = await retireEligibleCommands({ db, hosts, now });
+      expect(unverified.reasons.host_evidence_missing).toBe(1);
+      expect(retireCommand).not.toHaveBeenCalled();
+      expect(await readCommand()).toEqual(completedCommand);
+      expect(await readBinding()).toEqual(physicallyRetired);
+
+        getCommandReceipt.mockResolvedValueOnce({
+          ...retiredReceipt,
+          evidenceV2: {
+            ...retainedEvidence,
+            isolationRetirement: { ...retirement, evidenceDigest: "e".repeat(64) },
+          },
+        });
+        const mismatch = await retireEligibleCommands({ db, hosts, now });
+        expect(mismatch.reasons.host_refused).toBe(1);
+        expect(retireCommand).not.toHaveBeenCalled();
+        expect(await readBinding()).toEqual(physicallyRetired);
+
+        getCommandReceipt.mockResolvedValue(retiredReceipt);
         retireCommand.mockResolvedValueOnce({
           ...ack,
           requestSha256: "c".repeat(64),
@@ -733,6 +1206,16 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
         await retireEligibleCommands({ db, hosts, now });
         expect(await readCommand()).toEqual(completedCommand);
         expect(await readBinding()).toEqual(physicallyRetired);
+
+        retireCommand.mockImplementationOnce(async () => {
+          await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
+          return ack;
+        });
+        const changedOwner = await retireEligibleCommands({ db, hosts, now });
+        expect(changedOwner.retired).toBe(0);
+        expect(await readCommand()).toEqual(completedCommand);
+        expect(await readBinding()).toEqual(physicallyRetired);
+        await db.update(runs).set({ status: "Done" }).where(eq(runs.id, runId));
 
         // Interrupt the Web write after the host has retired its receipt.
         await database.pool.query(`
@@ -759,6 +1242,13 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
           `);
         }
 
+        getCommandReceipt.mockResolvedValue({
+          ...retiredReceipt,
+          evidenceV2: {
+            ...retainedEvidence,
+            terminal: { ...retainedEvidence.terminal!, result: { retired: true } },
+          },
+        });
         await retireEligibleCommands({ db, hosts, now });
         expect(await readCommand()).toEqual({
           ...completedCommand,
@@ -776,7 +1266,7 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
           isolationIntent: null,
           compactedAt: now,
         });
-        expect(retireCommand).toHaveBeenCalledTimes(3);
+        expect(retireCommand).toHaveBeenCalledTimes(4);
         expect(retireCommand).toHaveBeenLastCalledWith(commandId, {
           expectedRequestSha256: hostRequestDigest,
           expectedPhase: "completed",
@@ -790,7 +1280,7 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
           hosts,
           now: new Date(now.getTime() + 1_000),
         });
-        expect(retireCommand).toHaveBeenCalledTimes(3);
+        expect(retireCommand).toHaveBeenCalledTimes(4);
         expect(await readBinding()).toEqual(compacted);
 
         await event(sequence++, sessionId, proof);
