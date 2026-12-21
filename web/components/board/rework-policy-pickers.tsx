@@ -146,7 +146,9 @@ export function ReworkPolicyPickers({
       case "rewind-to-node-checkpoint":
         return t("reworkWorkspaceRewind");
       case "fresh-attempt":
-        return t("reworkWorkspaceFreshAttempt", { target: targetNodeId });
+        return targetNodeId
+          ? t("reworkWorkspaceFreshAttempt", { target: targetNodeId })
+          : t("reworkWorkspaceFreshAttemptGeneric");
     }
   };
 
@@ -163,16 +165,23 @@ export function ReworkPolicyPickers({
           {allowedWorkspacePolicies.map((policy) => {
             const optionId = `${wsGroupId}-${policy}`;
             const isDestructive = policy !== "keep";
+            const selected = workspacePolicy === policy;
 
             return (
               <label
                 key={policy}
-                className="flex items-start gap-2 text-xs text-ink"
+                className={`flex min-h-8 cursor-pointer items-start gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors focus-within:ring-2 focus-within:ring-accent-2 ${
+                  selected
+                    ? isDestructive
+                      ? "border-danger/50 bg-danger/5 text-ink"
+                      : "border-accent-2/60 bg-ivory text-ink"
+                    : "border-line bg-paper text-ink hover:bg-ivory/70"
+                } ${disabled ? "cursor-not-allowed opacity-60" : ""}`}
                 htmlFor={optionId}
               >
                 <input
-                  checked={workspacePolicy === policy}
-                  className="mt-0.5"
+                  checked={selected}
+                  className="mt-0.5 accent-accent-2"
                   data-testid={`rework-workspace-policy-${policy}`}
                   disabled={disabled}
                   id={optionId}
@@ -209,12 +218,19 @@ export function ReworkPolicyPickers({
             {t("reworkSessionLabel")}
           </legend>
           <label
-            className="flex items-center gap-2 text-xs text-ink"
+            className={`flex min-h-8 items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors focus-within:ring-2 focus-within:ring-accent-2 ${
+              disabled || locked
+                ? "cursor-not-allowed border-line bg-ivory/60 text-mute"
+                : sessionPolicy === "resume"
+                  ? "cursor-pointer border-accent-2/60 bg-ivory text-ink"
+                  : "cursor-pointer border-line bg-paper text-ink hover:bg-ivory/70"
+            }`}
             htmlFor={`${sessionGroupId}-resume`}
           >
             <input
               aria-describedby={describedByIds || undefined}
               checked={sessionPolicy === "resume"}
+              className="accent-accent-2"
               data-testid="rework-session-policy-resume"
               disabled={disabled || locked}
               id={`${sessionGroupId}-resume`}
@@ -228,11 +244,18 @@ export function ReworkPolicyPickers({
             </span>
           </label>
           <label
-            className="flex items-center gap-2 text-xs text-ink"
+            className={`flex min-h-8 items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors focus-within:ring-2 focus-within:ring-accent-2 ${
+              disabled
+                ? "cursor-not-allowed border-line bg-ivory/60 text-mute"
+                : sessionPolicy === "new_session"
+                  ? "cursor-pointer border-accent-2/60 bg-ivory text-ink"
+                  : "cursor-pointer border-line bg-paper text-ink hover:bg-ivory/70"
+            }`}
             htmlFor={`${sessionGroupId}-new`}
           >
             <input
               checked={sessionPolicy === "new_session"}
+              className="accent-accent-2"
               data-testid="rework-session-policy-new_session"
               disabled={disabled}
               id={`${sessionGroupId}-new`}

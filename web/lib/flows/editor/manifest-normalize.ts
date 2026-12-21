@@ -55,8 +55,20 @@ export function compactSparseOutput(
     if (sub !== null && typeof sub === "object" && !Array.isArray(sub)) {
       const cleaned = stripUndefined(sub as Record<string, unknown>);
 
-      if (cleaned) next[key] = cleaned;
-      else delete next[key];
+      if (cleaned) {
+        if (key === "repair" && cleaned.enabled === false) {
+          next[key] = { enabled: false };
+        } else if (key === "changes") {
+          if (Array.isArray(cleaned.paths) && cleaned.paths.length === 0) {
+            delete cleaned.paths;
+          }
+          next[key] = cleaned;
+        } else {
+          next[key] = cleaned;
+        }
+      } else {
+        delete next[key];
+      }
     } else if (sub === undefined) {
       delete next[key];
     }
@@ -88,8 +100,12 @@ export function compactSparseDefaults(
   ) {
     const cleaned = stripUndefined(next.output_repair as Record<string, unknown>);
 
-    if (cleaned) next.output_repair = cleaned;
-    else delete next.output_repair;
+    if (cleaned) {
+      next.output_repair =
+        cleaned.enabled === false ? { enabled: false } : cleaned;
+    } else {
+      delete next.output_repair;
+    }
   } else if (next.output_repair === undefined) {
     delete next.output_repair;
   }
@@ -105,14 +121,18 @@ export function pruneEmptyListEntries(manifest: FlowYamlV1): FlowYamlV1 {
   return prune(manifest) as FlowYamlV1;
 }
 
-function prune(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(prune);
+function prune(value: unknown, parentKey?: string): unknown {
+  if (Array.isArray(value)) return value.map((item) => prune(item));
 
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
 
     for (const [key, entry] of Object.entries(value)) {
-      if (PRUNED_LIST_FIELDS.has(key) && isNonEmptyStringArray(entry)) {
+      const shouldPruneList =
+        PRUNED_LIST_FIELDS.has(key) ||
+        (key === "paths" && parentKey === "changes");
+
+      if (shouldPruneList && isNonEmptyStringArray(entry)) {
         const cleaned = entry
           .map((item) => item.trim())
           .filter((item) => item.length > 0);
@@ -120,7 +140,7 @@ function prune(value: unknown): unknown {
         if (cleaned.length > 0) out[key] = cleaned;
         // else: omit the now-empty list (sparse — matches the legacy filter).
       } else {
-        out[key] = prune(entry);
+        out[key] = prune(entry, key);
       }
     }
 

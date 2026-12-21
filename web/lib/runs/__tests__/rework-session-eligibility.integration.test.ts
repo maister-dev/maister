@@ -27,6 +27,7 @@ import {
 import {
   deterministicRuntimeObjectId,
 } from "@/lib/execution-host/runtime-objects";
+import { issueToken } from "@/lib/tokens/issue";
 import {
   WORKSPACE_GIT_CHECKPOINT_PREFIX,
   workspaceEvidenceDigest,
@@ -47,6 +48,10 @@ const addressedFingerprintSpy = vi.fn<
 const diffWorkingTreeSpy = vi.fn();
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("next/server", async (orig) => ({
+  ...(await orig<typeof import("next/server")>()),
+  after: vi.fn(),
+}));
 vi.mock("@/lib/authz", async (orig) => ({
   ...(await orig<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => ({ id: reviewerId })),
@@ -72,6 +77,7 @@ vi.mock("@/lib/worktree", async (orig) => {
 
 let webPreviewRoute: typeof import("@/app/api/runs/[runId]/hitl/[hitlRequestId]/review-feedback-preview/route");
 let extPreviewRoute: typeof import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/review-feedback-preview/route");
+let extRespondRoute: typeof import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route");
 let eligibilityMod: typeof import("@/lib/runs/rework-session-eligibility");
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
@@ -94,6 +100,9 @@ beforeAll(async () => {
   );
   extPreviewRoute = await import(
     "@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/review-feedback-preview/route"
+  );
+  extRespondRoute = await import(
+    "@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route"
   );
   eligibilityMod = await import("@/lib/runs/rework-session-eligibility");
 }, 180_000);
@@ -874,6 +883,271 @@ describe("Phase 5 T22 — rework session eligibility & review-feedback-preview",
     expect(noCkRes.status).toBe(409);
     await expect(noCkRes.json()).resolves.toMatchObject({
       details: { reason: "workspace_checkpoint_unknown" },
+    });
+  });
+
+  it("IT-RWS-03 exercises external HTTP review-feedback-preview and respond routes with reworkTargets, nullable sessionPolicy, 409 lock, and stale fingerprint reasons", async () => {
+    const fx = await seedFixture({
+      manifest: baseManifest({ reworkPolicy: "new_session" }),
+      hostOwned: true,
+      withVerifiedCheckpointFor: "implement",
+    });
+    await db
+      .update(schema.hitlRequests)
+      .set({ dirtyResolution: "proceed" })
+      .where(eq(schema.hitlRequests.id, fx.hitlRequestId));
+    const issued = await issueToken(
+      {
+        projectId: null as unknown as string,
+        name: "Ext Review Rework Token",
+        tokenKind: "user",
+        ownerUserId: reviewerId,
+        scopes: ["hitl:respond:human"],
+      },
+      db,
+    );
+    const authHeader = {
+      authorization: `Bearer ${issued.secret}`,
+      "content-type": "application/json",
+    };
+
+    // 1. External preview returns reworkTargets + confirmationFingerprint.
+    const extPrevRes = await extPreviewRoute.POST(
+      new NextRequest("http://localhost/api/v1/ext/preview", {
+        method: "POST",
+        headers: authHeader,
+        body: JSON.stringify({
+          response: {
+            decision: "rework",
+            comments: "External rework comment",
+            workspacePolicy: "rewind-to-node-checkpoint",
+          },
+        }),
+      }),
+      {
+        params: Promise.resolve({
+          runId: fx.runId,
+          hitlRequestId: fx.hitlRequestId,
+        }),
+      },
+    );
+    expect(extPrevRes.status).toBe(200);
+    const prevBody = await extPrevRes.json();
+    expect(prevBody.confirmationFingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(prevBody.reworkTargets).toHaveLength(1);
+    expect(prevBody.reworkTargets[0]).toMatchObject({
+      targetNodeId: "implement",
+      resolvedSessionPolicy: "new_session",
+      sessionLocked: true,
+    });
+
+    // 2. Requesting resume when locked -> 409 session_policy_locked.
+    const lockedRes = await extRespondRoute.POST(
+      new NextRequest("http://localhost/api/v1/ext/respond", {
+        method: "POST",
+        headers: authHeader,
+        body: JSON.stringify({
+          response: {
+            decision: "rework",
+            comments: "External rework comment",
+            workspacePolicy: "rewind-to-node-checkpoint",
+            sessionPolicy: "resume",
+            confirmationFingerprint: prevBody.confirmationFingerprint,
+          },
+          reviewSourceFingerprint: prevBody.reviewSourceFingerprint,
+          reviewFeedbackFingerprint: prevBody.reviewFeedbackFingerprint,
+        }),
+      }),
+      {
+        params: Promise.resolve({
+          runId: fx.runId,
+          hitlRequestId: fx.hitlRequestId,
+        }),
+      },
+    );
+    expect(lockedRes.status).toBe(409);
+    await expect(lockedRes.json()).resolves.toMatchObject({
+      details: { reason: "session_policy_locked" },
+    });
+
+    // 3. Stale reviewSourceFingerprint -> 409 with explicit stale_review_preview_fingerprint reason.
+    const staleSrcRes = await extRespondRoute.POST(
+      new NextRequest("http://localhost/api/v1/ext/respond", {
+        method: "POST",
+        headers: authHeader,
+        body: JSON.stringify({
+          response: {
+            decision: "rework",
+            comments: "External rework comment",
+            workspacePolicy: "rewind-to-node-checkpoint",
+            confirmationFingerprint: prevBody.confirmationFingerprint,
+          },
+          reviewSourceFingerprint: `sha256:${"0".repeat(64)}`,
+          reviewFeedbackFingerprint: prevBody.reviewFeedbackFingerprint,
+        }),
+      }),
+      {
+        params: Promise.resolve({
+          runId: fx.runId,
+          hitlRequestId: fx.hitlRequestId,
+        }),
+      },
+    );
+    expect(staleSrcRes.status).toBe(409);
+    await expect(staleSrcRes.json()).resolves.toMatchObject({
+      details: { reason: "stale_review_preview_fingerprint" },
+    });
+
+    // 4. Valid respond omitting sessionPolicy returns 200 with sessionPolicy: null & workspacePolicy.
+    const okRes = await extRespondRoute.POST(
+      new NextRequest("http://localhost/api/v1/ext/respond", {
+        method: "POST",
+        headers: authHeader,
+        body: JSON.stringify({
+          response: {
+            decision: "rework",
+            comments: "External rework comment",
+            workspacePolicy: "rewind-to-node-checkpoint",
+            confirmationFingerprint: prevBody.confirmationFingerprint,
+          },
+          reviewSourceFingerprint: prevBody.reviewSourceFingerprint,
+          reviewFeedbackFingerprint: prevBody.reviewFeedbackFingerprint,
+        }),
+      }),
+      {
+        params: Promise.resolve({
+          runId: fx.runId,
+          hitlRequestId: fx.hitlRequestId,
+        }),
+      },
+    );
+    expect(okRes.status).toBe(200);
+    await expect(okRes.json()).resolves.toMatchObject({
+      ok: true,
+      sessionPolicy: null,
+      workspacePolicy: "rewind-to-node-checkpoint",
+    });
+  });
+
+  it("IT-RWS-07 validates readTranscriptPage attemptId ownership and rejects scope=run combined with attemptId", async () => {
+    const { readTranscriptPage } = await import("@/lib/runs/transcript-page");
+    const fxA = await seedFixture({ manifest: baseManifest() });
+    const fxB = await seedFixture({ manifest: baseManifest() });
+    const attemptAId = randomUUID();
+    const attemptBId = randomUUID();
+
+    await db.insert(schema.nodeAttempts).values([
+      {
+        id: attemptAId,
+        runId: fxA.runId,
+        nodeId: "implement",
+        nodeType: "ai_coding",
+        attempt: 1,
+        status: "Succeeded",
+        outputRepair: {
+          schemaVersion: 1,
+          status: "repaired",
+          maxTurns: 2,
+          usedTurns: 1,
+          originalFailure: {
+            recordedAt: "2026-12-20T10:00:00.000Z",
+            errorCode: "OUTPUT_VALIDATION",
+            summary: "Missing required field summary",
+            deficiencies: [
+              {
+                code: "structured_field_missing",
+                recoverable: true,
+                summary: "Field summary is required",
+                fieldPath: "summary",
+              },
+            ],
+          },
+          rounds: [
+            {
+              round: 1,
+              promptOrdinal: 1,
+              authorizedAt: "2026-12-20T10:00:05.000Z",
+              completedAt: "2026-12-20T10:00:15.000Z",
+              sessionMode: "live_reuse",
+              workspacePreserved: true,
+              deficiencies: [
+                {
+                  code: "structured_field_missing",
+                  recoverable: true,
+                  summary: "Field summary is required",
+                  fieldPath: "summary",
+                },
+              ],
+              outcome: "repaired",
+            },
+          ],
+          disposition: "repaired",
+        },
+      },
+      {
+        id: attemptBId,
+        runId: fxB.runId,
+        nodeId: "implement",
+        nodeType: "ai_coding",
+        attempt: 1,
+        status: "Succeeded",
+      },
+    ]);
+    await db.insert(schema.runMessages).values([
+      {
+        id: randomUUID(),
+        runId: fxA.runId,
+        nodeAttemptId: attemptAId,
+        role: "user",
+        content: "Initial prompt",
+        sequence: 1,
+        supervisorEventId: "1",
+        promptDispatchKey: `dispatch:flow_node_attempt:node:${attemptAId}:0`,
+      },
+      {
+        id: randomUUID(),
+        runId: fxA.runId,
+        nodeAttemptId: attemptAId,
+        role: "user",
+        content: "Corrective repair prompt",
+        sequence: 2,
+        supervisorEventId: "2",
+        promptDispatchKey: `dispatch:flow_node_attempt:node:${attemptAId}:1`,
+      },
+    ]);
+
+    // Valid attemptId belonging to fxA resolves that attempt cleanly and attaches
+    // outputRepairTurn only on corrective prompts (ordinal >= 1).
+    const page = await readTranscriptPage(reviewerId, fxA.runId, {
+      attemptId: attemptAId,
+    });
+    expect(page.attemptId).toBe(attemptAId);
+    const turn0Msg = page.messages.find((m) => m.content === "Initial prompt");
+    const repairMsg = page.messages.find(
+      (m) => m.content === "Corrective repair prompt",
+    );
+    expect(turn0Msg?.outputRepairTurn).toBeUndefined();
+    expect(repairMsg?.outputRepairTurn).toEqual({
+      round: 1,
+      maxTurns: 2,
+      sessionMode: "live_reuse",
+    });
+
+    // Foreign-run attemptId is rejected with invalid_attempt.
+    await expect(
+      readTranscriptPage(reviewerId, fxA.runId, { attemptId: attemptBId }),
+    ).rejects.toMatchObject({
+      details: { reason: "invalid_attempt" },
+    });
+
+    // Combining scope=run with attemptId is rejected with invalid_transcript_scope.
+    await expect(
+      readTranscriptPage(reviewerId, fxA.runId, {
+        scope: "run",
+        attemptId: attemptAId,
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "invalid_transcript_scope" },
     });
   });
 });

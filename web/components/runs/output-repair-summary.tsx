@@ -3,11 +3,79 @@
 import type { ReactElement } from "react";
 import type {
   NodeAttemptOutputRepairPublic,
+  OutputDeficiencyCode,
   OutputRepairDeficiencyRecord,
   OutputRepairDispatchMode,
 } from "@/lib/flows/graph/output-repair";
 
 import { useTranslations } from "next-intl";
+
+const KNOWN_DEFICIENCY_CODES = new Set<OutputDeficiencyCode>([
+  "structured_missing",
+  "structured_malformed",
+  "structured_too_large",
+  "structured_field_missing",
+  "structured_schema_violation",
+  "routing_value_invalid",
+  "plan_review_missing",
+  "plan_review_invalid",
+  "file_missing",
+  "file_empty",
+  "file_stale_unchanged",
+  "file_disappeared",
+  "file_missing_sections",
+  "file_invalid_encoding",
+  "file_too_large",
+  "changes_missing",
+  "schema_unresolvable",
+  "manifest_config_invalid",
+  "file_symlink_or_escape",
+  "file_hardlink_anomaly",
+  "file_not_regular",
+  "file_changed_during_read",
+  "workspace_root_unverified",
+  "file_unreadable",
+  "evidence_storage_unavailable",
+  "workspace_fenced",
+  "context_exhausted",
+  "max_output_tokens",
+  "quality_gate_failed",
+]);
+
+const KNOWN_ROUND_OUTCOMES = new Set([
+  "repaired",
+  "still_deficient",
+  "non_recoverable",
+  "session_unavailable",
+  "cancelled",
+  "failed",
+]);
+
+const KNOWN_DISPOSITIONS = new Set([
+  "repaired",
+  "exhausted",
+  "failed",
+  "session_unavailable",
+  "source_session_exited",
+  "session_not_resumable",
+  "adapter_resume_unsupported",
+  "runner_mismatch",
+  "session_handle_unavailable",
+  "session_not_found_pre_accept",
+  "checkpoint_resume_failed",
+  "source_binding_missing",
+  "live_reuse_failed",
+  "non_recoverable",
+  "cancelled",
+  "context_exhausted",
+  "max_output_tokens",
+  "turn_failed",
+  "budget_exhausted",
+  "budget_breached",
+  "run_not_running",
+  "node_timeout",
+  "delegated_on_mismatch",
+]);
 
 export interface OutputRepairSummaryProps {
   outputRepair: NodeAttemptOutputRepairPublic | null | undefined;
@@ -30,8 +98,11 @@ function sessionModeKey(mode: OutputRepairDispatchMode):
   }
 }
 
-function formatDeficiencyTarget(item: OutputRepairDeficiencyRecord): string {
-  const parts: string[] = [item.code];
+function formatDeficiencyTarget(
+  item: OutputRepairDeficiencyRecord,
+  labelForCode: (code: OutputDeficiencyCode) => string,
+): string {
+  const parts: string[] = [labelForCode(item.code)];
 
   if (item.logicalPath) parts.push(item.logicalPath);
   if (item.fieldPath) parts.push(item.fieldPath);
@@ -57,6 +128,25 @@ export function OutputRepairSummary({
   const t = useTranslations("run");
 
   if (!outputRepair) return null;
+
+  const labelForDeficiency = (code: OutputDeficiencyCode): string =>
+    KNOWN_DEFICIENCY_CODES.has(code)
+      ? t(`outputRepairDeficiency.${code}`)
+      : code;
+  const labelForOutcome = (outcome: string): string =>
+    KNOWN_ROUND_OUTCOMES.has(outcome)
+      ? t(`outputRepairOutcome.${outcome}`)
+      : outcome;
+  const labelForDisposition = (value: string): string => {
+    if (KNOWN_DISPOSITIONS.has(value)) {
+      return t(`outputRepairDisposition.${value}`);
+    }
+    if (KNOWN_DEFICIENCY_CODES.has(value as OutputDeficiencyCode)) {
+      return t(`outputRepairDeficiency.${value}`);
+    }
+
+    return value;
+  };
 
   const { status, maxTurns, usedTurns, originalFailure, rounds, disposition } =
     outputRepair;
@@ -144,7 +234,7 @@ export function OutputRepairSummary({
           data-testid="output-repair-original-failure"
         >
           {originalFailure.summary}
-          {disposition ? ` (${disposition})` : ""}
+          {disposition ? ` (${labelForDisposition(disposition)})` : ""}
         </p>
       ) : null}
 
@@ -164,8 +254,12 @@ export function OutputRepairSummary({
             {originalFailure.deficiencies.length > 0 ? (
               <ul className="mt-0.5 list-disc pl-4 font-mono text-[10px] text-ink-2">
                 {originalFailure.deficiencies.map((item, idx) => (
-                  <li key={`${item.code}:${idx}`}>
-                    {formatDeficiencyTarget(item)} — {item.summary}
+                  <li
+                    key={`${item.code}:${idx}`}
+                    data-deficiency-code={item.code}
+                  >
+                    {formatDeficiencyTarget(item, labelForDeficiency)} —{" "}
+                    {item.summary}
                   </li>
                 ))}
               </ul>
@@ -184,7 +278,7 @@ export function OutputRepairSummary({
                   max: maxTurns,
                 })}{" "}
                 · {t(sessionModeKey(round.sessionMode))}
-                {round.outcome ? ` · ${round.outcome}` : ""}
+                {round.outcome ? ` · ${labelForOutcome(round.outcome)}` : ""}
                 {typeof round.durationMs === "number"
                   ? ` · ${round.durationMs}ms`
                   : ""}
@@ -192,13 +286,13 @@ export function OutputRepairSummary({
               {round.resolvedCodes && round.resolvedCodes.length > 0 ? (
                 <p className="font-mono text-[10px] text-ink-2">
                   {t("outputRepairResolvedLabel")}:{" "}
-                  {round.resolvedCodes.join(", ")}
+                  {round.resolvedCodes.map(labelForDeficiency).join(", ")}
                 </p>
               ) : null}
               {round.remainingCodes && round.remainingCodes.length > 0 ? (
                 <p className="font-mono text-[10px] text-amber">
                   {t("outputRepairRemainingLabel")}:{" "}
-                  {round.remainingCodes.join(", ")}
+                  {round.remainingCodes.map(labelForDeficiency).join(", ")}
                 </p>
               ) : null}
             </div>

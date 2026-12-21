@@ -1064,7 +1064,11 @@ function LegacyRunHitlResponse({
             disabled={disabled || isStored}
             sessionPolicy="new_session"
             showSessionPicker={false}
-            targetNodeId={reviewSchema.reworkTargets?.[0] ?? ""}
+            targetNodeId={
+              (reviewSchema.reworkTargets?.length ?? 0) === 1
+                ? (reviewSchema.reworkTargets?.[0] ?? "")
+                : ""
+            }
             workspacePolicy={
               selectedWorkspacePolicyState?.requestKey === requestKey &&
               (reviewSchema.workspacePolicies as WorkspacePolicy[]).includes(

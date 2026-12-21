@@ -121,6 +121,18 @@ export async function notifyAutonomousDecisionChanged(
     'parentRunId', NULL, 'previousParentRunId', NULL, 'rootRunId', NULL
   )::text)`);
 }
+
+/** ADR-247 (RWS-07): wake Run summary viewers when same-attempt output repair state changes. */
+export async function notifyOutputRepairChanged(
+  tx: Pick<Db, "execute">,
+  runId: string,
+): Promise<void> {
+  if (typeof tx.execute !== "function") return;
+  await tx.execute(sql`SELECT pg_notify('maister_run_peek', jsonb_build_object(
+    'source', 'node_attempts', 'topic', 'summary', 'runId', ${runId}::text,
+    'parentRunId', NULL, 'previousParentRunId', NULL, 'rootRunId', NULL
+  )::text)`);
+}
 type Subscriber = { notify: (change: ChangeHint) => void; lost: () => void };
 type Hub = {
   client: Client | null;

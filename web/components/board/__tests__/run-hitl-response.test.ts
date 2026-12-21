@@ -344,6 +344,16 @@ describe("UT-RWS-06 — Human Gate rework workspace and session pickers", () => 
     );
     expect(multiPolicyHtml).toContain("rework-workspace-policy-fresh-attempt");
     expect(multiPolicyHtml).toContain("run.reworkWorkspaceFreshAttempt");
+
+    // Multi-target review gate uses the generic full-rework label before a target is chosen.
+    const multiTargetHtml = render({
+      schema: {
+        ...REVIEW_SCHEMA,
+        reworkTargets: ["plan", "implement"],
+        workspacePolicies: ["keep", "fresh-attempt"],
+      },
+    });
+    expect(multiTargetHtml).toContain("run.reworkWorkspaceFreshAttemptGeneric");
   });
 
   it("UT-RWS-06 renders locked new_session, ineligible badge with aria-describedby, stale-context warning, and 409 refresh guard", () => {

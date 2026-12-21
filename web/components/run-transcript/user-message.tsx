@@ -105,6 +105,10 @@ export function UserMessage({
     message.delivery === "queued" || message.delivery === "steered"
       ? labels.deliveryBadge?.(message.delivery)
       : null;
+  const repairTurnBadge = message.outputRepairTurn
+    ? (labels.outputRepairTurnBadge?.(message.outputRepairTurn) ??
+      `Repair ${message.outputRepairTurn.round} of ${message.outputRepairTurn.maxTurns}`)
+    : null;
 
   useEffect(() => {
     active.current = true;
@@ -156,6 +160,16 @@ export function UserMessage({
       <div className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-3 font-mono text-[10px] uppercase tracking-[0.08em] text-mute">
         <span className="min-w-0 truncate">{userLabel ?? message.role}</span>
         <div className="flex max-w-full flex-wrap items-center gap-2">
+          {repairTurnBadge ? (
+            <span
+              className="rounded-full border border-amber-line bg-paper px-2 py-0.5 normal-case tracking-normal text-amber"
+              data-repair-mode={message.outputRepairTurn?.sessionMode}
+              data-repair-round={message.outputRepairTurn?.round}
+              data-testid="transcript-repair-turn-badge"
+            >
+              {repairTurnBadge}
+            </span>
+          ) : null}
           {delivery ? (
             <span
               className="rounded-full border border-amber-line bg-paper px-2 py-0.5 normal-case tracking-normal text-amber"

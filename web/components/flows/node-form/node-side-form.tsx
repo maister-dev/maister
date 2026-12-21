@@ -6,7 +6,7 @@ import type {
 } from "@/components/flows/node-form/gate-form";
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 import type { ProjectCapabilityCatalogEntry } from "@/lib/capabilities/project-catalog";
-import type { FlowYamlV1 } from "@/lib/config.schema";
+import { ARTIFACT_KINDS, type FlowYamlV1 } from "@/lib/config.schema";
 import type { TransitionTarget } from "@/lib/flows/graph/transition-target";
 import type {
   TemplateVariableEntry,
@@ -42,7 +42,10 @@ import { WaitFields } from "@/components/flows/node-form/wait-fields";
 import { FIELD_LABEL_CLASS, fieldRecipe } from "@/components/ui/primitives";
 import { blankDecide } from "@/lib/flows/editor/node-form";
 import { compactSparseOutput } from "@/lib/flows/editor/manifest-normalize";
-import { manifestSupportsOutputRepair } from "@/lib/flows/graph/output-repair";
+import {
+  isAiOutputNodeType,
+  manifestSupportsOutputRepair,
+} from "@/lib/flows/graph/output-repair";
 import {
   resolveFreeTextSourceKind,
   sourcePatchFromSelection,
@@ -122,6 +125,16 @@ export type NodeSideFormLabels = {
   outputRepairOnSessionUnavailable?: string;
   outputRepairOnExhaustion?: string;
   outputChangesRequired?: string;
+  outputChangesPaths?: string;
+  optionUnset?: string;
+  optionResume?: string;
+  optionNewSession?: string;
+  optionRepairEnabled?: string;
+  optionRepairDisabled?: string;
+  optionSessionUnavailableFail?: string;
+  optionSessionUnavailableNewSession?: string;
+  optionExhaustionFail?: string;
+  optionExhaustionOnMismatch?: string;
   outputProduces?: string;
   outputProducesAdd?: string;
   outputProducesRemove?: string;
@@ -576,20 +589,39 @@ export function NodeSideForm({
   };
   const setResult = (patch: Rec): void =>
     setOutput({ ...asRec(n.output), result: { ...result, ...patch } });
-  const isAiOutputType =
-    type === "ai_coding" || type === "judge" || type === "orchestrator";
+  const isAiOutputType = isAiOutputNodeType(type);
   const supportsRepair318 = manifestSupportsOutputRepair(engineMin);
   const repair = asRec(asRec(n.output).repair);
   const changes = asRec(asRec(n.output).changes);
   const produces = Array.isArray(asRec(n.output).produces)
     ? (asRec(n.output).produces as Rec[])
     : [];
-  const setRepair = (patch: Rec): void =>
+  const setRepair = (patch: Rec): void => {
+    if ("enabled" in patch && patch.enabled === undefined) {
+      setOutput({ ...asRec(n.output), repair: undefined });
+
+      return;
+    }
+    if (patch.enabled === false) {
+      setOutput({ ...asRec(n.output), repair: { enabled: false } });
+
+      return;
+    }
     setOutput({ ...asRec(n.output), repair: { ...repair, ...patch } });
+  };
   const setChangesRequired = (required: boolean): void =>
     setOutput({
       ...asRec(n.output),
       changes: required ? { ...changes, required: true } : undefined,
+    });
+  const setChangesPaths = (paths: string[]): void =>
+    setOutput({
+      ...asRec(n.output),
+      changes: {
+        ...changes,
+        required: true,
+        paths: paths.length > 0 ? paths : undefined,
+      },
     });
   const setProducesAt = (index: number, patch: Rec): void => {
     const next = produces.map((item, i) => {
@@ -1666,15 +1698,24 @@ export function NodeSideForm({
           value={str(rework.commentsVar)}
           onChange={(v) => setRework({ commentsVar: v || undefined })}
         />
-        <NodeTargetField
+        <SelectField
+          disabled={readOnly}
           label={labels.reworkSessionPolicy ?? "Rework session policy"}
-          options={["resume", "new_session"]}
-          readOnly={readOnly}
-          testid="node-rework-session-policy"
+          options={[
+            { value: "", label: labels.optionUnset ?? "—" },
+            { value: "resume", label: labels.optionResume ?? "resume" },
+            {
+              value: "new_session",
+              label: labels.optionNewSession ?? "new_session",
+            },
+          ]}
+          size="sm"
+          testId="node-rework-session-policy"
           value={str(rework.session_policy)}
           onChange={(v) => setRework({ session_policy: v || undefined })}
         />
-        {supportsRepair318 || rework.allow_session_override === true ? (
+        {(type === "human" && supportsRepair318) ||
+        rework.allow_session_override === true ? (
           <CheckboxField
             disabled={readOnly}
             isSelected={rework.allow_session_override === true}
@@ -1689,11 +1730,19 @@ export function NodeSideForm({
           </CheckboxField>
         ) : null}
         {isAiOutputType ? (
-          <NodeTargetField
+          <SelectField
+            disabled={readOnly}
             label={labels.nodeSessionPolicy ?? "Node session policy"}
-            options={["resume", "new_session"]}
-            readOnly={readOnly}
-            testid="node-session-policy"
+            options={[
+              { value: "", label: labels.optionUnset ?? "—" },
+              { value: "resume", label: labels.optionResume ?? "resume" },
+              {
+                value: "new_session",
+                label: labels.optionNewSession ?? "new_session",
+              },
+            ]}
+            size="sm"
+            testId="node-session-policy"
             value={str(n.session_policy)}
             onChange={(v) => {
               if (!v) {
@@ -1740,11 +1789,22 @@ export function NodeSideForm({
             <h4 className="font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-ink-2">
               {labels.outputRepair ?? "Output repair (3.18+)"}
             </h4>
-            <NodeTargetField
+            <SelectField
+              disabled={readOnly}
               label={labels.outputRepairMode ?? "Repair mode"}
-              options={["enabled", "disabled"]}
-              readOnly={readOnly}
-              testid="node-output-repair-enabled"
+              options={[
+                { value: "", label: labels.optionUnset ?? "—" },
+                {
+                  value: "enabled",
+                  label: labels.optionRepairEnabled ?? "enabled",
+                },
+                {
+                  value: "disabled",
+                  label: labels.optionRepairDisabled ?? "disabled",
+                },
+              ]}
+              size="sm"
+              testId="node-output-repair-enabled"
               value={
                 repair.enabled === true
                   ? "enabled"
@@ -1759,39 +1819,72 @@ export function NodeSideForm({
                 })
               }
             />
-            {repair.enabled !== false ? (
+            {repair.enabled === true ? (
               <div className="grid gap-2">
                 <TextField
                   label={labels.outputRepairMaxTurns ?? "Max repair turns (1–5)"}
+                  max={5}
+                  min={1}
                   readOnly={readOnly}
                   size="sm"
+                  step={1}
                   testId="node-output-repair-max-turns"
                   type="number"
                   value={str(repair.max_turns)}
-                  onChange={(v) =>
+                  onChange={(v) => {
+                    const parsed = Number(v);
+
                     setRepair({
-                      max_turns: v === "" ? undefined : Number(v),
-                    })
-                  }
+                      max_turns:
+                        v === "" || !Number.isFinite(parsed)
+                          ? undefined
+                          : parsed,
+                    });
+                  }}
                 />
-                <NodeTargetField
+                <SelectField
+                  disabled={readOnly}
                   label={
                     labels.outputRepairOnSessionUnavailable ??
                     "On session unavailable"
                   }
-                  options={["fail", "new_session"]}
-                  readOnly={readOnly}
-                  testid="node-output-repair-on-session-unavailable"
+                  options={[
+                    { value: "", label: labels.optionUnset ?? "—" },
+                    {
+                      value: "fail",
+                      label: labels.optionSessionUnavailableFail ?? "fail",
+                    },
+                    {
+                      value: "new_session",
+                      label:
+                        labels.optionSessionUnavailableNewSession ??
+                        "new_session",
+                    },
+                  ]}
+                  size="sm"
+                  testId="node-output-repair-on-session-unavailable"
                   value={str(repair.on_session_unavailable)}
                   onChange={(v) =>
                     setRepair({ on_session_unavailable: v || undefined })
                   }
                 />
-                <NodeTargetField
+                <SelectField
+                  disabled={readOnly}
                   label={labels.outputRepairOnExhaustion ?? "On exhaustion"}
-                  options={["fail", "on_mismatch"]}
-                  readOnly={readOnly}
-                  testid="node-output-repair-on-exhaustion"
+                  options={[
+                    { value: "", label: labels.optionUnset ?? "—" },
+                    {
+                      value: "fail",
+                      label: labels.optionExhaustionFail ?? "fail",
+                    },
+                    {
+                      value: "on_mismatch",
+                      label:
+                        labels.optionExhaustionOnMismatch ?? "on_mismatch",
+                    },
+                  ]}
+                  size="sm"
+                  testId="node-output-repair-on-exhaustion"
                   value={str(repair.on_exhaustion)}
                   onChange={(v) => setRepair({ on_exhaustion: v || undefined })}
                 />
@@ -1805,6 +1898,18 @@ export function NodeSideForm({
             >
               {labels.outputChangesRequired ?? "Require repository changes"}
             </CheckboxField>
+            {changes.required === true ? (
+              <StringListField
+                label={
+                  labels.outputChangesPaths ?? "Required change paths (globs)"
+                }
+                labels={labels.stringList}
+                readOnly={readOnly}
+                testid="node-output-changes-paths"
+                values={strList(changes.paths)}
+                onChange={setChangesPaths}
+              />
+            ) : null}
 
             {supportsRepair318 ? (
               <div className="grid gap-2 border-t border-line pt-2" data-testid="node-output-produces">
@@ -1838,7 +1943,7 @@ export function NodeSideForm({
                 </div>
                 {produces.map((item, idx) => (
                   <div
-                    key={idx}
+                    key={`produce:${idx}`}
                     className="grid gap-1.5 rounded border border-line bg-ivory p-2"
                     data-testid={`node-output-produce-${idx}`}
                   >
@@ -1850,12 +1955,26 @@ export function NodeSideForm({
                       value={str(item.id)}
                       onChange={(v) => setProducesAt(idx, { id: v })}
                     />
-                    <TextField
+                    <SelectField
+                      disabled={readOnly}
                       label={labels.outputProducesKind ?? "Kind"}
-                      readOnly={readOnly}
+                      options={(() => {
+                        const currentKind = str(item.kind);
+                        const base = ARTIFACT_KINDS.map((kind) => ({
+                          value: kind,
+                          label: kind,
+                        }));
+
+                        return currentKind &&
+                          !(ARTIFACT_KINDS as readonly string[]).includes(
+                            currentKind,
+                          )
+                          ? [{ value: currentKind, label: currentKind }, ...base]
+                          : base;
+                      })()}
                       size="sm"
                       testId={`node-output-produce-${idx}-kind`}
-                      value={str(item.kind)}
+                      value={str(item.kind) || "generic_file"}
                       onChange={(v) => setProducesAt(idx, { kind: v })}
                     />
                     <TextField

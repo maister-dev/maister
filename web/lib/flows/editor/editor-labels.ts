@@ -317,6 +317,14 @@ export function buildFlowMetadataFormLabels(te: T): FlowMetadataFormLabels {
       component: te("flowMeta.sources.component"),
       origin: te("flowMeta.sources.origin"),
     },
+    defaultsSessionPolicy: te("flowMeta.defaultsSessionPolicy"),
+    defaultsOutputRepair: te("flowMeta.defaultsOutputRepair"),
+    defaultsOutputRepairMaxTurns: te("flowMeta.defaultsOutputRepairMaxTurns"),
+    optionUnset: te("flowMeta.optionUnset"),
+    optionResume: te("flowMeta.optionResume"),
+    optionNewSession: te("flowMeta.optionNewSession"),
+    optionEnabled: te("flowMeta.optionEnabled"),
+    optionDisabled: te("flowMeta.optionDisabled"),
   };
 }
 

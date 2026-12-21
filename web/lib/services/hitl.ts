@@ -4203,6 +4203,7 @@ async function handleFormHumanResponse(
         throw new MaisterError(
           "PRECONDITION",
           "review source or feedback changed; refresh the preview before requesting changes",
+          { details: { reason: "stale_review_preview_fingerprint" } },
         );
       }
 

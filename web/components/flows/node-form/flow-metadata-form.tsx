@@ -41,6 +41,11 @@ export type FlowMetadataFormLabels = {
   defaultsSessionPolicy?: string;
   defaultsOutputRepair?: string;
   defaultsOutputRepairMaxTurns?: string;
+  optionUnset?: string;
+  optionResume?: string;
+  optionNewSession?: string;
+  optionEnabled?: string;
+  optionDisabled?: string;
 };
 
 type LinkRow = NonNullable<FlowMetadata["links"]>[number];
@@ -236,9 +241,12 @@ export function FlowMetadataForm({
             disabled={readOnly}
             label={labels.defaultsSessionPolicy ?? "Default session policy"}
             options={[
-              { value: "", label: "—" },
-              { value: "resume", label: "resume" },
-              { value: "new_session", label: "new_session" },
+              { value: "", label: labels.optionUnset ?? "—" },
+              { value: "resume", label: labels.optionResume ?? "resume" },
+              {
+                value: "new_session",
+                label: labels.optionNewSession ?? "new_session",
+              },
             ]}
             size="sm"
             testId="flow-defaults-session-policy"
@@ -261,9 +269,12 @@ export function FlowMetadataForm({
                   labels.defaultsOutputRepair ?? "Default output repair (3.18+)"
                 }
                 options={[
-                  { value: "", label: "—" },
-                  { value: "enabled", label: "enabled" },
-                  { value: "disabled", label: "disabled" },
+                  { value: "", label: labels.optionUnset ?? "—" },
+                  { value: "enabled", label: labels.optionEnabled ?? "enabled" },
+                  {
+                    value: "disabled",
+                    label: labels.optionDisabled ?? "disabled",
+                  },
                 ]}
                 size="sm"
                 testId="flow-defaults-output-repair-enabled"
@@ -278,27 +289,27 @@ export function FlowMetadataForm({
                   onDefaultsChange(
                     compactSparseDefaults({
                       ...(defaults ?? {}),
-                      output_repair: {
-                        ...(defaults?.output_repair ?? {}),
-                        enabled:
-                          v === "enabled"
-                            ? true
-                            : v === "disabled"
-                              ? false
-                              : undefined,
-                      },
+                      output_repair:
+                        v === "enabled"
+                          ? { ...(defaults?.output_repair ?? {}), enabled: true }
+                          : v === "disabled"
+                            ? { enabled: false }
+                            : undefined,
                     }) as FlowYamlV1["defaults"],
                   )
                 }
               />
-              {defaults?.output_repair?.enabled !== false ? (
+              {defaults?.output_repair?.enabled === true ? (
                 <TextField
                   disabled={readOnly}
                   label={
                     labels.defaultsOutputRepairMaxTurns ??
                     "Default max repair turns (1–5)"
                   }
+                  max={5}
+                  min={1}
                   size="sm"
+                  step={1}
                   testId="flow-defaults-output-repair-max-turns"
                   type="number"
                   value={
@@ -306,17 +317,22 @@ export function FlowMetadataForm({
                       ? String(defaults.output_repair.max_turns)
                       : ""
                   }
-                  onChange={(v) =>
+                  onChange={(v) => {
+                    const parsed = Number(v);
+
                     onDefaultsChange(
                       compactSparseDefaults({
                         ...(defaults ?? {}),
                         output_repair: {
                           ...(defaults?.output_repair ?? {}),
-                          max_turns: v === "" ? undefined : Number(v),
+                          max_turns:
+                            v === "" || !Number.isFinite(parsed)
+                              ? undefined
+                              : parsed,
                         },
                       }) as FlowYamlV1["defaults"],
-                    )
-                  }
+                    );
+                  }}
                 />
               ) : null}
             </div>

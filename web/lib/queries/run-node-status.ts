@@ -13,6 +13,7 @@ import {
   runs,
   workspaces,
 } from "@/lib/db/schema";
+import { toPublicOutputRepair } from "@/lib/flows/graph/output-repair";
 import { derivePreparationStage } from "@/lib/run-results/operational-projection";
 
 export interface GraphGateStatus {
@@ -51,6 +52,24 @@ export interface RunNodeStatuses {
   runStatus: string;
   preparationStage?: string | null;
   nodes: Record<string, GraphNodeStatus>;
+  outputRepairKey?: string;
+}
+
+export function outputRepairKeyFor(value: unknown): string | null {
+  const pub = toPublicOutputRepair(value);
+
+  if (!pub) return null;
+  const lastRound = pub.rounds[pub.rounds.length - 1];
+
+  return [
+    pub.status,
+    pub.usedTurns,
+    pub.rounds.length,
+    lastRound?.promptOrdinal ?? "",
+    lastRound?.sessionMode ?? "",
+    lastRound?.outcome ?? "",
+    pub.disposition ?? "",
+  ].join(":");
 }
 
 const GATE_STATUS_PRIORITY: Record<string, number> = {
@@ -170,6 +189,7 @@ export async function getRunNodeStatuses(
       status: nodeAttempts.status,
       attempt: nodeAttempts.attempt,
       autoRetry: nodeAttempts.autoRetry,
+      outputRepair: nodeAttempts.outputRepair,
     })
     .from(nodeAttempts)
     .where(eq(nodeAttempts.runId, runId))
@@ -188,6 +208,7 @@ export async function getRunNodeStatuses(
         status: latest.status,
         attempt: latest.attempt,
         autoRetry: latest.autoRetry,
+        outputRepair: latest.outputRepair,
       },
       gates: sql<GraphGateStatus[]>`(
         select coalesce(json_agg(json_build_object(
@@ -212,12 +233,17 @@ export async function getRunNodeStatuses(
     )
     .where(eq(runs.id, runId));
   const nodes: Record<string, GraphNodeStatus> = {};
+  const currentStepId = rows[0]?.currentStepId ?? null;
+  let outputRepairKey: string | null = null;
 
   for (const { node, gates, wait } of rows) {
     if (!node) continue;
     nodes[node.nodeId] = graphNode(node, gates);
     if (wait?.deadline)
       nodes[node.nodeId].wait = graphWait(wait.kind, wait.label, wait.deadline);
+    if (currentStepId && node.nodeId === currentStepId) {
+      outputRepairKey = outputRepairKeyFor(node.outputRepair);
+    }
   }
 
   const head = rows[0];
@@ -236,6 +262,7 @@ export async function getRunNodeStatuses(
     currentStepId: head?.currentStepId ?? null,
     runStatus: head?.runStatus ?? "",
     preparationStage,
+    ...(outputRepairKey ? { outputRepairKey } : {}),
   };
 }
 
@@ -279,10 +306,15 @@ export async function getRunNodeStatusesFromTimeline(
     nodes[current].wait = graphWait(wait.kind, wait.label, wait.deadline);
   }
 
+  const outputRepairKey = currentAttempt
+    ? outputRepairKeyFor(currentAttempt.outputRepair)
+    : null;
+
   return {
     currentStepId: run?.currentStepId ?? null,
     runStatus: run?.status ?? "",
     preparationStage: null,
     nodes,
+    ...(outputRepairKey ? { outputRepairKey } : {}),
   };
 }
