@@ -76,13 +76,14 @@ limactl --version
 docker --version
 gtimeout --version
 printf 'profile=maister-s52\n' > "$runtime_dir/maister-s52.start-attempted"
-# Keep the nested Intel VZ guest single-vCPU to avoid cross-vCPU SMP state
-# drift and leave host CPUs available for the serial Next.js/Vitest lane.
+# Allocate 2 of the 4 Intel host vCPUs to the VZ guest (Colima's default) so
+# boot/preflight stay well inside budget without starving the macOS host.
 start=(colima --profile maister-s52 start
   --runtime docker --vm-type vz --mount-type virtiofs
-  --cpu 1 --memory 6 --disk 20 --dns 1.1.1.1)
+  --cpu 2 --memory 6 --disk 20 --dns 1.1.1.1)
 
-# Retry only a DHCP stall or a transient image download failure before READY.
+# Retry only a DHCP stall, a stalled mid-start Docker VM restart, or a transient
+# image download failure before READY.
 boot_log="$runtime_dir/colima-start.log"
 if ! gtimeout --signal=TERM --kill-after=10s 480s "${start[@]}" 2>&1 | tee "$boot_log"; then
   statuses=("${PIPESTATUS[@]}")
@@ -94,6 +95,14 @@ if ! gtimeout --signal=TERM --kill-after=10s 480s "${start[@]}" 2>&1 | tee "$boo
   ' "$boot_log"; then
     printf '::warning::Lima timed out waiting for guest DHCP and SSH. Restarting the job-owned Colima profile once.\n' >&2
     gtimeout --signal=TERM --kill-after=10s 45s colima --profile maister-s52 stop --force
+  elif test "${statuses[0]}" -eq 124 && awk '
+    /Sending SIGINT to hostagent/ { restarting = 1; restarted = 0 }
+    restarting && /Using the existing instance/ { restarted = 1 }
+    /READY\. Run/ { restarting = 0; restarted = 0 }
+    END { exit !restarted }
+  ' "$boot_log"; then
+    printf '::warning::Colima timed out after restarting its guest during Docker startup. Recreating the job-owned Colima profile once.\n' >&2
+    gtimeout --signal=TERM --kill-after=10s 45s colima --profile maister-s52 delete --force
   elif test "${statuses[0]}" -eq 1 && awk '
     /error during image download/ && /connection reset by peer|connection timed out|i\/o timeout|TLS handshake timeout/ { interrupted = 1 }
     /READY\. Run/ { ready = 1 }

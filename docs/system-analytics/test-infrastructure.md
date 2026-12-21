@@ -698,8 +698,8 @@ its last observed phase. All 13 browser cases remain mandatory.
 
 Each macOS Intel isolation job verifies SHA256 pins for Colima 0.10.3,
 Lima 2.3.1, Docker CLI 29.10.1 and GNU timeout from coreutils 9.11.
-The job starts its Colima `vz` guest with one vCPU (`--cpu 1`) to avoid
-nested Intel SMP state drift and keep host CPUs free for the serial lane.
+The job starts its Colima `vz` guest with two vCPUs (`--cpu 2`) so guest
+boot and preflight stay within budget without starving the four-vCPU host.
 The provisioning script installs the Darwin x86_64 Docker binary and extracts
 `gtimeout` from the Sonoma Intel bottle into the job's bin directory.
 The job runs `runtime:check` before provisioning.
@@ -720,14 +720,16 @@ Linux driver environment retain their existing configuration. These semantics
 follow the [pinned Node module-cache contract](https://nodejs.org/download/release/v24.19.0/docs/api/module.html#module-compile-cache).
 
 Within the 15-minute setup step, the first `colima start` has 480 seconds.
-Recovery is allowed once before `READY` for either a startup timeout with a
+Recovery is allowed once before `READY` for a startup timeout with a
 Lima guest SSH warning about a DHCP lease deadline (stopping the profile with
-a 45-second bound first) or a transient image-download transport failure
+a 45-second bound first), a startup timeout after Colima restarts its guest
+during Docker startup without reaching `READY` again (deleting the profile
+with a 45-second bound first), or a transient image-download transport failure
 (`connection reset by peer`, `connection timed out`, `i/o timeout`, or
 `TLS handshake timeout`), followed by one bounded 300-second restart.
 Each command allows 10 seconds for forced termination. A different failure,
-failed stop or failed second boot fails setup. Preflight and test execution
-are never retried.
+failed stop/delete or failed second boot fails setup. Preflight and test
+execution are never retried.
 
 Provisioning traces the downloaded pins, resolved
 profile and status JSON; `DOCKER_HOST` uses Colima's reported host socket URI,

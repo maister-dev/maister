@@ -366,6 +366,16 @@ if (args.includes("start")) {
       console.error("error during image download: " + detail);
       process.exit(1);
     }
+  } else if (scenario === "docker-restart-timeout" || scenario === "docker-restart-later-timeout" || scenario === "delete-failed") {
+    if (!existsSync(process.env.STOPPED)) {
+      const ready = "READY. Run limactl shell colima-maister-s52 to open the shell.";
+      console.error(ready);
+      console.error('time="2026-12-21T13:15:09Z" level=info msg="Sending SIGINT to hostagent process 6666"');
+      console.error('time="2026-12-21T13:15:17Z" level=info msg="Using the existing instance colima-maister-s52"');
+      console.error('time="2026-12-21T13:17:15Z" level=info msg="( 5/5) Boot scripts to be finished"');
+      if (scenario === "docker-restart-later-timeout") console.error(ready);
+      process.exit(124);
+    }
   } else if (scenario !== "ready" && !existsSync(process.env.STOPPED)) {
     const ready = "READY. Run limactl shell colima-maister-s52 to open the shell.";
     console.error(ready);
@@ -388,6 +398,9 @@ if (args.includes("start")) {
 } else if (args.includes("stop")) {
   if (process.env.STARTUP === "stop-failed") process.exit(28);
   writeFileSync(process.env.STOPPED, "stopped");
+} else if (args.includes("delete")) {
+  if (process.env.STARTUP === "delete-failed") process.exit(27);
+  writeFileSync(process.env.STOPPED, "deleted");
 } else if (args.includes("status")) {
   process.stdout.write(JSON.stringify({ docker_socket: "unix://" + readFileSync(process.env.STATUS_SOCKET, "utf8") }));
 } else if (args.includes("ssh")) {
@@ -506,7 +519,7 @@ test("isolation setup creates its job home before Colima and declares the guest 
     "--mount-type",
     "virtiofs",
     "--cpu",
-    "1",
+    "2",
     "--memory",
     "6",
     "--disk",
@@ -571,8 +584,28 @@ test("an Intel guest stuck waiting for DHCP gets one bounded recovery before soc
   assert(result.githubEnv.includes(`DOCKER_HOST=unix://${result.ownedSocket}\n`));
 });
 
+test("an Intel guest stalled after a mid-start Docker restart gets one clean recreate", async () => {
+  const result = await runSetup("owned", 103, { startup: "docker-restart-timeout" });
+  assert.equal(result.status, 0, result.stderr);
+  const commands = result.events.filter((event) => event.command === "colima").map((event) => event.args);
+  const start = commands.findIndex((args) => args.includes("start"));
+
+  assert.deepEqual(commands[start + 1], ["--profile", "maister-s52", "delete", "--force"]);
+  assert.deepEqual(commands[start + 2], commands[start]);
+  assert.deepEqual(commands[start + 3], ["--profile", "maister-s52", "status", "--json"]);
+  assert.deepEqual(result.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
+    ["480s", "45s", "300s"]);
+  assert(result.githubEnv.includes(`DOCKER_HOST=unix://${result.ownedSocket}\n`));
+});
+
 test("isolation setup preserves later timeouts and failed recovery without publishing Docker", async () => {
-  for (const [startup, status, starts] of [["later-timeout", 124, 1], ["stop-failed", 28, 1], ["retry-failed", 29, 2]]) {
+  for (const [startup, status, starts] of [
+    ["later-timeout", 124, 1],
+    ["docker-restart-later-timeout", 124, 1],
+    ["stop-failed", 28, 1],
+    ["delete-failed", 27, 1],
+    ["retry-failed", 29, 2],
+  ]) {
     const result = await runSetup("owned", 103, { startup });
     assert.equal(result.status, status, startup);
     assert.equal(result.events.filter((event) => event.command === "colima" && event.args.includes("start")).length, starts);
