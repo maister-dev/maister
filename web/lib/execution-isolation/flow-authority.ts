@@ -1,0 +1,494 @@
+import "server-only";
+
+import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
+import type { FlowYamlV1 } from "@/lib/config.schema";
+import type { FlowRevision, ResolvedCapabilitySet } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
+import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
+import type { TaskLaunchFlowAssetsSnapshot } from "@/lib/tasks/launch-flow-assets";
+import type { OfflineAgentAuthority } from "./agent-authority";
+
+import { and, eq, isNull } from "drizzle-orm";
+
+import {
+  isOfflineCodexRunner,
+  offlineAgentIsolationDecision,
+} from "./agent-authority";
+
+import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
+import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
+import { snapshotRunner } from "@/lib/acp-runners/resolve";
+import { retryDigest } from "@/lib/agents/retry-guards";
+import { normalizeNodeMcps } from "@/lib/config.schema";
+import {
+  capabilityRecords,
+  executionHosts,
+  flows,
+  flowRevisions,
+  platformAcpRunners,
+  projects,
+  runs,
+  taskLaunchIntents,
+} from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
+import { effectiveTaskLaunchHostId } from "@/lib/execution-host/project-placement";
+import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
+import { manifestDigest } from "@/lib/flows/digest";
+import { evaluateFlowLaunchability } from "@/lib/flows/launchability-gate";
+import { classifyStoredFlowManifest } from "@/lib/flows/manifest-parser";
+import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
+import {
+  executionPolicySchema,
+  permissionsFromSnapshot,
+} from "@/lib/runs/execution-policy";
+import {
+  captureTaskLaunchFlowAssetsFromRevision,
+  taskLaunchFlowAssetsPathForRun,
+} from "@/lib/tasks/launch-flow-assets";
+
+export type OfflineFlowAuthority = OfflineAgentAuthority;
+
+type OfflineFlowInputs = Readonly<{
+  projectId: string;
+  flowId: string;
+  revision: Pick<
+    FlowRevision,
+    | "id"
+    | "flowRefId"
+    | "resolvedRevision"
+    | "manifestDigest"
+    | "setupStatus"
+    | "packageStatus"
+    | "execTrust"
+  >;
+  manifest: FlowYamlV1;
+  flowAssets: TaskLaunchFlowAssetsSnapshot;
+  runner: RunnerSnapshot;
+  sessionName: string;
+  resolvedCapabilitySet: ResolvedCapabilitySet | null;
+  executionPolicy: ExecutionPolicy;
+}>;
+
+const manifestKeys = [
+  "schemaVersion",
+  "name",
+  "metadata",
+  "presentation",
+  "ambient_memory_enabled",
+  "compat",
+  "sessions",
+  "runner_profiles",
+  "nodes",
+  "defaults",
+  "capabilities",
+  "gates",
+  "artifacts",
+  "external_ops",
+  "mcps",
+  "requirements",
+] as const;
+const nodeKeys = [
+  "id",
+  "type",
+  "session",
+  "action",
+  "settings",
+  "output",
+  "transitions",
+  "session_policy",
+] as const;
+const artifactKeys = [
+  "id",
+  "kind",
+  "path",
+  "visibility",
+  "retention",
+  "requiredFor",
+  "current",
+  "allow_empty",
+  "required_sections",
+  "root",
+] as const;
+const digest = /^[a-f0-9]{64}$/u;
+
+function onlyKeys(value: object, allowed: readonly string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key));
+}
+
+function relativeAssetPath(value: string): boolean {
+  return value
+    .replace(/^\.\//u, "")
+    .split("/")
+    .every((segment) => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/u.test(segment));
+}
+
+function hasOfflineManifest(
+  manifest: FlowYamlV1,
+  runner: RunnerSnapshot,
+): boolean {
+  if (
+    !onlyKeys(manifest, manifestKeys) ||
+    manifest.ambient_memory_enabled === true ||
+    manifest.capabilities?.length ||
+    manifest.mcps?.length ||
+    manifest.external_ops?.length ||
+    manifest.artifacts?.length ||
+    manifest.gates?.length ||
+    manifest.requirements?.length ||
+    !manifest.sessions ||
+    Object.keys(manifest.sessions).length !== 1 ||
+    !Object.hasOwn(manifest.sessions, "default") ||
+    manifest.nodes.length !== 1
+  )
+    return false;
+
+  const declared = manifest.sessions.default.runner;
+  const profiles = manifest.runner_profiles ?? {};
+  const intent =
+    typeof declared === "string" && Object.hasOwn(profiles, declared)
+      ? profiles[declared]
+      : declared;
+
+  if (
+    typeof intent === "string" ||
+    Object.keys(profiles).length !== (typeof declared === "string" ? 1 : 0) ||
+    !onlyKeys(intent, [
+      "runner_type",
+      "capability_agent",
+      "adapter",
+      "model",
+      "permission_policy",
+    ]) ||
+    intent.capability_agent !== "codex" ||
+    (intent.adapter !== undefined && intent.adapter !== "codex") ||
+    (intent.model !== undefined && intent.model !== runner.model) ||
+    intent.permission_policy !== "default"
+  )
+    return false;
+
+  const [node] = manifest.nodes;
+
+  if (
+    node.type !== "ai_coding" ||
+    node.session !== "default" ||
+    !onlyKeys(node, nodeKeys) ||
+    !onlyKeys(node.action, ["prompt"]) ||
+    (node.settings &&
+      !onlyKeys(node.settings, ["runner_type", "workspaceAccess", "mcps"])) ||
+    (node.settings?.workspaceAccess !== undefined &&
+      node.settings.workspaceAccess !== "write") ||
+    Object.values(node.transitions ?? {}).some((target) => target !== "done")
+  )
+    return false;
+
+  const mcps = normalizeNodeMcps(node.settings?.mcps);
+  const output = node.output;
+
+  return (
+    mcps.required.length === 0 &&
+    mcps.additional.length === 0 &&
+    (!output ||
+      (onlyKeys(output, ["result", "repair", "changes", "produces"]) &&
+        (!output.result ||
+          (relativeAssetPath(output.result.schema) &&
+            output.result.schema.endsWith(".json") &&
+            output.result.on_mismatch === undefined)) &&
+        (output.produces ?? []).every(
+          (entry) =>
+            entry.kind === "generic_file" &&
+            onlyKeys(entry, artifactKeys) &&
+            typeof entry.path === "string" &&
+            relativeAssetPath(entry.path),
+        )))
+  );
+}
+
+function hasEmptyCapabilitySet(
+  snapshot: ResolvedCapabilitySet | null,
+  revisionId: string,
+): boolean {
+  if (
+    !snapshot ||
+    snapshot.flowRevisionId !== revisionId ||
+    snapshot.capabilities.length ||
+    snapshot.mcps.length ||
+    snapshot.withheldMcps?.length
+  )
+    return false;
+  const delivery = snapshot.delivery;
+
+  return (
+    !delivery ||
+    (delivery.flowPackageName === null &&
+      delivery.packages.length === 0 &&
+      Object.keys(delivery.bindings).length === 0 &&
+      delivery.nonPackageMcpRefs.length === 0 &&
+      (delivery.targets?.length ?? 0) === 0)
+  );
+}
+
+/** Resolve the only Flow workload qualified for offline ACP correction. */
+export function resolveOfflineFlowAuthority(
+  input: OfflineFlowInputs,
+): OfflineFlowAuthority | null {
+  const {
+    projectId,
+    flowId,
+    manifest,
+    revision,
+    flowAssets,
+    runner,
+    executionPolicy,
+  } = input;
+
+  if (
+    !projectId ||
+    !flowId ||
+    !revision.flowRefId ||
+    !revision.resolvedRevision ||
+    revision.packageStatus !== "Installed" ||
+    revision.setupStatus !== "not_required" ||
+    revision.execTrust !== "trusted" ||
+    input.sessionName !== "default" ||
+    !isOfflineCodexRunner(runner) ||
+    !executionPolicySchema.safeParse(executionPolicy).success ||
+    permissionsFromSnapshot(executionPolicy) === "auto_approve" ||
+    flowAssets.version !== 1 ||
+    flowAssets.flowRevisionId !== revision.id ||
+    flowAssets.manifestDigest !== revision.manifestDigest ||
+    !digest.test(flowAssets.contentDigest) ||
+    manifestDigest(manifest) !== revision.manifestDigest ||
+    !hasEmptyCapabilitySet(input.resolvedCapabilitySet, revision.id) ||
+    !hasOfflineManifest(manifest, runner)
+  )
+    return null;
+
+  return {
+    authority: {
+      kind: "project",
+      ownerId: projectId,
+      authorityDigest: retryDigest({
+        kind: "offline_flow",
+        projectId,
+        flowId,
+        flowRefId: revision.flowRefId,
+        resolvedRevision: revision.resolvedRevision,
+        flowAssets,
+        runner,
+        executionPolicy,
+      }),
+      grants: {},
+    },
+    workload: { demand: { workspace: "worktree", network: "none" } },
+  };
+}
+
+/** Reopen the durable launch and its exact selected revision before an effect. */
+export async function rereadTaskFlowIsolationAuthority(
+  db: Db,
+  owner: Readonly<{ kind: "task_intent" | "run"; id: string }>,
+): Promise<
+  (OfflineFlowAuthority & Readonly<{ runner: RunnerSnapshot }>) | null
+> {
+  const [run] =
+    owner.kind === "run"
+      ? await db
+          .select({
+            id: runs.id,
+            taskLaunchIntentId: runs.taskLaunchIntentId,
+            runKind: runs.runKind,
+            projectId: runs.projectId,
+            taskId: runs.taskId,
+            flowId: runs.flowId,
+            flowRevisionId: runs.flowRevisionId,
+            workspaceMode: runs.workspaceMode,
+            parentRunId: runs.parentRunId,
+            companyId: runs.companyId,
+            resultContract: runs.resultContract,
+            knowledgeAccess: runs.knowledgeAccess,
+            executionPolicy: runs.executionPolicy,
+            resolvedCapabilitySet: runs.resolvedCapabilitySet,
+          })
+          .from(runs)
+          .where(eq(runs.id, owner.id))
+      : [];
+
+  if (
+    owner.kind === "run" &&
+    (!run?.taskLaunchIntentId || run.runKind !== "flow")
+  )
+    return null;
+  const intentId = run?.taskLaunchIntentId ?? owner.id;
+  const [intent] = await db
+    .select()
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, intentId));
+  const settings = intent?.settingsSnapshot;
+
+  if (
+    !intent ||
+    intent.principalKind !== "session_user" ||
+    !["api", "web"].includes(intent.launchSource) ||
+    intent.basis.kind !== "manual" ||
+    settings?.kind !== "flow" ||
+    settings.version !== 2 ||
+    settings.workspace !== "worktree" ||
+    !settings.flowAssets ||
+    settings.isolationWorkspaceDecision !== null ||
+    settings.serverExecution ||
+    settings.packageInstallId !== null ||
+    Object.keys(settings.packageVersions ?? {}).length ||
+    settings.capabilityBundles?.length ||
+    settings.brainContext === true ||
+    settings.flowPublicationRequired ||
+    settings.flowPublicationGrant ||
+    settings.autonomousCompletionGrant ||
+    settings.sessions.length !== 1 ||
+    (run &&
+      (run.id !== intent.originalRunId ||
+        run.projectId !== intent.projectId ||
+        run.taskId !== intent.taskId ||
+        run.flowId !== settings.flowId ||
+        run.flowRevisionId !== settings.flowRevisionId ||
+        run.workspaceMode === "shared" ||
+        Boolean(run.parentRunId || run.companyId) ||
+        usesStructuredKnowledgeContext(run) ||
+        retryDigest(run.executionPolicy) !==
+          retryDigest(settings.executionPolicy) ||
+        retryDigest(run.resolvedCapabilitySet) !==
+          retryDigest(settings.resolvedCapabilitySet)))
+  )
+    return null;
+
+  const [slot] = settings.sessions;
+
+  if (
+    slot.sessionName !== "default" ||
+    slot.isolationDecision?.required !== true
+  )
+    return null;
+  const hostId = effectiveTaskLaunchHostId(intent);
+
+  if (!hostId) return null;
+  const [host] = await db
+    .select({ kind: executionHosts.kind, retiredAt: executionHosts.retiredAt })
+    .from(executionHosts)
+    .where(eq(executionHosts.id, hostId));
+
+  if (!host || host.kind !== "local_direct" || host.retiredAt) return null;
+
+  const [[flow], [revision], [runnerRow], [defaultMcp], needsSetup] =
+    await Promise.all([
+      db
+        .select({
+          flowRefId: flows.flowRefId,
+          packageInstallId: flows.packageInstallId,
+          enabledRevisionId: flows.enabledRevisionId,
+          enablementState: flows.enablementState,
+          trustStatus: flows.trustStatus,
+        })
+        .from(flows)
+        .innerJoin(projects, eq(projects.id, flows.projectId))
+        .where(
+          and(
+            eq(flows.id, settings.flowId),
+            eq(flows.projectId, intent.projectId),
+            isNull(projects.archivedAt),
+          ),
+        ),
+      db
+        .select()
+        .from(flowRevisions)
+        .where(eq(flowRevisions.id, settings.flowRevisionId)),
+      db
+        .select()
+        .from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, slot.runnerId)),
+      db
+        .select({ id: capabilityRecords.id })
+        .from(capabilityRecords)
+        .where(
+          and(
+            eq(capabilityRecords.projectId, intent.projectId),
+            eq(capabilityRecords.kind, "mcp"),
+            eq(capabilityRecords.selectable, true),
+            eq(capabilityRecords.selectedByDefault, true),
+            isNull(capabilityRecords.disabledAt),
+          ),
+        )
+        .limit(1),
+      projectNeedsDependencySetup(db, intent.projectId),
+    ]);
+
+  if (
+    !flow ||
+    !revision ||
+    !runnerRow?.enabled ||
+    defaultMcp ||
+    needsSetup ||
+    flow.flowRefId !== settings.flowRefId ||
+    flow.packageInstallId !== null ||
+    revision.flowRefId !== settings.flowRefId ||
+    !evaluateFlowLaunchability(flow, revision).ok
+  )
+    return null;
+  const runner = snapshotRunner(runnerCatalogEntry(runnerRow));
+  const manifest = classifyStoredFlowManifest(revision.manifest);
+
+  if (!manifest.compatible || retryDigest(runner) !== slot.runnerConfigDigest)
+    return null;
+
+  const authority = resolveOfflineFlowAuthority({
+    projectId: intent.projectId,
+    flowId: settings.flowId,
+    revision,
+    manifest: manifest.manifest,
+    flowAssets: settings.flowAssets,
+    runner,
+    sessionName: slot.sessionName,
+    resolvedCapabilitySet: settings.resolvedCapabilitySet,
+    executionPolicy: settings.executionPolicy,
+  });
+
+  if (!authority) return null;
+  const current = await readRunnerIsolationSettings(
+    { projectId: intent.projectId, runnerIds: [runner.id] },
+    db,
+  );
+
+  try {
+    const decision = offlineAgentIsolationDecision(current, {
+      slotKey: slot.sessionName,
+      runner,
+      workspace: "worktree",
+      authorization: authority,
+      executionPolicy: settings.executionPolicy,
+    });
+
+    if (
+      !decision ||
+      retryDigest(decision) !== retryDigest(slot.isolationDecision)
+    )
+      return null;
+    if (run) {
+      if (!(await taskLaunchFlowAssetsPathForRun(db, run))) return null;
+    } else {
+      const installed = await captureTaskLaunchFlowAssetsFromRevision(revision);
+
+      if (retryDigest(installed) !== retryDigest(settings.flowAssets))
+        return null;
+    }
+  } catch (error) {
+    if (
+      isMaisterError(error) &&
+      [
+        "launch_flow_assets_changed",
+        "launch_isolation_access_exceeds_ceiling",
+      ].includes(String(error.details?.reason))
+    )
+      return null;
+    throw error;
+  }
+
+  return { ...authority, runner };
+}

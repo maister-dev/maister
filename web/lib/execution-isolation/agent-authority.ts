@@ -42,6 +42,17 @@ type OfflineAgentInputs = Readonly<{
 
 const sha256 = /^[a-f0-9]{64}$/u;
 
+export function isOfflineCodexRunner(runner: RunnerSnapshot): boolean {
+  return Boolean(runner.id) &&
+    runner.adapter === "codex" &&
+    runner.capabilityAgent === "codex" &&
+    runner.permissionPolicy === "default" &&
+    runner.providerKind === "openai" &&
+    runner.provider?.kind === "openai" &&
+    Object.keys(runner.provider).length === 1 &&
+    Object.keys(runner.env ?? {}).length === 0;
+}
+
 /** Consume current pinned package and runner facts from their existing owners. */
 export function resolveOfflineAgentAuthority(
   input: OfflineAgentInputs,
@@ -68,14 +79,7 @@ export function resolveOfflineAgentAuthority(
     Boolean(manifest?.spec?.capabilities?.length) ||
     workspace !== "worktree" ||
     parsed.workspace !== workspace ||
-    !runner.id ||
-    runner.adapter !== "codex" ||
-    runner.capabilityAgent !== "codex" ||
-    runner.permissionPolicy !== "default" ||
-    runner.providerKind !== "openai" ||
-    runner.provider?.kind !== "openai" ||
-    Object.keys(runner.provider).length !== 1 ||
-    Object.keys(runner.env ?? {}).length !== 0 ||
+    !isOfflineCodexRunner(runner) ||
     ![
       input.packageContentDigest,
       input.attachmentDigest,
