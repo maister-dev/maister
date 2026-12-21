@@ -173,6 +173,7 @@ test(
       const launch = await prepareProtectedCodexSessionLaunch(
         {
           request: {
+            stepId: "fixture",
             executionWorkspaceId: handle,
             executor: { agent: "codex", model: "fixture" },
           },

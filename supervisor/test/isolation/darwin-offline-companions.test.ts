@@ -112,6 +112,7 @@ test(
   { timeout: 30_000 },
   async () => {
     assert.equal(process.platform, "darwin");
+    assert.ok(process.arch === "arm64" || process.arch === "x64");
     const root = await realpath(await mkdtemp("/tmp/ms-companions."));
     const homeRoot = join(root, "homes");
     const stateDir = join(root, "db");

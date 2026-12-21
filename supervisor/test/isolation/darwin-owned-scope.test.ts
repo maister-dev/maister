@@ -48,6 +48,11 @@ import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root"
 
 const execute = promisify(execFile);
 
+function assertWorkerRetired(pid: number | undefined): void {
+  assert.ok(pid);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+}
+
 function deferred<T>() {
   let resolve: (value: T) => void = () => {};
   let reject: (error: unknown) => void = () => {};
@@ -287,8 +292,7 @@ test(
               }),
               /fixture authorization revoked/u,
             );
-            assert.ok(workerPid);
-            assert.throws(() => process.kill(workerPid, 0), { code: "ESRCH" });
+            assertWorkerRetired(workerPid);
             await assert.rejects(stat(control.effect), { code: "ENOENT" });
           } finally {
             neverCommit.resolve();
@@ -320,8 +324,7 @@ test(
             }),
             /workspace file is invalid or unavailable/u,
           );
-          assert.ok(workerPid);
-          assert.throws(() => process.kill(workerPid, 0), { code: "ESRCH" });
+          assertWorkerRetired(workerPid);
           await assert.rejects(stat(control.effect), { code: "ENOENT" });
           await assert.rejects(stat(join(oldWorkspace, "owned-effect")), {
             code: "ENOENT",

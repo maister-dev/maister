@@ -126,6 +126,7 @@ test(
           kind: "session.create",
           hostKey: state.hostKey,
           hostSessionId: null,
+          requestDigest: null,
           eventId: null,
           phase: "accepted",
           httpStatus: 202,

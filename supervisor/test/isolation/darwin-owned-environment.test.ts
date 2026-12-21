@@ -271,7 +271,9 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
           await assert.rejects(access(effect), { code: "ENOENT" });
           checked = true;
           if (deadline !== "none") {
-            assert.ok(processOwner?.processGroup);
+            const { processGroup } = processOwner;
+
+            assert.ok(processGroup);
             const wait =
               deadline === "intent"
                 ? Math.max(0, expiresAt - Date.now()) + 350
@@ -279,7 +281,7 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
 
             // Keep the manager's event loop stalled. Only the native deadline can retire this worker now.
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
-            assert.throws(() => process.kill(processOwner.processGroup, 0), {
+            assert.throws(() => process.kill(processGroup, 0), {
               code: "ESRCH",
             });
           }
