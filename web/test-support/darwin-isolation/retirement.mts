@@ -1,7 +1,7 @@
 import type { NativeHost } from "#darwin-host";
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 import { expect } from "vitest";
 
@@ -20,6 +20,7 @@ export async function verifyNativeRetirement(
   db: Db,
   supervisor: NativeHost,
   runId: string,
+  priorCreateIds: readonly string[] = [],
 ): Promise<void> {
   const bindings = () =>
     db
@@ -27,6 +28,7 @@ export async function verifyNativeRetirement(
         id: executionIsolationBindings.id,
         commandId: executionIsolationBindings.commandId,
         incarnationId: executionIsolationBindings.incarnationId,
+        appliedAt: executionIsolationBindings.appliedAt,
         executionId: executionIsolationBindings.executionId,
         state: executionIsolationBindings.state,
         retirementKind: executionIsolationBindings.retirementKind,
@@ -36,15 +38,21 @@ export async function verifyNativeRetirement(
         holdReason: executionIsolationBindings.holdReason,
       })
       .from(executionIsolationBindings)
-      .where(eq(executionIsolationBindings.runId, runId));
+      .where(eq(executionIsolationBindings.runId, runId))
+      .orderBy(executionIsolationBindings.id);
   const incarnations = () =>
     db
       .select({
         id: runSessionIncarnations.id,
         state: runSessionIncarnations.state,
+        acpId: runSessionIncarnations.acpSessionId,
+        creator: sql<
+          string | null
+        >`${runSessionIncarnations.terminalReason}->>'createdByCommandId'`,
       })
       .from(runSessionIncarnations)
-      .where(eq(runSessionIncarnations.runId, runId));
+      .where(eq(runSessionIncarnations.runId, runId))
+      .orderBy(runSessionIncarnations.createdAt);
   const creates = () =>
     db
       .select()
@@ -54,15 +62,22 @@ export async function verifyNativeRetirement(
           eq(executionCommands.runId, runId),
           eq(executionCommands.kind, "session.create"),
         ),
-      );
-  const [command] = await creates();
+      )
+      .orderBy(asc(executionCommands.createdAt));
+  const commands = await creates();
+  const command = commands[priorCreateIds.length];
+
+  expect(commands.slice(0, -1).map(({ id }) => id)).toEqual(priorCreateIds);
+  if (!command) throw new Error("Missing final protected create command");
   const [host] = await db
     .select()
     .from(executionHosts)
     .where(eq(executionHosts.id, command.executionHostId));
-  const [initial] = await bindings();
+  const before = await bindings();
+  const initial = before.find((row) => row.commandId === command.id);
 
-  if (!initial.executionId || !initial.incarnationId)
+  expect(before).toHaveLength(commands.length);
+  if (!initial?.executionId || !initial.incarnationId)
     throw new Error("Missing applied native binding");
   expect(initial).toMatchObject({
     commandId: command.id,
@@ -72,10 +87,24 @@ export async function verifyNativeRetirement(
   });
   await expect
     .poll(() => supervisor.processPhases(runId), { timeout: 8_000 })
-    .toEqual(["released"]);
+    .toEqual(commands.map(() => "released"));
   expect(supervisor.phase(initial.executionId)).toBe("retired");
   expect(supervisor.retirementKind(initial.executionId)).toBe("scope_empty");
   await expect.poll(incarnations, { timeout: 8_000 }).toMatchObject([
+    ...commands.slice(0, -1).map((prior) => {
+      const binding = before.find((row) => row.commandId === prior.id);
+
+      if (prior.state === "failed") {
+        expect(binding).toMatchObject({ incarnationId: null, appliedAt: null });
+
+        return { state: "exited", acpId: null, creator: prior.id };
+      }
+
+      return {
+        id: binding?.incarnationId,
+        state: expect.stringMatching(/^(lost|deleted|exited)$/u),
+      };
+    }),
     {
       id: initial.incarnationId,
       state: expect.stringMatching(/^(exited|deleted)$/u),
@@ -83,6 +112,23 @@ export async function verifyNativeRetirement(
   ]);
   const closed = await incarnations();
   const wire = transportForExecutionHost(host);
+
+  for (const prior of commands.slice(0, -1)) {
+    const old = before.find((row) => row.commandId === prior.id);
+    const priorReceipt = await wire.getCommandReceipt(prior.id);
+    const retired = priorReceipt?.evidenceV2?.isolationRetirement;
+
+    if (!retired) throw new Error("Missing prior session retirement receipt");
+    expect(old).toMatchObject({
+      state: "retired",
+      executionId: retired.executionId,
+      retirementKind: "scope_empty",
+      retirementDigest: retired.evidenceDigest,
+      physicalRetiredAt: new Date(retired.observedAt),
+      holdReason: null,
+      nextRetryAt: null,
+    });
+  }
   const receipt = await wire.getCommandReceipt(command.id);
   const proof = receipt?.evidenceV2?.isolationRetirement;
 
@@ -103,19 +149,23 @@ export async function verifyNativeRetirement(
   });
   const retired = await bindings();
 
-  expect(retired).toMatchObject([
-    {
-      id: initial.id,
-      state: "retired",
-      incarnationId: initial.incarnationId,
-      executionId: initial.executionId,
-      retirementKind: proof.reason,
-      physicalRetiredAt: new Date(proof.observedAt),
-      retirementDigest: proof.evidenceDigest,
-      holdReason: null,
-      nextRetryAt: null,
-    },
-  ]);
+  expect(retired).toMatchObject(
+    before.map((row) =>
+      row.id === initial.id
+        ? {
+            id: initial.id,
+            state: "retired",
+            incarnationId: initial.incarnationId,
+            executionId: initial.executionId,
+            retirementKind: proof.reason,
+            physicalRetiredAt: new Date(proof.observedAt),
+            retirementDigest: proof.evidenceDigest,
+            holdReason: null,
+            nextRetryAt: null,
+          }
+        : row,
+    ),
+  );
   const replay = await wire.getCommandReceipt(command.id);
 
   expect(replay?.evidenceV2?.isolationRetirement).toEqual(proof);
@@ -132,6 +182,9 @@ export async function verifyNativeRetirement(
   });
   expect(await bindings()).toEqual(retired);
   expect(await incarnations()).toEqual(closed);
-  expect((await creates()).map((row) => row.id)).toEqual([command.id]);
-  expect(supervisor.launches()).toBe(1);
+  expect((await creates()).map((row) => row.id)).toEqual([
+    ...priorCreateIds,
+    command.id,
+  ]);
+  expect(supervisor.launches()).toBe(commands.length);
 }

@@ -10,6 +10,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
 import { withNativeBoardHost } from "./board-host.mts";
+import { readCheckpointSuccessors, runWithCheckpoint } from "./checkpoint.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
 import { GET as options } from "@/app/api/task-launch-intents/options/route";
@@ -39,12 +40,22 @@ vi.mock("@/auth", () => ({
   auth: async () => ({ user: { id: session.userId } }),
 }));
 
+type RepairRequest = Readonly<{
+  prompt: string;
+  onSessionUnavailable: "fail" | "new_session";
+}>;
+const deferEdit: RepairRequest = {
+  prompt: "defer-offline-edit. Create offline-edit.txt.",
+  onSessionUnavailable: "fail",
+};
+
 async function installRepairFlow(
   db: Db,
   root: string,
   projectId: string,
   runnerId: string,
   path: string,
+  request: RepairRequest,
 ): Promise<string> {
   const flowId = randomUUID();
   const revisionId = randomUUID();
@@ -62,7 +73,7 @@ async function installRepairFlow(
         type: "ai_coding",
         session: "default",
         settings: { workspaceAccess: "write", mcps: [] },
-        action: { prompt: "defer-offline-edit. Create offline-edit.txt." },
+        action: { prompt: request.prompt },
         output: {
           produces: [
             {
@@ -72,7 +83,11 @@ async function installRepairFlow(
               allow_empty: false,
             },
           ],
-          repair: { enabled: true, max_turns: 1 },
+          repair: {
+            enabled: true,
+            max_turns: 1,
+            on_session_unavailable: request.onSessionUnavailable,
+          },
         },
         transitions: { success: "done" },
       },
@@ -193,7 +208,15 @@ async function verifyCorrection(
   runId: string,
   projectId: string,
   root: string,
-): Promise<void> {
+  expected: Readonly<{
+    sessionMode: "live_reuse" | "session_resume" | "fresh_fallback";
+    promptOrdinal: number;
+  }>,
+): Promise<{
+  first: string | null;
+  second: string | null;
+  nodeAttemptId: string;
+}> {
   const attempts = await db
     .select()
     .from(nodeAttempts)
@@ -211,8 +234,7 @@ async function verifyCorrection(
     rounds: [
       {
         round: 1,
-        promptOrdinal: 1,
-        sessionMode: "live_reuse",
+        ...expected,
         outcome: "repaired",
       },
     ],
@@ -234,14 +256,13 @@ async function verifyCorrection(
     .orderBy(asc(executionCommands.createdAt));
 
   expect(prompts).toMatchObject(
-    [0, 1].map((promptOrdinal) => ({
+    [0, expected.promptOrdinal].map((promptOrdinal) => ({
       owner: { nodeAttemptId: attempt.id, promptOrdinal },
       state: "succeeded",
       application: "applied",
       target: expect.any(String),
     })),
   );
-  expect(prompts[1].target).toBe(prompts[0].target);
   const artifacts = await db
     .select()
     .from(artifactInstances)
@@ -261,7 +282,7 @@ async function verifyCorrection(
   for (const [mode, promptOrdinal, status] of [
     ["baseline", 0, "missing"],
     ["verify", 0, "missing"],
-    ["verify", 1, "sealed"],
+    ["verify", expected.promptOrdinal, "sealed"],
   ] as const) {
     const commandId = outputVerificationCommandId({
       nodeAttemptId: attempt.id,
@@ -298,9 +319,24 @@ async function verifyCorrection(
       worktreePath: undefined,
     }),
   ).toEqual({ kind: "text", text: host.offlineEdit });
+
+  return {
+    first: prompts[0].target,
+    second: prompts[1].target,
+    nodeAttemptId: attempt.id,
+  };
 }
 
-it("T16 repairs a missing declared file on the same protected Darwin Flow attempt", async () => {
+async function withRepairAttempt(
+  request: RepairRequest,
+  verify: (input: {
+    db: Db;
+    host: NativeHost;
+    projectId: string;
+    root: string;
+    run: () => Promise<string>;
+  }) => Promise<void>,
+): Promise<void> {
   await withNativeBoardHost(
     "darwin_repair",
     seedTaskLaunchFixture,
@@ -314,12 +350,108 @@ it("T16 repairs a missing declared file on the same protected Darwin Flow attemp
         projectId,
         runnerId,
         host.offlineEditPath,
+        request,
       );
       const requestId = await requestRepair(taskId, executionHostId);
-      const runId = await runUntilReview(requestId);
 
-      await verifyCorrection(db, host, runId, projectId, root);
+      await verify({
+        db,
+        host,
+        root,
+        projectId,
+        run: () => runUntilReview(requestId),
+      });
+    },
+  );
+}
+
+it("T16 repairs a missing declared file on the same protected Darwin Flow attempt", async () => {
+  await withRepairAttempt(
+    deferEdit,
+    async ({ db, host, projectId, root, run }) => {
+      const runId = await run();
+      const prompts = await verifyCorrection(db, host, runId, projectId, root, {
+        sessionMode: "live_reuse",
+        promptOrdinal: 1,
+      });
+
+      expect(prompts.second).toBe(prompts.first);
       await verifyNativeRetirement(db, host, runId);
+    },
+  );
+}, 180_000);
+
+it("T16 resumes a checkpointed protected Darwin Flow to repair its missing file", async () => {
+  await withRepairAttempt(
+    deferEdit,
+    async ({ db, host, projectId, root, run }) => {
+      const runId = await runWithCheckpoint(db, host, run);
+      const prompts = await verifyCorrection(db, host, runId, projectId, root, {
+        sessionMode: "session_resume",
+        promptOrdinal: 1,
+      });
+
+      expect(prompts.second).not.toBe(prompts.first);
+      const { first, second, creates } = await readCheckpointSuccessors(
+        db,
+        host,
+        runId,
+        prompts.nodeAttemptId,
+      );
+
+      expect([first.hostId, second.hostId]).toEqual([
+        prompts.first,
+        prompts.second,
+      ]);
+      expect(second.acpId).toBe(first.acpId);
+      expect(creates).toMatchObject([
+        {
+          state: "succeeded",
+          resume: undefined,
+        },
+        {
+          state: "succeeded",
+          resume: first.acpId,
+        },
+      ]);
+      await verifyNativeRetirement(db, host, runId, [creates[0].id]);
+    },
+  );
+}, 180_000);
+
+it("T16 repairs in a fresh protected Darwin session only after an explicit resume refusal", async () => {
+  await withRepairAttempt(
+    {
+      prompt: "refuse-offline-resume. " + deferEdit.prompt,
+      onSessionUnavailable: "new_session",
+    },
+    async ({ db, host, projectId, root, run }) => {
+      const runId = await runWithCheckpoint(db, host, run);
+      const prompts = await verifyCorrection(db, host, runId, projectId, root, {
+        sessionMode: "fresh_fallback",
+        promptOrdinal: 2,
+      });
+      const { first, second, creates } = await readCheckpointSuccessors(
+        db,
+        host,
+        runId,
+        prompts.nodeAttemptId,
+      );
+
+      expect([first.hostId, second.hostId]).toEqual([
+        prompts.first,
+        prompts.second,
+      ]);
+      expect(second.acpId).not.toBe(first.acpId);
+      expect(creates).toMatchObject([
+        { state: "succeeded", resume: undefined },
+        { state: "failed", resume: first.acpId },
+        { state: "succeeded", resume: undefined },
+      ]);
+      await verifyNativeRetirement(db, host, runId, [
+        creates[0].id,
+        creates[1].id,
+      ]);
     },
   );
 }, 180_000);
