@@ -1919,6 +1919,29 @@ When Web sends the opt-in capability header `X-Maister-Operational-Workspace: 1`
 - **Retained diagnostic preservation (`workspace.retained.diagnostic.v1`):** `POST /v1/workspaces/:handle/preserve` with `disposition: "diagnostic_archive"` seals bounded NDJSON diagnostic parts locally via `sealWorkspaceOutput` before `DELETE /v1/workspaces/:handle` removes the workspace; no remote Git push occurs.
 - **Company workload bindings (SQLite `v31`):** `/_workload/company-bindings`, `/_workload/company-facade/:companyId`, `/_workload/company-runner-checks`, and `workspace.prepare.company.v1` (`emptyDirectory` with `companyId` and zero repository access) serve authorized company specialists and coordinator Flows. Legacy isolation-pilot tables (`session_isolation_scopes`) remain fail-closed rejected by `assertSupportedHostStore`.
 
+## Offline session isolation on Darwin
+
+The [execution isolation contract](system-analytics/execution-isolation.md)
+defines the supported boundaries. Production startup has no qualified
+driver. The normal session route rejects a protected request when that
+qualification is absent. A request cannot choose the driver, its executable
+or the private HOME.
+
+The developer harness exercises the same HTTP routes with a preverified
+offline fixture. A protected create reserves the workspace in SQLite v32
+before native launch. The gate waits for durable registration. An applied
+create binds the host session and the ACP handle. Stop can address the
+registered owner while it still waits at the gate. A checkpoint can transfer
+the original private HOME only after verified retirement and an authorized
+successor claim in [SQLite v33](db/execution-isolation.md). The successor
+receives a new physical scope and application receipt.
+
+On a development Mac, run `pnpm --filter @maister/supervisor test:isolation:darwin`
+with the supported supervisor Node version. For the Web path, use
+`pnpm --filter maister-web test:isolation:darwin` with Docker available
+for PostgreSQL. These checks use temporary jobs in the developer's launchd
+domain. Installed-service acceptance requires a separate workload identity.
+
 ## Configured stand operation transport
 
 [Stand maintenance](system-analytics/stand-maintenance.md) extends the existing execution-host boundary with five routes; exact envelopes are in [supervisor OpenAPI](api/supervisor.openapi.yaml).

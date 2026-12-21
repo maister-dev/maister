@@ -9,6 +9,43 @@ defines the intended launch and recovery behavior. Release qualification
 requires the witnesses in the
 [traceability matrix](execution-isolation-traceability.md).
 
+The [developer checks](../supervisor.md#offline-session-isolation-on-darwin)
+use a deterministic ACP adapter, a pinned executable, a linked Git worktree
+and a no-network Seatbelt profile. The [native session test](../../supervisor/test/isolation/darwin-offline-http.test.ts)
+exercises admission, Stop during startup and checkpoint recovery across
+supervisor boots. The [Web recovery test](../../web/test-support/darwin-isolation/owned-session.native.mts)
+starts with an assigned Run, loses the create response and checks the
+review diff through the selected host. The [board test](../../web/test-support/darwin-isolation/board.native.mts)
+starts at the authenticated launch options and task routes. Both Web tests
+require the original command receipt after the terminal event acknowledgement
+to confirm retirement independently of the Run result. The installed service, other
+transports and external network access need independent qualification.
+
+### Offline Flow repair qualification
+
+The intended repair check starts with a user-authorized task and a pinned
+Flow containing one `ai_coding` node on the default Codex session. A retained
+Run selects exactly one source authority by Run kind. The current assignment,
+project, source revision, runner, policy and checkout must match at preparation
+and delivery. A stale or missing source refuses the operation. The agent and
+Flow authorities cannot substitute for each other.
+
+This fixture uses no network, provider reference, custom environment, setup,
+commands, hooks, package skills or MCP. A Flow supplies both immutable
+capability files for its own node attempt. The child may read those two files
+only. No parent listing, sibling access or write is granted. The
+[producer test](../../supervisor/test/isolation/darwin-output-producers.test.ts)
+qualifies exact file writes separately. A combined producer and capability
+grant remains unavailable.
+
+The first turn leaves the declared worktree file absent. The normal output
+reader must observe that failure before the corrective turn edits the file.
+The reader then verifies the actual bytes in the same checkout and attempt.
+Live reuse keeps the applied incarnation. Resume retains the handle and needs
+a new applied incarnation. Only an explicit fresh-session policy can select
+a new handle with an empty private home. Each mode requires distinct native
+evidence and eventual retirement of every started scope.
+
 ## Purpose
 
 A board user can launch a coding Run with the process, filesystem and network
