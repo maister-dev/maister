@@ -247,6 +247,8 @@ test(
         foreignInstructionsId,
         corruptProfileId,
         foreignAttemptId,
+        stepProfileId,
+        stepInstructionsId,
       ] = await Promise.all([
         publish(host, fence, "capability_profile", profileText, nodeAttemptId),
         publish(
@@ -277,6 +279,14 @@ test(
           instructionsText,
           "attempt-b",
         ),
+        publish(host, fence, "capability_profile", profileText, stepId),
+        publish(
+          host,
+          fence,
+          "capability_instructions",
+          instructionsText,
+          stepId,
+        ),
       ]);
 
       await writeFile(
@@ -285,6 +295,7 @@ test(
       );
       const create = (
         commandId: string,
+        attempt: string | undefined,
         capabilityProfileObjectId: string,
         capabilityInstructionsObjectId?: string,
       ) => {
@@ -320,7 +331,7 @@ test(
               executionWorkspaceId: handle,
               sessionName: "default",
               stepId,
-              nodeAttemptId,
+              nodeAttemptId: attempt,
               executor: { agent: "codex", model: "fixture" },
               runner: {
                 version: 1,
@@ -341,7 +352,12 @@ test(
       };
 
       const commandId = randomUUID();
-      const applied = await create(commandId, profileId, instructionsId);
+      const applied = await create(
+        commandId,
+        nodeAttemptId,
+        profileId,
+        instructionsId,
+      );
 
       assert.equal(applied.status, 201, JSON.stringify(applied.body));
       assert.equal(launches, 1);
@@ -398,12 +414,35 @@ test(
         [profileId, profileId, "command_invariant_conflict"],
         [corruptProfileId, instructionsId, "runtime_object_integrity_mismatch"],
       ] as const) {
-        const refused = await create(randomUUID(), profile, instructions);
+        const refused = await create(
+          randomUUID(),
+          nodeAttemptId,
+          profile,
+          instructions,
+        );
 
         assert.ok(refused.status >= 400, JSON.stringify(refused.body));
         assert.match(JSON.stringify(refused.body), new RegExp(reason, "u"));
         assert.equal(launches, 1);
       }
+
+      const absentAttempt = await create(
+        randomUUID(),
+        undefined,
+        stepProfileId,
+        stepInstructionsId,
+      );
+
+      assert.equal(
+        absentAttempt.status,
+        409,
+        JSON.stringify(absentAttempt.body),
+      );
+      assert.match(
+        JSON.stringify(absentAttempt.body),
+        /command_invariant_conflict/u,
+      );
+      assert.equal(launches, 1);
 
       const afterRegistration = randomUUID();
 
@@ -415,6 +454,7 @@ test(
       };
       const revoked = await create(
         afterRegistration,
+        nodeAttemptId,
         profileId,
         instructionsId,
       );

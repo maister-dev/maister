@@ -29,7 +29,7 @@ type SealedCompanion = Readonly<{
 }>;
 
 export type ProtectedCapabilityCompanions = Readonly<{
-  [verifiedPair]: true;
+  [verifiedPair]: string;
   profile: SealedCompanion;
   instructions: SealedCompanion;
 }>;
@@ -52,7 +52,9 @@ export function assertProtectedCapabilityCompanions(
     request.capabilityProfileObjectId !== companions?.profile.objectId ||
     request.capabilityInstructionsObjectId !==
       companions?.instructions.objectId ||
-    (companions && companions[verifiedPair] !== true)
+    (companions &&
+      (!request.nodeAttemptId ||
+        companions[verifiedPair] !== request.nodeAttemptId))
   )
     companionConflict();
 }
@@ -70,7 +72,7 @@ type CompanionResolution = Readonly<{
 }>;
 
 async function resolveCompanion(
-  input: CompanionResolution,
+  input: CompanionResolution & Readonly<{ nodeAttemptId: string }>,
   objectId: string,
   expectedKind: CapabilityCompanionKind,
 ): Promise<SealedCompanion> {
@@ -110,7 +112,7 @@ async function resolveCompanion(
     capabilityCompanionObjectId({
       runId: owner.runId,
       assignmentId: owner.assignmentId,
-      sourceId: request.nodeAttemptId ?? request.stepId,
+      sourceId: input.nodeAttemptId,
       kind: expectedKind,
       sha256: row.sha256,
     }) !== objectId
@@ -130,8 +132,11 @@ async function resolveCompanion(
 export async function resolveProtectedCapabilityCompanions(
   input: CompanionResolution,
 ): Promise<ProtectedCapabilityCompanions | undefined> {
-  const { capabilityProfileObjectId, capabilityInstructionsObjectId } =
-    input.request;
+  const {
+    capabilityProfileObjectId,
+    capabilityInstructionsObjectId,
+    nodeAttemptId,
+  } = input.request;
 
   if (
     capabilityProfileObjectId === undefined &&
@@ -141,20 +146,22 @@ export async function resolveProtectedCapabilityCompanions(
   if (
     !capabilityProfileObjectId ||
     !capabilityInstructionsObjectId ||
+    !nodeAttemptId ||
     capabilityProfileObjectId === capabilityInstructionsObjectId
   )
     companionConflict();
+  const attempt = { ...input, nodeAttemptId };
   const [profile, instructions] = await Promise.all([
-    resolveCompanion(input, capabilityProfileObjectId, "capability_profile"),
+    resolveCompanion(attempt, capabilityProfileObjectId, "capability_profile"),
     resolveCompanion(
-      input,
+      attempt,
       capabilityInstructionsObjectId,
       "capability_instructions",
     ),
   ]);
 
   return Object.freeze({
-    [verifiedPair]: true as const,
+    [verifiedPair]: nodeAttemptId,
     profile,
     instructions,
   });
@@ -166,7 +173,8 @@ export async function recheckProtectedCapabilityCompanions(
 ): Promise<void> {
   const current = await resolveProtectedCapabilityCompanions(input);
 
-  if (!current) companionConflict();
+  if (!current || current[verifiedPair] !== retained[verifiedPair])
+    companionConflict();
   for (const kind of ["profile", "instructions"] as const) {
     const now = current[kind];
     const before = retained[kind];
