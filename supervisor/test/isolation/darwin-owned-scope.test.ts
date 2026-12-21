@@ -6,6 +6,7 @@ import type {
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import {
   copyFile,
   mkdir,
@@ -28,7 +29,9 @@ import {
   captureDarwinExecutableIdentity,
   startDarwinIsolationProbe,
   startOwnedDarwinIsolationProbe,
+  startOwnedDarwinSessionProbe,
   type DarwinIsolationProbe,
+  type DarwinOwnedSessionTransport,
 } from "../../scripts/isolation/darwin-launch";
 import { workspaceIsolationKey } from "../../src/isolation-store";
 import { openHostState } from "../../src/host-state";
@@ -388,7 +391,15 @@ test(
         },
       );
 
-      for (const outcome of ["verified", "ambiguous"] as const) {
+      for (const outcome of [
+        "verified",
+        "ambiguous",
+        "session-natural",
+        "session-stop",
+        "session-dispose",
+        "session-deadline",
+        "session-ambiguous",
+      ] as const) {
         await t.test(
           `${outcome} native retirement preserves the durable workspace owner`,
           async () => {
@@ -400,6 +411,7 @@ test(
             const stateDir = await mkdtemp(join(root, "db."));
             const state = openHostState({ stateDir });
             let probe: DarwinIsolationProbe | undefined;
+            let session: DarwinOwnedSessionTransport | undefined;
 
             try {
               const { workspace, physical } = control.reservation;
@@ -466,6 +478,105 @@ test(
                 },
               });
 
+              if (outcome !== "verified" && outcome !== "ambiguous") {
+                const stream = await startOwnedDarwinSessionProbe({
+                  ...control.input,
+                  args: ["session-stdio"],
+                  signal: t.signal,
+                  owner: durable,
+                  timeoutMs: outcome === "session-deadline" ? 1200 : 5000,
+                });
+
+                session = stream;
+                assert.equal(stream.io.readableFlowing, false);
+                assert.equal(stream.stderr.readableFlowing, false);
+                assert.equal(stream.io.listenerCount("data"), 0);
+                assert.equal(stream.stderr.listenerCount("data"), 0);
+                assert.equal(
+                  stream.registration.reservation.executionId,
+                  reservation.executionId,
+                );
+                const readOptions = {
+                  signal: AbortSignal.timeout(1500),
+                };
+                const output = once(stream.io, "data", readOptions);
+                const errors = once(stream.stderr, "data", readOptions);
+
+                stream.io.resume();
+                stream.stderr.resume();
+                const [[stdout], [stderr]] = await Promise.all([
+                  output,
+                  errors,
+                ]);
+
+                assert.equal(String(stdout), "stdout\n");
+                assert.equal(String(stderr), "stderr\n");
+
+                const retired = stream.waitForRetirement();
+
+                assert.equal(stream.waitForRetirement(), retired);
+                if (outcome === "session-stop") stream.stop();
+                if (outcome === "session-natural") stream.io.write("N");
+                if (outcome === "session-dispose") {
+                  // A stopped consumer can race disposal with an observation already in progress.
+                  stream.io.pause();
+                  stream.stderr.pause();
+                  await stream.dispose();
+                }
+                if (outcome === "session-ambiguous") {
+                  stream.io.write("Q");
+                  await assert.rejects(retired, /125/u);
+                  assert.equal(
+                    state.isolation.get(reservation.executionId)?.phase,
+                    "held",
+                  );
+                  assert.equal(
+                    state.sessionProcessesForRun(owner.runId)[0]?.phase,
+                    "registered",
+                  );
+                  assert.equal(
+                    state.releaseWorkspace(workspace.handle, stamp),
+                    false,
+                  );
+                  await assert.rejects(stream.dispose(), /125/u);
+                  const channelRoot = join(
+                    root,
+                    `owned.${reservation.executionId}`,
+                  );
+
+                  assert.equal(
+                    await readFile(join(channelRoot, "retired"), "utf8"),
+                    "C",
+                  );
+                  assert.throws(
+                    () => process.kill(stream.registration.workerPid, 0),
+                    { code: "ESRCH" },
+                  );
+                  await rm(channelRoot, { recursive: true });
+                  session = undefined;
+
+                  return;
+                }
+                assert.deepEqual(await retired, {
+                  exitCode: outcome === "session-natural" ? 0 : 137,
+                  signal: null,
+                });
+                stream.stop();
+                assert.equal(
+                  state.isolation.get(reservation.executionId)?.phase,
+                  "retired",
+                );
+                assert.equal(
+                  state.sessionProcessesForRun(owner.runId)[0]?.phase,
+                  "released",
+                );
+                assert.equal(
+                  state.releaseWorkspace(workspace.handle, stamp),
+                  true,
+                );
+
+                return;
+              }
               probe = await startOwnedDarwinIsolationProbe({
                 ...control.input,
                 args: [outcome === "verified" ? "hold" : "refuse"],
@@ -526,6 +637,7 @@ test(
               }
             } finally {
               try {
+                await session?.dispose();
                 await probe?.dispose();
               } finally {
                 state.close();

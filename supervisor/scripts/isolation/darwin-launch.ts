@@ -101,6 +101,20 @@ export type DarwinIsolationProbe = Readonly<{
   dispose: () => Promise<void>;
 }>;
 
+type DarwinOwnedSessionRetirement = Readonly<{
+  exitCode: 0 | 137;
+  signal: null;
+}>;
+
+export type DarwinOwnedSessionTransport = Readonly<{
+  registration: DarwinOwnedScopeRegistration;
+  io: Socket;
+  stderr: Socket;
+  stop: () => void;
+  waitForRetirement: () => Promise<DarwinOwnedSessionRetirement>;
+  dispose: () => Promise<void>;
+}>;
+
 const execute = promisify(execFile);
 const startBudgetMs = 2500;
 const retirementBudgetMs = 3500;
@@ -323,9 +337,9 @@ type DarwinOwnedProbe = Readonly<{
   protectedEnvironment?: DarwinOwnedProtectedEnvironment;
 }>;
 
-export async function startOwnedDarwinIsolationProbe(
+function assertOwnedDeveloperProbe(
   input: Omit<DarwinIsolationProbeInput, "env"> & DarwinOwnedProbe,
-): Promise<DarwinIsolationProbe> {
+): void {
   assertDarwinOwnedScopeOwner(input.owner);
   if (input.mode.kind !== "developer" || "env" in input)
     throw new Error(
@@ -336,8 +350,24 @@ export async function startOwnedDarwinIsolationProbe(
       input.owner,
       input.protectedEnvironment,
     );
+}
 
-  return startProbe(input, input);
+export async function startOwnedDarwinIsolationProbe(
+  input: Omit<DarwinIsolationProbeInput, "env"> & DarwinOwnedProbe,
+): Promise<DarwinIsolationProbe> {
+  assertOwnedDeveloperProbe(input);
+
+  return startProbe(input, { ...input, output: "capture" });
+}
+
+export async function startOwnedDarwinSessionProbe(
+  input: Omit<DarwinIsolationProbeInput, "env"> & DarwinOwnedProbe,
+): Promise<DarwinOwnedSessionTransport> {
+  assertOwnedDeveloperProbe(input);
+  if (!input.owner.lifecycle)
+    throw new Error("Darwin session transport requires durable retirement");
+
+  return startProbe(input, { ...input, output: "session" });
 }
 
 async function verifyProtectedEnvironmentProfile(
@@ -408,10 +438,18 @@ async function verifyProtectedEnvironmentProfile(
     );
 }
 
+function startProbe(
+  input: DarwinIsolationProbeInput,
+  owned: DarwinOwnedProbe & { output: "session" },
+): Promise<DarwinOwnedSessionTransport>;
+function startProbe(
+  input: DarwinIsolationProbeInput,
+  owned?: DarwinOwnedProbe & { output: "capture" },
+): Promise<DarwinIsolationProbe>;
 async function startProbe(
   input: DarwinIsolationProbeInput,
-  owned?: DarwinOwnedProbe,
-): Promise<DarwinIsolationProbe> {
+  owned?: DarwinOwnedProbe & { output: "session" | "capture" },
+): Promise<DarwinIsolationProbe | DarwinOwnedSessionTransport> {
   if (
     !Number.isInteger(input.timeoutMs) ||
     input.timeoutMs < 1 ||
@@ -480,6 +518,8 @@ async function startProbe(
   let lease: Socket | undefined;
   let disposal: Promise<void> | undefined;
   let cleanupProof: (() => Promise<unknown>) | undefined;
+  let observeSessionRetirement:
+    (() => Promise<DarwinOwnedSessionRetirement>) | undefined;
   let settlementAttempted = false;
   let retirementConfirmed = false;
 
@@ -488,8 +528,15 @@ async function startProbe(
       (lease ?? channels[2]?.socket())?.destroy();
       if (bootstrapAttempted) {
         try {
-          if (!settlementAttempted && !retirementConfirmed)
-            await cleanupProof?.();
+          if (owned?.output === "session") {
+            // Disposal owns both streams once the consumer relinquishes them.
+            channels[0]?.socket()?.resume();
+            channels[1]?.socket()?.resume();
+          }
+          if (!retirementConfirmed) {
+            if (observeSessionRetirement) await observeSessionRetirement();
+            else if (!settlementAttempted) await cleanupProof?.();
+          }
           if (!retirementConfirmed)
             throw new Error(
               `No positive retirement proof for ${launchDomain}/${label}; retained ${channelRoot}`,
@@ -570,8 +617,12 @@ async function startProbe(
     );
 
     lease = controlSocket;
-    const stdout = capture(io);
-    const stderr = capture(errors);
+    if (owned?.output === "session") {
+      io.pause();
+      errors.pause();
+    }
+    const stdout = owned?.output === "session" ? undefined : capture(io);
+    const stderr = owned?.output === "session" ? undefined : capture(errors);
     let application = "";
     let registration: DarwinOwnedScopeRegistration | undefined;
 
@@ -679,7 +730,7 @@ async function startProbe(
         return undefined;
       },
       startBudgetMs,
-      `Missing Darwin gate application witness for ${label}: ${stderr()}`,
+      `Missing Darwin gate application witness for ${label}: ${stderr?.() ?? ""}`,
     );
 
     const state = await control.inspect(label);
@@ -688,19 +739,22 @@ async function startProbe(
         ? state.pid
         : null;
 
-    async function confirmRetirement(
-      verify: (state: DarwinFixtureState) => Promise<void>,
+    async function confirmRetirement<T>(
+      verify: (state: DarwinFixtureState) => Promise<T>,
       budgetMs = input.timeoutMs + retirementBudgetMs,
-    ): Promise<DarwinIsolationProbeResult> {
+    ): Promise<T> {
       settlementAttempted = true;
-      let state: DarwinFixtureState;
-
       try {
-        state = await waitForTerminal(budgetMs);
+        const state = await waitForTerminal(budgetMs);
+
         if (application !== "C")
           throw new Error(`Malformed application witness for ${label}`);
-        await verify(state);
+        const result = await verify(state);
+
         if (registration) recordVerifiedRetirement(registration, state);
+        retirementConfirmed = true;
+
+        return result;
       } catch (cause) {
         try {
           owned?.owner.lifecycle?.holdUncertainRetirement();
@@ -712,8 +766,60 @@ async function startProbe(
         }
         throw cause;
       }
+    }
 
-      const result: DarwinIsolationProbeResult = {
+    if (owned?.output === "session") {
+      if (!registration)
+        throw new Error("Darwin session transport requires an applied scope");
+      let result: Promise<DarwinOwnedSessionRetirement> | undefined;
+      let stopRequested = false;
+
+      observeSessionRetirement = () => {
+        result ??= confirmRetirement(async (observed) => {
+          const { exitCode, signal } = observed;
+
+          if (signal || (exitCode !== 0 && exitCode !== 137))
+            throw new Error(
+              `Unconfirmed Darwin session retirement: ${signal ?? exitCode ?? "no terminal status"}`,
+            );
+
+          return { exitCode, signal: null };
+        });
+
+        return result;
+      };
+
+      return {
+        registration,
+        io,
+        stderr: errors,
+        stop() {
+          if (stopRequested || retirementConfirmed) return;
+          stopRequested = true;
+          try {
+            owned.owner.lifecycle?.requestRetirement();
+          } finally {
+            controlSocket.end();
+          }
+        },
+        waitForRetirement: observeSessionRetirement,
+        dispose,
+      };
+    }
+
+    if (!stdout || !stderr)
+      throw new Error("Darwin fixture output capture is unavailable");
+    const confirmProbeRetirement = async (
+      verify: (state: DarwinFixtureState) => Promise<void>,
+      budgetMs?: number,
+    ): Promise<DarwinIsolationProbeResult> => {
+      const state = await confirmRetirement(async (observed) => {
+        await verify(observed);
+
+        return observed;
+      }, budgetMs);
+
+      return {
         label,
         launchDomain,
         uid,
@@ -724,25 +830,21 @@ async function startProbe(
         stdout: stdout(),
         stderr: stderr(),
       };
-
-      retirementConfirmed = true;
-
-      return result;
-    }
+    };
 
     let expectedExit: 0 | 137 = 0;
     const verifyExit = (code: 0 | 137) =>
-      confirmRetirement(async (state) =>
+      confirmProbeRetirement(async (state) =>
         assertExpectedRetirementExit(state, code),
       );
 
     cleanupProof = () =>
-      confirmRetirement(
+      confirmProbeRetirement(
         async (state) => assertExpectedRetirementExit(state, 137),
         retirementBudgetMs,
       );
     if (gatePid === null) {
-      await confirmRetirement(
+      await confirmProbeRetirement(
         async (observed) => assertExpectedRetirementExit(observed, 0),
         startBudgetMs,
       );
@@ -787,7 +889,7 @@ async function startProbe(
         ),
       waitForRetirement: (code = expectedExit) => verifyExit(code),
       waitForKilledMonitorRetirement(verifyAbsence) {
-        return confirmRetirement(async (state) => {
+        return confirmProbeRetirement(async (state) => {
           if (state.signal !== "SIGKILL" || state.exitCode !== null)
             throw new Error(
               "Unconfirmed retirement: launchd did not report a killed fixture monitor",

@@ -38,6 +38,14 @@ static int hold_separate_group(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "session-stdio") == 0) {
+        if (write(STDOUT_FILENO, "stdout\n", 7) != 7 ||
+            write(STDERR_FILENO, "stderr\n", 7) != 7)
+            return refuse("session fixture streams");
+        char command;
+        if (read(STDIN_FILENO, &command, 1) != 1) return 126;
+        return command == 'Q' ? 125 : 0;
+    }
     if (argc == 2 && strcmp(argv[1], "hold") == 0)
         return hold_separate_group();
     if ((argc == 2 || (argc == 3 && strcmp(argv[2], "legacy-env") == 0)) &&
