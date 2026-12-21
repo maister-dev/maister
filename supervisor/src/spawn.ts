@@ -5,6 +5,7 @@ import type { WorkspaceResolution } from "./workspace-registry";
 import type { Readable } from "node:stream";
 import type { SessionRegistry } from "./registry";
 import type { IsolationIntent } from "../../runtime/execution-isolation";
+import type { ProtectedSessionHome } from "./protected-session-home";
 import type { IsolationProcessScope } from "./isolation-store";
 import type {
   OwnedDarwinSessionProcess,
@@ -30,7 +31,6 @@ import {
   validateProtectedCodexEnvironment,
   workspaceAdapterEnvironment,
   type PreparedProtectedCodexEnvironment,
-  type ProtectedCodexEnvironmentOwner,
 } from "./workspace-adapter-environment";
 import { nativeAdapterLaunch } from "./native-adapter-launch";
 import { workloadAnthropicCredential } from "./workload-provider-credential";
@@ -111,7 +111,7 @@ export type SpawnSessionOptions = (
   binaryOverride?: string;
   preArgs?: string[];
   protectedLaunch?: ProtectedCodexLaunchContext;
-  verifyProtectedLaunch?: (launch: ProtectedCodexSessionLaunch) => void;
+  verifyProtectedLaunch?: (launch: ProtectedCodexSessionLaunch) => void | Promise<void>;
   startProtected?: (
     launch: ProtectedCodexSessionLaunch,
   ) => Promise<DarwinOwnedSessionTransport>;
@@ -137,14 +137,7 @@ export type ProtectedCodexLaunchContext = Readonly<{
   intent: IsolationIntent;
   workspaceGeneration: number;
   approvedAdapterEnvironment: Readonly<Record<string, string>>;
-  home:
-    | Readonly<{ kind: "fresh"; owner: ProtectedCodexEnvironmentOwner }>
-    | Readonly<{
-        kind: "resume";
-        acpSessionId: string;
-        originalIntent: IsolationIntent;
-        prepared: PreparedProtectedCodexEnvironment;
-      }>;
+  home: ProtectedSessionHome;
 }>;
 
 export type ProtectedCodexSessionLaunch = Readonly<{
@@ -268,7 +261,7 @@ async function protectedCodexHome(
     );
   }
 
-  const original = approvedSessionIntent(home.originalIntent);
+  const { original } = home;
 
   if (
     !request.resumeSessionId ||
@@ -276,6 +269,7 @@ async function protectedCodexHome(
     original.owner.kind !== "acp_session" ||
     original.owner.commandId !== home.prepared.owner.originCommandId ||
     original.owner.commandId === owner.commandId ||
+    home.checkpointCommandId === owner.commandId ||
     original.owner.runId !== owner.runId ||
     original.owner.assignmentId !== owner.assignmentId ||
     original.owner.assignmentEpoch !== owner.assignmentEpoch ||
@@ -710,7 +704,7 @@ export async function spawnSession(
 
       // Until the native owner is handed to the driver, a refusal is a proven
       // no-start. Once the driver is entered, an uncertain outcome must hold.
-      opts.verifyProtectedLaunch?.(protectedPreparation);
+      await opts.verifyProtectedLaunch?.(protectedPreparation);
       nativeScope = assertProtectedSpawnOwner(address, "pending");
       let logFailure: Error | undefined;
       const rememberLogFailure = (error: Error) => {

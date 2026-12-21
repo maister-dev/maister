@@ -26,7 +26,10 @@ import {
   type IsolationReservation,
 } from "../isolation-store";
 
-import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
+import {
+  removeIsolationStoreSchema,
+  removeProtectedSessionHomeSchema,
+} from "./_fixtures/legacy-host-state";
 
 const roots: string[] = [];
 const stamp = "2026-12-21T12:00:00.000Z";
@@ -114,7 +117,7 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
 });
 
-it("IT-ISO-03 reopens a populated v31 SQLite store as v32 with the original ownership", () => {
+it("IT-ISO-03 reopens a populated v31 SQLite store as v33 with the original ownership", () => {
   const root = fixtureRoot();
   const file = join(root, HOST_STATE_FILE);
   const old = openHostState({ stateDir: root });
@@ -135,7 +138,7 @@ it("IT-ISO-03 reopens a populated v31 SQLite store as v32 with the original owne
 
   try {
     expect(predecessor.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: 32,
+      user_version: 33,
     });
     expect(next.hostKey).toBe(hostKey);
     expect(next.storeId).toBe(storeId);
@@ -203,7 +206,7 @@ it("rolls back the v32 sidecar and version on a failed foreign-key audit, then r
   );
   openHostState({ stateDir: root }).close();
   expect(predecessor.prepare("PRAGMA user_version").get()).toEqual({
-    user_version: 32,
+    user_version: 33,
   });
 });
 
@@ -373,6 +376,71 @@ it("does not recreate a legacy process obligation after a protected create was d
     expect(next.releaseWorkspace(workspaceId, stamp)).toBe(true);
   } finally {
     next.close();
+  }
+});
+
+it("upgrades a populated v32 protected scope without guessing its missing ACP slot", () => {
+  const root = fixtureRoot();
+  const file = join(root, HOST_STATE_FILE);
+  const predecessor = openHostState({ stateDir: root });
+  const command = receipt(predecessor, "session.create");
+
+  try {
+    predecessor.setFence(command.runId, assignmentId, 3);
+    predecessor.insertWorkspace(workspace(root));
+    predecessor.putReceipt(command, { kind: "producer", outputBindingCount: 0 }, reservation(root, "acp_session"));
+  } finally {
+    predecessor.close();
+  }
+  using raw = new DatabaseSync(file);
+
+  removeProtectedSessionHomeSchema(raw);
+  raw.exec("PRAGMA user_version=32");
+  const upgraded = openHostState({ stateDir: root });
+
+  try {
+    expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: 33 });
+    expect(upgraded.hostKey).toBe(predecessor.hostKey);
+    expect(upgraded.storeId).toBe(predecessor.storeId);
+    expect(upgraded.getReceipt(commandId)).toMatchObject({ phase: "accepted" });
+    expect(upgraded.isolation.get(executionId)).toMatchObject({
+      phase: "pending", acp_slot: null,
+    });
+    expect(upgraded.protectedSessionHomes.readBinding(commandId)).toBeNull();
+  } finally {
+    upgraded.close();
+  }
+});
+
+it("retains the accepted ACP slot through positive no-start and receipt compaction before a HOME exists", () => {
+  const root = fixtureRoot();
+  const state = openHostState({ stateDir: root });
+  const command = receipt(state, "session.create");
+  const reserved = reservation(root, "acp_session");
+  const owner = {
+    kind: "acp_session", commandId, runId: command.runId, assignmentId, epoch: command.epoch, slot: "default",
+  } as const;
+
+  try {
+    state.setFence(command.runId, assignmentId, command.epoch);
+    state.insertWorkspace(workspace(root));
+    state.putReceipt(command, { kind: "producer", outputBindingCount: 0 }, { ...reserved, owner });
+    expect(state.protectedSessionHomes.readBinding(commandId)).toEqual({
+      slot: "default", hostSessionId: null,
+    });
+    expect(() =>
+      state.putReceipt(command, { kind: "producer", outputBindingCount: 0 }, { ...reserved, owner: { ...owner, slot: "other" } }),
+    ).toThrow(/changed its original ACP slot/u);
+    state.isolation.retire({ ...proof, kind: "no_start", retirementDigest: "e".repeat(64) });
+    state.putReceipt({ ...command, phase: "rejected", httpStatus: 503, completedAt: stamp });
+    expect(state.retireReceipt(commandId, {
+      expectedPhase: "rejected", expectedRequestSha256: proof.requestDigest, assignmentEpoch: command.epoch,
+    }).outcome).toBe("retired");
+    expect(state.protectedSessionHomes.readBinding(commandId)).toEqual({
+      slot: "default", hostSessionId: null,
+    });
+  } finally {
+    state.close();
   }
 });
 

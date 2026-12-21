@@ -4,6 +4,8 @@ import type { WorkspaceFileRoot } from "./workspace-file-root";
 import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+
 import { SupervisorError } from "./types";
 import {
   assertCanonicalDirectoryNoFollow,
@@ -186,11 +188,10 @@ async function privateDirectoryEvidence(
   return evidence;
 }
 
-/** A fresh command prepares new state. Keep the returned environment in memory. */
-export async function prepareProtectedCodexEnvironment(
+function protectedEnvironmentInputs(
   owner: ProtectedCodexEnvironmentOwner,
   approvedVariables: Readonly<Record<string, string>>,
-): Promise<PreparedProtectedCodexEnvironment> {
+) {
   const approved = Object.freeze({ ...approvedVariables });
   const acceptedOwner = Object.freeze({
     originCommandId: owner.originCommandId,
@@ -206,6 +207,19 @@ export async function prepareProtectedCodexEnvironment(
     throw protectedEnvironmentError(
       "Protected environment requires its accepted origin command",
     );
+
+  return { acceptedOwner, approved };
+}
+
+/** A fresh command prepares new state. Keep the returned environment in memory. */
+export async function prepareProtectedCodexEnvironment(
+  owner: ProtectedCodexEnvironmentOwner,
+  approvedVariables: Readonly<Record<string, string>>,
+): Promise<PreparedProtectedCodexEnvironment> {
+  const { acceptedOwner, approved } = protectedEnvironmentInputs(
+    owner,
+    approvedVariables,
+  );
 
   await verifyWorkspaceFileRoot(acceptedOwner.parent);
   const parent = acceptedOwner.parent.realPath;
@@ -245,6 +259,15 @@ export async function prepareProtectedCodexEnvironment(
     await rm(stage, { recursive: true, force: true });
   }
 
+  return readProtectedCodexEnvironment(acceptedOwner, approved);
+}
+
+async function readProtectedCodexEnvironment(
+  owner: ProtectedCodexEnvironmentOwner,
+  approved: Readonly<Record<string, string>>,
+): Promise<PreparedProtectedCodexEnvironment> {
+  const parent = owner.parent.realPath;
+  const root = join(parent, owner.originCommandId);
   const paths = [
     root,
     ...protectedCodexDirectories.map((directory) => join(root, directory)),
@@ -274,11 +297,46 @@ export async function prepareProtectedCodexEnvironment(
   });
 
   return Object.freeze({
-    owner: acceptedOwner,
+    owner,
     directories,
     approvedVariables: approved,
     environment,
   });
+}
+
+/** Persist only the digest of the trusted filesystem identities and environment. */
+export function protectedCodexHomeEvidence(
+  prepared: PreparedProtectedCodexEnvironment,
+): string {
+  return workspaceEvidenceDigest({
+    version: 1,
+    owner: prepared.owner,
+    directories: prepared.directories,
+    environment: prepared.environment,
+  });
+}
+
+/** Reopen existing private state using the original native directory witnesses. */
+export async function reopenProtectedCodexEnvironment(
+  owner: ProtectedCodexEnvironmentOwner,
+  approvedVariables: Readonly<Record<string, string>>,
+  expectedDigest: string,
+): Promise<PreparedProtectedCodexEnvironment> {
+  const { acceptedOwner, approved } = protectedEnvironmentInputs(
+    owner,
+    approvedVariables,
+  );
+
+  await verifyWorkspaceFileRoot(acceptedOwner.parent);
+  await privateDirectoryEvidence(acceptedOwner.parent.realPath);
+  const prepared = await readProtectedCodexEnvironment(acceptedOwner, approved);
+
+  if (protectedCodexHomeEvidence(prepared) !== expectedDigest)
+    throw protectedEnvironmentError(
+      "Continuing Codex HOME no longer matches its retained evidence",
+    );
+
+  return prepared;
 }
 
 /** Run after all runner, adapter and package-skill environment layers. */

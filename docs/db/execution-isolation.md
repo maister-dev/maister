@@ -7,7 +7,9 @@ enforcement and recovery for that contract. The predecessor is MAIster
 and supervisor SQLite v31. PostgreSQL [0545](../../web/lib/db/migrations/0545_execution_isolation.sql)
 and supervisor [SQLite v32](../../supervisor/src/isolation-store.ts) add storage and
 writer guards. PostgreSQL [0546](../../web/lib/db/migrations/0546_isolation_command_expiry.sql)
-checks intent expiry for new session effects. Admission starts in `prepare`. The release and recovery scenarios
+checks intent expiry for new session effects. [SQLite v33](../../supervisor/src/protected-session-home-store.ts)
+retains the ACP slot and the private HOME witness for checkpoint recovery.
+Admission starts in `prepare`. The release and recovery scenarios
 below still require qualification with the application writers.
 
 ## Ownership
@@ -334,6 +336,34 @@ applicable existing release/receipt fence atomically. Retain the correlation
 row through receipt compaction, with only the safe durable witness after
 the host's existing retention rules permit pruning the private material.
 
+## Durable protected ACP checkpoints in SQLite v33
+
+The v33 `protected_session_homes` sidecar records the private HOME identity of
+each protected ACP create. Upgrade v32 in one transaction. Existing scopes
+keep their original evidence and acquire no inferred checkpoint or HOME.
+Store the exact `acp_slot` on the isolation scope in the accepted create
+transaction, before HOME preparation. Preserve it through receipt
+compaction and early positive no-start retirement. Older scopes without a
+slot gain no inferred value.
+
+| Field | Storage and validation |
+| --- | --- |
+| `sequence`, `command_id` | INTEGER primary key for creation order and unique TEXT foreign key to the original isolation scope. The accepted receipt and pending scope must agree at insertion. |
+| `origin_command_id`, `checkpoint_command_id` | TEXT references to this table. A fresh create is its own origin with a NULL predecessor. A resume keeps the original HOME owner and consumes one exact checkpoint under a unique predecessor claim. |
+| `slot`, `runner_digest`, `workspace_digest`, `home_digest` | Bounded TEXT slot and three lowercase SHA-256 digests for the normalized runner/model, current materialization, and captured HOME directory and environment identities. Raw paths, environment values, models, intent bodies and launch payloads are excluded. |
+| `host_session_id`, `acp_session_id` | Nullable TEXT, filled together once with the actual initialized ACP result when its original protected create receipt and application commit. A resumed create must return the predecessor's ACP handle. |
+| `checkpoint_event_id`, `retirement_digest` | Nullable TEXT, set together once by the canonical terminal event for the exact session and checkpoint reason. Require the original scope to record positive retirement and its native process obligation to be released. Keep these references after outbox pruning and receipt body compaction. |
+
+Resolve continuation through the latest applied owner of the logical slot.
+Match the original run, assignment, epoch, host installation and store,
+workspace handle and generation, materialization, policy, authority, runner
+and model. The new create requires independently current boot and capability
+evidence. Reopen the original HOME only when its filesystem identities still
+match. Commit the predecessor claim with the new HOME witness before native
+launch. The same command may repeat its exact witness. A different command
+cannot consume that checkpoint again. A fresh session in the same attempt
+starts with a different HOME owner and no copied ACP handle.
+
 ## Recovery queries and populated upgrades
 
 1. Scan Web bindings for the exact original `execution_host_id,host_store_id`.
@@ -385,8 +415,8 @@ and
 | --- | --- |
 | Prepare | Deploy readers able to parse both old and new records before activation. Apply PostgreSQL migrations 0545 and 0546 in order. The latter replaces only the command guard function. Check the journal, snapshot ID chain, increasing tags/indices/timestamps, canonical SQL and generated ERD. Use `upgradeMainTestDb` on the populated predecessor. Run clean install, a repeated no-op migration, and `db:check` on the isolated target. |
 | PostgreSQL contract | Declare current capability on each independent fixture connection using `declareCurrentTestDatabaseWriter`. Use a separate old writer to exercise direct missing-decision insert and downgrade attempts during active enforcement. Verify actual migration-session lock/statement timeouts and session settings after success, lock timeout and rollback. Test the settings/source-promotion race and binding/retirement CAS with two connections and controlled barriers. |
-| Supervisor upgrade | Validate the existing fingerprint and version before journal-mode changes or SQL writes. Extend the fingerprint with the v32 sidecar and required columns/indexes while keeping the [pilot-store refusal](../../supervisor/src/host-state.ts). Add the sidecar under `BEGIN IMMEDIATE`, check foreign keys and set `user_version=32` last in the transaction. Verify fresh v32, interrupted v31 → v32 rollback, successful retry, reopen and v31 binary refusal of v32. For a rejected pilot fixture compare original bytes and ensure no alternate store was created. |
-| Mixed deployment | Run both upgrade orders and interrupt between stores. Readers can inspect historical evidence. Enable protected admissions only when writer floor and the selected host's negotiated isolation support are present. An older Web worker cannot perform protected writes or claim new admissions once enforced. An older supervisor cannot open v32 and an old peer cannot negotiate protected work. Keep supported readers through drain. |
+| Supervisor upgrade | Validate the existing fingerprint and version before journal-mode changes or SQL writes. Check the v32 scope and v33 checkpoint tables, required columns, foreign keys, triggers and indexes while keeping the [pilot-store refusal](../../supervisor/src/host-state.ts). Install missing isolation structures under `BEGIN IMMEDIATE`, check foreign keys and set `user_version=33` last. Verify fresh v33, interrupted upgrade rollback, successful retry, reopen, populated v31 and v32 upgrades and refusal by predecessor binaries. For a rejected pilot fixture compare original bytes and ensure no alternate store was created. |
+| Mixed deployment | Run both upgrade orders and interrupt between stores. Readers can inspect historical evidence. Enable protected admissions only when writer floor and the selected host's negotiated isolation support are present. An older Web worker cannot perform protected writes or claim new admissions once enforced. A v31 or v32 supervisor cannot open v33 and an old peer cannot negotiate protected work. Keep supported readers through drain. |
 | Protected crash and compaction | Admit once after activation, lose the initial reply and reopen with the original host/store. Recover the same registered owner or preserve the hold. With matching proof, bind once, checkpoint, and resume the original handle under a newly verified incarnation when it requires a new process. Crash after positive host retirement but before PostgreSQL compaction. Repeat host retirement and compact once. Replay a late acknowledgement and verify no new incarnation or prompt. |
 | Rollback | Switch to `drain` before attempting binary rollback. Keep the current reader and drain worker, the store schema and the writer floor. Settle or retain each original owner under its original store and policy. A legacy peer must refuse incompatible work. Restore protected admissions only after the compatible pair and the required qualification evidence return. |
 

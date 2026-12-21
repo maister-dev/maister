@@ -18,6 +18,8 @@ import { test } from "node:test";
 
 import {
   prepareProtectedCodexEnvironment,
+  protectedCodexHomeEvidence,
+  reopenProtectedCodexEnvironment,
   validateProtectedCodexEnvironment,
 } from "../../src/workspace-adapter-environment";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
@@ -173,6 +175,47 @@ test("publishes only one private environment when preparation overlaps for the s
     const prepared = successes[0].value;
 
     await validateProtectedCodexEnvironment(prepared, prepared.environment);
+  } finally {
+    await rm(root, { recursive: true });
+  }
+});
+
+test("reopens the exact private Codex home using retained filesystem evidence", async () => {
+  const { root, owner } = await ownerFixture();
+  const approved = { OFFLINE_FIXTURE: "reviewed" };
+
+  try {
+    const prepared = await prepareProtectedCodexEnvironment(owner, approved);
+    const marker = join(prepared.environment.CODEX_HOME, "resume-marker");
+
+    await writeFile(marker, "retained");
+    const evidence = protectedCodexHomeEvidence(prepared);
+    const reopened = await reopenProtectedCodexEnvironment(
+      owner,
+      approved,
+      evidence,
+    );
+
+    assert.equal(reopened.environment.HOME, prepared.environment.HOME);
+    assert.equal(await readFile(marker, "utf8"), "retained");
+    await assert.rejects(
+      reopenProtectedCodexEnvironment(
+        owner,
+        { OFFLINE_FIXTURE: "changed" },
+        evidence,
+      ),
+      { code: "PRECONDITION" },
+    );
+    const scratch = prepared.environment.TMPDIR;
+
+    await rename(scratch, scratch + ".original");
+    await mkdir(scratch, { mode: 0o700 });
+    await assert.rejects(
+      reopenProtectedCodexEnvironment(owner, approved, evidence),
+      {
+        code: "PRECONDITION",
+      },
+    );
   } finally {
     await rm(root, { recursive: true });
   }

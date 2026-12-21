@@ -1,7 +1,34 @@
 import type { DatabaseSync } from "node:sqlite";
 
-/** Remove empty v32 structures before reconstructing a predecessor fixture. */
+/** Remove the empty v33 sidecar before reconstructing a predecessor fixture. */
+export function removeProtectedSessionHomeSchema(db: DatabaseSync): void {
+  if (
+    !db
+      .prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='protected_session_homes'",
+      )
+      .get()
+  )
+    return;
+  if (db.prepare("SELECT 1 FROM protected_session_homes LIMIT 1").get())
+    throw new Error(
+      "Cannot rewind a fixture with retained protected HOME ownership",
+    );
+  db.exec(`
+    DROP TRIGGER protected_session_home_slot_guard;
+    DROP TRIGGER protected_session_home_insert_guard;
+    DROP TRIGGER protected_session_home_update_guard;
+    DROP TRIGGER protected_session_home_delete_guard;
+    DROP TRIGGER protected_session_home_create_receipt;
+    DROP TRIGGER protected_session_home_checkpoint_event;
+    DROP TABLE protected_session_homes;
+    ALTER TABLE isolation_process_scopes DROP COLUMN acp_slot;
+  `);
+}
+
+/** Remove empty isolation structures before reconstructing a predecessor fixture. */
 export function removeIsolationStoreSchema(db: DatabaseSync): void {
+  removeProtectedSessionHomeSchema(db);
   const exists = db
     .prepare(
       "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='isolation_process_scopes'",

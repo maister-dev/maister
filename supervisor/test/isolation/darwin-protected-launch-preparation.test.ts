@@ -202,7 +202,8 @@ test("prepares protected Codex with exactly the approved environment and sealed 
     home: {
       kind: "resume",
       acpSessionId: "acp-handle",
-      originalIntent: context.intent,
+      checkpointCommandId: commandId,
+      original: context.intent,
       prepared: prepared.home,
     },
   };

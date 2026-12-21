@@ -28,6 +28,11 @@ import {
   type IsolationReservation,
   type IsolationStore,
 } from "./isolation-store";
+import {
+  PROTECTED_SESSION_HOME_SCHEMA,
+  createProtectedSessionHomeStore,
+  type ProtectedSessionHomeStore,
+} from "./protected-session-home-store";
 import { reuseSqliteStatements } from "./sqlite-statements";
 import {
   readHostProcessContext,
@@ -169,7 +174,7 @@ export type ReceiptRetirementOutcome =
     };
 export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration below.
-export const HOST_STATE_SCHEMA_VERSION = 32;
+export const HOST_STATE_SCHEMA_VERSION = 33;
 
 /** Native retirement survives registry loss. Released identities share the receipt tombstone's permanent retention and cannot reactivate. */
 export type SessionProcessObligation = Readonly<{
@@ -585,6 +590,7 @@ export type HostState = {
   readonly projectOperations: ReturnType<typeof projectReceiptStore>;
   readonly operationalIntegrity: OperationalIntegrityStore;
   readonly isolation: IsolationStore;
+  readonly protectedSessionHomes: ProtectedSessionHomeStore;
   applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
   getProjectRepository(repositoryId: string): string | undefined;
   getProjectRepositoryRevision(repositoryId: string): string | undefined;
@@ -1425,6 +1431,7 @@ function assertSupportedHostStore(db: DatabaseSync, version: number): void {
   if (version >= 32)
     required.push(ISOLATION_SCOPE_TABLE, "isolation_active_native_scope_uq",
       "isolation_scope_recovery_idx", "isolation_scope_workspace_hold_idx");
+  if (version >= 33) required.push("protected_session_homes");
   const divergences = objects.filter(({ name }) =>
     name.startsWith("operation_") || name === "session_isolation_scopes" ||
     name === "workspace_root_identities",
@@ -1464,9 +1471,27 @@ function assertSupportedHostStore(db: DatabaseSync, version: number): void {
       'isolation_scope_workspace_delete','isolation_scope_managed_checkout_release')
   `).get()?.count === 14;
   const unexpectedScopeTable = version < 32 && names.has(ISOLATION_SCOPE_TABLE);
+  const protectedHomeGuards = version < 33
+    ? !names.has("protected_session_homes") && !db.prepare(
+      "SELECT 1 FROM pragma_table_info('isolation_process_scopes') WHERE name='acp_slot'",
+    ).get()
+    : db.prepare(`
+      SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='trigger' AND name IN (
+        'protected_session_home_slot_guard',
+        'protected_session_home_insert_guard','protected_session_home_update_guard',
+        'protected_session_home_delete_guard','protected_session_home_create_receipt',
+        'protected_session_home_checkpoint_event')
+    `).get()?.count === 6 && db.prepare(
+      "SELECT 1 FROM pragma_table_info('isolation_process_scopes') WHERE name='acp_slot' AND type='TEXT'",
+    ).get() !== undefined && db.prepare(`
+      SELECT COUNT(*) AS count FROM pragma_foreign_key_list('protected_session_homes')
+      WHERE on_delete='RESTRICT' AND "to"='command_id'
+        AND (("from"='command_id' AND "table"='isolation_process_scopes') OR
+             ("from" IN ('origin_command_id','checkpoint_command_id') AND "table"='protected_session_homes'))
+    `).get()?.count === 3;
 
   if (divergences.length || missing.length || !workspaceFence || !sessionRunIndex || !scopeColumns ||
-    !scopeOwnerKeys || !scopeGuards || unexpectedScopeTable) {
+    !scopeOwnerKeys || !scopeGuards || unexpectedScopeTable || !protectedHomeGuards) {
     throw new HostRuntimeEventError("stream_corrupt", "unsupported host state schema fingerprint");
   }
 }
@@ -1588,7 +1613,7 @@ function applySchema(
   if (userVersion < 31) {
     db.exec(`BEGIN IMMEDIATE; ${HOST_COMPANY_BINDING_SCHEMA} PRAGMA user_version = 31; COMMIT;`);
   }
-  if (userVersion < 32) installIsolationSchema(db, "");
+  if (userVersion < 33) installIsolationSchema(db, "");
 }
 
 function installIsolationSchema(db: DatabaseSync, predecessorSchema: string): void {
@@ -1596,6 +1621,7 @@ function installIsolationSchema(db: DatabaseSync, predecessorSchema: string): vo
   try {
     db.exec(predecessorSchema);
     db.exec(ISOLATION_STORE_SCHEMA);
+    db.exec(PROTECTED_SESSION_HOME_SCHEMA);
     if (db.prepare("PRAGMA foreign_key_check").get())
       throw new HostRuntimeEventError("stream_corrupt", "Host store contains invalid isolation owner references");
     db.exec(`PRAGMA user_version = ${HOST_STATE_SCHEMA_VERSION}; COMMIT;`);
@@ -1857,6 +1883,10 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
   });
   const bootId = randomUUID();
   const isolation = createIsolationStore({ db, storage, hostKey, storeId, bootId, now, ...processContext });
+  const protectedSessionHomes = createProtectedSessionHomeStore({
+    db, hostKey, storeId, bootId,
+    write: (operation) => storage.write(operation),
+  });
   // The OR'd "constrained" bit funds completions and teardown from producer
   // wallets and drains output on teardown. It is NOT the manager-facing
   // pressure (`stream.pressured`, unACKed only — ADR-183): retained rows at
@@ -1903,6 +1933,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     stateDirReal,
     projectOperations: projectReceiptStore({db,storage,hostKey,storeId,stateDirReal,now,assertPhysicalAdmission,isolation}),
     isolation,
+    protectedSessionHomes,
     operationalIntegrity: createOperationalIntegrityStore({
       db,
       storage,

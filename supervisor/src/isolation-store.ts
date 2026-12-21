@@ -277,8 +277,10 @@ const scopeOwner = z.union([
       runId: identifier,
       assignmentId: identifier,
       epoch: generation,
+      slot: z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u).optional(),
     })
-    .strict(),
+    .strict()
+    .refine(({ kind, slot }) => kind === "acp_session" || slot === undefined),
   z
     .object({
       kind: z.enum(["project_setup", "mcp_probe"]),
@@ -372,6 +374,7 @@ export type IsolationRetirement = z.infer<typeof retirementInput>;
 export type IsolationProcessScope = Readonly<{
   execution_id: string;
   owner_kind: IsolationReservation["owner"]["kind"];
+  acp_slot: string | null;
   command_id: string | null;
   operation_id: string | null;
   session_process_command_id: string | null;
@@ -502,6 +505,7 @@ export function createIsolationStore(context: IsolationStoreContext) {
       );
     const request = reservationInput.parse(input);
     const owner = request.owner;
+    const acpSlot = owner.kind === "acp_session" ? owner.slot ?? null : null;
     const existing = get(request.executionId);
 
     if (!existing && request.workspace) {
@@ -570,6 +574,8 @@ export function createIsolationStore(context: IsolationStoreContext) {
     } satisfies Pick<IsolationProcessScope, (typeof immutableColumns)[number]>;
 
     if (existing) {
+      if (existing.acp_slot !== acpSlot)
+        conflict("Isolation reservation replay changed its original ACP slot");
       for (const key of immutableColumns) {
         if (
           key !== "supervisor_boot_id" &&
@@ -585,11 +591,12 @@ export function createIsolationStore(context: IsolationStoreContext) {
       return "existing";
     }
     db.prepare(
-      `INSERT INTO isolation_process_scopes (${immutableColumns.join(",")},next_retry_at)
-      VALUES (${immutableColumns.map(() => "?").join(",")},?)`,
+      `INSERT INTO isolation_process_scopes (${immutableColumns.join(",")},next_retry_at,acp_slot)
+      VALUES (${immutableColumns.map(() => "?").join(",")},?,?)`,
     ).run(
       ...immutableColumns.map((column) => identities[column]),
       request.nextRetryAt,
+      acpSlot,
     );
 
     return "created";
@@ -697,7 +704,7 @@ export function createIsolationStore(context: IsolationStoreContext) {
         owner.assignmentId !== scope.assignment_id ||
         owner.assignmentEpoch !== scope.epoch ||
         (owner.kind === "acp_session" &&
-          !db
+          ((scope.acp_slot !== null && owner.slot !== scope.acp_slot) || !db
             .prepare(
               `SELECT 1 FROM session_process_obligations
           WHERE command_id=? AND host_session_id=? AND phase='registered'`,
@@ -705,7 +712,7 @@ export function createIsolationStore(context: IsolationStoreContext) {
             .get(
               scope.session_process_command_id,
               applied.hostSessionId ?? null,
-            ))
+            )))
       )
         conflict(
           "Applied isolation evidence does not match the registered ACP session or command",
