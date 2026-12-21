@@ -26,21 +26,26 @@ import { processGroupAbsent } from "../../../runtime/process-group";
 import { connectAcpClient } from "../../src/acp-connection";
 import { clientCapabilitiesForAdapter } from "../../src/adapter-registry";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import { openCodexConnectProbe } from "../fixtures/darwin-codex-connect";
 
 const execute = promisify(execFile);
 const require = createRequire(import.meta.url);
 const source = (path: string): string =>
   fileURLToPath(new URL(path, import.meta.url));
 
-const offlineConfig = `model_provider = "offline_fixture"
+function providerConfig(baseUrl: string): string {
+  return `model_provider = "offline_fixture"
 [model_providers.offline_fixture]
 name = "MAIster offline qualification"
-base_url = "http://127.0.0.1:1/v1"
+base_url = ${JSON.stringify(baseUrl)}
 wire_api = "responses"
 requires_openai_auth = false
 request_max_retries = 0
 stream_max_retries = 0
 `;
+}
+
+const offlineConfig = providerConfig("http://127.0.0.1:1/v1");
 
 const sqliteProbe = `
 const assert = require("node:assert/strict");
@@ -179,6 +184,112 @@ function fixtureBoundary(
   ].join("\n");
 }
 
+type PinnedFixture = FixturePaths &
+  Readonly<{
+    config: string;
+    cwd: string;
+    home: string;
+    gate: string;
+    adapterFile: string;
+    mcp: string;
+    witnessFile: string;
+    profileSource: string;
+    env: Readonly<Record<string, string>>;
+  }>;
+
+async function preparePinnedAdapter(
+  root: string,
+  configText: string,
+  extraReads: readonly string[],
+): Promise<PinnedFixture> {
+  const home = join(root, "home");
+  const cwd = join(root, "workspace");
+  const temporaryRoot = join(root, "tmp");
+  // SQLite must be able to check the scratch directory as writable while
+  // Seatbelt continues to protect the granted root itself.
+  const tmp = join(temporaryRoot, "runtime");
+  const sqliteHome = join(home, "state");
+  const config = join(home, "config.toml");
+  const witnessFile = join(tmp, "mcp.json");
+  const gate = join(root, "maister-seatbelt-exec");
+  const adapterFile = join(root, "codex-acp.mjs");
+  const installedNode = await realpath(process.execPath);
+  const installedMcp = await realpath(
+    source("../fixtures/seatbelt-mcp-initialize.mjs"),
+  );
+  const { adapter, binary: installedCodex } = await pinnedCodex();
+  const node = join(root, "node");
+  const binary = join(root, "codex");
+  const mcp = join(root, "mcp.mjs");
+
+  await Promise.all(
+    [home, cwd, temporaryRoot].map((path) => mkdir(path, { mode: 0o700 })),
+  );
+  await Promise.all(
+    [sqliteHome, tmp].map((path) => mkdir(path, { mode: 0o700 })),
+  );
+  await Promise.all([
+    copyFile(adapter, adapterFile, constants.COPYFILE_FICLONE),
+    copyFile(installedNode, node, constants.COPYFILE_FICLONE),
+    copyFile(installedCodex, binary, constants.COPYFILE_FICLONE),
+    copyFile(installedMcp, mcp, constants.COPYFILE_FICLONE),
+  ]);
+  await writeFile(config, configText, { mode: 0o600, flag: "wx" });
+  const profile = await prepareSeatbeltProfile({
+    executables: [node, binary],
+    readFiles: [adapterFile, config, mcp, ...extraReads],
+    readOnlyRoots: [],
+    writableRoots: [home, cwd, temporaryRoot],
+  });
+
+  await execute(
+    "/usr/bin/xcrun",
+    [
+      "clang",
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      source("../../native/maister-seatbelt-exec.c"),
+      "-o",
+      gate,
+    ],
+    { timeout: 8_000 },
+  );
+
+  const locks = `(allow file-lock (subpath ${JSON.stringify(home)}))`;
+  const profileSource = `${profile.source}\n${codexRules}\n${locks}`;
+  const env = {
+    HOME: home,
+    CODEX_HOME: home,
+    CODEX_SQLITE_HOME: sqliteHome,
+    CODEX_SANDBOX_NETWORK_DISABLED: "1",
+    TMPDIR: tmp,
+    SQLITE_TMPDIR: tmp,
+    PATH: "/usr/bin:/bin",
+    LC_ALL: "C",
+    TZ: "UTC",
+    CODEX_PATH: binary,
+    MODEL_PROVIDER: "offline_fixture",
+  };
+
+  return {
+    root,
+    node,
+    binary,
+    config,
+    cwd,
+    home,
+    gate,
+    adapterFile,
+    mcp,
+    witnessFile,
+    profileSource,
+    env,
+  };
+}
+
 const comparisons = [
   {
     title:
@@ -208,80 +319,19 @@ for (const comparison of comparisons)
       if (cleanupVerified) await rm(root, { recursive: true });
     });
 
-    const home = join(root, "home");
-    const cwd = join(root, "workspace");
-    const temporaryRoot = join(root, "tmp");
-    // SQLite must be able to check the scratch directory as writable while
-    // Seatbelt continues to protect the granted root itself.
-    const tmp = join(temporaryRoot, "runtime");
-    const sqliteHome = join(home, "state");
-    const config = join(home, "config.toml");
-    const witnessFile = join(tmp, "mcp.json");
-    const gate = join(root, "maister-seatbelt-exec");
-    const adapterFile = join(root, "codex-acp.mjs");
-    const installedNode = await realpath(process.execPath);
-    const installedMcp = await realpath(
-      source("../fixtures/seatbelt-mcp-initialize.mjs"),
-    );
-    const { adapter, binary: installedCodex } = await pinnedCodex();
-    const node = join(root, "node");
-    const binary = join(root, "codex");
-    const mcp = join(root, "mcp.mjs");
-
-    await Promise.all(
-      [home, cwd, temporaryRoot].map((path) => mkdir(path, { mode: 0o700 })),
-    );
-    await Promise.all(
-      [sqliteHome, tmp].map((path) => mkdir(path, { mode: 0o700 })),
-    );
-    await Promise.all([
-      copyFile(adapter, adapterFile, constants.COPYFILE_FICLONE),
-      copyFile(installedNode, node, constants.COPYFILE_FICLONE),
-      copyFile(installedCodex, binary, constants.COPYFILE_FICLONE),
-      copyFile(installedMcp, mcp, constants.COPYFILE_FICLONE),
-    ]);
-    await writeFile(config, offlineConfig, { mode: 0o600, flag: "wx" });
-    const profile = await prepareSeatbeltProfile({
-      executables: [node, binary],
-      readFiles: [adapterFile, config, mcp],
-      readOnlyRoots: [],
-      writableRoots: [home, cwd, temporaryRoot],
-    });
-
-    await execute(
-      "/usr/bin/xcrun",
-      [
-        "clang",
-        "-std=c11",
-        "-O2",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        source("../../native/maister-seatbelt-exec.c"),
-        "-o",
-        gate,
-      ],
-      { timeout: 8_000 },
-    );
-
-    const locks = `(allow file-lock (subpath ${JSON.stringify(home)}))`;
-    const sandbox = comparison.policy(
-      `${profile.source}\n${codexRules}\n${locks}`,
-      { root, node, binary },
-    );
-    const env = {
-      HOME: home,
-      CODEX_HOME: home,
-      CODEX_SQLITE_HOME: sqliteHome,
-      CODEX_SANDBOX_NETWORK_DISABLED: "1",
-      TMPDIR: tmp,
-      SQLITE_TMPDIR: tmp,
-      PATH: "/usr/bin:/bin",
-      LC_ALL: "C",
-      TZ: "UTC",
-      CODEX_PATH: binary,
-      MODEL_PROVIDER: "offline_fixture",
-    };
+    const fixture = await preparePinnedAdapter(root, offlineConfig, []);
+    const {
+      node,
+      home,
+      cwd,
+      env,
+      gate,
+      adapterFile,
+      mcp,
+      witnessFile,
+      config,
+    } = fixture;
+    const sandbox = comparison.policy(fixture.profileSource, fixture);
 
     await execute(node, ["-e", sqliteProbe, join(home, "sqlite-control.db")], {
       cwd,
@@ -399,3 +449,195 @@ for (const comparison of comparisons)
     }
     if (failure !== undefined) throw failure;
   });
+
+const directDenied = `
+const { connect } = require("node:net");
+const socket = connect(Number(process.argv[1]), "127.0.0.1");
+socket.on("connect", () => {
+  socket.destroy();
+  process.exitCode = 1;
+});
+socket.on("error", error => {
+  if (error.code !== "EPERM" && error.code !== "EACCES") throw error;
+});
+`;
+
+const unknownAuthority = `
+const assert = require("node:assert/strict");
+const { request } = require("node:http");
+const req = request({
+  host: "127.0.0.1",
+  port: Number(process.argv[1]),
+  method: "CONNECT",
+  path: "other.maister.invalid:443",
+  headers: { Host: "other.maister.invalid:443" },
+});
+req.on("connect", (response, socket) => {
+  socket.destroy();
+  assert.equal(response.statusCode, 403);
+});
+req.end();
+`;
+
+test(
+  "T17 pinned Codex completes a synthetic HTTPS Responses turn through the isolated CONNECT route",
+  { timeout: 30_000 },
+  async (t) => {
+    assert.equal(process.platform, "darwin");
+    const root = await realpath(
+      await mkdtemp("/private/tmp/maister-codex-route-"),
+    );
+    let verified = true;
+
+    t.after(async () => {
+      if (verified) await rm(root, { recursive: true });
+    });
+    const probe = await openCodexConnectProbe(root);
+
+    try {
+      const configText = `check_for_update_on_startup = false
+${providerConfig(probe.baseUrl)}
+[features]
+code_mode = false
+code_mode_host = false
+plugins = false
+apps = false
+[analytics]
+enabled = false
+`;
+      const fixture = await preparePinnedAdapter(root, configText, [
+        probe.caPath,
+      ]);
+      const { gate, node, cwd, adapterFile } = fixture;
+      const profile = `${fixture.profileSource}\n(allow network-outbound (remote tcp "localhost:${probe.proxyPort}"))`;
+      const env = {
+        ...fixture.env,
+        HTTPS_PROXY: "http://127.0.0.1:" + probe.proxyPort,
+        NO_PROXY: "",
+        CODEX_CA_CERTIFICATE: probe.caPath,
+      };
+
+      await execute(
+        gate,
+        [
+          fixture.profileSource,
+          node,
+          "-e",
+          directDenied,
+          String(probe.proxyPort),
+        ],
+        { cwd, env, timeout: 3_000 },
+      );
+      await execute(
+        gate,
+        [profile, node, "-e", directDenied, String(probe.originPort)],
+        { cwd, env, timeout: 3_000 },
+      );
+      await execute(
+        gate,
+        [profile, node, "-e", unknownAuthority, String(probe.proxyPort)],
+        { cwd, env, timeout: 3_000 },
+      );
+      assert.deepEqual(probe.evidence(), {
+        tunnels: 0,
+        requests: 0,
+        refused: 1,
+        tlsErrors: 0,
+      });
+      const child = spawn(gate, [profile, node, adapterFile], {
+        cwd,
+        env,
+        detached: true,
+        stdio: ["pipe", "pipe", "pipe"],
+        timeout: 15_000,
+        killSignal: "SIGKILL",
+      });
+      const closed = once(child, "close");
+
+      void closed.catch(() => {});
+      verified = false;
+      let step = "initialize";
+
+      child.stderr.resume();
+      try {
+        assert.ok(child.pid !== undefined && child.pid > 1);
+        const updates: string[] = [];
+        const connection = connectAcpClient(
+          acp.ndJsonStream(
+            Writable.toWeb(child.stdin),
+            Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+          ),
+          {
+            async sessionUpdate({ update }) {
+              if (
+                update.sessionUpdate === "agent_message_chunk" &&
+                update.content.type === "text"
+              )
+                updates.push(update.content.text);
+            },
+          },
+        );
+        const initialized = await connection.initialize({
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: clientCapabilitiesForAdapter("codex"),
+        });
+
+        assert.equal(initialized.agentInfo?.version, "2.9.0");
+        step = "session";
+        const { sessionId } = await connection.newSession({
+          cwd,
+          mcpServers: [],
+        });
+
+        step = "prompt";
+        const response = await connection.prompt({
+          sessionId,
+          prompt: [{ type: "text", text: probe.prompt }],
+        });
+
+        step = "receipt";
+        assert.equal(response.stopReason, "end_turn");
+        // The pinned adapter may prepend a notice about its disabled code-mode host.
+        const messages = updates.join("").split("\n\n");
+
+        assert.equal(messages.at(-1), probe.answer);
+        assert.ok(
+          messages
+            .slice(0, -1)
+            .every((message) =>
+              message.startsWith(
+                "Warning: Code Mode is unavailable because code-mode host is disabled.",
+              ),
+            ),
+        );
+        step = "shutdown";
+        child.stdin.end();
+        assert.deepEqual(await waitForClose(closed, 3_000), [0, null]);
+        assert.deepEqual(probe.evidence(), {
+          tunnels: 1,
+          requests: 1,
+          refused: 1,
+          tlsErrors: 0,
+        });
+        assert.equal(await readFile(fixture.config, "utf8"), configText);
+      } finally {
+        t.diagnostic(JSON.stringify({ step, ...probe.evidence() }));
+        if (!child.stdin.writableEnded) child.stdin.end();
+        await waitForClose(closed, 2_000).catch(async (error: unknown) => {
+          if (!child.kill("SIGKILL")) throw error;
+          await waitForClose(closed, 2_000);
+        });
+        if (child.pid !== undefined) {
+          const deadline = AbortSignal.timeout(2_000);
+
+          while (processGroupAbsent(child.pid) === false)
+            await delay(25, undefined, { signal: deadline });
+          assert.equal(processGroupAbsent(child.pid), true);
+        }
+        verified = true;
+      }
+    } finally {
+      await probe.close();
+    }
+  },
+);
