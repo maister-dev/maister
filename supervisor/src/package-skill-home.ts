@@ -1,4 +1,6 @@
+import type { Stats } from "node:fs";
 import type { WorkspaceResolution } from "./workspace-registry";
+import type { WorkspaceFileRoot } from "./workspace-file-root";
 import type { AddressedPackageSkill } from "../../runtime/package-skill-tree";
 
 import { createHash } from "node:crypto";
@@ -19,13 +21,21 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 import { isMaisterError } from "../../runtime/maister-error";
-import { packageSkillTreeDigest } from "../../runtime/package-skill-tree";
+import {
+  ADDRESSED_PACKAGE_SKILL_SLUG,
+  packageSkillTreeDigest,
+} from "../../runtime/package-skill-tree";
+import { isSafeWorkspaceRelativeFilePath } from "../../runtime/repository-path";
 
 import {
   SupervisorError,
   type ExecutorAgent,
   type StartSessionRequest,
 } from "./types";
+import {
+  assertCanonicalDirectoryNoFollow,
+  verifyWorkspaceFileRoot,
+} from "./workspace-file-root";
 
 type PackageSkillHomeAdapter = Readonly<{
   key: string;
@@ -297,4 +307,104 @@ async function prepareSkillHome(
   }
 
   return { [adapter.key]: home };
+}
+
+function ownedPathMetadata(file: string): Promise<Stats | null> {
+  return lstat(file).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  });
+}
+
+function reviewedSkillFiles(
+  source: AddressedPackageSkillSource,
+): AddressedPackageSkillSource {
+  return {
+    ...source,
+    async *readFiles() {
+      for await (const file of source.readFiles()) {
+        if (!isSafeWorkspaceRelativeFilePath(file.path))
+          throw skillViewIntegrityFailure();
+        yield file;
+      }
+    },
+  };
+}
+
+async function assertPrivateSkillFiles(entry: string): Promise<void> {
+  const metadata = await lstat(entry);
+
+  if (metadata.isDirectory()) {
+    for (const name of await readdir(entry))
+      await assertPrivateSkillFiles(path.join(entry, name));
+  } else if (!metadata.isFile() || metadata.nlink !== 1) {
+    throw skillViewIntegrityFailure();
+  }
+}
+
+/** A protected home discovers only the skill files verified by its assigned workspace owner. */
+export async function prepareProtectedCodexSkills(
+  request: Pick<
+    StartSessionRequest,
+    "addressedPackageSkills" | "packageSkillView"
+  >,
+  workspace: Pick<WorkspaceResolution, "addressedPackageSkills">,
+  home: WorkspaceFileRoot,
+): Promise<void> {
+  const claimed = request.addressedPackageSkills ?? [];
+  const skills = workspace.addressedPackageSkills ?? [];
+  const expected = new Map(
+    claimed.map(({ slug, treeDigest }) => [slug, treeDigest]),
+  );
+  const actual = new Set(skills.map(({ slug }) => slug));
+
+  if (
+    request.packageSkillView !== undefined ||
+    expected.size !== claimed.length ||
+    actual.size !== skills.length ||
+    claimed.length !== skills.length ||
+    skills.some(
+      ({ slug, treeDigest }) =>
+        !ADDRESSED_PACKAGE_SKILL_SLUG.test(slug) ||
+        expected.get(slug) !== treeDigest,
+    )
+  )
+    throw skillViewIntegrityFailure();
+
+  await verifyWorkspaceFileRoot(home);
+  for (const name of ["config.toml", "auth.json"]) {
+    const metadata = await ownedPathMetadata(path.join(home.realPath, name));
+
+    if (metadata && (!metadata.isFile() || metadata.nlink !== 1))
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Protected Codex settings must be private regular files",
+        {
+          details: { reason: "isolation_unavailable", field: name },
+        },
+      );
+  }
+
+  const target = path.join(home.realPath, "skills");
+
+  if (await ownedPathMetadata(target)) {
+    await assertCanonicalDirectoryNoFollow(target, home.realPath);
+    await assertPrivateSkillFiles(target);
+    await verifyAddressedSkillDirectory(target, skills);
+
+    return;
+  }
+  if (skills.length === 0) return;
+
+  const stage = await mkdtemp(path.join(home.realPath, ".skills-"));
+  const prepared = path.join(stage, "skills");
+
+  try {
+    await copyAddressedSkills(prepared, skills.map(reviewedSkillFiles));
+    await verifyAddressedSkillDirectory(prepared, skills);
+    await verifyWorkspaceFileRoot(home);
+    await rename(prepared, target);
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
 }

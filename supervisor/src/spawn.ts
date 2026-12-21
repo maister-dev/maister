@@ -2,11 +2,9 @@ import type { HostState } from "./host-state";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { Logger } from "pino";
 import type { WorkspaceResolution } from "./workspace-registry";
-import { nativeAdapterLaunch } from "./native-adapter-launch";
-import { nativeEnvironment, workspaceAdapterEnvironment } from "./workspace-adapter-environment";
-import { protectWorkspaceProcess } from "./workspace-read-only-process";
 import type { Readable } from "node:stream";
 import type { SessionRegistry } from "./registry";
+import type { IsolationIntent } from "../../runtime/execution-isolation";
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
@@ -16,10 +14,25 @@ import { dirname, join } from "node:path";
 
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { claudeContextWindow } from "../../runtime/acp-context";
+import { canonicalCommandJson } from "../../runtime/command-json";
+import { parseIsolationIntent } from "../../runtime/execution-isolation";
 
+import { protectWorkspaceProcess } from "./workspace-read-only-process";
+import {
+  nativeEnvironment,
+  prepareProtectedCodexEnvironment,
+  validateProtectedCodexEnvironment,
+  workspaceAdapterEnvironment,
+  type PreparedProtectedCodexEnvironment,
+  type ProtectedCodexEnvironmentOwner,
+} from "./workspace-adapter-environment";
+import { nativeAdapterLaunch } from "./native-adapter-launch";
 import { workloadAnthropicCredential } from "./workload-provider-credential";
 import { captureWorkspaceFileRoot } from "./workspace-file-root";
-import { preparePackageSkillHome } from "./package-skill-home";
+import {
+  preparePackageSkillHome,
+  prepareProtectedCodexSkills,
+} from "./package-skill-home";
 import { prepareProducerFiles, type ProducerFiles } from "./producer-files";
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { producerPressure, type ProducerPauseBound } from "./producer-pressure";
@@ -31,7 +44,10 @@ import {
   type StartSessionRequest,
 } from "./types";
 import { getAdapterRuntime, resolveAdapterBinary } from "./adapter-registry";
-import { effectiveStartSessionRequest } from "./runner-provisioner";
+import {
+  effectiveStartSessionRequest,
+  provisionProtectedCodexRequest,
+} from "./runner-provisioner";
 import { claudeModelOptions } from "./claude-tool-arbitration";
 import { UnstartedSessionProcessError } from "./session-create-outcome";
 import { UnsettledSessionCreateError } from "./session-create-outcome";
@@ -78,6 +94,7 @@ export type SpawnSessionOptions = (
   producerPauseBound?: ProducerPauseBound;
   binaryOverride?: string;
   preArgs?: string[];
+  protectedLaunch?: ProtectedCodexLaunchContext;
   runtimeObjectEnv?: {
     capabilityProfilePath?: string;
     capabilityInstructionsPath?: string;
@@ -94,6 +111,214 @@ export type SpawnSessionResult = {
   logStream: WriteStream;
   acpStdoutTap: Readable;
 };
+
+export type ProtectedCodexLaunchContext = Readonly<{
+  intent: IsolationIntent;
+  workspaceGeneration: number;
+  approvedAdapterEnvironment: Readonly<Record<string, string>>;
+  home:
+    | Readonly<{ kind: "fresh"; owner: ProtectedCodexEnvironmentOwner }>
+    | Readonly<{
+        kind: "resume";
+        acpSessionId: string;
+        originalIntent: IsolationIntent;
+        prepared: PreparedProtectedCodexEnvironment;
+      }>;
+}>;
+
+export type ProtectedCodexSessionLaunch = Readonly<{
+  request: StartSessionRequest;
+  childEnv: Readonly<Record<string, string>>;
+  home: PreparedProtectedCodexEnvironment;
+}>;
+
+type ProtectedPreparationOptions = Pick<
+  SpawnSessionOptions,
+  | "request"
+  | "workspace"
+  | "createdBy"
+  | "runtimeObjectEnv"
+  | "binaryOverride"
+  | "preArgs"
+  | "logger"
+>;
+
+function protectedLaunchUnavailable(
+  message: string,
+  cause?: unknown,
+): SupervisorError {
+  return new SupervisorError("PRECONDITION", message, {
+    cause,
+    details: { reason: "isolation_unavailable" },
+  });
+}
+
+function approvedSessionIntent(value: IsolationIntent): IsolationIntent {
+  try {
+    return parseIsolationIntent(value);
+  } catch (cause) {
+    throw protectedLaunchUnavailable(
+      "Protected session intent could not be verified",
+      cause,
+    );
+  }
+}
+
+function assertProtectedCodexTarget(
+  opts: ProtectedPreparationOptions,
+  context: ProtectedCodexLaunchContext,
+  intent: IsolationIntent,
+): void {
+  const { owner, target, policy } = intent;
+  const workspace = opts.workspace;
+
+  if (
+    owner.kind !== "acp_session" ||
+    owner.commandId !== opts.createdBy.commandId ||
+    owner.runId !== workspace.runId ||
+    owner.assignmentId !== opts.createdBy.assignmentId ||
+    owner.assignmentEpoch !== opts.createdBy.assignmentEpoch ||
+    owner.slot !== (opts.request.sessionName ?? "default") ||
+    workspace.ownershipKind !== "host_owned" ||
+    target.workspace?.id !== workspace.executionWorkspaceId ||
+    target.workspace.generation !== context.workspaceGeneration ||
+    opts.request.executionWorkspaceId !== workspace.executionWorkspaceId ||
+    Date.parse(intent.expiresAt) <= Date.now()
+  )
+    throw protectedLaunchUnavailable(
+      "Protected session belongs to another workspace or assignment",
+    );
+
+  if (
+    policy.network !== "none" ||
+    [
+      policy.toolIds,
+      policy.mcpIds,
+      policy.readOnlyRootIds,
+      policy.writableRootIds,
+      policy.hardLimits,
+    ].some((grants) => grants.length > 0) ||
+    (workspace.readOnlyCheckout === true) !==
+      (policy.workspace === "repo_read") ||
+    (workspace.repoPath !== undefined) !== (policy.workspace !== "none") ||
+    opts.request.mcpServers?.length ||
+    opts.request.packageSkillView !== undefined ||
+    workspace.contextMounts?.length ||
+    opts.request.autoApprovePermissions === true ||
+    opts.request.capabilityInstructionsObjectId ||
+    opts.request.capabilityProfileObjectId ||
+    opts.request.outputObjects?.length ||
+    opts.runtimeObjectEnv?.capabilityInstructionsPath ||
+    opts.runtimeObjectEnv?.capabilityProfilePath ||
+    opts.runtimeObjectEnv?.outputObjectIds?.length ||
+    Object.keys(opts.runtimeObjectEnv?.outputPaths ?? {}).length ||
+    opts.binaryOverride !== undefined ||
+    opts.preArgs?.length
+  )
+    throw protectedLaunchUnavailable(
+      "Protected offline Codex does not support the requested companion grants",
+    );
+}
+
+async function protectedCodexHome(
+  context: ProtectedCodexLaunchContext,
+  intent: IsolationIntent,
+  request: StartSessionRequest,
+): Promise<PreparedProtectedCodexEnvironment> {
+  const { home } = context;
+  const owner = intent.owner;
+
+  if (owner.kind !== "acp_session")
+    throw protectedLaunchUnavailable(
+      "Protected Codex requires an ACP session owner",
+    );
+  if (home.kind === "fresh") {
+    if (
+      request.resumeSessionId !== undefined ||
+      home.owner.originCommandId !== owner.commandId
+    )
+      throw protectedLaunchUnavailable(
+        "Protected Codex requires the accepted fresh home owner",
+      );
+
+    return prepareProtectedCodexEnvironment(
+      home.owner,
+      context.approvedAdapterEnvironment,
+    );
+  }
+
+  const original = approvedSessionIntent(home.originalIntent);
+
+  if (
+    !request.resumeSessionId ||
+    home.acpSessionId !== request.resumeSessionId ||
+    original.owner.kind !== "acp_session" ||
+    original.owner.commandId !== home.prepared.owner.originCommandId ||
+    original.owner.commandId === owner.commandId ||
+    original.owner.runId !== owner.runId ||
+    original.owner.assignmentId !== owner.assignmentId ||
+    original.owner.assignmentEpoch !== owner.assignmentEpoch ||
+    original.owner.slot !== owner.slot ||
+    original.target.hostKey !== intent.target.hostKey ||
+    original.target.storeId !== intent.target.storeId ||
+    original.target.workspace?.id !== intent.target.workspace?.id ||
+    original.target.workspace?.generation !==
+      intent.target.workspace?.generation ||
+    original.policyDigest !== intent.policyDigest ||
+    original.authorityDigest !== intent.authorityDigest ||
+    canonicalCommandJson(home.prepared.approvedVariables) !==
+      canonicalCommandJson(context.approvedAdapterEnvironment)
+  )
+    throw protectedLaunchUnavailable(
+      "Protected Codex resume does not match its retained home evidence",
+    );
+
+  return home.prepared;
+}
+
+/** Prepare protected state without starting an adapter or opening the legacy launcher. */
+export async function prepareProtectedCodexSessionLaunch(
+  opts: ProtectedPreparationOptions,
+  context: ProtectedCodexLaunchContext,
+): Promise<ProtectedCodexSessionLaunch> {
+  const intent = approvedSessionIntent(context.intent);
+  const approved = Object.freeze({ ...context.approvedAdapterEnvironment });
+
+  assertProtectedCodexTarget(opts, context, intent);
+  const request = provisionProtectedCodexRequest(opts.request, approved);
+  const home = await protectedCodexHome(
+    { ...context, approvedAdapterEnvironment: approved },
+    intent,
+    request,
+  );
+
+  await validateProtectedCodexEnvironment(home, home.environment);
+  const configRoot = home.directories.find(
+    ({ path }) => path === home.environment.CODEX_HOME,
+  );
+
+  if (!configRoot)
+    throw protectedLaunchUnavailable(
+      "Protected Codex configuration home is unavailable",
+    );
+
+  await prepareProtectedCodexSkills(request, opts.workspace, configRoot);
+  const assembled = buildChildEnv(request, {
+    hostEnvironment: home.environment,
+  });
+
+  await validateProtectedCodexEnvironment(home, assembled);
+  opts.logger.debug(
+    {
+      commandId: opts.createdBy.commandId,
+      runId: opts.workspace.runId,
+      resume: context.home.kind === "resume",
+    },
+    "protected-codex-environment-prepared",
+  );
+
+  return Object.freeze({ request, childEnv: home.environment, home });
+}
 
 // The request fields the child environment is layered from. The model-catalog
 // the subset rather than a full StartSessionRequest.
@@ -126,16 +351,28 @@ export function buildChildEnv(
       ? claudeModelOptions(request.executor.model)
       : {};
 
-  const layers = [opts.hostEnvironment ?? process.env, request.executor.env ?? {}, request.adapterLaunch?.env ?? {}];
-  const environment = Object.fromEntries(layers.flatMap((layer) =>
-    Object.entries(nativeEnvironment(layer)).filter(([name]) =>
-      !/^MAISTER_(?:WORKLOAD_CREDENTIAL_ROOT$|MCP_SECRET_|PROJECT_TOKEN$|ACCESS_TOKEN$)/iu.test(name),
+  const layers = [
+    opts.hostEnvironment ?? process.env,
+    request.executor.env ?? {},
+    request.adapterLaunch?.env ?? {},
+  ];
+  const environment = Object.fromEntries(
+    layers.flatMap((layer) =>
+      Object.entries(nativeEnvironment(layer)).filter(
+        ([name]) =>
+          !/^MAISTER_(?:WORKLOAD_CREDENTIAL_ROOT$|MCP_SECRET_|PROJECT_TOKEN$|ACCESS_TOKEN$)/iu.test(
+            name,
+          ),
+      ),
     ),
-  ));
+  );
   const credentialRoot = process.env.MAISTER_WORKLOAD_CREDENTIAL_ROOT;
   const anthropicKey =
-    request.executor.agent === "claude" && credentialRoot &&
-    !Object.keys(environment).some((key) => /^ANTHROPIC_(?:API_KEY|AUTH_TOKEN|BASE_URL)$/iu.test(key))
+    request.executor.agent === "claude" &&
+    credentialRoot &&
+    !Object.keys(environment).some((key) =>
+      /^ANTHROPIC_(?:API_KEY|AUTH_TOKEN|BASE_URL)$/iu.test(key),
+    )
       ? workloadAnthropicCredential(credentialRoot)
       : undefined;
 
@@ -173,6 +410,10 @@ export async function spawnSession(
   let nativeChild: ChildProcess | undefined;
 
   try {
+    if (opts.protectedLaunch !== undefined)
+      throw protectedLaunchUnavailable(
+        "The protected native launcher is unavailable",
+      );
     const { sessionId, logger } = opts;
     const workspace = opts.workspace;
     const request = effectiveStartSessionRequest(opts.request, {
@@ -225,8 +466,12 @@ export async function spawnSession(
         opts.runtimeObjectEnv?.capabilityInstructionsPath,
       outputPaths: opts.runtimeObjectEnv?.outputPaths,
     });
+
     Object.assign(childEnv, await preparePackageSkillHome(request, workspace));
-    const nativeLaunch = await protectWorkspaceProcess(workspace, nativeAdapterLaunch(binary, args));
+    const nativeLaunch = await protectWorkspaceProcess(
+      workspace,
+      nativeAdapterLaunch(binary, args),
+    );
 
     logger.info(
       {

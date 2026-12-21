@@ -396,3 +396,54 @@ export function effectiveStartSessionRequest(
 
   return effective;
 }
+
+/** Provision only the launch inputs already approved by the protected session owner. */
+export function provisionProtectedCodexRequest(
+  request: StartSessionRequest,
+  approvedEnvironment: Readonly<Record<string, string>>,
+): StartSessionRequest {
+  const runner = request.runner;
+
+  if (
+    request.executor.agent !== "codex" ||
+    (runner &&
+      (runner.adapter !== "codex" ||
+        runner.capabilityAgent !== "codex" ||
+        runner.provider.kind !== "openai" ||
+        runner.permissionPolicy !== "default")) ||
+    request.adapterLaunch?.preArgs?.length ||
+    request.adapterLaunch?.postArgs?.length
+  )
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Protected launch requires the reviewed offline Codex adapter",
+      { details: { reason: "isolation_unavailable" } },
+    );
+
+  for (const layer of [
+    request.executor.env,
+    runner?.env,
+    request.adapterLaunch?.env,
+  ]) {
+    for (const [name, value] of Object.entries(layer ?? {})) {
+      if (
+        value.startsWith("env:") ||
+        !Object.hasOwn(approvedEnvironment, name) ||
+        approvedEnvironment[name] !== value
+      )
+        throw new SupervisorError(
+          "PRECONDITION",
+          "The protected launch owner did not approve an adapter variable",
+          { details: { reason: "isolation_unavailable", field: name } },
+        );
+    }
+  }
+
+  const effective = effectiveStartSessionRequest(request);
+
+  return {
+    ...effective,
+    executor: { ...effective.executor, env: { ...approvedEnvironment } },
+    adapterLaunch: undefined,
+  };
+}
