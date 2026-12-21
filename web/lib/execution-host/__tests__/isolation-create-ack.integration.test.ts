@@ -1223,6 +1223,26 @@ it.each([
         }))).resolves.toBe("superseded");
         expect(await readBinding()).toMatchObject({ state: "applied" });
 
+        // The scope identity alone cannot reverse an acknowledged host outcome.
+        const rejectedAfterSuccess = normalizeCommandReceiptV2({
+          ...retainedEvidence,
+          phase: "rejected",
+          httpStatus: 409,
+          terminal: {
+            ...retainedEvidence.terminal!,
+            status: "failed",
+            result: null,
+            error: { code: "PRECONDITION", message: "contradictory late refusal" },
+          },
+        });
+        await expect(db.transaction((tx) => foldSessionIsolationRetirement(tx, {
+          commandId, host: originalStore, receipt: rejectedAfterSuccess, now,
+        }))).resolves.toBe("held");
+        expect(await readBinding()).toMatchObject({
+          state: "held", holdReason: "proof_mismatch", physicalRetiredAt: null,
+        });
+        expect(await readCommand()).toEqual(completedCommand);
+
         await expect(db.transaction((tx) => foldSessionIsolationRetirement(tx, {
           commandId,
           host: originalStore,

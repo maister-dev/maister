@@ -213,7 +213,16 @@ export async function foldSessionIsolationRetirement(
   )
     return "superseded";
 
-  const nativeProof = receipt && command.attempts > 0
+  // A local delivery failure says nothing about the host's terminal phase.
+  // A persisted host result or an applied incarnation does.
+  const retainedPhase = command.receiptEvidence?.phase;
+  const knownPhase = binding.appliedAt || command.state === "succeeded"
+    ? "completed"
+    : retainedPhase === "completed" || retainedPhase === "rejected"
+      ? retainedPhase
+      : null;
+  const nativeProof = receipt && command.attempts > 0 &&
+    (!knownPhase || knownPhase === receipt.evidenceV2?.phase)
     ? matchSessionIsolationRetirement(command, binding, receipt)
     : null;
   if (binding.state === "retired")
