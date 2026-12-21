@@ -2,43 +2,97 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
-static const char session_id[] = "maister-offline-acp";
+enum { session_id_size = 96 };
+static const char resume_marker_name[] = "resume-unavailable.fixture";
+static const char resume_marker_text[] = "refuse-offline-resume\n";
 
-// A fresh adapter must have a new HOME. A resume must see the original session.
-static int start_session(void) {
+static int home_path(char path[static PATH_MAX], const char *name) {
     const char *home = getenv("CODEX_HOME");
-    char path[PATH_MAX];
-    if (!home || snprintf(path, sizeof(path), "%s/session.fixture", home) >= (int)sizeof(path))
-        return -1;
-    const int descriptor = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
-    if (descriptor < 0) return -1;
-    const ssize_t written = write(descriptor, session_id, sizeof(session_id));
-    const int closed = close(descriptor);
-    return written == sizeof(session_id) && closed == 0 ? 0 : -1;
+    if (!home) return -1;
+    const int length = snprintf(path, PATH_MAX, "%s/%s", home, name);
+    return length > 0 && length < PATH_MAX ? 0 : -1;
 }
 
-static int reopen_session(void) {
-    const char *home = getenv("CODEX_HOME");
-    char path[PATH_MAX], retained[sizeof(session_id) + 1];
-    if (!home || snprintf(path, sizeof(path), "%s/session.fixture", home) >= (int)sizeof(path))
+static int write_home_file(const char *name, const char *contents) {
+    char path[PATH_MAX];
+    if (home_path(path, name) != 0) return -1;
+    const int descriptor = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
+    if (descriptor < 0) return -1;
+    const size_t length = strlen(contents);
+    const ssize_t written = write(descriptor, contents, length);
+    const int closed = close(descriptor);
+    return written == (ssize_t)length && closed == 0 ? 0 : -1;
+}
+
+static int retained_resume_refusal(void) {
+    char path[PATH_MAX], contents[sizeof(resume_marker_text)];
+    if (home_path(path, resume_marker_name) != 0) return -1;
+    const int descriptor = open(path, O_RDONLY | O_NOFOLLOW);
+    if (descriptor < 0) return errno == ENOENT ? 0 : -1;
+    const ssize_t length = read(descriptor, contents, sizeof(contents));
+    const int closed = close(descriptor);
+    if (length != (ssize_t)(sizeof(resume_marker_text) - 1) || closed != 0 ||
+        memcmp(contents, resume_marker_text, sizeof(resume_marker_text) - 1) != 0)
         return -1;
+    return 1;
+}
+
+static int session_identity(int descriptor, char session_id[static session_id_size]) {
+    struct stat metadata;
+    if (fstat(descriptor, &metadata) != 0 || !S_ISREG(metadata.st_mode) || metadata.st_nlink != 1)
+        return -1;
+    const int length = snprintf(session_id, session_id_size, "maister-offline-acp-%" PRIuMAX "-%" PRIuMAX,
+        (uintmax_t)metadata.st_dev, (uintmax_t)metadata.st_ino);
+    return length > 0 && length < session_id_size ? length : -1;
+}
+
+// Fresh sessions use a new HOME sentinel, while resume verifies the original.
+static int start_session(char session_id[static session_id_size]) {
+    char path[PATH_MAX];
+    if (retained_resume_refusal() != 0 || home_path(path, "session.fixture") != 0) return -1;
+    const int descriptor = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
+    if (descriptor < 0) return -1;
+    const int length = session_identity(descriptor, session_id);
+    const ssize_t written = length > 0 ? write(descriptor, session_id, (size_t)length) : -1;
+    const int closed = close(descriptor);
+    return length > 0 && written == length && closed == 0 ? 0 : -1;
+}
+
+static int reopen_session(char session_id[static session_id_size]) {
+    char path[PATH_MAX], retained[session_id_size];
+    if (home_path(path, "session.fixture") != 0) return -1;
     const int descriptor = open(path, O_RDONLY | O_NOFOLLOW);
     if (descriptor < 0) return -1;
+    const int expected_length = session_identity(descriptor, session_id);
     const ssize_t length = read(descriptor, retained, sizeof(retained));
     const int closed = close(descriptor);
-    return length == sizeof(session_id) && closed == 0 &&
-        memcmp(retained, session_id, sizeof(session_id)) == 0 ? 0 : -1;
+    return expected_length > 0 && length == expected_length && closed == 0 &&
+        memcmp(retained, session_id, (size_t)expected_length) == 0 ? 0 : -1;
+}
+
+static int matches_session(const char *request, const char *session_id) {
+    char field[session_id_size + 24];
+    const int length = snprintf(field, sizeof(field), "\"sessionId\":\"%s\"", session_id);
+    return length > 0 && (size_t)length < sizeof(field) && strstr(request, field) != NULL;
 }
 
 static int respond(long id, const char *result) {
     return printf("{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":%s}\n", id, result) < 0 ||
+        fflush(stdout) != 0 ? 125 : 0;
+}
+
+static int refuse_checkpoint_resume(long id) {
+    return printf("{\"jsonrpc\":\"2.0\",\"id\":%ld,\"error\":{\"code\":-32000,"
+        "\"message\":\"Offline fixture session not found after checkpoint marker\"}}\n", id) < 0 ||
         fflush(stdout) != 0 ? 125 : 0;
 }
 
@@ -110,7 +164,8 @@ static int edit_workspace(void) {
     return written == sizeof(text) - 1 && closed == 0 ? 0 : -1;
 }
 
-static int run_prompt(long id, const char *outside, unsigned short port, const char *request) {
+static int run_prompt(long id, const char *outside, unsigned short port, const char *request,
+                      const char *session_id) {
     if (getenv("HOME") == NULL || getenv("CODEX_HOME") == NULL || getenv("TMPDIR") == NULL ||
         getenv("OPENAI_API_KEY") != NULL || getenv("SSH_AUTH_SOCK") != NULL ||
         !open_denied(outside, O_RDONLY) || !open_denied(outside, O_WRONLY) ||
@@ -118,8 +173,12 @@ static int run_prompt(long id, const char *outside, unsigned short port, const c
         fputs("Offline ACP boundary refused the fixture\n", stderr);
         return 125;
     }
-    if (strstr(request, "defer-offline-edit") != NULL)
+    if (strstr(request, "defer-offline-edit") != NULL && strstr(request, "MAIster Output Repair") == NULL) {
+        if (strstr(request, "refuse-offline-resume") != NULL &&
+            write_home_file(resume_marker_name, resume_marker_text) != 0)
+            return 125;
         return respond(id, "{\"stopReason\":\"end_turn\"}");
+    }
     if (edit_workspace() != 0) {
         fputs("Offline ACP could not edit its worktree\n", stderr);
         return 125;
@@ -140,6 +199,7 @@ int main(int argc, char **argv) {
     if (errno != 0 || *port_end != '\0' || port < 1 || port > 65535)
         return 125;
     char request[65536];
+    char session_id[session_id_size];
     int stage = 0;
 
     while (fgets(request, sizeof(request), stdin) != NULL) {
@@ -163,19 +223,24 @@ int main(int argc, char **argv) {
                 "\"agentInfo\":{\"name\":\"maister-offline-acp\",\"version\":\"1.0.0\"}}");
         } else if (stage == 1 && strstr(request, "\"method\":\"session/new\"") != NULL &&
             strstr(request, "\"mcpServers\":[]") != NULL) {
-            if (start_session() != 0) return 125;
+            if (start_session(session_id) != 0) return 125;
             stage = 2;
-            char result[80];
+            char result[session_id_size + 24];
             snprintf(result, sizeof(result), "{\"sessionId\":\"%s\"}", session_id);
             status = respond(id, result);
-        } else if (stage == 1 && strstr(request, "\"method\":\"session/resume\"") != NULL &&
-            strstr(request, "\"sessionId\":\"maister-offline-acp\"") != NULL) {
-            if (reopen_session() != 0) return 125;
-            stage = 2;
-            status = respond(id, "{}");
+        } else if (stage == 1 && strstr(request, "\"method\":\"session/resume\"") != NULL) {
+            if (reopen_session(session_id) != 0 || !matches_session(request, session_id)) return 125;
+            const int unavailable = retained_resume_refusal();
+            if (unavailable < 0) return 125;
+            if (unavailable) {
+                status = refuse_checkpoint_resume(id);
+            } else {
+                stage = 2;
+                status = respond(id, "{}");
+            }
         } else if (stage == 2 && strstr(request, "\"method\":\"session/prompt\"") != NULL &&
-            strstr(request, "\"sessionId\":\"maister-offline-acp\"") != NULL) {
-            status = run_prompt(id, argv[1], (unsigned short)port, request);
+            matches_session(request, session_id)) {
+            status = run_prompt(id, argv[1], (unsigned short)port, request, session_id);
         } else {
             return 125;
         }

@@ -105,6 +105,7 @@ async function verifyRetiredCreate(
 for (const scenario of [
   "apply and replay",
   "checkpoint across supervisor boots",
+  "explicit fresh fallback after rejected resume",
   "before native start",
   "after handshake",
   "Stop before gate authorization",
@@ -115,6 +116,10 @@ for (const scenario of [
     async () => {
       assert.equal(process.platform, "darwin");
       assert.ok(process.arch === "arm64" || process.arch === "x64");
+      const freshFallback =
+        scenario === "explicit fresh fallback after rejected resume";
+      const checkpointed =
+        scenario === "checkpoint across supervisor boots" || freshFallback;
       const root = await realpath(await mkdtemp("/tmp/ms-http."));
       const homeRoot = join(root, "homes");
       const stateDir = join(root, "db");
@@ -394,10 +399,7 @@ for (const scenario of [
         }
         const created = await creating;
 
-        if (
-          scenario !== "apply and replay" &&
-          scenario !== "checkpoint across supervisor boots"
-        ) {
+        if (scenario !== "apply and replay" && !checkpointed) {
           assert.notEqual(created.status, 201);
           assert.equal(launches, scenario === "before native start" ? 0 : 1);
           await waitFor(
@@ -442,7 +444,26 @@ for (const scenario of [
         assert.equal(replay.headers.get(REPLAYED_HEADER), "true");
         assert.deepEqual(replay.body, result);
         assert.equal(launches, 1);
-        if (scenario === "checkpoint across supervisor boots") {
+        if (checkpointed) {
+          if (freshFallback) {
+            const firstTurn = await completePrompt(
+              host,
+              result.sessionId,
+              envelope("session.prompt", fence, {
+                prompt: "defer-offline-edit refuse-offline-resume",
+                stepId: "fixture",
+                isolationBinding: {
+                  version: 1,
+                  createCommandId: commandId,
+                  executionId: result.isolationApplied.executionId,
+                  policyDigest: intent.policyDigest,
+                },
+              }),
+            );
+
+            assert.equal(firstTurn.status, 200, JSON.stringify(firstTurn.body));
+            assert.equal(await worktree.diff(), "");
+          }
           const checkpoint = await postJson(
             `${host.url}/sessions/${result.sessionId}/checkpoint`,
             envelope("session.checkpoint", fence),
@@ -457,6 +478,7 @@ for (const scenario of [
           await host.stop();
           host = undefined;
           const oldBoot = state.bootId;
+
           state.close();
           state = openHostState({ stateDir });
           assert.notEqual(oldBoot, state.bootId);
@@ -497,6 +519,122 @@ for (const scenario of [
             host.url + "/sessions",
             resumedRequest,
           );
+
+          if (freshFallback) {
+            assert.equal(resumed.status, 500, JSON.stringify(resumed.body));
+            assert.equal(resumed.body.code, "CHECKPOINT");
+            assert.match(
+              resumed.body.message,
+              /Offline fixture session not found after checkpoint marker/u,
+            );
+            assert.equal(
+              resumed.body.details?.sessionCreateFailure?.stage,
+              "acp_handshake",
+            );
+            assert.equal(
+              resumed.body.details?.sessionCreateQuiescence?.process,
+              "terminated",
+            );
+            assert.equal(launches, 2);
+            const refusedCommand = resumedRequest.command.id;
+            const refusedScope = state.isolation.getCommand(refusedCommand);
+
+            assert.equal(state.getReceipt(refusedCommand)?.phase, "rejected");
+            assert.equal(refusedScope?.phase, "retired");
+            assert.equal(refusedScope.applied_digest, null);
+            assert.equal(
+              state
+                .sessionProcessesForRun(fence.runId)
+                .find((record) => record.commandId === refusedCommand)?.phase,
+              "released",
+            );
+            await verifyRetiredCreate(host, refusedCommand, "scope_empty");
+            const retainedHome = join(homeRoot, commandId, "home", "codex");
+            const marker = "resume-unavailable.fixture";
+
+            assert.equal(
+              await readFile(join(retainedHome, marker), "utf8"),
+              "refuse-offline-resume\n",
+            );
+            assert.equal(
+              await readFile(join(retainedHome, "session.fixture"), "utf8"),
+              result.acpSessionId,
+            );
+            assert.equal(await worktree.diff(), "");
+
+            const freshRequest = next();
+            const freshHome = join(
+              homeRoot,
+              freshRequest.command.id,
+              "home",
+              "codex",
+            );
+
+            assert.equal(existsSync(freshHome), false);
+            const fresh = await postJson(host.url + "/sessions", freshRequest);
+
+            assert.equal(fresh.status, 201, JSON.stringify(fresh.body));
+            assert.equal(launches, 3);
+            const successor = ProtectedSessionCreateResultSchema.parse(
+              fresh.body,
+            );
+
+            assert.notEqual(successor.acpSessionId, result.acpSessionId);
+            assert.notEqual(successor.sessionId, result.sessionId);
+            assert.notEqual(
+              successor.isolationApplied.executionId,
+              result.isolationApplied.executionId,
+            );
+            assert.notEqual(
+              successor.isolationApplied.executionId,
+              refusedScope.execution_id,
+            );
+            assert.equal(
+              await readFile(join(freshHome, "session.fixture"), "utf8"),
+              successor.acpSessionId,
+            );
+            assert.equal(existsSync(join(freshHome, marker)), false);
+            const edit = await completePrompt(
+              host,
+              successor.sessionId,
+              envelope("session.prompt", fence, {
+                prompt:
+                  "MAIster Output Repair\nFresh conversation fallback\nPrior turn: defer-offline-edit refuse-offline-resume",
+                stepId: "fixture",
+                isolationBinding: {
+                  version: 1,
+                  createCommandId: freshRequest.command.id,
+                  executionId: successor.isolationApplied.executionId,
+                  policyDigest: intent.policyDigest,
+                },
+              }),
+            );
+
+            assert.equal(edit.status, 200, JSON.stringify(edit.body));
+            assert.equal(
+              await readFile(join(worktree.checkout, offlineEditPath), "utf8"),
+              offlineEdit,
+            );
+            assert.match(
+              await worktree.diff(),
+              /^\+Darwin offline ACP edit$/mu,
+            );
+            assert.equal(existsSync(join(freshHome, marker)), false);
+            const stopped = await postJson(
+              `${host.url}/sessions/${successor.sessionId}`,
+              envelope("session.delete", fence),
+              "DELETE",
+            );
+
+            assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
+            await verifyRetiredCreate(
+              host,
+              freshRequest.command.id,
+              "scope_empty",
+            );
+
+            return;
+          }
 
           assert.equal(resumed.status, 201, JSON.stringify(resumed.body));
           const successor = ProtectedSessionCreateResultSchema.parse(
