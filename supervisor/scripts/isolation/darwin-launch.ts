@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   lstat,
+  mkdir,
   mkdtemp,
   readFile,
   realpath,
@@ -13,6 +14,14 @@ import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+
+import {
+  assertDarwinOwnedScopeOwner,
+  authorizeDarwinOwnedScope,
+  type DarwinOwnedScopeOwner,
+  type DarwinOwnedScopeRegistration,
+  type DarwinVerifiedScopeRetirement,
+} from "../../src/darwin-owned-scope.ts";
 
 import {
   createDeveloperDarwinLaunchControl,
@@ -73,6 +82,7 @@ export type DarwinIsolationProbe = Readonly<{
   uid: number;
   gatePid: number | null;
   channelRoot: string;
+  registration?: DarwinOwnedScopeRegistration;
   io: Socket;
   stop: () => void;
   loseControl: () => void;
@@ -297,6 +307,35 @@ async function checkIdentity(mode: LaunchMode): Promise<number> {
 export async function startDarwinIsolationProbe(
   input: DarwinIsolationProbeInput,
 ): Promise<DarwinIsolationProbe> {
+  return startProbe(input);
+}
+
+type DarwinOwnedProbe = Readonly<{
+  owner: DarwinOwnedScopeOwner;
+  signal: AbortSignal;
+  gateIdentity: DarwinExecutableIdentity;
+  profileSha256: string;
+}>;
+
+export async function startOwnedDarwinIsolationProbe(
+  input: DarwinIsolationProbeInput & DarwinOwnedProbe,
+): Promise<DarwinIsolationProbe> {
+  assertDarwinOwnedScopeOwner(input.owner);
+  if (
+    input.mode.kind !== "developer" ||
+    Object.keys(input.env ?? {}).length !== 0
+  )
+    throw new Error(
+      "The owned Darwin probe is limited to an offline developer fixture",
+    );
+
+  return startProbe(input, input);
+}
+
+async function startProbe(
+  input: DarwinIsolationProbeInput,
+  owned?: DarwinOwnedProbe,
+): Promise<DarwinIsolationProbe> {
   const uid = await checkIdentity(input.mode);
 
   if (
@@ -312,16 +351,33 @@ export async function startDarwinIsolationProbe(
     await Promise.all([
       checkDirectory(input.fixtureRoot, uid),
       checkDirectory(input.workingDirectory, uid),
-      realpath(input.gatePath),
+      owned
+        ? verifyExecutableIdentity(input.gatePath, owned.gateIdentity)
+        : realpath(input.gatePath),
       verifyExecutableIdentity(input.executable, input.executableIdentity),
       readFile(input.profilePath, "utf8"),
     ]);
 
   if (profile.length === 0 || Buffer.byteLength(profile) > 32768)
     throw new Error("Darwin fixture profile is empty or too large");
+  if (
+    owned &&
+    createHash("sha256").update(profile, "utf8").digest("hex") !==
+      owned.profileSha256
+  )
+    throw new Error("Darwin fixture profile digest changed before launch");
+  if (owned && workingDirectory !== owned.owner.workspace.realPath)
+    throw new Error(
+      "Darwin scope workspace differs from its admitted physical root",
+    );
+  owned?.signal.throwIfAborted();
 
-  const label = `dev.maister.isolation.fixture.${randomUUID()}`;
-  const channelRoot = await mkdtemp(join(fixtureRoot, "scope."));
+  const label = `dev.maister.isolation.fixture.${owned?.owner.reservation.executionId ?? randomUUID()}`;
+  const channelRoot = owned
+    ? join(fixtureRoot, `owned.${owned.owner.reservation.executionId}`)
+    : await mkdtemp(join(fixtureRoot, "scope."));
+
+  if (owned) await mkdir(channelRoot, { mode: 0o700 });
   const retirementPath = join(channelRoot, "retired");
   const launchDomain =
     input.mode.kind === "installed" ? "system" : `gui/${uid}`;
@@ -334,7 +390,7 @@ export async function startDarwinIsolationProbe(
   let bootstrapAttempted = false;
   let lease: Socket | undefined;
   let disposal: Promise<void> | undefined;
-  let cleanupProof: (() => Promise<DarwinIsolationProbeResult>) | undefined;
+  let cleanupProof: (() => Promise<unknown>) | undefined;
   let settlementAttempted = false;
   let retirementConfirmed = false;
 
@@ -350,14 +406,23 @@ export async function startDarwinIsolationProbe(
               `No positive retirement proof for ${launchDomain}/${label}; retained ${channelRoot}`,
             );
         } catch (cause) {
+          const failures = [cause];
+
+          try {
+            owned?.owner.lifecycle?.holdUncertainRetirement();
+          } catch (error) {
+            failures.push(error);
+          }
           try {
             await control.bootout(label);
           } catch (cleanup) {
+            failures.push(cleanup);
+          }
+          if (failures.length > 1)
             throw new AggregateError(
-              [cause, cleanup],
+              failures,
               `Darwin cleanup failed for ${label}`,
             );
-          }
           throw cause;
         }
         await control.bootout(label);
@@ -382,12 +447,17 @@ export async function startDarwinIsolationProbe(
     for (const name of ["io", "err", "ctrl"])
       channels.push(await listen(join(channelRoot, name)));
     await verifyExecutableIdentity(input.executable, input.executableIdentity);
+    if (owned)
+      await verifyExecutableIdentity(input.gatePath, owned.gateIdentity);
+    owned?.signal.throwIfAborted();
     bootstrapAttempted = true;
+    const deadline = AbortSignal.timeout(input.timeoutMs);
+
     await control.bootstrap({
       label,
       arguments: [
         gatePath,
-        "supervise-coalition",
+        owned ? "supervise-owned-coalition" : "supervise-coalition",
         String(input.timeoutMs),
         channelRoot,
         workingDirectory,
@@ -412,6 +482,90 @@ export async function startDarwinIsolationProbe(
     const stdout = capture(io);
     const stderr = capture(errors);
     let application = "";
+    let registration: DarwinOwnedScopeRegistration | undefined;
+
+    async function waitForTerminal(
+      budgetMs: number,
+    ): Promise<DarwinFixtureState> {
+      return waitUntil(
+        async () => {
+          if (!(await markerObserved(retirementPath, uid))) return undefined;
+          const observed = await control.inspect(label);
+
+          return observed.pid === null &&
+            io.readableEnded &&
+            errors.readableEnded
+            ? observed
+            : undefined;
+        },
+        budgetMs,
+        `Unconfirmed retirement for ${launchDomain}/${label}`,
+      );
+    }
+
+    function recordVerifiedRetirement(
+      scope: DarwinOwnedScopeRegistration,
+      observed: DarwinFixtureState,
+    ): void {
+      const lifecycle = owned?.owner.lifecycle;
+
+      if (!lifecycle) return;
+      let terminal: DarwinVerifiedScopeRetirement["terminal"];
+
+      if (observed.signal === "SIGKILL" && observed.exitCode === null)
+        terminal = { exitCode: null, signal: "SIGKILL" };
+      else if (
+        !observed.signal &&
+        (observed.exitCode === 0 || observed.exitCode === 137)
+      )
+        terminal = { exitCode: observed.exitCode, signal: null };
+      else throw new Error("Darwin fixture did not verify its terminal status");
+      lifecycle.recordVerifiedRetirement({
+        scope,
+        terminal,
+        authorizationSent: controlSocket.bytesWritten !== 0,
+      });
+    }
+
+    if (owned) {
+      registration = await authorizeDarwinOwnedScope(
+        controlSocket,
+        {
+          ...owned.owner,
+          async registerScope(scope) {
+            const pid = (await control.inspect(label)).pid;
+
+            if (
+              pid !== scope.registration.witness.monitorPid ||
+              !(await verifyLiveGateUid(pid, uid)) ||
+              !(await verifyLiveGateUid(scope.workerPid, uid))
+            )
+              throw new Error(
+                "Darwin native scope does not match its launchd job and workload UID",
+              );
+            cleanupProof = async () => {
+              if (controlSocket.bytesWritten !== 0) return;
+              const terminal = await waitForTerminal(retirementBudgetMs);
+
+              assertExpectedRetirementExit(terminal, 137);
+              recordVerifiedRetirement(scope, terminal);
+              retirementConfirmed = true;
+            };
+            await owned.owner.registerScope(scope);
+          },
+        },
+        () =>
+          Promise.all([
+            verifyExecutableIdentity(
+              input.executable,
+              input.executableIdentity,
+            ),
+            verifyExecutableIdentity(input.gatePath, owned.gateIdentity),
+          ]),
+        AbortSignal.any([deadline, owned.signal]),
+      );
+      application = "C";
+    }
 
     controlSocket.on("data", (bytes: Buffer) => {
       application += bytes.toString("utf8");
@@ -442,24 +596,26 @@ export async function startDarwinIsolationProbe(
       budgetMs = input.timeoutMs + retirementBudgetMs,
     ): Promise<DarwinIsolationProbeResult> {
       settlementAttempted = true;
-      const state = await waitUntil(
-        async () => {
-          if (!(await markerObserved(retirementPath, uid))) return undefined;
-          const observed = await control.inspect(label);
+      let state: DarwinFixtureState;
 
-          return observed.pid === null &&
-            io.readableEnded &&
-            errors.readableEnded
-            ? observed
-            : undefined;
-        },
-        budgetMs,
-        `Unconfirmed retirement for ${launchDomain}/${label}`,
-      );
+      try {
+        state = await waitForTerminal(budgetMs);
+        if (application !== "C")
+          throw new Error(`Malformed application witness for ${label}`);
+        await verify(state);
+        if (registration) recordVerifiedRetirement(registration, state);
+      } catch (cause) {
+        try {
+          owned?.owner.lifecycle?.holdUncertainRetirement();
+        } catch (hold) {
+          throw new AggregateError(
+            [cause, hold],
+            `Darwin retirement and hold could not be persisted for ${label}`,
+          );
+        }
+        throw cause;
+      }
 
-      if (application !== "C")
-        throw new Error(`Malformed application witness for ${label}`);
-      await verify(state);
       const result: DarwinIsolationProbeResult = {
         label,
         launchDomain,
@@ -501,10 +657,15 @@ export async function startDarwinIsolationProbe(
       uid,
       gatePid,
       channelRoot,
+      ...(registration ? { registration } : {}),
       io,
       stop() {
         expectedExit = 137;
-        controlSocket.end();
+        try {
+          owned?.owner.lifecycle?.requestRetirement();
+        } finally {
+          controlSocket.end();
+        }
       },
       loseControl() {
         expectedExit = 137;

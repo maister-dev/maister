@@ -25,7 +25,7 @@
 enum { LEASE_FD = 3, APPLIED_FD = 4, RETIRED_FD = 5 };
 enum { MAX_PROBE_VIEW_ENTRIES = 20000 };
 enum scope_event { SCOPE_EXIT, SCOPE_STOP, SCOPE_DEADLINE, SCOPE_ERROR };
-enum launch_scope { UNMONITORED, MONITORED_SINGLE, MONITORED_COALITION };
+enum launch_scope { UNMONITORED, MONITORED_SINGLE, MONITORED_COALITION, MONITORED_OWNED_COALITION };
 static const rlim_t max_manifest_integer = 9007199254740991ULL;
 
 struct workload_limits {
@@ -191,7 +191,7 @@ static int execute_confined(char **arguments, char **environment,
         return refuse("process boundary");
     if (scope != UNMONITORED) {
         // Keep the installed single-process ABI distinct from coalition evidence.
-        const char *proof = scope == MONITORED_COALITION ? "C" : "1";
+        const char *proof = scope == MONITORED_SINGLE ? "1" : "C";
         if (write(APPLIED_FD, proof, 1) != 1)
             return refuse("application evidence");
         close(APPLIED_FD);
@@ -311,25 +311,55 @@ static int witness_scope_retired(pid_t group, int watcher) {
 }
 
 static enum scope_event wait_for_scope_event(int queue, pid_t child,
-        int watcher, int release, int timeout_ms) {
+        int watcher, int release, int timeout_ms, enum launch_scope scope) {
     struct kevent changes[4];
     EV_SET(&changes[0], LEASE_FD, EVFILT_READ, EV_ADD, 0, 0, NULL);
     EV_SET(&changes[1], child, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
     EV_SET(&changes[2], 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
         NOTE_MACH_CONTINUOUS_TIME | NOTE_CRITICAL, timeout_ms, NULL);
     EV_SET(&changes[3], watcher, EVFILT_READ, EV_ADD, 0, 0, NULL);
-    int observed = kevent(queue, changes, 4, NULL, 0, NULL);
-    if (observed == 0 && write(release, "1", 1) != 1) observed = -1;
-    close(release);
-    if (observed != 0) return SCOPE_ERROR;
+    if (kevent(queue, changes, 4, NULL, 0, NULL) != 0) {
+        close(release);
+        return SCOPE_ERROR;
+    }
+    if (scope != MONITORED_OWNED_COALITION) {
+        const ssize_t opened = write(release, "1", 1);
+        close(release);
+        if (opened != 1) return SCOPE_ERROR;
+        release = -1;
+    }
 
     struct kevent event;
-    do { observed = kevent(queue, NULL, 0, &event, 1, NULL); }
-    while (observed < 0 && errno == EINTR);
-    if (observed != 1 || (event.flags & EV_ERROR) != 0) return SCOPE_ERROR;
-    if (event.filter == EVFILT_PROC) return SCOPE_EXIT;
-    if (event.filter == EVFILT_TIMER) return SCOPE_DEADLINE;
-    return event.ident == LEASE_FD ? SCOPE_STOP : SCOPE_ERROR;
+    for (;;) {
+        int observed;
+        do { observed = kevent(queue, NULL, 0, &event, 1, NULL); }
+        while (observed < 0 && errno == EINTR);
+        if (release >= 0 && observed == 1 && event.filter == EVFILT_READ &&
+            event.ident == LEASE_FD && (event.flags & (EV_ERROR | EV_EOF)) == 0 &&
+            event.data == 1) {
+            char decision;
+            if (read(LEASE_FD, &decision, 1) == 1 && decision == 'A') {
+                const ssize_t opened = write(release, "1", 1);
+                close(release);
+                release = -1;
+                if (opened != 1) return SCOPE_ERROR;
+                continue;
+            }
+        }
+        if (release >= 0) {
+            // Keep the barrier closed while stopping the unapproved worker.
+            if ((observed != 1 || event.filter != EVFILT_PROC) &&
+                kill(child, SIGKILL) < 0 && errno != ESRCH) {
+                close(release);
+                return SCOPE_ERROR;
+            }
+            close(release);
+        }
+        if (observed != 1 || (event.flags & EV_ERROR) != 0) return SCOPE_ERROR;
+        if (event.filter == EVFILT_PROC) return SCOPE_EXIT;
+        if (event.filter == EVFILT_TIMER) return SCOPE_DEADLINE;
+        return event.ident == LEASE_FD ? SCOPE_STOP : SCOPE_ERROR;
+    }
 }
 
 static int valid_scope_retirement_file(void) {
@@ -353,6 +383,17 @@ static int enter_coalition_workspace(const char *workspace) {
         fchdir(directory) == 0;
     close(directory);
     return ready ? 0 : -1;
+}
+
+static int same_coalition_workspace(const char *workspace) {
+    struct stat pinned;
+    struct stat current;
+    char resolved[PATH_MAX];
+    return realpath(workspace, resolved) != NULL && strcmp(workspace, resolved) == 0 &&
+        stat(".", &pinned) == 0 && lstat(workspace, &current) == 0 &&
+        S_ISDIR(current.st_mode) && current.st_uid == geteuid() &&
+        (current.st_mode & 0777) == 0700 && pinned.st_dev == current.st_dev &&
+        pinned.st_ino == current.st_ino;
 }
 
 static int acknowledge_coalition_retirement(struct darwin_coalition coalition,
@@ -390,13 +431,29 @@ static int supervise(char **arguments, char **environment, int timeout_ms,
         close(monitor[1]);
         close(watcher[0]);
         close(queue);
+        if (scope == MONITORED_OWNED_COALITION) {
+            if (protect_worker(monitor[0], watcher[1], coalition, coordinator) != 0)
+                _exit(refuse("worker session protection"));
+            if (enter_coalition_workspace(view) != 0)
+                _exit(refuse("owned workspace"));
+            // Arm the independent monitor before the manager can authorize a first effect.
+            char registration[64];
+            const int length = snprintf(registration, sizeof(registration),
+                "R %d %d %llu\n", coordinator, getpid(), (unsigned long long)coalition->resource_id);
+            if (length < 1 || length >= (int)sizeof(registration) ||
+                write(APPLIED_FD, registration, (size_t)length) != length)
+                _exit(refuse("scope registration channel"));
+        }
         char start;
-        if (read(barrier[0], &start, 1) != 1) _exit(125);
+        if (read(barrier[0], &start, 1) != 1 || start != '1') _exit(125);
         close(barrier[0]);
-        if (protect_worker(monitor[0], watcher[1], coalition, coordinator) != 0)
+        if (scope != MONITORED_OWNED_COALITION &&
+            protect_worker(monitor[0], watcher[1], coalition, coordinator) != 0)
             _exit(refuse("worker session protection"));
         if (coalition != NULL) close(RETIRED_FD);
-        if (view != NULL) {
+        if (scope == MONITORED_OWNED_COALITION) {
+            if (!same_coalition_workspace(view)) _exit(refuse("owned workspace changed"));
+        } else if (view != NULL) {
             const int entered = coalition == NULL
                 ? enter_reviewed_view(view) : enter_coalition_workspace(view);
             if (entered != 0) _exit(refuse("reviewed workspace"));
@@ -412,7 +469,7 @@ static int supervise(char **arguments, char **environment, int timeout_ms,
     enum scope_event event = SCOPE_ERROR;
     if ((coalition != NULL && resource_coalition_id(child) != coalition->resource_id) ||
         signal(SIGPIPE, SIG_IGN) == SIG_ERR) close(barrier[1]);
-    else event = wait_for_scope_event(queue, child, watcher[0], barrier[1], timeout_ms);
+    else event = wait_for_scope_event(queue, child, watcher[0], barrier[1], timeout_ms, scope);
     // The worker PID remains reserved until this monitor reaps the child.
     if (event != SCOPE_EXIT &&
         kill(child, SIGKILL) < 0 && errno != ESRCH) return refuse("scope kill");
@@ -501,7 +558,8 @@ int main(int argc, char **argv, char **environment) {
     if (geteuid() == 0 || getuid() != geteuid() || getgid() != getegid())
         return refuse("identity");
     const int probe = argc > 1 && strcmp(argv[1], "supervise-probe") == 0;
-    const int cohort = argc > 1 && strcmp(argv[1], "supervise-coalition") == 0;
+    const int owned = argc > 1 && strcmp(argv[1], "supervise-owned-coalition") == 0;
+    const int cohort = owned || (argc > 1 && strcmp(argv[1], "supervise-coalition") == 0);
     const int supervised = probe || cohort ||
         (argc > 1 && strcmp(argv[1], "supervise") == 0);
     int first = cohort ? 5 : probe ? 4 : supervised ? 3 : 1;
@@ -528,9 +586,10 @@ int main(int argc, char **argv, char **environment) {
             if (attach_coalition_channels(argv[3]) != 0)
                 return refuse("coalition channels");
         }
-        return supervise(&argv[first], environment, (int)duration,
+        char *offline_environment[] = { NULL };
+        return supervise(&argv[first], owned ? offline_environment : environment, (int)duration,
             cohort ? argv[4] : probe ? argv[3] : NULL,
-            cohort ? MONITORED_COALITION : MONITORED_SINGLE,
+            owned ? MONITORED_OWNED_COALITION : cohort ? MONITORED_COALITION : MONITORED_SINGLE,
             cohort ? &coalition : NULL, limits);
     }
     return execute_confined(&argv[first], environment, UNMONITORED, limits);

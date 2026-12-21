@@ -1,0 +1,564 @@
+import type {
+  DarwinOwnedScopeOwner,
+  DarwinOwnedScopeRegistration,
+} from "../../src/darwin-owned-scope";
+
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import {
+  captureDarwinExecutableIdentity,
+  startDarwinIsolationProbe,
+  startOwnedDarwinIsolationProbe,
+  type DarwinIsolationProbe,
+} from "../../scripts/isolation/darwin-launch";
+import { workspaceIsolationKey } from "../../src/isolation-store";
+import { openHostState } from "../../src/host-state";
+import { createDurableDarwinScopeOwner } from "../../src/isolation-darwin-bridge";
+import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
+
+const execute = promisify(execFile);
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (error: unknown) => void = () => {};
+  const promise = new Promise<T>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+
+  return { promise, resolve, reject };
+}
+
+test(
+  "IT-ISO-05 Darwin owned scope waits for durable registration before the first effect",
+  { timeout: 20_000 },
+  async (t) => {
+    assert.equal(process.platform, "darwin");
+    const root = await realpath(await mkdtemp("/tmp/ms-owned."));
+
+    try {
+      const gatePath = join(root, "gate");
+      const executable = join(root, "effect");
+
+      await Promise.all([
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          fileURLToPath(
+            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+          ),
+          "-o",
+          gatePath,
+        ]),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          fileURLToPath(
+            new URL("../fixtures/seatbelt-retirement.c", import.meta.url),
+          ),
+          "-o",
+          executable,
+        ]),
+      ]);
+      const executableIdentity =
+        await captureDarwinExecutableIdentity(executable);
+      const gateIdentity = await captureDarwinExecutableIdentity(gatePath);
+
+      async function fixture(name: string) {
+        const workingDirectory = join(root, name);
+
+        await mkdir(workingDirectory, { mode: 0o700 });
+        const workspace =
+          await assertCanonicalDirectoryNoFollow(workingDirectory);
+        const profile = await prepareSeatbeltProfile({
+          executables: [executable],
+          readFiles: [],
+          readOnlyRoots: [],
+          writableRoots: [workingDirectory],
+        });
+        const profilePath = join(root, name + ".sb");
+
+        await writeFile(profilePath, profile.source, { mode: 0o600 });
+        const reservation: DarwinOwnedScopeOwner["reservation"] = {
+          driver: "darwin_seatbelt",
+          executionId: randomUUID(),
+          owner: {
+            kind: "acp_session",
+            commandId: randomUUID(),
+            runId: randomUUID(),
+            assignmentId: randomUUID(),
+            epoch: 2,
+          },
+          workspace: { handle: "ws_" + "a".repeat(32), generation: 7 },
+          physical: {
+            key: workspaceIsolationKey(workspace.realPath),
+            generation: 7,
+          },
+          capabilityDigest: "a".repeat(64),
+          policyDigest: "b".repeat(64),
+          authorityDigest: "c".repeat(64),
+          requestDigest: "d".repeat(64),
+          nextRetryAt: new Date().toISOString(),
+        };
+
+        return {
+          reservation,
+          workspace,
+          effect: join(workingDirectory, "owned-effect"),
+          input: {
+            gatePath,
+            gateIdentity,
+            workingDirectory,
+            fixtureRoot: root,
+            executable,
+            executableIdentity,
+            profilePath,
+            profileSha256: profile.sha256,
+            args: ["owned-effect"],
+            mode: { kind: "developer" } as const,
+            timeoutMs: 5000,
+          },
+        };
+      }
+
+      await t.test(
+        "legacy gate permits the same effect without a registration barrier",
+        async () => {
+          const control = await fixture("legacy");
+          const probe = await startDarwinIsolationProbe({
+            ...control.input,
+            args: ["owned-effect", "legacy-env"],
+          });
+
+          try {
+            assert.equal((await probe.waitForRetirement()).exitCode, 0);
+            assert.equal(await readFile(control.effect, "utf8"), "owned\n");
+          } finally {
+            await probe.dispose();
+          }
+        },
+      );
+
+      await t.test(
+        "first effect follows an observed and persisted native scope",
+        async () => {
+          const control = await fixture("authorized");
+          const registered = deferred<DarwinOwnedScopeRegistration>();
+          const permitCommit = deferred<void>();
+          const stop = new AbortController();
+          const receipt = join(root, "registered");
+          let probe: DarwinIsolationProbe | undefined;
+          const pending = startOwnedDarwinIsolationProbe({
+            ...control.input,
+            signal: stop.signal,
+            owner: {
+              reservation: control.reservation,
+              workspace: control.workspace,
+              async registerScope(scope) {
+                registered.resolve(scope);
+                await permitCommit.promise;
+                const file = await open(receipt, "wx", 0o600);
+
+                try {
+                  await file.writeFile(JSON.stringify(scope.registration));
+                  await file.sync();
+                } finally {
+                  await file.close();
+                }
+              },
+              async assertCurrent() {
+                assert.ok((await stat(receipt)).isFile());
+              },
+            },
+          });
+
+          void pending.catch(registered.reject);
+          try {
+            const scope = await registered.promise;
+
+            assert.equal(
+              scope.registration.executionId,
+              control.reservation.executionId,
+            );
+            assert.deepEqual(scope.reservation, control.reservation);
+            assert.notEqual(
+              scope.registration.witness.monitorPid,
+              scope.workerPid,
+            );
+            process.kill(scope.workerPid, 0);
+            const members = [
+              scope.registration.witness.monitorPid,
+              scope.workerPid,
+            ];
+            const observed = await Promise.all(
+              members.map(async (pid) =>
+                (
+                  await execute(executable, ["coalition-id", String(pid)])
+                ).stdout.trim(),
+              ),
+            );
+
+            assert.deepEqual(observed, [
+              scope.registration.witness.scopeKey,
+              scope.registration.witness.scopeKey,
+            ]);
+            await assert.rejects(stat(control.effect), { code: "ENOENT" });
+            await assert.rejects(stat(receipt), { code: "ENOENT" });
+            permitCommit.resolve();
+            probe = await pending;
+            assert.deepEqual(probe.registration, scope);
+            assert.equal((await probe.waitForRetirement()).exitCode, 0);
+            assert.equal(await readFile(control.effect, "utf8"), "owned\n");
+          } finally {
+            stop.abort();
+            permitCommit.resolve();
+            await pending.catch(() => {});
+            await probe?.dispose();
+          }
+        },
+      );
+
+      await t.test(
+        "authorization loss while registration is pending produces no effect",
+        async () => {
+          const control = await fixture("aborted");
+          const stop = new AbortController();
+          const neverCommit = deferred<void>();
+          let workerPid: number | undefined;
+
+          try {
+            await assert.rejects(
+              startOwnedDarwinIsolationProbe({
+                ...control.input,
+                signal: stop.signal,
+                owner: {
+                  reservation: control.reservation,
+                  workspace: control.workspace,
+                  async registerScope(scope) {
+                    workerPid = scope.workerPid;
+                    stop.abort(new Error("fixture authorization revoked"));
+                    await neverCommit.promise;
+                  },
+                  async assertCurrent() {
+                    assert.fail(
+                      "Revoked fixture must never re-enter authorization",
+                    );
+                  },
+                },
+              }),
+              /fixture authorization revoked/u,
+            );
+            assert.ok(workerPid);
+            assert.throws(() => process.kill(workerPid, 0), { code: "ESRCH" });
+            await assert.rejects(stat(control.effect), { code: "ENOENT" });
+          } finally {
+            neverCommit.resolve();
+          }
+        },
+      );
+      await t.test(
+        "workspace replacement during registration cannot receive the first effect",
+        async () => {
+          const control = await fixture("replaced");
+          const oldWorkspace = join(root, "old-workspace");
+          let workerPid: number | undefined;
+
+          await assert.rejects(
+            startOwnedDarwinIsolationProbe({
+              ...control.input,
+              signal: t.signal,
+              owner: {
+                reservation: control.reservation,
+                workspace: control.workspace,
+                async registerScope(scope) {
+                  workerPid = scope.workerPid;
+                  await rename(control.input.workingDirectory, oldWorkspace);
+                  await mkdir(control.input.workingDirectory, { mode: 0o700 });
+                },
+                async assertCurrent() {},
+              },
+            }),
+            /workspace file is invalid or unavailable/u,
+          );
+          assert.ok(workerPid);
+          assert.throws(() => process.kill(workerPid, 0), { code: "ESRCH" });
+          await assert.rejects(stat(control.effect), { code: "ENOENT" });
+          await assert.rejects(stat(join(oldWorkspace, "owned-effect")), {
+            code: "ENOENT",
+          });
+        },
+      );
+
+      await t.test(
+        "same-path native gate replacement refuses before scope allocation",
+        async () => {
+          const control = await fixture("gate-swap");
+          const pinned = join(root, "pinned-gate");
+          const replacement = join(root, "replacement-gate");
+
+          await Promise.all([
+            copyFile(gatePath, pinned),
+            copyFile(gatePath, replacement),
+          ]);
+          const identity = await captureDarwinExecutableIdentity(pinned);
+
+          await rename(replacement, pinned);
+          await assert.rejects(
+            startOwnedDarwinIsolationProbe({
+              ...control.input,
+              gatePath: pinned,
+              gateIdentity: identity,
+              signal: t.signal,
+              owner: {
+                reservation: control.reservation,
+                workspace: control.workspace,
+                async registerScope() {
+                  assert.fail("Replaced gate must never register a scope");
+                },
+                async assertCurrent() {
+                  assert.fail("Replaced gate must never seek authorization");
+                },
+              },
+            }),
+            /executable identity changed before launch/u,
+          );
+          await assert.rejects(stat(control.effect), { code: "ENOENT" });
+        },
+      );
+      await t.test(
+        "replaced profile bytes are refused before native scope allocation",
+        async () => {
+          const control = await fixture("profile-swap");
+
+          await writeFile(
+            control.input.profilePath,
+            "(version 1) (allow default)",
+            { mode: 0o600 },
+          );
+          await assert.rejects(
+            startOwnedDarwinIsolationProbe({
+              ...control.input,
+              signal: t.signal,
+              owner: {
+                reservation: control.reservation,
+                workspace: control.workspace,
+                async registerScope() {
+                  assert.fail("Replaced profile must never register");
+                },
+                async assertCurrent() {
+                  assert.fail("Replaced profile must never authorize");
+                },
+              },
+            }),
+            /profile digest changed before launch/u,
+          );
+          await assert.rejects(stat(control.effect), { code: "ENOENT" });
+        },
+      );
+
+      for (const outcome of ["verified", "ambiguous"] as const) {
+        await t.test(
+          `${outcome} native retirement preserves the durable workspace owner`,
+          async () => {
+            const control = await fixture(outcome);
+            const owner = control.reservation.owner;
+
+            assert.ok("commandId" in owner && owner.kind === "acp_session");
+            const hostSessionId = randomUUID();
+            const stateDir = await mkdtemp(join(root, "db."));
+            const state = openHostState({ stateDir });
+            let probe: DarwinIsolationProbe | undefined;
+
+            try {
+              const { workspace, physical } = control.reservation;
+
+              assert.ok(workspace && physical);
+              const reservation = {
+                ...control.reservation,
+                workspace: { ...workspace, generation: 1 },
+                physical: { ...physical, generation: 1 },
+              };
+              const stamp = new Date().toISOString();
+
+              state.setFence(owner.runId, owner.assignmentId, owner.epoch);
+              state.insertWorkspace({
+                id: workspace.handle,
+                runId: owner.runId,
+                projectSlug: "fixture",
+                kind: "directory",
+                path: control.workspace.path,
+                realPath: control.workspace.realPath,
+                runDir: control.workspace.realPath,
+                repoPath: null,
+                adoptedAt: stamp,
+                releasedAt: null,
+                contextMounts: null,
+              });
+              state.putReceipt(
+                {
+                  commandId: owner.commandId,
+                  runId: owner.runId,
+                  assignmentId: owner.assignmentId,
+                  epoch: owner.epoch,
+                  kind: "session.create",
+                  requestDigest: reservation.requestDigest,
+                  hostSessionId: null,
+                  hostKey: state.hostKey,
+                  eventId: null,
+                  phase: "accepted",
+                  httpStatus: 202,
+                  body: {},
+                  receivedAt: stamp,
+                  completedAt: null,
+                },
+                { kind: "producer", outputBindingCount: 0 },
+                reservation,
+              );
+              const durable = createDurableDarwinScopeOwner(state, {
+                reservation,
+                workspace: control.workspace,
+                hostSessionId,
+                async assertCurrent() {
+                  assert.equal(
+                    state.isolation.get(reservation.executionId)?.phase,
+                    "registered",
+                  );
+                  assert.equal(
+                    state.sessionProcessesForRun(owner.runId)[0]?.phase,
+                    "registered",
+                  );
+                  assert.equal(
+                    state.releaseWorkspace(workspace.handle, stamp),
+                    false,
+                  );
+                },
+              });
+
+              probe = await startOwnedDarwinIsolationProbe({
+                ...control.input,
+                args: [outcome === "verified" ? "hold" : "refuse"],
+                signal: t.signal,
+                owner: durable,
+              });
+              if (outcome === "verified") {
+                await probe.waitForOutput(/ready [0-9]+ [0-9]+\n/u);
+                probe.stop();
+                assert.equal(
+                  state.isolation.get(reservation.executionId)?.phase,
+                  "retiring",
+                );
+                await probe.waitForRetirement();
+                assert.equal(
+                  state.isolation.get(reservation.executionId)?.phase,
+                  "retired",
+                );
+                assert.equal(
+                  state.sessionProcessesForRun(owner.runId)[0]?.phase,
+                  "released",
+                );
+                assert.equal(
+                  state.releaseWorkspace(workspace.handle, stamp),
+                  true,
+                );
+              } else {
+                const output = await probe.waitForOutput(/refusal [0-9]+\n/u);
+                const pid = Number(/refusal ([0-9]+)/u.exec(output)?.[1]);
+
+                assert.ok(Number.isInteger(pid) && pid > 1);
+                probe.io.write("Q");
+                await assert.rejects(probe.waitForRetirement(), /125/u);
+                assert.equal(
+                  state.isolation.get(reservation.executionId)?.phase,
+                  "held",
+                );
+                assert.equal(
+                  state.sessionProcessesForRun(owner.runId)[0]?.phase,
+                  "registered",
+                );
+                assert.equal(
+                  state.releaseWorkspace(workspace.handle, stamp),
+                  false,
+                );
+                await assert.rejects(
+                  probe.dispose(),
+                  /No positive retirement proof/u,
+                );
+                assert.equal(
+                  await readFile(join(probe.channelRoot, "retired"), "utf8"),
+                  "C",
+                );
+                assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+                // Remove only the synthetic channel after checking its actual PID.
+                await rm(probe.channelRoot, { recursive: true, force: true });
+                probe = undefined;
+              }
+            } finally {
+              try {
+                await probe?.dispose();
+              } finally {
+                state.close();
+              }
+            }
+            const reopened = openHostState({ stateDir });
+
+            try {
+              const scope = reopened.isolation.get(
+                control.reservation.executionId,
+              );
+              const workspace = control.reservation.workspace;
+
+              assert.ok(workspace);
+              if (outcome === "ambiguous") {
+                assert.equal(scope?.hold_reason, "scope_unverified");
+                assert.equal(
+                  reopened.releaseWorkspace(
+                    workspace.handle,
+                    new Date().toISOString(),
+                  ),
+                  false,
+                );
+              } else {
+                assert.equal(scope?.retirement_kind, "scope_empty");
+                assert.ok(reopened.getWorkspace(workspace.handle)?.releasedAt);
+              }
+            } finally {
+              reopened.close();
+            }
+          },
+        );
+      }
+    } finally {
+      const owned = (await readdir(root)).filter((name) =>
+        /^(scope|owned)\./u.test(name),
+      );
+
+      if (owned.length)
+        throw new Error(
+          `Unconfirmed Darwin qualification scope retained at ${root}`,
+        );
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

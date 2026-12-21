@@ -40,6 +40,15 @@ static int hold_separate_group(void) {
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "hold") == 0)
         return hold_separate_group();
+    if ((argc == 2 || (argc == 3 && strcmp(argv[2], "legacy-env") == 0)) &&
+        strcmp(argv[1], "owned-effect") == 0) {
+        if (argc == 2 && (getenv("SSH_AUTH_SOCK") != NULL || getenv("PATH") != NULL))
+            return refuse("owned fixture inherited the launchd environment");
+        const int marker = open("owned-effect", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (marker < 0 || write(marker, "owned\n", 6) != 6 || close(marker) != 0)
+            return refuse("owned fixture effect");
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "refuse") == 0) {
         if (printf("refusal %d\n", getpid()) < 0 || fflush(stdout) != 0)
             return refuse("fixture refusal witness");
