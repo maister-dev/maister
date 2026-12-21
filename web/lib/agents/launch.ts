@@ -5,6 +5,10 @@ import {
   assertLaunchIsolationBeforePreparation,
   requireProtectedRunnerReadiness,
 } from "@/lib/execution-isolation/preflight";
+import {
+  captureStandaloneAgentIsolation,
+  preflightStandaloneAgentIsolation,
+} from "@/lib/execution-isolation/standalone-agent-admission";
 
 import type { ReserveMessage } from "@/lib/tokens/operator-admission";
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
@@ -38,6 +42,7 @@ export {
 const {
   agents,
   agentProjectLinks,
+  agentTriggerAttempts,
   domainEvents,
   hitlRequests,
   flows,
@@ -1495,12 +1500,69 @@ async function launchAgentRunWithAdmission(
       { details: { reason: "consensus_participant_changed" } },
     );
   const runnerIds = [resolution.runnerId];
+  // M37 (ADR-100): a delegated workspace override wins over the definition.
+  const workspace = input.workspace ?? ctx.effective.parsed.workspace;
+  const standaloneCron =
+    !input.externalAdmission && cronEvidence
+      ? (input.agentTriggerReservation ?? null)
+      : null;
+  const standaloneExternal =
+    input.trigger.source === "manual" && !input.agentTriggerReservation
+      ? (input.externalAdmission ?? null)
+      : null;
+  const standaloneOwner =
+    (standaloneExternal || standaloneCron) &&
+    !acceptedExecution &&
+    !input.taskId &&
+    !input.parentRunId &&
+    !input.rootRunId &&
+    !nativeInput &&
+    !input.consensusAdmission &&
+    !specialistAssignment &&
+    !retryIntent &&
+    !draftSource &&
+    !input.persistent &&
+    !input.workspaceMode &&
+    input.trigger.eventId == null &&
+    !input.trigger.issuer &&
+    ctx.effective.parsed.mode === "session" &&
+    workspace === "none"
+      ? {
+          projectId: input.projectId,
+          runner: resolution.runnerSnapshot,
+          authorityDigest: workspaceEvidenceDigest({
+            agent: buildAgentActivitySnapshot(input.agentId, ctx.effective),
+            projectId: input.projectId,
+            attachmentId: ctx.link.id,
+            invocation: standaloneCron
+              ? {
+                  attemptId: standaloneCron.attemptId,
+                  request: scheduledRequestSnapshot,
+                }
+              : { configuration: standaloneExternal?.configuration ?? null },
+            runner: resolution.runnerSnapshot,
+            workspace,
+          }),
+        }
+      : null;
+  const standaloneSettings = standaloneOwner
+    ? await preflightStandaloneAgentIsolation(hostDb, standaloneOwner)
+    : null;
+  const standaloneCronAdmission =
+    standaloneOwner && standaloneCron
+      ? {
+          agentId: input.agentId,
+          projectId: input.projectId,
+          reservation: standaloneCron,
+        }
+      : null;
 
-  await assertLaunchIsolationBeforePreparation(hostDb, {
-    projectId: input.projectId,
-    runnerIds,
-    capture: acceptedIsolation,
-  });
+  if (!standaloneOwner)
+    await assertLaunchIsolationBeforePreparation(hostDb, {
+      projectId: input.projectId,
+      runnerIds,
+      capture: acceptedIsolation,
+    });
   const consensusAdmission = input.consensusAdmission;
   const taskAdmission =
     acceptedExecution?.admission ??
@@ -1563,9 +1625,6 @@ async function launchAgentRunWithAdmission(
   }
   const runId =
     input.agentTriggerReservation?.runId ?? input.runId ?? randomUUID();
-  // M37 (ADR-100): an explicit delegation `workspace` overrides the agent-def
-  // axis; absent ⇒ the agent's declared default.
-  const workspace = input.workspace ?? ctx.effective.parsed.workspace;
 
   // M37 Phase 8 (ADR-099): a persistent child must carry an addressable_key —
   // it is the re-message handle. Uniqueness within the tree is enforced by the
@@ -1673,16 +1732,42 @@ async function launchAgentRunWithAdmission(
   // A delegated writer queues on the root owner. Charging it before the
   // parent can park would deadlock a one-slot supervisor.
   const inheritedPlacement = sharedRoot && !acceptedExecution;
-  const interactivePlacement =
-    placementPolicy && !inheritedPlacement
-      ? await prepareInteractiveProjectPlacement(
-          hostDb,
-          ctx.project,
-          runnerIds,
-          placementPolicy,
-          workspaceDemand,
-        )
-      : null;
+  let interactivePlacement: Awaited<
+    ReturnType<typeof prepareInteractiveProjectPlacement>
+  > | null = null;
+
+  if (placementPolicy && !inheritedPlacement) {
+    try {
+      interactivePlacement = await prepareInteractiveProjectPlacement(
+        hostDb,
+        ctx.project,
+        runnerIds,
+        placementPolicy,
+        workspaceDemand,
+      );
+    } catch (error) {
+      if (
+        standaloneCronAdmission &&
+        isMaisterError(error) &&
+        error.details?.reason === "launch_execution_host_capacity"
+      ) {
+        const [original] = await hostDb
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.id, standaloneCronAdmission.reservation.runId));
+
+        if (original) {
+          const { receipt } = await loadCronLaunchEvidence(
+            hostDb,
+            standaloneCronAdmission,
+          );
+
+          if (receipt) return receipt;
+        }
+      }
+      throw error;
+    }
+  }
   const selectedHostId =
     draftSource?.host.id ??
     sharedRoot?.executionHostId ??
@@ -2520,8 +2605,34 @@ async function launchAgentRunWithAdmission(
           if (current?.runId && !replacementEvent) return false;
         }
         if (acceptedExecution) await acceptedExecution.beginBinding(tx);
-        if (inheritedPlacement) {
+        if (
+          inheritedPlacement ||
+          (interactivePlacement && placementPolicy) ||
+          (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational")
+        ) {
+          // Placement writers take the scheduler lock before binding locks the project.
           await takeSchedulerLock(tx);
+        }
+        if (standaloneCronAdmission) {
+          await tx
+            .select({ id: agentTriggerAttempts.id })
+            .from(agentTriggerAttempts)
+            .where(
+              eq(
+                agentTriggerAttempts.id,
+                standaloneCronAdmission.reservation.attemptId,
+              ),
+            )
+            .for("no key update");
+          const current = await loadCronLaunchEvidence(
+            tx,
+            standaloneCronAdmission,
+          );
+
+          // The winner may already hold the last host slot for this reservation.
+          if (current.receipt) return false;
+        }
+        if (inheritedPlacement) {
           await assertChildPlacement(tx, placementHost, {
             ...workspaceDemand,
             projectId: input.projectId,
@@ -2537,7 +2648,6 @@ async function launchAgentRunWithAdmission(
         if (input.externalAdmission)
           await input.externalAdmission.bind(tx, runId, ctx, resolution);
         if (interactivePlacement && placementPolicy) {
-          await takeSchedulerLock(tx);
           await assertInteractiveProjectPlacement(
             tx,
             ctx.project,
@@ -2546,12 +2656,6 @@ async function launchAgentRunWithAdmission(
             placementPolicy,
             workspaceDemand,
           );
-        } else if (
-          hostPreparesWorkspace &&
-          ctx.effective.parsed.kind === "operational" &&
-          !inheritedPlacement
-        ) {
-          await takeSchedulerLock(tx);
         }
         if (input.userId && !specialistAssignment && !acceptedExecution) {
           await assertTaskLaunchUserAuthority(
@@ -2561,6 +2665,16 @@ async function launchAgentRunWithAdmission(
             ["launchRun"],
           );
         }
+        // The external bind or cron reservation already owns the admission.
+        // Capture before taking the schedule lock, in project settings order.
+        const standaloneCapture =
+          standaloneOwner && standaloneSettings
+            ? await captureStandaloneAgentIsolation(
+                tx,
+                standaloneOwner,
+                standaloneSettings,
+              )
+            : null;
         const work = input.delegatedWork
           ? (await retainDelegatedWorkInTransaction(tx, input.delegatedWork))
               .work
@@ -2721,7 +2835,7 @@ async function launchAgentRunWithAdmission(
           projectId: input.projectId,
         });
 
-        if (input.agentTriggerReservation)
+        if (input.agentTriggerReservation && !standaloneCronAdmission)
           await loadCronLaunchEvidence(tx, {
             agentId: input.agentId,
             projectId: input.projectId,
@@ -2767,6 +2881,12 @@ async function launchAgentRunWithAdmission(
           .insert(runs)
           .values({
             ...runRow,
+            ...(standaloneCapture
+              ? {
+                  isolationCaptureVersion: 1,
+                  isolationDecisions: standaloneCapture,
+                }
+              : {}),
             projectAgentProfile:
               projectAgentProfile && addressedInputs
                 ? {
@@ -3179,6 +3299,14 @@ async function launchAgentRunWithAdmission(
   }
 
   if (!inserted) {
+    if (standaloneCronAdmission) {
+      const { receipt } = await loadCronLaunchEvidence(
+        _db,
+        standaloneCronAdmission,
+      );
+
+      if (receipt) return receipt;
+    }
     if (eventClaim) {
       const winner = await (_db as ExecutionDb).transaction((tx) =>
         lockAgentEventClaim(tx, input),
