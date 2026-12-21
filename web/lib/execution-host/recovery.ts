@@ -1,4 +1,3 @@
-import { recoverProjectOperations } from "./project-operation-recovery";
 import type { Db } from "./db";
 import type { ExecutionCommand, ExecutionHost } from "@/lib/db/schema";
 import type { CommandReceipt, ExecutionHostTransport } from "./contracts";
@@ -9,6 +8,9 @@ import type { CommandRetirementSummary } from "./retirement";
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
+import { MULTI_WINDOW_ATTEMPT_DEADLINE_MS } from "../../../runtime/execution-host-object-transfer";
+
+import { recoverProjectOperations } from "./project-operation-recovery";
 import { setAssignmentWorkspace } from "./assignments";
 import {
   loadOpenCommands,
@@ -22,24 +24,37 @@ import {
   type OpenCommandsCursor,
   type TransitionResult,
 } from "./commands";
-import { applyCreateAck, IsolationCreateAckError, settleOwnedCreateReceipt } from "./create-ack";
+import {
+  applyCreateAck,
+  IsolationCreateAckError,
+  settleOwnedCreateReceipt,
+} from "./create-ack";
 import { deliverCommand, startAsyncPrompt } from "./deliverer";
 import {
   COMMAND_REQUEST_SCHEMA,
   promptEnvelopeFromCommand,
 } from "./command-request";
 import { classifyPromptTransportFailure } from "./prompt-transport";
-import { holdOutboundCommandForReceipt, wasProvenUnsent } from "./outbound-command-continuity";
+import {
+  holdOutboundCommandForReceipt,
+  wasProvenUnsent,
+} from "./outbound-command-continuity";
 import { lostStreamHostIds } from "./events/stream-health";
 import { reconcilePromptCommand } from "./prompt-reconciliation";
 import { getHostById, STALE_ASSIGNMENT_RUN_STATUSES } from "./hosts";
 import { buildEnvelope } from "./ledger";
-import { defaultTransport, transportForExecutionHost } from "./default-transport";
+import {
+  defaultTransport,
+  transportForExecutionHost,
+} from "./default-transport";
 import { commandReceiptFamily } from "./command-authority";
 import { assertCommandReceipt } from "./command-receipt";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 import { recoverRetainedCaptures } from "./workspace-capture-recovery";
-import { recoverWorkspaceInputCaptures, recoverWorkspacePreflight } from "./workspace-input-recovery";
+import {
+  recoverWorkspaceInputCaptures,
+  recoverWorkspacePreflight,
+} from "./workspace-input-recovery";
 import { reportLegacyActiveRuns } from "./legacy";
 import {
   reportUnreconciledCommands,
@@ -48,11 +63,17 @@ import {
 import { reconcileStoredPromptEvidence } from "./prompt-evidence";
 import { foldProtectedCreateReceipt } from "./protected-create-receipt";
 import {
+  claimTerminalIsolationRetirements,
+  type TerminalIsolationClaim,
+} from "./isolation-retirement-claims";
+import {
   holdClaimedIsolationRetirement,
   readIsolationReceiptStore,
 } from "./isolation-retirement";
-import { MULTI_WINDOW_ATTEMPT_DEADLINE_MS } from "../../../runtime/execution-host-object-transfer";
-import { DELIVERING_IN_FLIGHT_GRACE_MS, EXECUTION_HOST_PERMANENTLY_LOST, TERMINAL_COMMAND_STATES } from "./types";
+import {
+  DELIVERING_IN_FLIGHT_GRACE_MS,
+  EXECUTION_HOST_PERMANENTLY_LOST,
+} from "./types";
 import {
   reduceRuntimeObjectEvidence,
   RuntimeObjectEvidenceError,
@@ -71,7 +92,12 @@ import {
 } from "./steer-settlement";
 
 import { parseRuntimeObjectWireMetadata } from "@/lib/supervisor-client";
-import { executionAssignments, executionCommands, executionHosts, executionIsolationBindings, runs, runSessionIncarnations } from "@/lib/db/schema";
+import {
+  executionAssignments,
+  executionCommands,
+  executionHosts,
+  runs,
+} from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
@@ -81,96 +107,24 @@ const defaultLog = pino({
   level: process.env.LOG_LEVEL ?? "info",
 }).child({ component: "recovery" });
 
-const ISOLATION_RETIREMENT_PAGE_SIZE = 32;
 const ISOLATION_RETIREMENT_READ_CONCURRENCY = 8;
 const ISOLATION_RETIREMENT_READ_TIMEOUT_MS = 10_000;
-const ISOLATION_RETIREMENT_LEASE_MS = 60_000;
 
-type TerminalIsolationClaim = Readonly<{
-  bindingId: string;
-  hostKey: string;
-  hostStoreId: string;
-  command: ExecutionCommand;
-  claimToken: string;
-}>;
-
-async function claimTerminalIsolationRetirements(
-  db: Db,
-  now: Date,
-): Promise<readonly TerminalIsolationClaim[]> {
-  const at = sql`${now.toISOString()}::timestamptz`;
-
-  return db.transaction(async (tx) => {
-    // The lease transaction locks only the binding. Receipt folding takes
-    // Run, command and then binding locks separately, after the lookup.
-    const due = await tx
-      .select({
-        bindingId: executionIsolationBindings.id,
-        hostKey: executionIsolationBindings.hostKey,
-        hostStoreId: executionIsolationBindings.hostStoreId,
-        command: executionCommands,
-      })
-      .from(executionIsolationBindings)
-      .innerJoin(executionCommands, eq(executionCommands.id, executionIsolationBindings.commandId))
-      .innerJoin(executionHosts, eq(executionHosts.id, executionIsolationBindings.executionHostId))
-      .innerJoin(runs, eq(runs.id, executionIsolationBindings.runId))
-      .innerJoin(executionAssignments, eq(executionAssignments.id, executionIsolationBindings.assignmentId))
-      .leftJoin(runSessionIncarnations, eq(runSessionIncarnations.id, executionIsolationBindings.incarnationId))
-      .where(and(
-        eq(executionIsolationBindings.ownerKind, "acp_session"),
-        eq(executionCommands.kind, "session.create"),
-        inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
-        sql`${executionIsolationBindings.state} <> 'retired'
-          AND (${executionIsolationBindings.claimToken} IS NULL
-            OR ${executionIsolationBindings.claimExpiresAt} <= clock_timestamp())
-          AND ${executionHosts.readinessReason} IS DISTINCT FROM ${EXECUTION_HOST_PERMANENTLY_LOST}
-          AND (
-            ${executionIsolationBindings.nextRetryAt} <= ${at}
-            OR (
-              ${executionIsolationBindings.nextRetryAt} IS NULL
-              AND ${executionIsolationBindings.state} <> 'held'
-              AND (
-                ${executionIsolationBindings.state} = 'retiring'
-                OR ${executionIsolationBindings.stopRequestedAt} IS NOT NULL
-                OR ${executionIsolationBindings.retryDeadlineAt} <= ${at}
-                OR ${executionAssignments.addressedStopRequestedAt} IS NOT NULL
-                OR ${executionAssignments.state} <> 'active'
-                OR ${executionCommands.state} IN ('failed', 'fenced')
-                OR ${runs.status} IN ('Done', 'Failed', 'Abandoned')
-                OR ${runSessionIncarnations.state} IN ('checkpointed', 'exited', 'crashed', 'lost', 'deleted')
-                OR ${executionHosts.lastBootId} <> ${executionIsolationBindings.hostBootId}
-              )
-            )
-          )`,
-      ))
-      .orderBy(
-        sql`coalesce(${executionIsolationBindings.nextRetryAt}, ${executionCommands.completedAt})`,
-        executionIsolationBindings.id,
-      )
-      .limit(ISOLATION_RETIREMENT_PAGE_SIZE)
-      .for("update", { of: executionIsolationBindings, skipLocked: true });
-    if (due.length === 0) return [];
-
-    const claimed = await tx
-      .update(executionIsolationBindings)
-      .set({
-        claimToken: sql`gen_random_uuid()`,
-        claimExpiresAt: sql`clock_timestamp() + ${ISOLATION_RETIREMENT_LEASE_MS} * interval '1 millisecond'`,
-      })
-      .where(inArray(executionIsolationBindings.id, due.map(({ bindingId }) => bindingId)))
-      .returning({
-        bindingId: executionIsolationBindings.id,
-        claimToken: executionIsolationBindings.claimToken,
-      });
-    const tokens = new Map(claimed.map(({ bindingId, claimToken }) => [bindingId, claimToken]));
-
-    return due.map((row) => {
-      const claimToken = tokens.get(row.bindingId);
-      if (!claimToken) throw new Error("The terminal isolation binding has no recovery claim");
-
-      return { ...row, claimToken };
-    });
-  });
+async function settleTerminalIsolationClaims(
+  claims: readonly TerminalIsolationClaim[],
+  settle: (claim: TerminalIsolationClaim) => Promise<void>,
+): Promise<void> {
+  for (
+    let start = 0;
+    start < claims.length;
+    start += ISOLATION_RETIREMENT_READ_CONCURRENCY
+  ) {
+    await Promise.all(
+      claims
+        .slice(start, start + ISOLATION_RETIREMENT_READ_CONCURRENCY)
+        .map(settle),
+    );
+  }
 }
 
 async function readTerminalIsolationReceipt(
@@ -1294,31 +1248,57 @@ export async function recoverExecutionCommands(
     summary[await foldReceipt(db, open, receipt, at, logger)] += 1;
   };
 
+  const reportTerminalIsolationFailure = (
+    commandId: string,
+    error: unknown,
+    phase: "retirement_recovery" | "claim_release",
+  ): string => {
+    const reason =
+      pgErrorOf(error)?.code === "55P03"
+        ? "lock_timeout"
+        : error instanceof MaisterError
+          ? error.code
+          : "unexpected_error";
+
+    summary.errors.push(`session isolation retirement ${commandId}: ${reason}`);
+    logger.warn(
+      { commandId, phase, reason },
+      "session-isolation-retirement-recovery-failed",
+    );
+
+    return reason;
+  };
+
+  const holdTerminalIsolation = async (
+    { bindingId, claimToken, command }: TerminalIsolationClaim,
+    holdReason: "receipt_unavailable" | "owner_conflict",
+  ): Promise<void> => {
+    try {
+      await holdClaimedIsolationRetirement(db, {
+        bindingId,
+        claimToken,
+        holdReason,
+        now: now(),
+      });
+    } catch (error) {
+      reportTerminalIsolationFailure(command.id, error, "claim_release");
+    }
+  };
+
   const recoverTerminalIsolation = async (
     claim: TerminalIsolationClaim,
   ): Promise<void> => {
-    const { command, claimToken, bindingId } = claim;
-    let holdReason: "receipt_unavailable" | "owner_conflict" | null = "receipt_unavailable";
-    const reportFailure = (
-      error: unknown,
-      phase: "retirement_recovery" | "claim_release",
-    ): string => {
-      const reason = pgErrorOf(error)?.code === "55P03"
-        ? "lock_timeout"
-        : error instanceof MaisterError ? error.code : "unexpected_error";
-      summary.errors.push(`session isolation retirement ${command.id}: ${reason}`);
-      logger.warn(
-        { commandId: command.id, phase, reason },
-        "session-isolation-retirement-recovery-failed",
-      );
-      return reason;
-    };
+    const { command, claimToken } = claim;
+    let holdReason: "receipt_unavailable" | "owner_conflict" | null =
+      "receipt_unavailable";
 
     try {
-      const host = await hostFor(command.executionHostId);
+      const host = await getHostById(db, command.executionHostId);
+
       if (
         !host ||
         host.retiredAt ||
+        host.readinessReason === EXECUTION_HOST_PERMANENTLY_LOST ||
         host.hostKey !== claim.hostKey ||
         (await readIsolationReceiptStore(db, host)) !== claim.hostStoreId
       )
@@ -1327,35 +1307,44 @@ export async function recoverExecutionCommands(
         transportForExecutionHost(host, defaultHostTransport),
         command.id,
       );
-      const result = await foldProtectedCreateReceipt(db, command, host, receipt, {
-        now: now(), logger, claimToken,
-      });
-      holdReason = result === "retired" || result === "held" ? null : "owner_conflict";
+      const result = await foldProtectedCreateReceipt(
+        db,
+        command,
+        host,
+        receipt,
+        {
+          now: now(),
+          logger,
+          claimToken,
+        },
+      );
+
+      holdReason =
+        result === "retired" || result === "held" ? null : "owner_conflict";
       if (result === "retired") summary.folded += 1;
     } catch (error) {
-      if (reportFailure(error, "retirement_recovery") === "lock_timeout")
+      if (
+        reportTerminalIsolationFailure(
+          command.id,
+          error,
+          "retirement_recovery",
+        ) === "lock_timeout"
+      )
         holdReason = "owner_conflict";
     } finally {
-      if (holdReason) {
-        try {
-          await holdClaimedIsolationRetirement(db, {
-            bindingId, claimToken, holdReason, now: now(),
-          });
-        } catch (error) {
-          reportFailure(error, "claim_release");
-        }
-      }
+      if (holdReason) await holdTerminalIsolation(claim, holdReason);
     }
   };
 
-  const terminalCreates = await claimTerminalIsolationRetirements(db, now());
-  for (let start = 0; start < terminalCreates.length; start += ISOLATION_RETIREMENT_READ_CONCURRENCY) {
-    await Promise.all(
-      terminalCreates
-        .slice(start, start + ISOLATION_RETIREMENT_READ_CONCURRENCY)
-        .map(recoverTerminalIsolation),
-    );
-  }
+  const { receiptClaims, unavailableClaims } =
+    await claimTerminalIsolationRetirements(db, now());
+
+  await Promise.all([
+    settleTerminalIsolationClaims(receiptClaims, recoverTerminalIsolation),
+    settleTerminalIsolationClaims(unavailableClaims, (claim) =>
+      holdTerminalIsolation(claim, "receipt_unavailable"),
+    ),
+  ]);
 
   let cursor: OpenCommandsCursor | undefined;
 

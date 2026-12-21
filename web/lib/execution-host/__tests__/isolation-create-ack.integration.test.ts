@@ -4,14 +4,14 @@ import type {
   CommandRetirementAck,
   ExecutionHostTransport,
 } from "@/lib/execution-host/contracts";
+import type { CommandReceiptV2 } from "../../../../runtime/command-evidence";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { commandRequestDigest } from "../../../../supervisor/src/command-receipts";
-import type { CommandReceiptV2 } from "../../../../runtime/command-evidence";
 import {
   isolationCapabilityDigest,
   type IsolationApplied,
@@ -31,6 +31,7 @@ import {
   executionEvents,
   executionHosts,
   executionIsolationBindings,
+  operationalCleanupProgress,
   platformRuntimeSettings,
   projects,
   runs,
@@ -42,6 +43,7 @@ import {
 } from "@/lib/db/schema";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import { markFailed } from "@/lib/execution-host/commands";
 import { applyCreateAck } from "@/lib/execution-host/create-ack";
 import { normalizeCommandReceiptV2 } from "@/lib/execution-host/command-receipt";
 import {
@@ -56,6 +58,7 @@ import { projectExecutionEvents } from "@/lib/execution-host/events/projector";
 import { canonicalTranscriptProjector } from "@/lib/execution-host/events/transcript-projector";
 import { redactPayload } from "@/lib/execution-host/redact";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
+import { claimTerminalIsolationRetirements } from "@/lib/execution-host/isolation-retirement-claims";
 import { foldSessionIsolationRetirement } from "@/lib/execution-host/isolation-retirement";
 import { retireEligibleCommands } from "@/lib/execution-host/retirement";
 import {
@@ -145,6 +148,577 @@ it("IT-EDGE-ISO-15 refuses an unexpected native proof before binding a legacy cr
   expect(await incarnation(sessionId)).toBeUndefined();
 });
 
+async function seedProtectedCreate(
+  originalStoreId = storeId,
+  createdAt = new Date(),
+) {
+  const runId = randomUUID();
+  const userId = randomUUID();
+  const commandId = asCommandId(randomUUID());
+  const workspaceId = randomUUID();
+  const handle = asExecutionWorkspaceId(
+    `ws_${workspaceId.replaceAll("-", "")}`,
+  );
+  const project = await seedProjectRow(database.db);
+  const [host] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, hostId));
+  const bootId = host.lastBootId!;
+  const expiresAt = new Date(createdAt.getTime() + 60_000);
+  const authorityDigest = "a".repeat(64);
+  const capability: IsolationCapability = {
+    version: 1,
+    hostKey: host.hostKey,
+    storeId: originalStoreId,
+    bootId,
+    build: "fixture",
+    os: "darwin",
+    osVersion: "26.6.2",
+    arch: "arm64",
+    driver: "darwin_seatbelt",
+    driverVersion: "1",
+    profiles: [
+      {
+        workloadClass: "acp_session",
+        workspace: "none",
+        network: "none",
+        hardLimits: [],
+      },
+    ],
+  };
+  const capabilityDigest = isolationCapabilityDigest(capability);
+  const policy: EffectiveIsolationPolicy = {
+    version: 1,
+    workspace: "none",
+    network: "none",
+    destinationIds: [],
+    serviceIds: [],
+    toolIds: [],
+    mcpIds: [],
+    readOnlyRootIds: [],
+    writableRootIds: [],
+    limits: {
+      timeoutMs: 60_000,
+      memoryBytes: 1_073_741_824,
+      cpuMillicores: 1000,
+      processes: 16,
+    },
+    hardLimits: [],
+  };
+  const policyDigest = isolationPolicyDigest(policy);
+
+  await db
+    .insert(platformRuntimeSettings)
+    .values({ id: "singleton" })
+    .onConflictDoNothing();
+  await db
+    .update(platformRuntimeSettings)
+    .set({ isolationAdmissionState: "active" });
+  await db
+    .update(projects)
+    .set({ isolationRevision: 1n, isolationPolicy: { required: true } })
+    .where(eq(projects.id, project.id));
+  await db
+    .update(executionHosts)
+    .set({
+      capabilities: {
+        isolation: capability,
+        capabilityEvidence: {
+          evidenceVersion: 1,
+          sourceMode: "direct",
+          storeId: originalStoreId,
+          bootId,
+          observedAt: createdAt.toISOString(),
+        },
+      },
+    })
+    .where(eq(executionHosts.id, host.id));
+  await db
+    .insert(users)
+    .values({ id: userId, email: `${userId}@fixture.test` });
+  await db.insert(runs).values({
+    id: runId,
+    projectId: project.id,
+    runKind: "scratch",
+    status: "Pending",
+    flowVersion: "scratch",
+    flowRevision: "manual",
+    createdByUserId: userId,
+    isolationCaptureVersion: 1,
+    isolationDecisions: {
+      slots: [
+        {
+          version: 1,
+          slot: "default",
+          runnerId: null,
+          required: true,
+          policy,
+          policyDigest,
+          sourceRevisions: {
+            platform: 0,
+            project: { id: project.id, revision: 1 },
+            runner: null,
+            authorityDigest,
+          },
+        },
+      ],
+      workspace: null,
+    },
+  });
+  await db.insert(scratchRuns).values({
+    runId,
+    projectId: project.id,
+    createdByUserId: userId,
+    initialPrompt: "fixture",
+    baseBranch: "main",
+    baseCommit: "abc1234",
+  });
+  const assignment = await db.transaction((tx) =>
+    mintAssignment(tx as unknown as Db, {
+      runId,
+      hostId: host.id,
+      reason: "launch",
+    }),
+  );
+  const assignmentId = asAssignmentId(assignment.id);
+
+  await db
+    .update(executionAssignments)
+    .set({ executionWorkspaceId: handle })
+    .where(eq(executionAssignments.id, assignmentId));
+  await db.insert(workspaces).values({
+    id: workspaceId,
+    runId,
+    projectId: project.id,
+    branch: "fixture",
+    ownershipKind: "host_owned",
+    executionHostId: host.id,
+    executionWorkspaceId: handle,
+    preparationAssignmentId: assignmentId,
+    workspaceGeneration: 1,
+    workspaceInputDigest: authorityDigest,
+  });
+  await db.insert(executionCommands).values({
+    id: randomUUID(),
+    runId,
+    executionAssignmentId: assignmentId,
+    executionHostId: host.id,
+    assignmentEpoch: assignment.epoch,
+    kind: "workspace.materialize",
+    targetSessionId: handle,
+    state: "succeeded",
+    maxAttempts: 3,
+    completedAt: createdAt,
+    payload: { generation: 1, manifestDigest: authorityDigest, objects: [] },
+    result: {
+      generation: 1,
+      inputGeneration: 1,
+      manifestDigest: authorityDigest,
+    },
+  });
+  await db
+    .update(workspaces)
+    .set({ workspaceMaterializationGeneration: 1 })
+    .where(eq(workspaces.id, workspaceId));
+  await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
+  const isolationIntent = {
+    version: 1,
+    policyDigest,
+    authorityDigest,
+    policy,
+    expiresAt: expiresAt.toISOString(),
+    owner: {
+      kind: "acp_session",
+      commandId,
+      runId,
+      assignmentId,
+      assignmentEpoch: assignment.epoch,
+      slot: "default",
+    },
+    target: {
+      hostKey: host.hostKey,
+      storeId: originalStoreId,
+      bootId,
+      capabilityDigest,
+      workspace: { id: handle, generation: 1 },
+    },
+  } as const satisfies IsolationIntent;
+  const envelope = {
+    command: {
+      id: commandId,
+      kind: "session.create",
+      issuedAt: createdAt.toISOString(),
+    },
+    fence: {
+      hostKey: host.hostKey,
+      runId,
+      assignmentId,
+      assignmentEpoch: assignment.epoch,
+    },
+    payload: {
+      stepId: "scratch",
+      sessionName: "default",
+      executionWorkspaceId: handle,
+      executor: { agent: "codex", model: "fixture" },
+      isolationIntent,
+    },
+  } as const;
+  const createIntent = storeCreateIntent({
+    envelope,
+    generation: 0,
+    supersedesCommandId: null,
+    sessionFallback: false,
+    owner: {
+      variant: "scratch",
+      scratchRunId: runId,
+      turnId: assignmentId,
+      promptOrdinal: 0,
+    },
+    continuation: {
+      version: 1,
+      kind: "initial",
+      sourceMessageId: null,
+      payload: null,
+    },
+  });
+  const { command, bindingId } = await db.transaction(async (tx) => {
+    const [command] = await tx
+      .insert(executionCommands)
+      .values({
+        id: commandId,
+        runId,
+        executionAssignmentId: assignmentId,
+        executionHostId: host.id,
+        assignmentEpoch: assignment.epoch,
+        kind: "session.create",
+        attempts: 1,
+        maxAttempts: 3,
+        createdAt,
+        payload: redactPayload("session.create", envelope.payload),
+        createIntent,
+      })
+      .returning();
+
+    const bindingId = await persistSessionIsolation(
+      tx as unknown as Db,
+      command,
+    );
+
+    if (!bindingId) throw new Error("Expected a protected create reservation");
+
+    return { command, bindingId };
+  });
+
+  return {
+    runId,
+    commandId,
+    host,
+    bootId,
+    createdAt,
+    expiresAt,
+    authorityDigest,
+    assignment,
+    assignmentId,
+    isolationIntent,
+    envelope,
+    command,
+    bindingId,
+    policyDigest,
+    createIntent,
+  };
+}
+
+it("IT-EDGE-ISO-15 leaves host and cursor tables untouched when no isolation binding is unresolved", async () => {
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`CREATE ROLE test_legacy_isolation_sampler NOLOGIN`);
+    await tx.execute(
+      sql`GRANT SELECT ON execution_isolation_bindings TO test_legacy_isolation_sampler`,
+    );
+    await tx.execute(sql`SET LOCAL ROLE test_legacy_isolation_sampler`);
+
+    await expect(
+      claimTerminalIsolationRetirements(tx, new Date()),
+    ).resolves.toEqual({
+      receiptClaims: [],
+      unavailableClaims: [],
+    });
+  });
+});
+
+it("IT-EDGE-ISO-15 recovers ordinary commands while the first discovery cursor insert is locked", async () => {
+  const at = new Date();
+  const runId = randomUUID();
+  const ordinaryCommandId = randomUUID();
+
+  await db.insert(runs).values({
+    id: runId,
+    runKind: "flow",
+    flowVersion: "fixture",
+    flowRevision: "fixture",
+    status: "Running",
+  });
+  const assignment = await db.transaction((tx) =>
+    mintAssignment(tx, { runId, hostId, reason: "launch" }),
+  );
+
+  await db.insert(executionCommands).values({
+    id: ordinaryCommandId,
+    runId,
+    executionAssignmentId: assignment.id,
+    executionHostId: hostId,
+    assignmentEpoch: assignment.epoch,
+    kind: "session.cancel",
+    targetSessionId: randomUUID(),
+    state: "delivering",
+    attempts: 1,
+    maxAttempts: 3,
+    createdAt: at,
+    deliveringSince: at,
+    payload: {},
+  });
+  const isolated = await seedProtectedCreate(storeId, at);
+
+  await markFailed(
+    db,
+    isolated.commandId,
+    1,
+    { code: "fixture_failure" },
+    { now: at },
+  );
+  const fake = createFakeExecutionHost({ hostKey: isolated.host.hostKey });
+  const read = vi.fn(async (_commandId: string) => null);
+  const sweep = (now: Date) =>
+    recoverExecutionCommands({
+      db,
+      now: () => now,
+      graceMs: 0,
+      transport: { ...fake.transport, getCommandReceipt: read },
+    });
+  const locked = Promise.withResolvers<void>();
+  const unlock = Promise.withResolvers<void>();
+  const locker = db.transaction(async (tx) => {
+    await tx
+      .insert(operationalCleanupProgress)
+      .values({ id: "execution-isolation-retirement:discovery" });
+    locked.resolve();
+    await unlock.promise;
+  });
+
+  try {
+    await Promise.race([locked.promise, locker]);
+    await expect(sweep(at)).resolves.toMatchObject({ orphaned: 1, errors: [] });
+    expect(read.mock.calls).toEqual([[ordinaryCommandId]]);
+    const [ordinary] = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.id, ordinaryCommandId));
+
+    expect(ordinary).toMatchObject({
+      state: "failed",
+      lastError: { reason: "ORPHANED" },
+    });
+  } finally {
+    unlock.resolve();
+    await locker;
+  }
+
+  read.mockClear();
+  await sweep(new Date(isolated.expiresAt.getTime() + 1));
+  expect(read.mock.calls).toEqual([[isolated.commandId]]);
+  const [binding] = await db
+    .select()
+    .from(executionIsolationBindings)
+    .where(eq(executionIsolationBindings.id, isolated.bindingId));
+
+  expect(binding).toMatchObject({
+    state: "held",
+    nextRetryAt: null,
+    claimToken: null,
+    physicalRetiredAt: null,
+  });
+});
+
+it("IT-EDGE-ISO-15 recovers a reachable original store despite an earlier unavailable backlog", async () => {
+  const at = new Date();
+  const unavailableStore = randomUUID();
+  const prior = new Date(at.getTime() - 10_000);
+  const backlog: string[] = [];
+
+  for (let index = 0; index < 33; index++) {
+    const old = await seedProtectedCreate(unavailableStore, prior);
+
+    await markFailed(
+      db,
+      old.commandId,
+      1,
+      { code: "fixture_failure" },
+      { now: prior },
+    );
+    await db
+      .update(executionIsolationBindings)
+      .set({ nextRetryAt: prior })
+      .where(eq(executionIsolationBindings.id, old.bindingId));
+    backlog.push(old.bindingId);
+  }
+  const reachable = await seedProtectedCreate(storeId, at);
+
+  await markFailed(
+    db,
+    reachable.commandId,
+    1,
+    { code: "fixture_failure" },
+    { now: at },
+  );
+  const readBinding = async (id: string) =>
+    (
+      await db
+        .select()
+        .from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.id, id))
+    )[0];
+
+  expect(await readBinding(reachable.bindingId)).toMatchObject({
+    nextRetryAt: null,
+  });
+
+  const fake = createFakeExecutionHost({ hostKey: reachable.host.hostKey });
+  const read = vi.fn(async (_commandId: string) => null);
+  const sweep = (now: Date) =>
+    recoverExecutionCommands({
+      db,
+      now: () => now,
+      graceMs: 0,
+      transport: { ...fake.transport, getCommandReceipt: read },
+    });
+
+  await sweep(at);
+
+  expect(read.mock.calls).toEqual([[reachable.commandId]]);
+  expect(await readBinding(reachable.bindingId)).toMatchObject({
+    state: "held",
+    holdReason: "receipt_unavailable",
+    claimToken: null,
+    physicalRetiredAt: null,
+    retryDeadlineAt: reachable.expiresAt,
+  });
+  read.mockClear();
+  await sweep(new Date(reachable.expiresAt.getTime() + 1));
+  expect(read.mock.calls).toEqual([[reachable.commandId]]);
+  expect(await readBinding(reachable.bindingId)).toMatchObject({
+    state: "held",
+    nextRetryAt: null,
+    physicalRetiredAt: null,
+  });
+  const held = await Promise.all(backlog.map(readBinding));
+
+  for (const binding of held) {
+    expect(binding).toMatchObject({
+      state: "held",
+      holdReason: "receipt_unavailable",
+      claimToken: null,
+      nextRetryAt: null,
+      physicalRetiredAt: null,
+    });
+  }
+});
+
+it("IT-EDGE-ISO-15 refreshes the original store between receipt waves", async () => {
+  const at = new Date();
+  const pending: Awaited<ReturnType<typeof seedProtectedCreate>>[] = [];
+
+  for (let index = 0; index < 9; index++) {
+    const create = await seedProtectedCreate(storeId, at);
+
+    await markFailed(
+      db,
+      create.commandId,
+      1,
+      { code: "fixture_failure" },
+      { now: at },
+    );
+    pending.push(create);
+  }
+  const [host] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, hostId));
+  const fake = createFakeExecutionHost({ hostKey: host.hostKey });
+  const replacementBoot = randomUUID();
+  const replacementStore = randomUUID();
+  const read = vi.fn(async (_commandId: string) => {
+    if (read.mock.calls.length === 8) {
+      await db
+        .update(executionHosts)
+        .set({
+          lastBootId: replacementBoot,
+          capabilities: {
+            capabilityEvidence: {
+              evidenceVersion: 1,
+              sourceMode: "direct",
+              storeId: replacementStore,
+              bootId: replacementBoot,
+              observedAt: at.toISOString(),
+            },
+          },
+        })
+        .where(eq(executionHosts.id, hostId));
+    }
+
+    return null;
+  });
+
+  try {
+    await recoverExecutionCommands({
+      db,
+      now: () => at,
+      graceMs: 0,
+      transport: { ...fake.transport, getCommandReceipt: read },
+    });
+    expect(read).toHaveBeenCalledTimes(8);
+    const claimedCommands = new Set(
+      pending.map(({ commandId }) => String(commandId)),
+    );
+
+    for (const [commandId] of read.mock.calls) {
+      expect(claimedCommands.has(commandId)).toBe(true);
+    }
+    const [hostAfter] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, hostId));
+
+    expect(hostAfter.lastBootId).toBe(replacementBoot);
+    const bindings = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(
+        inArray(
+          executionIsolationBindings.id,
+          pending.map(({ bindingId }) => bindingId),
+        ),
+      );
+
+    expect(bindings).toHaveLength(pending.length);
+    for (const binding of bindings) {
+      expect(binding).toMatchObject({
+        hostStoreId: storeId,
+        state: "held",
+        claimToken: null,
+        physicalRetiredAt: null,
+      });
+    }
+  } finally {
+    await db
+      .update(executionHosts)
+      .set({
+        lastBootId: host.lastBootId,
+        capabilities: host.capabilities,
+      })
+      .where(eq(executionHosts.id, hostId));
+  }
+});
+
 it.each([
   "event",
   "direct ACK",
@@ -162,265 +736,23 @@ it.each([
 ])(
   "IT-EDGE-ISO-15 only grants a current protected incarnation through %s",
   async (first) => {
-    const runId = randomUUID();
-    const userId = randomUUID();
-    const commandId = asCommandId(randomUUID());
-    const workspaceId = randomUUID();
-    const handle = asExecutionWorkspaceId(
-      `ws_${workspaceId.replaceAll("-", "")}`,
-    );
-    const project = await seedProjectRow(database.db);
-    const [host] = await db
-      .select()
-      .from(executionHosts)
-      .where(eq(executionHosts.id, hostId));
-    const bootId = host.lastBootId!;
-    const createdAt = new Date();
-    const expiresAt = new Date(createdAt.getTime() + 60_000);
-    const authorityDigest = "a".repeat(64);
-    const capability: IsolationCapability = {
-      version: 1,
-      hostKey: host.hostKey,
-      storeId,
+    const {
+      runId,
+      commandId,
+      host,
       bootId,
-      build: "fixture",
-      os: "darwin",
-      osVersion: "26.6.2",
-      arch: "arm64",
-      driver: "darwin_seatbelt",
-      driverVersion: "1",
-      profiles: [
-        {
-          workloadClass: "acp_session",
-          workspace: "none",
-          network: "none",
-          hardLimits: [],
-        },
-      ],
-    };
-    const capabilityDigest = isolationCapabilityDigest(capability);
-    const policy: EffectiveIsolationPolicy = {
-      version: 1,
-      workspace: "none",
-      network: "none",
-      destinationIds: [],
-      serviceIds: [],
-      toolIds: [],
-      mcpIds: [],
-      readOnlyRootIds: [],
-      writableRootIds: [],
-      limits: {
-        timeoutMs: 60_000,
-        memoryBytes: 1_073_741_824,
-        cpuMillicores: 1000,
-        processes: 16,
-      },
-      hardLimits: [],
-    };
-    const policyDigest = isolationPolicyDigest(policy);
-
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton" })
-      .onConflictDoNothing();
-    await db
-      .update(platformRuntimeSettings)
-      .set({ isolationAdmissionState: "active" });
-    await db
-      .update(projects)
-      .set({ isolationRevision: 1n, isolationPolicy: { required: true } })
-      .where(eq(projects.id, project.id));
-    await db
-      .update(executionHosts)
-      .set({
-        capabilities: {
-          isolation: capability,
-          capabilityEvidence: {
-            evidenceVersion: 1,
-            sourceMode: "direct",
-            storeId,
-            bootId,
-            observedAt: createdAt.toISOString(),
-          },
-        },
-      })
-      .where(eq(executionHosts.id, host.id));
-    await db
-      .insert(users)
-      .values({ id: userId, email: `${userId}@fixture.test` });
-    await db.insert(runs).values({
-      id: runId,
-      projectId: project.id,
-      runKind: "scratch",
-      status: "Pending",
-      flowVersion: "scratch",
-      flowRevision: "manual",
-      createdByUserId: userId,
-      isolationCaptureVersion: 1,
-      isolationDecisions: {
-        slots: [
-          {
-            version: 1,
-            slot: "default",
-            runnerId: null,
-            required: true,
-            policy,
-            policyDigest,
-            sourceRevisions: {
-              platform: 0,
-              project: { id: project.id, revision: 1 },
-              runner: null,
-              authorityDigest,
-            },
-          },
-        ],
-        workspace: null,
-      },
-    });
-    await db.insert(scratchRuns).values({
-      runId,
-      projectId: project.id,
-      createdByUserId: userId,
-      initialPrompt: "fixture",
-      baseBranch: "main",
-      baseCommit: "abc1234",
-    });
-    const assignment = await db.transaction((tx) =>
-      mintAssignment(tx as unknown as Db, {
-        runId,
-        hostId: host.id,
-        reason: "launch",
-      }),
-    );
-    const assignmentId = asAssignmentId(assignment.id);
-
-    await db
-      .update(executionAssignments)
-      .set({ executionWorkspaceId: handle })
-      .where(eq(executionAssignments.id, assignmentId));
-    await db.insert(workspaces).values({
-      id: workspaceId,
-      runId,
-      projectId: project.id,
-      branch: "fixture",
-      ownershipKind: "host_owned",
-      executionHostId: host.id,
-      executionWorkspaceId: handle,
-      preparationAssignmentId: assignmentId,
-      workspaceGeneration: 1,
-      workspaceInputDigest: authorityDigest,
-    });
-    await db.insert(executionCommands).values({
-      id: randomUUID(),
-      runId,
-      executionAssignmentId: assignmentId,
-      executionHostId: host.id,
-      assignmentEpoch: assignment.epoch,
-      kind: "workspace.materialize",
-      targetSessionId: handle,
-      state: "succeeded",
-      maxAttempts: 3,
-      completedAt: createdAt,
-      payload: { generation: 1, manifestDigest: authorityDigest, objects: [] },
-      result: {
-        generation: 1,
-        inputGeneration: 1,
-        manifestDigest: authorityDigest,
-      },
-    });
-    await db
-      .update(workspaces)
-      .set({ workspaceMaterializationGeneration: 1 })
-      .where(eq(workspaces.id, workspaceId));
-    await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
-    const isolationIntent = {
-      version: 1,
-      policyDigest,
+      createdAt,
+      expiresAt,
       authorityDigest,
-      policy,
-      expiresAt: expiresAt.toISOString(),
-      owner: {
-        kind: "acp_session",
-        commandId,
-        runId,
-        assignmentId,
-        assignmentEpoch: assignment.epoch,
-        slot: "default",
-      },
-      target: {
-        hostKey: host.hostKey,
-        storeId,
-        bootId,
-        capabilityDigest,
-        workspace: { id: handle, generation: 1 },
-      },
-    } as const satisfies IsolationIntent;
-    const envelope = {
-      command: {
-        id: commandId,
-        kind: "session.create",
-        issuedAt: createdAt.toISOString(),
-      },
-      fence: {
-        hostKey: host.hostKey,
-        runId,
-        assignmentId,
-        assignmentEpoch: assignment.epoch,
-      },
-      payload: {
-        stepId: "scratch",
-        sessionName: "default",
-        executionWorkspaceId: handle,
-        executor: { agent: "codex", model: "fixture" },
-        isolationIntent,
-      },
-    } as const;
-    const createIntent = storeCreateIntent({
+      assignment,
+      assignmentId,
+      isolationIntent,
       envelope,
-      generation: 0,
-      supersedesCommandId: null,
-      sessionFallback: false,
-      owner: {
-        variant: "scratch",
-        scratchRunId: runId,
-        turnId: assignmentId,
-        promptOrdinal: 0,
-      },
-      continuation: {
-        version: 1,
-        kind: "initial",
-        sourceMessageId: null,
-        payload: null,
-      },
-    });
-    const { command, bindingId } = await db.transaction(async (tx) => {
-      const [command] = await tx
-        .insert(executionCommands)
-        .values({
-          id: commandId,
-          runId,
-          executionAssignmentId: assignmentId,
-          executionHostId: host.id,
-          assignmentEpoch: assignment.epoch,
-          kind: "session.create",
-          attempts: 1,
-          maxAttempts: 3,
-          createdAt,
-          payload: redactPayload("session.create", envelope.payload),
-          createIntent,
-        })
-        .returning();
-
-      const bindingId = await persistSessionIsolation(
-        tx as unknown as Db,
-        command,
-      );
-
-      if (!bindingId)
-        throw new Error("Expected a protected create reservation");
-
-      return { command, bindingId };
-    });
+      command,
+      bindingId,
+      policyDigest,
+      createIntent,
+    } = await seedProtectedCreate();
 
     expect(readCreateIntent(command, host.hostKey).envelope).toEqual(envelope);
     const sessionId = randomUUID();
@@ -1156,9 +1488,11 @@ it.each([
 
       primeResolverForTests(observedHost);
       const completedCommand = await readCommand();
-      const now = new Date(
-        completedCommand.completedAt!.getTime() + 8 * 86_400_000,
-      );
+      const completedAt = completedCommand.completedAt;
+
+      if (!completedAt) throw new Error("Expected a completed create command");
+
+      const now = new Date(completedAt.getTime() + 8 * 86_400_000);
       const retirementDigest = "b".repeat(64);
       const hostRequestDigest = commandRequestDigest(envelope, null);
       const ack: CommandRetirementAck = {
@@ -1215,6 +1549,13 @@ it.each([
         transport: { ...fake.transport, getCommandReceipt, retireCommand },
       });
       const originalStore = { id: host.id, hostKey: host.hostKey, storeId };
+      const compactPass = (at = now) =>
+        retireEligibleCommands({
+          db,
+          hosts,
+          now: at,
+          after: { completedAt, id: "" },
+        });
 
       try {
         await db.update(runs).set({ status: "Done" }).where(eq(runs.id, runId));
@@ -1272,7 +1613,7 @@ it.each([
           retirementDigest: null, physicalRetiredAt: null, executionId: proof.executionId,
         });
 
-        await retireEligibleCommands({ db, hosts, now });
+        await compactPass();
         expect(getCommandReceipt).not.toHaveBeenCalled();
         expect(retireCommand).not.toHaveBeenCalled();
         expect(await readCommand()).toEqual(completedCommand);
@@ -1297,11 +1638,12 @@ it.each([
           physicalRetiredAt: new Date(retirement.observedAt), claimToken: null,
         });
 
-      const unverified = await retireEligibleCommands({ db, hosts, now });
-      expect(unverified.reasons.host_evidence_missing).toBe(1);
-      expect(retireCommand).not.toHaveBeenCalled();
-      expect(await readCommand()).toEqual(completedCommand);
-      expect(await readBinding()).toEqual(physicallyRetired);
+        const unverified = await compactPass();
+
+        expect(unverified.reasons.host_evidence_missing).toBe(1);
+        expect(retireCommand).not.toHaveBeenCalled();
+        expect(await readCommand()).toEqual(completedCommand);
+        expect(await readBinding()).toEqual(physicallyRetired);
 
         getCommandReceipt.mockResolvedValueOnce({
           ...retiredReceipt,
@@ -1310,7 +1652,7 @@ it.each([
             isolationRetirement: { ...retirement, evidenceDigest: "e".repeat(64) },
           },
         });
-        const mismatch = await retireEligibleCommands({ db, hosts, now });
+        const mismatch = await compactPass();
         expect(mismatch.reasons.host_refused).toBe(1);
         expect(retireCommand).not.toHaveBeenCalled();
         expect(await readBinding()).toEqual(physicallyRetired);
@@ -1320,7 +1662,7 @@ it.each([
           ...ack,
           requestSha256: "c".repeat(64),
         });
-        await retireEligibleCommands({ db, hosts, now });
+        await compactPass();
         expect(await readCommand()).toEqual(completedCommand);
         expect(await readBinding()).toEqual(physicallyRetired);
 
@@ -1328,7 +1670,7 @@ it.each([
           await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
           return ack;
         });
-        const changedOwner = await retireEligibleCommands({ db, hosts, now });
+        const changedOwner = await compactPass();
         expect(changedOwner.retired).toBe(0);
         expect(await readCommand()).toEqual(completedCommand);
         expect(await readBinding()).toEqual(physicallyRetired);
@@ -1347,7 +1689,7 @@ it.each([
         `);
         try {
           retireCommand.mockResolvedValueOnce({ ...ack, compacted: true });
-          const pass = await retireEligibleCommands({ db, hosts, now });
+          const pass = await compactPass();
 
           expect(pass.reasons.manager_compaction_failed).toBe(1);
           expect(await readCommand()).toEqual(completedCommand);
@@ -1366,7 +1708,7 @@ it.each([
             terminal: { ...retainedEvidence.terminal!, result: { retired: true } },
           },
         });
-        await retireEligibleCommands({ db, hosts, now });
+        await compactPass();
         expect(await readCommand()).toEqual({
           ...completedCommand,
           retiredAt: now,
@@ -1392,11 +1734,7 @@ it.each([
 
         const compacted = await readBinding();
 
-        await retireEligibleCommands({
-          db,
-          hosts,
-          now: new Date(now.getTime() + 1_000),
-        });
+        await compactPass(new Date(now.getTime() + 1_000));
         expect(retireCommand).toHaveBeenCalledTimes(4);
         expect(await readBinding()).toEqual(compacted);
 
