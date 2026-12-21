@@ -8,10 +8,7 @@ import { sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-import {
-  seedProjectRow,
-  seedRun,
-} from "@/test-support/execution-host-seed";
+import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   claimCronAgentAttempt,
   claimEventAgentAttempt,
@@ -75,6 +72,7 @@ it("IT-CBX-01 applies company migrations after the current master journal and pr
     const project = await seedProjectRow(master.db);
     const runId = await seedRun(master.db, { projectId: project.id });
     const workspaceId = randomUUID();
+
     await master.pool.query(
       `INSERT INTO workspaces (id,run_id,project_id,branch,worktree_path,parent_repo_path)
        VALUES ($1,$2,$3,'fixture','/unused-company-upgrade-worktree',$4)`,
@@ -666,8 +664,8 @@ it("IT-CBX-01 company migration preserves existing project data and identity acr
       [run],
     ),
   ).rejects.toMatchObject({
-    code: "23505",
-    constraint: "runs_agent_trigger_event_uq",
+    code: "23514",
+    message: expect.stringContaining("agent_event_claim_writer"),
   });
 });
 

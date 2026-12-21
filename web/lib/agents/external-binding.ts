@@ -1,0 +1,313 @@
+import "server-only";
+
+import type { Db } from "@/lib/execution-host/db";
+import type { BindingTarget } from "./binding-review";
+
+import { eq } from "drizzle-orm";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+
+import { bindingChanged, lockBindingImpact } from "./binding-review";
+import {
+  publicAgentConfiguration,
+  publicAgentFields,
+} from "./external-catalog";
+import { agentError } from "./external-http";
+import { resolveEffectiveAgentDefinition } from "./effective";
+import {
+  attachAgent,
+  detachAgent,
+  updateAgentLink,
+  validateRunnerOverride,
+} from "./project-links";
+
+import { agentProjectLinks } from "@/lib/db/schema";
+import { getDb } from "@/lib/db/client";
+import { MaisterError } from "@/lib/errors";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { contentDigest } from "@/lib/evaluations/digest";
+import { projectWrite } from "@/lib/tokens/project-write";
+import { handleExt } from "@/lib/tokens/ext-handler";
+
+const id = z.string().min(1).max(256);
+const revision = z.number().int().positive();
+const installRevision = id;
+const impactDigest = z.string().regex(/^[0-9a-f]{64}$/);
+const settings = {
+  enabled: z.boolean().optional(),
+  runnerOverrideId: id.nullable().optional(),
+  configuration: z
+    .array(z.strictObject({ name: id, value: z.string().min(1).max(65536) }))
+    .max(100)
+    .optional(),
+};
+const expected = {
+  installRevision,
+  linkId: id,
+  expectedRevision: revision,
+  schedulesRevision: z.number().int().nonnegative(),
+};
+const change = z
+  .strictObject({ ...expected, ...settings })
+  .refine(
+    (v) =>
+      v.enabled !== undefined ||
+      v.runnerOverrideId !== undefined ||
+      v.configuration !== undefined,
+  );
+const attach = z.strictObject({
+  ...settings,
+  enabled: z.boolean(),
+  runnerOverrideId: id.optional(),
+  installRevision,
+});
+const detach = z.strictObject(expected);
+const preview = z.discriminatedUnion("action", [
+  attach.extend({ action: z.literal("attach") }),
+  change.safeExtend({ action: z.literal("update") }),
+  detach.extend({ action: z.literal("detach") }),
+]);
+const commands = {
+  externalAgentAttach: attach.extend({
+    impactDigest,
+    expectedAbsent: z.literal(true),
+  }),
+  externalAgentUpdate: change.safeExtend({ impactDigest }),
+  externalAgentDetach: detach.extend({ impactDigest }),
+};
+
+type Command = keyof typeof commands;
+type Preview = z.infer<typeof preview>;
+
+async function inspectBinding(
+  tx: Db,
+  target: BindingTarget,
+  tokenId: string,
+  input: Preview,
+) {
+  const { guard, impacts } = await lockBindingImpact(tx, target);
+
+  if (
+    guard.installRevision !== input.installRevision ||
+    (input.action === "attach"
+      ? guard.linkId !== null
+      : input.linkId !== guard.linkId ||
+        input.expectedRevision !== guard.expectedRevision ||
+        input.schedulesRevision !== guard.schedulesRevision)
+  )
+    bindingChanged();
+  const effective = await resolveEffectiveAgentDefinition(target, tx);
+
+  if (effective.packageInstallId !== guard.installRevision) bindingChanged();
+  let config: Record<string, unknown> | undefined;
+
+  if (input.action !== "detach") {
+    if (input.runnerOverrideId)
+      await validateRunnerOverride(tx, input.runnerOverrideId);
+    if (input.configuration) {
+      let existingPrivateFields: Record<string, unknown> | undefined;
+
+      if (input.action === "update") {
+        const [link] = await tx
+          .select({ config: agentProjectLinks.config })
+          .from(agentProjectLinks)
+          .where(eq(agentProjectLinks.id, input.linkId));
+
+        if (!link) bindingChanged();
+        const visible = new Set(
+          publicAgentFields(effective.parsed.config).map((field) => field.name),
+        );
+
+        existingPrivateFields = Object.fromEntries(
+          Object.entries(link.config ?? {}).filter(
+            ([name]) => !visible.has(name),
+          ),
+        );
+      }
+      config = publicAgentConfiguration(
+        effective.parsed.config,
+        input.configuration,
+        existingPrivateFields,
+      );
+    }
+  }
+
+  return {
+    guard,
+    impacts,
+    config,
+    digest: contentDigest({
+      tokenId,
+      target,
+      guard,
+      input,
+      definition: effective.parsed,
+    }),
+  };
+}
+
+export async function bindingResponse(
+  request: Request,
+  params: { slug: string; agentId: string },
+  operation: Command | "preview",
+) {
+  const { slug, agentId } = params;
+  const db = getDb();
+  const suffix =
+    operation === "preview"
+      ? "/preview"
+      : operation === "externalAgentDetach"
+        ? "/detach"
+        : "";
+  const method = operation === "externalAgentUpdate" ? "PATCH" : "POST";
+  const endpoint =
+    method + " /api/v1/ext/projects/[slug]/agents/[agentId]/binding" + suffix;
+
+  return handleExt(
+    request,
+    {
+      slug,
+      scopeLabel: "agents:configure",
+      publicCredentials: ["P", "U"],
+      method,
+      db,
+      endpoint,
+      successAuditInWork: operation !== "preview",
+    },
+    async (context) => {
+      const target = { agentId, projectId: context.projectId };
+      const tokenId = context.actor.tokenId;
+
+      try {
+        if (new URL(request.url).search || !id.safeParse(agentId).success)
+          throw new MaisterError("CONFIG", "Invalid binding target");
+        if (
+          request.headers
+            .get("content-type")
+            ?.split(";")[0]
+            .trim()
+            .toLowerCase() !== "application/json"
+        )
+          return NextResponse.json(
+            { code: "CONFIG", message: "JSON required" },
+            { status: 415 },
+          );
+        const raw = await readBoundedJson(request, 262144);
+
+        if (operation === "preview") {
+          const parsed = preview.parse(raw);
+          const { digest, impacts } = await db.transaction((tx) =>
+            inspectBinding(tx, target, tokenId, parsed),
+          );
+
+          return NextResponse.json({ digest, impacts, blockers: [] });
+        }
+        if (!request.headers.has("idempotency-key"))
+          throw new MaisterError("CONFIG", "Idempotency-Key required");
+        const body = commands[operation].parse(raw);
+        const destination = `/api/v1/ext/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}/binding${suffix}`;
+
+        return await projectWrite({
+          db,
+          request,
+          context,
+          endpoint,
+          body,
+          kind: operation,
+          destination,
+          replay: async (_tx, { httpStatus: _, ...prior }) => prior,
+          apply: async (tx, claim) => {
+            if (!claim)
+              throw new MaisterError("CONFIG", "Missing operation claim");
+            const { impactDigest: approved, ...fields } = body;
+            const action =
+              operation === "externalAgentAttach"
+                ? "attach"
+                : operation === "externalAgentUpdate"
+                  ? "update"
+                  : "detach";
+            const proposal = Object.fromEntries(
+              Object.entries(fields).filter(
+                ([name]) => name !== "expectedAbsent",
+              ),
+            );
+            const input = preview.parse({ action, ...proposal });
+            const { guard, config, digest } = await inspectBinding(
+              tx,
+              target,
+              tokenId,
+              input,
+            );
+
+            if (approved !== digest) bindingChanged();
+            let linkId = guard.linkId;
+            let revision = guard.expectedRevision ?? 1;
+
+            if (input.action === "attach") {
+              const created = await attachAgent(
+                {
+                  ...target,
+                  review: guard,
+                  config,
+                  enabled: input.enabled,
+                  runnerOverrideId: input.runnerOverrideId,
+                },
+                tx,
+              );
+
+              linkId = created.linkId;
+            } else if (input.action === "update") {
+              await updateAgentLink(
+                {
+                  ...target,
+                  review: guard,
+                  actorUserId: context.actor.ownerUserId,
+                  patch: {
+                    enabled: input.enabled,
+                    runnerOverrideId: input.runnerOverrideId,
+                    config,
+                    schedulesRevision: input.schedulesRevision,
+                    expectedInstallId: input.installRevision,
+                  },
+                },
+                tx,
+              );
+              revision++;
+            } else await detachAgent({ ...target, review: guard }, tx);
+            if (!linkId) bindingChanged();
+            const effect = {
+              nativeId: linkId,
+              nativeKind: "agent_binding",
+              revision,
+              status: "stored" as const,
+            };
+
+            return {
+              body: { operationId: claim.operationId, ...effect },
+              effect: {
+                ...effect,
+                httpStatus: input.action === "attach" ? 201 : 200,
+              },
+            };
+          },
+        });
+      } catch (error) {
+        if (error instanceof z.ZodError)
+          return NextResponse.json(
+            { code: "CONFIG", message: "Invalid binding request" },
+            { status: 422 },
+          );
+        if (
+          error instanceof MaisterError &&
+          error.details?.reason === "json_body_too_large"
+        )
+          return NextResponse.json(
+            { code: error.code, message: error.message },
+            { status: 413 },
+          );
+
+        return agentError(error);
+      }
+    },
+  );
+}

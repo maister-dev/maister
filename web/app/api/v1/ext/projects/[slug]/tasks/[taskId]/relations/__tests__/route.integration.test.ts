@@ -844,6 +844,47 @@ describe("ext relations — cross-project targets (ADR-155)", () => {
     expect(neither.status).toBe(422);
   });
 
+  it("IT-EXTI-06 replays each cross-project requires effect after an opposite mutation", async () => {
+    const fromTaskId = await freshFromTask("retry relation");
+    const send = async (method: "POST" | "DELETE", key: string) => {
+      const req = request(method, sib.userToken, {
+        kind: "requires",
+        toTaskKey: `${sib.taskKey}-1`,
+      });
+
+      req.headers.set("Idempotency-Key", key);
+      const call = method === "POST" ? POST : DELETE;
+      const response = await call(req, routeParams(SLUG, fromTaskId));
+
+      expect(response.status).toBe(method === "POST" ? 201 : 200);
+      expect(response.headers.get("X-Maister-Operation-Id")).toBeTruthy();
+
+      return response.json();
+    };
+    const add = () => send("POST", "relation-create");
+    const remove = () => send("DELETE", "relation-remove");
+    const edgeCount = async () =>
+      (
+        await pool.query(
+          "SELECT id FROM task_relations WHERE from_task_id=$1 AND kind='requires'",
+          [fromTaskId],
+        )
+      ).rowCount;
+
+    const [first, duplicate] = await Promise.all([add(), add()]);
+
+    expect(first).toEqual({ ok: true, created: true });
+    expect(duplicate).toEqual(first);
+    const [removed, other] = await Promise.all([remove(), add()]);
+
+    expect(removed).toEqual({ ok: true, removed: true });
+    expect(other).toEqual(first);
+    expect(await edgeCount()).toBe(0);
+    await send("POST", "relation-next");
+    expect(await remove()).toEqual(removed);
+    expect(await edgeCount()).toBe(1);
+  });
+
   // D4b: opBodySchema is shared by POST and DELETE, so the missing `requires`
   // kind made orchestrator-minted edges UNREMOVABLE over ext/MCP.
   it("creates AND removes a `requires` edge over ext (the D4b hole)", async () => {

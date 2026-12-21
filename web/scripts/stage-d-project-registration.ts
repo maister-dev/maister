@@ -13,6 +13,7 @@ export async function verifyRegistration(
   hostId: string,
   origin: string,
   source: { locator: string; head: string; mode: "wss" | "httpsPoll" },
+  requestRecovery: () => Promise<void>,
 ) {
   const headers = { origin };
   const base = "/api/projects/registrations";
@@ -28,7 +29,13 @@ export async function verifyRegistration(
     return response.json();
   };
   await expect
-    .poll(read, { timeout: 60000 })
+    .poll(async () => {
+      const registration = await read();
+
+      // Inspection may need separate sweeps to send the command and read its result.
+      if (registration.state === "inspecting") await requestRecovery();
+      return registration;
+    }, { timeout: 60_000, intervals: [1_000, 2_500, 5_000] })
     .toMatchObject({ state: "reviewed", hostId, consentRequired: false });
   const { previewRevision, preview } = await read();
   assert.equal(preview.commit, source.head);

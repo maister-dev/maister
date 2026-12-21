@@ -1,7 +1,5 @@
 import "server-only";
 
-import { requireLocalProjectPath } from "@/lib/project-source";
-
 import type { PoolCapFence } from "@/lib/scheduler";
 import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-launch-authority";
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
@@ -14,9 +12,7 @@ import type { ScheduledLaunchReservation } from "@/lib/scheduled-launches/types"
 import type { FlowDelegationSnapshotInput } from "@/lib/flows/delegatable-flow";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { AcceptedTaskLaunchExecution } from "@/lib/tasks/launch-execution";
-import type {
-  RunSessionResolution,
-} from "@/lib/acp-runners/resolve";
+import type { RunSessionResolution } from "@/lib/acp-runners/resolve";
 
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -27,6 +23,7 @@ import pino from "pino";
 
 import { WORKSPACE_FLOW_ASSET_DIRECTORY } from "../../../runtime/workspace-input-policy";
 
+import { requireLocalProjectPath } from "@/lib/project-source";
 import { requireReadyDeclaredFlowRunner } from "@/lib/acp-runners/declared-flow-runner";
 import { capturePackageDelivery } from "@/lib/capabilities/capture-package-delivery";
 import {
@@ -50,6 +47,11 @@ import {
 } from "@/lib/specialist-assignments/project-admission";
 import { activateInitialSpecialistAssignmentRunInTransaction } from "@/lib/specialist-assignments/store";
 import { contentDigest } from "@/lib/evaluations/digest";
+import {
+  lockAgentEventClaim,
+  linkInitialEventRun,
+  type WebhookIssuer,
+} from "@/lib/agents/event-claims";
 import { loadFlowScheduledRequestSource } from "@/lib/agents/scheduled-request-lineage";
 import { assertScheduledRequestMatches } from "@/lib/agents/scheduled-request-store";
 import { assertScheduledRequestConsumer } from "@/lib/agents/scheduled-request-flow";
@@ -60,6 +62,7 @@ import {
 import { resolveLaunchBrainContext } from "@/lib/brain/ambient-config";
 import { parseScheduledRequestSnapshot } from "@/lib/agents/scheduled-request";
 import {
+  hasRecoverableCarrierCheckout,
   assertPreparedTasklessAgentFlowCarrierAdmission,
   assertTasklessAgentFlowCarrierInput,
   assertTasklessAgentFlowCarrierAdmission,
@@ -378,10 +381,9 @@ export type LaunchRunInput = {
   // override) so inherited axes such as budget limits survive. null/absent for a
   // normal board flow run.
   agentPolicyOverlay?: AgentExecutionPolicyRecommendation | null;
-  // M39 (ADR-106): trigger provenance for an agent-driven flow run — recorded on
-  // runs(trigger_source, trigger_event_id, trigger_payload) so the partial unique
-  // (agent_id, trigger_event_id) claim dedups an at-least-once redelivery.
-  // null/absent for a normal board launch (carries no trigger event).
+  // Project events are scoped by the server-admitted claim.
+  agentEventClaimId?: string | null;
+  eventIssuer?: WebhookIssuer;
   triggerSource?:
     "manual" | "cron" | "domain_event" | "webhook" | "flow" | "scheduled";
   triggerEventId?: number | null;
@@ -626,6 +628,7 @@ async function* executeFlowLaunch(
 ): AsyncGenerator<
   LaunchProgressEvent,
   {
+    startAfterCommit?: true;
     runId: string;
     status: string;
     queuePosition?: number;
@@ -659,7 +662,8 @@ async function* executeFlowLaunch(
     .from(projects)
     .where(eq(projects.id, task.projectId));
   const project = projectRows[0];
-  const localRepoPath = () => requireLocalProjectPath(project.repoPath, "services/runs");
+  const localRepoPath = () =>
+    requireLocalProjectPath(project.repoPath, "services/runs");
 
   if (!project) {
     throw new MaisterError("PRECONDITION", "project not found for task");
@@ -984,19 +988,28 @@ async function* executeFlowLaunch(
   const placementHostId = accepted
     ? effectiveTaskLaunchHostId(accepted.intent)
     : project.defaultExecutionHostId;
-  const placementPolicy = carrier && input.triggerSource === "manual" && !input.parentRunId
-    ? await interactiveProjectPlacementPolicy(hostDb, project) : null;
-  const initialPlacementHost = placementPolicy ? null : placementHostId
-    ? await hostForSelection(hostDb, placementHostId)
-    : await localHost({
-        db: hostDb,
-        force: configuredSelectedExecutionEndpoint() !== null,
-      });
+  const placementPolicy =
+    carrier && input.triggerSource === "manual" && !input.parentRunId
+      ? await interactiveProjectPlacementPolicy(hostDb, project)
+      : null;
+  const initialPlacementHost = placementPolicy
+    ? null
+    : placementHostId
+      ? await hostForSelection(hostDb, placementHostId)
+      : await localHost({
+          db: hostDb,
+          force: configuredSelectedExecutionEndpoint() !== null,
+        });
+
   if (initialPlacementHost) {
     if (!accepted) assertProjectExecutionHost(project, initialPlacementHost);
-    assertBoundTaskLaunchHost(accepted ? placementHostId : null, initialPlacementHost);
+    assertBoundTaskLaunchHost(
+      accepted ? placementHostId : null,
+      initialPlacementHost,
+    );
   }
-  const hostPreparesWorkspace = !initialPlacementHost || usesHostWorkspacePreparation(initialPlacementHost);
+  const hostPreparesWorkspace =
+    !initialPlacementHost || usesHostWorkspacePreparation(initialPlacementHost);
 
   // ADR-132 §a: validate the ephemeral per-run package pin as a cheap
   // deterministic precondition, hoisted BEFORE applyPackageVersionChoices so a
@@ -1105,6 +1118,7 @@ async function* executeFlowLaunch(
   // block can still read it (the try opens right after the adopt).
   const runId =
     accepted?.claim.identity.runId ??
+    carrier?.scope.reservedRunId ??
     input.agentTriggerReservation?.runId ??
     input.specialistAssignment?.source?.runId ??
     scheduledReservation?.runId ??
@@ -1238,8 +1252,10 @@ async function* executeFlowLaunch(
     const compiled = compileManifest(manifest);
     const contextDeclarations = Array.from(compiled.nodes.values(), (node) => ({
       stepId: node.id,
-      repositories: capabilityBearingSettings(node.nodeType, node.settings)?.context_repos,
+      repositories: capabilityBearingSettings(node.nodeType, node.settings)
+        ?.context_repos,
     }));
+
     if (!hostPreparesWorkspace) {
       await assertLocalContextSources(
         _db,
@@ -1368,6 +1384,7 @@ async function* executeFlowLaunch(
           )
         : [];
     const consensusRoles = [...runnerInspection.consensus, ...agentRoles];
+
     if (accepted) {
       const actualSlots = [
         ...runnerInspection.sessions.map((slot) => ({
@@ -1506,18 +1523,38 @@ async function* executeFlowLaunch(
     const runnerIds = roles.map(({ runnerId }) => runnerId);
     const workspaceDemand = {
       flowRevisionId: revision.id,
-      sessionRunners: Object.fromEntries(roles.map(({ sessionName, runnerId }) => [sessionName, runnerId])),
-      runnerConfigs: Object.fromEntries(roles.map(({ runnerId, runnerSnapshot }) => [runnerId, retryDigest(runnerSnapshot)])),
+      sessionRunners: Object.fromEntries(
+        roles.map(({ sessionName, runnerId }) => [sessionName, runnerId]),
+      ),
+      runnerConfigs: Object.fromEntries(
+        roles.map(({ runnerId, runnerSnapshot }) => [
+          runnerId,
+          retryDigest(runnerSnapshot),
+        ]),
+      ),
     };
-    const interactivePlacement = placementPolicy ? await prepareInteractiveProjectPlacement(
-      hostDb, project, runnerIds, placementPolicy, workspaceDemand,
-    ) : null;
+    const interactivePlacement = placementPolicy
+      ? await prepareInteractiveProjectPlacement(
+          hostDb,
+          project,
+          runnerIds,
+          placementPolicy,
+          workspaceDemand,
+        )
+      : null;
     const selectedHostId = interactivePlacement?.hostId ?? placementHostId;
-    const placementHost = selectedHostId ? await hostForSelection(hostDb, selectedHostId) : initialPlacementHost;
+    const placementHost = selectedHostId
+      ? await hostForSelection(hostDb, selectedHostId)
+      : initialPlacementHost;
+
     if (!placementHost)
-      throw new MaisterError("EXECUTOR_UNAVAILABLE", "No supervisor can start this project Flow");
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "No supervisor can start this project Flow",
+      );
     const placementTransport = transportForExecutionHost(placementHost);
     const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
+
     try {
       if (!selectedHostId) await localHost({ db: hostDb });
     } catch (err) {
@@ -1883,8 +1920,11 @@ async function* executeFlowLaunch(
     // validation refusal NEVER burns a number — the only remaining gap is the
     // irreducible addWorktree/tx window below (a genuine git/db failure), where a
     // burned number is an acceptable monotonic-counter gap.
+    // The claim's session lock serializes event carriers. Commit their first
+    // attempt with the Run so a crash before binding leaves the task reusable.
+    const keyedCarrier = carrier?.scope.triggerEventId != null;
     const allocatedAttempt =
-      accepted || scheduledReservation
+      accepted || scheduledReservation || keyedCarrier
         ? null
         : await _db
             .update(tasks)
@@ -1895,7 +1935,9 @@ async function* executeFlowLaunch(
       ? accepted.claim.identity.taskAttemptNumber
       : scheduledReservation
         ? scheduledReservation.taskAttemptNumber
-        : (allocatedAttempt?.[0]?.attemptNumber as number | undefined);
+        : keyedCarrier
+          ? 1
+          : (allocatedAttempt?.[0]?.attemptNumber as number | undefined);
 
     if (newAttempt === undefined || newAttempt < 1) {
       throw new MaisterError("PRECONDITION", "run attempt allocation failed");
@@ -1979,7 +2021,18 @@ async function* executeFlowLaunch(
 
     if (!hostPreparesWorkspace) {
       if (accepted) await accepted.prepareWorkspace(createWorkspace);
-      else await createWorkspace();
+      else if (
+        !keyedCarrier ||
+        !(await hasRecoverableCarrierCheckout({
+          projectId: project.id,
+          projectRepoPath: localRepoPath(),
+          worktreePath: localWorkspace(),
+          runId,
+          branch,
+          baseCommit,
+        }))
+      )
+        await createWorkspace();
       yield launchProgress("worktree_created");
       createdWorktreePath = worktreePath;
     }
@@ -2194,10 +2247,39 @@ async function* executeFlowLaunch(
         : [];
 
       await _db.transaction(async (tx: any) => {
+        const eventClaimId =
+          (input.triggerEventId != null || input.eventIssuer) && agentId
+            ? ((
+                await lockAgentEventClaim(tx, {
+                  projectId: project.id,
+                  agentId,
+                  trigger: {
+                    source: input.triggerSource ?? "",
+                    eventId: input.triggerEventId,
+                    payload: input.triggerPayload,
+                    issuer: input.eventIssuer,
+                  },
+                })
+              )?.id ?? null)
+            : null;
+
+        if (
+          carrier &&
+          ((input.agentEventClaimId ?? null) !== eventClaimId ||
+            task.agentEventClaimId !== eventClaimId)
+        )
+          throw new MaisterError("CONFLICT", "Carrier event identity changed");
         await accepted?.beginBinding(tx);
         if (interactivePlacement && placementPolicy) {
           await takeSchedulerLock(tx);
-          await assertInteractiveProjectPlacement(tx, project, runnerIds, interactivePlacement, placementPolicy, workspaceDemand);
+          await assertInteractiveProjectPlacement(
+            tx,
+            project,
+            runnerIds,
+            interactivePlacement,
+            placementPolicy,
+            workspaceDemand,
+          );
         }
         if (input.specialistAssignment && !agentId)
           throw new MaisterError(
@@ -2260,6 +2342,22 @@ async function* executeFlowLaunch(
 
         await ctx.assertLaunchOwnership?.(tx);
         await taskAdmission.apply(tx);
+        if (keyedCarrier) {
+          const [allocated] = await tx
+            .update(tasks)
+            .set({ attemptNumber: newAttempt })
+            .where(
+              and(
+                eq(tasks.id, task.id),
+                eq(tasks.attemptNumber, 0),
+                eq(tasks.agentEventClaimId, eventClaimId),
+              ),
+            )
+            .returning({ id: tasks.id });
+
+          if (!allocated)
+            throw new MaisterError("CONFLICT", "Carrier attempt changed");
+        }
 
         // ADR-163: for a DELEGATED child the fan-out/depth bound is decided
         // HERE — in the same transaction as the run INSERT and under the
@@ -2354,12 +2452,7 @@ async function* executeFlowLaunch(
             ...(assignmentAdmission
               ? { agentConfig: assignmentAdmission.configuration }
               : {}),
-            // M39 (ADR-106): trigger provenance for an agent-driven flow run. The
-            // partial unique (agent_id, trigger_event_id) index is the race backstop
-            // for a CONCURRENT redelivery (the sequential one is caught by
-            // launchAgentRun's pre-check); onConflictDoNothing turns the loser into a
-            // clean CONFLICT (the catch below compensates the worktree) instead of a
-            // raw 23505. A board launch carries no trigger_event_id ⇒ never conflicts.
+            agentEventClaimId: eventClaimId,
             triggerSource: scheduledReservation
               ? "scheduled"
               : (input.triggerSource ?? null),
@@ -2424,7 +2517,7 @@ async function* executeFlowLaunch(
           .onConflictDoNothing()
           .returning({ id: runs.id });
 
-        // A concurrent redelivery lost the (agent_id, trigger_event_id) claim — the
+        // A concurrent redelivery lost the scoped event claim and the
         // run already exists. Surface a typed CONFLICT (the catch compensates the
         // worktree); never a raw 23505 → 500. Board launches never reach here.
         if (insertedRun.length === 0) {
@@ -2462,6 +2555,7 @@ async function* executeFlowLaunch(
           );
         }
 
+        if (eventClaimId) await linkInitialEventRun(tx, eventClaimId, runId);
         // ADR-146 D15: the SUCCESSOR participant row for a restarted launched
         // evaluation participant — same study/recipe lineage, the NEW runId, so
         // `isLaunchedLineageRun(newRun)` holds the replacement. The fresh runId
@@ -2546,11 +2640,18 @@ async function* executeFlowLaunch(
           reason: "launch",
           host: placementHost,
         });
+
         if (interactivePlacement) {
           const reason = await reserveRunHostCapacity(tx, runId);
-          if (reason) throw new MaisterError("EXECUTOR_UNAVAILABLE", "A supervisor slot is unavailable for this Flow Run", {
-            details: { reason },
-          });
+
+          if (reason)
+            throw new MaisterError(
+              "EXECUTOR_UNAVAILABLE",
+              "A supervisor slot is unavailable for this Flow Run",
+              {
+                details: { reason },
+              },
+            );
         }
 
         if (requiresLaunchUnattended(executionPolicy)) {
@@ -2671,7 +2772,9 @@ async function* executeFlowLaunch(
         await ctx.recordSuccessAudit?.(tx, runId);
       });
     } catch (err) {
-      if (accepted || hostPreparesWorkspace) throw redactQueryError(err);
+      // The event owns the checkout across retries, including an uncertain commit.
+      if (accepted || hostPreparesWorkspace || keyedCarrier)
+        throw redactQueryError(err);
       // Inner: a failure after the worktree was created. Remove the orphan worktree
       // so the next launch can recreate the same branch+path without a PRECONDITION
       // "already exists". The pin is re-pinned by the outer catch on rethrow.
@@ -2757,7 +2860,22 @@ async function* executeFlowLaunch(
 
   if (accepted || hostPreparesWorkspace) return { runId, status: "Pending" };
 
-  const startResult = await startAllocatedRun(_db, runId);
+  if (carrier && input.agentEventClaimId)
+    return { runId, status: "Pending", startAfterCommit: true };
+
+  return startAllocatedFlow(_db as ExecutionDb, runId);
+}
+
+export async function startAllocatedFlow(
+  db: ExecutionDb,
+  runId: string,
+): Promise<{
+  runId: string;
+  status: "Running" | "Pending";
+  queuePosition?: number;
+  queueReason?: PoolCapFence;
+}> {
+  const startResult = await startAllocatedRun(db, runId);
 
   if (startResult === "already_started") return { runId, status: "Running" };
 
@@ -2803,6 +2921,7 @@ export async function launchTasklessAgentCarrierRun(
   carrier: TasklessAgentFlowCarrierAdmission,
   db: ExecutionDb,
 ): Promise<{
+  startAfterCommit?: true;
   runId: string;
   status: string;
   queuePosition?: number;

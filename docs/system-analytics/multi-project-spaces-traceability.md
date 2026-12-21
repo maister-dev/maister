@@ -23,6 +23,8 @@ Canonical Phase 0 mapping across SDD transitions (`A01`–`A09`), expectations (
 
 ## Requirement traceability
 
+The [external traceability matrix](external-api-mcp-traceability.md) covers personal Space management, relation guards and discussion continuity under EXPW-05 through EXPW-08.
+
 | Requirement | Contract & enforcement | Tasks | Primary test | Status |
 | --- | --- | --- | --- | --- |
 | SPC-01 | Active global member creates Space as owner; global admin has no implicit access (`spaces`, `space_members`, `web/lib/spaces/access.ts`, `requireActiveSession`) | T04, T05, T06 | IT-SPC-01 (`space-store.integration.test.ts` / `V01`) | Implemented |

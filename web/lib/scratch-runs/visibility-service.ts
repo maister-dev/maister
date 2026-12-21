@@ -210,6 +210,7 @@ export async function linkScratchRunToTask(input: {
   viewerUserId: string;
   taskId: string;
   confirmShare?: true;
+  assertReview?: (tx: Db) => Promise<void>;
 }): Promise<LinkScratchTaskResult> {
   const db = (input.db ?? getDb()) as Db;
 
@@ -235,6 +236,7 @@ export async function linkScratchRunToTask(input: {
       throw unavailableScratchRun();
     }
 
+    await input.assertReview?.(tx);
     if (auth.linkedTaskId === input.taskId) {
       log.debug(
         {

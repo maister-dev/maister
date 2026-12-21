@@ -42,6 +42,7 @@ import {
   serverTaskLaunchRequest,
 } from "@/lib/tasks/launch-intent";
 import { acceptVersionedScheduledTaskLaunch, findVersionedScheduledTaskLaunch } from "@/lib/tasks/launch-v2";
+import { scheduleLaunchReason } from "@/lib/tasks/launch-reason";
 import { findServerTaskLaunch } from "@/lib/tasks/launch-server-source";
 import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
@@ -992,60 +993,62 @@ async function finalizeScheduledLaunchRun(input: {
   scheduledForAt: Date;
   now: Date;
 }): Promise<void> {
-  const updated = await input.db
-    .update(scheduledTaskLaunches)
-    .set({
-      state: "Launched",
-      nextAttemptAt: null,
-      claimId: null,
-      claimFence: null,
-      claimExpiresAt: null,
-      claimOrigin: null,
-      latestOutcome: "launched",
-      errorCode: null,
-      errorMessage: null,
-      lateByMs: Math.max(
-        0,
-        input.now.getTime() - input.scheduledForAt.getTime(),
-      ),
-      updatedAt: input.now,
-    })
-    .where(
-      and(
-        eq(scheduledTaskLaunches.id, input.scheduledLaunchId),
-        eq(scheduledTaskLaunches.state, "Dispatching"),
-        eq(scheduledTaskLaunches.claimId, input.claimId),
-        eq(scheduledTaskLaunches.claimFence, input.claimFence),
-      ),
-    )
-    .returning({ id: scheduledTaskLaunches.id });
+  await input.db.transaction(async (tx) => {
+    const updated = await tx
+      .update(scheduledTaskLaunches)
+      .set({
+        state: "Launched",
+        nextAttemptAt: null,
+        claimId: null,
+        claimFence: null,
+        claimExpiresAt: null,
+        claimOrigin: null,
+        latestOutcome: "launched",
+        errorCode: null,
+        errorMessage: null,
+        lateByMs: Math.max(
+          0,
+          input.now.getTime() - input.scheduledForAt.getTime(),
+        ),
+        updatedAt: input.now,
+      })
+      .where(
+        and(
+          eq(scheduledTaskLaunches.id, input.scheduledLaunchId),
+          eq(scheduledTaskLaunches.state, "Dispatching"),
+          eq(scheduledTaskLaunches.claimId, input.claimId),
+          eq(scheduledTaskLaunches.claimFence, input.claimFence),
+        ),
+      )
+      .returning({ id: scheduledTaskLaunches.id });
 
-  if (updated.length === 0) {
-    const current = await input.db
-      .select({ state: scheduledTaskLaunches.state })
-      .from(scheduledTaskLaunches)
-      .where(eq(scheduledTaskLaunches.id, input.scheduledLaunchId));
+    if (updated.length === 0) {
+      const current = await tx
+        .select({ state: scheduledTaskLaunches.state })
+        .from(scheduledTaskLaunches)
+        .where(eq(scheduledTaskLaunches.id, input.scheduledLaunchId));
 
-    if (current[0]?.state === "Launched") return;
+      if (current[0]?.state === "Launched") return;
 
-    throw new MaisterError(
-      "CONFLICT",
-      "scheduled launch changed before its Run could be finalized",
-    );
-  }
+      throw new MaisterError(
+        "CONFLICT",
+        "scheduled launch changed before its Run could be finalized",
+      );
+    }
 
-  await input.db
-    .update(scheduledTaskLaunchAttempts)
-    .set({ state: "RunLinked", updatedAt: input.now })
-    .where(eq(scheduledTaskLaunchAttempts.id, input.reservationId));
-  await input.db.insert(scheduledTaskLaunchEvents).values({
-    id: randomUUID(),
-    scheduledLaunchId: input.scheduledLaunchId,
-    kind: "launched",
-    actorType: "system",
-    claimFence: input.claimFence,
-    metadata: { runId: input.runId },
-    createdAt: input.now,
+    await tx
+      .update(scheduledTaskLaunchAttempts)
+      .set({ state: "RunLinked", updatedAt: input.now })
+      .where(eq(scheduledTaskLaunchAttempts.id, input.reservationId));
+    await tx.insert(scheduledTaskLaunchEvents).values({
+      id: randomUUID(),
+      scheduledLaunchId: input.scheduledLaunchId,
+      kind: "launched",
+      actorType: "system",
+      claimFence: input.claimFence,
+      metadata: { runId: input.runId },
+      createdAt: input.now,
+    });
   });
 }
 
@@ -1218,11 +1221,25 @@ export async function dispatchClaimedScheduledLaunch(input: {
       return { state: "Launched", runId: existingRunId };
     }
 
-    if (launch)
-      await db
+    if (launch) {
+      const owned = await db
         .update(scheduledTaskLaunchAttempts)
         .set({ state: "Materialized", updatedAt: now })
-        .where(eq(scheduledTaskLaunchAttempts.id, scheduledReservation.id));
+        .where(
+          and(
+            eq(scheduledTaskLaunchAttempts.id, scheduledReservation.id),
+            eq(scheduledTaskLaunchAttempts.claimFence, input.claimFence),
+            eq(scheduledTaskLaunchAttempts.state, "Reserved"),
+          ),
+        )
+        .returning({ id: scheduledTaskLaunchAttempts.id });
+
+      if (!owned.length)
+        throw new MaisterError(
+          "CONFLICT",
+          "Scheduled reservation changed before materialization",
+        );
+    }
 
     const result = launch
       ? await launch(
@@ -1335,51 +1352,71 @@ export async function dispatchClaimedScheduledLaunch(input: {
       isRetryableScheduledLaunchError(error) &&
       latest.attemptCount < latest.maxAttempts;
     const errorCode = error instanceof MaisterError ? error.code : "SPAWN";
-    const reason = error instanceof MaisterError && typeof error.details?.reason === "string"
-      ? error.details.reason : undefined;
-    log.warn({ scheduledLaunchId: input.reservation.scheduledLaunchId, errorCode, reason, retry }, "scheduled launch dispatch refused");
+    const reason =
+      error instanceof MaisterError
+        ? scheduleLaunchReason(error.details?.reason)
+        : undefined;
+
+    log.warn(
+      {
+        scheduledLaunchId: input.reservation.scheduledLaunchId,
+        errorCode,
+        reason,
+        retry,
+      },
+      "scheduled launch dispatch refused",
+    );
     const state = retry ? "RetryWaiting" : "Failed";
     const nextAttemptAt = retry ? retryAt(latest.attemptCount, now) : null;
 
-    await db
-      .update(scheduledTaskLaunches)
-      .set({
-        state,
-        nextAttemptAt,
-        claimId: null,
-        claimFence: null,
-        claimExpiresAt: null,
-        claimOrigin: null,
-        latestOutcome: retry ? "retry_scheduled" : "failed",
-        errorCode,
-        errorMessage: retry
+    await db.transaction(async (tx) => {
+      const won = await tx
+        .update(scheduledTaskLaunches)
+        .set({
+          state,
+          nextAttemptAt,
+          claimId: null,
+          claimFence: null,
+          claimExpiresAt: null,
+          claimOrigin: null,
+          latestOutcome: retry ? "retry_scheduled" : "failed",
+          errorCode,
+          errorMessage: retry
+            ? "Scheduled launch will retry after a temporary executor failure"
+            : "Scheduled launch failed and requires attention",
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(scheduledTaskLaunches.id, input.reservation.scheduledLaunchId),
+            eq(scheduledTaskLaunches.state, "Dispatching"),
+            eq(scheduledTaskLaunches.claimId, input.claimId),
+            eq(scheduledTaskLaunches.claimFence, input.claimFence),
+          ),
+        )
+        .returning({ id: scheduledTaskLaunches.id });
+
+      if (!won.length)
+        throw new MaisterError(
+          "CONFLICT",
+          "Schedule claim changed before failure settlement",
+        );
+      await tx
+        .update(scheduledTaskLaunchAttempts)
+        .set({ state: "Failed", updatedAt: now })
+        .where(eq(scheduledTaskLaunchAttempts.id, input.reservation.id));
+      await tx.insert(scheduledTaskLaunchEvents).values({
+        id: randomUUID(),
+        scheduledLaunchId: input.reservation.scheduledLaunchId,
+        kind: retry ? "retry_scheduled" : "failed",
+        actorType: "system",
+        claimFence: input.claimFence,
+        errorCode: reason ?? errorCode,
+        message: retry
           ? "Scheduled launch will retry after a temporary executor failure"
           : "Scheduled launch failed and requires attention",
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(scheduledTaskLaunches.id, input.reservation.scheduledLaunchId),
-          eq(scheduledTaskLaunches.state, "Dispatching"),
-          eq(scheduledTaskLaunches.claimId, input.claimId),
-          eq(scheduledTaskLaunches.claimFence, input.claimFence),
-        ),
-      );
-    await db
-      .update(scheduledTaskLaunchAttempts)
-      .set({ state: "Failed", updatedAt: now })
-      .where(eq(scheduledTaskLaunchAttempts.id, input.reservation.id));
-    await db.insert(scheduledTaskLaunchEvents).values({
-      id: randomUUID(),
-      scheduledLaunchId: input.reservation.scheduledLaunchId,
-      kind: retry ? "retry_scheduled" : "failed",
-      actorType: "system",
-      claimFence: input.claimFence,
-      errorCode,
-      message: retry
-        ? "Scheduled launch will retry after a temporary executor failure"
-        : "Scheduled launch failed and requires attention",
-      createdAt: now,
+        createdAt: now,
+      });
     });
 
     return { state };

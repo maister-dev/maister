@@ -110,6 +110,65 @@ describe("webhook_delivery scheduler integration", () => {
       pruned: 0,
     });
   });
+
+  it("fences finishDelivery so a worker holding a stale lease cannot overwrite a re-leased delivery", async () => {
+    await seedRuntimeSettings(true);
+    const subId = randomUUID();
+    const eventId = randomUUID();
+    const deliveryId = randomUUID();
+
+    await db.insert(schema.webhookSubscriptions).values({
+      id: subId,
+      name: "Lease test",
+      url: "https://127.0.0.1:1/unreachable",
+      eventTypes: ["run.done"],
+      signingSecretRef: "env:NONEXISTENT_SECRET_FOR_FENCE",
+      enabled: true,
+    });
+    await db.insert(schema.webhookEvents).values({
+      id: eventId,
+      type: "run.done",
+      data: {},
+      occurredAt: new Date(),
+      fanoutAt: new Date(),
+    });
+    const staleLease = new Date(Date.now() + 60_000);
+
+    await db.insert(schema.webhookDeliveries).values({
+      id: deliveryId,
+      eventId,
+      subscriptionId: subId,
+      idempotencyKey: `fence-${deliveryId}`,
+      status: "pending",
+      nextAttemptAt: new Date(Date.now() - 10_000),
+      leaseExpiresAt: staleLease,
+    });
+
+    // Simulate a second worker re-leasing and completing the delivery while the first worker is mid-flight.
+    const newerLease = new Date(Date.now() + 120_000);
+
+    await db
+      .update(schema.webhookDeliveries)
+      .set({ leaseExpiresAt: newerLease })
+      .where(eq(schema.webhookDeliveries.id, deliveryId));
+
+    // A second tick sees the active newer lease and does not claim or overwrite it.
+    const summary = await runWebhookDeliveryJob({ db: schedulerDb });
+
+    expect(summary.delivered).toBe(0);
+    expect(summary.dead).toBe(0);
+    const [row] = await db
+      .select()
+      .from(schema.webhookDeliveries)
+      .where(eq(schema.webhookDeliveries.id, deliveryId));
+
+    expect(row.status).toBe("pending");
+    expect(row.leaseExpiresAt?.getTime()).toBe(newerLease.getTime());
+
+    await db.delete(schema.webhookDeliveries);
+    await db.delete(schema.webhookEvents);
+    await db.delete(schema.webhookSubscriptions);
+  });
 });
 
 async function seedRuntimeSettings(webhooksEnabled: boolean): Promise<void> {

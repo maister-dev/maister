@@ -678,8 +678,9 @@ describe("scratch idle resume after a host park (D-A8)", () => {
           .orderBy(asc(schema.runMessages.sequence))
       )
         .filter(({ content }) => content.startsWith("echo: "))
-        .map(({ content }) =>
-          content.match(/\s(needs a permission|queued later)$/)?.[1],
+        .map(
+          ({ content }) =>
+            content.match(/\s(needs a permission|queued later)$/)?.[1],
         );
 
     await waitFor(
@@ -1002,16 +1003,26 @@ describe("scratch idle resume after a host park (D-A8)", () => {
           and(
             eq(schema.executionCommands.runId, runId),
             eq(schema.executionCommands.kind, "session.input"),
-            eq(schema.executionCommands.transportState, "reconciliation_required"),
+            eq(
+              schema.executionCommands.transportState,
+              "reconciliation_required",
+            ),
           ),
         );
 
       return input;
     }, "the interrupted delivery to require a receipt");
-    const recovery = await recoverExecutionCommands({ db: db as unknown as Db, graceMs: 0 });
+    const recovery = await recoverExecutionCommands({
+      db: db as unknown as Db,
+      graceMs: 0,
+    });
+
     expect(recovery.errors).toEqual([]);
-    const [settled] = await db.select({ state: schema.executionCommands.state })
-      .from(schema.executionCommands).where(eq(schema.executionCommands.id, intent.id));
+    const [settled] = await db
+      .select({ state: schema.executionCommands.state })
+      .from(schema.executionCommands)
+      .where(eq(schema.executionCommands.id, intent.id));
+
     expect(settled.state).toBe("failed");
     expect(await storedAnswerAckSettled(runId)).toBe(true);
     expect({

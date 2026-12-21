@@ -32,7 +32,16 @@ function patchRequest(body: Record<string, unknown>): NextRequest {
   return new Request("http://x/api/projects/proj/agents/core%3Atriager", {
     method: "PATCH",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({
+      review: {
+        installRevision: "install",
+        linkId: "link",
+        expectedRevision: 1,
+        schedulesRevision: 1,
+        impactDigest: "a".repeat(64),
+      },
+      ...body,
+    }),
   }) as NextRequest;
 }
 

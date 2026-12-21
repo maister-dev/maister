@@ -72,6 +72,10 @@ export async function runLibrarianRetention(
     summaries: 0,
     eventPayloads: 0,
   };
+
+  await db.execute(sql`DELETE FROM librarian_task_selections WHERE id IN (
+    SELECT id FROM librarian_task_selections WHERE expires_at<=${now} AND state<>'consumed'
+    ORDER BY expires_at LIMIT ${BATCH} FOR UPDATE SKIP LOCKED)`);
   const messageCursor = await readCursor(db, "messages");
   const messages = await db
     .select({ id: librarianMessages.id })

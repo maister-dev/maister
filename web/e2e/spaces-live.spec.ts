@@ -309,6 +309,9 @@ test("QL-SPACES-01: real ACP grounds and refines a cross-repository Space outcom
           "Record a verified compatibility report for the native project team.",
         );
     }
+    await proposal
+      .getByRole("button", { name: "Review task publication" })
+      .click();
     const confirmation = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&

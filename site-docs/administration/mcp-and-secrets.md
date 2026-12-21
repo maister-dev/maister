@@ -14,6 +14,42 @@ concrete server behind it.
 - Project `admin` or `owner` access to create bindings and overlays.
 - Secret values present in the supervisor environment.
 
+## Connect an external client to MAIster
+
+Set `MAISTER_MCP_TOOLSET=personal-assistant` for a personal assistant or
+`MAISTER_MCP_TOOLSET=project-integration` for project automation. Restart
+the MCP process. An unset or empty value preserves the legacy catalog.
+An unknown name prevents startup.
+
+For stdio supply `MAISTER_ACCESS_TOKEN` or `MAISTER_PROJECT_TOKEN`.
+For Streamable HTTP send exactly one `Authorization: Bearer <token>` header
+on every `POST /mcp`, including initialization. No session ID is required.
+When exposing Streamable HTTP behind a reverse proxy on a non-loopback
+hostname, set `MCP_ALLOWED_HOSTS` to the proxy hostname(s) (and
+`MCP_ALLOWED_ORIGINS` if browser clients send an `Origin` header); otherwise
+`/mcp` rejects non-loopback `Host`/`Origin` headers with HTTP 403.
+Check `tools/list` and call `task_list` for an accessible project.
+A missing header returns HTTP 401. For a refused tool inspect `isError`
+and `_meta.httpStatus`. Reconcile a write before retrying it.
+
+### Find a project agent
+
+Grant `agents:read` explicitly. User tokens also require repository file access. Call `agent_list` with the project `slug`, then `agent_get` with that slug and the selected `agentId`. Check `attached`, `enabled` and `blockers`. A package can be installed while its agent is still unavailable for launch.
+
+To change a binding, grant `agents:configure` to a user token whose owner can edit project settings. Send `action` and `installRevision` to `agent_binding_preview`. Include `enabled` for attach. For update or detach, include `linkId`, `expectedRevision` from `linkRevision` and `schedulesRevision`. Review the impact. Call `agent_attach` (with `expectedAbsent: true`), `agent_update` or `agent_detach` with the same fields except `action`, the returned `digest` as `impactDigest` and a unique `operationKey`. Retry a timeout with the same request and key. After a conflict reload the binding and preview again.
+
+To invoke the agent, grant `agents:launch` to a user who can launch Runs. Send `effectiveRevision` from `agent_get` to `agent_preflight`. Check the blockers and send the same selection with a fresh `operationKey` to `agent_launch`. For a task, include `runs:launch`, `taskId`, `intent: automatic` and `schemaVersion` 1 or 2 according to the placement policy. Follow `open_web` to finish protected choices in the project. Grant `runs:read` to follow execution. Use Web for standalone Flow carriers or worktrees that need local Git preparation.
+
+Use `schedule_list` with a project slug to find one-time launches, recurring tasks and agent rules including mentions. In `schedule_preview` put the matching draft inside `schedule`. Supply `from` as an optional timestamp with an offset to check the next occurrences across a clock change. It only affects the preview.
+
+For one-time launches, read the task revision with `task_get`. Send it as a string in `targetRevision` together with `taskId`, an offset timestamp `at` and `timezone` to `scheduled_launch_preview`. Check the next occurrence before calling `scheduled_launch_create` with a new `operationKey`. For changes copy the quoted `etag` from `scheduled_launch_get` into `ifMatch`. Grant `schedules:read` for inspection, `schedules:manage` for configuration and `schedules:trigger` for `scheduled_launch_run_now`. Check dispatch in `scheduled_launch_attempts`. Reuse the same key after a lost response.
+
+For recurring tasks, preview with `task_schedule_preview` and save with `task_schedule_create`. Use `task_schedule_update` with the full schedule, its current `expectedRevision` and `enabled` set to false to pause. Check `task_schedule_attempts` after a manual fire. Even a successful HTTP response can report `launch_failed`.
+
+For agent rules, use the `binding` fields from `agent_schedule_list` even when it returns no rules. For specialist cron and event sources, set `reviewForAssignments` only after confirming the source. An empty `context` list keeps the producing Run private. Send one rule to `agent_schedule_preview`. Review its impact and add the returned digest as `guard.impactDigest` alongside those fields in `guard`. Use `agent_schedule_create` with the rule and a fresh key. For edits include the matching rule ID and latest revision. For deletion preview an empty rule list with the schedule ID. Manual cron fires use `runNowGuard` and keep the next automatic occurrence.
+
+Call `agent_attempts` with `agents:read` and `runs:read`. Check the outcome and result validity separately. When retry is offered, send `attemptId` and `retrySelector` to `agent_retry` with a new `operationKey`. Keep the same key if the response is lost. Retry also needs `agents:launch` and `runs:recover`. For a task, include `runs:launch` and follow any Web review request.
+
 ## Three scopes
 
 | Scope | Owner | Purpose |
@@ -141,8 +177,10 @@ alter what a past Run used.
 Create a personal API token in your account and select the Human response
 permission if the client should submit decisions. Include the Inbox read
 permission to discover requests. Select changed-file or artifact read access
-only if the client needs to inspect the originating Run. MAIster checks the
-token owner's current permissions on each call.
+only if the client needs to inspect the originating Run. When a tool requests a resource, MAIster checks the
+token scopes and the owner's current access. Listing tools does not grant
+access. With `MAISTER_HUMAN_HITL_SESSION_ONLY=true`, use the browser to
+answer Human requests. Token-based delivery retries are also disabled.
 
 In the personal MCP toolset, start with `hitl_inbox`. Enable `hitl:read` to use
 `hitl_list` and search a question's catalogs with `hitl_lookup_options`. Some
@@ -163,6 +201,37 @@ recorded answer. Instance policy can require browser approval.
 | Not ready | Check the transport, URL or command, environment references, supported adapter, and latest probe. |
 | Untrusted | Review and trust the platform definition; MAIster offers no per-launch bypass. |
 | Withheld | Open the Run's capability details to see why MAIster excluded an optional server. |
+
+## Answer a Structured Ask v2 request
+
+Use a global personal token with `hitl:inbox:read`, `hitl:read` and explicit
+`hitl:respond:human`. Read the current form, including correction fields.
+A live permission also needs `hitl:respond`. Keep browser-only choices in Web.
+
+For a file field, add `runs:media:read` and `hitl:attachments:upload`. Reserve
+the draft with `hitl_media_upload_reserve`. Send the original bytes by HTTP
+PUT to the returned same-origin `contentPath` with bearer authentication,
+`application/octet-stream` and `Content-Digest`. Disable redirects. Respect
+the field limit and the 32 MiB combined answer limit. Check
+`hitl_media_upload_status` for `sealed` and use its `attachmentId` in the answer.
+
+After `hitl_respond`, query `hitl_answer_get` even if the question has left the
+Inbox. Check delivery, file delivery and continuation independently. If
+`retryAllowed` is true, call `hitl_delivery_retry` with the original token,
+Run and question IDs and `acceptedId`. Never send a new decision to recover
+delivery. Follow a successor only when its locator is visible.
+
+## Recover an operation after a disconnect
+
+Initialize MCP and use the negotiated protocol version on subsequent HTTP
+requests. For example, a client negotiating `2025-03-26` sends
+`MCP-Protocol-Version: 2025-03-26`. API paths use `/api/v1/ext`.
+
+For writes that issue `_meta.operationId` or `X-Maister-Operation-Id`, call
+`operation_get` with that ID using the same token. If the acknowledgement was
+lost, supply the original `kind`, `version`, `destination` and `key` together.
+Keep each key unique. Terminal receipts expire after 30 days and the key
+stays reserved. Decisions, signals and agreements have their own receipts.
 
 ## Related guides
 

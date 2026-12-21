@@ -530,6 +530,10 @@ relevant changes without duplicating status messages. C-11 verifies settings
 CAS and authority, stale refresh, exact replay, retained pins, shared-root
 inheritance and the keyboard journey.
 
+### External operation recovery (Designed)
+
+All statement and publication writers must use the [shared reservation and edit order](../db/task-launch-domain.md). Bind the task revision and ordered manifest before admission. A missing required input places the launch on hold without publishing a partial prompt.
+
 ## Expectations
 
 Before orchestrator rework rewinds or recreates a checkout, a short transaction

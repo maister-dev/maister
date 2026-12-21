@@ -260,6 +260,10 @@ tab for the recorded source agent. Use the Run's stored display name when
 available. Task attempts have their own destination. Browser Back restores
 the originating list URL including filter and signed cursor (UX-09C).
 
+## External attempt history (Implemented)
+
+[Agent attempts](external-agents-and-schedules.md) merge scheduled attempts with standalone Runs under current activity and disclosure checks. A failed process with missing evidence stays failed. A queued retry retains the originating token reference through settlement, even when the queue outlives normal receipt retention.
+
 ## History navigation
 
 History uses the existing signed cursor scoped to project, agent, and selected

@@ -21,6 +21,7 @@ import {
   requireActiveUserById,
   requireProjectActionForUser,
 } from "@/lib/authz";
+import { visibleScratchQuestion } from "@/lib/queries/hitl";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import {
   assertRunKnowledgeDisclosure,
@@ -54,8 +55,7 @@ import {
   publicStructuredAskAnswers,
   structuredAskDeclaration,
   structuredAskResponseSchema,
-  structuredAskSchema,
-  versionedStructuredAskPublicationSchema,
+  versionedStructuredAskSchema,
 } from "@/lib/structured-ask";
 import {
   isUnavailableReferenceSource,
@@ -133,6 +133,7 @@ function userId(reader: Reader): string {
   const actor = reader.actor;
 
   if (
+    actor.publicCredential !== "P" ||
     actor.tokenKind !== "user" ||
     actor.projectId !== null ||
     actor.ownerUserId === null
@@ -178,7 +179,7 @@ export async function authorizeRunStructuredAskSelections(
   const declaration = structuredAskDeclaration(schema);
 
   if (declaration === undefined) return selections;
-  const form = versionedStructuredAskPublicationSchema.parse(declaration);
+  const form = versionedStructuredAskSchema.parse(declaration);
   const { answers } = structuredAskResponseSchema.parse(response);
   const catalogs = form.sections
     .flatMap<StructuredAskQuestion>(({ questions }) => questions.filter(
@@ -547,6 +548,7 @@ export async function readRunStructuredAskOptions(
       and(
         eq(runs.id, selectors.runId),
         eq(hitlRequests.id, selectors.hitlRequestId),
+        visibleScratchQuestion(responder),
       ),
     );
 
@@ -633,11 +635,11 @@ export async function readStructuredAskOptionPage(
     reader.kind === "session"
       ? { kind: "user" as const, userId: responder }
       : { kind: "token" as const, tokenId: reader.actor.tokenId };
-  const form = structuredAskSchema.safeParse(structuredAskDeclaration(schema));
+  const form = versionedStructuredAskSchema.safeParse(structuredAskDeclaration(schema));
 
   if (!form.success) unavailable();
   const question = form.data.sections
-    .flatMap((section) => section.questions)
+    .flatMap<VersionedStructuredAskQuestion>((section) => section.questions)
     .find(
       (field): field is Lookup =>
         field.type === "lookup" && field.id === questionId,

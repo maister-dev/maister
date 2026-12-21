@@ -356,44 +356,46 @@ async function failOwnedRecovery(input: {
   message: string;
   now: Date;
 }): Promise<void> {
-  const updated = await input.db
-    .update(scheduledTaskLaunches)
-    .set({
-      state: "Failed",
-      nextAttemptAt: null,
-      claimId: null,
-      claimFence: null,
-      claimExpiresAt: null,
-      claimOrigin: null,
-      latestOutcome: "failed",
+  await input.db.transaction(async (tx) => {
+    const updated = await tx
+      .update(scheduledTaskLaunches)
+      .set({
+        state: "Failed",
+        nextAttemptAt: null,
+        claimId: null,
+        claimFence: null,
+        claimExpiresAt: null,
+        claimOrigin: null,
+        latestOutcome: "failed",
+        errorCode: "PRECONDITION",
+        errorMessage: input.message,
+        updatedAt: input.now,
+      })
+      .where(
+        and(
+          eq(scheduledTaskLaunches.id, input.stale.scheduledLaunchId),
+          eq(scheduledTaskLaunches.claimId, input.stale.claimId),
+          eq(scheduledTaskLaunches.claimFence, input.stale.claimFence),
+        ),
+      )
+      .returning({ id: scheduledTaskLaunches.id });
+
+    if (updated.length === 0) return;
+
+    await tx
+      .update(scheduledTaskLaunchAttempts)
+      .set({ state: "Failed", updatedAt: input.now })
+      .where(eq(scheduledTaskLaunchAttempts.id, input.stale.reservation.id));
+    await tx.insert(scheduledTaskLaunchEvents).values({
+      id: crypto.randomUUID(),
+      scheduledLaunchId: input.stale.scheduledLaunchId,
+      kind: "failed",
+      actorType: "system",
+      claimFence: input.stale.claimFence,
       errorCode: "PRECONDITION",
-      errorMessage: input.message,
-      updatedAt: input.now,
-    })
-    .where(
-      and(
-        eq(scheduledTaskLaunches.id, input.stale.scheduledLaunchId),
-        eq(scheduledTaskLaunches.claimId, input.stale.claimId),
-        eq(scheduledTaskLaunches.claimFence, input.stale.claimFence),
-      ),
-    )
-    .returning({ id: scheduledTaskLaunches.id });
-
-  if (updated.length === 0) return;
-
-  await input.db
-    .update(scheduledTaskLaunchAttempts)
-    .set({ state: "Failed", updatedAt: input.now })
-    .where(eq(scheduledTaskLaunchAttempts.id, input.stale.reservation.id));
-  await input.db.insert(scheduledTaskLaunchEvents).values({
-    id: crypto.randomUUID(),
-    scheduledLaunchId: input.stale.scheduledLaunchId,
-    kind: "failed",
-    actorType: "system",
-    claimFence: input.stale.claimFence,
-    errorCode: "PRECONDITION",
-    message: input.message,
-    createdAt: input.now,
+      message: input.message,
+      createdAt: input.now,
+    });
   });
 }
 

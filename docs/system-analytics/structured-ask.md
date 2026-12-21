@@ -82,6 +82,15 @@ A draft can show defaults immediately. Accept recommendations fills untouched fi
 
 Search at most 128 code points per query, return at most 50 options, and bind continuation to question, reader, source and search. An exact lookup accepts up to 32 repeated `selectedId` values in place of search and paging. It resolves current labels under the same authority and omits unavailable IDs. Draft storage keeps selection IDs. Each accepted card restores readable labels from the current source. The server resolves `{kind:"file",path}`, `{kind:"hunk",path,startLine,endLine}`, `{kind:"task",key}`, and `{kind:"brain_record",recordId,revisionId}` within the request's scope. Before publishing a run question, the server pins the single eligible workspace and its Git source witness. Hunk lines are ordered positive integers on the new side. Readers with current repository access see a reference while the same witness and target are still available. The projection omits stale or hidden references and labels. A browser reference opens the exact request-owned workspace witness and hunk range. Navigation rechecks the witness and current source permission and reports unavailable context if either has changed. Resolve task keys within their project or an explicitly selected authorized source. A declaration cannot point at an arbitrary URL or nominate a host path.
 
+### External assistant access
+
+Use [the winning receipt](external-personal-hitl.md#delivery-recovery) to
+recover delivery. The server preserves the canonical answers and note.
+
+**Implemented.** Authorized Inbox, Run, chunk, lookup and answer reads use the stored v1 or v2 declaration. The 64 KiB limit applies at publication. A personal client discovers file fields by ID before reserving a draft. Hidden server lookup values and media IDs are removed before disclosure, including task clarification reads. An unrecognized declaration cannot authorize replay of structured answers.
+
+Pending Scratch questions require the conversation author, a ready prompt and an active decision. Project sharing does not delegate the question. The token remains the disclosure recipient when the author reads Inbox or decisions. See [personal HITL](external-personal-hitl.md) for delivery and recovery.
+
 ## Expectations
 
 - **R1-01.** A tagged request must validate under the strict v1 grammar before becoming actionable.

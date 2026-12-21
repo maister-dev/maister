@@ -80,6 +80,55 @@ function loadM16Fixture(): M16Fixture {
   return all.byKey.m16;
 }
 
+for (const locale of ["en", "ru"] as const) {
+  test(`E2E-EXTI-07 keyboard consent in ${locale}`, async ({
+    page,
+    baseURL,
+  }) => {
+    const en = locale === "en";
+
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: locale, url: baseURL! }]);
+    await page.goto("/account");
+    const open = page.getByRole("button", {
+      name: en ? "New token" : "Новый токен",
+      exact: true,
+    });
+
+    await open.press("Enter");
+    const dialog = page.getByRole("dialog");
+    const submit = dialog.getByRole("button", {
+      name: en ? "Create token" : "Создать токен",
+      exact: true,
+    });
+    const grant = (name: string) =>
+      dialog.getByRole("checkbox", { name, exact: true });
+
+    await grant(
+      en ? "Allow human HITL responses" : "Разрешить ответы на human HITL",
+    ).press("Space");
+    for (const label of en
+      ? ["Read run HITL", "Read personal HITL inbox"]
+      : ["Чтение HITL прогона", "Чтение личного HITL-инбокса"]) {
+      await expect(grant(label)).toBeChecked();
+      await grant(label).press("Space");
+    }
+    await expect(submit).toBeDisabled();
+    await expect(dialog.locator('[aria-live="polite"]')).toContainText(
+      en ? "Pick at least one" : "Выберите хотя бы одно",
+    );
+    await grant(
+      en
+        ? "Report verified Space release observations"
+        : "Сообщать о подтверждённой установке в пространстве",
+    ).press("Space");
+    await expect(submit).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(open).toBeFocused();
+  });
+}
+
 test("external-operations API: token → task → qualified launch receipt → readiness gate report → re-stale", async ({
   page,
   request,
@@ -118,7 +167,7 @@ test("external-operations API: token → task → qualified launch receipt → r
   // secret is returned exactly once — capture it for the Bearer calls.
   const tokenRes = await request.post(
     `/api/projects/${fx.projectSlug}/tokens`,
-    { data: { name: `e2e-m16-ci-${tokenSuffix}` } },
+    { data: { name: `e2e-m16-ci-${tokenSuffix}`, scopes: ["*"] } },
   );
 
   expect(tokenRes.status()).toBe(201);

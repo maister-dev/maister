@@ -841,11 +841,11 @@ BY started_at DESC LIMIT 1`; designed run-attempt schema switches to
   **(Implemented, migration 0060, ADR-099)** one persistent child per
   `addressable_key` within a run-tree; backs star-routed messaging address
   resolution.
-- `runs_agent_trigger_event_uq` partial UNIQUE on
-  `(agent_id, trigger_event_id) WHERE trigger_event_id IS NOT NULL AND company_id IS NULL` —
-  **(Implemented)** the outbox→spawn no-dup claim: at-least-once event
-  redelivery converges to exactly one agent run (ADR-089). See
-  [agents-domain.md](agents-domain.md). Company events use
+- `runs_agent_event_claim_uq` is unique on non-null `agent_event_claim_id` for
+  initial project Runs. Migration 0528 retains `runs_agent_trigger_event_uq`
+  alongside it until writer cutover. Replacement Runs can reference the
+  original claim without competing for it. See [M-EVT](agents-domain.md#m-evt).
+  Company events use
   `runs_company_trigger_event_uq` on company/professional/subscription/event;
   [native source guards](specialist-assignments-domain.md#canonical-intake-receipts)
   bind the exact existing invocation and preserve historical null triggers (`0255_company_event_admission`).
@@ -955,6 +955,26 @@ BY started_at DESC LIMIT 1`; designed run-attempt schema switches to
 - **(ADR-078, Implemented)** `inbox_items_recipient_idx` on
   `(recipient_type, recipient_id, read_at, created_at DESC)` — unread badge
   and inbox panel.
+
+### Answer continuation
+
+An agent question can close on a terminal source Run. Main `0526` records
+the exact event on the [answer receipt](hitl-domain.md). A recipient Run
+must match the event, originating task and requesting agent. A queued launch
+can precede Run creation. Retry Runs and unrelated event subscribers cannot
+replace that successor. Operational questions continue on their original Run.
+
+### External Scratch input drafts (Implemented — migration `0540`)
+
+Migration `0540_external_scratch_input_drafts.sql` adds
+`external_scratch_input_drafts` for the two-step external Scratch upload flow
+(reserve via JSON → upload binary `PUT .../content` → seal with `input_id` →
+atomic consumption into SID `scratch_turn_input_bytes` on Scratch start or
+follow-up message).
+
+- **Columns & checks:** `id` (PK), `token_id` (`FK -> project_tokens.id ON DELETE CASCADE`), `owner_user_id` (`FK -> users.id ON DELETE CASCADE`), `project_id` (`FK -> projects.id ON DELETE CASCADE`), nullable `run_id` (`FK -> scratch_runs.run_id ON DELETE CASCADE`), `idempotency_key`, `request_digest`, `file_name`, `safe_name`, `media_type`, `declared_size` (`0 <= declared_size <= 26214400`), `declared_sha256` (`^[0-9a-f]{64}$`), `max_bytes_allowed` (`0 <= max_bytes_allowed <= 26214400`), `status` (`reserved | staged | sealed | expired | failed`), nullable `input_id` (unique when non-null; `status <> 'sealed' OR input_id IS NOT NULL`), nullable `bytes` (`octet_length(bytes) <= 26214400`), `expires_at`, `consumed_at`, `consumed_operation_id`, `created_at`, `updated_at`.
+- **Indexes:** unique `external_scratch_input_drafts_idem_uq` on `(token_id, project_id, idempotency_key)`, `external_scratch_input_drafts_owner_idx` on `(owner_user_id, project_id, expires_at)`, partial `external_scratch_input_drafts_active_quota_idx` on `(owner_user_id, expires_at) WHERE consumed_at IS NULL AND status IN ('reserved', 'staged', 'sealed')`, partial `external_scratch_input_drafts_expiry_idx` on `(expires_at) WHERE consumed_at IS NULL AND (bytes IS NOT NULL OR status IN ('reserved', 'staged', 'sealed'))`, partial `external_scratch_input_drafts_prune_idx` on `(updated_at) WHERE bytes IS NULL AND (status IN ('expired', 'failed') OR consumed_at IS NOT NULL)`, partial `external_scratch_input_drafts_run_idx` on `(run_id) WHERE run_id IS NOT NULL`, and `external_scratch_input_drafts_project_idx` on `(project_id)`.
+- **Retention & quota:** `sweepExpiredScratchInputDrafts` (`web/lib/scratch-runs/external-input-sweep.ts`, wired into `system-sweeps.ts`) reclaims expired `bytea` payloads (`status = 'expired', bytes = NULL`) and prunes aged terminal rows in bounded `FOR UPDATE SKIP LOCKED` batches. Active non-expired unconsumed drafts are capped per token (32) and per user (64).
 
 ## Status enum reference
 
@@ -1112,6 +1132,10 @@ only after confirmed termination. A later task-bound standalone launch may set
 > [`../database-schema.md`](../database-schema.md#node_attempts) for the
 > narrative and
 > [ADR-162](../decisions.md#adr-162-universal-structured-node-result--transport-matrix-open-json-grammar-schema-identity).
+
+## External recovery links (Designed)
+
+Initial project event Runs use the [scoped claim](agents-domain.md) including its trigger source and issuer. An authorized replacement preserves the original claim without becoming another initial winner. Company events keep `runs_company_trigger_event_uq`. A [closed HITL receipt](hitl-domain.md) resolves its successor by immutable retrigger identity. Access loss can conceal a successor without erasing acceptance. An ordinary Scratch allocation retains a null `scratch_runs.launch_key`. Its [integration receipt](integrations-domain.md) owns the preallocated identity until a native delivery owner takes over. Never reconstruct these links by scanning arbitrary event payloads.
 
 ## Linked artifacts
 

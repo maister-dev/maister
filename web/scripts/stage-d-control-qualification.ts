@@ -10,6 +10,7 @@ import { expect, type Page } from "@playwright/test";
 
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../runtime/object-integrity";
 import type { StartedPostgresTestDb } from "../test-support/pg-container";
+import { DELIVERING_IN_FLIGHT_GRACE_MS } from "@/lib/execution-host/types";
 import { TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
 
 type Mode = "wss" | "httpsPoll";
@@ -111,6 +112,7 @@ export async function measureInstalledControl(options: Readonly<{
   taskIds: readonly string[];
   bulk: ReturnType<typeof createQualificationBulkGate>;
   rtt: () => Promise<number>;
+  requestRecovery: () => Promise<void>;
 }>): Promise<ControlSample[]> {
   const { page, database, mode, origin, object, hostId } = options;
   const sqlite = new DatabaseSync(options.nativeStatePath, { readOnly: true });
@@ -190,8 +192,21 @@ export async function measureInstalledControl(options: Readonly<{
         "SELECT id FROM hitl_requests WHERE run_id=$1 AND kind='permission' AND responded_at IS NULL", [runId],
       )).rows[0];
       try {
-        // Fixture setup includes workspace materialization and input relay retries before timing HITL.
-        await expect.poll(permission, { timeout: 45_000 }).toBeDefined();
+        // A materialization reply can go missing before the timed HITL request even exists.
+        await expect.poll(async () => {
+          const input = await permission();
+          if (input) return input;
+          const { rowCount } = await database.pool.query(
+            `SELECT id FROM execution_commands
+             WHERE run_id=$1 AND kind='workspace.materialize'
+               AND state IN ('delivering','accepted') AND transport_state='reconciliation_required'
+               AND coalesce(delivering_since, updated_at)<=$2
+               AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())`,
+            [runId, new Date(Date.now() - DELIVERING_IN_FLIGHT_GRACE_MS)],
+          );
+          if (rowCount) await options.requestRecovery();
+          return undefined;
+        }, { timeout: DELIVERING_IN_FLIGHT_GRACE_MS + 45_000, intervals: [250, 500, 1_000, 2_500, 5_000] }).toBeDefined();
       } catch (error) {
         const { rows: commands } = await database.pool.query(
           `SELECT c.kind,c.state,c.attempts,c.transport_state,c.application_state,

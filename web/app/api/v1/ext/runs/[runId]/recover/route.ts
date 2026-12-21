@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import {
   extResourceNotFoundResponse,
+  assertTokenControl,
   extRunUnavailableTo404,
   visibleRunProjectResolver,
 } from "../ext-run-visibility";
@@ -13,14 +14,12 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { resumeCrashedRun } from "@/lib/runs/recover";
 import { recoverHttpResponse } from "@/lib/runs/recover-http";
-import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
   handleExt,
   recordRequiredTokenAudit,
   unknownLibrarianEffectResponse,
 } from "@/lib/tokens/ext-handler";
-import { actorUserIdForToken } from "@/lib/tokens/verify";
 import { externalTaskLaunchPrincipal } from "@/lib/tasks/launch-external";
 import { tokenTaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
 
@@ -65,6 +64,7 @@ export async function POST(
       // scope check, even though `runs:recover` already maps to `recoverRun`.
       // Resolving the project from the run reaches that ladder; a project-bound
       // token pointed at a foreign run is still existence-hidden as 404.
+      checkPublicAction: true,
       resolveProjectId: visibleRunProjectResolver(runId),
       db,
     },
@@ -84,11 +84,7 @@ export async function POST(
       }
 
       try {
-        await assertScratchRunVisibleForActor(
-          db,
-          runId,
-          actorUserIdForToken(ctx.actor),
-        );
+        await assertTokenControl(db, runId, ctx.actor);
       } catch (err) {
         const unavailable = extRunUnavailableTo404(err);
 

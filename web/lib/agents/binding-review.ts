@@ -1,0 +1,114 @@
+import "server-only";
+
+import type { SqlTransaction } from "@/lib/db/sql-types";
+
+import { sql } from "drizzle-orm";
+import { z } from "zod";
+
+import { splitQualifiedAgentId } from "./effective";
+
+import { MaisterError } from "@/lib/errors";
+import { contentDigest } from "@/lib/evaluations/digest";
+
+export const bindingReviewSchema = z.strictObject({
+  installRevision: z.string().min(1).nullable(),
+  linkId: z.string().min(1).nullable(),
+  expectedRevision: z.number().int().positive().nullable(),
+  schedulesRevision: z.number().int().nonnegative().nullable(),
+  impactDigest: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+export type BindingReview = z.infer<typeof bindingReviewSchema>;
+export type BindingTarget = Readonly<{ projectId: string; agentId: string }>;
+
+export function bindingChanged(): never {
+  throw new MaisterError(
+    "CONFLICT",
+    "Reload the agent and review the current impact",
+    { details: { reason: "agent_binding_changed" } },
+  );
+}
+
+export async function readBindingImpacts(
+  db: SqlTransaction,
+  projectId: string,
+  ids: string[],
+) {
+  if (!ids.length)
+    return new Map<string, { guard: BindingReview; impacts: string[] }>();
+  const { rows } =
+    await db.execute(sql`SELECT a.id AS agent_id,i.id AS install,a.enabled,a.quarantined_at,
+    l.id,l.link_revision,l.schedules_revision,l.runner_override_id,
+    ARRAY(SELECT s.id FROM agent_schedules s WHERE s.project_id=p.id AND s.agent_id=a.id ORDER BY s.id) AS schedules,
+    ARRAY(SELECT t.id FROM agent_trigger_attempts t WHERE t.project_id=p.id AND t.source_agent_id=a.id AND t.settled_at IS NULL ORDER BY t.id) AS attempts,
+    ARRAY(SELECT r.id FROM runs r WHERE r.project_id=p.id AND r.source_agent_id=a.id AND r.status IN ('Pending','Running','NeedsInput','NeedsInputIdle','HumanWorking','WaitingOnChildren','Waiting') ORDER BY r.id) AS work,
+    ARRAY(SELECT b.id||':'||b.link_revision||':'||b.schedules_revision FROM agent_project_links b
+      WHERE b.project_id=p.id AND b.agent_id<>a.id ORDER BY b.id) AS related
+    FROM projects p JOIN agents a ON a.id IN (${sql.join(
+      ids.map((id) => sql`${id}`),
+      sql`,`,
+    )})
+    LEFT JOIN project_package_attachments pin ON pin.project_id=p.id AND pin.package_name=a.package_name
+    LEFT JOIN package_installs i ON i.id=pin.package_install_id
+    LEFT JOIN agent_project_links l ON l.project_id=p.id AND l.agent_id=a.id
+    WHERE p.id=${projectId} AND p.archived_at IS NULL`);
+
+  return new Map(
+    rows.map((row) => {
+      const agentId = z.string().parse(row.agent_id);
+      const guard = bindingReviewSchema.parse({
+        installRevision: row.install,
+        linkId: row.id,
+        expectedRevision: row.link_revision,
+        schedulesRevision: row.schedules_revision,
+        impactDigest: contentDigest({ projectId, agentId, row }),
+      });
+      const impacts = ["schedules", "attempts", "work", "related"].map(
+        (k) => k + "=" + z.array(z.string()).parse(row[k]).length,
+      );
+
+      return [agentId, { guard, impacts }] as const;
+    }),
+  );
+}
+
+export async function readBindingImpact(
+  db: SqlTransaction,
+  { projectId, agentId }: BindingTarget,
+) {
+  const current = (await readBindingImpacts(db, projectId, [agentId])).get(
+    agentId,
+  );
+
+  if (!current) bindingChanged();
+
+  return current;
+}
+
+export async function lockBindingImpact(
+  tx: SqlTransaction,
+  target: BindingTarget,
+  expected?: BindingReview,
+) {
+  const { projectId, agentId } = target;
+  const { packageName } = splitQualifiedAgentId(agentId);
+
+  await tx.execute(
+    sql`SELECT id FROM projects WHERE id=${projectId} FOR NO KEY UPDATE`,
+  );
+  await tx.execute(sql`SELECT id FROM agents WHERE id=${agentId} FOR SHARE`);
+  await tx.execute(sql`SELECT pin.id FROM project_package_attachments pin JOIN package_installs i ON i.id=pin.package_install_id
+    WHERE pin.project_id=${projectId} AND pin.package_name=${packageName} FOR SHARE OF pin,i`);
+  await tx.execute(
+    sql`SELECT id FROM agent_project_links WHERE project_id=${projectId} AND agent_id=${agentId} FOR UPDATE`,
+  );
+  await tx.execute(
+    sql`SELECT id FROM agent_schedules WHERE project_id=${projectId} AND agent_id=${agentId} ORDER BY id FOR UPDATE`,
+  );
+  const current = await readBindingImpact(tx, target);
+
+  if (expected && contentDigest(current.guard) !== contentDigest(expected))
+    bindingChanged();
+
+  return current;
+}

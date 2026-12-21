@@ -80,3 +80,23 @@ export function nextFireAt(
 
   return safeNextRun(buildCron(cronExpr, timezone), cronExpr, from);
 }
+
+/** Preview the same successive instants used to advance a due calendar. */
+export function calendarPreview(cron: string, timezone: string, from: Date) {
+  validateTimezone(timezone);
+  const rule = buildCron(cron, timezone);
+  const occurrences: string[] = [];
+  let next = from;
+
+  for (let i = 0; i < 5; i++) {
+    next = safeNextRun(rule, cron, next);
+    occurrences.push(next.toISOString());
+  }
+
+  return {
+    occurrences,
+    nextFireAt: occurrences[0],
+    dstPolicy: "croner",
+    timezone,
+  };
+}

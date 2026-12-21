@@ -5,7 +5,10 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { MaisterError } from "@/lib/errors";
-import { seedProject, seedRun } from "@/test-support/execution-host-seed";
+import {
+  seedProject,
+  seedScratchRun,
+} from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -127,9 +130,10 @@ describe("Spaces Phase 1 HTTP routes (T04)", () => {
     await addProjectMember(projectA, owner.id, "owner");
     await addProjectMember(projectB, owner.id, "owner");
     await addProjectMember(projectA, reader.id, "member");
-    const runId = await seedRun(database.db, {
+    const { runId } = await seedScratchRun(database.db, {
       projectId: projectA,
-      runKind: "scratch",
+      createdByUserId: owner.id,
+      visibility: "project",
       status: "Done",
     });
 

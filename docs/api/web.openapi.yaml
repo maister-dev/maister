@@ -5281,9 +5281,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [agentId]
+              required: [agentId, review]
               additionalProperties: false
               properties:
+                review: { $ref: "#/components/schemas/AgentBindingReview" }
                 agentId:
                   {
                     type: string,
@@ -5298,8 +5299,9 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [ok, linkId]
+                required: [ok, linkId, review]
                 properties:
+                  review: { $ref: "#/components/schemas/AgentBindingReview" }
                   ok: { type: boolean }
                   linkId: { type: string, format: uuid }
         "401": { $ref: "#/components/responses/Unauthenticated" }
@@ -5397,7 +5399,9 @@ paths:
             schema:
               type: object
               additionalProperties: false
+              required: [review]
               properties:
+                review: { $ref: "#/components/schemas/AgentBindingReview" }
                 enabled: { type: boolean }
                 runnerOverrideId: { type: string, nullable: true }
                 branchBase:
@@ -5574,8 +5578,20 @@ paths:
           required: true
           schema:
             { type: string, pattern: "^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [review]
+              properties:
+                review: { $ref: "#/components/schemas/AgentBindingReview" }
       responses:
         "204": { description: Detached. }
+        "409": { description: Binding or impact changed. Reload before detaching. }
+        "422": { description: Missing or invalid review. }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
@@ -5813,10 +5829,27 @@ paths:
               schema: { $ref: "#/components/schemas/CBAssignment" }
   /api/agents/{agentId}/event:
     post:
+      security:
+        - projectToken: []
+      x-required-scope: agents:trigger
+      x-additional-scope-by-owner:
+        project: assignments:submit
+        company: assignments:submit
       tags: [agents]
       summary: (M34 — Implemented) Inbound webhook trigger for an agent
       description: |
-        With no owner-kind header, authenticated by a **bearer project token** carrying the
+        Discover eligible sources through GET /api/v1/ext/agent-event-sources.
+        Set Accept to application/vnd.maister.agent-event.v1+json on native
+        submissions for a compact locator and current admission when present.
+        ADR-248 applies to the legacy numeric event branch only. Qualify
+        a claim by the authenticated project, agent, token issuer, source and
+        event number. An exact repeat returns the original carrier or Run.
+        Reuse with different content conflicts. Recheck live user launch
+        authority before disclosure. The assignment variants below retain
+        their own endpoint identity and idempotency protocol.
+
+        With no owner-kind header, use a project-bound user (U) or service
+        (S) bearer. U must retain the live project launch grant. Both require the
         `agents:trigger` scope (the only token-authenticated route outside
         `/api/v1/ext`). The project is derived from the token
         (auth-context) and validated against the agent's enabled
@@ -5875,24 +5908,32 @@ paths:
         - name: X-Maister-Trigger-Event-Id
           in: header
           required: false
-          description: Legacy project-token branch only; refused for native company/project assignments. Optional positive integer idempotency key. When present, redelivery converges through the run claim key `(agent_id, trigger_event_id)`.
+          description: |
+            Legacy project-bound U/S only. Native assignments refuse this
+            header. Omission creates an unkeyed launch without replay protection.
+            Use a positive safe integer to identify a delivery for one agent.
+            ADR-248 qualifies it by project, source and authenticated issuer.
           schema: { type: integer, minimum: 1 }
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
               type: object
-              description: Legacy project payload is free-form. Native company/project headers require CBCompanyWebhookEnvelope or CBProjectWebhookEnvelope respectively; the version-one envelope is closed and cannot supply actor, origin, authority or result contract. At most 32 KiB.
+              description: Legacy project payload is free-form. Empty input means an empty object. Native company/project headers require CBCompanyWebhookEnvelope or CBProjectWebhookEnvelope respectively; the version-one envelope is closed and cannot supply actor, origin, authority or result contract. At most 32 KiB.
       responses:
         "200":
           description: Exact native delivery replay; original authorized assignment and Run, no repeated execution.
           content:
+            application/vnd.maister.agent-event.v1+json:
+              schema: { $ref: "#/components/schemas/AgentEventAssignmentReceipt" }
             application/json:
               schema: { $ref: "#/components/schemas/CBAssignment" }
         "201":
           description: Native assignment and retained existing Run. Company reservation is atomic; project input persists before repository admission. Business verification and acceptance remain separate.
           content:
+            application/vnd.maister.agent-event.v1+json:
+              schema: { $ref: "#/components/schemas/AgentEventAssignmentReceipt" }
             application/json:
               schema: { $ref: "#/components/schemas/CBAssignment" }
         "202":
@@ -5919,7 +5960,10 @@ paths:
           description: Launch precondition failed or trigger already claimed (`PRECONDITION`/`CONFLICT`).
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/AgentTriggerDuplicate" }
+                  - { $ref: "#/components/schemas/MaisterErrorBody" }
         "413":
           description: Payload over 32 KB.
           content:
@@ -5931,7 +5975,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "503":
-          description: Runner unavailable or incompatible (`EXECUTOR_UNAVAILABLE`).
+          description: Runner unavailable or incompatible (`EXECUTOR_UNAVAILABLE`), or fresh numeric webhook admission paused during compatible rollback (`PRECONDITION`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -6420,12 +6464,11 @@ paths:
         (global personal token with exact `hitl:respond:human`, never a
         librarian or agent token).
 
-        One transaction under the row lock with a status CAS `open → answered`:
-        a row that is already answered, cancelled or superseded — including the
-        loser of two racing answers — is refused `409 CONFLICT`, and an answer
-        is never overwritten (a correction is a new, superseding request). The
-        answer must fit the row's `answerFormat` and `choices` (`422 CONFIG`
-        otherwise).
+        A transaction locks the row and checks current recipient authority.
+        The first valid submission changes `open` to `answered`. An identical
+        retry by that session user returns the receipt. Competing credentials,
+        changed answers or notes, cancellation and supersession return 409.
+        Corrections require a new request. Invalid answer formats return 422.
 
         Answering never changes the statement, the task revision or launch
         state. It records `task_activity` `clarification_answered`, releases the
@@ -16008,18 +16051,32 @@ paths:
         The body never accepts `projectId`. `scopes` must not contain
         `hitl:respond:human`; callers set `humanHitl=true` instead. When
         `humanHitl=true`, the server appends `hitl:respond:human` to stored
-        scopes. If `scopes` is empty or omitted, the default is `["*"]` when
-        `humanHitl=false` and `["*", "hitl:respond:human"]` when true; `*`
-        still does not imply the exact human-HITL scope.
+        scopes. Missing or empty scopes return CONFIG (422). Choose explicit
+        grants when migrating a legacy caller. JSON accepts an explicit `*`.
+        The assistant media type requires broadConsent for that wildcard.
 
         Audit/logging: session-auth creation writes structured INFO fields
         `tokenId`, `ownerUserId`, `scopeCount`, `global=true`,
         `expiresAtPresent`, and `humanHitl`; it must not log plaintext token,
         token hash, Authorization headers, or held scope lists.
       operationId: createAccountToken
+      x-assistant-issuance:
+        media-type: application/vnd.maister.assistant-token.v1+json
+        classes: [P]
+        request: { $ref: "#/components/schemas/AssistantPTokenInput" }
+        description: |
+          Require the active same-origin session and native management rights.
+          Bind the owner and project on the server. No runtime issuance.
+          Missing or empty scopes yield 422 CONFIG. Each listed scope is an
+          explicit choice. Only broadConsent=true additionally appends *.
+          Exact grants never follow from broad consent. Editing preserves the
+          credential class. Return the original response shape with the
+          selected class grants and any explicitly approved wildcard or Human scope.
       requestBody:
         required: true
         content:
+          application/vnd.maister.assistant-token.v1+json:
+            schema: { $ref: "#/components/schemas/AssistantPTokenInput" }
           application/json:
             schema: { $ref: "#/components/schemas/CreateAccountTokenBody" }
             examples:
@@ -16107,6 +16164,17 @@ paths:
 
         Source: `web/app/api/account/tokens/[tokenId]/route.ts`.
       operationId: updateAccountToken
+      x-assistant-issuance:
+        media-type: application/vnd.maister.assistant-token.v1+json
+        classes: [P]
+        request-by-stored-class:
+          P: { $ref: "#/components/schemas/AssistantPTokenPatch" }
+        description: |
+          Apply native same-origin session and management checks. Preserve class
+          and omitted fields. A name-only edit keeps all stored grants. Reject
+          explicit empty scopes and empty effective sets before normalization.
+          Scope replacement drops broad access unless explicitly confirmed.
+          Exact grants remain independent. Return the updated stored grants.
       parameters:
         - name: tokenId
           in: path
@@ -16117,6 +16185,8 @@ paths:
       requestBody:
         required: true
         content:
+          application/vnd.maister.assistant-token.v1+json:
+            schema: { $ref: "#/components/schemas/AssistantPTokenPatch" }
           application/json:
             schema: { $ref: "#/components/schemas/PatchAccountTokenBody" }
             examples:
@@ -16239,13 +16309,25 @@ paths:
         immediately.
 
         `slug` is a URL parameter (server-state). Body-controlled fields are
-        `name`, optional `kind`, optional `scopes`, and optional `expiresAt`.
+        `name`, optional `kind`, required `scopes`, and optional `expiresAt`.
         `kind=user` makes the current session user the token owner for audit
         attribution. All other fields (`id`, `prefix`, `token_hash`,
         `projectId`, `createdAt`) are set server-side.
 
         Source: `web/app/api/projects/[slug]/tokens/route.ts`.
       operationId: createProjectToken
+      x-assistant-issuance:
+        media-type: application/vnd.maister.assistant-token.v1+json
+        classes: [U, S]
+        request: { $ref: "#/components/schemas/AssistantProjectTokenInput" }
+        description: |
+          Require the active same-origin session and native management rights.
+          Bind the owner and project on the server. No runtime issuance.
+          Missing or empty scopes yield 422 CONFIG. Each listed scope is an
+          explicit choice. Only broadConsent=true additionally appends *.
+          Exact grants never follow from broad consent. Editing preserves the
+          credential class. Return the original response shape with the
+          selected class grants and any explicitly approved wildcard or Human scope.
       parameters:
         - name: slug
           in: path
@@ -16256,6 +16338,8 @@ paths:
       requestBody:
         required: true
         content:
+          application/vnd.maister.assistant-token.v1+json:
+            schema: { $ref: "#/components/schemas/AssistantProjectTokenInput" }
           application/json:
             schema: { $ref: "#/components/schemas/CreateProjectTokenBody" }
       responses:
@@ -16351,8 +16435,7 @@ paths:
         Partial-update semantics: an absent field is unchanged. `expiresAt` is
         the ONLY nullable field — `null` clears expiry. `name` and `scopes`
         reject `null`. A body with no field present is `CONFIG`. This surface
-        has no `humanHitl` boolean: it mirrors its own POST, where
-        `hitl:respond:human` is an ordinary member of `scopes`.
+        rejects Human HITL grants. The stored class selects the U or S catalog.
 
         Identifier labels:
 
@@ -16370,6 +16453,18 @@ paths:
 
         Source: `web/app/api/projects/[slug]/tokens/[tokenId]/route.ts`.
       operationId: updateProjectToken
+      x-assistant-issuance:
+        media-type: application/vnd.maister.assistant-token.v1+json
+        classes: [U, S]
+        request-by-stored-class:
+          U: { $ref: "#/components/schemas/AssistantUTokenPatch" }
+          S: { $ref: "#/components/schemas/AssistantSTokenPatch" }
+        description: |
+          Apply native same-origin session and management checks. Preserve class
+          and omitted fields. A name-only edit keeps all stored grants. Reject
+          explicit empty scopes and empty effective sets before normalization.
+          Scope replacement drops broad access unless explicitly confirmed.
+          Exact grants remain independent. Return the updated stored grants.
       parameters:
         - name: slug
           in: path
@@ -16386,6 +16481,11 @@ paths:
       requestBody:
         required: true
         content:
+          application/vnd.maister.assistant-token.v1+json:
+            schema:
+              anyOf:
+                - { $ref: "#/components/schemas/AssistantUTokenPatch" }
+                - { $ref: "#/components/schemas/AssistantSTokenPatch" }
           application/json:
             schema: { $ref: "#/components/schemas/PatchProjectTokenBody" }
             examples:
@@ -29971,6 +30071,71 @@ paths:
         "404": { $ref: "#/components/responses/SpaceNotFound" }
         "422": { $ref: "#/components/responses/SpaceConfig" }
 
+    patch:
+      tags: [spaces]
+      operationId: editSpaceProposal
+      summary: (Implemented — ADR-230) Store a direct author revision at the expected head
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+        - $ref: "#/components/parameters/SpaceProposalId"
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SpaceProposalDirectEdit" } } }
+      responses:
+        "200":
+          description: Authorized result
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceProposalEditResult" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/space-discussions/{discussionId}/proposals/{proposalId}/diff:
+    post:
+      tags: [spaces]
+      operationId: previewSpaceProposalEdit
+      summary: (Implemented — ADR-230) Compare an exact draft and its proposed replacement
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+        - $ref: "#/components/parameters/SpaceProposalId"
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SpaceProposalDirectEdit" } } }
+      responses:
+        "200":
+          description: Authorized result
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceProposalEditPreview" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/space-discussions/{discussionId}/proposals/{proposalId}/preview:
+    post:
+      tags: [spaces]
+      operationId: previewSpaceProposal
+      summary: (Implemented — ADR-230) Review native publications for the selected proposal
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceDiscussionId"
+        - $ref: "#/components/parameters/SpaceProposalId"
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SpaceProposalConfirmSelection" } } }
+      responses:
+        "200":
+          description: Authorized result
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceAgreementPreview" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
   /api/space-discussions/{discussionId}/proposals/{proposalId}/confirm:
     post:
       tags: [spaces]
@@ -29994,6 +30159,8 @@ paths:
             example:
               expectedRevision: 3
               expectedScopeGeneration: 1
+              contextEpoch: 1
+              previewId: "replace-with-preview-proof"
               payloadDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       responses:
         "201":
@@ -30051,6 +30218,28 @@ paths:
           content: { application/json: { schema: { $ref: "#/components/schemas/SpaceInitiativeDetail" } } }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "422": { $ref: "#/components/responses/SpaceConfig" }
+
+  /api/spaces/{spaceId}/initiatives/{initiativeId}/amendments/preview:
+    post:
+      tags: [spaces]
+      operationId: previewSpaceAmendment
+      summary: (Implemented — ADR-230) Review changes to an agreement
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/SpaceId"
+        - $ref: "#/components/parameters/SpaceInitiativeId"
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SpaceInitiativeAmendmentSelection" } } }
+      responses:
+        "200":
+          description: Authorized result
+          content: { application/json: { schema: { $ref: "#/components/schemas/SpaceAgreementPreview" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SpaceForbidden" }
+        "404": { $ref: "#/components/responses/SpaceNotFound" }
+        "409": { $ref: "#/components/responses/SpaceConflict" }
         "422": { $ref: "#/components/responses/SpaceConfig" }
 
   /api/spaces/{spaceId}/initiatives/{initiativeId}/amendments:
@@ -30113,10 +30302,11 @@ paths:
     delete:
       tags: [spaces]
       operationId: deleteSpaceTaskRelation
-      summary: (Implemented — ADR-230) Delete a Space-attributed cross-project task relation
+      summary: Delete a Space-attributed relation within the reviewed scope generation
       security: [{ sessionCookie: [] }]
       parameters:
         - $ref: "#/components/parameters/SpaceId"
+        - { name: expectedScopeGeneration, in: query, required: true, schema: { type: integer, minimum: 1 } }
         - name: relationId
           in: path
           required: true
@@ -35094,12 +35284,11 @@ components:
         `project_id = NULL` and authorize per addressed project through the
         owner account. Format: `mai_` + base64url(randomBytes(32)). Stored as
         sha256 hex at rest; compared with `timingSafeEqual`; never logged or
-        streamed. Tokens carry route scopes; `*` grants the project external
-        API except exact-only human-HITL approval (`hitl:respond:human`).
+        streamed. The wildcard covers only wildcard-eligible grants.
+        Exact grants and native approvals remain independent.
         Token failures map to 401, 403, or 404 per the existence-hide and
-        missing-scope policies. Used only by
-        `docs/api/external/operations.openapi.yaml` routes; session-auth routes
-        do not accept tokens.
+        missing-scope policies. Also used by POST /api/agents/{agentId}/event.
+        Session-auth routes do not accept tokens.
   parameters:
     R3RecordingRange:
       name: Range
@@ -42175,6 +42364,16 @@ components:
           enum:
             - recorded
             - legacy_latest
+    AgentBindingReview:
+      type: object
+      additionalProperties: false
+      required: [installRevision, linkId, expectedRevision, schedulesRevision, impactDigest]
+      properties:
+        installRevision: {type: string, minLength: 1, nullable: true, description: Null permits only removal of an orphaned link.}
+        linkId: {type: string, minLength: 1, nullable: true}
+        expectedRevision: {type: integer, minimum: 1, nullable: true}
+        schedulesRevision: {type: integer, minimum: 0, nullable: true}
+        impactDigest: {type: string, pattern: "^[0-9a-f]{64}$"}
     AgentDefinitionView:
       type: object
       additionalProperties: false
@@ -42220,8 +42419,9 @@ components:
           type: object
           additionalProperties: false
           description: Current instance and adopted package comparison, available only to repository-file readers.
-          required: [expectedInstallId, revision, packagePrompt, promptOverridden, diverged, inheritedMcpRefs, additionalMcpRefs, connectedMcpRefs]
+          required: [review, expectedInstallId, revision, packagePrompt, promptOverridden, diverged, inheritedMcpRefs, additionalMcpRefs, connectedMcpRefs]
           properties:
+            review: { $ref: "#/components/schemas/AgentBindingReview" }
             expectedInstallId: {type: string, minLength: 1, maxLength: 256}
             revision: {type: integer, minimum: 1}
             packagePrompt: {type: string, maxLength: 1048576}
@@ -44017,6 +44217,7 @@ components:
         - completion
         - taskQualification
       properties:
+        review: { $ref: "#/components/schemas/AgentBindingReview" }
         taskQualification:
           type: object
           nullable: true
@@ -44156,6 +44357,8 @@ components:
         - schedules
         - schedulesRevision
       properties:
+        review: { $ref: "#/components/schemas/AgentBindingReview" }
+        linkRevision: {type: integer, minimum: 1}
         agent:
           $ref: "#/components/schemas/AgentSummary"
         linkId:
@@ -50589,7 +50792,7 @@ components:
         retryable (ADR-183).
     HitlAnswerState:
       type: string
-      enum: [open, answer_stored]
+      enum: [open, answer_stored, closed]
     HitlStoredResponse:
       type: object
       nullable: true
@@ -51169,26 +51372,505 @@ components:
               attachedHere: { type: boolean }
               scheduleCount: { type: integer }
 
+    # Per-class issuance. Planned grants stay outside live request schemas.
+    AssistantPPlannedGrant:
+      type: string
+      description: Reserved until the corresponding operation ships.
+      enum:
+        - tasks:attachments:read
+    AssistantPGrant:
+      type: string
+      enum:
+        - tasks:create
+        - tasks:read
+        - tasks:update
+        - tasks:complete
+        - tasks:triage
+        - runs:launch
+        - runs:read
+        - runs:changes:read
+        - runs:artifacts:read
+        - readiness:read
+        - hitl:read
+        - hitl:lookup:repo
+        - hitl:request
+        - hitl:respond
+        - hitl:inbox:read
+        - decisions:read
+        - decisions:review
+        - notifications:subscriptions
+        - hitl:attachments:upload
+        - runs:media:read
+        - comments:read
+        - comments:create
+        - relations:read
+        - relations:create
+        - relations:delete
+        - flows:read
+        - runners:read
+        - agents:trigger
+        - runs:cancel
+        - runs:promote
+        - runs:sync
+        - runs:recover
+        - memory:read
+        - memory:write
+        - knowledge:read
+        - knowledge:propose
+        - knowledge:review
+        - knowledge:confirm
+        - knowledge:manage
+        - specialists:read
+        - assignments:read
+        - assignments:submit
+        - assignments:update
+        - assignments:accept
+        - assignments:answer
+        - assignments:recover
+        - assignments:cancel
+        - targets:read
+        - targets:logs
+        - targets:restart
+        - targets:recover
+        - spaces:release:observe
+        - agent_memory:read
+        - projects:read
+        - work:read
+        - activity:read
+        - runs:message
+        - schedules:read
+        - agents:read
+        - agents:configure
+        - agents:launch
+        - schedules:manage
+        - schedules:trigger
+        - notifications:events
+        - scratch:read
+        - scratch:start
+        - scratch:message
+        - scratch:control
+        - scratch:share
+        - spaces:read
+        - spaces:manage
+        - spaces:members
+        - spaces:projects
+        - spaces:relations
+        - spaces:discuss
+        - initiatives:read
+        - initiatives:propose
+        - initiatives:confirm
+        - initiatives:evidence
+        - initiatives:review
+    AssistantPTokenInput:
+      type: object
+      additionalProperties: false
+      required: [name, scopes]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        humanHitl: { type: boolean, default: false }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/AssistantPGrant" }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        broadConsent: { type: boolean, default: false }
+    AssistantUPlannedGrant:
+      type: string
+      description: Reserved until the corresponding operation ships.
+      enum:
+        - tasks:attachments:read
+    AssistantUGrant:
+      type: string
+      enum:
+        - tasks:create
+        - tasks:read
+        - tasks:update
+        - tasks:triage
+        - runs:launch
+        - runs:read
+        - readiness:read
+        - comments:read
+        - comments:create
+        - relations:read
+        - relations:create
+        - relations:delete
+        - flows:read
+        - runners:read
+        - agents:trigger
+        - hitl:read
+        - hitl:respond
+        - schedules:read
+        - runs:recover
+        - runs:message
+        - runs:cancel
+        - spaces:release:observe
+        - agents:read
+        - agents:configure
+        - agents:launch
+        - schedules:manage
+        - schedules:trigger
+    AssistantUTokenInput:
+      type: object
+      additionalProperties: false
+      required: [name, scopes, kind]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        kind: { type: string, enum: [user] }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/AssistantUGrant" }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        broadConsent: { type: boolean, default: false }
+    AssistantSPlannedGrant:
+      type: string
+      description: Reserved until the corresponding operation ships.
+      enum:
+        - tasks:attachments:read
+    AssistantSGrant:
+      type: string
+      enum:
+        - tasks:create
+        - tasks:read
+        - tasks:update
+        - tasks:triage
+        - runs:launch
+        - runs:read
+        - readiness:read
+        - comments:read
+        - comments:create
+        - relations:read
+        - relations:create
+        - relations:delete
+        - flows:read
+        - runners:read
+        - agents:trigger
+        - hitl:read
+        - hitl:respond
+        - waits:signal
+        - gates:report
+        - agents:read
+    AssistantSTokenInput:
+      type: object
+      additionalProperties: false
+      required: [name, scopes, kind]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        kind: { type: string, enum: [project] }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/AssistantSGrant" }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        broadConsent: { type: boolean, default: false }
+    AssistantPTokenPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/AssistantPGrant" }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        broadConsent: { type: boolean }
+        humanHitl: { type: boolean }
+    AssistantUTokenPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/AssistantUGrant" }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        broadConsent: { type: boolean }
+    AssistantSTokenPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/AssistantSGrant" }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        broadConsent: { type: boolean }
+
+    AssistantProjectTokenInput:
+      oneOf:
+        - { $ref: "#/components/schemas/AssistantUTokenInput" }
+        - { $ref: "#/components/schemas/AssistantSTokenInput" }
+    AgentEventAssignmentReceipt:
+      type: object
+      required: [id, status, runIds]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        status: { type: string }
+        runIds: { type: array, items: { type: string }, maxItems: 256 }
+        admission:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, taskId, reason]
+              properties:
+                kind: { type: string, enum: [qualification_wait] }
+                taskId: { type: string }
+                reason: { type: string }
+            - type: object
+              additionalProperties: false
+              required: [kind, taskId, intentId, state, runId]
+              properties:
+                kind: { type: string, enum: [accepted] }
+                taskId: { type: string }
+                intentId: { type: string }
+                state: { type: string, enum: [queued, preparing, run_bound, held, cancelled, failed, settled] }
+                runId: { type: string, nullable: true }
+    AgentTriggerDuplicate:
+      type: object
+      additionalProperties: false
+      required: [code, message, outcome]
+      properties:
+        code: { type: string, enum: [CONFLICT, PRECONDITION] }
+        message: { type: string }
+        outcome: { type: string, enum: [duplicate, mismatch, unknown] }
+        taskId: { type: string, description: Only for an authorized exact duplicate with an existing carrier. }
+        runId: { type: string, description: Only for an authorized exact duplicate with an allocated Run. }
+
     TokenScope:
       type: string
+      description: |
+        Registered labels for stored scopes. The wildcard only covers wildcard-eligible
+        grants. Exact grants and native actor checks apply independently. Registration
+        alone does not authorize the holder to use a route.
       enum:
         - "*"
         - tasks:create
         - tasks:read
         - tasks:update
         - tasks:complete
+        - tasks:triage
         - runs:launch
         - runs:read
+        - runs:changes:read
+        - runs:artifacts:read
         - readiness:read
         - gates:report
         - hitl:read
-        - hitl:inbox:read
+        - hitl:lookup:repo
+        - hitl:request
         - hitl:respond
+        - hitl:inbox:read
+        - decisions:read
+        - decisions:review
+        - notifications:subscriptions
         - hitl:respond:human
-      description: |
-        Route authorization label for `/api/v1/ext`. `*` grants the project
-        external API except exact-only human-HITL approval:
-        `hitl:respond:human` must be present explicitly.
+        - hitl:attachments:upload
+        - runs:media:read
+        - comments:read
+        - comments:create
+        - relations:read
+        - relations:create
+        - relations:delete
+        - flows:read
+        - runners:read
+        - agents:trigger
+        - runs:delegate
+        - runs:collect
+        - runs:cancel
+        - runs:promote
+        - runs:sync
+        - runs:recover
+        - waits:signal
+        - memory:read
+        - memory:write
+        - knowledge:read
+        - knowledge:propose
+        - knowledge:review
+        - knowledge:confirm
+        - knowledge:manage
+        - specialists:read
+        - assignments:read
+        - assignments:submit
+        - assignments:update
+        - assignments:accept
+        - assignments:answer
+        - assignments:recover
+        - assignments:cancel
+        - targets:read
+        - targets:logs
+        - targets:restart
+        - targets:recover
+        - spaces:release:observe
+        - agent_memory:read
+        - agent_memory:propose
+        - agent_memory:write
+        - evaluations:context:read
+        - evaluations:evidence:read
+        - evaluations:objective:read
+        - evaluations:result:submit
+        - projects:read
+        - work:read
+        - activity:read
+        - runs:message
+        - librarian:cards
+        - librarian:memory
+        - librarian:history
+        - schedules:read
+        - agents:read
+        - agents:configure
+        - agents:launch
+        - schedules:manage
+        - schedules:trigger
+        - notifications:events
+        - scratch:read
+        - scratch:start
+        - scratch:message
+        - scratch:control
+        - scratch:share
+        - spaces:read
+        - spaces:manage
+        - spaces:members
+        - spaces:projects
+        - spaces:relations
+        - spaces:discuss
+        - initiatives:read
+        - initiatives:propose
+        - initiatives:confirm
+        - initiatives:evidence
+        - initiatives:review
+
+    AccountTokenScope:
+      type: string
+      description: Account input excludes Human consent. A literal wildcard explicitly grants standard access.
+      enum:
+        - "*"
+        - tasks:create
+        - tasks:read
+        - tasks:update
+        - tasks:complete
+        - tasks:triage
+        - runs:launch
+        - runs:read
+        - runs:changes:read
+        - runs:artifacts:read
+        - readiness:read
+        - hitl:read
+        - hitl:lookup:repo
+        - hitl:request
+        - hitl:respond
+        - hitl:inbox:read
+        - decisions:read
+        - decisions:review
+        - notifications:subscriptions
+        - hitl:attachments:upload
+        - runs:media:read
+        - comments:read
+        - comments:create
+        - relations:read
+        - relations:create
+        - relations:delete
+        - flows:read
+        - runners:read
+        - agents:trigger
+        - runs:cancel
+        - runs:promote
+        - runs:sync
+        - runs:recover
+        - memory:read
+        - memory:write
+        - knowledge:read
+        - knowledge:propose
+        - knowledge:review
+        - knowledge:confirm
+        - knowledge:manage
+        - specialists:read
+        - assignments:read
+        - assignments:submit
+        - assignments:update
+        - assignments:accept
+        - assignments:answer
+        - assignments:recover
+        - assignments:cancel
+        - targets:read
+        - targets:logs
+        - targets:restart
+        - targets:recover
+        - spaces:release:observe
+        - agent_memory:read
+        - projects:read
+        - work:read
+        - activity:read
+        - runs:message
+        - schedules:read
+        - agents:read
+        - agents:configure
+        - agents:launch
+        - schedules:manage
+        - schedules:trigger
+        - notifications:events
+        - scratch:read
+        - scratch:start
+        - scratch:message
+        - scratch:control
+        - scratch:share
+        - spaces:read
+        - spaces:manage
+        - spaces:members
+        - spaces:projects
+        - spaces:relations
+        - spaces:discuss
+        - initiatives:read
+        - initiatives:propose
+        - initiatives:confirm
+        - initiatives:evidence
+        - initiatives:review
+
+    ProjectTokenScope:
+      type: string
+      description: The U or S catalog applies according to kind on creation and the locked credential on edit.
+      enum:
+        - "*"
+        - tasks:create
+        - tasks:read
+        - tasks:update
+        - tasks:triage
+        - runs:launch
+        - runs:read
+        - readiness:read
+        - comments:read
+        - comments:create
+        - relations:read
+        - relations:create
+        - relations:delete
+        - flows:read
+        - runners:read
+        - agents:trigger
+        - hitl:read
+        - hitl:respond
+        - schedules:read
+        - runs:recover
+        - runs:message
+        - runs:cancel
+        - spaces:release:observe
+        - waits:signal
+        - gates:report
+        - agents:read
+        - agents:configure
+        - agents:launch
+        - schedules:manage
+        - schedules:trigger
 
     CreateAccountTokenBody:
       type: object
@@ -51196,23 +51878,22 @@ components:
         (0063 Implemented) Request body for creating an account-level personal API
         token. The body never accepts `projectId`; the owner is the active
         session user and the stored token has `project_id = NULL`.
-      required: [name]
+      required: [scopes]
       additionalProperties: false
       properties:
         name:
           type: string
           minLength: 1
-          maxLength: 255
+          maxLength: 120
           description: Human-readable label for the token.
         scopes:
           type: array
           minItems: 1
           items:
-            $ref: "#/components/schemas/TokenScope"
+            $ref: "#/components/schemas/AccountTokenScope"
           description: |
             Requested route scopes. Must not include `hitl:respond:human`;
-            use `humanHitl=true` for that exact human capability. Omit or send
-            an empty array to default to `["*"]`.
+            use `humanHitl=true` for that exact human capability. A non-empty list is required.
         humanHitl:
           type: boolean
           default: false
@@ -51256,7 +51937,7 @@ components:
           type: array
           minItems: 1
           items:
-            $ref: "#/components/schemas/TokenScope"
+            $ref: "#/components/schemas/AccountTokenScope"
           description: |
             Replacement route scopes. MUST NOT include `hitl:respond:human`;
             use `humanHitl` for that exact human capability. An empty resolved
@@ -51283,9 +51964,7 @@ components:
         is refused `CONFIG` (422) rather than treated as a silent no-op.
 
         Absent means unchanged. `expiresAt` is the ONLY nullable field: `null`
-        clears expiry. `name` and `scopes` are non-nullable. Unlike the account
-        surface there is no `humanHitl` boolean — this route mirrors its own
-        POST, where `hitl:respond:human` is an ordinary member of `scopes`.
+        clears expiry. `name` and `scopes` are non-nullable. Human consent is account-only.
 
         Nothing here can change the secret, the owner, the kind, the project
         binding, or `revoked_at`.
@@ -51304,7 +51983,7 @@ components:
           type: array
           minItems: 1
           items:
-            $ref: "#/components/schemas/TokenScope"
+            $ref: "#/components/schemas/ProjectTokenScope"
           description: |
             Replacement route scopes. An empty resolved scope set is refused
             `CONFIG` — it is NEVER normalized to `["*"]`.
@@ -51396,14 +52075,14 @@ components:
 
     CreateProjectTokenBody:
       type: object
-      description: (M16) Request body for creating a project API token.
-      required: [name]
+      description: Request body for creating a project API token.
+      required: [name, scopes]
+      additionalProperties: false
       properties:
         name:
           type: string
           minLength: 1
-          maxLength: 255
-          description: Human-readable label for the token (e.g. "CI pipeline").
+          maxLength: 120
         kind:
           type: string
           enum: [project, user]
@@ -51414,10 +52093,9 @@ components:
         scopes:
           type: array
           minItems: 1
-          default: ["*"]
           items:
-            $ref: "#/components/schemas/TokenScope"
-          description: Required route scopes. `*` is the full-project wildcard.
+            $ref: "#/components/schemas/ProjectTokenScope"
+          description: Missing or empty scopes return 422. An explicit wildcard excludes exact-only grants.
         expiresAt:
           type: string
           format: date-time
@@ -53436,26 +54114,10 @@ components:
           description: Display label resolved at read time.
 
     TaskClarificationAnswer:
-      description: |
-        (Designed — ADR-189) Exactly one form, matching the request's
-        `answerFormat`: `text`, `choice` (one of the request's `choices`), or
-        `yesNo`.
+      description: The addressed recipient supplies a boolean for yes_no or nonblank text for text and choice.
       oneOf:
-        - type: object
-          additionalProperties: false
-          required: [text]
-          properties:
-            text: { type: string, minLength: 1, maxLength: 4000 }
-        - type: object
-          additionalProperties: false
-          required: [choice]
-          properties:
-            choice: { type: string, minLength: 1, maxLength: 200 }
-        - type: object
-          additionalProperties: false
-          required: [yesNo]
-          properties:
-            yesNo: { type: boolean }
+        - { type: string, minLength: 1, maxLength: 4000 }
+        - { type: boolean }
 
     TaskClarificationAnswerBody:
       type: object
@@ -62901,17 +63563,84 @@ components:
           type: array
           maxItems: 50
           items: { $ref: "#/components/schemas/SpaceProposalChangeEntry" }
+        scopeGeneration: { type: integer, minimum: 1 }
+        contextEpoch: { type: integer, minimum: 1 }
         payloadDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
         nativeTaskPublicationRequiredItemIds:
           type: array
           maxItems: 100
           uniqueItems: true
           items: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_-]+$" }
+    SpaceProposalDirectEdit:
+      type: object
+      additionalProperties: false
+      required: [expectedHead, expectedScopeGeneration, contextEpoch, payload]
+      properties:
+        expectedHead: { type: string, pattern: '^[1-9][0-9]{0,9}$' }
+        expectedScopeGeneration: { type: integer, minimum: 1 }
+        contextEpoch: { type: integer, minimum: 1 }
+        payload: { $ref: "#/components/schemas/DirectProposalPayload" }
+    DirectProposalPayload:
+      type: object
+      additionalProperties: false
+      required: [title, outcomeSummary, coverageKind, criteria, items, edges]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        outcomeSummary: { type: string, maxLength: 8000 }
+        coverageKind: { type: string, enum: [deliverable_only, release_coupled] }
+        criteria: { type: array, minItems: 1, maxItems: 32, items: { $ref: "#/components/schemas/SpaceProposalCriterion" } }
+        items: { type: array, minItems: 1, maxItems: 100, items: { $ref: "#/components/schemas/SpaceProposalTaskItem" } }
+        edges: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/SpaceProposalEdge" } }
+    SpaceProposalEditResult:
+      type: object
+      additionalProperties: false
+      required: [revision, messageId]
+      properties:
+        revision: { type: integer, minimum: 1 }
+        messageId: { type: string, format: uuid }
+    SpaceProposalEditPreview:
+      type: object
+      additionalProperties: false
+      required: [before, after, digest, impacts, blockers, audience]
+      properties:
+        before: { $ref: "#/components/schemas/DirectProposalPayload" }
+        after: { $ref: "#/components/schemas/DirectProposalPayload" }
+        digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        impacts: { type: array, maxItems: 100, items: { type: string } }
+        blockers: { type: array, maxItems: 100, items: { type: string } }
+        audience: { type: array, maxItems: 100, items: { type: string, format: uuid } }
+    SpaceAgreementPreview:
+      type: object
+      additionalProperties: false
+      required: [previewId, digest, expiresAt, taskPublications, audience, expectedScopeGeneration, expectedHead]
+      properties:
+        previewId: { type: string, minLength: 1, maxLength: 256 }
+        digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        expiresAt: { type: string, format: date-time }
+        taskPublications: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/SpaceProposalTaskItem" } }
+        audience: { type: array, maxItems: 100, items: { type: string, format: uuid } }
+        expectedScopeGeneration: { type: integer, minimum: 1 }
+        expectedHead: { type: string }
+    SpaceProposalConfirmSelection:
+      type: object
+      additionalProperties: false
+      required: [contextEpoch, expectedRevision, expectedScopeGeneration, payloadDigest]
+      properties:
+        contextEpoch: { type: integer, minimum: 1 }
+        expectedRevision: { type: integer, minimum: 1 }
+        expectedScopeGeneration: { type: integer, minimum: 1 }
+        payloadDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        taskPublications:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceProposalTaskItem" }
     SpaceProposalConfirmBody:
       type: object
       additionalProperties: false
-      required: [expectedRevision, expectedScopeGeneration, payloadDigest]
+      required: [previewId, contextEpoch, expectedRevision, expectedScopeGeneration, payloadDigest]
       properties:
+        previewId: { type: string, minLength: 1, maxLength: 256 }
+        contextEpoch: { type: integer, minimum: 1 }
         expectedRevision: { type: integer, minimum: 1 }
         expectedScopeGeneration: { type: integer, minimum: 1 }
         payloadDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
@@ -62927,6 +63656,19 @@ components:
         initiativeId: { type: string, format: uuid }
         agreementRevision: { type: integer, minimum: 1 }
         confirmationId: { type: string, format: uuid }
+        version: { type: integer, enum: [2] }
+        edges:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [fromItemId, toItemId, kind, relationId]
+            properties:
+              fromItemId: { type: string }
+              toItemId: { type: string }
+              kind: { type: string }
+              relationId: { type: string, nullable: true }
         created: { type: boolean }
         tasks:
           type: array
@@ -62937,13 +63679,32 @@ components:
             required: [itemId, taskId, projectId]
             properties:
               itemId: { type: string, minLength: 1, maxLength: 64 }
+              taskKey: { type: string, nullable: true }
               taskId: { type: string, format: uuid }
               projectId: { type: string, format: uuid }
+    SpaceInitiativeAmendmentSelection:
+      type: object
+      additionalProperties: false
+      required: [contextEpoch, expectedScopeGeneration, expectedAgreementRevision, proposalId, expectedProposalRevision, payloadDigest]
+      properties:
+        contextEpoch: { type: integer, minimum: 1 }
+        expectedScopeGeneration: { type: integer, minimum: 1 }
+        expectedAgreementRevision: { type: integer, minimum: 1 }
+        proposalId: { type: string, format: uuid }
+        expectedProposalRevision: { type: integer, minimum: 1 }
+        payloadDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+        taskPublications:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SpaceProposalTaskItem" }
     SpaceInitiativeAmendmentBody:
       type: object
       additionalProperties: false
-      required: [expectedAgreementRevision, proposalId, expectedProposalRevision, payloadDigest]
+      required: [previewId, contextEpoch, expectedScopeGeneration, expectedAgreementRevision, proposalId, expectedProposalRevision, payloadDigest]
       properties:
+        previewId: { type: string, minLength: 1, maxLength: 256 }
+        contextEpoch: { type: integer, minimum: 1 }
+        expectedScopeGeneration: { type: integer, minimum: 1 }
         expectedAgreementRevision: { type: integer, minimum: 1 }
         proposalId: { type: string, format: uuid }
         expectedProposalRevision: { type: integer, minimum: 1 }
@@ -63034,8 +63795,9 @@ components:
     SpaceTaskRelationCreateBody:
       type: object
       additionalProperties: false
-      required: [fromTaskId, toTaskId, kind]
+      required: [fromTaskId, toTaskId, kind, expectedScopeGeneration]
       properties:
+        expectedScopeGeneration: { type: integer, minimum: 1 }
         fromTaskId: { type: string, format: uuid }
         toTaskId: { type: string, format: uuid }
         kind: { type: string, enum: [blocks, depends_on, parent_of, requires, duplicate_of] }

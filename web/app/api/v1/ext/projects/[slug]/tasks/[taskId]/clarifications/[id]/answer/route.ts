@@ -47,6 +47,7 @@ export async function POST(
       endpoint: ENDPOINT,
       method: "POST",
       requireScope: true,
+      publicCredentials: ["P"],
       successAuditInWork: true,
       db,
     },
@@ -89,6 +90,9 @@ export async function POST(
             answer,
             additionalNote,
             personalTokenId: ctx.actor.tokenId,
+            expectedProjectId: ctx.projectId,
+            operationKey: z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/).optional()
+              .parse(req.headers.get("Idempotency-Key") ?? undefined),
             recordAnswered: (tx) =>
               recordRequiredTokenAudit(
                 {

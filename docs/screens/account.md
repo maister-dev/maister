@@ -64,15 +64,15 @@ flowchart TD
   header, primary "New token" action, table-first body, and no marketing copy.
   The table columns are name, prefix, capability summary, human HITL capability,
   created at, last used at, expires at, revoked state, and actions.
-- **Create token modal**: name, expiry, grouped capabilities, advanced raw scope
-  checklist, and a separate human HITL toggle. The raw checklist excludes
-  `hitl:respond:human`; the toggle owns that high-risk scope.
+- **Create token modal** opens with `hitl:inbox:read` and `hitl:read`.
+  Human response, media grants and broad access each require an explicit
+  choice. The personal catalog includes `spaces:release:observe`.
 - **Once-only reveal**: after create succeeds, the modal shows the plaintext
   token exactly once with copy/select controls and a warning that closing loses
   the secret.
 - **Edit token modal** (ADR-168): a per-row Edit affordance opens a prefilled
   modal over name, expiry, the same scope checklist, and the human HITL toggle.
-  It never shows or rotates the secret. Unlike the create form, unticking the
+  It never shows or rotates the secret. In either form, unticking the
   last scope leaves the selection EMPTY and disables submit — it must never
   fall back to the `*` wildcard on an edit. Edit is withheld from revoked rows
   and from non-managed (run-bound) tokens. Success shows a green check glyph.
@@ -115,14 +115,22 @@ stateDiagram-v2
 The browser receives plaintext token only in the create response. It is never
 logged, never stored in local storage, and never returned by list/revoke routes.
 
+### External assistant handoff
+
+A replacement token starts a separate operation history. Keep the original token until its outstanding writes have been reconciled. [Public issuance](../system-analytics/identity-access.md#public-token-issuance) defines the class-specific grants and the migration for clients that omitted scopes.
+
 ## i18n
 
 Uses the `account` namespace from `web/messages/{locale}.json`. The personal
 token section adds stable nested keys under `account.personalTokens` for titles,
-columns, capability groups, modal copy, once-only reveal, revoke, status badges,
-and API error labels. Components must call these keys directly, following the
-existing explicit-key style such as `taskDetail.lcChecks`; no visible token UI
-label is hardcoded in component-local literals. EN and RU must stay in parity.
+columns, capability groups (`scopeGroups`), scope filter/badges (`scopePicker`),
+modal copy, once-only reveal, revoke, status badges (`StatusChip`), local
+timestamps (`LocalTime`), and API error labels (`readApiError` via `apiErrors`).
+The shared grouped, searchable `ScopePicker` (`web/components/tokens/scope-picker.tsx`)
+surfaces `EXACT_ONLY_TOKEN_SCOPES` and elevated-privilege badges using semantic
+`attention`/`danger` tokens. Components must call these keys directly, following
+the existing explicit-key style such as `taskDetail.lcChecks`; no visible token
+UI label is hardcoded in component-local literals. EN and RU must stay in parity.
 
 ## Linked artifacts
 

@@ -3655,6 +3655,111 @@
       "when": 1797587601583,
       "tag": "0525_remote_project_guard_parity",
       "breakpoints": true
+    },
+    {
+      "idx": 526,
+      "version": "7",
+      "when": 1797587611583,
+      "tag": "0526_hitl_answer_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 527,
+      "version": "7",
+      "when": 1797587612583,
+      "tag": "0527_clarification_answer_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 528,
+      "version": "7",
+      "when": 1797587613583,
+      "tag": "0528_agent_event_claims",
+      "breakpoints": true
+    },
+    {
+      "idx": 529,
+      "version": "7",
+      "when": 1797587614583,
+      "tag": "0529_agent_event_writer_cutover",
+      "breakpoints": true
+    },
+    {
+      "idx": 530,
+      "version": "7",
+      "when": 1797587615583,
+      "tag": "0530_external_operations",
+      "breakpoints": true
+    },
+    {
+      "idx": 531,
+      "version": "7",
+      "when": 1797587616583,
+      "tag": "0531_librarian_task_selections",
+      "breakpoints": true
+    },
+    {
+      "idx": 532,
+      "version": "7",
+      "when": 1797587617583,
+      "tag": "0532_agent_link_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 533,
+      "version": "7",
+      "when": 1797587618583,
+      "tag": "0533_external_operation_native_effect",
+      "breakpoints": true
+    },
+    {
+      "idx": 534,
+      "version": "7",
+      "when": 1797587619583,
+      "tag": "0534_agent_link_writer_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 535,
+      "version": "7",
+      "when": 1797587620583,
+      "tag": "0535_run_schedule_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 536,
+      "version": "7",
+      "when": 1797587621583,
+      "tag": "0536_notification_destinations",
+      "breakpoints": true
+    },
+    {
+      "idx": 537,
+      "version": "7",
+      "when": 1797587622583,
+      "tag": "0537_personal_destination_cutover",
+      "breakpoints": true
+    },
+    {
+      "idx": 538,
+      "version": "7",
+      "when": 1797587623583,
+      "tag": "0538_notification_reference_capture",
+      "breakpoints": true
+    },
+    {
+      "idx": 539,
+      "version": "7",
+      "when": 1797587624583,
+      "tag": "0539_initiative_hold_audience",
+      "breakpoints": true
+    },
+    {
+      "idx": 540,
+      "version": "7",
+      "when": 1797666263595,
+      "tag": "0540_external_scratch_input_drafts",
+      "breakpoints": true
     }
   ]
 }

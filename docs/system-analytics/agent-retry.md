@@ -284,8 +284,8 @@ New routes:
   is accepted. A partial/lost response uses the identical item keys to recover.
 
 Specify these in web OpenAPI, agent/run analytics, error taxonomy and attention
-AsyncAPI. Reuse existing SSE for intent/new-run/terminal changes. No new MCP retry
-tool or external write scope in this release; grouped external decisions expose
+AsyncAPI. Reuse existing SSE for intent/new-run/terminal changes. The [external agent contract](external-agents-and-schedules.md) exposes selected
+pre-work retries via `agent_retry`. Grouped external decisions expose
 safe action availability and navigation without pretending a review action starts
 work. Add migration SQL/journal/snapshot/schema/ERD and payload-hash checks in the
 same Phase-0 design. Reserve a separate follow-up migration for retry persistence

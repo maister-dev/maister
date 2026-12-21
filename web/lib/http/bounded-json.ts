@@ -1,6 +1,14 @@
 import "server-only";
 
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+
+export function isJsonBodyTooLargeError(error: unknown): boolean {
+  return (
+    isMaisterError(error) &&
+    error.code === "CONFIG" &&
+    error.details?.reason === "json_body_too_large"
+  );
+}
 
 /** Caller-facing refusal copy; `tooLargeReason` maps the overflow to 413. */
 export type BoundedJsonMessages = Readonly<{
@@ -19,13 +27,15 @@ const defaultMessages: BoundedJsonMessages = {
   invalid: "Body must be valid UTF-8 JSON",
 };
 
-/** Reads at most `maxBytes` of strict UTF-8 JSON, refusing other content types. */
+/** Reads at most `maxBytes` of strict UTF-8 JSON, refusing other content types unless `requireContentType: false`. */
 export async function readBoundedJsonEnvelope(
   request: Pick<Request, "headers" | "body">,
   maxBytes: number,
   messages: BoundedJsonMessages = defaultMessages,
+  options?: { requireContentType?: boolean },
 ): Promise<{ value: unknown; bytesRead: number }> {
   if (
+    options?.requireContentType !== false &&
     request.headers
       .get("content-type")
       ?.split(";", 1)[0]
@@ -60,7 +70,9 @@ export async function readBoundedJsonEnvelope(
   }
   try {
     return {
-      value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))),
+      value: JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+      ),
       bytesRead: length,
     };
   } catch (error) {
@@ -74,6 +86,8 @@ export async function readBoundedJson(
   request: Pick<Request, "headers" | "body">,
   maxBytes: number,
   messages?: BoundedJsonMessages,
+  options?: { requireContentType?: boolean },
 ): Promise<unknown> {
-  return (await readBoundedJsonEnvelope(request, maxBytes, messages)).value;
+  return (await readBoundedJsonEnvelope(request, maxBytes, messages, options))
+    .value;
 }

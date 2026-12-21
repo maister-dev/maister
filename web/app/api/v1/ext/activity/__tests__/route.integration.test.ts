@@ -30,6 +30,13 @@ vi.mock("@/lib/tokens/audit", async (importOriginal) => {
   };
 });
 
+// Match the Run serializer fixture. Importing admission here would load
+// the handler before the test's verified actor can be installed.
+vi.mock("@/lib/tokens/verify", () => ({
+  verifyToken: routeMocks.verifyToken,
+  actorUserIdForToken: (actor: { ownerUserId: string | null }) =>
+    actor.ownerUserId,
+}));
 vi.mock("@/lib/authz", () => ({
   requireProjectActionForUser: vi.fn(async () => {}),
 }));

@@ -9,6 +9,13 @@ import type { ProjectSourceContent } from "@/lib/agents/project-source-review";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import {
+  bindingChanged,
+  lockBindingImpact,
+  readBindingImpacts,
+  type BindingReview,
+} from "./binding-review";
+
 import { resolveScheduledRequestFlowRevision } from "@/lib/agents/scheduled-request-flow";
 import {
   assertAgentPackageAttachable,
@@ -84,6 +91,7 @@ export type AgentScheduleInput = {
 export type AttachedAgentView = {
   agent: Record<string, unknown>;
   linkId: string;
+  linkRevision: number;
   enabled: boolean;
   runnerOverrideId: string | null;
   // (ADR-106) Per-instance overrides; null → fall back to the agent
@@ -120,7 +128,7 @@ export type AttachedAgentView = {
   }>;
 };
 
-async function validateRunnerOverride(
+export async function validateRunnerOverride(
   db: any,
   runnerId: string,
 ): Promise<void> {
@@ -144,7 +152,7 @@ async function validateRunnerOverride(
 
 // Validates one trigger binding and computes the cron next_fire_at (the
 // dispatcher claims off it). Throws CONFIG — the route maps it to 422.
-function normalizeSchedule(
+export function normalizeSchedule(
   input: AgentScheduleInput,
   now: Date,
 ): ProjectSourceContent & { nextFireAt: Date | null; enabled: boolean } {
@@ -329,6 +337,7 @@ export async function getProjectAgentsView(
   const attached: AttachedAgentView[] = linkRows.map(({ link, agent }) => ({
     agent: { ...agent, activity: activity.get(agent.id as string) },
     linkId: link.id as string,
+    linkRevision: link.linkRevision as number,
     enabled: link.enabled as boolean,
     runnerOverrideId: (link.runnerOverrideId ?? null) as string | null,
     branchBase: (link.branchBase ?? null) as string | null,
@@ -367,10 +376,28 @@ export async function getProjectAgentsView(
   return { attached, available };
 }
 
+export async function reviewedProjectAgents(projectId: string) {
+  return getDb().transaction(
+    async (tx) => {
+      const view = await getProjectAgentsView(projectId, tx);
+      const ids = [
+        ...view.attached.map((row) => String(row.agent.id)),
+        ...view.available.map((row) => String(row.id)),
+      ];
+      const reviews = await readBindingImpacts(tx, projectId, ids);
+
+      return { ...view, reviews };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
 export async function attachAgent(
   input: {
     projectId: string;
     agentId: string;
+    review?: BindingReview;
+    config?: Record<string, unknown>;
     enabled?: boolean;
     runnerOverrideId?: string | null;
   },
@@ -431,17 +458,30 @@ export async function attachAgent(
     "[agents.attach] memory axis prefilled",
   );
 
-  const inserted = await _db
-    .insert(agentProjectLinks)
-    .values({
-      agentId: input.agentId,
-      projectId: input.projectId,
-      enabled: input.enabled ?? true,
-      runnerOverrideId: input.runnerOverrideId ?? null,
-      memoryEnabled,
-    })
-    .onConflictDoNothing()
-    .returning({ id: agentProjectLinks.id });
+  if (
+    input.config &&
+    validateInstanceConfig(effective.parsed.config, input.config)
+  )
+    throw new MaisterError("CONFIG", "Invalid agent configuration");
+  const inserted = await _db.transaction(async (tx: ActivityDb) => {
+    const { guard } = await lockBindingImpact(tx, input, input.review);
+
+    if (guard.linkId || guard.installRevision !== effective.packageInstallId)
+      bindingChanged();
+
+    return tx
+      .insert(agentProjectLinks)
+      .values({
+        agentId: input.agentId,
+        projectId: input.projectId,
+        enabled: input.enabled ?? true,
+        runnerOverrideId: input.runnerOverrideId ?? null,
+        memoryEnabled,
+        config: input.config,
+      })
+      .onConflictDoNothing()
+      .returning({ id: agentProjectLinks.id });
+  });
 
   if (inserted.length === 0) {
     throw new MaisterError(
@@ -517,6 +557,8 @@ export async function updateAgentLink(
     // authorized at WRITE time against each sibling project (there is no
     // launching user for an agent run, so attach IS the consent event).
     actorUserId?: string | null;
+    review?: BindingReview;
+    retainScheduleIds?: ReadonlySet<string>;
     patch: {
       enabled?: boolean;
       runnerOverrideId?: string | null;
@@ -548,6 +590,7 @@ export async function updateAgentLink(
 ): Promise<void> {
   const _db = db ?? getDb();
 
+  if (input.review?.installRevision === null) bindingChanged();
   if (input.patch.enabled === true) {
     const effective = await resolveEffectiveAgentDefinition(
       { projectId: input.projectId, agentId: input.agentId },
@@ -712,6 +755,16 @@ export async function updateAgentLink(
   const profileWrite =
     input.patch.promptOverride !== undefined ||
     input.patch.additionalMcpRefs !== undefined;
+
+  if (profileWrite) {
+    if (!input.actorUserId)
+      throw new MaisterError("UNAUTHORIZED", "A repository reader is required");
+    await requireProjectActionForUser(
+      input.actorUserId,
+      input.projectId,
+      "readRepoFiles",
+    );
+  }
   const revisioned = normalizedSchedules !== undefined || profileWrite;
 
   if (
@@ -733,6 +786,18 @@ export async function updateAgentLink(
   }
 
   await (_db as any).transaction(async (tx: any) => {
+    const { guard } = await lockBindingImpact(tx, input, input.review);
+
+    if (
+      !guard.installRevision ||
+      guard.linkId !== linkRows[0].id ||
+      guard.expectedRevision !== linkRows[0].linkRevision ||
+      (input.patch.schedulesRevision !== undefined &&
+        input.patch.schedulesRevision !== guard.schedulesRevision) ||
+      (input.patch.expectedInstallId !== undefined &&
+        input.patch.expectedInstallId !== guard.installRevision)
+    )
+      bindingChanged();
     if (reviewsNativeSources && input.actorUserId != null) {
       await authorizeProjectSourceReview(
         tx,
@@ -747,7 +812,10 @@ export async function updateAgentLink(
     )
       ? await captureProjectEventCursor(tx, input.projectId)
       : null;
-    const set: Record<string, unknown> = { updatedAt: now };
+    const set: Record<string, unknown> = {
+      updatedAt: now,
+      linkRevision: sql`link_revision + 1`,
+    };
 
     if (profileWrite) {
       const { packageName } = splitQualifiedAgentId(input.agentId);
@@ -959,6 +1027,7 @@ export async function updateAgentLink(
       }
 
       for (const schedule of normalizedSchedules) {
+        if (schedule.id && input.retainScheduleIds?.has(schedule.id)) continue;
         const previous = existingSchedules.find(
           (row: { id: string }) => row.id === schedule.id,
         );
@@ -1128,12 +1197,13 @@ export async function updateAgentLink(
 // Detach (ADR-089 rotation guarantee): link + bindings removed and every
 // live token for the (agent, project) pair revoked, in ONE transaction.
 export async function detachAgent(
-  input: { projectId: string; agentId: string },
+  input: { projectId: string; agentId: string; review?: BindingReview },
   db?: Db,
 ): Promise<void> {
   const _db = db ?? getDb();
 
   const removed = await (_db as any).transaction(async (tx: any) => {
+    await lockBindingImpact(tx, input, input.review);
     await tx
       .delete(agentSchedules)
       .where(

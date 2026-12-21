@@ -287,22 +287,13 @@ flowchart TD
   cascades its schedules away while `last_run_id` (`ON DELETE SET NULL`) keeps
   launched runs untouched.
 
+The [external schedule API](external-agents-and-schedules.md) projects retained history from [migration 0535](../db/scheduler-domain.md) with safe reason codes. An operation receipt and its manual occurrence commit together before dispatch. A queued catch-up reuses its first stamp until launch, cancellation or a terminal refusal. A recovery after admission checks the native intent even when the Run has already finished. The [calendar preview](external-agents-and-schedules.md#unified-calendar-implemented) uses the same cron rule as dispatch.
+
 ## Edge cases
 
-- **W1 crash window** (process death after tx1, before `launchRun`): the fire
-  is LOST BY DESIGN (at-most-once launch — retrying here is what double-fires
-  runs). The row shows `dispatching` until the next fire overwrites it; the
-  UI renders it as "dispatching…".
-- **W2 crash window** (after `launchRun`, before tx2): the run EXISTS and is
-  fully owned by the normal run lifecycle; the schedule is stuck
-  `dispatching` without `last_run_id` and self-heals at the next fire.
-- **Trigger-now vs fresh `dispatching`**: refused with
-  `MaisterError("CONFLICT")` (409) while `last_fired_at` is within the 300s
-  scheduler attempt timeout; an OLDER `dispatching` remnant (W1) is past the
-  window and MAY be triggered — the staleness escape that keeps W1 from
-  bricking the button. The tick's due-claim applies the SAME freshness
-  exclusion, so a row mid-trigger is never double-launched and a fast
-  `launch_failed` can never clobber the trigger's outcome.
+- **W1 before native admission**. Commit the history record and schedule stamp together. A stale lease resumes the original key. Check revision and enabled state under lock. Explicit manual fires retain their paused-schedule exception.
+- **W2 after native admission**. Recover the accepted task launch by the same source key. Reconcile its Run with the original attempt under the current lease. A stale worker cannot settle a successor.
+- **Trigger-now during dispatch**. A repeated external key returns the existing attempt. A different key conflicts. A native trigger can observe an accepted intent without advancing the cadence. An edit or deletion can fence an unaccepted claim. After acceptance a competing change reports the winning occurrence.
 - **Batch slot reservation**: within one dispatcher batch, launches staged
   earlier count as occupied slots for later rows — `skip`/`queue_one`
   schedules never overshoot the cap into `Pending` runs the policy opted out
@@ -340,7 +331,7 @@ flowchart TD
   with a rename): does NOT re-arm `next_fire_at` — only the Paused→Active
   transition recomputes it, so a due fire is never silently pushed forward.
 - **`launchRun` refusal** (dirty repo, branch taken, supervisor down, …):
-  recorded as `launch_failed` with `last_fire_error = "CODE: message"`
+  recorded as `launch_failed` with `last_fire_error = "CODE: reason"` for known admission reasons or a bounded local message
   (bounded ≤ 500 chars); the dispatcher does not throw. A typed graph-only
   manifest incompatibility (`legacy_steps`, `invalid_manifest`, or
   `engine_incompatible` in `MaisterError.details`) instead records

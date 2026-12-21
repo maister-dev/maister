@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { eq, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { describe, expect, it, vi } from "vitest";
 
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
@@ -25,6 +26,7 @@ import { buildAgentTriggersConsumer } from "@/lib/agents/triggers";
 import { createCompanyGrants } from "@/lib/company/grants";
 import { AGENT_TRIGGER_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
 import * as schema from "@/lib/db/schema";
+import { lockAgentEventClaim } from "@/lib/agents/event-claims";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { installPackageRevision } from "@/lib/packages/attach";
 import { resolveFlowExportContract } from "@/lib/run-results/flow-export";
@@ -298,34 +300,36 @@ describe("migration 0485 & structured event_match.filters (integration)", () => 
         ),
       ).rejects.toThrow(/Reviewed project invocation must match/);
 
+      const claimDb = drizzle(pool, { schema });
+      const eventSource = {
+        projectId,
+        agentId,
+        trigger: { source: "domain_event", eventId: Number(ev.id) },
+      };
+
       // Matching eventFilters succeeds through BOTH CHECK and trigger guard
-      await db.transaction(async (tx) => {
+      await claimDb.transaction(async (tx) => {
+        const claim = await lockAgentEventClaim(tx, eventSource);
+
+        if (!claim) throw new Error("Missing native event claim");
         await tx.execute(
           sql`SELECT set_config('maister.task_launch_writer', 'v3', true)`,
         );
         await tx.execute(sql`
-          INSERT INTO runs (id, project_id, status, run_kind, flow_version, flow_revision, agent_id, source_agent_id, activity_sort_at, activity_timestamp_provenance, agent_schedule_id, trigger_source, trigger_event_id)
-          VALUES (${reservedRunId}, ${projectId}, 'Failed', 'agent', 'agent', 'manual', ${agentId}, ${agentId}, now(), 'verified_creation', ${scheduleId}, 'domain_event', ${ev.id})
+          INSERT INTO runs (id, project_id, status, run_kind, flow_version, flow_revision, agent_id, source_agent_id, activity_sort_at, activity_timestamp_provenance, agent_schedule_id, trigger_source, trigger_event_id, agent_event_claim_id)
+          VALUES (${reservedRunId}, ${projectId}, 'Failed', 'agent', 'agent', 'manual', ${agentId}, ${agentId}, now(), 'verified_creation', ${scheduleId}, 'domain_event', ${ev.id}, ${claim.id})
+        `);
+        await tx.execute(sql`
+          INSERT INTO agent_trigger_attempts
+            (id, schedule_id, source_agent_id, project_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id, run_id, outcome, claimed_at, due_at, settled_at, agent_event_claim_id)
+          VALUES (${validAttemptId}, ${scheduleId}, ${agentId}, ${projectId}, 'domain_event', ${ev.id}, ${`event:${ev.id}`}, 1, 'claim', ${JSON.stringify(
+            {
+              ...baseSnapshot,
+              eventFilters: { actorTypes: ["user"] },
+            },
+          )}::jsonb, ${reservedRunId}, ${reservedRunId}, ${reservedRunId}, 'launched', now(), now(), now(), ${claim.id})
         `);
       });
-      await pool.query(
-        `INSERT INTO agent_trigger_attempts
-           (id, schedule_id, source_agent_id, project_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id, run_id, outcome, claimed_at, due_at, settled_at)
-         VALUES ($1, $2, $3, $4, 'domain_event', $5, $6, 1, 'claim', $7::jsonb, $8, $8, $8, 'launched', now(), now(), now())`,
-        [
-          validAttemptId,
-          scheduleId,
-          agentId,
-          projectId,
-          ev.id,
-          `event:${ev.id}`,
-          JSON.stringify({
-            ...baseSnapshot,
-            eventFilters: { actorTypes: ["user"] },
-          }),
-          reservedRunId,
-        ],
-      );
 
       const appointmentObj = {
         schemaVersion: 1 as const,
@@ -395,27 +399,24 @@ describe("migration 0485 & structured event_match.filters (integration)", () => 
       const allKindsAttemptId = randomUUID();
       const allKindsRunId = randomUUID();
 
-      await pool.query(
-        `INSERT INTO agent_trigger_attempts
-           (id, schedule_id, source_agent_id, project_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id, claimed_at, due_at)
-         VALUES ($1, $2, $3, $4, 'domain_event', $5, $6, 1, 'claim', $7::jsonb, $8, $8, now(), now())`,
-        [
-          allKindsAttemptId,
-          allKindsScheduleId,
-          agentId,
-          projectId,
-          ev.id,
-          `event:${ev.id}:all19`,
-          JSON.stringify({
-            ...baseSnapshot,
-            scheduleId: allKindsScheduleId,
-            eventKinds: [...AGENT_TRIGGER_EVENT_KINDS],
-            eventFilters: { actorTypes: ["user"] },
-            review: allKindsReview,
-          }),
-          allKindsRunId,
-        ],
-      );
+      await claimDb.transaction(async (tx) => {
+        const claim = await lockAgentEventClaim(tx, eventSource);
+
+        if (!claim) throw new Error("Missing all-kinds event claim");
+        await tx.execute(sql`
+          INSERT INTO agent_trigger_attempts
+            (id, schedule_id, source_agent_id, project_id, trigger_source, trigger_event_id, delivery_key, fence, provenance, binding_snapshot, reserved_run_id, original_run_id, claimed_at, due_at, agent_event_claim_id)
+          VALUES (${allKindsAttemptId}, ${allKindsScheduleId}, ${agentId}, ${projectId}, 'domain_event', ${ev.id}, ${`event:${ev.id}:all19`}, 1, 'claim', ${JSON.stringify(
+            {
+              ...baseSnapshot,
+              scheduleId: allKindsScheduleId,
+              eventKinds: [...AGENT_TRIGGER_EVENT_KINDS],
+              eventFilters: { actorTypes: ["user"] },
+              review: allKindsReview,
+            },
+          )}::jsonb, ${allKindsRunId}, ${allKindsRunId}, now(), now(), ${claim.id})
+        `);
+      });
       const loadedAllKinds = await db.transaction((tx) =>
         loadProjectEventAppointment(tx, {
           schemaVersion: 1,

@@ -48,7 +48,7 @@ import {
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 
-type Viewer = Pick<SessionUser, "id" | "role">;
+type Viewer = Pick<SessionUser, "id" | "role"> & { knowledgeTokenId?: string };
 type Basis = typeof spaceReviewBases.$inferSelect;
 type Evidence = typeof spaceCriterionEvidence.$inferSelect;
 type Agreement = typeof spaceAgreementRevisions.$inferSelect;
@@ -92,6 +92,7 @@ export async function readReviewWork(
 
   return {
     mappings,
+    enrolled: enrolled.length === agreement.participatingProjectIds.length,
     ready:
       mappings.length > 0 &&
       mappings.every((entry) => entry.status === "Done") &&
@@ -186,6 +187,10 @@ export async function readArtifactEvidence(
       capturedAt: productArtifactRevisions.createdAt,
       title: productArtifactRevisions.title,
       current: sql<boolean>`${artifactInstances.validity} = 'current' AND NOT EXISTS (
+        SELECT 1 FROM runs AS newer
+        WHERE newer.task_id = ${runs.taskId} AND newer.parent_run_id IS NULL
+          AND (newer.started_at,newer.id) > (${runs.startedAt},${runs.id})
+      ) AND NOT EXISTS (
         SELECT 1 FROM product_artifact_revisions AS later
          WHERE later.run_id = ${productArtifactRevisions.runId}
            AND later.result_id = ${productArtifactRevisions.resultId}
@@ -211,12 +216,17 @@ export async function readArtifactEvidence(
     );
 
   if (!source?.projectId) return null;
-  const readable = await evaluateSpaceReferenceAccess(db, viewer, {
-    refKind: "artifact",
-    targetId: source.id,
-    targetRevision: source.revision,
-    projectId: source.projectId,
-  });
+  const readable = await evaluateSpaceReferenceAccess(
+    db,
+    viewer,
+    {
+      refKind: "artifact",
+      targetId: source.id,
+      targetRevision: source.revision,
+      projectId: source.projectId,
+    },
+    viewer.knowledgeTokenId,
+  );
 
   return readable ? { ...source, projectId: source.projectId } : null;
 }
@@ -392,6 +402,18 @@ export async function readSpaceReviewBasis(
         })
       : null;
   const work = await readReviewWork(db, agreement, spaceId);
+  const releaseCurrent =
+    basis.coverageKind === "deliverable_only" ||
+    Boolean(installed && installed.pinDigest === basis.releaseSetDigest);
+  const canReview =
+    initiative.ownerUserId === viewer.id &&
+    (
+      await Promise.all(
+        agreement.participatingProjectIds.map((id) =>
+          hasProjectActionInTx(db, id, viewer, ["readRepoFiles"]),
+        ),
+      )
+    ).every(Boolean);
 
   log.debug(
     {
@@ -417,24 +439,30 @@ export async function readSpaceReviewBasis(
       space.status === "active" &&
       !space.ownerFrozenAt &&
       work.ready &&
-      initiative.ownerUserId === viewer.id &&
+      canReview &&
       basis.agreementRevision === initiative.currentAgreementRevision &&
       basis.reviewGeneration === initiative.currentReviewGeneration &&
-      (basis.coverageKind === "deliverable_only" ||
-        Boolean(installed && installed.pinDigest === basis.releaseSetDigest)) &&
+      releaseCurrent &&
       complete &&
       missing.length === 0,
-    evidence: readable.map(({ row, previewHref }) => ({
-      evidenceId: row.id,
-      criterionId: row.criterionId,
-      evidenceKind: row.evidenceKind,
-      producerProjectId: row.producerProjectId,
-      sourceId: row.sourceId,
-      sourceRevision: row.sourceRevision,
-      contentDigest: row.contentDigest,
-      validity: row.validity,
-      previewHref,
-    })),
+    evidence: readable
+      .filter(
+        ({ row }) =>
+          basis.status !== "open" ||
+          releaseCurrent ||
+          row.evidenceKind !== "release_observation",
+      )
+      .map(({ row, previewHref }) => ({
+        evidenceId: row.id,
+        criterionId: row.criterionId,
+        evidenceKind: row.evidenceKind,
+        producerProjectId: row.producerProjectId,
+        sourceId: row.sourceId,
+        sourceRevision: row.sourceRevision,
+        contentDigest: row.contentDigest,
+        validity: row.validity,
+        previewHref,
+      })),
     priorDecisions,
   };
 }
@@ -457,6 +485,8 @@ export async function bindArtifactCriterionEvidence(
       );
 
     assertSpaceWritable(space);
+    if (!(await readReviewWork(tx, agreement, spaceId)).enrolled)
+      reviewBasisConflict("project_withdrawn");
     if (memberRole === "reader")
       throw new MaisterError(
         "UNAUTHORIZED",
@@ -663,7 +693,8 @@ export async function getSpaceReviewInputs(
     memberRole === "reader" ||
     space.status !== "active" ||
     space.ownerFrozenAt ||
-    initiative.status === "accepted"
+    initiative.status === "accepted" ||
+    !(await readReviewWork(db, agreement, spaceId)).enrolled
   )
     return { criteria, candidates: [] };
   const rows = await db

@@ -136,6 +136,7 @@ it("AC02 aborts an inconsistent upgrade, preserves real attachment provenance an
       run: {
         ...original.run,
         project_agent_profile: null,
+        agent_event_claim_id: null,
         ...memoryAuthoringRunDefaults,
       },
     },
@@ -393,6 +394,7 @@ it("upgrades flat package skill inventories using the readiness of each project'
     { databaseName: "package_skill_upgrade" },
     prior,
   );
+
   try {
     await old.pool.query(`
       INSERT INTO projects(id,slug,name,repo_path,task_key)
@@ -413,6 +415,7 @@ it("upgrades flat package skill inventories using the readiness of each project'
     const result = await old.pool
       .query(`SELECT id,selectable,(disabled_at IS NULL) AS available,selected_by_default
       FROM capability_records WHERE id IN ('skill-mixed','skill-ready') ORDER BY id`);
+
     expect(result.rows).toEqual([
       {
         id: "skill-mixed",

@@ -538,7 +538,9 @@ beforeAll(async () => {
 
   // Record the historical trust decision before project dependency declarations existed.
   await database.db.transaction(async (tx) => {
-    await tx.execute(sql`UPDATE package_installs SET trust_status = 'trusted' WHERE id = ${installed.id}`);
+    await tx.execute(
+      sql`UPDATE package_installs SET trust_status = 'trusted' WHERE id = ${installed.id}`,
+    );
     await tx.execute(sql`UPDATE flow_revisions f SET exec_trust = 'trusted'
       FROM package_installs i WHERE i.id = ${installed.id} AND f.resolved_revision = i.resolved_revision
       AND f.flow_ref_id IN (SELECT jsonb_array_elements(i.manifest #> '{spec,flows}') ->> 'id')`);
@@ -3960,6 +3962,31 @@ it("IT-CBA-05 parks and resumes the same native company Flow node after an assig
         "The native company question is missing from the actual Inbox",
       );
     expect(decision.hitl.schema).toEqual(questionBody.schema);
+    // IT-EXTH-02: an authorized company responder still has no project upload namespace.
+    const personalMedia = await issueUserAccessToken(
+      {
+        ownerUserId: operatorId,
+        name: "Company responder",
+        scopes: ["hitl:attachments:upload"],
+      },
+      database.db,
+    );
+    const uploads =
+      await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/fields/[fieldId]/uploads/[[...tail]]/route");
+    const companyDraft = await uploads.GET(
+      new NextRequest("http://localhost/uploads", {
+        headers: { authorization: "Bearer " + personalMedia.secret },
+      }),
+      {
+        params: Promise.resolve({
+          runId,
+          hitlRequestId: question.hitlRequestId,
+          fieldId: "file",
+        }),
+      },
+    );
+
+    expect(companyDraft.status).toBe(404);
     expect(
       (
         await computeDecisionsQueue(

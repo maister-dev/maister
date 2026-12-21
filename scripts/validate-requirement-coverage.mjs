@@ -45,6 +45,23 @@ export const COVERAGE_GROUPS = {
     implementationPhases: /^T(?:0[5-9]|06b|1[0-9]|20b|[2-4][0-9]|5[0-3])$/,
     testRoots: ["runtime", "web", "supervisor", "mcp", "scripts"],
   },
+  "external-api-mcp": {
+    label: "External API and MCP",
+    planPath: ".ai-factory/plans/feature-external-api-mcp-p0-p1.md",
+    documents: [
+      "external-mcp-transport.md",
+      "external-personal-hitl.md",
+      "librarian-task-attachments.md",
+      "external-event-claims-and-idempotency.md",
+      "external-agents-and-schedules.md",
+      "external-signals-and-subscriptions.md",
+      "external-personal-workspaces.md",
+    ],
+    prefixes: ["EXTM", "EXTH", "LTA", "EXTI", "EXAS", "EXSG", "EXPW"],
+    matrixPath: "docs/system-analytics/external-api-mcp-traceability.md",
+    implementationPhases: /^T(?:0[5-9]|[1-4]\d|5[0-5])$/,
+    testRoots: ["web", "mcp", "supervisor", "scripts"],
+  },
   "knowledge-workspace": {
     label: "Shared Knowledge workspace",
     planPath: ".ai-factory/plans/feature-shared-knowledge-workspace.md",

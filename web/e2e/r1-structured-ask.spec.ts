@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 
 import {
   buildCompiledMcp,
@@ -14,6 +14,23 @@ import { generateToken } from "../lib/tokens/secret";
 
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+
+async function selectLookupResult(
+  input: Locator,
+  option: Locator,
+): Promise<void> {
+  await expect(input).toHaveAttribute("aria-expanded", "true");
+  await expect(option).toBeVisible();
+  await option.scrollIntoViewIfNeeded();
+  const optionId = await option.getAttribute("id");
+
+  if (!optionId) throw new Error("Lookup result has no accessible ID");
+  await expect(input).toBeFocused();
+  await input.page().keyboard.press("ArrowDown");
+  await expect(input).toHaveAttribute("aria-activedescendant", optionId);
+  await input.page().keyboard.press("Enter");
+  await expect(input).toHaveValue("");
+}
 
 const declaration = {
   kind: "structured_ask",
@@ -66,8 +83,8 @@ const declaration = {
   ],
 } as const;
 
-for (const locale of ["en", "ru"] as const) {
-  test(`R1-10 R1-11 shares a Structured Ask draft and shows the token answer in the ${locale} Run transcript`, async ({
+for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "personal"]] as const) {
+  test(`R1-10 R1-11 ${recovery === "personal" ? "E2E-EXTH-05" : recovery} shares a Structured Ask draft and shows the token answer in the ${locale} Run transcript`, async ({
     page,
     request,
     baseURL,
@@ -217,10 +234,20 @@ for (const locale of ["en", "ru"] as const) {
       ).toHaveValue("staging");
       const combo = card.getByRole("combobox", { name: "Language" });
 
-      await combo.fill("Russ");
-      await expect(page.getByRole("option", { name: "Russian" })).toBeVisible();
-      await combo.press("ArrowDown");
-      await combo.press("Enter");
+      // Open the unfiltered collection before typing. A single fill can race
+      // the focus-triggered opening and reset the keyboard target.
+      const english = page.getByRole("option", { name: "English" });
+      const russian = page.getByRole("option", { name: "Russian" });
+
+      await combo.focus();
+      await expect(english).toBeVisible();
+      await expect(russian).toBeVisible();
+      // The first character narrows the list to one option. React Aria
+      // clears virtual focus on every input change, even for the same list.
+      await combo.press("r");
+      await expect(combo).toHaveValue("r");
+      await expect(english).toHaveCount(0);
+      await selectLookupResult(combo, russian);
       await combo.press("Escape");
       await combo.press("Tab");
       await expect(card.getByRole("button", { name: /Russian/ })).toBeVisible();
@@ -240,8 +267,10 @@ for (const locale of ["en", "ru"] as const) {
       ]);
 
       expect(taskResults.status()).toBe(200);
-      await expect(taskSearch).toHaveAttribute("aria-expanded", "true");
-      await page.getByRole("option", { name: taskTitle, exact: true }).click();
+      await selectLookupResult(
+        taskSearch,
+        page.getByRole("option", { name: taskTitle, exact: true }),
+      );
       const chosenTask = (view: typeof card) =>
         view.getByRole("button").filter({ hasText: taskTitle });
 
@@ -297,6 +326,7 @@ for (const locale of ["en", "ru"] as const) {
         const { client, close } = await connectCompiledMcp({
           baseUrl: origin,
           token: token.secret,
+          ...(recovery === "personal" && { toolset: "personal-assistant" }),
         });
         const call = async (name: string, args: Record<string, unknown>) => {
           const result = await client.callTool({ name, arguments: args });
@@ -413,7 +443,16 @@ for (const locale of ["en", "ru"] as const) {
           await expect(pending.getByTestId("structured-ask-card")).toHaveCount(
             0,
           );
-          await pending.getByRole("button", { name: "Retry delivery" }).click();
+          if (recovery === "personal") {
+            const identity = { runId, hitlRequestId: questionId };
+            const receipt = await call("hitl_answer_get", identity);
+            expect(receipt).toMatchObject({ delivery: "failed", retryAllowed: true });
+            const retry = await call("hitl_delivery_retry", { ...identity, acceptedId: receipt.acceptedId });
+            expect(retry).toMatchObject({ acceptedId: receipt.acceptedId, delivery: "delivered", retryAllowed: false });
+            await page.reload();
+          } else {
+            await pending.getByRole("button", { name: "Retry delivery" }).click();
+          }
           await expect(pending).toHaveCount(0);
           await page.goto(runUrl);
         } finally {
@@ -480,8 +519,10 @@ for (const locale of ["en", "ru"] as const) {
         });
 
         await expect(decisionsLink).toBeVisible();
-        await decisionsLink.click();
-        await expect(page).toHaveURL(`/work/runs/${runId}/decisions`);
+        await Promise.all([
+          page.waitForURL(`/work/runs/${runId}/decisions`),
+          decisionsLink.click(),
+        ]);
         const history = page.getByRole("main").filter({ visible: true });
         const tokenAnswer = history.getByTestId("structured-ask-answered");
 
@@ -712,6 +753,7 @@ test("R1-11 renders retained answers in the Agent and Scratch conversation entry
     await page.goto(`/runs/${agent}`);
     await expect(
       page
+        .getByTestId("agent-run-transcript")
         .getByTestId("run-transcript-history")
         .filter({ visible: true })
         .getByTestId("structured-ask-answered")

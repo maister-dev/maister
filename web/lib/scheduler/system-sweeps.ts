@@ -437,6 +437,85 @@ export async function runSystemSweep(
   }
 
   try {
+    const { expireExternalOperations } =
+      await import("@/lib/tokens/external-operation");
+    const expired = await expireExternalOperations(getDb());
+
+    if (expired)
+      log.info({ expired }, "system sweep expired external receipts");
+  } catch (error) {
+    const message = "external receipt cleanup failed";
+
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
+  }
+
+  try {
+    const { sweepExpiredScratchInputDrafts } =
+      await import("@/lib/scratch-runs/external-input-sweep");
+    const scratchDrafts = await sweepExpiredScratchInputDrafts(getDb());
+
+    if (scratchDrafts.expired > 0 || scratchDrafts.pruned > 0) {
+      log.info(
+        scratchDrafts,
+        "system sweep reclaimed external scratch input drafts",
+      );
+    }
+  } catch (error) {
+    const message = "external scratch input draft cleanup failed";
+
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
+  }
+
+  try {
+    const { sweepNotificationDeliveryRetention } =
+      await import("@/lib/notifications/delivery-retention");
+    const notifications = await sweepNotificationDeliveryRetention(getDb());
+
+    if (notifications.receiptsDeleted > 0 || notifications.reviewsDeleted > 0) {
+      log.info(
+        notifications,
+        "system sweep pruned notification delivery retention rows",
+      );
+    }
+  } catch (error) {
+    const message = "notification delivery retention cleanup failed";
+
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
+  }
+
+  try {
+    const { sweepExpiredReleaseHolds } =
+      await import("@/lib/spaces/initiative-holds");
+    const count = await sweepExpiredReleaseHolds(getDb());
+
+    if (count) log.info({ count }, "system sweep expired release observations");
+  } catch (error) {
+    const message = "release observation expiry failed";
+
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error(
+      { errorType: error instanceof Error ? error.name : typeof error },
+      message,
+    );
+  }
+
+  try {
     const { recoverExpiredReleaseClaims } =
       await import("@/lib/spaces/release-recovery");
     const released = await recoverExpiredReleaseClaims(getDb());

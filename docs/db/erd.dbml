@@ -92,6 +92,38 @@ table agent_continuation_episodes {
   }
 }
 
+table agent_event_claims {
+  id text [pk, not null, default: `gen_random_uuid()::text`]
+  project_id text [not null]
+  source_agent_id text [not null]
+  trigger_source text [not null]
+  issuer_kind text [not null]
+  issuer_key text [not null]
+  issuer_token_id text
+  external_event_id bigint [not null]
+  payload_digest text [not null]
+  task_id text
+  run_id text
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (project_id, source_agent_id, trigger_source, issuer_key, external_event_id) [name: 'agent_event_claim_identity', unique]
+
+  }
+}
+
+table agent_event_quarantine {
+  project_id text [not null]
+  source_agent_id text [not null]
+  external_event_id bigint [not null]
+  trigger_source text [not null]
+
+  indexes {
+    (project_id, source_agent_id, external_event_id, trigger_source) [pk]
+
+  }
+}
+
 table agent_incident_episodes {
   id text [pk, not null, default: `gen_random_uuid()::text`]
   project_id text [not null]
@@ -515,10 +547,12 @@ table agent_project_links {
   context_repos jsonb
   prompt_override text
   schedules_revision integer [not null, default: 1]
+  link_revision integer [not null, default: 1]
   created_at "timestamp with time zone" [not null, default: `now()`]
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
 
     (agent_id, project_id) [name: 'agent_project_links_agent_project_uq', unique]
     project_id [name: 'agent_project_links_project_idx']
@@ -641,6 +675,7 @@ table agent_trigger_attempts {
   delivery_key text [not null]
   trigger_source text [not null]
   trigger_event_id bigint
+  agent_event_claim_id text
   provenance text [not null, default: 'claim']
   reserved_run_id text [not null]
   run_id text
@@ -654,6 +689,7 @@ table agent_trigger_attempts {
 
   indexes {
 
+    agent_event_claim_id [name: 'agent_trigger_attempt_claim_idx']
     (company_id, source_agent_id, claimed_at, id) [name: 'agent_trigger_attempt_company_history_idx']
     (due_at, id) [name: 'agent_trigger_attempt_project_due_idx']
     (company_id, due_at, id) [name: 'agent_trigger_attempt_company_due_idx']
@@ -2442,6 +2478,69 @@ table execution_runtime_objects {
   }
 }
 
+table external_operations {
+  id text [pk, not null, default: `gen_random_uuid()::text`]
+  integration_scope_key text [not null]
+  operation_kind text [not null]
+  operation_version integer [not null]
+  destination_key text [not null]
+  idempotency_key text [not null]
+  request_digest text [not null]
+  actor_user_id text
+  project_id text
+  source_project_id text
+  status text [not null, default: 'admitted']
+  native_receipt_kind text
+  native_receipt_id text
+  http_status integer
+  projection jsonb
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+  expires_at "timestamp with time zone"
+
+  indexes {
+    (integration_scope_key, operation_kind, operation_version, destination_key, idempotency_key) [name: 'external_operations_identity', unique]
+    (native_receipt_id, operation_kind) [name: 'external_operations_native']
+    (expires_at, id) [name: 'external_operations_expiry']
+
+  }
+}
+
+table external_scratch_input_drafts {
+  id text [pk, not null, default: `gen_random_uuid()::text`]
+  token_id text [not null]
+  owner_user_id text [not null]
+  project_id text [not null]
+  run_id text
+  idempotency_key text [not null]
+  request_digest text [not null]
+  file_name text [not null]
+  safe_name text [not null]
+  media_type text [not null]
+  declared_size integer [not null]
+  declared_sha256 text [not null]
+  max_bytes_allowed integer [not null]
+  status text [not null, default: 'reserved']
+  input_id text [unique]
+  bytes bytea
+  expires_at "timestamp with time zone" [not null]
+  consumed_at "timestamp with time zone"
+  consumed_operation_id text
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (token_id, project_id, idempotency_key) [name: 'external_scratch_input_drafts_idem_uq', unique]
+    (owner_user_id, project_id, expires_at) [name: 'external_scratch_input_drafts_owner_idx']
+    (owner_user_id, expires_at) [name: 'external_scratch_input_drafts_active_quota_idx']
+    expires_at [name: 'external_scratch_input_drafts_expiry_idx']
+    updated_at [name: 'external_scratch_input_drafts_prune_idx']
+    run_id [name: 'external_scratch_input_drafts_run_idx']
+    project_id [name: 'external_scratch_input_drafts_project_idx']
+
+  }
+}
+
 table flow_assistant_actions {
   id text [pk, not null]
   run_id text [not null]
@@ -2609,6 +2708,15 @@ table gate_results {
   }
 }
 
+table hitl_api_answer_receipts {
+  hitl_request_id text [pk, not null]
+  token_id text [not null]
+  owner_user_id text
+  credential_class text [not null]
+  accepted_at "timestamp with time zone" [not null]
+  answer_digest text [not null]
+}
+
 table hitl_media_drafts {
   request_id text [not null]
   field_id text [not null]
@@ -2680,6 +2788,17 @@ table hitl_requests {
   flow_node_attempt_id text
   flow_request_key text
   flow_answer_accepted_at "timestamp with time zone"
+  accepted_id text [unique]
+  answer_accepted_at "timestamp with time zone"
+  closed_undelivered_at "timestamp with time zone"
+  delivery_attempt_count integer [not null, default: 0]
+  delivery_command_id text
+  last_delivery_error_code text
+  last_delivery_error_reason text
+  retrigger_event_id bigint
+  successor_run_id text
+  continuation_outcome text
+  continuation_reason text
   flow_answer_user_id text
   flow_reconciled_at "timestamp with time zone"
   specialist_input_revision integer
@@ -2711,6 +2830,12 @@ table hitl_requests {
 
   indexes {
     (run_id, id) [name: 'hitl_requests_run_id_uq', unique]
+
+
+
+    delivery_command_id [name: 'hitl_delivery_command_uq', unique]
+    retrigger_event_id [name: 'hitl_retrigger_event_idx']
+    successor_run_id [name: 'hitl_successor_run_idx']
 
 
     run_id [name: 'hitl_requests_run_idx']
@@ -2770,6 +2895,22 @@ table inbox_review_receipts {
   indexes {
     (user_id, request_key) [pk]
 
+  }
+}
+
+table initiative_hold_transitions {
+  initiative_id text [not null]
+  agreement_revision integer [not null]
+  review_basis_id text [not null]
+  proof_version text [not null]
+  reason text [not null]
+  expires_at "timestamp with time zone"
+  event_id text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (initiative_id, agreement_revision, review_basis_id, proof_version) [pk]
+    event_id [name: 'initiative_hold_event_uq', unique]
   }
 }
 
@@ -3111,6 +3252,38 @@ table librarian_task_links {
   }
 }
 
+table librarian_task_selections {
+  id text [pk, not null]
+  owner_id text [not null]
+  conversation_id text [not null]
+  segment_id text [not null]
+  turn_id text [not null]
+  context_epoch integer [not null]
+  card_id text [not null, unique]
+  operation_id text [not null, unique]
+  project_id text [not null]
+  audience_digest text [not null]
+  content_digest text [not null]
+  task_id text
+  task_revision integer
+  statement_revision integer
+  manifest_digest text
+  source_refs jsonb [not null]
+  state text [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  expires_at "timestamp with time zone" [not null]
+
+  indexes {
+
+    expires_at [name: 'librarian_task_selection_expiry_idx']
+    (turn_id, conversation_id, segment_id) [name: 'librarian_task_selection_turn_idx']
+    owner_id [name: 'librarian_task_selection_owner_idx']
+    task_id [name: 'librarian_task_selection_task_idx']
+
+
+  }
+}
+
 table librarian_turns {
   id text [pk, not null]
   conversation_id text [not null]
@@ -3414,17 +3587,85 @@ table node_attempts {
   }
 }
 
+table notification_delivery_attempts {
+  delivery_id text [not null]
+  attempt integer [not null]
+  dispatched_at "timestamp with time zone" [not null, default: `now()`]
+  finished_at "timestamp with time zone"
+  result_code text
+  replay_allowed boolean [not null, default: false]
+
+  indexes {
+    (delivery_id, attempt) [pk]
+  }
+}
+
+table notification_delivery_receipts {
+  delivery_id text [pk, not null]
+  owner_user_id text [not null]
+  subscription_id text [not null]
+  target_id text [not null]
+  connection_id text [not null]
+  event_id text [not null]
+  purpose text [not null]
+  destination_revision integer [not null]
+  intent_revision integer [not null]
+  event_type text [not null]
+  source_reference jsonb [not null]
+  state text [not null, default: 'queued']
+  reason text
+  attempt_count integer [not null, default: 0]
+  replay_of text
+  occurred_at "timestamp with time zone" [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (owner_user_id, subscription_id, created_at, delivery_id) [name: 'notification_receipt_history_idx']
+    event_id [name: 'notification_receipt_queued_event_idx']
+    updated_at [name: 'notification_receipt_retention_idx']
+    (connection_id, event_id, destination_revision) [name: 'notification_receipt_event_uq', unique]
+
+  }
+}
+
+table notification_destination_reviews {
+  consent_digest text [pk, not null]
+  owner_user_id text [not null]
+  issuer_token_id text [not null]
+  input_digest text [not null]
+  expires_at "timestamp with time zone" [not null]
+  consumed_at "timestamp with time zone"
+  subscription_id text
+
+  indexes {
+    expires_at [name: 'notification_review_expiry_idx']
+  }
+}
+
 table notification_subscriptions {
   id text [pk, not null]
   owner_user_id text [not null]
   transport text [not null]
+  connection_id text
+  webhook_subscription_id text
+  intent_revision integer [not null, default: 1]
+  purpose text [not null, default: 'attention']
+  filters jsonb
+  issuer_token_id text
+  held_reason text
   event_types jsonb [not null]
   enabled boolean [not null, default: true]
   created_at "timestamp with time zone" [not null, default: `now()`]
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
-    (owner_user_id, transport) [name: 'notification_subscriptions_owner_transport_key', unique]
+    connection_id [name: 'notification_connection_uq', unique]
+    webhook_subscription_id [name: 'notification_personal_target_uq', unique]
+    id [name: 'notification_subscriptions_reference_enabled_idx']
+
+    (owner_user_id, transport) [name: 'notification_subscriptions_push_owner_uq', unique]
+
     owner_user_id [name: 'notification_subscriptions_owner_idx']
   }
 }
@@ -4614,7 +4855,33 @@ table run_results {
   }
 }
 
+table run_schedule_attempts {
+  id text [pk, not null]
+  project_id text [not null]
+  original_schedule_id text [not null]
+  schedule_id text
+  schedule_revision integer [not null]
+  trigger_kind text [not null]
+  occurrence_stamp text [not null]
+  manual_operation_id text
+  outcome text [not null]
+  error_code text
+  error_reason text
+  run_id text
+  created_at "timestamp with time zone" [not null]
+
+  indexes {
+    (project_id, original_schedule_id, created_at, id) [name: 'run_schedule_attempt_history_idx']
+    schedule_id [name: 'run_schedule_attempt_schedule_idx']
+    (created_at, id) [name: 'run_schedule_attempt_active_idx']
+    (original_schedule_id, occurrence_stamp) [name: 'run_schedule_attempt_occurrence_uq', unique]
+    manual_operation_id [name: 'run_schedule_attempt_manual_uq', unique]
+
+  }
+}
+
 table run_schedules {
+  revision integer [not null, default: 1]
   id text [pk, not null]
   project_id text [not null]
   task_id text [not null]
@@ -4636,6 +4903,7 @@ table run_schedules {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
     project_id [name: 'run_schedules_project_idx']
     task_id [name: 'run_schedules_task_idx']
     (enabled, next_fire_at) [name: 'run_schedules_due_idx']
@@ -4859,6 +5127,7 @@ table runs {
   agent_id text
   trigger_source text
   trigger_event_id bigint
+  agent_event_claim_id text
   scheduled_request_snapshot jsonb
   trigger_payload jsonb
   scheduled_launch_id text
@@ -4958,7 +5227,7 @@ table runs {
     root_run_id [name: 'runs_root_run_id_idx']
     promoted_head_sha [name: 'runs_promoted_head_sha_idx']
     merge_commit_sha [name: 'runs_merge_commit_sha_idx']
-    (agent_id, trigger_event_id) [name: 'runs_agent_trigger_event_uq', unique]
+    agent_event_claim_id [name: 'runs_agent_event_claim_uq', unique]
     (company_id, source_agent_id, agent_schedule_id, trigger_event_id) [name: 'runs_company_trigger_event_uq', unique]
     scheduled_launch_id [name: 'runs_scheduled_launch_id_unique', unique]
     evaluation_batch_item_id [name: 'runs_evaluation_batch_item_uq', unique]
@@ -6617,6 +6886,7 @@ table task_clarifications {
   superseded_by_clarification_id text
   source_message_id text
   requested_via_operation_id text
+  answered_via_operation_id text [unique]
   answer jsonb
   answered_by_user_id text
   answered_at "timestamp with time zone"
@@ -6939,6 +7209,7 @@ table tasks {
   queue_claimed_at "timestamp with time zone"
   agent_id text
   trigger_event_id bigint
+  agent_event_claim_id text
   created_by_user_id text
   created_at "timestamp with time zone" [not null, default: `now()`]
   updated_at "timestamp with time zone" [not null, default: `now()`]
@@ -6950,7 +7221,7 @@ table tasks {
     created_via_operation_id [name: 'tasks_created_via_operation_uq', unique]
     (project_id, number) [name: 'tasks_project_number_uq', unique]
     (project_id, status) [name: 'tasks_project_status_idx']
-    (agent_id, trigger_event_id) [name: 'tasks_agent_trigger_event_uq', unique]
+    agent_event_claim_id [name: 'tasks_agent_event_claim_uq', unique]
 
 
 
@@ -7107,6 +7378,9 @@ table webhook_deliveries {
   event_id text [not null]
   subscription_id text
   push_subscription_id text
+  target_destination_revision integer
+  target_intent_revision integer
+  connection_id text
   specialist_delivery_id text
   status text [not null, default: 'pending']
   attempt_count integer [not null, default: 0]
@@ -7121,6 +7395,7 @@ table webhook_deliveries {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
 
     specialist_delivery_id [name: 'webhook_deliveries_specialist_target_uq', unique]
     (subscription_id, event_id) [name: 'webhook_deliveries_sub_event_uq', unique]
@@ -7178,11 +7453,15 @@ table webhook_subscriptions {
   event_types jsonb [not null]
   signing_secret_ref text [not null]
   secondary_signing_secret_ref text
+  purpose text
+  destination_revision integer [not null, default: 1]
   enabled boolean [not null, default: true]
   created_at "timestamp with time zone" [not null, default: `now()`]
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
+
     project_id [name: 'webhook_subscriptions_project_idx']
     owner_user_id [name: 'webhook_subscriptions_owner_idx']
   }
@@ -7806,6 +8085,10 @@ ref agent_continuation_episodes_assignment_id_execution_assignments_id_fk: agent
 
 ref agent_continuation_episodes_preparation_id_agent_preparation_operations_id_fk: agent_continuation_episodes.preparation_id > agent_preparation_operations.id [delete: restrict, update: no action]
 
+ref agent_event_claims_project_id_projects_id_fk: agent_event_claims.project_id > projects.id [delete: cascade, update: no action]
+
+ref agent_event_quarantine_project_id_projects_id_fk: agent_event_quarantine.project_id > projects.id [delete: cascade, update: no action]
+
 ref agent_incident_episodes_project_id_projects_id_fk: agent_incident_episodes.project_id > projects.id [delete: cascade, update: no action]
 
 ref agent_incident_episodes_recovery_run_id_runs_id_fk: agent_incident_episodes.recovery_run_id > runs.id [delete: set null, update: no action]
@@ -7901,6 +8184,8 @@ ref agent_schedules_company_specialist_fk: agent_schedules.company_specialist_bi
 ref agent_schedules_company_flow_fk: agent_schedules.company_flow_binding_id > company_flow_bindings.id [delete: restrict, update: no action]
 
 ref agent_trigger_attempts_project_id_projects_id_fk: agent_trigger_attempts.project_id > projects.id [delete: cascade, update: no action]
+
+ref agent_trigger_attempts_agent_event_claim_id_agent_event_claims_id_fk: agent_trigger_attempts.agent_event_claim_id > agent_event_claims.id [delete: no action, update: no action]
 
 ref agent_trigger_attempts_run_id_runs_id_fk: agent_trigger_attempts.run_id > runs.id [delete: set null, update: no action]
 
@@ -8270,6 +8555,14 @@ ref execution_runtime_objects_run_session_incarnation_id_run_session_incarnation
 
 ref execution_runtime_objects_source_event_id_execution_events_id_fk: execution_runtime_objects.source_event_id > execution_events.id [delete: set null, update: no action]
 
+ref external_scratch_input_drafts_token_id_project_tokens_id_fk: external_scratch_input_drafts.token_id > project_tokens.id [delete: cascade, update: no action]
+
+ref external_scratch_input_drafts_owner_user_id_users_id_fk: external_scratch_input_drafts.owner_user_id > users.id [delete: cascade, update: no action]
+
+ref external_scratch_input_drafts_project_id_projects_id_fk: external_scratch_input_drafts.project_id > projects.id [delete: cascade, update: no action]
+
+ref external_scratch_input_drafts_run_id_scratch_runs_run_id_fk: external_scratch_input_drafts.run_id > scratch_runs.run_id [delete: cascade, update: no action]
+
 ref flow_assistant_actions_run_id_runs_id_fk: flow_assistant_actions.run_id > runs.id [delete: cascade, update: no action]
 
 ref flow_assistant_actions_local_package_id_local_packages_id_fk: flow_assistant_actions.local_package_id > local_packages.id [delete: cascade, update: no action]
@@ -8311,6 +8604,8 @@ ref gate_chat_turns_agent_message_id_gate_chat_messages_id_fk: gate_chat_turns.a
 ref gate_results_run_id_runs_id_fk: gate_results.run_id > runs.id [delete: cascade, update: no action]
 
 ref gate_results_node_attempt_id_node_attempts_id_fk: gate_results.node_attempt_id > node_attempts.id [delete: cascade, update: no action]
+
+ref hitl_api_answer_receipts_hitl_request_id_hitl_requests_id_fk: hitl_api_answer_receipts.hitl_request_id > hitl_requests.id [delete: cascade, update: no action]
 
 ref hitl_media_drafts_request_id_media_question_subjects_id_fk: hitl_media_drafts.request_id > media_question_subjects.id [delete: cascade, update: no action]
 
@@ -8428,6 +8723,18 @@ ref librarian_task_links_from_message_id_librarian_messages_id_fk: librarian_tas
 
 ref librarian_task_links_to_message_id_librarian_messages_id_fk: librarian_task_links.to_message_id > librarian_messages.id [delete: set null, update: no action]
 
+ref librarian_task_selections_owner_id_users_id_fk: librarian_task_selections.owner_id > users.id [delete: cascade, update: no action]
+
+ref librarian_task_selections_card_id_librarian_cards_id_fk: librarian_task_selections.card_id > librarian_cards.id [delete: cascade, update: no action]
+
+ref librarian_task_selections_operation_id_librarian_operations_id_fk: librarian_task_selections.operation_id > librarian_operations.id [delete: cascade, update: no action]
+
+ref librarian_task_selections_project_id_projects_id_fk: librarian_task_selections.project_id > projects.id [delete: cascade, update: no action]
+
+ref librarian_task_selections_task_id_tasks_id_fk: librarian_task_selections.task_id > tasks.id [delete: cascade, update: no action]
+
+ref librarian_task_selection_turn_fk: librarian_task_selections.(turn_id, conversation_id, segment_id) > librarian_turns.(id, conversation_id, segment_id) [delete: cascade, update: no action]
+
 ref librarian_turns_conversation_id_librarian_conversations_id_fk: librarian_turns.conversation_id > librarian_conversations.id [delete: cascade, update: no action]
 
 ref librarian_turns_segment_id_librarian_segments_id_fk: librarian_turns.segment_id > librarian_segments.id [delete: no action, update: no action]
@@ -8500,7 +8807,13 @@ ref node_attempts_owner_user_id_users_id_fk: node_attempts.owner_user_id > users
 
 ref node_attempts_execution_assignment_id_execution_assignments_id_fk: node_attempts.execution_assignment_id > execution_assignments.id [delete: set null, update: no action]
 
+ref notification_delivery_attempts_delivery_id_notification_delivery_receipts_delivery_id_fk: notification_delivery_attempts.delivery_id > notification_delivery_receipts.delivery_id [delete: cascade, update: no action]
+
+ref notification_destination_reviews_owner_user_id_users_id_fk: notification_destination_reviews.owner_user_id > users.id [delete: cascade, update: no action]
+
 ref notification_subscriptions_owner_user_id_users_id_fk: notification_subscriptions.owner_user_id > users.id [delete: cascade, update: no action]
+
+ref notification_subscriptions_webhook_subscription_id_webhook_subscriptions_id_fk: notification_subscriptions.webhook_subscription_id > webhook_subscriptions.id [delete: restrict, update: no action]
 
 ref oidc_logout_hints_account_fk: oidc_logout_hints.(provider, provider_account_id) > accounts.(provider, provider_account_id) [delete: cascade, update: no action]
 
@@ -8742,6 +9055,10 @@ ref run_results_node_attempt_id_node_attempts_id_fk: run_results.node_attempt_id
 
 ref run_results_superseded_by_id_run_results_id_fk: run_results.superseded_by_id > run_results.id [delete: set null, update: no action]
 
+ref run_schedule_attempts_project_id_projects_id_fk: run_schedule_attempts.project_id > projects.id [delete: cascade, update: no action]
+
+ref run_schedule_attempts_schedule_id_run_schedules_id_fk: run_schedule_attempts.schedule_id > run_schedules.id [delete: set null, update: no action]
+
 ref run_schedules_project_id_projects_id_fk: run_schedules.project_id > projects.id [delete: cascade, update: no action]
 
 ref run_schedules_task_id_tasks_id_fk: run_schedules.task_id > tasks.id [delete: cascade, update: no action]
@@ -8795,6 +9112,8 @@ ref runs_company_id_companies_id_fk: runs.company_id > companies.id [delete: res
 ref runs_task_launch_intent_id_task_launch_intents_id_fk: runs.task_launch_intent_id > task_launch_intents.id [delete: restrict, update: no action]
 
 ref runs_agent_id_agents_id_fk: runs.agent_id > agents.id [delete: set null, update: no action]
+
+ref runs_agent_event_claim_id_agent_event_claims_id_fk: runs.agent_event_claim_id > agent_event_claims.id [delete: no action, update: no action]
 
 ref runs_scheduled_launch_id_scheduled_task_launches_id_fk: runs.scheduled_launch_id > scheduled_task_launches.id [delete: set null, update: no action]
 
@@ -9261,6 +9580,8 @@ ref tasks_flow_id_flows_id_fk: tasks.flow_id > flows.id [delete: no action, upda
 ref tasks_runner_id_platform_acp_runners_id_fk: tasks.runner_id > platform_acp_runners.id [delete: set null, update: no action]
 
 ref tasks_agent_id_agents_id_fk: tasks.agent_id > agents.id [delete: set null, update: no action]
+
+ref tasks_agent_event_claim_id_agent_event_claims_id_fk: tasks.agent_event_claim_id > agent_event_claims.id [delete: no action, update: no action]
 
 ref tasks_created_by_user_id_users_id_fk: tasks.created_by_user_id > users.id [delete: set null, update: no action]
 

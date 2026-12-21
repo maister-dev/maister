@@ -132,6 +132,12 @@ cannot overwrite a later admin decision. Store the effective host and authorized
 descriptor revision with the accepted intent. Recheck current configuration at
 dispatch without rewriting the frozen choice.
 
+## Statement and attachment edit order (Designed)
+
+[Statement acceptance](../../web/lib/tasks/statement.ts) currently locks the task before calling [updateTask](../../web/lib/services/tasks.ts). The ordinary service acquires [launch locks](../../web/lib/tasks/launch-edit.ts) first. Coordinate the shared repair with the attachment producer. After any private selection lock, acquire the task launch reservation, bound Runs ordered by ID, launch intents ordered by ID, then the editable task. Recheck expected revision, statement revision, manifest digest and native editability under those locks. Apply statement, ordered references, audit and replay receipt in one transaction. Omit the D9 manifest when empty. Otherwise bind ordered ID, ordinal, SHA-256 and verified media type. Preserve `tasks.revision` for file-only changes. Combine prompt and statement revision in a single UPDATE so `task_qualification_input_guard` advances `qualification_input_revision` exactly once per material change, including a changed manifest. No file transfer in this section.
+
+A two-connection test holds the reservation, pauses the competing statement edit and acquires the task from the first transaction. Release the first transaction and require the second to re-evaluate the winner without deadlock or partial publication. Repeat with ordinary add/remove and a concurrent launch.
+
 ## Linked artifacts
 
 - [Launch contract](../system-analytics/task-launch-admission.md), [preparation contract](../system-analytics/agent-preparation.md).

@@ -1,0 +1,32 @@
+CREATE OR REPLACE FUNCTION public.guard_hitl_answer_receipt()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+  IF TG_TABLE_NAME = 'hitl_api_answer_receipts' THEN
+    RAISE EXCEPTION 'API answer provenance is immutable' USING ERRCODE='23514';
+  END IF;
+  IF OLD.accepted_id IS NOT NULL AND (
+    NEW.accepted_id IS DISTINCT FROM OLD.accepted_id OR NEW.answer_accepted_at IS DISTINCT FROM OLD.answer_accepted_at
+    OR NEW.answer_attribution IS DISTINCT FROM OLD.answer_attribution
+    OR NEW.kind IS DISTINCT FROM OLD.kind OR NEW.step_id IS DISTINCT FROM OLD.step_id
+    OR (OLD.kind IN ('form','human') AND (OLD.schema ? 'structuredAsk' OR OLD.schema->>'kind' = 'structured_ask')
+        AND (NEW.response IS DISTINCT FROM OLD.response OR NEW.additional_note IS DISTINCT FROM OLD.additional_note
+          OR NEW.schema IS DISTINCT FROM OLD.schema))
+    OR NEW.run_id IS DISTINCT FROM OLD.run_id OR NEW.id IS DISTINCT FROM OLD.id
+    OR (OLD.delivery_command_id IS NOT NULL AND NEW.delivery_command_id IS DISTINCT FROM OLD.delivery_command_id)
+    OR (OLD.retrigger_event_id IS NOT NULL AND NEW.retrigger_event_id IS DISTINCT FROM OLD.retrigger_event_id)
+    OR (OLD.successor_run_id IS NOT NULL AND NEW.successor_run_id IS DISTINCT FROM OLD.successor_run_id)
+  ) THEN
+    RAISE EXCEPTION 'Accepted HITL identity is immutable' USING ERRCODE='23514';
+  END IF;
+  IF NEW.kind='permission' AND NEW.responded_at IS NOT NULL AND OLD.responded_at IS NULL
+     AND NEW.response->'_closed'->>'reason' IN ('permission_not_pending','session_ended','request_changed','not_requested','delivery_rejected') THEN
+    NEW.closed_undelivered_at := NEW.responded_at;
+    NEW.last_delivery_error_code := 'HITL_TIMEOUT';
+    NEW.last_delivery_error_reason := NEW.response->'_closed'->>'reason';
+    NEW.continuation_outcome := 'terminal';
+  END IF;
+  RETURN NEW;
+END;
+$function$;

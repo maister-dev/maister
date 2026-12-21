@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 // FIXME(any): dual drizzle-orm peer-dep variants (matches schema.integration.test.ts).
 import * as fullSchema from "@/lib/db/schema";
 import { pgErrorOf } from "@/lib/db/pg-error";
+import { issueToken } from "@/lib/tokens/issue";
 import { createTask } from "@/lib/services/tasks";
 import { addTaskComment, listTaskComments } from "@/lib/social/comments";
 import {
@@ -271,7 +272,7 @@ describe("createTask numbering (ADR-078 D1)", () => {
     expect(created.number).toBe(100);
   });
 
-  it("dedupes parallel and sequential auto-task redeliveries with one event and activity", async () => {
+  it("IT-EXTI-02 dedupes parallel and sequential auto-task redeliveries with one event and activity", async () => {
     const { projectId } = await seedProject("CLAIM");
     const agentId = await seedSummonableAgent(
       projectId,
@@ -281,11 +282,30 @@ describe("createTask numbering (ADR-078 D1)", () => {
         mentionBinding: false,
       },
     );
+    const issue = (projectId: string) =>
+      issueToken(
+        {
+          projectId,
+          tokenKind: "project",
+          name: "app",
+          scopes: ["agents:trigger"],
+        },
+        db,
+      );
     const input = {
       title: "Auto-task",
       prompt: "p",
       agentId,
       triggerEventId: 42,
+      agentTrigger: {
+        source: "webhook",
+        eventId: 42,
+        issuer: {
+          kind: "S" as const,
+          ownerUserId: null,
+          tokenId: (await issue(projectId)).tokenId,
+        },
+      },
     };
     const results = await Promise.all(
       Array.from({ length: 8 }, () => createTask(input, { projectId }, db)),
@@ -310,6 +330,27 @@ describe("createTask numbering (ADR-078 D1)", () => {
       new Set([winner.taskId]),
     );
     expect(repeated).toEqual({ ...winner, deduped: true });
+    const other = await seedProject("OTHER");
+    const otherInput = {
+      ...input,
+      agentTrigger: {
+        ...input.agentTrigger,
+        issuer: {
+          ...input.agentTrigger.issuer,
+          tokenId: (await issue(other.projectId)).tokenId,
+        },
+      },
+    };
+    const independent = await createTask(
+      otherInput,
+      { projectId: other.projectId },
+      db,
+    );
+
+    expect(independent.taskId).not.toBe(winner.taskId);
+    expect(
+      (await createTask(otherInput, { projectId: other.projectId }, db)).taskId,
+    ).toBe(independent.taskId);
     expect(events.rows).toHaveLength(1);
     expect(activity.rows).toHaveLength(1);
     expect(tasks.rows).toHaveLength(1);

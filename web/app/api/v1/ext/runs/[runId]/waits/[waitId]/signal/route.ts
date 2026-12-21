@@ -28,7 +28,7 @@ export async function POST(
     request,
     { db, scopeLabel, endpoint, method, successAuditInWork: true },
     async ({ actor, projectId }) => {
-      if (actor.tokenKind !== "project")
+      if (actor.publicCredential !== "S")
         return privateJson(
           { code: "UNAUTHORIZED", message: "Project token required" },
           403,

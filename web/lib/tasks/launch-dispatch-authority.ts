@@ -59,6 +59,10 @@ export async function assertTaskLaunchDispatchAuthority(
     );
   } else if (intent.basis.kind === "automatic" && intent.basis.origin) {
     await assertStoredTaskLaunchTokenAuthority(db, intent.id, actions);
+    const { assertExternalAgentIntent } =
+      await import("@/lib/agents/external-launch");
+
+    await assertExternalAgentIntent(db, intent.id);
   } else {
     const [project] = await db
       .select({ archivedAt: projects.archivedAt })

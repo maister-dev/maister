@@ -10,10 +10,11 @@ import type {
 } from "@/lib/librarian/action-history";
 
 import Link from "next/link";
-import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { LocalTime } from "@/components/ui/local-time";
 
 type CardActions = {
   busyCardId: string | null;
@@ -35,6 +36,27 @@ function changedLines(
   };
 }
 
+function formatProposedResponse(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => formatProposedResponse(item)).join(", ");
+  }
+  if (typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>)
+      .map(([key, entry]) => `${key}: ${formatProposedResponse(entry)}`)
+      .join("\n");
+  }
+
+  return String(value);
+}
+
 function StatementDiff({
   card,
 }: {
@@ -54,12 +76,12 @@ function StatementDiff({
         {t("statementDiff", { revision: card.targetRevision ?? "?" })}
       </p>
       {changed.removed.map((line, index) => (
-        <p key={`removed-${index}`} className="m-0 break-words text-red-700">
+        <p key={`removed-${index}`} className="m-0 break-words text-danger">
           − {line}
         </p>
       ))}
       {changed.added.map((line, index) => (
-        <p key={`added-${index}`} className="m-0 break-words text-green-700">
+        <p key={`added-${index}`} className="m-0 break-words text-good">
           + {line}
         </p>
       ))}
@@ -78,11 +100,13 @@ function Card({
   card: LibrarianCardView;
 }): ReactElement {
   const t = useTranslations("librarian");
-  const locale = useLocale();
   const pending = card.status === "pending";
   const actionLabel = t.has(`cardAction_${card.action}`)
     ? t(`cardAction_${card.action}`)
     : t("cardAction_unavailable");
+  const destinationRevision = (
+    card.payload.destination as { expectedRevision?: unknown } | undefined
+  )?.expectedRevision;
 
   return (
     <li
@@ -115,6 +139,33 @@ function Card({
         <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-canvas p-2 text-xs">
           {card.effectPreview}
         </pre>
+      ) : card.action === "task_files" && card.files ? (
+        <div className="mt-2 space-y-1 break-words text-xs">
+          <p>
+            {t("cardFileAudience", {
+              project: card.target.slug,
+              count: Number(card.target.audience),
+            })}
+          </p>
+          <pre className="max-h-40 overflow-auto whitespace-pre-wrap">
+            {card.target.key && typeof destinationRevision === "number"
+              ? t("cardFileTask", {
+                  task: card.target.key,
+                  revision: destinationRevision,
+                }) + "\n"
+              : null}
+            {card.proposedPrompt}
+          </pre>
+          <ol>
+            {card.files.map((file, index) => (
+              <li key={index}>
+                <bdi>{file.name}</bdi> · {file.mediaType} ·{" "}
+                {t("cardFileBytes", { size: file.sizeBytes })}
+              </li>
+            ))}
+          </ol>
+          <p role="status">{t("cardFilePrivate")}</p>
+        </div>
       ) : card.action === "statement_accept" ? (
         <StatementDiff card={card} />
       ) : card.action === "memory_suggest" ? (
@@ -137,7 +188,7 @@ function Card({
           {card.action === "hitl_respond" ? (
             <p className="m-0 whitespace-pre-wrap break-words rounded-md bg-canvas p-2">
               {t("cardProposedResponse", {
-                response: JSON.stringify(card.payload.response),
+                response: formatProposedResponse(card.payload.response),
               })}
             </p>
           ) : null}
@@ -153,18 +204,14 @@ function Card({
             </p>
           ) : null}
           {card.action === "run_discard" ? (
-            <p className="m-0 text-red-700">{t("cardDiscardWarning")}</p>
+            <p className="m-0 text-danger">{t("cardDiscardWarning")}</p>
           ) : null}
         </div>
       )}
       {pending ? (
         <p className="m-0 mt-2 text-[11px] text-mute">
-          {t("cardExpiresAt", {
-            date: new Intl.DateTimeFormat(locale, {
-              dateStyle: "medium",
-              timeStyle: "short",
-            }).format(new Date(card.expiresAt)),
-          })}
+          {t("cardExpiresAt", { date: "" }).trim()}{" "}
+          <LocalTime iso={card.expiresAt} />
         </p>
       ) : null}
       {pending && card.available ? (
@@ -203,18 +250,12 @@ export function LibrarianReceipt({
   item: HistoryItem;
 }): ReactElement {
   const t = useTranslations("librarian");
-  const locale = useLocale();
   const operationKey = `operationKind_${item.kind}`;
   const cardKey = `cardAction_${item.kind}`;
   const relationKey = `history.kind.${item.kind}`;
   const statusKey = `operationStatus_${item.outcome}`;
   const cardStatusKey = `cardStatus_${item.outcome}`;
   const timestamp = item.settledAt ?? item.createdAt;
-  const time = new Intl.DateTimeFormat(locale, {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "UTC",
-  }).format(new Date(timestamp));
 
   return (
     <li
@@ -239,9 +280,7 @@ export function LibrarianReceipt({
               : t("history.linked")}
         </span>
       </div>
-      <time className="text-mute" dateTime={timestamp}>
-        {t("history.timestamp", { time })}
-      </time>
+      <LocalTime className="text-mute" iso={timestamp} />
       <ul className="flex flex-wrap gap-x-2 text-mute">
         {item.targets.map((target, index) => (
           <li key={index} className="min-w-0 break-words">
@@ -278,10 +317,18 @@ export function LibrarianWork({
   const [page, setPage] = useState<ActionHistoryPage | null>(null);
   const [failed, setFailed] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const container = useRef<HTMLDivElement | null>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLElement>(null);
   const activeRead = useRef<AbortController | null>(null);
   const continuationRead = useRef<AbortController | null>(null);
+
+  const close = useCallback((): void => {
+    activeRead.current?.abort();
+    setCollection(null);
+    setPage(null);
+    opener.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (!collection) return;
@@ -320,19 +367,32 @@ export function LibrarianWork({
     if (collection) panel.current?.focus();
   }, [collection]);
 
+  useEffect(() => {
+    if (!collection) return;
+
+    function onPointerDown(event: PointerEvent): void {
+      if (
+        event.target instanceof Node &&
+        container.current &&
+        !container.current.contains(event.target)
+      ) {
+        close();
+      }
+    }
+
+    document.addEventListener("pointerdown", onPointerDown, true);
+
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [collection, close]);
+
   function select(next: HistoryCollection): void {
     activeRead.current?.abort();
     setPage(null);
     setFailed(false);
     setLoadingMore(false);
     setCollection(next);
-  }
-
-  function close(): void {
-    activeRead.current?.abort();
-    setCollection(null);
-    setPage(null);
-    opener.current?.focus();
   }
 
   async function more(): Promise<void> {
@@ -384,6 +444,7 @@ export function LibrarianWork({
 
   return (
     <div
+      ref={container}
       className="relative shrink-0 border-t border-line px-4 py-1.5"
       data-testid="librarian-linked-work"
     >
@@ -396,7 +457,11 @@ export function LibrarianWork({
           onClick={(event) => {
             if (event.currentTarget instanceof HTMLButtonElement)
               opener.current = event.currentTarget;
-            select("actions");
+            if (collection === "actions" || collection === "tasks") {
+              close();
+            } else {
+              select("actions");
+            }
           }}
         >
           {t("title")}
@@ -410,23 +475,21 @@ export function LibrarianWork({
             onClick={(event) => {
               if (event.currentTarget instanceof HTMLButtonElement)
                 opener.current = event.currentTarget;
-              select("attention");
+              if (collection === "attention") {
+                close();
+              } else {
+                select("attention");
+              }
             }}
           >
             {t("attention", { count: attention.count })}
           </Button>
         ) : null}
         {currentWork.length > 0 ? (
-          <details className="min-w-0">
-            <summary className="cursor-pointer">
-              {t("currentTasks", { count: currentWork.length })}
-            </summary>
-            <ul className="absolute inset-x-3 bottom-full z-10 max-h-[30dvh] space-y-1 overflow-auto rounded border border-line bg-paper p-2 shadow-lg">
-              {currentWork.map((item) => (
-                <LibrarianReceipt key={item.id} item={item} />
-              ))}
-            </ul>
-          </details>
+          <CurrentWorkMenu
+            currentWork={currentWork}
+            label={t("currentTasks", { count: currentWork.length })}
+          />
         ) : null}
       </div>
       {collection ? (
@@ -518,5 +581,54 @@ export function LibrarianWork({
         </section>
       ) : null}
     </div>
+  );
+}
+
+function CurrentWorkMenu({
+  currentWork,
+  label,
+}: {
+  currentWork: readonly HistoryItem[];
+  label: string;
+}): ReactElement {
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape" && detailsRef.current?.open) {
+        event.preventDefault();
+        event.stopPropagation();
+        detailsRef.current.open = false;
+      }
+    }
+
+    function onPointerDown(event: PointerEvent): void {
+      if (
+        detailsRef.current?.open &&
+        event.target instanceof Node &&
+        !detailsRef.current.contains(event.target)
+      ) {
+        detailsRef.current.open = false;
+      }
+    }
+
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, []);
+
+  return (
+    <details ref={detailsRef} className="min-w-0">
+      <summary className="cursor-pointer">{label}</summary>
+      <ul className="absolute inset-x-3 bottom-full z-10 max-h-[30dvh] space-y-1 overflow-auto rounded border border-line bg-paper p-2 shadow-lg">
+        {currentWork.map((item) => (
+          <LibrarianReceipt key={item.id} item={item} />
+        ))}
+      </ul>
+    </details>
   );
 }

@@ -966,7 +966,8 @@ describe("run_delegate flow arm (ADR-163 REQ-07..REQ-13)", () => {
       {},
     );
 
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
     expect(await countRows(ctx, "runs")).toBe(1); // the orchestrator only
     expect(await countRows(ctx, "tasks")).toBe(tasksBefore + 1);
     expect((await carrierTask()).status).toBe("Abandoned");
@@ -1021,7 +1022,8 @@ describe("run_delegate flow arm — failure and crash windows (ADR-163 REQ-21)",
       {},
     );
 
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "CONFLICT" });
     expect(await countRows(ctx, "tasks")).toBe(tasksBefore + 1);
     expect(await countRows(ctx, "task_relations")).toBe(relationsBefore + 1);
 

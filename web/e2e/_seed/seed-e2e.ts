@@ -7325,6 +7325,7 @@ async function seedInstalledPackageFixture(
 }
 
 type PlatformAgentsFixture = ProjectFixture & {
+  scheduled: { projectId: string; projectSlug: string };
   helperAgentId: string;
   auditorAgentId: string;
   manualTaskId: string;
@@ -7513,6 +7514,20 @@ async function seedPlatformAgentsFixture(
   };
 
   await pinAgentsPkg(base.projectId);
+  // A manual launch changes the binding impact between preview and save.
+  // Give the concurrent scheduler editor its own binding and membership.
+  const scheduled = await seedLaunchableProjectFixture(pool, {
+    slug: `${AGENTS_SLUG}-scheduled`,
+    projectName: "E2E Agent Schedules",
+    userId: adminId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", `${AGENTS_SLUG}-scheduled`),
+  });
+
+  await pinAgentsPkg(scheduled.projectId);
+  await pool.query(
+    "INSERT INTO agent_project_links (id, agent_id, project_id) VALUES ($1,$2,$3)",
+    [randomUUID(), E2E_HELPER_AGENT, scheduled.projectId],
+  );
   // The quarantine project — the auditor (repo_read) is linked HERE only.
   const quarantineBase = await seedLaunchableProjectFixture(pool, {
     slug: `${AGENTS_SLUG}-quarantine`,
@@ -7605,6 +7620,10 @@ async function seedPlatformAgentsFixture(
 
   return {
     ...base,
+    scheduled: {
+      projectId: scheduled.projectId,
+      projectSlug: scheduled.projectSlug,
+    },
     helperAgentId: E2E_HELPER_AGENT,
     auditorAgentId: E2E_AUDITOR_AGENT,
     manualTaskId,

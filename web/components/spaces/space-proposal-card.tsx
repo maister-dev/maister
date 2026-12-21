@@ -47,8 +47,15 @@ export function SpaceProposalCard({
   const [publications, setPublications] = useState<
     Readonly<Record<string, PublicationText>>
   >({});
+  const [review, setReview] = useState<{
+    target: string;
+    previewId: string;
+    taskPublications: Proposal["items"];
+    audience: string[];
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const sendKey = useRef<{ payload: string; key: string } | null>(null);
   const endpoint = `/api/space-discussions/${discussionId}/proposals/${proposalId}`;
   const proposal = value?.proposal;
@@ -81,7 +88,7 @@ export function SpaceProposalCard({
     })();
 
     return () => controller.abort();
-  }, [endpoint, expectedRevision]);
+  }, [endpoint, expectedRevision, reloadNonce]);
 
   if (!proposal) return null;
   const initiativeHref = proposal.linkedInitiative
@@ -93,7 +100,7 @@ export function SpaceProposalCard({
   const itemsById = new Map(proposal.items.map((item) => [item.itemId, item]));
   const requiredIds = new Set(proposal.nativeTaskPublicationRequiredItemIds);
   const publicationKey = (itemId: string): string =>
-    `${proposal.revision}:${itemId}`;
+    `${proposal.proposalId}:${proposal.revision}:${itemId}`;
   const taskPublications = proposal.items
     .filter((item) => requiredIds.has(item.itemId))
     .map(({ itemId, projectId }) => ({
@@ -112,55 +119,81 @@ export function SpaceProposalCard({
   ): void {
     const key = publicationKey(itemId);
 
+    setReview(null);
     setPublications((previous) => ({
       ...previous,
       [key]: { ...(previous[key] ?? EMPTY_PUBLICATION), [field]: text },
     }));
   }
 
-  async function confirm(current: Proposal): Promise<void> {
+  const current = proposal;
+  const selection = {
+    ...(current.linkedInitiative
+      ? {
+          expectedAgreementRevision: current.linkedInitiative.agreementRevision,
+          proposalId: current.proposalId,
+          expectedProposalRevision: current.revision,
+        }
+      : { expectedRevision: current.revision }),
+    expectedScopeGeneration: scopeGeneration,
+    contextEpoch: current.contextEpoch,
+    payloadDigest: current.payloadDigest,
+    taskPublications,
+  };
+  const target = JSON.stringify([endpoint, selection]);
+  const reviewed = review?.target === target ? review : null;
+  const amendment = initiativeHref
+    ? initiativeHref.replace("/product/", "/api/") + "/amendments"
+    : null;
+
+  async function confirm(): Promise<void> {
     if (busy || refreshing || !hasPublicationText) return;
     const payload = JSON.stringify({
-      ...(current.linkedInitiative
-        ? {
-            expectedAgreementRevision:
-              current.linkedInitiative.agreementRevision,
-            proposalId: current.proposalId,
-            expectedProposalRevision: current.revision,
-          }
-        : {
-            expectedRevision: current.revision,
-            expectedScopeGeneration: scopeGeneration,
-          }),
-      payloadDigest: current.payloadDigest,
-      ...(taskPublications.length ? { taskPublications } : {}),
+      ...selection,
+      ...(reviewed ? { previewId: reviewed.previewId } : {}),
     });
 
     setError(null);
     setBusy(true);
-    if (sendKey.current?.payload !== payload) {
+    if (sendKey.current?.payload !== target) {
       sendKey.current = {
-        payload,
+        payload: target,
         key: crypto.randomUUID(),
       };
     }
     try {
       const response = await fetch(
-        initiativeHref
-          ? `${initiativeHref.replace("/product/", "/api/")}/amendments`
-          : `${endpoint}/confirm`,
+        reviewed
+          ? (amendment ?? endpoint + "/confirm")
+          : (amendment ?? endpoint) + "/preview",
         {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "Idempotency-Key": sendKey.current.key,
+            ...(reviewed ? { "Idempotency-Key": sendKey.current.key } : {}),
           },
           body: payload,
         },
       );
 
       if (!response.ok) {
+        if (response.status === 409) {
+          setReview(null);
+          setReloadNonce((n) => n + 1);
+          router.refresh();
+        }
         setError((await readSpaceApiErrorKey(response)).key);
+
+        return;
+      }
+      if (!reviewed) {
+        const result = (await response.json()) as {
+          previewId: string;
+          taskPublications: Proposal["items"];
+          audience: string[];
+        };
+
+        setReview({ ...result, target });
 
         return;
       }
@@ -229,6 +262,7 @@ export function SpaceProposalCard({
                 >
                   <TextField
                     isRequired
+                    disabled={busy || refreshing}
                     label={t("proposal.publicationTitle")}
                     maxLength={200}
                     testId={`task-publication-title-${item.itemId}`}
@@ -240,6 +274,7 @@ export function SpaceProposalCard({
                     }
                   />
                   <TextareaField
+                    disabled={busy || refreshing}
                     label={t("proposal.publicationSummary")}
                     maxLength={4000}
                     testId={`task-publication-summary-${item.itemId}`}
@@ -314,16 +349,51 @@ export function SpaceProposalCard({
           {taskPublications.length ? null : (
             <p className="m-0 text-xs text-mute">{t("proposal.publication")}</p>
           )}
+          {reviewed ? (
+            <div
+              className="w-full space-y-2 rounded-lg border border-line bg-ivory p-3 text-xs text-ink-2"
+              data-testid="publication-review"
+              role="status"
+            >
+              <p className="m-0 font-semibold text-ink">
+                {t("proposal.publication")}
+              </p>
+              <p className="m-0 text-mute">
+                {reviewed.audience
+                  .map(
+                    (id) =>
+                      projectNames.get(id) ?? t("proposal.projectUnavailable"),
+                  )
+                  .join(", ")}
+              </p>
+              {reviewed.taskPublications.map((item) => (
+                <p
+                  key={item.itemId}
+                  className="m-0 whitespace-pre-wrap break-words rounded-md border border-line bg-paper p-2"
+                >
+                  <strong className="text-ink">
+                    {projectNames.get(item.projectId) ??
+                      t("proposal.projectUnavailable")}{" "}
+                    · {item.title}
+                  </strong>
+                  {"\n"}
+                  {item.summary || item.title}
+                </p>
+              ))}
+            </div>
+          ) : null}
           <Button
             isDisabled={busy || refreshing || !hasPublicationText}
             type="button"
             variant="primary"
-            onPress={() => void confirm(proposal)}
+            onPress={() => void confirm()}
           >
             {t(
-              proposal.linkedInitiative
-                ? "proposal.confirmAmendment"
-                : "proposal.confirm",
+              !reviewed
+                ? "proposal.reviewPublication"
+                : proposal.linkedInitiative
+                  ? "proposal.confirmAmendment"
+                  : "proposal.confirm",
             )}
           </Button>
         </div>

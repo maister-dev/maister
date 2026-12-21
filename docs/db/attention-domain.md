@@ -18,7 +18,7 @@ DDL, constraint names and index names.
 erDiagram
     USERS ||--o| USER_ACTIVITY_CURSORS : "one cursor, absent means never looked"
     USERS ||--o{ PUSH_SUBSCRIPTIONS : "one endpoint per browser (cascade)"
-    USERS ||--o{ NOTIFICATION_SUBSCRIPTIONS : "one intent per transport (cascade)"
+    USERS ||--o{ NOTIFICATION_SUBSCRIPTIONS : "browser intent or individual connections"
     NOTIFICATION_SUBSCRIPTIONS }o--o{ PUSH_SUBSCRIPTIONS : "web_push fans out by owner, no FK"
 
     USER_ACTIVITY_CURSORS {
@@ -42,6 +42,13 @@ erDiagram
         text id PK "server crypto.randomUUID()"
         text owner_user_id FK "NOT NULL -> users(id) ON DELETE CASCADE"
         text transport "NOT NULL; web_push|webhook"
+        text connection_id UK
+        text webhook_subscription_id FK
+        int intent_revision
+        text purpose
+        jsonb filters
+        text issuer_token_id
+        text held_reason
         jsonb event_types "NOT NULL; subset of the four attention.* types"
         boolean enabled "NOT NULL DEFAULT true"
         timestamptz created_at "NOT NULL DEFAULT now()"
@@ -55,7 +62,7 @@ erDiagram
 | --- | --- | --- | --- |
 | PK | `user_activity_cursors` | `user_id` | one cursor per user; the row's absence is meaningful |
 | `push_subscriptions_owner_endpoint_key` | `push_subscriptions` | `(owner_user_id, endpoint)` | re-registering the same browser is idempotent |
-| `notification_subscriptions_owner_transport_key` | `notification_subscriptions` | `(owner_user_id, transport)` | one delivery intent per transport, so two rows cannot disagree |
+| `notification_subscriptions_push_owner_uq` | `notification_subscriptions` | `(owner_user_id, transport) WHERE transport = 'web_push'` | one Web Push intent across browsers |
 
 ## Regular indexes
 
@@ -111,6 +118,16 @@ erDiagram
   `librarian_messages.seq`; it never moves `user_activity_cursors` and neither
   counter reads it. See [`librarian-domain.md`](librarian-domain.md) and
   [`../system-analytics/attention.md`](../system-analytics/attention.md).
+
+## Connection-scoped notification intent (Implemented, M-NTF, 0536–0537)
+
+The webhook binding uses nullable `webhook_subscription_id text REFERENCES webhook_subscriptions(id) ON DELETE RESTRICT`, immutable `connection_id text`, `intent_revision integer NOT NULL DEFAULT 1 CHECK (intent_revision >= 1)`, `purpose text` and validated filters on `notification_subscriptions`. Store personal attention or explicit reference purpose independently of assignment and project subscriptions. Only pair a legacy webhook intent when the active owner, transport, purpose and target identify a single provable personal pair. Hold unmatched or ambiguous intents and deliveries for reviewed repair. Leave assignment rows untouched.
+
+Migration `0536` also adds `notification_destination_reviews` to hold short-lived consent previews (owner, connection/subscription, action, purpose, normalized filters, revisions, consent digest, and expiry) validated before any create, replace, disable, or delete mutation, plus the partial index `notification_subscriptions_reference_enabled_idx` on `(id) WHERE purpose = 'reference' AND enabled` for reference fan-out. `snapshot_notification_destinations()` and `notification_reference_target()` both require `u.account_status = 'active' AND NOT u.must_change_password` before admitting new deliveries.
+
+Backfill connection IDs before enforcing uniqueness. Add a unique non-null connection index and unique live webhook target index. Require an active webhook intent to have a connection and target, and a push intent to have neither. Update every upsert to infer the correct index, drain old writers and replace `notification_subscriptions_owner_transport_key` with a unique `(owner_user_id, transport) WHERE transport = 'web_push'`. Match that predicate in the push conflict target. Do not enable multiple destinations while old owner-only readers or senders remain.
+
+Lock the owner, intent, target and send claim in that order. Compare both revisions and destination consent before replace, disable or delete. Disable the original binding before unlinking. Competing replacements cannot migrate pending deliveries. Retain [delivery receipts](webhooks.md) independently of target deletion. Expired `notification_destination_reviews` rows are pruned by `sweepNotificationDeliveryRetention` in `system-sweeps.ts`.
 
 ## Linked artifacts
 

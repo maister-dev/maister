@@ -9,6 +9,7 @@ import type { TaskSource } from "@/lib/tasks/external-source/model";
 
 import { and, desc, eq, ne } from "drizzle-orm";
 
+import { librarianCommentSource } from "@/lib/social/comments";
 import { getDb } from "@/lib/db/client";
 import { loadRunTimings } from "@/lib/queries/run-timing";
 import { loadTaskSources } from "@/lib/tasks/external-source/service";
@@ -367,7 +368,7 @@ export async function getTaskDetail(
       id: c.id,
       body: c.body,
       actor: actorDTO(c, labels),
-      ...(c.viaOperationId ? { via: "librarian" as const } : {}),
+      ...librarianCommentSource(c.viaOperationId),
       createdAt: c.createdAt,
     })),
     activityRows.map((a) => ({

@@ -3,6 +3,8 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { activitySnapshot } from "@/lib/queries/external-activity";
+import { privateErrorResponse } from "@/lib/api/private-json";
 import { getDb } from "@/lib/db/client";
 import {
   getCrossProjectActivityFeed,
@@ -63,6 +65,15 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       if (!owner.ok) return owner.response;
 
       const params = req.nextUrl.searchParams;
+
+      if (
+        ["pagination", "cursor", "resumeCursor", "waitMs"].some((name) =>
+          params.has(name),
+        )
+      )
+        return activitySnapshot(req, ctx.actor, feedRowDTO).catch(
+          (error: unknown) => privateErrorResponse(error, ENDPOINT),
+        );
       const kind = params.get("kind");
       const limitParam = Number(params.get("limit"));
       const feed = await getCrossProjectActivityFeed(owner.user, {

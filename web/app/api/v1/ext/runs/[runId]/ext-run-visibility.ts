@@ -8,6 +8,8 @@ import { NextResponse } from "next/server";
 import { isMaisterError } from "@/lib/errors";
 import {
   assertScratchRunVisibleForActor,
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
   isRunUnavailableError,
 } from "@/lib/scratch-runs/visibility";
 import { runProjectResolver } from "@/lib/tokens/run-project";
@@ -26,6 +28,29 @@ export function extRunUnavailableTo404(error: unknown): NextResponse | null {
   }
 
   return null;
+}
+
+export async function assertTokenControl(
+  db: Db,
+  runId: string,
+  actor: TokenActor,
+) {
+  const owner = actorUserIdForToken(actor);
+  const current = await authorizeProjectScratchRun(
+    db,
+    runId,
+    owner,
+    "operateScratchRun",
+    {
+      allowMissingScratchRowForNonScratch: true,
+    },
+  );
+
+  if (
+    current.runKind === "scratch" &&
+    (!owner || owner !== current.createdByUserId || !current.access)
+  )
+    throw unavailableScratchRun();
 }
 
 export function visibleRunProjectResolver(runId: string) {

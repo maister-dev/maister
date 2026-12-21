@@ -1709,7 +1709,32 @@ describe("IT-ASK-02 private questions survive a suspended turn", () => {
       headers: { "content-type": "application/octet-stream", "content-digest": objectDigest(sha256) },
     }), hosts);
     const sealed = await readStructuredAskUpload(nativeDb, draftOwner);
-    if (!("attachmentId" in sealed) || !sealed.attachmentId) throw new Error("The private file was not sealed");
+
+    if (!("attachmentId" in sealed) || !sealed.attachmentId)
+      throw new Error("The private file was not sealed");
+    const { readSelectionSource } =
+      await import("@/lib/librarian/task-selection-source");
+    const [origin] = await db
+      .select()
+      .from(librarianTurns)
+      .where(eq(librarianTurns.id, sent.turn!.id));
+    const selectFile = () =>
+      db.transaction((tx) =>
+        readSelectionSource(
+          tx,
+          {
+            ownerId: owner,
+            turnId: origin.id,
+            segmentId: origin.segmentId,
+            conversationId: origin.conversationId,
+          },
+          { kind: "answer", questionKey: "review-record", fieldId: "record" },
+        ),
+      );
+
+    vi.stubEnv("MAISTER_R3_LIBRARIAN_FILE_QUESTIONS", "1");
+    await expect(selectFile()).rejects.toMatchObject({ code: "PRECONDITION" });
+    vi.unstubAllEnvs();
     const answer = { answers: { record: { attachmentId: sealed.attachmentId } } };
     expect(await answerPrivateQuestion(owner, id!, answer, nativeDb)).toMatchObject({ state: "accepted" });
     const previousPrompts = fake.callsOf("startPrompt").length;
@@ -1726,7 +1751,29 @@ describe("IT-ASK-02 private questions survive a suspended turn", () => {
     const { readRuntimeObjectContent } = await import("@/lib/execution-host/runtime-objects");
     const copied = await readRuntimeObjectContent({ db: nativeDb, runId: draftOwner.runId, objectId: file.objectId });
     expect(Buffer.from(copied.content.bytes)).toEqual(sample);
-    expect(await answerPrivateQuestion(owner, id!, answer, nativeDb)).toMatchObject({ state: "delivered" });
+    expect(
+      await answerPrivateQuestion(owner, id!, answer, nativeDb),
+    ).toMatchObject({ state: "delivered" });
+    vi.stubEnv("MAISTER_R3_LIBRARIAN_FILE_QUESTIONS", "0");
+    try {
+      await expect(selectFile()).rejects.toMatchObject({
+        code: "PRECONDITION",
+      });
+      vi.stubEnv("MAISTER_R3_LIBRARIAN_FILE_QUESTIONS", "1");
+      await expect(selectFile()).resolves.toMatchObject({
+        name: "record.json",
+        sha256,
+        sizeBytes: sample.length,
+      });
+      await db.execute(
+        sql`DELETE FROM hitl_media_uses WHERE request_id=${id!} AND role='answer'`,
+      );
+      await expect(selectFile()).rejects.toMatchObject({
+        code: "PRECONDITION",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("parks a question, accepts one answer and resumes the same turn under a fresh worker", async () => {

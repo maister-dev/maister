@@ -13,6 +13,10 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import {
+  seedActiveUser,
+  addProjectMember,
+} from "@/test-support/librarian-seed";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedAgentTokenRunOwner } from "@/test-support/seed-token-run-owner";
 import { renderAgentDefinition } from "@/lib/agents/definition";
@@ -46,6 +50,7 @@ let db: NodePgDatabase;
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 const fx = { projectId: "", agentId: "test-pkg:platform-helper" };
+let operator: string;
 
 it("saves and materializes a package MCP requirement bound to a live platform target", async () => {
   const ref = "instance-bound-requirement";
@@ -78,6 +83,7 @@ it("saves and materializes a package MCP requirement bound to a live platform ta
     await updateAgentLink(
       {
         ...fx,
+        actorUserId: operator,
         patch: {
           expectedInstallId: effective.packageInstallId,
           schedulesRevision: 1,
@@ -171,6 +177,12 @@ beforeAll(async () => {
     repoPath: "/tmp/agent-links",
     maisterYamlPath: "/tmp/agent-links/maister.yaml",
     taskKey: "ALK",
+  });
+  operator = await seedActiveUser(db);
+  await addProjectMember(db, {
+    projectId: fx.projectId,
+    userId: operator,
+    role: "admin",
   });
   await db.insert(schema.agents).values({
     id: fx.agentId,
@@ -322,7 +334,7 @@ it("IT-CAP-05 fences link capability edits to the adopted package revision and r
   await attachAgent(fx, db);
   try {
     const save = (patch: Parameters<typeof updateAgentLink>[0]["patch"]) =>
-      updateAgentLink({ ...fx, patch }, db);
+      updateAgentLink({ ...fx, actorUserId: operator, patch }, db);
     const conditions = { expectedInstallId: pin.id, schedulesRevision: 1 };
 
     await expect(

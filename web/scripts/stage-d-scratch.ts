@@ -12,6 +12,8 @@ import { sql } from "drizzle-orm";
 import sharp from "sharp";
 
 import { reservedHostOccupancy } from "@/lib/execution-host/host-capacity-evidence";
+import { DELIVERING_IN_FLIGHT_GRACE_MS } from "@/lib/execution-host/types";
+import { SCRATCH_INPUT_PUBLICATION_LEASE_MS } from "@/lib/scratch-runs/input-publication";
 
 import { readLaunchResult } from "../e2e/_seed/launch-stream";
 import { WORKER_ADMIN } from "../test-support/durable-workers-seed";
@@ -47,23 +49,63 @@ async function stopAndVerify(
   runId: string,
   hostId: string,
   expectedTurns: number,
+  requestRecovery: () => Promise<void>,
 ): Promise<void> {
   const stopped = await page.request.post(`/api/scratch-runs/${runId}/stop`, { headers: { origin } });
+  const body = await stopped.text();
+  const pending = stopped.status() === 503;
 
-  assert.equal(stopped.status(), 200);
-  await expect.poll(async () => {
-    const { rows } = await database.pool.query<{ state: string; users: number; replies: number }>(
-      `SELECT a.state,
-         count(m.id) FILTER (WHERE m.role='user')::int AS users,
-         count(m.id) FILTER (WHERE m.role='assistant')::int AS replies
-       FROM execution_assignments a LEFT JOIN run_messages m ON m.run_id=a.run_id
-       WHERE a.run_id=$1 AND a.execution_host_id=$2 GROUP BY a.id`, [runId, hostId],
+  if (pending) {
+    // The Stop is durable even when the request cannot yet prove host
+    // quiescence. Require the specific pending response and its persisted intent.
+    assert.equal(JSON.parse(body).details?.reason, "addressed_stop_pending", body);
+    const { rows: [assignment] } = await database.pool.query<{ requested: boolean }>(
+      `SELECT addressed_stop_requested_at IS NOT NULL AS requested
+       FROM execution_assignments WHERE run_id=$1 AND execution_host_id=$2`,
+      [runId, hostId],
     );
+    assert.equal(assignment?.requested, true, `Scratch Stop was not retained for ${runId}`);
+  } else {
+    assert.equal(stopped.status(), 200, body);
+  }
+  // Sweeping cannot reconcile a recent command or reclaim a live input lease early.
+  const assertionWindow = 30_000;
+  const recoveryWindow = Math.max(DELIVERING_IN_FLIGHT_GRACE_MS, SCRATCH_INPUT_PUBLICATION_LEASE_MS);
+  const timeout = pending ? recoveryWindow + assertionWindow : assertionWindow;
 
-    return { rows, slots: await occupancy(database, hostId) };
-  }, { timeout: 30_000 }).toEqual({
-    rows: [{ state: "released", users: expectedTurns, replies: expectedTurns }], slots: 0,
-  });
+  try {
+    await expect.poll(async () => {
+      if (pending) await requestRecovery();
+      const { rows } = await database.pool.query<{ state: string; users: number; replies: number }>(
+        `SELECT a.state,
+           count(m.id) FILTER (WHERE m.role='user')::int AS users,
+           count(m.id) FILTER (WHERE m.role='assistant')::int AS replies
+         FROM execution_assignments a LEFT JOIN run_messages m ON m.run_id=a.run_id
+         WHERE a.run_id=$1 AND a.execution_host_id=$2 GROUP BY a.id`, [runId, hostId],
+      );
+
+      return { rows, slots: await occupancy(database, hostId) };
+    }, { timeout, intervals: [1_000, 2_500, 5_000] }).toEqual({
+      rows: [{ state: "released", users: expectedTurns, replies: expectedTurns }], slots: 0,
+    });
+  } catch (error) {
+    const [{ rows: commands }, { rows: turnCaptures }, { rows: workspaceLeases }] = await Promise.all([
+      database.pool.query<{ kind: string; state: string; transport_state: string; reason: string | null }>(
+        `SELECT kind, state, transport_state, last_error->>'reason' AS reason FROM execution_commands
+         WHERE run_id=$1 ORDER BY created_at, id`, [runId],
+      ),
+      database.pool.query<{ state: string; lease_active: boolean }>(
+        `SELECT state, lease_expires_at > clock_timestamp() AS lease_active
+         FROM scratch_turn_input_captures WHERE run_id=$1`, [runId],
+      ),
+      database.pool.query<{ lease_active: boolean }>(
+        `SELECT l.expires_at > clock_timestamp() AS lease_active FROM workspace_input_publication_leases l
+         JOIN workspaces w ON w.id=l.workspace_id WHERE w.run_id=$1`, [runId],
+      ),
+    ]);
+    const state = JSON.stringify({ commands, turnCaptures, workspaceLeases });
+    throw new Error(`Scratch Stop did not settle for ${runId} on ${hostId} after HTTP ${stopped.status()}. ${state}`, { cause: error });
+  }
 }
 
 async function checkImageAndQueue(
@@ -125,6 +167,7 @@ async function checkScratchPeer(
   origin: string,
   fixture: InstalledRunFixture["fixture"],
   host: Peer,
+  requestRecovery: () => Promise<void>,
 ) {
   const { projectId, runnerId } = fixture;
   const { pool } = database;
@@ -228,7 +271,7 @@ async function checkScratchPeer(
   assert.equal(revoked.status(), 200);
   assert.equal((await member.request.get(download)).status(), 404);
   await checkImageAndQueue(database, page, origin, runId, host.imageBarrier);
-  await stopAndVerify(database, page, origin, runId, host.hostId, 4);
+  await stopAndVerify(database, page, origin, runId, host.hostId, 4, requestRecovery);
 
   const { hostId, bootId, storeId, mode } = host;
 
@@ -246,6 +289,7 @@ async function checkScratchPlacement(
   origin: string,
   fixture: InstalledRunFixture["fixture"],
   hosts: readonly Peer[],
+  requestRecovery: () => Promise<void>,
 ) {
   const headers = { origin };
   const launch = async (input: { prompt: string; placement?: { kind: "anyEligible" } }) => {
@@ -298,8 +342,8 @@ async function checkScratchPlacement(
   assert.equal(firstMessage.status(), 202);
   assert.equal(await ready(inherited, 1), inheritedHost);
   await Promise.all([
-    stopAndVerify(database, page, origin, auto, autoHost, 1),
-    stopAndVerify(database, page, origin, inherited, inheritedHost, 1),
+    stopAndVerify(database, page, origin, auto, autoHost, 1, requestRecovery),
+    stopAndVerify(database, page, origin, inherited, inheritedHost, 1, requestRecovery),
   ]);
 
   return { auto, autoHost, inherited, inheritedHost, idleFirstMessage: true, released: true };
@@ -313,6 +357,7 @@ export async function qualifyInstalledScratch(
   origin: string,
   fixture: InstalledRunFixture["fixture"],
   hosts: readonly Peer[],
+  requestRecovery: () => Promise<void>,
 ) {
   await database.pool.query(
     `INSERT INTO project_members(id,project_id,user_id,role)
@@ -332,8 +377,8 @@ export async function qualifyInstalledScratch(
     }, { timeout: 30_000 }).toBe(true);
   }
 
-  const pinned = await Promise.all(hosts.map((host) => checkScratchPeer(database, page, member, origin, fixture, host)));
-  const placement = await checkScratchPlacement(database, page, origin, fixture, hosts);
+  const pinned = await Promise.all(hosts.map((host) => checkScratchPeer(database, page, member, origin, fixture, host, requestRecovery)));
+  const placement = await checkScratchPlacement(database, page, origin, fixture, hosts, requestRecovery);
 
   return { pinned, placement };
 }

@@ -143,7 +143,7 @@ async function preservePostgresCrashCore(
   }
 }
 
-async function postgresDiagnostics(
+export async function postgresDiagnostics(
   database: StartedPostgresTestDb,
 ): Promise<PostgresFaultDiagnostics> {
   const containerId = database.container.getId();

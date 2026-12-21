@@ -64,8 +64,29 @@ const runLibrarianTurnSweepMock = vi.hoisted(() => vi.fn());
 const runLibrarianRetentionMock = vi.hoisted(() => vi.fn());
 const reconcileAssignmentCancellationsMock = vi.hoisted(() => vi.fn());
 const pruneExpiredOidcLogoutRowsMock = vi.hoisted(() => vi.fn());
+const expireExternalOperations = vi.hoisted(() => vi.fn());
+const sweepExpiredScratchInputDraftsMock = vi.hoisted(() =>
+  vi.fn(async () => ({ expired: 0, pruned: 0 })),
+);
+const sweepNotificationDeliveryRetentionMock = vi.hoisted(() =>
+  vi.fn(async () => ({ receiptsDeleted: 0, reviewsDeleted: 0 })),
+);
+
+vi.mock("@/lib/tokens/external-operation", () => ({
+  expireExternalOperations,
+}));
+vi.mock("@/lib/scratch-runs/external-input-sweep", () => ({
+  sweepExpiredScratchInputDrafts: sweepExpiredScratchInputDraftsMock,
+}));
+vi.mock("@/lib/notifications/delivery-retention", () => ({
+  sweepNotificationDeliveryRetention: sweepNotificationDeliveryRetentionMock,
+}));
+
 const sweepHostBrowserAuthorizationMock = vi.hoisted(() => vi.fn());
 
+vi.mock("@/lib/spaces/initiative-holds", () => ({
+  sweepExpiredReleaseHolds: vi.fn(async () => 0),
+}));
 vi.mock("@/lib/spaces/release-recovery", () => ({
   recoverExpiredReleaseClaims: vi.fn(async () => ({ scanned: 0, errors: [] })),
 }));
@@ -313,6 +334,12 @@ describe("scheduler system sweeps", () => {
   beforeEach(() => {
     runPrivateScratchLessonSweepMock.mockClear();
     runPersonalMemoryEmbeddingSweepMock.mockClear();
+    sweepExpiredScratchInputDraftsMock
+      .mockReset()
+      .mockResolvedValue({ expired: 0, pruned: 0 });
+    sweepNotificationDeliveryRetentionMock
+      .mockReset()
+      .mockResolvedValue({ receiptsDeleted: 0, reviewsDeleted: 0 });
     vi.resetModules();
     runSweepTickMock.mockReset().mockResolvedValue({ idled: 0 });
     runLibrarianTurnSweepMock
@@ -385,7 +412,10 @@ describe("scheduler system sweeps", () => {
       jtisRemoved: 0,
       hintsRemoved: 0,
     });
-    sweepHostBrowserAuthorizationMock.mockReset().mockResolvedValue({ expired: 0 });
+    expireExternalOperations.mockReset().mockResolvedValue(0);
+    sweepHostBrowserAuthorizationMock
+      .mockReset()
+      .mockResolvedValue({ expired: 0 });
     ensureLocalExecutionDataPlaneMock.mockReset().mockResolvedValue({
       status: "registered",
       host: { id: "11111111-1111-4111-8111-111111111111" },
@@ -561,6 +591,7 @@ describe("scheduler system sweeps", () => {
 
     await runSystemSweep();
 
+    expect(expireExternalOperations).toHaveBeenCalledOnce();
     expect(sweepHostBrowserAuthorizationMock).toHaveBeenCalledOnce();
     expect(runWorkspaceGcSweepMock).toHaveBeenCalledTimes(1);
     expect(sweepTaskLaunchPreparationCleanupMock).toHaveBeenCalledTimes(1);
@@ -899,7 +930,9 @@ describe("scheduler system sweeps", () => {
   });
 
   it("continues independent cleanup when browser authorization retirement fails", async () => {
-    sweepHostBrowserAuthorizationMock.mockRejectedValueOnce(new Error("fixture unavailable"));
+    sweepHostBrowserAuthorizationMock.mockRejectedValueOnce(
+      new Error("fixture unavailable"),
+    );
     const { runSystemSweep } = await import("../system-sweeps");
     const summary = await runSystemSweep();
 
@@ -980,6 +1013,38 @@ describe("scheduler system sweeps", () => {
     expect(summary.oidcLogoutCleanup).toBeNull();
     expect(summary.errors).toContainEqual(
       expect.stringContaining("oidc prune boom"),
+    );
+  });
+
+  it("invokes scratch input draft expiry and notification delivery retention sweeps and isolates their errors", async () => {
+    sweepExpiredScratchInputDraftsMock.mockResolvedValueOnce({
+      expired: 2,
+      pruned: 1,
+    });
+    sweepNotificationDeliveryRetentionMock.mockResolvedValueOnce({
+      receiptsDeleted: 5,
+      reviewsDeleted: 3,
+    });
+    const { runSystemSweep } = await import("../system-sweeps");
+    const clean = await runSystemSweep();
+
+    expect(clean.errors).toEqual([]);
+    expect(sweepExpiredScratchInputDraftsMock).toHaveBeenCalledTimes(1);
+    expect(sweepNotificationDeliveryRetentionMock).toHaveBeenCalledTimes(1);
+
+    sweepExpiredScratchInputDraftsMock.mockRejectedValueOnce(
+      new Error("draft sweep boom"),
+    );
+    sweepNotificationDeliveryRetentionMock.mockRejectedValueOnce(
+      new Error("retention boom"),
+    );
+    const failed = await runSystemSweep();
+
+    expect(failed.errors).toContain(
+      "external scratch input draft cleanup failed",
+    );
+    expect(failed.errors).toContain(
+      "notification delivery retention cleanup failed",
     );
   });
 });

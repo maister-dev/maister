@@ -225,8 +225,12 @@ export async function authorizeProjectScratchRun(
       access = (await requireProjectAction(projectId, action)) ?? null;
     } else if (viewerUserId !== null) {
       access =
-        (await requireProjectActionForUser(viewerUserId, projectId, action)) ??
-        null;
+        (await requireProjectActionForUser(
+          viewerUserId,
+          projectId,
+          action,
+          db as never,
+        )) ?? null;
     }
   } catch (err) {
     if (

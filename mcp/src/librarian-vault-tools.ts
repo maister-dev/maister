@@ -2,6 +2,8 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import agentMemorySchema from "../../runtime/agent-memory.schema.json";
 
+import { encodePathSegment } from "./path-segment";
+
 const vaultId = { type: "string", minLength: 1, maxLength: 192 } as const;
 const path = {
   type: "string",
@@ -155,7 +157,7 @@ export function librarianVaultRoute(
   const target =
     name === "agent_vault_list"
       ? "/api/v1/ext/librarian/vaults"
-      : `/api/v1/ext/librarian/vaults/${encodeURIComponent(String(id))}/${name.slice("agent_vault_".length)}`;
+      : `/api/v1/ext/librarian/vaults/${encodePathSegment(id, "vaultId")}/${name.slice("agent_vault_".length)}`;
   const selection = new URLSearchParams();
 
   for (const [key, value] of Object.entries(rest))

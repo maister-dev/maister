@@ -3,6 +3,7 @@ import "server-only";
 import type { SessionUser } from "@/lib/authz";
 import type { SpaceDb } from "./access";
 import type {
+  DirectProposal,
   SpaceProposalDiff,
   SpaceProposalEnvelope,
   SpaceProposalItem,
@@ -12,14 +13,22 @@ import type { SpaceDiscussionVisibilityRef } from "./types";
 
 import { randomUUID } from "node:crypto";
 
-import { and, desc, eq, inArray, isNotNull, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { isProjectVisibleToActorInTx, spaceNotFound } from "./access";
-import { authorizeDiscussionAccessInTx } from "./conversations";
+import {
+  assertSpaceWritable,
+  isProjectVisibleToActorInTx,
+  spaceNotFound,
+} from "./access";
+import {
+  emitSpaceDiscussionEventInTx,
+  authorizeDiscussionAccessInTx,
+} from "./conversations";
 import { proposalEdgeKey } from "./proposal-contract";
 import { evaluateVisibilityRefForViewer } from "./visibility-refs";
 
+import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import {
   spaceAgreementRevisions,
@@ -349,6 +358,8 @@ export async function getSpaceProposal(
       status:
         revisionNumber === head.currentRevision ? head.status : "superseded",
       revision: revision.revision,
+      scopeGeneration: revision.scopeGeneration,
+      contextEpoch: access.discussion.contextEpoch,
       sourceMessageId: revision.sourceMessageId,
       coverageKind: revision.coverageKind,
       title: revision.title,
@@ -370,14 +381,14 @@ export async function getSpaceProposal(
   });
 }
 
-// The caller holds the Space, discussion and active turn locks. All draft
-// changes share settlement's fence and commit with the guarded assistant reply.
+// Both callers hold the Space and discussion locks through revision persistence.
 export async function storeSpaceProposalInTx(
   tx: SpaceDb,
   discussion: typeof spaceDiscussions.$inferSelect,
   input: {
     actor: Pick<SessionUser, "id" | "role">;
-    turnId: string;
+    turnId: string | null;
+    expectedProposalId?: string;
     sourceMessageId: string;
     projectIds: readonly string[];
     envelope: SpaceProposalEnvelope;
@@ -414,7 +425,10 @@ export async function storeSpaceProposalInTx(
     )
     .for("update");
 
-  if ((head?.currentRevision ?? null) !== expectedRevision) {
+  if (
+    (head?.currentRevision ?? null) !== expectedRevision ||
+    (input.expectedProposalId && head?.id !== input.expectedProposalId)
+  ) {
     log.warn(
       { discussionId: discussion.id, turnId: input.turnId, expectedRevision },
       "proposal_revision_stale",
@@ -430,6 +444,14 @@ export async function storeSpaceProposalInTx(
     (!previous || !(await canReadProposalRevision(tx, input.actor, previous)))
   )
     return null;
+  if (input.turnId && previous) {
+    const [parent] = await tx
+      .select({ seq: spaceDiscussionMessages.seq })
+      .from(spaceDiscussionMessages)
+      .where(eq(spaceDiscussionMessages.id, previous.sourceMessageId));
+
+    if (!parent || parent.seq >= source.seq) return null;
+  }
   const payloadDigest = contentDigest(proposal);
 
   if (previous?.payloadDigest === payloadDigest) return null;
@@ -537,4 +559,181 @@ export async function readableProposalIds(
   }
 
   return available;
+}
+
+function staleProposal(): never {
+  throw new MaisterError(
+    "CONFLICT",
+    "Reload the current draft before editing",
+    { details: { reason: "proposal_revision_stale" } },
+  );
+}
+
+async function lockDirectProposal(
+  tx: SpaceDb,
+  viewer: SessionUser,
+  discussionId: string,
+  proposalId: string,
+  body: DirectProposal,
+) {
+  const access = await authorizeDiscussionAccessInTx(tx, viewer, discussionId, {
+    forUpdate: true,
+  });
+  const { discussion, space } = access;
+
+  if (!space || discussion.scopeKind !== "space") throw spaceNotFound();
+  assertSpaceWritable(space);
+  const [head] = await tx
+    .select()
+    .from(spaceProposals)
+    .where(
+      and(
+        eq(spaceProposals.id, proposalId),
+        eq(spaceProposals.discussionId, discussionId),
+        eq(spaceProposals.spaceId, space.id),
+      ),
+    )
+    .for("update");
+
+  if (!head) throw spaceNotFound();
+  const prior = await readHeadRevision(tx, head);
+
+  if (!prior || !(await canReadProposalRevision(tx, viewer, prior)))
+    throw spaceNotFound();
+  if (
+    !access.canSend ||
+    (viewer.id !== head.proposedOwnerUserId && access.spaceRole !== "owner")
+  )
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Proposal author or Space owner required",
+    );
+  if (
+    head.status !== "draft" ||
+    String(head.currentRevision) !== body.expectedHead ||
+    discussion.contextEpoch !== body.contextEpoch ||
+    discussion.scopeGeneration !== body.expectedScopeGeneration ||
+    prior.scopeGeneration !== discussion.scopeGeneration
+  )
+    staleProposal();
+  if (Buffer.byteLength(JSON.stringify(body.payload)) > 32768)
+    throw new MaisterError("CONFIG", "Proposal exceeds 32768 bytes");
+  const ids = new Set(
+    [...prior.items, ...body.payload.items].map((item) => item.projectId),
+  );
+
+  if ([...ids].some((id) => !access.authorizedProjectIds.includes(id)))
+    throw spaceNotFound();
+  for (const item of body.payload.items)
+    if (
+      prior.items.some(
+        (old) => old.itemId === item.itemId && old.projectId !== item.projectId,
+      )
+    )
+      staleProposal();
+  const visibilityRefs: SpaceDiscussionVisibilityRef[] = [
+    ...prior.visibilityRefs,
+  ];
+
+  for (const projectId of ids)
+    if (
+      !visibilityRefs.some(
+        (ref) => ref.sourceKind === "board" && ref.projectId === projectId,
+      )
+    )
+      visibilityRefs.push({
+        sourceKind: "board",
+        projectId,
+        sourceId: projectId,
+        sourceRevision: null,
+      });
+
+  return { access, prior, visibilityRefs };
+}
+export function proposalPayload({
+  title,
+  outcomeSummary,
+  coverageKind,
+  items,
+  criteria,
+  edges,
+}: SpaceProposalPayload) {
+  return { title, outcomeSummary, coverageKind, items, criteria, edges };
+}
+export async function previewProposalEdit(
+  tx: SpaceDb,
+  viewer: SessionUser,
+  discussionId: string,
+  proposalId: string,
+  body: DirectProposal,
+) {
+  const { prior } = await lockDirectProposal(
+    tx,
+    viewer,
+    discussionId,
+    proposalId,
+    body,
+  );
+
+  return {
+    before: proposalPayload(prior),
+    after: body.payload,
+    impacts: diffProposal(prior, body.payload).summary.split(", "),
+    digest: contentDigest(body.payload),
+    blockers: [],
+    audience: [...new Set(body.payload.items.map((item) => item.projectId))],
+  };
+}
+export async function editProposalInTx(
+  tx: SpaceDb,
+  viewer: SessionUser,
+  discussionId: string,
+  proposalId: string,
+  body: DirectProposal,
+) {
+  const { prior, access, visibilityRefs } = await lockDirectProposal(
+    tx,
+    viewer,
+    discussionId,
+    proposalId,
+    body,
+  );
+  const { discussion } = access;
+  const [last] = await tx
+    .select({
+      seq: sql<string>`COALESCE(MAX(${spaceDiscussionMessages.seq}),0)::text`,
+    })
+    .from(spaceDiscussionMessages)
+    .where(eq(spaceDiscussionMessages.discussionId, discussion.id));
+  const [message] = await tx
+    .insert(spaceDiscussionMessages)
+    .values({
+      discussionId,
+      seq: BigInt(last.seq) + 1n,
+      role: "user",
+      authorUserId: viewer.id,
+      scopeGeneration: discussion.scopeGeneration,
+      contextEpoch: discussion.contextEpoch,
+      body: JSON.stringify(body.payload),
+      visibilityRefs,
+    })
+    .returning({ id: spaceDiscussionMessages.id });
+  const saved = await storeSpaceProposalInTx(tx, discussion, {
+    actor: viewer,
+    turnId: null,
+    sourceMessageId: message.id,
+    projectIds: access.authorizedProjectIds,
+    expectedProposalId: proposalId,
+    envelope: { expectedRevision: prior.revision, proposal: body.payload },
+    visibilityRefs,
+  });
+
+  if (!saved) staleProposal();
+  await emitSpaceDiscussionEventInTx(tx, discussion, {
+    eventType: "discussion.changed",
+    changeKind: "message_created",
+    entityId: message.id,
+  });
+
+  return { revision: prior.revision + 1, messageId: message.id };
 }

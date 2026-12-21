@@ -80,21 +80,27 @@ start=(colima --profile maister-s52 start
   --runtime docker --vm-type vz --mount-type virtiofs
   --cpu 3 --memory 6 --disk 20 --dns 1.1.1.1)
 
-# Colima can reboot the guest while provisioning Docker. Lima may then
-# stall waiting for DHCP. Only recover a timed-out boot with no later READY.
+# Retry only a DHCP stall or a transient image download failure before READY.
 boot_log="$runtime_dir/colima-start.log"
 if ! gtimeout --signal=TERM --kill-after=10s 480s "${start[@]}" 2>&1 | tee "$boot_log"; then
   statuses=("${PIPESTATUS[@]}")
   if test "${statuses[1]}" -ne 0; then exit "${statuses[1]}"; fi
-  if test "${statuses[0]}" -ne 124 || ! awk '
+  if test "${statuses[0]}" -eq 124 && awk '
     /Failed to wait for the guest SSH server/ && /dhcp\/leases.*context deadline exceeded/ { stalled = 1 }
     /READY\. Run/ { stalled = 0 }
     END { exit !stalled }
   ' "$boot_log"; then
+    printf '::warning::Lima timed out waiting for guest DHCP and SSH. Restarting the job-owned Colima profile once.\n' >&2
+    gtimeout --signal=TERM --kill-after=10s 45s colima --profile maister-s52 stop --force
+  elif test "${statuses[0]}" -eq 1 && awk '
+    /error during image download/ && /connection reset by peer|i\/o timeout|TLS handshake timeout/ { interrupted = 1 }
+    /READY\. Run/ { ready = 1 }
+    END { exit !(interrupted && !ready) }
+  ' "$boot_log"; then
+    printf '::warning::Colima guest image transfer failed before boot. Retrying the job-owned profile once.\n' >&2
+  else
     exit "${statuses[0]}"
   fi
-  printf '::warning::Lima timed out waiting for guest DHCP and SSH. Restarting the job-owned Colima profile once.\n' >&2
-  gtimeout --signal=TERM --kill-after=10s 45s colima --profile maister-s52 stop --force
   gtimeout --signal=TERM --kill-after=10s 300s "${start[@]}"
 fi
 status_json="$(colima --profile maister-s52 status --json)"

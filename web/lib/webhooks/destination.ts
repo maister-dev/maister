@@ -23,15 +23,26 @@ const BLOCKED = new BlockList();
 
 BLOCKED.addSubnet("0.0.0.0", 8, "ipv4"); // unspecified / this-network
 BLOCKED.addSubnet("10.0.0.0", 8, "ipv4"); // private
+BLOCKED.addSubnet("100.64.0.0", 10, "ipv4"); // CGNAT / shared address space (RFC 6598)
 BLOCKED.addSubnet("127.0.0.0", 8, "ipv4"); // loopback
 BLOCKED.addSubnet("169.254.0.0", 16, "ipv4"); // link-local incl. metadata
 BLOCKED.addSubnet("172.16.0.0", 12, "ipv4"); // private
+BLOCKED.addSubnet("192.0.0.0", 24, "ipv4"); // IETF protocol assignments (RFC 6890)
 BLOCKED.addSubnet("192.168.0.0", 16, "ipv4"); // private
+BLOCKED.addSubnet("198.18.0.0", 15, "ipv4"); // benchmark / interconnect testing (RFC 2544)
 BLOCKED.addSubnet("224.0.0.0", 4, "ipv4"); // multicast
+BLOCKED.addSubnet("240.0.0.0", 4, "ipv4"); // reserved / broadcast
 BLOCKED.addAddress("::", "ipv6"); // unspecified
 BLOCKED.addAddress("::1", "ipv6"); // loopback
+BLOCKED.addSubnet("::", 96, "ipv6"); // deprecated IPv4-compatible IPv6
+BLOCKED.addSubnet("::ffff:0:0:0", 96, "ipv6"); // RFC 2765 SIIT IPv4-translated
+BLOCKED.addSubnet("64:ff9b::", 96, "ipv6"); // NAT64 well-known prefix (RFC 6052)
+BLOCKED.addSubnet("64:ff9b:1::", 48, "ipv6"); // NAT64 local-use prefix (RFC 8215)
+BLOCKED.addSubnet("2001::", 32, "ipv6"); // Teredo tunneling (RFC 4380)
+BLOCKED.addSubnet("2002::", 16, "ipv6"); // 6to4 tunneling (RFC 3056)
 BLOCKED.addSubnet("fc00::", 7, "ipv6"); // unique-local (private)
 BLOCKED.addSubnet("fe80::", 10, "ipv6"); // link-local
+BLOCKED.addSubnet("fec0::", 10, "ipv6"); // deprecated site-local
 BLOCKED.addSubnet("ff00::", 8, "ipv6"); // multicast
 
 export function isBlockedAddress(address: string): boolean {
@@ -134,8 +145,17 @@ export async function resolveAllowedDestination(
 export function pinnedDispatcher(addresses: LookupAddress[]): Dispatcher {
   return new Agent({
     connect: {
-      lookup: (_hostname, _options, callback) => {
-        callback(null, addresses);
+      lookup: (_hostname, options, callback) => {
+        if (options && typeof options === "object" && options.all) {
+          callback(null, addresses);
+          return;
+        }
+        const first = addresses[0];
+        if (!first) {
+          callback(new Error("no vetted addresses"), "", 4);
+          return;
+        }
+        callback(null, first.address, first.family);
       },
     },
   });

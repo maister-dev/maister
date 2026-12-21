@@ -1,10 +1,11 @@
 import "server-only";
 
+import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
+
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
-import { requireProjectActionForUser } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import {
   inboxItems,
@@ -16,6 +17,7 @@ import {
   type TaskClarificationRow,
 } from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
+import { contentDigest } from "@/lib/evaluations/digest";
 import { MaisterError } from "@/lib/errors";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import {
@@ -228,23 +230,36 @@ export async function requestClarification(
     const scoped = tx as unknown as Db;
     const task = await requireTask(scoped, input.taskId);
 
+    if (
+      !(await lockProjectWriteGrant(tx, task.projectId, input.requesterUserId, [
+        "editTask",
+      ]))
+    ) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "The requester does not have permission to edit this task",
+      );
+    }
     if (task.status !== "Backlog") {
       throw new MaisterError(
         "PRECONDITION",
         "clarifications can only be requested before task execution",
       );
     }
-    await requireProjectActionForUser(
-      input.requesterUserId,
-      task.projectId,
-      "editTask",
-    );
     await lockActiveUser(scoped, request.recipientUserId);
-    await requireProjectActionForUser(
-      request.recipientUserId,
-      task.projectId,
-      "answerHitl",
-    );
+    if (
+      !(await lockProjectWriteGrant(
+        tx,
+        task.projectId,
+        request.recipientUserId,
+        ["answerHitl"],
+      ))
+    ) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "The clarification recipient cannot answer HITL requests in this project",
+      );
+    }
     await validateSourceMessage(
       scoped,
       input.sourceMessageId ?? null,
@@ -309,13 +324,21 @@ export async function answerClarification(
     answer: unknown;
     additionalNote?: unknown;
     personalTokenId?: string;
+    expectedProjectId?: string;
+    operationKey?: string;
     recordAnswered?: (
       db: Db,
       receipt: { clarificationId: string; status: "answered" },
     ) => Promise<void>;
   },
   db: Db = getDb(),
-): Promise<{ clarificationId: string; status: "answered" }> {
+): Promise<{
+  clarificationId: string;
+  status: "answered";
+  attribution: HumanAnswerAttribution;
+  answeredAt: string;
+  replayed: boolean;
+}> {
   return db.transaction(async (tx) => {
     const attribution = input.personalTokenId
       ? await lockPersonalHumanAnswer(tx, input.personalTokenId)
@@ -349,14 +372,18 @@ export async function answerClarification(
         "UNAUTHORIZED",
         "only the addressed recipient can answer this clarification",
       );
-    if (row.status !== "open") throw notOpen(row.id);
     assertPersonalHumanAnswerAllowed(attribution);
     const [task] = await tx
       .select({ projectId: tasks.projectId })
       .from(tasks)
-      .where(eq(tasks.id, row.taskId));
+      .where(eq(tasks.id, row.taskId))
+      .for("share");
 
-    if (!task) throw new MaisterError("PRECONDITION", "task is unavailable");
+    if (
+      !task ||
+      (input.expectedProjectId && task.projectId !== input.expectedProjectId)
+    )
+      throw new MaisterError("PRECONDITION", "task is unavailable");
     if (
       !(await lockProjectWriteGrant(tx, task.projectId, input.recipientUserId, [
         "answerHitl",
@@ -368,6 +395,57 @@ export async function answerClarification(
       );
     const answer = validatedAnswer(row.answerFormat, input.answer);
     const additionalNote = parseHumanAnswerNote(input.additionalNote);
+    const answeredViaOperationId = contentDigest({
+      operation: "task.clarification_answer.v1",
+      projectId: task.projectId,
+      taskId: row.taskId,
+      clarificationId: row.id,
+      channel: attribution.answeredVia,
+      ownerUserId: attribution.ownerUserId,
+      credentialId:
+        attribution.answeredVia === "personal_token"
+          ? attribution.tokenId
+          : null,
+      key: input.operationKey ?? null,
+    });
+    const receipt = { clarificationId: row.id, status: "answered" as const };
+
+    if (row.status !== "open") {
+      const winner = row.answerAttribution;
+      const sameKey =
+        row.answeredViaOperationId === answeredViaOperationId ||
+        (row.answeredViaOperationId === null &&
+          input.operationKey === undefined);
+
+      if (
+        row.status !== "answered" ||
+        !row.answeredAt ||
+        !winner ||
+        !sameKey ||
+        row.answeredByUserId !== input.recipientUserId ||
+        winner.ownerUserId !== attribution.ownerUserId ||
+        winner.answeredVia !== attribution.answeredVia ||
+        (winner.answeredVia === "personal_token" &&
+          (attribution.answeredVia !== "personal_token" ||
+            winner.tokenId !== attribution.tokenId)) ||
+        row.answer !== answer ||
+        row.additionalNote !== additionalNote
+      )
+        throw notOpen(row.id);
+      await input.recordAnswered?.(tx as unknown as Db, receipt);
+      log.info(
+        { clarificationId: row.id, roleChecked: true, holdReleased: false },
+        "clarification answer replayed",
+      );
+
+      return {
+        ...receipt,
+        attribution: winner,
+        answeredAt: row.answeredAt.toISOString(),
+        replayed: true,
+      };
+    }
+    const answeredAt = new Date();
     const [updated] = await tx
       .update(taskClarifications)
       .set({
@@ -375,7 +453,8 @@ export async function answerClarification(
         answerAttribution: attribution,
         additionalNote,
         answeredByUserId: input.recipientUserId,
-        answeredAt: new Date(),
+        answeredAt,
+        answeredViaOperationId,
         status: "answered",
       })
       .where(
@@ -412,15 +491,22 @@ export async function answerClarification(
       actor,
       payload,
     });
-    const receipt = { clarificationId: row.id, status: "answered" as const };
-
     await input.recordAnswered?.(tx as unknown as Db, receipt);
     log.info(
-      { clarificationId: row.id, taskId: row.taskId, status: "answered" },
+      {
+        clarificationId: row.id,
+        roleChecked: true,
+        holdReleased: row.blocking,
+      },
       "clarification answered",
     );
 
-    return receipt;
+    return {
+      ...receipt,
+      attribution,
+      answeredAt: answeredAt.toISOString(),
+      replayed: false,
+    };
   });
 }
 
@@ -450,18 +536,27 @@ export async function cancelClarification(
 
     if (!row || row.originKind !== "user")
       throw new MaisterError("PRECONDITION", "clarification is unavailable");
-    if (row.status !== "open") throw notOpen(row.id);
     const [task] = await tx
       .select({ projectId: tasks.projectId })
       .from(tasks)
-      .where(eq(tasks.id, row.taskId));
+      .where(eq(tasks.id, row.taskId))
+      .for("share");
 
     if (!task) throw new MaisterError("PRECONDITION", "task is unavailable");
-    await requireProjectActionForUser(
-      input.actorUserId,
-      task.projectId,
-      row.requesterUserId === input.actorUserId ? "readBoard" : "manageMembers",
-    );
+    const cancelAction =
+      row.requesterUserId === input.actorUserId ? "readBoard" : "manageMembers";
+
+    if (
+      !(await lockProjectWriteGrant(tx, task.projectId, input.actorUserId, [
+        cancelAction,
+      ]))
+    ) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "The actor does not have permission to cancel this clarification",
+      );
+    }
+    if (row.status !== "open") throw notOpen(row.id);
     await tx
       .update(taskClarifications)
       .set({
@@ -518,10 +613,14 @@ export async function supersedeClarification(
     const scoped = tx as unknown as Db;
     const task = await requireTask(scoped, input.taskId);
 
-    if (task.status !== "Backlog") {
+    if (
+      !(await lockProjectWriteGrant(tx, task.projectId, input.requesterUserId, [
+        "editTask",
+      ]))
+    ) {
       throw new MaisterError(
-        "PRECONDITION",
-        "clarification correction requires a Backlog task",
+        "UNAUTHORIZED",
+        "The requester does not have permission to edit this task",
       );
     }
     const [prior] = await tx
@@ -544,19 +643,28 @@ export async function supersedeClarification(
         "only the requester can correct this clarification",
       );
     }
+    if (task.status !== "Backlog") {
+      throw new MaisterError(
+        "PRECONDITION",
+        "clarification correction requires a Backlog task",
+      );
+    }
     if (prior.status !== "open" && prior.status !== "answered")
       throw notOpen(prior.id);
-    await requireProjectActionForUser(
-      input.requesterUserId,
-      task.projectId,
-      "editTask",
-    );
     await lockActiveUser(scoped, request.recipientUserId);
-    await requireProjectActionForUser(
-      request.recipientUserId,
-      task.projectId,
-      "answerHitl",
-    );
+    if (
+      !(await lockProjectWriteGrant(
+        tx,
+        task.projectId,
+        request.recipientUserId,
+        ["answerHitl"],
+      ))
+    ) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "The clarification recipient cannot answer HITL requests in this project",
+      );
+    }
     const successor = await insertRequest(scoped, {
       taskId: task.id,
       projectId: task.projectId,

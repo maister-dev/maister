@@ -1,9 +1,12 @@
+import type { Db } from "@/lib/execution-host/db";
+
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
 
 import {
   acceptAgentRetryBatch,
@@ -11,6 +14,7 @@ import {
 } from "@/lib/agents/retry-batch";
 import { prepareUndispatchedAgentFailure } from "@/lib/agents/finalization";
 import { runs, runSessions } from "@/lib/db/schema";
+import { issueToken } from "@/lib/tokens/issue";
 import { seedAgentRun } from "@/test-support/agent-run-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
@@ -19,6 +23,11 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
+vi.mock(
+  import("@/lib/scheduler/start-allocated-run"),
+  () => import("@/test-support/queued-allocated-run"),
+);
+vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 let database: StartedPostgresTestDb;
 let root: string;
 const previousRoot = process.env.MAISTER_WORKTREES_ROOT;
@@ -147,6 +156,223 @@ it("previews scoped failures, accepts independent keyed items, and reconciles lo
     }),
   ).rejects.toMatchObject({ code: "CONFIG" });
 });
+
+it("IT-EXAS-04 and IT-EDGE-EXAS-04 separate token retry keys and serialize one source", async () => {
+  const { GET } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/attempts/route");
+  const { POST } = await import("@/app/api/v1/ext/runs/[runId]/retry/route");
+  const { runId, userId, agentId, projectId } = await fixture();
+  const slug = "p-" + runId;
+  const delayed = randomUUID();
+  const other = randomUUID(),
+    racing = randomUUID();
+
+  for (const id of [other, racing, delayed]) {
+    await database.pool.query(
+      "INSERT INTO runs SELECT (jsonb_populate_record(NULL::runs,to_jsonb(r)||jsonb_build_object('id',$2::text))).* FROM runs r WHERE r.id=$1",
+      [runId, id],
+    );
+    await database.pool.query(
+      "INSERT INTO domain_events(kind,project_id,run_id,actor_type,occurred_at,payload) VALUES ('run.failed',$1,$2,'system',now(),$3)",
+      [
+        projectId,
+        id,
+        { cause: { source: "agent", reason: "agent_dispatch_failed" } },
+      ],
+    );
+  }
+  const token = () =>
+    issueToken(
+      {
+        tokenKind: "user",
+        ownerUserId: userId,
+        name: "retry",
+        projectId: null,
+        scopes: [
+          "agents:read",
+          "agents:launch",
+          "runs:launch",
+          "runs:recover",
+          "runs:read",
+        ],
+      },
+      database.db,
+    );
+  const [a, b] = await Promise.all([token(), token()]);
+  const key = randomUUID();
+  const headers = (secret: string) => ({
+    authorization: "Bearer " + secret,
+    "idempotency-key": key,
+    "content-type": "application/json",
+  });
+  const history = (secret: string) =>
+    GET(
+      new NextRequest(
+        "http://localhost/api/v1/ext/projects/" +
+          slug +
+          "/agents/" +
+          agentId +
+          "/attempts",
+        { headers: headers(secret) },
+      ),
+      { params: Promise.resolve({ slug, agentId }) },
+    );
+  const list = async (secret: string) => {
+    const response = await history(secret);
+
+    expect(response.status).toBe(200);
+    const { items } = await response.json();
+
+    expect(items).toHaveLength(4);
+
+    return new Map<string, { attemptId: string; retrySelector: string }>(
+      items.map(
+        (item: {
+          runId: string;
+          attemptId: string;
+          retrySelector: string;
+          resultValidity: string;
+          outcome: string;
+        }) => {
+          expect(item).toMatchObject({
+            outcome: "failed",
+            resultValidity: "missing",
+            retrySelector: expect.any(String),
+          });
+
+          return [
+            item.runId,
+            { attemptId: item.attemptId, retrySelector: item.retrySelector },
+          ];
+        },
+      ),
+    );
+  };
+  const left = await list(a.secret),
+    right = await list(b.secret);
+  const retry = (secret: string, id: string, body: unknown) =>
+    POST(
+      new NextRequest("http://localhost/api/v1/ext/runs/" + id + "/retry", {
+        method: "POST",
+        headers: headers(secret),
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({ runId: id }) },
+    );
+
+  const protectedId = randomUUID();
+  const taskId = randomUUID();
+
+  await database.pool.query(
+    "INSERT INTO tasks(id,project_id,number,title,prompt) VALUES ($1,$2,111,'Protected','Manual')",
+    [taskId, projectId],
+  );
+  await database.pool.query(
+    "INSERT INTO runs SELECT (jsonb_populate_record(NULL::runs,to_jsonb(r)||jsonb_build_object('id',$2::text,'task_id',$3::text,'agent_kind','code_delivery'))).* FROM runs r WHERE r.id=$1",
+    [runId, protectedId, taskId],
+  );
+  const handoff = await retry(a.secret, protectedId, {
+    attemptId: protectedId,
+    retrySelector: "no-interactive-session",
+  });
+
+  expect(handoff.status).toBe(409);
+  expect(await handoff.json()).toMatchObject({
+    details: {
+      reason: "retry_launch_upgrade_required",
+      nextAction: "open_web",
+    },
+  });
+  expect((await retry(b.secret, runId, left.get(runId))).status).toBe(409);
+  const first = await retry(a.secret, runId, left.get(runId));
+
+  expect(first.status).toBe(202);
+  expect(await (await retry(a.secret, runId, left.get(runId))).json()).toEqual(
+    await first.json(),
+  );
+  expect((await retry(b.secret, other, right.get(other))).status).toBe(202);
+  const pair = await Promise.all([
+    retry(a.secret, racing, left.get(racing)),
+    retry(b.secret, racing, right.get(racing)),
+  ]);
+
+  expect(pair.map((res) => res.status).sort()).toEqual([202, 409]);
+  const { rows } = await database.pool.query(
+    "SELECT actor_identity,request_key FROM agent_retry_intents WHERE project_id=$1",
+    [projectId],
+  );
+
+  expect(rows).toHaveLength(3);
+  expect(new Set(rows.map((row) => row.request_key)).size).toBe(3);
+  expect(rows.every((row) => row.actor_identity === "user:" + userId)).toBe(
+    true,
+  );
+  const queued = await (
+    await retry(a.secret, delayed, left.get(delayed))
+  ).json();
+
+  await database.pool.query(
+    "UPDATE agent_retry_intents SET due_at=now()+interval '1 hour' WHERE source_run_id<>$1",
+    [delayed],
+  );
+  const { runAgentRetryAdmissionSweep } = await import("@/lib/agents/retry");
+  const { assertExternalAgentDispatch } =
+    await import("@/lib/agents/external-launch");
+  const { lookupExternalOperation, expireExternalOperations } =
+    await import("@/lib/tokens/external-operation");
+  const { verifyToken } = await import("@/lib/tokens/verify");
+
+  await runAgentRetryAdmissionSweep(database.db);
+  const child = await database.pool.query(
+    "SELECT id,status FROM runs WHERE retry_of_run_id=$1",
+    [delayed],
+  );
+
+  expect(child.rows).toEqual([{ id: expect.any(String), status: "Pending" }]);
+  const actor = await verifyToken(a.secret, database.db);
+  const db: Db = database.db;
+  const observed = await db.transaction((tx) =>
+    lookupExternalOperation(tx, actor, queued.operationId),
+  );
+
+  await database.pool.query(
+    "UPDATE external_operations SET expires_at=expires_at-interval '31 days' WHERE id=$1",
+    [queued.operationId],
+  );
+  await expireExternalOperations(database.db);
+  await database.pool.query(
+    "UPDATE project_tokens SET revoked_at=now() WHERE id IN ($1,$2)",
+    [a.tokenId, b.tokenId],
+  );
+  await expect(
+    assertExternalAgentDispatch(database.db, child.rows[0].id),
+  ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  expect(observed.result.status).toBe("queued");
+
+  const revocationSweepAt = new Date();
+
+  await database.pool.query(
+    "UPDATE agent_retry_intents SET due_at=$2 WHERE project_id=$1 AND state='accepted'",
+    [projectId, revocationSweepAt],
+  );
+
+  await runAgentRetryAdmissionSweep(database.db, revocationSweepAt);
+  const revoked = await database.pool.query(
+    "SELECT state,created_run_id FROM agent_retry_intents WHERE project_id=$1 AND source_run_id<>$2",
+    [projectId, delayed],
+  );
+
+  expect(revoked.rows).toEqual(
+    Array(3).fill({ state: "refused", created_run_id: null }),
+  );
+  const fresh = await token();
+
+  await database.pool.query(
+    "UPDATE projects SET archived_at=now() WHERE id=$1",
+    [projectId],
+  );
+  expect([403, 404]).toContain((await history(fresh.secret)).status);
+}, 60000);
 
 it("rejects a foreign source before accepting any prefix and reports per-item precondition refusals", async () => {
   const source = await fixture();

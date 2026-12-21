@@ -100,6 +100,121 @@ describe("TOOL_SPECS registry", () => {
         "evaluation_result_submit",
         "flow_list",
         "gate_report",
+        "clarification_answer",
+        "hitl_answer_get",
+        "hitl_delivery_retry",
+        "hitl_media_upload_cancel",
+        "agent_list",
+        "agent_get",
+        "agent_attempts",
+        "agent_retry",
+        "agent_preflight",
+        "agent_launch",
+        "agent_binding_preview",
+        "agent_attach",
+        "agent_update",
+        "agent_detach",
+        "scheduled_launch_list",
+        "scheduled_launch_create",
+        "scheduled_launch_get",
+        "scheduled_launch_reschedule",
+        "scheduled_launch_preview",
+        "scheduled_launch_cancel",
+        "scheduled_launch_run_now",
+        "scheduled_launch_attempts",
+        "scheduled_launch_rearm",
+        "task_schedule_list",
+        "task_schedule_create",
+        "task_schedule_get",
+        "task_schedule_update",
+        "task_schedule_preview",
+        "task_schedule_delete",
+        "task_schedule_run_now",
+        "task_schedule_attempts",
+        "agent_schedule_list",
+        "agent_schedule_create",
+        "agent_schedule_get",
+        "agent_schedule_update",
+        "agent_schedule_preview",
+        "agent_schedule_delete",
+        "agent_schedule_run_now",
+        "agent_schedule_attempts",
+        "schedule_list",
+        "schedule_preview",
+        "agent_event_sources",
+        "agent_event_submit",
+        "wait_status_get",
+        "wait_callback_get",
+        "wait_signal",
+        "space_release_observe",
+        "notification_subscription_preview",
+        "notification_subscription_list",
+        "notification_subscription_create",
+        "notification_subscription_update",
+        "notification_subscription_delete",
+        "notification_delivery_list",
+        "notification_delivery_get",
+        "notification_delivery_replay",
+        "event_reference_resolve",
+        "scratch_list",
+        "scratch_start",
+        "scratch_options",
+        "scratch_get",
+        "scratch_messages",
+        "scratch_send",
+        "scratch_wait",
+        "scratch_input_reserve",
+        "scratch_input_status",
+        "scratch_interrupt",
+        "scratch_stop",
+        "scratch_recover",
+        "scratch_discard",
+        "scratch_branch",
+        "scratch_handoff",
+        "scratch_handoff_preview",
+        "space_list",
+        "space_get",
+        "space_overview",
+        "space_create",
+        "space_impact",
+        "space_rename",
+        "space_retire",
+        "space_restore",
+        "space_member_list",
+        "space_member_invite",
+        "space_member_remove",
+        "space_project_list",
+        "space_project_enroll",
+        "space_project_withdraw",
+        "space_member_role",
+        "space_reference_list",
+        "space_reference_link",
+        "space_reference_unlink",
+        "space_relation_list",
+        "space_relation_create",
+        "space_relation_delete",
+        "space_discussion_list",
+        "space_discussion_create",
+        "space_discussion_get",
+        "space_discussion_history",
+        "space_discussion_append",
+        "space_discussion_stop",
+        "space_discussion_context",
+        "space_discussion_bind_preview",
+        "space_discussion_bind",
+        "initiative_list",
+        "initiative_get",
+        "initiative_proposal_get",
+        "initiative_proposal_edit",
+        "initiative_proposal_diff",
+        "initiative_confirm_preview",
+        "initiative_confirm",
+        "initiative_amend_preview",
+        "initiative_amend",
+        "initiative_evidence",
+        "initiative_review_inputs",
+        "initiative_review",
+        "operation_get",
         "hitl_inbox",
         "hitl_list",
         "hitl_lookup_options",
@@ -194,6 +309,7 @@ describe("TOOL_SPECS registry", () => {
         "stand_operation_verify",
         "task_complete",
         "task_create",
+        "task_creation_preview",
         "task_find_by_source",
         "task_get",
         "task_list",
@@ -254,6 +370,234 @@ describe("TOOL_SPECS registry", () => {
 });
 
 describe("dispatchTool — per-tool outbound request mapping", () => {
+  it("CT-EXSG-05 forwards the authorized task snapshot and bounded feed resume separately",async()=>{
+    const call=(name:string,args:Record<string,unknown>)=>dispatchTool({name,args,toolset:"personal-assistant",ctx:httpCtx,baseUrl:BASE_URL});
+    mockOnce({tasks:[]},200);
+    await call("task_list",{slug:"demo",pagination:"snapshot",limit:2,cursor:"signed.page",status:"Backlog"});
+    expect(lastRequest().url).toContain("/tasks?pagination=snapshot&cursor=signed.page&limit=2&status=Backlog");
+    fetchSpy.mockClear();
+    mockOnce({code:"CONFLICT",message:"Refresh",details:{reason:"external_resync_required",pageExpired:true}},409);
+    expect(await call("activity_feed",{pagination:"snapshot",resumeCursor:"signed.live",waitMs:100})).toMatchObject({
+      status:409,publicBody:{details:{reason:"external_resync_required",pageExpired:true}},
+    });
+    expect(lastRequest().url).toContain("/activity/feed?pagination=snapshot&resumeCursor=signed.live&waitMs=100");
+  });
+
+  it("CT-EXPW-04 reserves and checks Scratch file inputs and forwards sealed inputIds without raw bytes in MCP",async()=>{
+    const call=(name:string,args:Record<string,unknown>)=>dispatchTool({name,args,toolset:"personal-assistant",ctx:httpCtx,baseUrl:BASE_URL});
+    const digest="a".repeat(64);
+    const reserveKey="reserve-001";
+    const draft={uploadId:"u-1",status:"reserved",putPath:"/api/v1/ext/projects/p/scratch-runs/inputs/u-1/content",expiresAt:new Date().toISOString()};
+    mockOnce(draft,200);
+    expect(await call("scratch_input_reserve",{slug:"p",name:"spec.txt",size:42,sha256:digest,mediaType:"text/plain",runId:"r",operationKey:reserveKey})).toEqual(draft);
+    expect(lastRequest().url).toBe(`${BASE_URL}/api/v1/ext/projects/p/scratch-runs/inputs`);
+    expect(parsedBody(lastRequest().init)).toEqual({name:"spec.txt",size:42,sha256:digest,mediaType:"text/plain",runId:"r"});
+    expect(new Headers(lastRequest().init.headers).get("Idempotency-Key")).toBe(reserveKey);
+    fetchSpy.mockClear();
+    const sealed={uploadId:"u-1",status:"sealed",inputId:"in-1",expiresAt:draft.expiresAt};
+    mockOnce(sealed,200);
+    expect(await call("scratch_input_status",{slug:"p",uploadId:"u-1"})).toEqual(sealed);
+    expect(lastRequest().url).toBe(`${BASE_URL}/api/v1/ext/projects/p/scratch-runs/inputs/u-1`);
+    fetchSpy.mockClear();
+    const startReceipt={operationId:"op-1",nativeKind:"scratch_run",nativeId:"r-1",status:"accepted"};
+    mockOnce(startReceipt,202);
+    expect(await call("scratch_start",{slug:"p",runnerId:"runner-1",message:"Inspect",inputIds:["in-1"],operationKey:"start-001"})).toEqual(startReceipt);
+    expect(parsedBody(lastRequest().init)).toEqual({runnerId:"runner-1",message:"Inspect",inputIds:["in-1"]});
+    fetchSpy.mockClear();
+    const sendReceipt={operationId:"op-2",nativeKind:"scratch_message",nativeId:"m-1",status:"queued"};
+    mockOnce(sendReceipt,202);
+    expect(await call("scratch_send",{slug:"p",runId:"r-1",turnId:"t-1",clientMessageId:"send-0001",message:"Follow up",inputIds:["in-1"],operationKey:"send-0001"})).toEqual(sendReceipt);
+    expect(parsedBody(lastRequest().init)).toEqual({turnId:"t-1",clientMessageId:"send-0001",message:"Follow up",inputIds:["in-1"]});
+  });
+
+  it("CT-EXPW-03 keeps destructive and sharing consent separate",async()=>{
+    const call=(name:string,args:Record<string,unknown>)=>dispatchTool({name,args,toolset:"personal-assistant",ctx:httpCtx,baseUrl:BASE_URL});
+    const address={slug:"p",runId:"r",expectedRevision:23};
+    const link={...address,taskId:"t",mode:"link",selectionIds:[]};
+    const proof={previewDigest:"a".repeat(64),expiresAt:new Date().toISOString()};
+    const operationKey="scratch-command";
+    expect(await call("scratch_stop",{...address,operationKey,attemptId:"a"})).toMatchObject({isError:true});
+    expect(await call("scratch_handoff",{...link,...proof,operationKey})).toMatchObject({isError:true});
+    expect(fetchSpy).not.toHaveBeenCalled();
+    mockOnce({...proof,output:[],blockers:[],audience:["project"],selectionIds:[]},200);
+    await call("scratch_handoff_preview",link);
+    expect(lastRequest().url).toContain("/scratch-runs/r/handoff/preview");
+    fetchSpy.mockClear();
+    const receipt={operationId:"op",nativeKind:"scratch_run",nativeId:"r",status:"stored"};
+    mockOnce(receipt,200);
+    expect(await call("scratch_handoff",{...link,...proof,operationKey,confirmShare:true})).toEqual(receipt);
+    expect(parsedBody(lastRequest().init)).toEqual({expectedRevision:23,mode:"link",taskId:"t",selectionIds:[],...proof,confirmShare:true});
+  });
+
+  it("CT-EXPW-02 preserves one client message key and routes a bounded Scratch wait",async()=>{
+    const call=(name:string,args:Record<string,unknown>)=>dispatchTool({name,args,toolset:"personal-assistant",ctx:httpCtx,baseUrl:BASE_URL});
+    const address={slug:"p",runId:"r"};
+    const body={turnId:"turn",message:"change",clientMessageId:"message-001"};
+    expect(await call("scratch_send",{...address,...body,operationKey:"another-key"})).toMatchObject({isError:true});
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const receipt={operationId:"op",nativeKind:"scratch_message",nativeId:"m",status:"queued"};
+    mockOnce(receipt,202);
+    expect(await call("scratch_send",{...address,...body,operationKey:body.clientMessageId})).toEqual(receipt);
+    expect(parsedBody(lastRequest().init)).toEqual(body);
+    expect(new Headers(lastRequest().init.headers).get("Idempotency-Key")).toBe(body.clientMessageId);
+    fetchSpy.mockClear();
+    mockOnce({runId:"r"},200);
+    await call("scratch_wait",{...address,cursor:"sig",timeoutSeconds:5});
+    expect(lastRequest().url).toContain("/scratch-runs/r/wait?cursor=sig&timeoutSeconds=5");
+  });
+
+  it("CT-EXPW-01 binds the key to a private Scratch start and rejects publication inputs",async()=>{
+    const call=(args:Record<string,unknown>)=>dispatchTool({name:"scratch_start",args,toolset:"personal-assistant",ctx:httpCtx,baseUrl:BASE_URL});
+    const body={runnerId:"runner",message:"Draft a change"};
+    const args={...body,slug:"product",operationKey:"start-key"};
+    expect(await call({...args,launchKey:"admin"})).toMatchObject({isError:true});
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const receipt={operationId:"op",nativeKind:"scratch_run",nativeId:"run",status:"accepted"};
+    mockOnce(receipt,202);
+    expect(await call(args)).toEqual(receipt);
+    expect(lastRequest().url).toContain("/projects/product/scratch-runs");
+    expect(parsedBody(lastRequest().init)).toEqual(body);
+    expect(new Headers(lastRequest().init.headers).get("Idempotency-Key")).toBe("start-key");
+  });
+
+  it("CT-EXSG-04 routes recovery to the reviewed connection and preserves the prior receipt",async()=>{
+    const call=(name:string,args:Record<string,unknown>)=>dispatchTool({name,args,toolset:"personal-assistant",ctx:httpCtx,baseUrl:BASE_URL});
+    const location={subscriptionId:"sub",deliveryId:"failed"};
+    const body={connectionId:"conn",intentRevision:2,destinationRevision:3};
+    const receipt={...body,eventId:"event",deliveryId:"retry",state:"queued",replayOf:"failed"};
+
+    mockOnce(receipt,200);
+    expect(await call("notification_delivery_replay",{...body,...location,operationKey:"retry-key"})).toEqual(receipt);
+    expect(lastRequest().url).toContain("/notification-subscriptions/sub/deliveries/failed/replay");
+    expect(parsedBody(lastRequest().init)).toEqual(body);
+    expect(new Headers(lastRequest().init.headers).get("Idempotency-Key")).toBe("retry-key");
+    fetchSpy.mockClear();
+    const resolved={kind:"task.changed",resourceId:"task"};
+    mockOnce(resolved,200);
+    expect(await call("event_reference_resolve",{reference:"ptr"})).toEqual(resolved);
+    expect(lastRequest().url).toContain("/event-references/resolve");
+  });
+  it("CT-EXSG-03 sends the reviewed target and both delete revisions",async()=>{
+    const call=(name:string,args:Record<string,unknown>)=>dispatchTool({name,args,toolset:"personal-assistant",ctx:httpCtx,baseUrl:BASE_URL});
+    const id="f547a810-5927-4281-a5ea-2fb175083ff7";
+    const previous={subscriptionId:id,connectionId:id,intentRevision:3,destinationRevision:2,maskedDestination:"example.org",purpose:"attention",enabled:true};
+    const consentDigest="b".repeat(64);
+    const input={action:"create",purpose:"attention",webhook:{url:"https://example.org/hook",signingSecretRef:"env:WEBHOOK"},eventTypes:["attention.digest"]};
+    mockOnce(previous,201);
+    expect(await call("notification_subscription_create",{...input,consentDigest})).toEqual(previous);
+    expect(parsedBody(lastRequest().init)).toEqual({...input,consentDigest});
+    fetchSpy.mockClear();
+    fetchSpy.mockResolvedValueOnce(new Response(null,{status:204}));
+    expect(await call("notification_subscription_delete",{previous,consentDigest})).toEqual({status:204});
+    const headers=new Headers(lastRequest().init.headers);
+    expect(headers.get("If-Match")).toBe('"3"');
+    expect(headers.get("X-Maister-Destination-Revision")).toBe("2");
+    expect(headers.get("X-Maister-Consent-Digest")).toBe(consentDigest);
+    expect(lastRequest().url).toContain("/notification-subscriptions/"+id);
+  });
+
+  it("CT-EXSG-02 binds a CI signal, reads its receipt, and preserves a failed observation on 201",async()=>{
+    const call=(name:string,args:Record<string,unknown>,toolset="project-integration")=>dispatchTool({name,args,toolset,ctx:httpCtx,baseUrl:BASE_URL});
+    const address={runId:"run",waitId:"wait"};
+    const receipt={receiptId:"signal-id",waitId:"wait",disposition:"accepted",application:"pending"};
+
+    mockOnce(address,200);
+    expect(await call("wait_callback_get",{slug:"p",signal:"build",ref:"refs/heads/release",headSha:"a".repeat(40)})).toEqual(address);
+    expect(lastRequest().url).toContain("/projects/p/waits/callback?signal=build&ref=refs%2Fheads%2Frelease");
+    fetchSpy.mockClear();
+    mockOnce(receipt,202);
+    expect(await call("wait_signal",{...address,name:"build",outcome:"success",operationKey:"sig-1"})).toEqual(receipt);
+    expect(new Headers(lastRequest().init.headers).get("Idempotency-Key")).toBe("sig-1");
+    expect(parsedBody(lastRequest().init)).toEqual({name:"build",outcome:"success"});
+    fetchSpy.mockClear();
+    mockOnce({application:"applied"},200);
+    expect(await call("wait_status_get",{...address,receiptId:receipt.receiptId})).toEqual({application:"applied"});
+    expect(lastRequest().url).toContain("/runs/run/waits/wait/status?receiptId=signal-id");
+    fetchSpy.mockClear();
+    const id="f547a810-5927-4281-a5ea-2fb175083ff7";
+    const observed={observationId:id,stepId:id,stepStatus:"unknown",verdict:"failed",observedRef:"v1",recordedAt:"2026-12-01T00:00:00Z",replayed:false};
+
+    mockOnce(observed,201);
+    expect(await call("space_release_observe",{spaceId:id,stepId:id,leaseEpoch:1,sourceKind:"external_observer",observedRef:"v1",verdict:"failed",summary:"check failed",operationKey:"observer-key"},"personal-assistant")).toEqual(observed);
+    expect(lastRequest().url).toContain("/spaces/"+id+"/release-steps/"+id+"/observations");
+    expect(parsedBody(lastRequest().init)).not.toHaveProperty("operationKey");
+  });
+
+  it("CT-EDGE-EXSG-01 keeps absolute project webhooks and native assignment keys separate",async()=>{
+    const call=(args:Record<string,unknown>,toolset="project-integration")=>dispatchTool({
+      name:"agent_event_submit",toolset,ctx:httpCtx,baseUrl:BASE_URL,args,
+    });
+    const legacy={agentId:"rah:webhook-observer",variant:"legacy_project_webhook",eventId:17,payload:{build:2}};
+    const company={agentId:legacy.agentId,variant:"company_assignment",operationKey:"webhook:17",payload:{
+      schemaVersion:1,assignment:{owner:{kind:"company",companyId:"c"},specialistBindingId:"binding",
+        objective:"review",expectedOutcome:"report",input:"",targetIds:[],inputRefs:[],constraints:[],verification:[]}}};
+
+    for(const invalid of [{...company,variant:"project_assignment"},{...company,eventId:17},{...company,variant:"other"},legacy])
+      expect(await call(invalid,"personal-assistant")).toMatchObject({isError:true});
+    expect(await call({...legacy,operationKey:"webhook:17"})).toMatchObject({isError:true});
+    expect(await call(company)).toMatchObject({isError:true});
+    expect(fetchSpy).not.toHaveBeenCalled();
+    mockOnce({code:"CONFLICT",outcome:"duplicate",runId:"run-1",payload:"secret"},409);
+    expect(await call(legacy)).toMatchObject({isError:true,status:409,publicBody:{outcome:"duplicate",runId:"run-1"}});
+    const {url,init}=lastRequest();
+    expect(url).toBe(BASE_URL+"/api/agents/rah%3Awebhook-observer/event");
+    expect(parsedBody(init)).toEqual(legacy.payload);
+    expect(new Headers(init.headers).get("X-Maister-Trigger-Event-Id")).toBe("17");
+    expect(new Headers(init.headers).has("Idempotency-Key")).toBe(false);
+    fetchSpy.mockClear();
+    mockOnce({id:"a",status:"active",runIds:["r"],objective:"secret"},200);
+    expect(await call(company,"personal-assistant")).toEqual({id:"a",status:"active",runIds:["r"],duplicate:true});
+    const request=lastRequest().init;
+    expect(parsedBody(request)).toEqual(company.payload);
+    expect(new Headers(request.headers).get("Idempotency-Key")).toBe("webhook:17");
+    expect(new Headers(request.headers).get("X-Maister-Owner-Kind")).toBe("company");
+    expect(new Headers(request.headers).has("X-Maister-Trigger-Event-Id")).toBe(false);
+    fetchSpy.mockClear();
+    const project={...company,variant:"project_assignment",payload:{...company.payload,
+      assignment:{...company.payload.assignment,owner:{kind:"project",projectId:"p"}}}};
+    const admission={kind:"qualification_wait",taskId:"task",reason:"qualification_required"};
+
+    mockOnce({id:"b",status:"queued",runIds:[],admission},201);
+    expect(await call(project,"personal-assistant")).toEqual({id:"b",status:"queued",runIds:[],admission,duplicate:false});
+    expect(new Headers(lastRequest().init.headers).get("X-Maister-Owner-Kind")).toBe("project");
+    expect(parsedBody(lastRequest().init)).toEqual(project.payload);
+    mockOnce({},201);
+    expect(await call(project,"personal-assistant")).toMatchObject({isError:true,publicBody:{details:{outcome:"unknown"}}});
+  });
+
+  it("IT-EXAS-07 measures scheduled request limits after normalization in Unicode code points",async()=>{
+    const preview=(requestAtLaunch:string)=>dispatchTool({name:"agent_schedule_preview",toolset:"personal-assistant",ctx:httpCtx,baseUrl:BASE_URL,
+      args:{slug:"p",agentId:"x:a",linkId:"link",linkRevision:1,expectedSchedulesRevision:1,installRevision:"pin",rules:[{
+        kind:"cron",enabled:true,cron:"0 7 * * *",timezone:"UTC",requestAtLaunch}]}});
+    mockOnce({digest:"checked"},200);
+    const boundary="😀".repeat(8000);
+    expect(await preview(boundary)).toEqual({digest:"checked"});
+    expect(await preview(boundary+"a")).toMatchObject({isError:true});
+  });
+
+  it("IT-EXAS-05 forwards the quoted schedule guard only in If-Match", async () => {
+    const schedule = {taskId:"task",at:"2090-01-01T02:00:00Z",timezone:"UTC",targetRevision:"2"};
+    const receipt = {operationId:"op",nativeId:"s1",nativeKind:"scheduled_launch",revision:8,status:"stored"};
+
+    mockOnce(receipt,200);
+    const result = await dispatchTool({
+      name:"scheduled_launch_reschedule",
+      toolset:"personal-assistant",
+      args:{slug:"p",scheduleId:"s1",ifMatch:'"7"',schedule,operationKey:"reschedule:7"},
+      ctx:httpCtx,
+      baseUrl:BASE_URL,
+    });
+
+    expect(result).toMatchObject(receipt);
+    const {url,init}=lastRequest();
+
+    expect(url).toBe(BASE_URL+"/api/v1/ext/projects/p/scheduled-launches/s1");
+    expect(init.method).toBe("PATCH");
+    expect(new Headers(init.headers).get("If-Match")).toBe('"7"');
+    expect(new Headers(init.headers).get("Idempotency-Key")).toBe("reschedule:7");
+    expect(parsedBody(init)).toEqual({schedule});
+  });
+
   it("librarian_card_propose routes a human confirmation without performing it", async () => {
     mockOnce({ cardId: "c1", status: "pending" }, 201);
 
@@ -272,7 +616,7 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
   });
 
   it("run_operator_message passes the owner message and operation key", async () => {
-    mockOnce({ outcome: "queued" }, 202);
+    mockOnce({ runId: "r1", outcome: "queued" }, 202);
 
     await dispatchTool({
       name: "run_operator_message",
@@ -1649,7 +1993,7 @@ describe("dispatchTool — ADR-047 transport-auth invariant", () => {
       baseUrl: BASE_URL,
     });
 
-    expect(result.isError).toBe(true);
+    if (!result.isError) throw new Error("Expected an MCP error result");
     expect(result.status).toBe(401);
     expect(fetchSpy).toHaveBeenCalledTimes(0);
   });
@@ -1683,7 +2027,7 @@ describe("dispatchTool — ADR-047 transport-auth invariant", () => {
       baseUrl: BASE_URL,
     });
 
-    expect(result.isError).toBe(true);
+    if (!result.isError) throw new Error("Expected an MCP error result");
     expect(result.status).toBe(422);
     expect(result.code).toBe("VALIDATION");
   });
@@ -1701,7 +2045,7 @@ describe("dispatchTool — network failure resilience", () => {
       baseUrl: BASE_URL,
     });
 
-    expect(result.isError).toBe(true);
+    if (!result.isError) throw new Error("Expected an MCP error result");
     expect(result.status).toBeDefined();
     expect(result.code).toBe("NETWORK");
   });
@@ -1727,5 +2071,124 @@ describe("dispatchTool — AbortSignal forwarding", () => {
     const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
 
     expect(init.signal).toBe(controller.signal);
+  });
+});
+
+describe("dispatchTool — path traversal rejection, observatory validation, and hints", () => {
+  it("rejects path traversal payloads before fetch across legacy and modular tools", async () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ["run_get", { runId: "../work#" }],
+      ["run_get", { runId: ".." }],
+      ["run_get", { runId: "a/b" }],
+      ["run_get", { runId: "a?b" }],
+      ["project_get", { slug: "../work#" }],
+      ["project_get", { slug: "a/b" }],
+      ["task_get", { slug: "demo", taskId: "../other" }],
+      ["hitl_respond", { runId: "r1", hitlRequestId: "../x?y=1", optionId: "ok" }],
+      ["task_launch_status", { intentId: "../work#" }],
+      ["task_launch_status", { intentId: ".." }],
+      ["task_launch_status", { intentId: "a?b" }],
+      ["knowledge_revisions_list", { recordId: "../secret" }],
+      ["agent_vault_view", { vaultId: "../secret", path: "/memories/index.md" }],
+    ];
+
+    for (const [name, args] of cases) {
+      const before = fetchSpy.mock.calls.length;
+      const result = await dispatchTool({
+        name,
+        args,
+        ctx: httpCtx,
+        baseUrl: BASE_URL,
+      });
+
+      expect(result.isError, `${name} ${JSON.stringify(args)}`).toBe(true);
+      if (result.isError) {
+        expect(result.status).toBe(422);
+        expect(result.code).toBe("CONFIG");
+      }
+      expect(fetchSpy.mock.calls.length).toBe(before);
+    }
+  });
+
+  it("returns bounded 422 CONFIG for invalid observatory_summary args without throwing", async () => {
+    const result = await dispatchTool({
+      name: "observatory_summary",
+      args: { window: "invalid-window", unexpectedField: 123 },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+
+    expect(result.isError).toBe(true);
+    if (result.isError) {
+      expect(result.status).toBe(422);
+      expect(result.code).toBe("CONFIG");
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("marks notification_subscription_preview as readOnlyHint: true", () => {
+    expect(
+      TOOL_SPECS.notification_subscription_preview?.annotations?.readOnlyHint,
+    ).toBe(true);
+  });
+
+  it("rejects invalid gate_report operationKey, non-ASCII contextKey, and purpose/eventTypes mismatches locally with 422 CONFIG", async () => {
+    const invalidCases: Array<[string, Record<string, unknown>, string?]> = [
+      [
+        "gate_report",
+        {
+          runId: "r1",
+          gateId: "build",
+          status: "passed",
+          operationKey: "bad\nkey",
+        },
+      ],
+      [
+        "run_stop",
+        {
+          runId: "r1",
+          operationKey: "bad\u0080key",
+        },
+      ],
+      [
+        "notification_subscription_preview",
+        {
+          action: "create",
+          purpose: "attention",
+          webhook: { url: "https://example.org/h", signingSecretRef: "env:S" },
+          eventTypes: ["task.changed"],
+        },
+        "personal-assistant",
+      ],
+      [
+        "notification_subscription_preview",
+        {
+          action: "create",
+          purpose: "reference_events",
+          webhook: { url: "https://example.org/h", signingSecretRef: "env:S" },
+          eventTypes: ["initiative.hold_changed"],
+          projectIds: ["11111111-1111-4111-8111-111111111111"],
+        },
+        "personal-assistant",
+      ],
+    ];
+
+    for (const [name, args, toolset] of invalidCases) {
+      const before = fetchSpy.mock.calls.length;
+      const res = await dispatchTool({
+        name,
+        args,
+        toolset: toolset as Parameters<typeof dispatchTool>[0]["toolset"],
+        ctx: httpCtx,
+        baseUrl: BASE_URL,
+      });
+
+      expect(res.isError, name).toBe(true);
+      if (res.isError) {
+        expect(res.status).toBe(422);
+        expect(res.code).toBe("CONFIG");
+      }
+      expect(fetchSpy.mock.calls.length).toBe(before);
+    }
   });
 });

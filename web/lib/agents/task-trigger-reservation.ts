@@ -42,6 +42,7 @@ export async function loadTaskAgentTriggerReservation(
 
   if (
     !attempt ||
+    (attempt.triggerEventId !== null && !attempt.agentEventClaimId) ||
     attempt.triggerSource !== input.trigger.source ||
     attempt.triggerEventId !== (input.trigger.eventId ?? null) ||
     (input.agentTriggerReservation &&
@@ -74,6 +75,7 @@ async function sourceAttempt(
 
   if (
     !attempt ||
+    (attempt.triggerEventId !== null && !attempt.agentEventClaimId) ||
     attempt.triggerSource !== source.execution.triggerSource ||
     attempt.triggerEventId !== (source.execution.triggerEventId ?? null) ||
     retryDigest(

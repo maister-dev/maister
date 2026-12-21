@@ -1,3 +1,4 @@
+import type { getDb } from "@/lib/db/client";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
@@ -7,7 +8,7 @@ import { randomUUID } from "node:crypto";
 
 import { NextRequest } from "next/server";
 import sharp from "sharp";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -19,6 +20,10 @@ import {
   clearLibrarianHistory,
   previewLibrarianClear,
 } from "@/lib/librarian/clear-history";
+import { createTask } from "@/lib/services/tasks";
+import { seedProjectRow } from "@/test-support/execution-host-seed";
+import { issueToken } from "@/lib/tokens/issue";
+import { decideLibrarianCard } from "@/lib/librarian/card-decisions";
 import { withdrawMessage } from "@/lib/librarian/conversation";
 import { requestLibrarianReset } from "@/lib/librarian/reset";
 import { runLibrarianRetention } from "@/lib/librarian/retention";
@@ -37,6 +42,7 @@ import {
 } from "@/test-support/fake-execution-host";
 import {
   seedActiveUser,
+  addProjectMember,
   seedLibrarianPlatform,
 } from "@/test-support/librarian-seed";
 import {
@@ -152,6 +158,358 @@ beforeEach(async () => {
 });
 
 describe("Personal Librarian clipboard image attachments", () => {
+  it("IT-LTA-01 freezes the second image, original turn and BILL-42 revision across a later turn", async () => {
+    const owner = await seedActiveUser(db);
+
+    sessionUser = { id: owner, role: "member" };
+    const project = await seedProjectRow(db, { taskKey: "BILL" });
+
+    await addProjectMember(db, {
+      projectId: project.id,
+      userId: owner,
+      role: "member",
+    });
+    const { taskId } = await createTask(
+      { title: "Invoice", prompt: "Please review" },
+      { projectId: project.id, actorUserId: owner },
+      db,
+    );
+
+    await db.execute(
+      sql`UPDATE tasks SET number=42, revision=0, statement_revision=NULL WHERE id=${taskId}`,
+    );
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+
+    fake.setPromptBehavior(async () => {
+      entered.resolve();
+      await gate.promise;
+
+      return { stopReason: "end_turn", meta: null };
+    });
+    const res = await postLibrarianMessage(
+      makeMultipartPost(
+        {
+          clientMessageId: randomUUID(),
+          body: "Attach the second image to BILL-42",
+        },
+        [
+          await makePngFile("first.png", 101),
+          await makePngFile("second.png", 102),
+        ],
+      ),
+    );
+
+    expect(res.status).toBe(202);
+    const { message } = await res.json();
+
+    await entered.promise;
+    const [turn] = await db
+      .select()
+      .from(librarianTurns)
+      .where(eq(librarianTurns.messageId, message.id));
+    const { POST } = await import("@/app/api/v1/ext/librarian/cards/route");
+    const servers = (
+      fake.callsOf("createSession").at(-1)!.envelope?.payload as Record<
+        string,
+        unknown
+      >
+    ).mcpServers as { env: Record<string, string> }[];
+    const token = servers[0].env.MAISTER_PROJECT_TOKEN;
+    const send = (bearer: string, proposal: unknown, key = randomUUID()) =>
+      POST(
+        new NextRequest("http://localhost/api/v1/ext/librarian/cards", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + bearer,
+            "content-type": "application/json",
+            "idempotency-key": key,
+          },
+          body: JSON.stringify(proposal),
+        }),
+      );
+    const target = {
+      kind: "update",
+      projectId: project.id,
+      taskId,
+      expectedRevision: 0,
+    };
+    const proposal = {
+      action: "task_files",
+      destination: target,
+      sources: [{ kind: "composer", position: 2 }],
+    };
+    let cardId: string;
+    const key = randomUUID();
+
+    try {
+      const proposed = await send(token, proposal, key);
+
+      expect(proposed.status).toBe(201);
+      const receipt = await proposed.json();
+
+      cardId = receipt.cardId;
+      expect(receipt).toMatchObject({
+        status: "selected",
+        selection: {
+          turnId: turn.id,
+          expectedRevision: 0,
+          expectedStatementRevision: null,
+        },
+      });
+      const create = {
+        ...proposal,
+        destination: {
+          kind: "create",
+          projectId: project.id,
+          title: "New invoice",
+          statement: {
+            context: "Customer",
+            goal: "Review",
+            acceptance: [],
+            constraints: [],
+            outOfScope: [],
+            links: [],
+            openQuestions: [],
+          },
+        },
+      };
+      const initialKey = randomUUID();
+      const initial = await (await send(token, create, initialKey)).json();
+
+      expect(initial.status).toBe("pending");
+      const changedKey = randomUUID();
+      const updated = {
+        ...create,
+        sources: [{ kind: "composer", position: 1 }],
+      };
+      const changed = await (await send(token, updated, changedKey)).json();
+
+      expect((await send(token, create, initialKey)).status).toBe(409);
+      const review = (id: string) =>
+        decideLibrarianCard(
+          {
+            cardId: id,
+            user: { id: owner, role: "member" },
+            decision: "accept",
+          },
+          db as unknown as ReturnType<typeof getDb>,
+        );
+
+      await expect(review(initial.cardId)).rejects.toMatchObject({
+        code: "PRECONDITION",
+      });
+      const { getLinkedWork } = await import("@/lib/librarian/read-models");
+      const preview = (
+        await getLinkedWork(owner, db as unknown as ReturnType<typeof getDb>)
+      ).cards.find((c) => c.id === changed.cardId);
+
+      expect(preview?.files).toEqual([
+        {
+          name: "first.png",
+          mediaType: "image/png",
+          sizeBytes: expect.any(Number),
+        },
+      ]);
+      const { readActionHistory, parseActionHistoryQuery } =
+        await import("@/lib/librarian/action-history");
+      const history = await readActionHistory(
+        db as unknown as Db,
+        owner,
+        parseActionHistoryQuery(new URLSearchParams("collection=attention")),
+      );
+
+      expect(
+        history.items.find((i) => i.id === changed.cardId)?.confirmation,
+      ).toMatchObject({
+        files: preview?.files,
+        target: { slug: project.slug },
+        proposedPrompt: expect.stringContaining("New invoice"),
+      });
+      const selected = await review(changed.cardId);
+
+      expect(await (await send(token, updated, changedKey)).json()).toEqual(
+        selected.body,
+      );
+
+      expect(selected.body).toMatchObject({
+        status: "selected",
+        selection: { turnId: turn.id },
+      });
+      await db.execute(
+        sql`UPDATE librarian_cards SET expires_at=now()-interval '1 second' WHERE id=${changed.cardId}`,
+      );
+      expect((await send(token, updated, changedKey)).status).toBe(409);
+      await expect(review(changed.cardId)).rejects.toMatchObject({
+        code: "PRECONDITION",
+      });
+      expect(
+        (
+          await send(token, {
+            ...proposal,
+            sources: [{ kind: "reference", id: message.attachments[0].id }],
+          })
+        ).status,
+      ).toBe(422);
+      expect((await (await send(token, proposal, key)).json()).cardId).toBe(
+        cardId,
+      );
+      const personal = await issueToken(
+        {
+          name: "Personal",
+          ownerUserId: owner,
+          projectId: null,
+          tokenKind: "user",
+          scopes: ["*"],
+        },
+        db,
+      );
+
+      expect((await send(personal.secret, proposal)).status).toBe(403);
+      const { PATCH } =
+        await import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/route");
+      const patch = (bearer: string) =>
+        PATCH(
+          new NextRequest(
+            `http://localhost/api/v1/ext/projects/${project.slug}/tasks/${taskId}`,
+            {
+              method: "PATCH",
+              headers: {
+                authorization: "Bearer " + bearer,
+                "content-type": "application/json",
+                "idempotency-key": randomUUID(),
+              },
+              body: JSON.stringify({
+                selection: receipt.selection,
+                title: "No partial write",
+              }),
+            },
+          ),
+          { params: Promise.resolve({ slug: project.slug, taskId }) },
+        );
+
+      expect((await patch(personal.secret)).status).toBe(422);
+      const held = await patch(token);
+
+      expect(held.status).toBe(409);
+      expect(await held.json()).toMatchObject({
+        details: { reason: "task_attachment_publication_unavailable" },
+      });
+      expect(
+        (
+          await db.execute(
+            sql`SELECT title,revision FROM tasks WHERE id=${taskId}`,
+          )
+        ).rows,
+      ).toEqual([{ title: "Invoice", revision: 0 }]);
+      expect((await send(token, { ...proposal, sources: [] })).status).toBe(
+        422,
+      );
+      expect(
+        (
+          await send(token, {
+            ...proposal,
+            sources: [{ kind: "composer", position: 3 }],
+          })
+        ).status,
+      ).toBe(409);
+    } finally {
+      gate.resolve();
+      await settle();
+    }
+    const user = { id: owner, role: "member" };
+    const approve = () =>
+      decideLibrarianCard(
+        { cardId, user, decision: "accept" },
+        db as unknown as ReturnType<typeof getDb>,
+      );
+
+    const secondGate = Promise.withResolvers<void>();
+    const secondEntered = Promise.withResolvers<void>();
+
+    fake.setPromptBehavior(async () => {
+      secondEntered.resolve();
+      await secondGate.promise;
+
+      return { stopReason: "end_turn", meta: null };
+    });
+    try {
+      const later = await postLibrarianMessage(
+        makeMultipartPost(
+          {
+            clientMessageId: randomUUID(),
+            body: "Attach the second image to BILL-42",
+          },
+          [
+            await makePngFile("new-first.png", 103),
+            await makePngFile("new-second.png", 104),
+          ],
+        ),
+      );
+
+      expect(later.status).toBe(202);
+      await secondEntered.promise;
+      const newServers = (
+        fake.callsOf("createSession").at(-1)!.envelope?.payload as {
+          mcpServers: { env: Record<string, string> }[];
+        }
+      ).mcpServers;
+      const newToken = newServers[0].env.MAISTER_PROJECT_TOKEN;
+
+      expect((await send(newToken, proposal, key)).status).toBe(409);
+      const other = await send(newToken, proposal);
+
+      expect(other.status).toBe(201);
+      const next = await other.json();
+
+      expect(next.selection.turnId).not.toBe(turn.id);
+      expect(
+        (
+          await db.execute(
+            sql`SELECT source_refs->0->>'name' AS file FROM librarian_task_selections WHERE card_id=${next.cardId}`,
+          )
+        ).rows,
+      ).toEqual([{ file: "new-second.png" }]);
+    } finally {
+      secondGate.resolve();
+      await settle();
+    }
+    const [first, duplicate] = await Promise.all([approve(), approve()]);
+
+    expect(first).toEqual(duplicate);
+    expect(first.body).toMatchObject({
+      status: "selected",
+      selection: {
+        turnId: turn.id,
+        expectedRevision: 0,
+        expectedStatementRevision: null,
+        expectedManifestDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+    });
+    const rows = await db.execute(
+      sql`SELECT source_refs, state FROM librarian_task_selections WHERE card_id=${cardId}`,
+    );
+
+    expect(rows.rows).toMatchObject([
+      {
+        source_refs: [{ name: "second.png", mediaType: "image/png" }],
+        state: "selected",
+      },
+    ]);
+    expect(JSON.stringify(first)).not.toContain(message.attachments[1].id);
+    await db.execute(
+      sql`UPDATE librarian_messages SET delivery_state='withdrawn' WHERE id=${message.id}`,
+    );
+    await expect(approve()).rejects.toMatchObject({ code: "PRECONDITION" });
+    await db.execute(
+      sql`UPDATE librarian_messages SET delivery_state='processed' WHERE id=${message.id}`,
+    );
+    await db.execute(
+      sql`UPDATE dialogue_attachments SET content_bytes=NULL WHERE id=${message.attachments[1].id}`,
+    );
+    await expect(approve()).rejects.toMatchObject({ code: "PRECONDITION" });
+  }, 60_000);
+
   it("IT-CLIP-09 accepts image-only first message, projects attachments, and materializes runtime_object contentBlocks in startLibrarianTurn", async () => {
     const ownerId = await seedActiveUser(db);
     sessionUser = { id: ownerId, role: "member" };

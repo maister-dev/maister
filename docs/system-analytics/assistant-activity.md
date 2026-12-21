@@ -107,6 +107,10 @@ Precedence is deterministic:
 
 ## Process flows
 
+### Personal recovery
+
+A personal assistant uses [activity snapshots and stream resume](external-signals-and-subscriptions.md#snapshot-recovery) under `activity:read`. The project pulse at `/api/v1/ext/activity` retains its independent `runs:read` contract. Never interchange pulse and snapshot cursors.
+
 ### Project pulse poll
 
 `GET /api/v1/ext/activity` is the assistant entry point for one project-bound

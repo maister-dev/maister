@@ -4,6 +4,14 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
+import {
+  issuanceFormat,
+  publicTokenGrants,
+} from "@/lib/tokens/public-issuance";
 import { requireActiveSession } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { issueUserAccessToken } from "@/lib/tokens/issue";
@@ -17,22 +25,13 @@ const log = pino({
 
 const HUMAN_HITL_SCOPE = "hitl:respond:human" satisfies TokenScope;
 
-const postBodySchema = z
-  .object({
-    name: z.string().trim().min(1).max(120).optional(),
-    scopes: z.array(z.enum(TOKEN_SCOPE_VALUES)).min(1).optional(),
-    humanHitl: z.boolean().optional(),
-    expiresAt: z.string().datetime().nullable().optional(),
-  })
-  .superRefine((body, ctx) => {
-    if (body.scopes?.includes(HUMAN_HITL_SCOPE)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "human HITL response scope must be enabled via humanHitl",
-        path: ["scopes"],
-      });
-    }
-  });
+const postBodySchema = z.strictObject({
+  name: z.string().trim().min(1).max(120).optional(),
+  humanHitl: z.boolean().optional(),
+  scopes: z.array(z.enum(TOKEN_SCOPE_VALUES)).optional(),
+  broadConsent: z.boolean().optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
+});
 
 function httpStatusForCode(code: string): number {
   switch (code) {
@@ -70,16 +69,6 @@ function errorResponse(err: unknown): NextResponse {
   );
 }
 
-function scopesForBody(body: z.infer<typeof postBodySchema>): TokenScope[] {
-  const baseScopes = body.scopes ?? ["*"];
-
-  if (body.humanHitl !== true) {
-    return baseScopes;
-  }
-
-  return [...baseScopes, HUMAN_HITL_SCOPE];
-}
-
 function hasHumanHitl(scopes: readonly string[]): boolean {
   return scopes.includes(HUMAN_HITL_SCOPE);
 }
@@ -103,11 +92,29 @@ export async function GET(_req: NextRequest): Promise<NextResponse> {
 export async function POST(req: NextRequest): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
+    const format = issuanceFormat(req);
     let body: z.infer<typeof postBodySchema>;
 
     try {
-      body = postBodySchema.parse(await req.json());
+      body = postBodySchema.parse(
+        await readBoundedJson(req, 64 * 1024, undefined, {
+          requireContentType: false,
+        }),
+      );
+      if (format === "assistant" && !body.name)
+        throw new MaisterError("CONFIG", "Assistant token name required");
     } catch (err) {
+      if (isJsonBodyTooLargeError(err)) {
+        return NextResponse.json(
+          {
+            code: "CONFIG",
+            message: err instanceof Error ? err.message : "body too large",
+            details: { reason: "json_body_too_large" },
+          },
+          { status: 413 },
+        );
+      }
+
       return errorResponse(
         new MaisterError(
           "CONFIG",
@@ -116,7 +123,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const scopes = scopesForBody(body);
+    const scopes = publicTokenGrants("P", format, body);
     const issued = await issueUserAccessToken({
       ownerUserId: user.id,
       name: body.name ?? "Personal access token",

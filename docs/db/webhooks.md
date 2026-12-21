@@ -176,6 +176,16 @@ Zero-delivery events (events where `fanout_at` has been set and no
 by the `webhook_delivery` scheduler job's tail pass. Events referenced by
 any `webhook_deliveries` row are kept indefinitely for replay and audit.
 
+## Personal delivery snapshots (Implemented, M-NTF, 0536–0538)
+
+Add `webhook_subscriptions.destination_revision integer NOT NULL DEFAULT 1 CHECK (destination_revision >= 1)` and an explicit target purpose. Advance revision on every destination or signing-reference change. For reviewed personal deliveries stamp `webhook_deliveries.target_destination_revision integer`, `target_intent_revision integer` and `connection_id text`. Require all three together. Preserve the existing one-target check, push endpoint cascade and specialist receipt protection.
+
+The existing event and subscription FKs cascade on deletion. Persist a separate `notification_delivery_receipts` record with immutable delivery ID primary key, owner, immutable original subscription ID, connection, event ID, purpose, both revisions, source reference, authorized outcome, attempt count and timestamps. Unique `(connection_id, event_id, destination_revision)` prevents duplicate fan-out for the same version. Record `notification_delivery_attempts` under a unique delivery ID and attempt ordinal, including original dispatch time, result code and replay eligibility. Retain only opaque identifiers and bounded result codes. No cascade from a mutable endpoint or queue row. Index `(owner_user_id, subscription_id, created_at DESC, delivery_id DESC)` (`notification_receipt_history_idx`) for authorized keyset history and partial `(event_id) WHERE state = 'queued'` (`notification_receipt_queued_event_idx`) for fan-out settlement. `sweepNotificationDeliveryRetention` (`web/lib/notifications/delivery-retention.ts`, wired into `system-sweeps.ts`) deletes settled terminal receipts older than 30 days and expired `notification_destination_reviews` in bounded `FOR UPDATE SKIP LOCKED` batches. Snapshot eligible connection versions with the event in the outbox transaction. A later target never inherits an older event.
+
+Serialize the final reversible send claim with [intent changes](attention-domain.md). Compare owner and live source grants, purpose, filter, enabled state and both revisions. Commit before network I/O. A stale or disabled binding cancels pending work. Already dispatched work retains its original identity and is reconciled without retargeting. Test both orders of a destination change versus a sender, deletion during delivery and expiry during pagination. Revalidate source visibility on every history page.
+
+Migration 0538 installs `capture_notification_reference` on the task, comment, clarification, HITL, schedule, Run, result and hold tables. The trigger writes the existing outbox and recipient receipt together. The `notification_reference_target` function gates capture, send, replay, history and redemption. A replay consumes eligibility on the prior attempt and creates a new internal event and delivery pair. The public event ID stays constant.
+
 ## Linked artifacts
 
 - Process flows: [`../system-analytics/outbound-webhooks.md`](../system-analytics/outbound-webhooks.md).

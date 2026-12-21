@@ -285,6 +285,43 @@ describe("dispatchDueSchedules", () => {
     await db.delete(schema.runSchedules).where(eq(schema.runSchedules.id, id));
   });
 
+  it("IT-EXAS-06 carries one manual queue_one attempt through repeated ticks to its Run", async () => {
+    const seed = await seedBase();
+
+    for (let i = 0; i < 3; i++)
+      await seedRun(seed, "Running", { onTask: false });
+    const id = await seedSchedule(seed, {
+      overlapPolicy: "queue_one",
+      nextFireAt: new Date(Date.now() + 60 * MIN),
+    });
+    const launch = launchStub();
+    const first = await db.transaction((tx) =>
+      dispatch.stageManualFire(tx, {
+        scheduleId: id,
+        now: new Date(),
+        operationId: randomUUID(),
+      }),
+    );
+    const history = () =>
+      db
+        .select()
+        .from(schema.runScheduleAttempts)
+        .where(eq(schema.runScheduleAttempts.originalScheduleId, id));
+
+    for (let i = 0; i < 3; i++) await dispatch.dispatchDueSchedules({ launch });
+    await db
+      .delete(schema.runs)
+      .where(eq(schema.runs.projectId, seed.projectId));
+    expect(await history()).toMatchObject([
+      { id: first.attemptId, outcome: "catchup_queued" },
+    ]);
+    await dispatch.dispatchDueSchedules({ launch });
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(await history()).toMatchObject([
+      { id: first.attemptId, outcome: "launched", runId: expect.any(String) },
+    ]);
+  });
+
   it("busy task: skip and start_anyway both record skipped_task_busy (no second concurrent run per task)", async () => {
     for (const policy of ["skip", "start_anyway"] as const) {
       const seed = await seedBase();
@@ -679,6 +716,47 @@ describe("dispatchDueSchedules", () => {
 });
 
 describe("dispatchScheduleNow", () => {
+  it("IT-EXAS-06 retains a safe hold reason across dispatch and deletion", async () => {
+    const seed = await seedBase();
+    const id = await seedSchedule(seed, {
+      nextFireAt: new Date(Date.now() + 60 * MIN),
+    });
+    const result = await dispatch.dispatchScheduleNow(id, {
+      actorUserId: seed.userId,
+      launch: async () => {
+        throw new MaisterError("PRECONDITION", "private details", {
+          details: { reason: "launch_task_held" },
+        });
+      },
+    });
+
+    expect(result).toMatchObject({
+      outcome: "launch_failed",
+      errorCode: "PRECONDITION",
+      reason: "launch_task_held",
+    });
+    expect((await scheduleRow(id)).lastFireError).toContain("launch_task_held");
+    const { deleteSchedule } = await import("@/lib/run-schedules/service");
+
+    await deleteSchedule(seed.projectId, id, { actorUserId: seed.userId });
+    const { rows } = await testDatabase.pool.query(
+      "SELECT * FROM run_schedule_attempts WHERE original_schedule_id=$1",
+      [id],
+    );
+
+    expect(rows).toMatchObject([
+      {
+        schedule_id: null,
+        project_id: seed.projectId,
+        schedule_revision: 1,
+        trigger_kind: "manual",
+        outcome: "launch_failed",
+        error_reason: "launch_task_held",
+      },
+    ]);
+    expect(JSON.stringify(rows)).not.toContain("private details");
+  });
+
   it("launches immediately without advancing next_fire_at, with the clicking user's id", async () => {
     const seed = await seedBase();
     const futureFire = new Date(Date.now() + 60 * MIN);

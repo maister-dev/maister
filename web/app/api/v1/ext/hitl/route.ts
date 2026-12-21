@@ -64,6 +64,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           owner.role,
           {
             recipient,
+            scratchAuthorId: personalHitlReader(ctx.actor) ? owner.id : null,
             ...(query.includeCompany ? {} : { companyIds: [] }),
           },
           db,

@@ -162,3 +162,36 @@ describe("pure computation (no timers)", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+it("UT-EDGE-EXAS-08 matches the calendar, browser and API across both New York clock changes", async () => {
+  const { previewCronSchedule } =
+    await import("@/lib/run-schedules/cron-builder");
+  const { calendarPreview } = await import("@/lib/run-schedules/cron");
+  const timezone = "America/New_York";
+
+  for (const [cron, start, first, second] of [
+    [
+      "30 2 * * *",
+      "2026-03-08T05:00Z",
+      "2026-03-08T07:30:00.000Z",
+      "2026-03-09T06:30:00.000Z",
+    ],
+    [
+      "30 1 * * *",
+      "2026-11-01T04:00Z",
+      "2026-11-01T05:30:00.000Z",
+      "2026-11-02T06:30:00.000Z",
+    ],
+  ]) {
+    const from = new Date(start);
+    const preview = calendarPreview(cron, timezone, from);
+
+    expect(preview.occurrences.slice(0, 2)).toEqual([first, second]);
+    expect(preview.nextFireAt).toBe(
+      nextFireAt(cron, timezone, from).toISOString(),
+    );
+    expect(
+      previewCronSchedule(cron, timezone, { from, count: 5 }),
+    ).toMatchObject({ ok: true, runs: preview.occurrences });
+  }
+});

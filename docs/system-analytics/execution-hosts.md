@@ -18,6 +18,10 @@ The [Stage D extension](execution-host-channel.md) defines the outbound executio
 
 ## Purpose
 
+The [external Scratch reader](external-personal-workspaces.md#private-scratch) associates assistant text with the accepted prompt on the same host session, event stream and assignment. Queue order alone cannot establish which command produced a response.
+
+Scratch binds an external cancellation to the original attempt and command in the same transaction that issues it. A lost acknowledgement leaves the operation unknown. The next prompt on that incarnation waits while the cancel is unresolved. Recovery reads the original host receipt and never retries the action against a successor. A confirmed cancel reports the host's `cancelled` value. Session deletion alone cannot prove a workbench stop or removal. Those receipts settle with the corresponding Run transition or recorded drop.
+
 This domain owns how Web Core **addresses execution**: the durable identity of
 the local **execution host** (the supervisor daemon), the durable per-run
 **execution assignment** whose monotonically increasing **epoch** names the
@@ -1531,6 +1535,10 @@ exposing private scratch contents to global administrators:
   Stop invokes `promoteNextPending` for the appropriate pool, logs
   `admin.operational_stop`, and returns
   `{ ok, runId, runStatus, supervisorStopped }`. If Scratch settles before the stop owns its transition, the response is `409 CONFLICT` with `details.reason: slot_already_settled` and the winning `details.runStatus`. The confirmation identifies the slot by its opaque Run ID. Scratch content routes still enforce their unavailable-resource contract.
+
+### External operation recovery (Designed)
+
+Persist the [operation identity](../db/integrations-domain.md) and stable native command before host delivery. A timeout requires reconciliation against the original host, assignment epoch and attempt, including a replacement fence. Never dispatch a second effect from an unverified acknowledgement. Keep object fetch and staging outside SQL locks.
 
 ## Expectations
 

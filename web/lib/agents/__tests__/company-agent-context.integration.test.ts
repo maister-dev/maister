@@ -225,6 +225,7 @@ import { POST as assignmentPost } from "@/app/api/specialist-assignments/route";
 import { POST as externalAssignmentPost } from "@/app/api/v1/ext/specialist-assignments/route";
 import { POST as inboundAgentEventPost } from "@/app/api/agents/[agentId]/event/route";
 import { POST as routedProjectLaunchPost } from "@/app/api/projects/[slug]/agents/[agentId]/launch/route";
+import { readBindingImpact } from "@/lib/agents/binding-review";
 import { PATCH as projectAgentPatch } from "@/app/api/projects/[slug]/agents/[agentId]/route";
 import { POST as taskCommentPost } from "@/app/api/projects/[slug]/tasks/[number]/comments/route";
 import { GET as externalAssignmentGet } from "@/app/api/v1/ext/specialist-assignments/[assignmentId]/route";
@@ -337,6 +338,44 @@ async function retainedPrompt(runId: string): Promise<string> {
   )[0]!;
 
   return readPromptRequest(command, host.hostKey).payload.prompt;
+}
+
+async function verifyEventSource(
+  secret: string,
+  owner: { kind: string; companyId?: string; projectId?: string },
+  sourceId: string,
+  body: unknown,
+): Promise<void> {
+  const { GET } = await import("@/app/api/v1/ext/agent-event-sources/route");
+  const query = new URLSearchParams({
+    agentId: "rah:webhook-observer",
+    variant: owner.kind + "_assignment",
+    ...(owner.projectId ? { projectId: owner.projectId } : {}),
+  });
+  const discover = () =>
+    GET(
+      new NextRequest(
+        "http://localhost/api/v1/ext/agent-event-sources?" + query,
+        { headers: { Authorization: `Bearer ${secret}` } },
+      ),
+    );
+  const response = await discover();
+  const data = await response.json();
+
+  expect(data).toMatchObject({ sources: [{ sourceId, owner }] });
+  const schema = data.sources[0].inputSchema;
+
+  expect(Buffer.byteLength(JSON.stringify(schema))).toBeLessThanOrEqual(16384);
+  const validate = new Ajv({ strict: false, validateFormats: false }).compile(
+    schema,
+  );
+
+  expect(validate(body), JSON.stringify(validate.errors)).toBe(true);
+  expect(validate({ ...(body as object), actor: "injected" })).toBe(false);
+  query.set("projectId", owner.projectId ?? randomUUID());
+  if (owner.kind === "company") expect((await discover()).status).toBe(400);
+  query.set("variant", "legacy_project_webhook");
+  expect((await discover()).status).toBe(403);
 }
 
 const submitExternal = (
@@ -2428,6 +2467,13 @@ describe("company and project intake through the real supervisor and ACP", () =>
           scopes: ["agents:trigger", "assignments:submit"],
         },
         db,
+      );
+
+      await verifyEventSource(
+        token.secret,
+        body.assignment.owner,
+        binding.specialist.bindingId,
+        body,
       );
       const key = randomUUID();
       const submit = (
@@ -5259,6 +5305,13 @@ describe("company and project intake through the real supervisor and ACP", () =>
       ).rows[0]!.schedules_revision;
 
       browserSession.user = await requireActiveUserById(administratorId);
+      const reviewBinding = async (agentId: string) =>
+        (
+          await readBindingImpact(database.db, {
+            projectId: project.id,
+            agentId,
+          })
+        ).guard;
       const mentionConfiguration = await projectAgentPatch(
         new NextRequest(
           `http://localhost/api/projects/${project.slug}/agents/rah:wire-observer`,
@@ -5270,6 +5323,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
               "Sec-Fetch-Site": "same-origin",
             },
             body: JSON.stringify({
+              review: await reviewBinding("rah:wire-observer"),
               schedulesRevision: mentionRevision,
               schedules: [
                 { triggerType: "mention", enabled: true },
@@ -5342,6 +5396,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
               "Sec-Fetch-Site": "same-origin",
             },
             body: JSON.stringify({
+              review: await reviewBinding("rah:wire-observer"),
               schedulesRevision: mentionRevision + 1,
               schedules: [
                 {
@@ -5816,6 +5871,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
               "Sec-Fetch-Site": "same-origin",
             },
             body: JSON.stringify({
+              review: await reviewBinding("rah:flow-coordinator"),
               schedulesRevision: coordinatorMentionRevision,
               schedules: [{ triggerType: "mention", enabled: true }],
             }),
@@ -7052,6 +7108,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
               "Sec-Fetch-Site": "same-origin",
             },
             body: JSON.stringify({
+              review: await reviewBinding("rah:wire-observer"),
               schedulesRevision: sourceRevision,
               schedules: [
                 {
@@ -7507,7 +7564,11 @@ describe("company and project intake through the real supervisor and ACP", () =>
                 Origin: "http://localhost",
                 "Sec-Fetch-Site": "same-origin",
               },
-              body: JSON.stringify({ schedulesRevision: revision, schedules }),
+              body: JSON.stringify({
+                review: await reviewBinding(agentId),
+                schedulesRevision: revision,
+                schedules,
+              }),
             },
           ),
           { params: Promise.resolve({ slug: project.slug, agentId }) },
@@ -8267,6 +8328,13 @@ describe("company and project intake through the real supervisor and ACP", () =>
       } = parse(
         await readFile(resolve("../docs/api/web.openapi.yaml"), "utf8"),
       );
+
+      await verifyEventSource(
+        webhookTokens[0]!.secret,
+        webhookRequest.assignment.owner,
+        webhookLink.linkId,
+        webhookRequest,
+      );
       const validateProjectWebhook = new Ajv({
         strict: false,
         validateFormats: false,
@@ -8457,6 +8525,20 @@ describe("company and project intake through the real supervisor and ACP", () =>
       );
 
       expect(webhookReplay.status).toBe(200);
+      const publicReplay = await submitProjectWebhook(
+        "rah:webhook-observer",
+        webhookRequest,
+        webhookDelivery,
+        webhookTokens[1].secret,
+        { Accept: "application/vnd.maister.agent-event.v1+json" },
+      );
+
+      expect(publicReplay.status).toBe(200);
+      expect(await publicReplay.json()).toEqual({
+        id: expect.any(String),
+        status: expect.any(String),
+        runIds: expect.arrayContaining([webhookRunId, webhookReplacementRunId]),
+      });
       expect(
         specialistAssignmentSchema.parse(await webhookReplay.json()).runIds,
       ).toEqual(
@@ -8657,13 +8739,22 @@ describe("company and project intake through the real supervisor and ACP", () =>
         },
         randomUUID(),
         webhookTokens[0].secret,
+        { Accept: "application/vnd.maister.agent-event.v1+json" },
       );
 
       expect(flowWebhook.status).toBe(201);
-      const flowWebhookQueued = specialistAssignmentSchema.parse(
-        await flowWebhook.json(),
-      );
+      const flowWebhookQueued = await flowWebhook.json();
 
+      expect(flowWebhookQueued).toEqual({
+        id: expect.any(String),
+        status: "queued",
+        runIds: [],
+        admission: {
+          kind: "qualification_wait",
+          taskId: expect.any(String),
+          reason: "qualification_required",
+        },
+      });
       expect(flowWebhookQueued.runIds).toEqual([]);
       const webhookCarrier = (
         await database.pool.query<{ project_task_id: string }>(

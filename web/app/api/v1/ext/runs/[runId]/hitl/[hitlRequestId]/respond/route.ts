@@ -18,7 +18,10 @@ import { publicHitlRespondError } from "@/lib/hitl-response-error";
 import { isSpecialPlanReview } from "@/lib/services/personal-hitl-review";
 import { STRUCTURED_ASK_RESPONSE_MAX_BYTES } from "@/lib/hitl-response-contract";
 import { structuredAskDeclaration } from "@/lib/structured-ask";
-import { readBoundedJson } from "@/lib/http/bounded-json";
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import {
   HUMAN_HITL_SCOPE,
   requiresPersonalHumanGrant,
@@ -47,6 +50,7 @@ type Db = any;
 const ENDPOINT = "POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond";
 const SCOPE = "hitl:respond";
 const HUMAN_SCOPE = HUMAN_HITL_SCOPE;
+const LEGACY_RESPONSE_MAX_BYTES = 64 * 1024;
 const log = pino({
   name: "ext-hitl-respond",
   level: process.env.LOG_LEVEL ?? "info",
@@ -223,6 +227,7 @@ export async function POST(
             }
           : {
               kind: "api_token" as const,
+              publicCredential: ctx.actor.publicCredential,
               tokenId: ctx.actor.tokenId,
               projectId: ctx.projectId,
               label: ctx.actor.actorLabel,
@@ -232,9 +237,23 @@ export async function POST(
       try {
         const structured =
           structuredAskDeclaration(hitlRows[0].schema) !== undefined;
-        const raw: unknown = structured
-          ? await readBoundedJson(req, STRUCTURED_ASK_RESPONSE_MAX_BYTES)
-          : await req.json().catch(() => undefined);
+        let raw: unknown;
+
+        if (structured) {
+          raw = await readBoundedJson(req, STRUCTURED_ASK_RESPONSE_MAX_BYTES);
+        } else {
+          try {
+            raw = await readBoundedJson(
+              req,
+              LEGACY_RESPONSE_MAX_BYTES,
+              undefined,
+              { requireContentType: false },
+            );
+          } catch (parseErr) {
+            if (isJsonBodyTooLargeError(parseErr)) throw parseErr;
+            raw = undefined;
+          }
+        }
         const parsed = responseBodySchema.safeParse(raw);
 
         if (!parsed.success)

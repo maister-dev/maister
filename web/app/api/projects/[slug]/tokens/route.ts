@@ -5,6 +5,14 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
+import {
+  issuanceFormat,
+  publicTokenGrants,
+} from "@/lib/tokens/public-issuance";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
@@ -21,11 +29,12 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-const postBodySchema = z.object({
-  name: z.string().min(1),
+const postBodySchema = z.strictObject({
+  name: z.string().trim().min(1).max(120),
   kind: z.enum(["project", "user"]).optional(),
-  scopes: z.array(z.enum(TOKEN_SCOPE_VALUES)).min(1).optional(),
-  expiresAt: z.string().datetime().optional(),
+  scopes: z.array(z.enum(TOKEN_SCOPE_VALUES)).optional(),
+  broadConsent: z.boolean().optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
 });
 
 function httpStatusForCode(code: string): number {
@@ -34,6 +43,7 @@ function httpStatusForCode(code: string): number {
       return 401;
     case "UNAUTHORIZED":
     case "PASSWORD_CHANGE_REQUIRED":
+    case "ACCOUNT_INACTIVE":
       return 403;
     case "PRECONDITION":
     case "CONFLICT":
@@ -84,20 +94,7 @@ export async function POST(
 
   try {
     const user = await requireActiveSession();
-    let body: z.infer<typeof postBodySchema>;
-
-    try {
-      body = postBodySchema.parse(await req.json());
-    } catch (err) {
-      return errorResponse(
-        new MaisterError(
-          "CONFIG",
-          `invalid POST body: ${(err as Error).message}`,
-        ),
-        slug,
-      );
-    }
-
+    const format = issuanceFormat(req);
     const db = getDb() as unknown as { select: any; insert: any };
 
     const projectRows = await db
@@ -112,13 +109,44 @@ export async function POST(
 
     await requireProjectAction(project.id, "editSettings");
 
+    let body: z.infer<typeof postBodySchema>;
+
+    try {
+      body = postBodySchema.parse(
+        await readBoundedJson(req, 64 * 1024, undefined, {
+          requireContentType: false,
+        }),
+      );
+      if (format === "assistant" && !body.kind)
+        throw new MaisterError("CONFIG", "Assistant token kind required");
+    } catch (err) {
+      if (isJsonBodyTooLargeError(err)) {
+        return NextResponse.json(
+          {
+            code: "CONFIG",
+            message: err instanceof Error ? err.message : "body too large",
+            details: { reason: "json_body_too_large" },
+          },
+          { status: 413 },
+        );
+      }
+
+      return errorResponse(
+        new MaisterError(
+          "CONFIG",
+          `invalid POST body: ${(err as Error).message}`,
+        ),
+        slug,
+      );
+    }
+
     const expiresAt = body.expiresAt ? new Date(body.expiresAt) : null;
     const issued = await issueToken({
       projectId: project.id,
       name: body.name,
       tokenKind: body.kind ?? "project",
       ownerUserId: body.kind === "user" ? user.id : null,
-      scopes: body.scopes,
+      scopes: publicTokenGrants(body.kind === "user" ? "U" : "S", format, body),
       createdByUserId: user.id,
       expiresAt,
     });

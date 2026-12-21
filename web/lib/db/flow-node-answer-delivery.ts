@@ -92,7 +92,8 @@ async function projectDeliveries(
 
         if (!owner.rows.length) return false;
         const { rows: updated } = await tx.execute<{ step_id: string }>(sql`
-          UPDATE hitl_requests q SET responded_at=clock_timestamp()
+          UPDATE hitl_requests q SET responded_at=clock_timestamp(),
+            delivery_command_id=${target.commandId}, continuation_outcome='continued'
           WHERE q.id=${target.questionId} AND ${awaitingDelivery}
           RETURNING q.step_id
         `);

@@ -10,17 +10,27 @@
 > [ADR-040](../decisions.md#adr-040), [ADR-041](../decisions.md#adr-041),
 > [ADR-042](../decisions.md#adr-042).
 >
-> **Designed:** cross-project relation addressing over `toTaskKey` plus the
+> **Implemented:** cross-project relation addressing over `toTaskKey` plus the
 > `requires` kind on the ext relations route and the MCP facade
 > ([ADR-155](../decisions.md#adr-155-cross-project-task-relations)), and
 > opt-in cross-project reach for agent tokens at the ext-handler seam
 > ([ADR-156](../decisions.md#adr-156-cross-project-agent-facade-reach)).
 >
-> **Designed (personal librarian):** the `librarian` token kind with per-request
+> **Implemented (personal librarian):** the `librarian` token kind with per-request
 > live RBAC ([ADR-186](../decisions.md#adr-186-librarian-delegated-authority-per-turn-owner-bound-tokens-with-live-rbac)),
 > `Idempotency-Key` on effectful routes, the new ext routes and the librarian MCP
 > toolset ([ADR-187](../decisions.md#adr-187-librarian-operation-ledger-confirmation-cards-and-launch-intent)).
 > See "Librarian external surface" below.
+>
+> **Implemented (External API & MCP P0/P1 — ADR-247..250):** profile-scoped MCP
+> transport ([external-mcp-transport.md](external-mcp-transport.md)), personal HITL
+> ([external-personal-hitl.md](external-personal-hitl.md)), Librarian task-attachment
+> selection ([librarian-task-attachments.md](librarian-task-attachments.md),
+> publication Designed), scoped event claims and operation recovery
+> ([external-event-claims-and-idempotency.md](external-event-claims-and-idempotency.md)),
+> agents and schedules ([external-agents-and-schedules.md](external-agents-and-schedules.md)),
+> signals and signed subscriptions ([external-signals-and-subscriptions.md](external-signals-and-subscriptions.md)),
+> and personal Scratch/Spaces/initiatives ([external-personal-workspaces.md](external-personal-workspaces.md)).
 
 ## Purpose
 
@@ -383,7 +393,9 @@ Transitions:
 ### Token issue, verify, and audit
 
 Session-auth token-management routes issue and revoke tokens. The external REST
-surface verifies on every call and writes an audit row.
+surface verifies the bearer for each HTTP request. MCP discovery lists the
+selected catalog. Web authorizes resource access and audits the operation
+when a tool dispatches a request.
 
 ```mermaid
 sequenceDiagram
@@ -496,6 +508,8 @@ sequenceDiagram
 
 ### Gate-report: gate flip, test_report artifact, review refusal
 
+For keyed reports use an S credential and `gate_report.operationKey`. A matching token, Run, gate, key and canonical report recover the original status and artifact ID even after the Run settles. A changed report under that key conflicts. Unkeyed calls preserve the original live-report behavior.
+
 The success path is atomic. A blocking `external_check` gate that is `pending`,
 `failed`, `stale`, or `skipped` blocks `assertEvidenceReady` at the review chokepoint.
 
@@ -516,6 +530,9 @@ sequenceDiagram
     else cross-project resource
         EXT->>DB: INSERT token_audit_log result=error status=404
         EXT-->>CI: 404
+    else exact authorized replay
+        EXT->>DB: Read issuer-bound report receipt and audit the replay
+        EXT-->>CI: 200 — original status and artifactId
     else non-external or unknown gate
         EXT->>DB: INSERT token_audit_log result=error status=404
         EXT-->>CI: 404
@@ -526,6 +543,7 @@ sequenceDiagram
         Note over EXT,DB: ONE db.transaction — rollback-safe
         EXT->>DB: UPDATE gate_results SET status=passed/failed
         EXT->>DB: INSERT artifact_instances kind=test_report producer=gate
+        EXT->>DB: Bind keyed operation to artifact and verdict when supplied
         EXT->>DB: INSERT token_audit_log result=ok scope=gates:report
         EXT->>DB: UPDATE project_tokens SET last_used_at = now()
         EXT-->>CI: 200 — gateId, status, artifactId
@@ -714,7 +732,7 @@ allow-list come from one source with a drift test
 
 | Route (MCP tool) | Scope | Contract | Identifiers |
 | --- | --- | --- | --- |
-| `POST /projects/{slug}/tasks` (`task_create`) | `tasks:create` | optional strict `source {kind, instance, scope, externalId, externalKey?, url?}`; 201 receipt carries `source`; 409 `source_already_bound` (+ `existingTaskId`, `existingTaskKey`); 422 `CONFIG` invalid shape; 422 `source_not_allowed_for_token` for librarian tokens (the only token kind with `Idempotency-Key` replay); for every other token a repeated create for a bound identity is the 409 above | slug `url-param`; actor `auth-context`; project `server-state`; `source.*` `body-controlled` (validated, identity scoped to the server-state project, never fetched) |
+| `POST /projects/{slug}/tasks` (`task_create`) | `tasks:create` | optional strict `source {kind, instance, scope, externalId, externalKey?, url?}`; 201 receipt carries `source`; 409 `source_already_bound` (+ `existingTaskId`, `existingTaskKey`); 422 `CONFIG` invalid shape; 422 `source_not_allowed_for_token` for librarian tokens (legacy conversation replay). Designed public replay under ADR-249 resolves an authorized exact key first. Without a matching receipt a repeated create for a bound identity is the 409 above | slug `url-param`; actor `auth-context`; project `server-state`; `source.*` `body-controlled` (validated, identity scoped to the server-state project, never fetched) |
 | `GET /projects/{slug}/tasks/by-source?kind=&instance=&externalId=` (`task_find_by_source`) | `tasks:read` | 200 `{task: TaskDTO \| null}` across all task statuses; 422 invalid query | slug `url-param`; query `body-controlled`; project `server-state` |
 | `PUT /projects/{slug}/tasks/{taskId}/source` (`task_source_bind`) | `tasks:update` | bind an unbound task; same identity → 200 no-op; other identity on the task → 409 `source_conflict`; identity bound elsewhere → 409 `source_already_bound`; optional `expectedRevision` → 409 `stale_revision` | slug, taskId `url-param`; project/task `server-state`; body `body-controlled` |
 
@@ -758,6 +776,60 @@ A tagged declaration that exceeds the list budget yields a summary with `schemaT
 
 Worktree and artifact disclosure uses private/no-store caching and a 64 KiB text limit. Deny materialized agent settings, control directories (`.git`, `.maister`), dotenv secrets, key files and credential configuration, including both sides of renames. Reject symlink/submodule targets and binary previews. Apply protected-content screening before serializing excerpts or computing visible totals. When a preview cannot be safely screened within producer limits, refuse the content and retain only independently authorized metadata. Use the same policy for local and addressed hosts.
 
+
+### External assistant authority and operation inventory
+
+The [external operation matrix](external-api-mcp-traceability.md) links each action to its owning domain, task and primary test.
+
+The [contract inventory](../../mcp/src/operation-manifest.ts) assigns each operation in [external v1](../api/external/operations.openapi.yaml) to a primary tool, a conditional dispatch or an exclusion. The registry has 255 tools over 248 distinct pairs. Three question origins, upload-item status, operation lookup and vault-note lookup raise coverage to 254 of 277. Both Librarian proposal redirects reuse the card endpoint. Thirteen external v1 operations belong to later specialist and stand work, six carry HTTP bytes or SSE and four serve native producers. The total includes the [absolute agent event](../api/web.openapi.yaml). Launch v2 uses the negotiated media type on the same operation. A tool in discovery confers no authority.
+
+For `task_create`, `task_update` and `triage_set` a public caller may supply `operationKey` (8–128 ASCII letters, digits, dot, colon, dash or underscore). REST uses `Idempotency-Key`. Capture `X-Maister-Operation-Id` or MCP `_meta.operationId`. The canonical destination is the original external v1 path beginning with `/api/v1/ext/projects/`, including the project slug, task ID and `/triage` where applicable. Use `extCreateTask`, `extUpdateTask` or `extTriageTask` and version 1. The PATCH response reads today's authorized task. The operation receipt retains the applied revision.
+
+The same key contract covers `comment_create` (`extCreateTaskComment`), `relation_add` (`extAddTaskRelation`), `relation_remove` (`extRemoveTaskRelation`) and `run_operator_message` (`extSendOperatorMessage`). Use the full path ending in `/comments` or `/operator-message`. For a directed edge append `?kind=requires&target=42` to the source task's `/relations` path, substituting the actual kind and target. Use the decimal number within the source project and the canonical task key such as `SIB-4` across projects. Both grants must remain valid. A retry reports the original change even if another operation subsequently reversed it.
+
+Only P and U with a user owner may send operator messages. Scratch additionally requires the owner of that Run. Keep the operation ID while the outcome is `queued`. A stored message or pending transport does not prove delivery. A Flow returns HTTP 202 with `refused_requires_rework` and stores no message.
+
+Use `task_creation_preview` before creating a task. A P or U caller with explicit `schedules:read` and project settings authority may see up to 100 candidate binding IDs. An empty list means unknown. A new binding, changed task or hidden rule can still trigger work.
+
+For inbound webhooks use `agent_event_sources` followed by `agent_event_submit` with [one explicit variant](external-signals-and-subscriptions.md#event-intake). Each source has its own replay protocol.
+
+Both public profiles expose `operation_get`. Call it with `operationId` for `GET /api/v1/ext/operations/{operationId}`. After a lost acknowledgement, supply the original `kind`, integer `version`, canonical `destination` and `key` for `POST /api/v1/ext/operations/lookup`. Use the same token. The response includes only the authorized locator and outcome. Unknown and inaccessible receipts return 404. A terminal receipt expires after 30 days and its key stays reserved. See [operation recovery](external-event-claims-and-idempotency.md).
+
+The server verifies expiry, revocation, current owner and immutable row bindings before classifying a credential. P is an unbound user token with an owner, U a user token with an owner and a fixed project, S a project token with that project and no user. N covers native sessions and internal credentials. Any origin, bound Run, knowledge attempt, company or installation Run, turn, agent binding or legacy `agent-run:` or `orchestrator-run:` name excludes public use, even for a user or project row. Missing binding evidence fails closed. Scratch questions use native exact `hitl:scratch:request` only. The public picker and API cannot issue it. Private conversation, runtime publication and judge operations remain on their native paths.
+
+The `personal-assistant` profile serves P and eligible U. The `project-integration` profile serves S and eligible U. Web resolves U against its bound project and current user permissions at resource access. A personal profile cannot promote U to P. An S credential never borrows a user. Native profiles keep their explicit owner contracts, including Flow, Scratch, vault, company, installation and both Librarians. The supervisor bundle, core and AIF consumers must exercise the same allowlists. Preserve the unconfigured legacy catalog separately. Reject unknown profiles before serving.
+
+| Owner and primary proof | Actor, v1 operation and grant | Additional authority and protected result |
+| --- | --- | --- |
+| C1 · MCP contract | P/U/S discover, list and call within the selected profile | No credentials in discovery, errors or logs. Validate each transport and protocol version independently. |
+| C2 · HITL integration | P inbox `hitl:inbox:read`, Run/detail/status `hitl:read`, lookup with applicable catalog grant, uploads `hitl:attachments:upload`, media `runs:media:read` | Author or recipient plus every source. Submit/retry requires the applicable Human, legacy or assignment grants. Keep the accepted identity and one continuation. |
+| C2 · clarification integration | P decisions `decisions:read`, detail `tasks:read`, answer `hitl:respond:human` | Addressed recipient, live task and `answerHitl`. No synthetic Run. |
+| C3 · task integration | N transfers through a bound private turn. P/U/S list/get with `tasks:read` and fetch bytes with additional `tasks:attachments:read` | Current task and repository access. Private locators never leave the source. |
+| C4 · agent integration | U/S legacy `agents:trigger`, P assignment with `agents:trigger` and `assignments:submit` | Project binding and launch rights or explicit company/assignment authority. Return the scoped carrier or Run. |
+| C5 · operation integration | P/U/S mutation or receipt lookup with original action grants | Recheck original principal, token, canonical target and current source rights on every replay. Never disclose an effect by key alone. |
+| M1 · agent integration | P/U `agents:read`, `agents:configure`, `agents:launch`. S only for explicitly authorized discovery or native automation | Repository, settings and launch are independent. Apply recovery and activity rights to attempts. |
+| M2 · schedule integration | P/U `schedules:read`, `schedules:manage`, `schedules:trigger` | Enforce each native kind's owner, assignment and dispatch policy. Require settings rights for agent bindings. |
+| M3 · Scratch integration | P `scratch:read`, `scratch:start`, `scratch:message`, `scratch:control`, `scratch:share` | Author, project and source rights on each action, event and attachment. Shared visibility alone never grants control. |
+| M4 · Space integration | P `spaces:read`, `spaces:manage`, `spaces:members`, `spaces:projects`, `spaces:relations` | Check role, scope generation, affected projects and relation endpoints independently. |
+| M5 · initiative integration | P `spaces:discuss`, `initiatives:read`, `initiatives:propose`, `initiatives:confirm`, `initiatives:evidence`, `initiatives:review` | Participant, author, designated reviewer and current project authority by transition. No implicit task publication. |
+| M6 · signal integration | S `waits:signal` or `gates:report`, P/U `spaces:release:observe` | Separate occurrence, head and observer lease. Only the issuer can inspect a closed wait receipt. |
+| M6 · subscription integration | P `notifications:subscriptions` plus `notifications:events` for new families | Consent per destination. Recheck current source authority before delivery, catch-up and reference resolution. |
+
+New grants require exact issuance. Existing grants retain [their wildcard policy](../../web/types/token-scopes.ts) and additional native checks. Personal Human consent remains a separate opt-in. For project routes use the **effective** scope after resolving the target and variant. Preserve the explicit [project actions](../../web/lib/tokens/ext-handler.ts) and require these additions for public variants.
+
+| Effective project scope | Required project action |
+| --- | --- |
+| `projects:read` | `readBoard` plus directory policy |
+| `agents:trigger`, `agents:launch`, `scratch:start` | `launchRun` plus `runs:launch` for task-bound agent work and `tasks:update` for accompanying edits |
+| `agents:read`, `tasks:attachments:read`, `hitl:lookup:repo` | `readRepoFiles` |
+| `agents:configure` | `editSettings` |
+| `schedules:read` | `readBoard` plus native visibility |
+| `schedules:trigger` | `manageSchedules` for task schedules, `editSettings` for agent rules, plus `launchRun` and conditional `launchUnattended` |
+| `schedules:manage` | `manageSchedules` plus `launchRun` and applicable `launchUnattended`, or `editSettings` for agent bindings, selected by resolved kind |
+| `scratch:read` | `readScratchRun` |
+| `scratch:message`, `scratch:control`, `scratch:share` | `operateScratchRun` plus native transition policy |
+
+Other owner routes resolve authority through their domain handler. Service-only signal and native coordinator routes require their bound authority. Unknown project actions are denied, never defaulted to `readBoard`. Refuse invalid credentials with 401, missing authority with 403, concealed objects with 404 and stale transitions with 409. Never reveal hidden names, counts or cursors. Log operation, profile, version, mapped count and bounded refusal only. Integration tests must cover a weaker scope hint, revoked membership, a mismatched U, and runtime rows that share each public token kind.
 
 ## Expectations
 
@@ -825,32 +897,35 @@ Worktree and artifact disclosure uses private/no-store caching and a 64 KiB text
 - The ext relations `opBodySchema` MUST offer the same five kinds as the internal
   route — `blocks | depends_on | parent_of | requires | duplicate_of` — on BOTH
   `POST` and `DELETE`, so every kind the orchestrator can mint is also removable
-  over ext and MCP. (Designed)
+  over ext and MCP. (Implemented)
 - `toNumber` and `toTaskKey` MUST be mutually exclusive on the relations body —
   exactly one present — with both-present or neither-present returning `CONFIG`
   (status 422 on this surface, per `httpStatusForExtCode`; the internal route
-  returns 400). (Designed)
+  returns 400). (Implemented)
 - A project-bound ext token (`actor.projectId !== null`) whose `toTaskKey` resolves
   to a different project MUST be refused 403 `UNAUTHORIZED` with a failure
   `token_audit_log` row recording the target project — deliberately NOT the
   existence-hidden 404 used for URL-project scoping, because the caller supplied a
-  globally-unique key and the refusal must be actionable. (Designed)
+  globally-unique key and the refusal must be actionable. (Implemented)
 - A NULL-project user token MUST pass
   `requireProjectActionForUser(ownerUserId, targetProjectId, "manageTaskRelations")`
   on the TARGET project before a cross-project relation is created or removed.
-  (Designed)
+  (Implemented)
 - An agent token MUST reach another project only when the route's scope is in
   `CROSS_PROJECT_AGENT_SCOPES`, the agent holds an enabled `agent_project_links`
   row in the target project with `cross_project_reach = true`, and
   `runs.agent_chain_depth < MAISTER_MAX_AGENT_CHAIN_DEPTH`; every denial MUST stay
-  an existence-hidden 404 carrying a WARN with its `reason`. (Designed)
-- Every scope in `CROSS_PROJECT_AGENT_SCOPES` MUST have a `PROJECT_ACTION_BY_SCOPE`
-  entry, because `projectActionForScope` ends in `?? "readBoard"` and an unmapped
-  write scope silently resolves to the viewer-level action. (Designed)
+  an existence-hidden 404 carrying a WARN with its `reason`. (Implemented)
+- Every scope in `CROSS_PROJECT_AGENT_SCOPES` and every project route scope MUST
+  have an explicit `PROJECT_ACTION_BY_SCOPE` entry; `projectActionForScope` fails
+  closed (`undefined` → 403 `UNAUTHORIZED`), never falling back to `readBoard`,
+  and live owner RBAC (`refusePublicProjectAction`) runs for all user-owned
+  project-bound (`U`) and global (`P`) credentials whenever a target project is
+  resolved. (Implemented)
 - MCP `TOOL_SPECS` for `relation_add` / `relation_remove` MUST mirror the ext
   route's body schema — `toTaskKey` and the `requires` kind included — as asserted
   by `mcp/src/__tests__/tool-contract.test.ts` against
-  `docs/api/external/operations.openapi.yaml`. (Designed)
+  `docs/api/external/operations.openapi.yaml`. (Implemented)
 
 ## Edge cases
 
@@ -972,15 +1047,28 @@ See [the governing contract](waits.md).
   [ADR-047](../decisions.md#adr-047) (thin MCP facade),
   [ADR-155](../decisions.md#adr-155-cross-project-task-relations) (cross-project
   task relations — `toTaskKey` addressing, kind parity, the deliberate
-  403-vs-404 asymmetry; Designed),
+  403-vs-404 asymmetry; Implemented),
   [ADR-156](../decisions.md#adr-156-cross-project-agent-facade-reach)
   (cross-project agent facade reach — `CROSS_PROJECT_AGENT_SCOPES`, the
-  attachment-as-grant model, `runs.agent_chain_depth`; Designed),
+  attachment-as-grant model, `runs.agent_chain_depth`; Implemented),
   [ADR-186](../decisions.md#adr-186-librarian-delegated-authority-per-turn-owner-bound-tokens-with-live-rbac)
-  (librarian turn tokens, live RBAC, scope policy; Designed),
+  (librarian turn tokens, live RBAC, scope policy; Implemented),
   [ADR-187](../decisions.md#adr-187-librarian-operation-ledger-confirmation-cards-and-launch-intent)
-  (operation ledger, `Idempotency-Key`, new ext routes and MCP tools; Designed).
-- Librarian contracts (Designed): [`librarian-authority.md`](librarian-authority.md),
+  (operation ledger, `Idempotency-Key`, new ext routes and MCP tools; Implemented),
+  [ADR-247](../decisions/adr-247.md) (profile-scoped MCP transport; Implemented),
+  [ADR-248](../decisions/adr-248.md) (scoped agent event claims; Implemented),
+  [ADR-249](../decisions/adr-249.md) (external operation ledger and authority; Implemented),
+  [ADR-250](../decisions/adr-250.md) (personal notification destinations and signed references; Implemented).
+- External API & MCP domain contracts:
+  [`external-mcp-transport.md`](external-mcp-transport.md),
+  [`external-personal-hitl.md`](external-personal-hitl.md),
+  [`librarian-task-attachments.md`](librarian-task-attachments.md),
+  [`external-event-claims-and-idempotency.md`](external-event-claims-and-idempotency.md),
+  [`external-agents-and-schedules.md`](external-agents-and-schedules.md),
+  [`external-signals-and-subscriptions.md`](external-signals-and-subscriptions.md),
+  [`external-personal-workspaces.md`](external-personal-workspaces.md),
+  [`external-api-mcp-traceability.md`](external-api-mcp-traceability.md).
+- Librarian contracts: [`librarian-authority.md`](librarian-authority.md),
   [`librarian-operations.md`](librarian-operations.md).
 - DB ERD: [`../db/integrations-domain.md`](../db/integrations-domain.md),
   [`../db/erd.md`](../db/erd.md).
@@ -1040,7 +1128,7 @@ audit/operation-ledger and attention invalidation; no client polling is added.
 
 ## Scheduled request privacy (Implemented)
 
-Existing runs:read and MCP run_get/run_collect exclude raw scheduled input and snapshots; no schedule CRUD tool or extra scope is introduced. The [owning request contract](scheduled-agent-requests.md) requires readRepoFiles for web history disclosure.
+Existing `runs:read` and MCP `run_get`/`run_collect` exclude raw scheduled input and snapshots. Implemented schedule management ([`external-agents-and-schedules.md`](external-agents-and-schedules.md)) uses independent exact grants (`schedules:read`, `schedules:manage`, `schedules:trigger`). The [owning request contract](scheduled-agent-requests.md) requires `readRepoFiles` for web history disclosure.
 
 Personal clients map MCP tools to the matching REST operation and surface its JSON errors unchanged. `hitl_inbox` accepts `cursor`, `limit` and `includeCompany`. `hitl_list` accepts `runId`. `hitl_lookup_options` takes `runId`, `hitlRequestId`, `questionId` and optional `q`, `cursor`, `limit`. `hitl_review_preview` takes `runId`, `hitlRequestId` and `response`. `hitl_respond` preserves its existing inputs and adds `additionalNote`, `reviewSourceFingerprint` and `reviewFeedbackFingerprint` where the Human subtype admits them. Never send synthetic omitted keys.
 

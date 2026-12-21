@@ -23,6 +23,7 @@ export const postLaunchIntentRunDefaults = {
   flow_publication_grant: null,
   autonomous_completion_grant: null,
   project_agent_profile: null,
+  agent_event_claim_id: null,
   ...memoryAuthoringRunDefaults,
 } as const;
 

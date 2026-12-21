@@ -32,6 +32,73 @@ async function withContractFile(extension, body, callback) {
   }
 }
 
+test("external SSE channels match the bearer handshake and expose only resume pointers", () => {
+  const api = readContract("../docs/api/external/operations.openapi.yaml");
+  for (const [file, route] of [
+    ["attention-stream", "/api/v1/ext/activity/stream"],
+    ["web-runs", "/api/v1/ext/projects/{slug}/scratch-runs/{runId}/stream"],
+    ["space-discussions", "/api/v1/ext/space-discussions/{discussionId}/stream"],
+  ]) {
+    const doc = readContract(`../docs/api/async/${file}.asyncapi.yaml`);
+    const channel = doc.channels[route];
+    assert.ok(channel, route);
+    assert.equal(channel["x-required-scope"], api.paths[route].get["x-required-scope"]);
+    assert.deepEqual(api.paths[route].get.security, [{ projectToken: [] }]);
+    const frame = channel.subscribe.message.payload;
+    assert.equal(frame.additionalProperties, false);
+    assert.deepEqual(Object.keys(frame.properties).sort(), ["cursor", "eventId", "type"]);
+  }
+});
+
+test("external webhook pointers match the opt-in filter without changing attention defaults", () => {
+  const hooks = readContract("../docs/api/async/outbound-webhooks.asyncapi.yaml");
+  const api = readContract("../docs/api/external/operations.openapi.yaml");
+  const event = hooks.channels["assistant-reference"].subscribe.message.payload;
+  assert.equal(event.additionalProperties, false);
+  assert.deepEqual(Object.keys(event.properties).sort(), ["apiVersion", "id", "occurredAt", "reference", "type"]);
+  assert.deepEqual(event.properties.type.enum, api.components.schemas.AssistantEventType.enum);
+  const current = api.components.schemas.ExtNotificationSubscriptionInput.properties;
+  assert.equal(current.eventTypes.items.enum.length, 4);
+});
+
+test("assistant inputs preserve grants on rename and isolate destination purposes", () => {
+  const web = readContract("../docs/api/web.openapi.yaml");
+  const external = readContract("../docs/api/external/operations.openapi.yaml");
+  const ajv = new Ajv({ strict: false, validateFormats: false });
+  const schema = (doc, name) => ajv.compile({
+    ...doc.components.schemas[name],
+    components: doc.components,
+  });
+  for (const actor of ["P", "U", "S"]) {
+    const patch = schema(web, `Assistant${actor}TokenPatch`);
+    assert.equal(patch({ name: "Renamed" }), true);
+    assert.equal(patch({ scopes: [] }), false);
+    assert.equal(patch({ scopes: ["tasks:complete"] }), actor === "P");
+    assert.equal(patch({ scopes: ["hitl:scratch:request"] }), false);
+  }
+  const confirm = schema(external, "AssistantDestinationInput");
+  const consentDigest = "a".repeat(64);
+  const webhook = { url: "https://receiver.example/events", signingSecretRef: "env:SIGNING" };
+  const attention = { action: "create", purpose: "attention", eventTypes: ["attention.digest"], consentDigest, webhook };
+  assert.equal(confirm(attention), true);
+  assert.equal(confirm({ ...attention, purpose: "reference" }), false);
+  assert.equal(confirm({ ...attention, purpose: "reference", eventTypes: ["hitl.delivery_changed"] }), true);
+  const previous = {
+    subscriptionId: "43f35a37-e56f-4203-83bc-f27b1a344425",
+    connectionId: "13d3fed9-a4c4-47c2-a865-d4fb80501a1d",
+    purpose: "attention", maskedDestination: "receiver.example",
+    destinationRevision: 1, intentRevision: 2, enabled: true,
+  };
+  assert.equal(confirm({ ...attention, action: "replace" }), false);
+  assert.equal(confirm({ action: "disable", previous, consentDigest }), true);
+  assert.equal(confirm({ action: "disable", previous, consentDigest, webhook }), false);
+  const select = schema(external, "AssistantSelection");
+  const identity = { turnId: "turn", selectionId: "selection" };
+  assert.equal(select(identity), true);
+  assert.equal(select({ ...identity, expectedManifestDigest: consentDigest }), false);
+  assert.equal(select({ ...identity, expectedManifestDigest: consentDigest, expectedRevision: 1, expectedStatementRevision: 0 }), true);
+});
+
 test("validates every registered contract through official parsers", async () => {
   await validateContracts({ log: false });
 });
@@ -638,7 +705,7 @@ test("external HITL inbox example includes every required read-state field", () 
     document.paths["/api/v1/ext/hitl"].get.responses["200"].content[
       "application/json"
     ].examples.default.value;
-  const validate = schemaValidator(document, "external", "ExtHitlInboxItem");
+  const validate = schemaValidator(draft7Schema(document), "external", "ExtHitlInboxItem");
 
   assert.equal(body.count, body.items.length);
   for (const item of body.items) assertValidExample(validate, item);
@@ -1291,7 +1358,7 @@ test("CT-EDGE-SPC-06 CT-EDGE-SDS-04 Spaces OpenAPI request/response schemas enfo
 
   const validateConfirmation = ajv.getSchema("web#/components/schemas/SpaceProposalConfirmBody");
   const publication = {
-    expectedRevision: 2,
+    expectedRevision: 2, contextEpoch: 1, previewId: "consent",
     expectedScopeGeneration: 1,
     payloadDigest: "a".repeat(64),
     taskPublications: [{ itemId: "item-1", projectId: crypto.randomUUID(), title: "Project statement", summary: "" }],
@@ -1308,8 +1375,10 @@ test("CT-EDGE-SPC-06 CT-EDGE-SDS-04 Spaces OpenAPI request/response schemas enfo
 
   const validateRelationCreate = ajv.getSchema("web#/components/schemas/SpaceTaskRelationCreateBody");
   assert.ok(validateRelationCreate);
+  assert.equal(validateRelationCreate({fromTaskId:crypto.randomUUID(),toTaskId:crypto.randomUUID(),kind:"parent_of"}),false);
   assert.equal(
     validateRelationCreate({
+      expectedScopeGeneration: 1,
       fromTaskId: crypto.randomUUID(),
       toTaskId: crypto.randomUUID(),
       kind: "parent_of",
@@ -1318,6 +1387,7 @@ test("CT-EDGE-SPC-06 CT-EDGE-SDS-04 Spaces OpenAPI request/response schemas enfo
   );
   assert.equal(
     validateRelationCreate({
+      expectedScopeGeneration: 1,
       fromTaskId: crypto.randomUUID(),
       toTaskId: crypto.randomUUID(),
       kind: "relates_to",
@@ -1639,6 +1709,8 @@ test("CT-MQ-01 qualified question owners and Run transcript share the v2 media g
   const grammar = (body) => body.content["application/json"].schema.properties.schema;
   const owners = [
     [web, web.components.schemas.TranscriptStructuredAsk.properties.schema],
+    [ext, ext.components.schemas.ExtHitlInboxItem.properties.structuredAsk],
+    [ext, ext.components.schemas.ExtHitlRequestDTO.properties.structuredAsk],
     [ext, grammar(ext.paths["/api/v1/ext/flow-node/human-asks"].post.requestBody)],
     [ext, grammar(ext.paths["/api/v1/ext/scratch/human-asks"].post.requestBody)],
   ];

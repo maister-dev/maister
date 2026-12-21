@@ -13,6 +13,11 @@ import {
   type TokenLifecycleActor,
 } from "@/lib/tokens/lifecycle";
 import { getTokenListItem, type TokenListItem } from "@/lib/tokens/list";
+import { classifyPublicCredential } from "@/lib/tokens/verify";
+import {
+  replacementScopes,
+  type IssuanceFormat,
+} from "@/lib/tokens/public-issuance";
 import { normalizeTokenScopes, type TokenScope } from "@/lib/tokens/scopes";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -31,6 +36,8 @@ const HUMAN_HITL_SCOPE = "hitl:respond:human";
 export type TokenUpdateSurface = "project" | "account";
 
 export type TokenUpdatePatch = {
+  issuance?: IssuanceFormat;
+  broadConsent?: boolean;
   name?: string;
   scopes?: readonly string[];
   // Account surface only — mirrors that surface's POST, where the exact human
@@ -79,11 +86,8 @@ export function resolveEffectiveTokenFields(
       ? resolveAccountScopes(stored.scopes, patch)
       : (patch.scopes ?? stored.scopes);
 
-  // D6: `normalizeTokenScopes([])` returns `["*"]`. On the create path that is
-  // a benign "default to full"; on the update path it silently grants full
-  // access to the token the caller was trying to restrict. Refuse BEFORE
-  // normalizing, and never lean on the route's zod `.min(1)` to get here.
-  if (requested.length === 0) {
+  // Never infer a wildcard from an empty effective selection.
+  if (requested.length === 0 || patch.scopes?.length === 0) {
     throw new MaisterError(
       "CONFIG",
       "token must keep at least one scope — revoke it instead of removing them all",
@@ -93,7 +97,10 @@ export function resolveEffectiveTokenFields(
 
   return {
     name,
-    scopes: normalizeTokenScopes(requested),
+    scopes:
+      patch.scopes === undefined && patch.humanHitl === undefined
+        ? ([...stored.scopes] as TokenScope[])
+        : normalizeTokenScopes(requested),
     expiresAt:
       patch.expiresAt !== undefined ? patch.expiresAt : stored.expires_at,
   };
@@ -231,14 +238,30 @@ async function updateToken(
         assertTokenNameAllowed(patch.name);
       }
 
+      const credential = classifyPublicCredential(stored);
+
+      if (patch.issuance && !credential)
+        throw new MaisterError(
+          "PRECONDITION",
+          "Only public credentials can be edited",
+        );
       const storedFields: StoredTokenFields = {
         name: stored.name,
-        scopes: (stored.scopes as string[]) ?? ["*"],
+        scopes: stored.scopes,
         expires_at: stored.expires_at ?? null,
       };
+      const scopes =
+        credential && patch.issuance
+          ? replacementScopes(
+              credential,
+              patch.issuance,
+              patch,
+              storedFields.scopes,
+            )
+          : patch.scopes;
       const effective = resolveEffectiveTokenFields(
         storedFields,
-        patch,
+        { ...patch, scopes },
         args.surface,
       );
       const changed = diffFields(storedFields, effective);
@@ -254,7 +277,9 @@ async function updateToken(
         .update(projectTokens)
         .set({
           name: effective.name,
-          scopes: effective.scopes,
+          ...(changed.includes("scopes_changed")
+            ? { scopes: effective.scopes }
+            : {}),
           expires_at: effective.expiresAt,
         })
         // The row is locked and its revoked_at was read under that lock, so

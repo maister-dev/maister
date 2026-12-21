@@ -73,7 +73,7 @@ export type HitlStoredResponse =
   | HitlStructuredResponse
   | { optionId: "restart"; restartLaunch: TaskLaunchRequest };
 
-export type HitlAnswerState = "open" | "answer_stored";
+export type HitlAnswerState = "open" | "answer_stored" | "closed";
 
 /** A respond refusal that still stored the answer: the host could not take it
  * now (`delivery_unavailable`) or refused it at its hard outbox bound

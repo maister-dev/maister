@@ -10,6 +10,9 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { authorizeProjectScratchRun } from "./visibility";
+import { assertLocalPackageAssistantActor } from "./authorization";
+
 import {
   executionAssignments,
   executionCommands,
@@ -26,8 +29,6 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
-import { authorizeProjectScratchRun } from "./visibility";
-import { assertLocalPackageAssistantActor } from "./authorization";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
@@ -37,6 +38,8 @@ import {
   deterministicRuntimeObjectId,
   readRuntimeObjectContent,
 } from "@/lib/execution-host/runtime-objects";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import { executionHosts as defaultExecutionHosts } from "@/lib/execution-host";
 import {
   abandonScratchTurnInputCapture,
   assertScratchPublicationOwner,
@@ -174,13 +177,30 @@ async function assertWorkspaceEvidenceUnchanged(
     .limit(1);
 
   if (!sender?.id)
-    throw new MaisterError("UNAUTHORIZED", "The original Scratch sender is unavailable",
-      { details: { reason: "sender_grant_revoked" } });
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "The original Scratch sender is unavailable",
+      { details: { reason: "sender_grant_revoked" } },
+    );
   if (assignmentRow.projectId) {
-    await authorizeProjectScratchRun(db, args.runId, sender.id, "operateScratchRun");
-    await authorizeRunsKnowledgeDisclosure(db, { kind: "user", userId: sender.id }, [args.runId]);
+    await authorizeProjectScratchRun(
+      db,
+      args.runId,
+      sender.id,
+      "operateScratchRun",
+    );
+    await authorizeRunsKnowledgeDisclosure(
+      db,
+      { kind: "user", userId: sender.id },
+      [args.runId],
+    );
   } else {
-    await assertLocalPackageAssistantActor(assignmentRow, sender.id, { requireLock: true }, db);
+    await assertLocalPackageAssistantActor(
+      assignmentRow,
+      sender.id,
+      { requireLock: true },
+      db,
+    );
   }
   const [workspace] = await db
     .select({
@@ -210,8 +230,9 @@ async function assertWorkspaceEvidenceUnchanged(
   }
 
   if (assignmentRow.projectId && (!workspace || workspace.removedAt))
-    throw new MaisterError("CONFLICT", "Missing original Scratch workspace",
-      { details: { reason: "workspace_input_changed" } });
+    throw new MaisterError("CONFLICT", "Missing original Scratch workspace", {
+      details: { reason: "workspace_input_changed" },
+    });
   if (workspace?.ownershipKind === "host_owned") {
     if (
       workspace.removedAt !== null ||
@@ -300,13 +321,28 @@ async function hasCheckpointedPermission(
   const [held] = await db
     .select({ id: hitlRequests.id })
     .from(executionCommands)
-    .innerJoin(executionAssignments, eq(executionAssignments.id, executionCommands.executionAssignmentId))
-    .innerJoin(runSessionIncarnations, and(
-      eq(runSessionIncarnations.executionAssignmentId, executionAssignments.id),
-      eq(runSessionIncarnations.assignmentEpoch, executionCommands.assignmentEpoch),
-      eq(runSessionIncarnations.hostSessionId, executionCommands.targetSessionId),
-      sql`${runSessionIncarnations.id} = ${executionCommands.ownerRef}->>'incarnationId'`,
-    ))
+    .innerJoin(
+      executionAssignments,
+      eq(executionAssignments.id, executionCommands.executionAssignmentId),
+    )
+    .innerJoin(
+      runSessionIncarnations,
+      and(
+        eq(
+          runSessionIncarnations.executionAssignmentId,
+          executionAssignments.id,
+        ),
+        eq(
+          runSessionIncarnations.assignmentEpoch,
+          executionCommands.assignmentEpoch,
+        ),
+        eq(
+          runSessionIncarnations.hostSessionId,
+          executionCommands.targetSessionId,
+        ),
+        sql`${runSessionIncarnations.id} = ${executionCommands.ownerRef}->>'incarnationId'`,
+      ),
+    )
     .innerJoin(runs, eq(runs.id, executionCommands.runId))
     .innerJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
     .innerJoin(hitlRequests, eq(hitlRequests.runId, runs.id))
@@ -345,12 +381,14 @@ async function hasCheckpointedPermission(
             AND ${hitlRequests.supersededAt} IS NULL`
           : sql`${hitlRequests.schema}->>'supervisorSessionId' = ${executionCommands.targetSessionId}
             AND ${hitlRequests.response} IS NOT NULL`,
-      sql`EXISTS (SELECT 1 FROM execution_assignments successor
+        sql`EXISTS (SELECT 1 FROM execution_assignments successor
         WHERE successor.id = ${runs.executionAssignmentId} AND successor.run_id = ${runs.id}
           AND successor.state = 'active' AND successor.placement_reason = 'resume'
           AND successor.execution_host_id = ${executionAssignments.executionHostId}
           AND successor.epoch > ${executionAssignments.epoch} AND successor.addressed_stop_requested_at IS NULL)`,
-    )).limit(1);
+      ),
+    )
+    .limit(1);
 
   return !!held;
 }
@@ -842,8 +880,17 @@ async function republishObjectToCurrentEpoch(args: {
 
   const sha256 = sourceObject.sha256;
   const sizeBytes = Number(sourceObject.sizeBytes);
-  const pinned = await getRuntimeObjectForRun({ db, runId, objectId: sourceObject.id });
-  if (!pinned) throw new MaisterError("CONFLICT", "The original attachment no longer exists");
+  const pinned = await getRuntimeObjectForRun({
+    db,
+    runId,
+    objectId: sourceObject.id,
+  });
+
+  if (!pinned)
+    throw new MaisterError(
+      "CONFLICT",
+      "The original attachment no longer exists",
+    );
   assertSameSource({ ...pinned, object: sourceObject }, pinned);
   const leaseToken = randomUUID();
   const captureId = randomUUID();
@@ -1041,7 +1088,14 @@ async function republishObjectToCurrentEpoch(args: {
   const assertOwner = async (tx: Db) => {
     await lockScratchRunRows(tx, runId);
     await assertScratchPublicationOwner(tx, provisionalCaptureId, leaseToken);
-    assertSameSource(pinned, await getRuntimeObjectForRun({ db: tx, runId, objectId: sourceObject.id }));
+    assertSameSource(
+      pinned,
+      await getRuntimeObjectForRun({
+        db: tx,
+        runId,
+        objectId: sourceObject.id,
+      }),
+    );
     await assertRebindAuthority(tx, args);
     await args.beforeTransfer?.(tx);
   };
@@ -1134,11 +1188,24 @@ async function republishObjectToCurrentEpoch(args: {
       }
       await recordUpload(reserved.generation);
     } else {
+      const hasCustomHostsTransport =
+        args.executionHosts?.transport !== undefined &&
+        args.executionHosts !== defaultExecutionHosts;
       const transportForHost: RuntimeObjectTransportResolver | undefined =
         args.transportForHost ??
-        (args.executionHosts?.transport
-          ? async () => args.executionHosts!.transport
-          : undefined);
+        (client.host.kind === "outbound" ||
+        client.host.transport.kind === "outbound"
+          ? undefined
+          : hasCustomHostsTransport
+            ? async (host) =>
+                host.transport.kind === "outbound" ||
+                host.transport.role === "secondary"
+                  ? transportForExecutionHost(
+                      host,
+                      args.executionHosts!.transport,
+                    )
+                  : args.executionHosts!.transport
+            : undefined);
 
       // Re-read source bytes strictly through Phase 2 verified range reads
       // (`<= 8 MiB` windows verifying Content-Range, Content-Digest, Repr-Digest, ETag)
@@ -1265,7 +1332,10 @@ export async function rebindScratchTurnUploadsForEpoch(
   await assertScratchTurnProvenUnsent(db, runId, messageId, {
     permissionResumeAssignmentId: args.permissionResumeAssignmentId,
   });
-  const { workspaceId, actorUserId } = await assertWorkspaceEvidenceUnchanged(db, args);
+  const { workspaceId, actorUserId } = await assertWorkspaceEvidenceUnchanged(
+    db,
+    args,
+  );
 
   const reboundObjectIds: string[] = [];
 
@@ -1349,10 +1419,21 @@ export async function rebindScratchTurnUploadsForEpoch(
             value: targetObjectId,
             runtimeObjectId: targetObjectId,
           })
-          .where(and(eq(scratchAttachments.id, row.id), eq(scratchAttachments.runId, runId),
-            eq(scratchAttachments.messageId, messageId), eq(scratchAttachments.value, row.value)))
+          .where(
+            and(
+              eq(scratchAttachments.id, row.id),
+              eq(scratchAttachments.runId, runId),
+              eq(scratchAttachments.messageId, messageId),
+              eq(scratchAttachments.value, row.value),
+            ),
+          )
           .returning({ id: scratchAttachments.id });
-        if (!updatedAttachment) throw new MaisterError("CONFLICT", "Scratch attachment changed during rebind");
+
+        if (!updatedAttachment)
+          throw new MaisterError(
+            "CONFLICT",
+            "Scratch attachment changed during rebind",
+          );
 
         await publishRebindInTx(tx, lease.captureId);
       });
@@ -1412,6 +1493,7 @@ export async function commitScratchQuestionRebind(
 ): Promise<void> {
   const { operationId, client, messageId, attachments, leases } = rebind;
   const { runId, id: assignmentId, epoch: assignmentEpoch } = client.assignment;
+
   for (const lease of leases) {
     await assertScratchPublicationOwner(tx, lease.captureId, lease.leaseToken);
   }

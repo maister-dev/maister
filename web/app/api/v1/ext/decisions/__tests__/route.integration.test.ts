@@ -368,6 +368,7 @@ describe("IT-ATN-08 GET /api/v1/ext/decisions", () => {
         projectId: project.projectId,
         projectSlug: project.slug,
         taskKey: expect.any(String),
+        taskId: expect.any(String),
         runId: hitl.runId,
         hitlRequestId: hitl.hitlRequestId,
         clarificationId: null,

@@ -21,7 +21,7 @@ for (const toolset of [undefined, ...Object.keys(TOOLSETS)]) {
     args: command === undefined ? [defaultEntry, "--stdio"] : args,
     env: {
       NODE_ENV: "production",
-      LOG_LEVEL: "silent",
+
       MAISTER_MCP_TOOLSET: toolset ?? "",
       MAISTER_INSTALLATION_SCOPES: scopes.join(","),
     },

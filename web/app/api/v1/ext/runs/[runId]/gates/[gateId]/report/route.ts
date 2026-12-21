@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -10,24 +10,18 @@ import {
 } from "../../../ext-run-visibility";
 
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { gateResults, projects, runs } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
 import {
   GateNotReportableError,
   reportExternalGate,
 } from "@/lib/flows/graph/gate-store";
+import { readBoundedJson } from "@/lib/http/bounded-json";
 import { resolveGateExternalConfig } from "@/lib/queries/readiness";
 import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
-import { recordTokenAudit } from "@/lib/tokens/audit";
-import { tokenAuditIdentity } from "@/lib/tokens/audit";
-import { handleExt } from "@/lib/tokens/ext-handler";
+import { projectWrite } from "@/lib/tokens/project-write";
+import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 import { actorUserIdForToken } from "@/lib/tokens/verify";
-
-// FIXME(any): remove the schema-module bridge once Drizzle's generated table
-// types remain stable across route and integration-test boundaries.
-const { gateResults, runs } = schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): narrow this route helper to its database operations.
-type Db = any;
 
 const ENDPOINT = "POST /api/v1/ext/runs/[runId]/gates/[gateId]/report";
 const SCOPE = "gates:report";
@@ -70,10 +64,25 @@ type RouteParams = { params: Promise<{ runId: string; gateId: string }> };
 // token holder would bloat the DB. The whole schema reaches the same inline
 // sink, so the sibling fields are capped together.
 const MAX_PAYLOAD_BYTES = 65_536;
+const MAX_REPORT_BODY_BYTES = 128 * 1024;
+
+function isHttpOrHttpsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 const bodySchema = z.object({
   status: z.enum(["passed", "failed"]),
-  externalRunUrl: z.string().max(2048).nullish(),
+  externalRunUrl: z
+    .string()
+    .max(2048)
+    .refine(isHttpOrHttpsUrl, "externalRunUrl must be an http or https URL")
+    .nullish(),
   commitSha: z.string().max(200).nullish(),
   summary: z.string().max(4000).nullish(),
   payload: z
@@ -90,35 +99,43 @@ export async function POST(
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId, gateId } = await params;
-  const db = getDb() as Db;
+  const db = getDb();
 
   return handleExt(
     req,
     {
       scopeLabel: SCOPE,
+      ...(req.headers.has("idempotency-key")
+        ? { publicCredentials: ["S" as const] }
+        : {}),
       endpoint: ENDPOINT,
       method: "POST",
+      resolveProjectId: async ({ db: d }) => {
+        const [row] = await d
+          .select({ projectId: runs.projectId })
+          .from(runs)
+          .innerJoin(
+            projects,
+            and(eq(projects.id, runs.projectId), isNull(projects.archivedAt)),
+          )
+          .where(eq(runs.id, runId))
+          .limit(1);
+
+        return row?.projectId ?? null;
+      },
       successAuditInWork: true,
       db,
     },
     async (ctx) => {
-      const raw = await req.json().catch(() => undefined);
-      const parsed = bodySchema.safeParse(raw);
-
-      if (!parsed.success) {
-        return NextResponse.json(
-          { code: "CONFIG", message: parsed.error.message },
-          { status: 422 },
-        );
-      }
-
-      const body = parsed.data;
-
-      // Existence-hide: a run outside the token's project is indistinguishable
-      // from a missing run (both 404).
+      // Existence-hide before parsing the request body: a run outside the
+      // token's project (or on an archived project) answers 404.
       const runRows = await db
         .select({ id: runs.id, status: runs.status })
         .from(runs)
+        .innerJoin(
+          projects,
+          and(eq(projects.id, runs.projectId), isNull(projects.archivedAt)),
+        )
         .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
 
       if (runRows.length === 0) {
@@ -139,105 +156,159 @@ export async function POST(
         throw err;
       }
 
-      if (TERMINAL_RUN_STATUSES.has(runRows[0].status)) {
-        return NextResponse.json(
-          { code: "CONFLICT", message: "run is terminal" },
-          { status: 409 },
-        );
-      }
-
-      // Latest gate_result row for (runId, gateId). Reportable only when it is an
-      // external_check gate that has not been sealed by an override.
-      const gateRows = await db
-        .select({ kind: gateResults.kind, status: gateResults.status })
-        .from(gateResults)
-        .where(
-          and(eq(gateResults.runId, runId), eq(gateResults.gateId, gateId)),
-        )
-        .orderBy(desc(gateResults.createdAt))
-        .limit(1);
-
-      const gate = gateRows[0];
-
-      if (
-        !gate ||
-        gate.kind !== "external_check" ||
-        gate.status === "overridden"
-      ) {
-        return NextResponse.json(
-          { code: "NOT_FOUND", message: "gate not reportable" },
-          { status: 404 },
-        );
-      }
-
-      const external = await resolveGateExternalConfig(runId, gateId, db);
-
-      let artifactId: string;
+      let raw: unknown;
 
       try {
-        artifactId = await db.transaction(async (tx: typeof db) => {
-          // Serialize concurrent reports for this run so a double-delivered CI
-          // webhook for the SAME commit updates one row in place instead of
-          // appending duplicate superseding rows.
-          await tx.execute(
-            sql`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`,
-          );
-
-          // Authoritative existence + terminal guard, re-read under the lock:
-          // the pre-check above goes stale if the run finalizes before this
-          // transaction acquires the row lock, so re-validate here or a late
-          // report mutates gate/artifact state on an already-decided run.
-          const lockedRun = await tx
-            .select({ id: runs.id, status: runs.status })
-            .from(runs)
-            .where(and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)));
-
-          if (lockedRun.length === 0) {
-            throw new RunNotReportableError(
-              404,
-              "NOT_FOUND",
-              "resource not found",
-            );
-          }
-
-          if (TERMINAL_RUN_STATUSES.has(lockedRun[0].status)) {
-            throw new RunNotReportableError(409, "CONFLICT", "run is terminal");
-          }
-
-          const out = await reportExternalGate(
-            {
-              runId,
-              gateId,
-              status: body.status,
-              verdict: {
-                externalRunUrl: body.externalRunUrl ?? undefined,
-                commitSha: body.commitSha ?? undefined,
-                reporterTokenId: ctx.actor.tokenId,
-                reportedAt: new Date().toISOString(),
-                summary: body.summary ?? null,
-                payload: body.payload ?? null,
-              },
-              external: { staleOnNewCommit: external.staleOnNewCommit },
-            },
-            tx,
-          );
-
-          await recordTokenAudit(
-            {
-              ...tokenAuditIdentity(ctx.actor),
-              projectId: ctx.projectId,
-              scopeUsed: SCOPE,
-              endpoint: ENDPOINT,
-              method: "POST",
-              result: "ok",
-              statusCode: 200,
-            },
-            tx,
-          );
-
-          return out.artifactId;
+        raw = await readBoundedJson(req, MAX_REPORT_BODY_BYTES, undefined, {
+          requireContentType: false,
         });
       } catch (err) {
+        if (isMaisterError(err)) {
+          const tooLarge =
+            err.details &&
+            typeof err.details === "object" &&
+            (err.details as { reason?: unknown }).reason ===
+              "json_body_too_large";
+
+          return NextResponse.json(
+            { code: err.code, message: err.message, details: err.details },
+            { status: tooLarge ? 413 : httpStatusForExtCode(err.code) },
+          );
+        }
+
+        return NextResponse.json(
+          { code: "CONFIG", message: "invalid JSON body" },
+          { status: 422 },
+        );
+      }
+      const parsed = bodySchema.safeParse(raw);
+
+      if (!parsed.success) {
+        return NextResponse.json(
+          { code: "CONFIG", message: parsed.error.message },
+          { status: 422 },
+        );
+      }
+
+      const body = parsed.data;
+
+      const response = (artifactId: string) => ({
+        gateId,
+        status: body.status,
+        artifactId,
+      });
+
+      try {
+        return await projectWrite({
+          db,
+          request: req,
+          context: ctx,
+          endpoint: ENDPOINT,
+          kind: "extReportGate",
+          destination: `/api/v1/ext/runs/${encodeURIComponent(runId)}/gates/${encodeURIComponent(gateId)}/report`,
+          body,
+          replay: async (_tx, receipt) => response(receipt.nativeId),
+          apply: async (tx) => {
+            // Serialize concurrent reports for this run so a double-delivered CI
+            // webhook for the SAME commit updates one row in place instead of
+            // appending duplicate superseding rows.
+            await tx.execute(
+              sql`SELECT id FROM runs WHERE id = ${runId} FOR UPDATE`,
+            );
+
+            // Authoritative existence + terminal guard, re-read under the lock:
+            // the pre-check above goes stale if the run finalizes before this
+            // transaction acquires the row lock, so re-validate here or a late
+            // report mutates gate/artifact state on an already-decided run.
+            const lockedRun = await tx
+              .select({ id: runs.id, status: runs.status })
+              .from(runs)
+              .innerJoin(
+                projects,
+                and(
+                  eq(projects.id, runs.projectId),
+                  isNull(projects.archivedAt),
+                ),
+              )
+              .where(
+                and(eq(runs.id, runId), eq(runs.projectId, ctx.projectId)),
+              );
+
+            if (lockedRun.length === 0) {
+              throw new RunNotReportableError(
+                404,
+                "NOT_FOUND",
+                "resource not found",
+              );
+            }
+
+            if (TERMINAL_RUN_STATUSES.has(lockedRun[0].status)) {
+              throw new RunNotReportableError(
+                409,
+                "CONFLICT",
+                "run is terminal",
+              );
+            }
+
+            const [gate] = await tx
+              .select({ kind: gateResults.kind, status: gateResults.status })
+              .from(gateResults)
+              .where(
+                and(
+                  eq(gateResults.runId, runId),
+                  eq(gateResults.gateId, gateId),
+                ),
+              )
+              .orderBy(desc(gateResults.createdAt), desc(gateResults.id))
+              .limit(1);
+
+            if (
+              !gate ||
+              gate.kind !== "external_check" ||
+              gate.status === "overridden"
+            )
+              throw new RunNotReportableError(
+                404,
+                "NOT_FOUND",
+                "gate not reportable",
+              );
+            const external = await resolveGateExternalConfig(runId, gateId, tx);
+            const out = await reportExternalGate(
+              {
+                runId,
+                gateId,
+                status: body.status,
+                verdict: {
+                  externalRunUrl: body.externalRunUrl ?? undefined,
+                  commitSha: body.commitSha ?? undefined,
+                  reporterTokenId: ctx.actor.tokenId,
+                  reportedAt: new Date().toISOString(),
+                  summary: body.summary ?? null,
+                  payload: body.payload ?? null,
+                },
+                external: { staleOnNewCommit: external.staleOnNewCommit },
+              },
+              tx,
+            );
+
+            return {
+              body: response(out.artifactId),
+              effect: {
+                nativeKind: "gate_report",
+                nativeId: out.artifactId,
+                httpStatus: 200,
+                status: "stored",
+                reason: body.status,
+              },
+            };
+          },
+        });
+      } catch (err) {
+        if (isMaisterError(err))
+          return NextResponse.json(
+            { code: err.code, message: err.message, details: err.details },
+            { status: httpStatusForExtCode(err.code) },
+          );
         // The run finalized (or vanished) between the pre-check and the locked
         // re-read inside the transaction — return the authoritative 409/404 the
         // re-read decided, with the gate write rolled back.
@@ -260,11 +331,6 @@ export async function POST(
 
         throw err;
       }
-
-      return NextResponse.json(
-        { gateId, status: body.status, artifactId },
-        { status: 200 },
-      );
     },
   );
 }

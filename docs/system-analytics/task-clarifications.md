@@ -109,13 +109,18 @@ read it; the requester's conversation receives it only while the requester still
 ```mermaid
 sequenceDiagram
     participant R as Recipient
-    participant A as Session answer route
+    participant A as Session or personal answer route
     participant D as Postgres
     participant C as librarian_followup consumer
     participant V as Requester conversation
     R->>A: POST answer
-    A->>D: lock row, live member check, status CAS open to answered
-    A->>D: task_activity and task.clarification_answered
+    A->>D: lock recipient and row, check live project grant
+    alt same winning credential, key, answer and note
+        A-->>R: original receipt
+    else competing or closed
+        A-->>R: conflict
+    else first valid answer
+    A->>D: open to answered, task_activity and task.clarification_answered
     A-->>R: answered
     C->>D: dispatch task.clarification_answered
     C->>D: requester can read the task?
@@ -123,6 +128,7 @@ sequenceDiagram
         C->>V: update card with the attributed answer
     else lost access
         C->>D: skipped_no_access
+    end
     end
 ```
 
@@ -159,7 +165,7 @@ flowchart LR
 ## Expectations
 
 - **CLR-01:** A user-origin clarification MUST carry requester, recipient, question, reason, answer format, blocking flag and source message, and `origin_kind='user'` rows MUST have NULL `origin_run_id`, `origin_agent_id`, `source_hitl_request_id` and `retrigger_mode='none'`, enforced by CHECK `task_clarifications_origin_shape_check` (Implemented).
-- **CLR-02:** The recipient MUST hold the `answerHitl` action's minimum project role (`member`) at creation and at answer time, enforced by `requestClarification` and `answerClarification` (Implemented).
+- **CLR-02:** Resolve the recipient by the `userId` UUID returned by `project_members_list`. The directory exposes display names and roles. Ask the owner to disambiguate uncertain matches. The recipient MUST hold the `answerHitl` action's minimum project role (`member`) at creation and at answer time, enforced by `requestClarification` and `answerClarification` (Implemented).
 - **CLR-03:** Creation MUST write an `inbox_items` row (`event_kind='clarification_requested'`) for the recipient and a `clarification` item in the recipient's `decisions` queue, kept in the same array as the four existing populations so count equals list length, enforced by the fifth `computeDecisionsQueue` source under the ADR-169 amendment (Implemented).
 - **CLR-04:** The lifecycle MUST be `open → answered | cancelled | superseded`, an answered row's answer MUST NEVER be overwritten, and a correction MUST create a superseding row, enforced by CHECK `task_clarifications_status_shape_check` and the status CAS (Implemented).
 - **CLR-05:** An open blocking clarification MUST yield launchability `clarification_pending` and the work-stage attribute `clarificationPending`, launch, C2 and `decideFire` MUST refuse it explicitly, and no task status MAY be added, enforced by `TaskLaunchability` and `deriveWorkStage` (Implemented).

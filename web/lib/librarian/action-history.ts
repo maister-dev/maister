@@ -9,7 +9,7 @@ import { z } from "zod";
 
 import { librarianCardProposalSchema } from "./cards";
 import {
-  readEligibleConfirmationIds,
+  readEligibleConfirmations,
   readLibrarianProjectAccess,
 } from "./confirmation-availability";
 
@@ -255,6 +255,9 @@ async function presentRows(
   db: Db,
   rows: HistoryRow[],
   access: Awaited<ReturnType<typeof readLibrarianProjectAccess>>,
+  filePreviews?: Awaited<
+    ReturnType<typeof readEligibleConfirmations>
+  >["filePreviews"],
 ): Promise<HistoryItem[]> {
   const relations = rows.filter(
     (row) =>
@@ -439,6 +442,9 @@ async function presentRows(
       const hitlId = textAt(row.target, "hitlRequestId");
       const question = hitlId ? questionById.get(hitlId) : undefined;
 
+      const preview = filePreviews?.get(row.id);
+
+      if (action === "task_files" && !preview) return item;
       item.confirmation = {
         id: row.id,
         kind,
@@ -459,6 +465,7 @@ async function presentRows(
             : null,
         hitlPrompt:
           question?.runId === run?.id ? (question?.prompt ?? null) : null,
+        ...(preview ?? {}),
         runBranch: null,
         expiresAt: row.expires_at,
       };
@@ -519,10 +526,10 @@ export async function readActionHistory(
         );
       const access = await readLibrarianProjectAccess(tx, ownerId);
       const ascending = collection === "attention";
-      const eligibleCardIds =
+      const { eligibleIds: eligibleCardIds, filePreviews } =
         collection === "tasks"
-          ? []
-          : await readEligibleConfirmationIds(tx, conversation, access);
+          ? { eligibleIds: [], filePreviews: undefined }
+          : await readEligibleConfirmations(tx, conversation, access);
       const source = workRows(conversation, eligibleCardIds, collection, {
         cursor,
         size: limit + 1,
@@ -551,7 +558,7 @@ export async function readActionHistory(
 
       return {
         historyGeneration: conversation.historyGeneration,
-        items: await presentRows(tx, selected, access),
+        items: await presentRows(tx, selected, access, filePreviews),
         nextCursor: next
           ? Buffer.from(JSON.stringify(next)).toString("base64url")
           : null,
@@ -571,11 +578,8 @@ export async function readCurrentWork(
   hasConfirmation: boolean;
 }> {
   const access = await readLibrarianProjectAccess(db, ownerId);
-  const eligibleCardIds = await readEligibleConfirmationIds(
-    db,
-    conversation,
-    access,
-  );
+  const { eligibleIds: eligibleCardIds, filePreviews } =
+    await readEligibleConfirmations(db, conversation, access);
   const [tasks, attention] = await Promise.all([
     readRows(
       db,
@@ -599,7 +603,7 @@ export async function readCurrentWork(
     hasConfirmation: eligibleCardIds.length > 0,
     attention: {
       count: attention[0]?.total ?? 0,
-      items: await presentRows(db, attention, access),
+      items: await presentRows(db, attention, access, filePreviews),
     },
   };
 }

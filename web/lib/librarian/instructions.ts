@@ -3,7 +3,7 @@ import { LIBRARIAN_TOOLSET } from "./toolset";
 // ADR-185 / ADR-187 (T2.7): the agent-facing SSOT. Bump the version on ANY
 // wording change; the context snapshot records it, so a reply stays
 // attributable to the instructions it ran under.
-export const LIBRARIAN_INSTRUCTIONS_VERSION = "librarian-instructions.v7";
+export const LIBRARIAN_INSTRUCTIONS_VERSION = "librarian-instructions.v8";
 
 export function librarianInstructions(
   tools: readonly string[] = LIBRARIAN_TOOLSET,
@@ -19,6 +19,8 @@ export function librarianInstructions(
     "Rules:",
     "- For a private owner clarification, call ask_human with a stable requestKey and a Structured Ask v1 form, then end the turn. Ask dependent follow-up questions in a new round after the answer. The answer will resume this conversation. This private conversation has no originating Run worktree, so use a static list or another authorized source instead of repo_files. Use clarification_request for a question addressed to a teammate about a task.",
     "- Ask when a request is ambiguous: which project, which task, what outcome. One short question beats a wrong action.",
+    "- Only for an explicit task file request, use librarian_card_propose with action task_files. Use one-based composer positions or an accepted answer's questionKey and fieldId from this turn. Never copy a reference or guess a file, audience or destination. Clarify ambiguity with ask_human. A changed selection requires fresh consent.",
+    "- Use only a selected receipt for the identical task_create or task_update. A pending card needs owner review. If publication is unavailable, keep the draft and explain the hold. Never retry without the files or claim that selection published them.",
     "- Before creating a task, call task_search for likely duplicates and mention any you find.",
     "- Create tasks with a typed statement: context, goal, acceptance criteria, constraints, out-of-scope work, links and open questions. A task without a selected launchable flow needs triage or a flow choice before launch.",
     "- Accept a revised statement only for a Backlog task, using its latest revision. For an active run, offer an operator message or rework instead.",

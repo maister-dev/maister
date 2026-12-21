@@ -1,6 +1,10 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -10,7 +14,6 @@ import { Client } from "pg";
 
 import { declareWriterCapability } from "@/lib/db/writer-capability";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
-
 import {
   assertDatabaseNotAheadOfBinary,
   findPendingMigrations,
@@ -25,8 +28,6 @@ import { declareExecutionHostRegistryWriter } from "@/lib/execution-host/hosts";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { defaultDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import { defaultExecutionPolicy } from "@/lib/runs/execution-policy";
-import { loadTaskSemanticInput } from "@/lib/tasks/launch-input";
-import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import {
   declareCurrentTestDatabaseWriter,
   startBarePostgresTestDb,
@@ -57,8 +58,13 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     await declareWriterCapability(legacyWriter);
     worktreeRoot = await mkdtempReal("maister-stage-d-launch-history-");
     const launchFixture = await seedTaskLaunchFixture(fixture, worktreeRoot);
+    const { stdout: head } = await execFileAsync("git", ["rev-parse", "HEAD"], {
+      cwd: launchFixture.repo,
+    });
+
     async function acceptLegacyIntent(number: number) {
       const taskId = randomUUID();
+
       await fixture.pool.query(
         `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, runner_id, launch_intent)
          VALUES ($1, $2, $5, 'Stage D retained intent', 'Preserve the frozen input', $3, $4, 'triage_then_launch')`,
@@ -70,53 +76,144 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
           number,
         ],
       );
-      const qualification = await prepareTaskQualification(fixture.db, {
+      // Freeze the predecessor's qualification without reading newer task columns.
+      const {
+        rows: [task],
+      } = await legacyWriter.query<{
+        revision: number;
+        qualificationInputRevision: number;
+        title: string;
+        prompt: string;
+        statementRevision: number | null;
+        sourceVersion: string | null;
+      }>(
+        `UPDATE tasks SET qualification_revision_counter=1 WHERE id=$1
+          RETURNING revision,qualification_input_revision AS "qualificationInputRevision",
+          title,prompt,statement_revision AS "statementRevision",qualification_source_version AS "sourceVersion"`,
+        [taskId],
+      );
+      const material = {
         projectId: launchFixture.projectId,
         taskId,
-        author: {
-          kind: "user",
-          identity: launchFixture.userId,
-          userId: launchFixture.userId,
-        },
-        request: {
-          requestKey: randomUUID(),
-          expectedInputRevision: 1,
-          expectedQualificationRevision: null,
-          qualification: qualificationFixture(),
-          enqueue: true,
-        },
-      });
-      await fixture.db.transaction(qualification.apply);
-      const { task, snapshot } = await loadTaskSemanticInput(fixture.db, launchFixture.projectId, taskId);
-      const { rows: [assessment] } = await fixture.pool.query<{
-        id: string; revision: number; input_digest: string; evidence_target: string; evidence_sha: string;
-      }>("SELECT id, revision, input_digest, evidence_target, evidence_sha FROM task_qualifications WHERE id=$1", [task.currentQualificationId]);
-      const { rows: [flow] } = await fixture.pool.query<{ enabled_revision_id: string }>(
-        "SELECT enabled_revision_id FROM flows WHERE id=$1", [launchFixture.flowId],
+        title: task.title,
+        prompt: task.prompt,
+        statementRevision: task.statementRevision,
+        sourceVersion: task.sourceVersion,
+        target: "main",
+        deliveryTarget: "main",
+        clarifications: [],
+      };
+      const snapshot = { version: 2, number, ...material };
+      const {
+        rows: [assessment],
+      } = await legacyWriter.query<{
+        id: string;
+        revision: number;
+        input_digest: string;
+        evidence_target: string;
+        evidence_sha: string;
+      }>(
+        `INSERT INTO task_qualifications(id,project_id,task_id,revision,input_revision,input_digest,request_key,payload_digest,
+           author_kind,author_identity,author_user_id,evidence_target,evidence_sha,value,routing,publication_state,published_at)
+         VALUES($1,$2,$3,1,$4,$5,$6,$7,'user',$8,$8,'main',$9,$10,
+           '{"flowId":null,"runnerId":null,"baseBranch":null,"enqueue":true}','accepted',clock_timestamp())
+         RETURNING id,revision,input_digest,evidence_target,evidence_sha`,
+        [
+          randomUUID(),
+          launchFixture.projectId,
+          taskId,
+          task.qualificationInputRevision,
+          retryDigest({
+            version: 1,
+            ...material,
+            inputRevision: task.qualificationInputRevision,
+          }),
+          randomUUID(),
+          retryDigest(qualificationFixture()),
+          launchFixture.userId,
+          head.trim(),
+          qualificationFixture(),
+        ],
+      );
+
+      await legacyWriter.query(
+        "UPDATE tasks SET current_qualification_id=$1,current_qualification_revision=1 WHERE id=$2",
+        [assessment.id, taskId],
+      );
+      const {
+        rows: [flow],
+      } = await fixture.pool.query<{ enabled_revision_id: string }>(
+        "SELECT enabled_revision_id FROM flows WHERE id=$1",
+        [launchFixture.flowId],
       );
       const inputDigest = retryDigest(snapshot);
       const settings = {
-        version: 2, kind: "flow", workspace: "worktree", agentId: null, definitionSha256: null,
-        flowId: launchFixture.flowId, flowRefId: launchFixture.flowId, flowRevisionId: flow.enabled_revision_id,
-        packageInstallId: null, sessions: [{ sessionName: "default", runnerId: launchFixture.runnerId,
-          runnerSnapshot: { id: launchFixture.runnerId }, runnerConfigDigest: inputDigest }],
-        baseBranch: assessment.evidence_target, targetBranch: assessment.evidence_target, baseCommit: assessment.evidence_sha,
-        promotionMode: "local_merge", autoPromote: false, deliveryPolicy: defaultDeliveryPolicy(assessment.evidence_target),
-        executionPolicy: defaultExecutionPolicy(), taskSettingsDigest: inputDigest, resolutionToken: inputDigest,
-        capabilityResolutionDigest: inputDigest, resolvedCapabilitySet: { flowRevisionId: flow.enabled_revision_id,
-          capabilities: [], mcps: [] },
+        version: 2,
+        kind: "flow",
+        workspace: "worktree",
+        agentId: null,
+        definitionSha256: null,
+        flowId: launchFixture.flowId,
+        flowRefId: launchFixture.flowId,
+        flowRevisionId: flow.enabled_revision_id,
+        packageInstallId: null,
+        sessions: [
+          {
+            sessionName: "default",
+            runnerId: launchFixture.runnerId,
+            runnerSnapshot: { id: launchFixture.runnerId },
+            runnerConfigDigest: inputDigest,
+          },
+        ],
+        baseBranch: assessment.evidence_target,
+        targetBranch: assessment.evidence_target,
+        baseCommit: assessment.evidence_sha,
+        promotionMode: "local_merge",
+        autoPromote: false,
+        deliveryPolicy: defaultDeliveryPolicy(assessment.evidence_target),
+        executionPolicy: defaultExecutionPolicy(),
+        taskSettingsDigest: inputDigest,
+        resolutionToken: inputDigest,
+        capabilityResolutionDigest: inputDigest,
+        resolvedCapabilitySet: {
+          flowRevisionId: flow.enabled_revision_id,
+          capabilities: [],
+          mcps: [],
+        },
       };
-      const basis = { kind: "automatic", qualificationId: assessment.id, qualificationRevision: assessment.revision,
-        qualificationInputDigest: assessment.input_digest, evidenceTarget: assessment.evidence_target, evidenceSha: assessment.evidence_sha };
+      const basis = {
+        kind: "automatic",
+        qualificationId: assessment.id,
+        qualificationRevision: assessment.revision,
+        qualificationInputDigest: assessment.input_digest,
+        evidenceTarget: assessment.evidence_target,
+        evidenceSha: assessment.evidence_sha,
+      };
       const requestKey = randomUUID();
       const intentId = randomUUID();
+
       // Exercise the predecessor INSERT shape without asking the current binary to read later schema columns.
-      await legacyWriter.query(`INSERT INTO task_launch_intents
+      await legacyWriter.query(
+        `INSERT INTO task_launch_intents
         (id,project_id,task_id,principal_kind,principal_id,launch_source,operation,request_key,payload_digest,
           task_revision,input_revision,input_digest,input_snapshot,settings_digest,settings_snapshot,basis,due_at)
         VALUES ($1,$2,$3,'system','scheduler','scheduler','launch',$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())`,
-      [intentId, launchFixture.projectId, taskId, requestKey, retryDigest({ taskId, requestKey }), task.revision,
-        task.qualificationInputRevision, inputDigest, snapshot, retryDigest(settings), settings, basis]);
+        [
+          intentId,
+          launchFixture.projectId,
+          taskId,
+          requestKey,
+          retryDigest({ taskId, requestKey }),
+          task.revision,
+          task.qualificationInputRevision,
+          inputDigest,
+          snapshot,
+          retryDigest(settings),
+          settings,
+          basis,
+        ],
+      );
+
       return { intent: { intentId }, requestKey };
     }
 
@@ -138,6 +235,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     const pendingAssignment = randomUUID();
     const workspace = randomUUID();
     const command = randomUUID();
+
     await fixture.pool.query(
       `INSERT INTO projects (id, slug, name, repo_path, task_key)
        VALUES ($1, 'stage-d-fixture', 'Stage D upgrade', '/tmp/stage-d-fixture', 'STGD')`,
@@ -210,6 +308,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       (await fixture.pool.query("SELECT * FROM execution_hosts ORDER BY id"))
         .rows;
     const originalRegistry = await registry();
+
     // A legacy worker could skip the debit whenever its capacity feature was not configured.
     await fixture.pool.query("DELETE FROM execution_host_slot_reservations");
     const retained = async () => {
@@ -249,6 +348,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
     );
     await migrate(fixture.db, { migrationsFolder: expansionRoot });
     const worker = await fixture.pool.connect();
+
     try {
       await expect(
         backfillStageDLaunchRequestPage(drizzle(worker), 1),
@@ -260,6 +360,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       // v1 admissions remain authoritative even when their ID lands before
       // the current cursor. The mirror must commit in the admission itself.
       const late = await acceptLegacyIntent(2);
+
       expect(
         (
           await fixture.pool.query(
@@ -269,6 +370,7 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
         ).rows,
       ).toEqual([{ request_key: late.requestKey, policy_version: 1 }]);
       const comesAfter = late.intent.intentId > intent.intentId;
+
       await expect(
         backfillStageDLaunchRequestPage(fixture.db, 10),
       ).resolves.toEqual({
@@ -313,10 +415,14 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       code: "23514",
       constraint: "stage_d_launch_policy_writer",
     });
-    expect((await fixture.pool.query(
-      "SELECT count(*)::int AS count FROM task_launch_requests WHERE project_id=$1",
-      [launchFixture.projectId],
-    )).rows).toEqual([{ count: 2 }]);
+    expect(
+      (
+        await fixture.pool.query(
+          "SELECT count(*)::int AS count FROM task_launch_requests WHERE project_id=$1",
+          [launchFixture.projectId],
+        )
+      ).rows,
+    ).toEqual([{ count: 2 }]);
     const rejectedWriter = await fixture.db
       .transaction(async (tx) => {
         await declareExecutionHostRegistryWriter(tx);
@@ -329,12 +435,14 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
         () => null,
         (error: unknown) => pgErrorOf(error),
       );
+
     expect(rejectedWriter).toMatchObject({
       code: "23514",
       constraint: "stage_d_host_registry_writer",
     });
 
     const enrolledHost = randomUUID();
+
     await fixture.db.transaction(async (tx) => {
       await declareExecutionHostRegistryWriter(tx);
       await tx.execute(sql`
@@ -365,10 +473,15 @@ it("DB-EDGE-HPL-01 preserves retained owners and counts ambiguous physical execu
       [launchFixture.projectId],
     );
     const compatible = await acceptLegacyIntent(5);
-    expect((await fixture.pool.query(
-      "SELECT request_key, policy_version FROM task_launch_requests WHERE id=$1",
-      [compatible.intent.intentId],
-    )).rows).toEqual([{ request_key: compatible.requestKey, policy_version: 1 }]);
+
+    expect(
+      (
+        await fixture.pool.query(
+          "SELECT request_key, policy_version FROM task_launch_requests WHERE id=$1",
+          [compatible.intent.intentId],
+        )
+      ).rows,
+    ).toEqual([{ request_key: compatible.requestKey, policy_version: 1 }]);
   } finally {
     await legacyWriter.end();
     await fixture.stop();

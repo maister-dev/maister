@@ -4,15 +4,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { installationReadAdapter } from "@/lib/agents/installation-facade";
-import { getDb } from "@/lib/db/client";
-import { isMaisterError } from "@/lib/errors";
-import { getTaskDTO, updateTask } from "@/lib/services/tasks";
-import { tokenAuditIdentity } from "@/lib/tokens/audit";
+import { updateSelection } from "@/lib/librarian/task-selection";
 import {
-  handleExt,
-  httpStatusForExtCode,
-  recordRequiredTokenAudit,
-} from "@/lib/tokens/ext-handler";
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
+import { getDb } from "@/lib/db/client";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import { getTaskDTO, updateTask } from "@/lib/services/tasks";
+import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
+import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 
 const ENDPOINT_TASK_GET = "GET /api/v1/ext/projects/[slug]/tasks/[taskId]";
 const ENDPOINT_TASK_PATCH = "PATCH /api/v1/ext/projects/[slug]/tasks/[taskId]";
@@ -25,10 +26,11 @@ const patchBodySchema = z
   })
   .strict();
 
+const nativeBodySchema = patchBodySchema.extend({
+  selection: updateSelection.optional(),
+});
+
 type RouteParams = { params: Promise<{ slug: string; taskId: string }> };
-type TransactionalDb = {
-  transaction<T>(scope: (tx: unknown) => Promise<T>): Promise<T>;
-};
 
 export async function GET(
   req: NextRequest,
@@ -78,31 +80,21 @@ export async function PATCH(
       admitLibrarian: true,
       endpoint: ENDPOINT_TASK_PATCH,
       method: "PATCH",
+      checkPublicAction: true,
       successAuditInWork: true,
       idempotency: {
         kind: "task_update",
         target: { slug, taskId },
         parseBody: async (request) =>
-          patchBodySchema.parse(await request.json()),
+          nativeBodySchema.parse(
+            await readBoundedJson(request, 256 * 1024, undefined, {
+              requireContentType: false,
+            }),
+          ),
       },
       db,
     },
     async (ctx) => {
-      // Authenticate first (handleExt above), then validate the body.
-      let body: z.infer<typeof patchBodySchema>;
-
-      try {
-        body = patchBodySchema.parse(await req.json());
-      } catch (err) {
-        return NextResponse.json(
-          {
-            code: "CONFIG",
-            message: `invalid body: ${(err as Error).message}`,
-          },
-          { status: 422 },
-        );
-      }
-
       const task = await getTaskDTO(taskId, ctx.projectId, db);
 
       if (!task) {
@@ -112,36 +104,85 @@ export async function PATCH(
         );
       }
 
+      // Authenticate and check resource existence first, then validate the body.
+      let body: z.infer<typeof patchBodySchema>;
+
       try {
-        const updated = await (db as TransactionalDb).transaction(
-          async (tx) => {
-            const task = await updateTask(taskId, ctx.projectId, body, tx);
+        const raw: unknown = await readBoundedJson(req, 256 * 1024, undefined, {
+          requireContentType: false,
+        });
 
-            await recordRequiredTokenAudit(
+        if (ctx.actor.tokenKind === "librarian") {
+          const native = nativeBodySchema.parse(raw);
+
+          if (native.selection)
+            return NextResponse.json(
               {
-                ...tokenAuditIdentity(ctx.actor),
-                projectId: ctx.projectId,
-                scopeUsed: "tasks:update",
-                endpoint: ENDPOINT_TASK_PATCH,
-                method: "PATCH",
-                result: "ok",
-                statusCode: 200,
-                operationId: ctx.operationId,
-                operation: ctx.operationId
-                  ? {
-                      id: ctx.operationId,
-                      result: { statusCode: 200, body: { ...task } },
-                    }
-                  : undefined,
+                code: "PRECONDITION",
+                message:
+                  "Private files have not been published. Keep the draft and its selection.",
+                details: { reason: "task_attachment_publication_unavailable" },
               },
-              tx,
+              { status: 409 },
             );
+        }
+        body = patchBodySchema.parse(raw);
+      } catch (err) {
+        if (isJsonBodyTooLargeError(err)) {
+          return NextResponse.json(
+            {
+              code: "CONFIG",
+              message: err instanceof Error ? err.message : "body too large",
+              details: { reason: "json_body_too_large" },
+            },
+            { status: 413 },
+          );
+        }
 
-            return task;
+        return NextResponse.json(
+          {
+            code: "CONFIG",
+            message: `invalid body: ${(err as Error).message}`,
           },
+          { status: 422 },
         );
+      }
 
-        return NextResponse.json(updated, { status: 200 });
+      try {
+        return await projectWrite({
+          request: req,
+          context: ctx,
+          db,
+          body,
+          endpoint: ENDPOINT_TASK_PATCH,
+          kind: "extUpdateTask",
+          destination: taskDestination(slug, taskId),
+          replay: async (tx, prior) => {
+            const current = await getTaskDTO(prior.nativeId, ctx.projectId, tx);
+
+            if (!current)
+              throw new MaisterError(
+                "CONFLICT",
+                "Original task no longer available",
+              );
+
+            return current;
+          },
+          apply: async (tx) => {
+            const updated = await updateTask(taskId, ctx.projectId, body, tx);
+
+            return {
+              body: updated,
+              effect: {
+                nativeKind: "task",
+                nativeId: taskId,
+                status: "stored",
+                httpStatus: 200,
+                revision: updated.revision,
+              },
+            };
+          },
+        });
       } catch (err) {
         if (isMaisterError(err)) {
           return NextResponse.json(

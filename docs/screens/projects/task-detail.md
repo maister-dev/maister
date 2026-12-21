@@ -93,6 +93,10 @@ decision" with the refusal reason.
   that the cost worker has yet to project.
 - Times render through `<LocalTime>` in the viewer's zone with the zone name.
 
+### External assistant handoff (Designed)
+
+**Review task attachments** / **Проверить вложения задачи**. Present only project-owned copies in statement order. A missing required input visibly blocks launch. An addressed clarification links to its task and recipient action. Keep the original answer after a lost response. Use the native keyboard-accessible control, announce the outcome and return focus to the triggering element when dismissed.
+
 ## i18n
 
 EN + RU for every label above, every task activity kind (compile-time

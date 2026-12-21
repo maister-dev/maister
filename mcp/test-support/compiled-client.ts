@@ -2,7 +2,23 @@ import { fileURLToPath } from "node:url";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { build } from "esbuild";
+
+export async function connectHttpMcp(url: URL, token: string): Promise<Client> {
+  const client = new Client({ name: "web-http-bridge", version: "1.0.0" });
+  const transport = new StreamableHTTPClientTransport(url, {
+    requestInit: { headers: { Authorization: "Bearer " + token } },
+  });
+
+  try {
+    await client.connect(transport);
+    return client;
+  } catch (error) {
+    await transport.close();
+    throw error;
+  }
+}
 
 export async function buildCompiledMcp(): Promise<void> {
   const mcpRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -38,7 +54,7 @@ export async function connectCompiledMcp(input: {
     cwd: mcpRoot,
     env: {
       NODE_ENV: "production",
-      LOG_LEVEL: "silent",
+
       MAISTER_API_BASE_URL: input.baseUrl,
       MAISTER_PROJECT_TOKEN: input.token,
       ...(input.toolset === undefined

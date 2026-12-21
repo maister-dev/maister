@@ -70,8 +70,68 @@ export type ExecutionAbStagePlan =
       blockedTags: readonly string[];
     };
 
+export const EXTERNAL_CUTOVER_STAGE_NAMES = [
+  "agent-event-additive",
+  "agent-event-cutover",
+  "personal-destination-additive",
+  "personal-destination-cutover",
+] as const;
+
+export type ExternalCutoverStage =
+  (typeof EXTERNAL_CUTOVER_STAGE_NAMES)[number];
+
+export type MigrationStage = ExecutionAbStage | ExternalCutoverStage;
+
+export type ExternalCutoverStageDefinition = {
+  readonly boundaryTag: string;
+  readonly prerequisiteTag: string | null;
+  readonly requiresDrainedDatabase: boolean;
+  readonly preBackfillSql?: string;
+};
+
+export const EXTERNAL_CUTOVER_STAGES: Readonly<
+  Record<ExternalCutoverStage, ExternalCutoverStageDefinition>
+> = {
+  "agent-event-additive": {
+    boundaryTag: "0528_agent_event_claims",
+    prerequisiteTag: null,
+    requiresDrainedDatabase: false,
+  },
+  "agent-event-cutover": {
+    boundaryTag: "0529_agent_event_writer_cutover",
+    prerequisiteTag: "0528_agent_event_claims",
+    requiresDrainedDatabase: true,
+    preBackfillSql: "SELECT backfill_agent_event_claims()",
+  },
+  "personal-destination-additive": {
+    boundaryTag: "0536_notification_destinations",
+    prerequisiteTag: "0529_agent_event_writer_cutover",
+    requiresDrainedDatabase: false,
+  },
+  "personal-destination-cutover": {
+    boundaryTag: "0537_personal_destination_cutover",
+    prerequisiteTag: "0536_notification_destinations",
+    requiresDrainedDatabase: true,
+  },
+};
+
+export const ALL_MIGRATION_STAGE_NAMES = [
+  ...EXECUTION_AB_STAGE_NAMES,
+  ...EXTERNAL_CUTOVER_STAGE_NAMES,
+] as const;
+
 export function isExecutionAbStage(value: string): value is ExecutionAbStage {
   return (EXECUTION_AB_STAGE_NAMES as readonly string[]).includes(value);
+}
+
+export function isExternalCutoverStage(
+  value: string,
+): value is ExternalCutoverStage {
+  return (EXTERNAL_CUTOVER_STAGE_NAMES as readonly string[]).includes(value);
+}
+
+export function isMigrationStage(value: string): value is MigrationStage {
+  return isExecutionAbStage(value) || isExternalCutoverStage(value);
 }
 
 function indexOfTag(journal: readonly JournalEntry[], tag: string): number {
@@ -82,14 +142,37 @@ function indexOfTag(journal: readonly JournalEntry[], tag: string): number {
   return index;
 }
 
-export function planExecutionAbStage(input: {
-  stage: ExecutionAbStage;
+export type MigrationStagePlan =
+  | {
+      outcome: "apply";
+      stage: MigrationStage;
+      boundaryTag: string | null;
+      plannedTags: readonly string[];
+      withheldTags: readonly string[];
+    }
+  | {
+      outcome: "satisfied";
+      stage: MigrationStage;
+      boundaryTag: string | null;
+    }
+  | {
+      outcome: "refused";
+      stage: MigrationStage;
+      reason: ExecutionAbStageRefusal;
+      remediation: string;
+      blockedTags: readonly string[];
+    };
+
+export function planMigrationStage(input: {
+  stage: MigrationStage;
   journal: readonly JournalEntry[];
   pending: readonly string[];
   ledgerHighWater: number | null;
-}): ExecutionAbStagePlan {
+}): MigrationStagePlan {
   const { stage, journal, pending, ledgerHighWater } = input;
-  const definition = EXECUTION_AB_STAGES[stage];
+  const definition = isExecutionAbStage(stage)
+    ? EXECUTION_AB_STAGES[stage]
+    : EXTERNAL_CUTOVER_STAGES[stage];
   const boundaryIndex = definition.boundaryTag
     ? indexOfTag(journal, definition.boundaryTag)
     : journal.length - 1;
@@ -146,6 +229,15 @@ export function planExecutionAbStage(input: {
       .filter((entry) => indexOfTag(journal, entry.tag) > boundaryIndex)
       .map((entry) => entry.tag),
   };
+}
+
+export function planExecutionAbStage(input: {
+  stage: ExecutionAbStage;
+  journal: readonly JournalEntry[];
+  pending: readonly string[];
+  ledgerHighWater: number | null;
+}): ExecutionAbStagePlan {
+  return planMigrationStage(input) as ExecutionAbStagePlan;
 }
 
 // The stage a live database is in, read from the schema it actually carries.

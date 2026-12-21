@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { randomInt, randomUUID } from "node:crypto";
 
 import { poll } from "./durable-workers-ledger";
+import { retryIdempotentPostgresOperation } from "./pg-container";
 import { FaultBarrierError, recordFaultEvent } from "./supervisor-fault-proxy";
 
 export type DatabaseFaultBarrier = {
@@ -19,7 +20,7 @@ function identifier(value: string): string {
   return `"${value}"`;
 }
 
-/** A row-scoped, disposable-database trigger; a visible pg_locks waiter is the reached witness. */
+/** A row-scoped trigger on a disposable database. `column.key` matches a JSON text field. */
 export async function holdDatabaseWrite(input: {
   pool: Pool;
   caseId: string;
@@ -36,10 +37,17 @@ export async function holdDatabaseWrite(input: {
     throw new FaultBarrierError("database fault requires a row predicate");
   const literal = (value: string): string => `'${value.replaceAll("'", "''")}'`;
   const predicate = entries
-    .map(
-      ([column, value]) =>
-        `NEW.${identifier(column)}::text = ${literal(value)}`,
-    )
+    .map(([field, value]) => {
+      const [column, key, extra] = field.split(".");
+
+      if (extra !== undefined || key === "")
+        throw new FaultBarrierError(`invalid fixture row field: ${field}`);
+      const source = `NEW.${identifier(column)}`;
+      const expression =
+        key === undefined ? `${source}::text` : `(${source}->>${literal(key)})`;
+
+      return `${expression} = ${literal(value)}`;
+    })
     .join(" AND ");
   const owner = await input.pool.connect();
   let ownerError: Error | undefined;
@@ -76,7 +84,10 @@ export async function holdDatabaseWrite(input: {
       errors.push(error);
     }
     try {
-      await input.pool.query(`DROP FUNCTION IF EXISTS ${name}() CASCADE`);
+      await retryIdempotentPostgresOperation(
+        () => input.pool.query(`DROP FUNCTION IF EXISTS ${name}() CASCADE`),
+        { operation: "drop fault barrier", caseId: input.caseId },
+      );
     } catch (error) {
       errors.push(error);
     }

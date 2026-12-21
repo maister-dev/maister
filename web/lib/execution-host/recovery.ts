@@ -751,6 +751,44 @@ export async function recoverExecutionCommands(
 
     const host = await hostFor(row.executionHostId);
 
+    // A session-scoped cancel may still arrive after a timeout. Keep its
+    // successor fenced until the original host proves a terminal disposition.
+    if (row.kind === "session.cancel" && row.attempts > 0) {
+      const tracked = await db.execute(sql`SELECT 1 FROM external_operations
+        WHERE native_receipt_kind='scratch_run' AND native_receipt_id=${row.runId} AND status='unknown'
+          AND operation_kind='externalScratchInterrupt' AND projection->>'controlCommand'=${row.id} LIMIT 1`);
+
+      if (tracked.rows.length) {
+        const receipt = host
+          ? await transportForExecutionHost(
+              host,
+              defaultHostTransport,
+            ).getCommandReceipt(row.id)
+          : null;
+
+        if (!receipt || receipt.phase === "accepted") {
+          summary.skippedInFlight += 1;
+
+          return;
+        }
+        if (row.state === "queued") {
+          const claimed = await casTransition(
+            db,
+            row.id,
+            ["queued"],
+            row.attempts,
+            { state: "delivering", deliveringSince: at, nextAttemptAt: null },
+            { logger, now: at },
+          );
+
+          if (!claimed.changed || !claimed.row) return;
+          summary[await foldReceipt(db, claimed.row, receipt, at, logger)] += 1;
+        } else summary[await foldReceipt(db, row, receipt, at, logger)] += 1;
+
+        return;
+      }
+    }
+
     if (!host) {
       if (row.kind === "session.prompt" || row.createIntent) {
         if (row.createIntent) {

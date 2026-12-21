@@ -2,6 +2,7 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import { z } from "zod";
 
+import { encodePathSegment } from "./path-segment";
 import taskLaunchInputs from "../../runtime/task-launch-inputs.schema.json";
 import versionedTaskLaunch from "../../runtime/task-launch-v2.schema.json";
 
@@ -144,6 +145,43 @@ export function isTaskLaunchTool(name: string): name is TaskLaunchToolName {
   return Object.hasOwn(TASK_LAUNCH_TOOL_SPECS, name);
 }
 
+const launchReceipt = z.object({
+  schemaVersion: z.literal(1),
+  intentId: z.string().min(1).max(256),
+  taskId: z.string().min(1).max(256),
+  state: z.enum(["queued", "preparing", "run_bound", "held", "cancelled", "failed", "settled"]),
+  stateVersion: z.int().positive(),
+  basis: z.enum(["manual", "automatic", "execution_child"]),
+  acceptedAt: z.iso.datetime({ offset: true }),
+  taskRevision: z.int().nonnegative(),
+  inputRevision: z.int().positive(),
+  settingsDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  runId: z.string().min(1).nullable(),
+  reason: z.string().nullable(),
+  snapshot: z.object({
+    kind: z.enum(["flow", "agent"]),
+    workspace: z.enum(["none", "repo_read", "worktree"]),
+    agentId: z.string().nullable(),
+    flowId: z.string().nullable(),
+    flowRevisionId: z.string().nullable(),
+    runnerIds: z.array(z.string().min(1)).min(1),
+    baseCommit: z.string().nullable(),
+    targetBranch: z.string().nullable(),
+    promotionMode: z.enum(["local_merge", "rebase_merge", "pull_request"]),
+    autoPromote: z.boolean(),
+  }),
+});
+// JSON imports infer mutually exclusive keys as optional undefined properties.
+const launchReceiptV2 = z.fromJSONSchema(
+  versionedTaskLaunch.receipt as unknown as z.core.JSONSchema.JSONSchema,
+);
+
+export function hasLaunchReceipt(name: string, value: Record<string, unknown>): boolean {
+  if (!isTaskLaunchTool(name) || name.startsWith("task_launch_options")) return true;
+  const schema = isVersionedTaskLaunchTool(name) ? launchReceiptV2 : launchReceipt;
+  return schema.safeParse(value).success;
+}
+
 export function isVersionedTaskLaunchTool(name: string): boolean {
   return isTaskLaunchTool(name) && name.endsWith("_v2");
 }
@@ -224,7 +262,7 @@ export function taskLaunchRouting(
     return { method: "POST", path: root, body: args };
   }
   const { intentId: selectedIntentId, ...body } = args;
-  const path = `${root}/${encodeURIComponent(selectedIntentId as string)}`;
+  const path = `${root}/${encodePathSegment(selectedIntentId, "intentId", { allowSlash: true })}`;
 
   if (name === "task_launch_status" || name === "task_launch_status_v2") return { method: "GET", path };
 

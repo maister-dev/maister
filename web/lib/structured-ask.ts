@@ -610,7 +610,8 @@ function checkHunks(
 }
 
 export const structuredAskSchema = v1Declaration.superRefine(refineDeclaration);
-const versionedStructuredAskSchema = z
+/** Stored declarations may predate the publication size limit. */
+export const versionedStructuredAskSchema = z
   .discriminatedUnion("version", [v1Declaration, mediaStructuredAskDeclarationSchema])
   .superRefine(refineDeclaration);
 
@@ -722,6 +723,7 @@ export function publicStructuredAskAnswers(
   const raw = readStoredStructuredAskResponse(response);
 
   if (!raw.success) return null;
+  const declared = new Set(form.sections.flatMap(({ questions }) => questions.map(({ id }) => id)));
   const hidden = new Set(
     form.sections
       .flatMap<VersionedStructuredAskQuestion>(({ questions }) => questions)
@@ -736,10 +738,10 @@ export function publicStructuredAskAnswers(
   return {
     response: {
       answers: Object.fromEntries(
-        Object.entries(raw.data.answers).filter(([id]) => !hidden.has(id)),
+        Object.entries(raw.data.answers).filter(([id]) => declared.has(id) && !hidden.has(id)),
       ),
     },
-    hasHiddenValues: Object.keys(raw.data.answers).some((id) => hidden.has(id)),
+    hasHiddenValues: Object.keys(raw.data.answers).some((id) => !declared.has(id) || hidden.has(id)),
   };
 }
 

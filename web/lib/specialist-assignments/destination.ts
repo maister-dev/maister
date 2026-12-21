@@ -55,7 +55,7 @@ export async function validateAssignmentDestination(
   const subscription = await tx.execute(sql`
     SELECT id FROM webhook_subscriptions
     WHERE id=${destination.subscriptionId} AND project_id IS NULL
-      AND owner_user_id=${requesterId} AND enabled=true
+      AND owner_user_id=${requesterId} AND enabled=true AND purpose IS NULL
       AND (event_types ? '*' OR event_types ? 'assignment.result_available')
     FOR SHARE
   `);

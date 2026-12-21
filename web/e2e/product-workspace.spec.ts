@@ -386,6 +386,11 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
   const projectPath = `/product/projects/${projectSlug}`;
   const attention = Promise.withResolvers<void>();
 
+  // The one-shot route below owns the only tick in this test. Suppress live
+  // reconnects so concurrent tests cannot trigger extra board refreshes.
+  await page.route("**/api/attention/stream**", (route) =>
+    route.fulfill({ status: 204 }),
+  );
   await page.route(
     "**/api/attention/stream**",
     async (route) => {

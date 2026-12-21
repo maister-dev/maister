@@ -65,8 +65,8 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 import { SCRATCH_UPLOAD_PREFIX } from "../../../runtime/passive-media-profile";
 import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quiescence";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
-import { waitWorkspaceGeneration } from "./command-authority";
 
+import { waitWorkspaceGeneration } from "./command-authority";
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
 import {
   ensureWorkspaceAdopted,
@@ -279,7 +279,10 @@ export interface BoundClient {
   sessionsForRun(): Promise<SupervisorSessionRecord[]>;
   cancelPrompt(
     sessionId: HostSessionId | string,
-    options?: { assertCommit: (tx: Db) => Promise<void> },
+    options?: {
+      assertCommit: (tx: Db) => Promise<void>;
+      onIssued?: (tx: Db, commandId: string) => Promise<void>;
+    },
   ): Promise<{ cancelled: boolean }>;
   checkpoint(sessionId: HostSessionId | string): Promise<CheckpointResult>;
   prepareQuestionCheckpoint(
@@ -289,7 +292,10 @@ export interface BoundClient {
   ): Promise<{ commandId: string; deliver: () => Promise<void> }>;
   deleteSession(
     sessionId: HostSessionId | string,
-    options?: { assertCommit: (tx: Db) => Promise<void> },
+    options?: {
+      assertCommit: (tx: Db) => Promise<void>;
+      onIssued?: (tx: Db, commandId: string) => Promise<void>;
+    },
   ): Promise<{ outcome: DeleteSessionOutcome }>;
   reserveRuntimeObject(
     payload: ReserveRuntimeObjectPayload,
@@ -418,6 +424,7 @@ function guardUploadSource(
         throw error;
       const isAssignmentFenced =
         isMaisterError(error) && error.details?.reason === "assignment_fenced";
+
       // Revocation or abort after window 0 (or on a retry attempt) cannot prove
       // the host fenced its upload writer; hold for receipt reconciliation.
       if (!isAssignmentFenced && offset === 0 && !hadPriorAttempt())
@@ -562,6 +569,7 @@ export function createExecutionHosts(
     type ImmediateOptions<TResult> = {
       targetSessionId?: string;
       assertCommit?: (tx: Db) => Promise<void>;
+      onIssued?: (tx: Db, commandId: string) => Promise<void>;
       onAck?: (
         tx: Db,
         result: TResult,
@@ -605,6 +613,8 @@ export function createExecutionHosts(
         send: (env) => send(env as CommandEnvelope<TPayload>),
         onAck: opts.onAck,
         onReject: opts.onReject,
+        retainForReceipt:
+          issued.row.kind === "session.cancel" && Boolean(opts.onIssued),
         deferBeforeSend: opts.deferBeforeSend,
         resultSummary: opts.resultSummary,
         logger,
@@ -626,7 +636,11 @@ export function createExecutionHosts(
         ? await db.transaction(async (tx) => {
             await assertCommit(tx);
 
-            return issueForSession(tx);
+            const command = await issueForSession(tx);
+
+            await opts.onIssued?.(tx, command.row.id);
+
+            return command;
           })
         : await issueForSession(db);
 
@@ -706,6 +720,7 @@ export function createExecutionHosts(
       const workspaceId = current.executionWorkspaceId;
 
       const workspaceGeneration = await waitWorkspaceGeneration(db, current);
+
       if (!workspaceId || !workspaceGeneration)
         throw new MaisterError(
           "EXECUTOR_UNAVAILABLE",
@@ -1175,7 +1190,11 @@ export function createExecutionHosts(
               env,
               timeoutFor("session.cancel"),
             ),
-          { targetSessionId: sessionId, assertCommit: options?.assertCommit },
+          {
+            targetSessionId: sessionId,
+            assertCommit: options?.assertCommit,
+            onIssued: options?.onIssued,
+          },
         );
       },
       async prepareQuestionCheckpoint(tx, sessionId, commandId) {
@@ -1305,8 +1324,12 @@ export function createExecutionHosts(
               asc(executionCommands.id),
             )
             .limit(1);
+          const command =
+            existing ?? (await issue(tx, kind, {}, sessionId)).row;
 
-          return existing ?? (await issue(tx, kind, {}, sessionId)).row;
+          await options?.onIssued?.(tx, command.id);
+
+          return command;
         });
 
         return deliverRetained({
@@ -1333,8 +1356,9 @@ export function createExecutionHosts(
         });
       },
       async reserveRuntimeObject(payload, options) {
-        const usesScratchUploadPrefix =
-          payload.logicalName.startsWith(SCRATCH_UPLOAD_PREFIX);
+        const usesScratchUploadPrefix = payload.logicalName.startsWith(
+          SCRATCH_UPLOAD_PREFIX,
+        );
 
         if (
           usesScratchUploadPrefix &&
@@ -1448,6 +1472,7 @@ export function createExecutionHosts(
           }
 
           await options?.onIntent?.(tx);
+
           return issue(tx, "runtime_object.reserve", payload, payload.objectId);
         });
 
@@ -1618,6 +1643,7 @@ export function createExecutionHosts(
           payload,
           send: async (env) => {
             const isRetry = priorUploadAttempts > 0;
+
             priorUploadAttempts += 1;
             const readWindow =
               input.readWindow &&
@@ -1954,8 +1980,15 @@ export async function dispatchProjectOperation(
   request: ProjectOperationRelay,
 ): Promise<ExecutionHostReadResult> {
   const method = request.operation;
-  if (method === "inspectRegistrationSource" && transport.inspectRegistrationSource)
-    return transport.inspectRegistrationSource({ ...request, operation: method });
+
+  if (
+    method === "inspectRegistrationSource" &&
+    transport.inspectRegistrationSource
+  )
+    return transport.inspectRegistrationSource({
+      ...request,
+      operation: method,
+    });
   if (method === "disposeProjectCheckout" && transport.disposeProjectCheckout)
     return transport.disposeProjectCheckout({ ...request, operation: method });
   if (method === "runProjectSetup" && transport.runProjectSetup)
@@ -1968,8 +2001,14 @@ export async function dispatchProjectOperation(
     return transport.pushProjectConfig({ ...request, operation: method });
   if (method === "manageProjectRemotes" && transport.manageProjectRemotes)
     return transport.manageProjectRemotes({ ...request, operation: method });
-  if (method === "getProjectOperationReceipt" && transport.getProjectOperationReceipt)
-    return transport.getProjectOperationReceipt({ ...request, operation: method });
+  if (
+    method === "getProjectOperationReceipt" &&
+    transport.getProjectOperationReceipt
+  )
+    return transport.getProjectOperationReceipt({
+      ...request,
+      operation: method,
+    });
   if (method === "settleProjectOperation" && transport.settleProjectOperation)
     return transport.settleProjectOperation({ ...request, operation: method });
   if (method === "retireProjectOperation" && transport.retireProjectOperation)

@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
+
 import { NextRequest, NextResponse } from "next/server";
 
 import {
@@ -10,6 +12,12 @@ import {
 } from "@/lib/agents/launch";
 import { handleCompanyAgentWebhook } from "@/lib/agents/company-webhook-http";
 import { handleProjectAgentWebhook } from "@/lib/agents/project-webhook-http";
+import { readBoundedStreamBytes } from "@/lib/auth/http-body";
+import { getDb } from "@/lib/db/client";
+import {
+  readWebhookReceipt,
+  type WebhookIssuer,
+} from "@/lib/agents/event-claims";
 import { isMaisterError } from "@/lib/errors";
 import { decodeRouteParam } from "@/lib/route-params";
 import { handleExt } from "@/lib/tokens/ext-handler";
@@ -82,6 +90,7 @@ export async function POST(
     req,
     {
       scopeLabel: "agents:trigger",
+      publicCredentials: ["U", "S"],
       endpoint: `POST /api/agents/[agentId]/event`,
       method: "POST",
     },
@@ -116,9 +125,9 @@ export async function POST(
         );
       }
 
-      const raw = await req.text();
+      const bytes = await readBoundedStreamBytes(req.body, MAX_PAYLOAD_BYTES);
 
-      if (Buffer.byteLength(raw, "utf8") > MAX_PAYLOAD_BYTES) {
+      if (bytes === null) {
         return NextResponse.json(
           { code: "CONFIG", message: "payload exceeds 32 KB" },
           { status: 413 },
@@ -127,20 +136,10 @@ export async function POST(
 
       let payload: Record<string, unknown> = {};
 
-      if (raw.trim() !== "") {
-        let parsed: unknown;
+      try {
+        const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        const parsed: unknown = raw.trim() === "" ? {} : JSON.parse(raw);
 
-        try {
-          parsed = JSON.parse(raw);
-        } catch (err) {
-          return NextResponse.json(
-            {
-              code: "CONFIG",
-              message: `invalid JSON payload: ${err instanceof Error ? err.message : String(err)}`,
-            },
-            { status: 422 },
-          );
-        }
         if (
           typeof parsed !== "object" ||
           parsed === null ||
@@ -152,6 +151,14 @@ export async function POST(
           );
         }
         payload = parsed as Record<string, unknown>;
+      } catch (error) {
+        if (!(error instanceof SyntaxError || error instanceof TypeError))
+          throw error;
+
+        return NextResponse.json(
+          { code: "CONFIG", message: "Invalid UTF-8 JSON payload" },
+          { status: 422 },
+        );
       }
 
       try {
@@ -169,19 +176,60 @@ export async function POST(
           );
         }
 
-        const result = await launchAgentRun({
+        const kind = ctx.actor.publicCredential;
+
+        if (kind !== "S" && kind !== "U")
+          return NextResponse.json(
+            {
+              code: "FORBIDDEN",
+              message: "Project automation credential required",
+            },
+            { status: 403 },
+          );
+        const issuer: WebhookIssuer = {
+          kind,
+          tokenId: ctx.actor.tokenId,
+          ownerUserId: ctx.actor.ownerUserId,
+        };
+        const input = {
           agentId,
           projectId: ctx.projectId,
           trigger: {
-            source: "webhook",
+            source: "webhook" as const,
             eventId: triggerEventId,
+            issuer,
             payload,
           },
-        });
+        };
+        const receipt = () =>
+          getDb().transaction((tx: Db) => readWebhookReceipt(tx, input));
+        const duplicate = (effect: { runId: string; taskId: string | null }) =>
+          NextResponse.json(
+            {
+              code: "CONFLICT",
+              message: "Trigger already claimed",
+              outcome: "duplicate",
+              runId: effect.runId,
+              ...(effect.taskId ? { taskId: effect.taskId } : {}),
+            },
+            { status: 409 },
+          );
+        const existing = await receipt();
+
+        if (existing) return duplicate(existing);
+        const result = await launchAgentRun(input);
 
         if ("deduped" in result) {
+          const current = await receipt();
+
+          if (current) return duplicate(current);
+
           return NextResponse.json(
-            { code: "CONFLICT", message: "trigger already claimed" },
+            {
+              code: "CONFLICT",
+              message: "Event receipt unavailable",
+              outcome: "unknown",
+            },
             { status: 409 },
           );
         }
@@ -199,7 +247,35 @@ export async function POST(
         );
       } catch (err) {
         if (isMaisterError(err)) {
-          if (hidesAgentExistenceForLaunch(err)) {
+          const reason = err.details?.reason;
+
+          if (reason === "agent_event_admission_paused")
+            return NextResponse.json(
+              {
+                code: "PRECONDITION",
+                message: "Webhook admission is paused",
+              },
+              { status: 503 },
+            );
+          if (
+            reason === "agent_event_identity_unknown" ||
+            reason === "agent_event_payload_mismatch"
+          )
+            return NextResponse.json(
+              {
+                code: "CONFLICT",
+                message: "Cannot confirm this event identity",
+                outcome:
+                  reason === "agent_event_identity_unknown"
+                    ? "unknown"
+                    : "mismatch",
+              },
+              { status: 409 },
+            );
+          if (
+            reason === "public_project_grant_changed" ||
+            hidesAgentExistenceForLaunch(err)
+          ) {
             return NextResponse.json(
               { code: "PRECONDITION", message: "agent not found" },
               { status: 404 },

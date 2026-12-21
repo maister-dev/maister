@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi, onTestFinished } from "vitest";
 
 import { POST } from "@/app/api/v1/ext/task-launch-intents/route";
 import { GET } from "@/app/api/v1/ext/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/v1/ext/task-launch-intents/[intentId]/cancel/route";
 import { POST as REPLACE } from "@/app/api/v1/ext/task-launch-intents/[intentId]/replace/route";
+import { getDb } from "@/lib/db/client";
 import { tasks } from "@/lib/db/schema";
 import { issueToken } from "@/lib/tokens/issue";
 import { issueLibrarianTurnToken } from "@/lib/librarian/authority";
@@ -18,6 +19,9 @@ import {
   seedActiveUser,
   seedLibrarianTurn,
 } from "@/test-support/librarian-seed";
+import { seedAgentDefinition } from "@/test-support/durable-workers-seed";
+import { readAgentCatalog } from "@/lib/agents/external-catalog";
+import { verifyToken } from "@/lib/tokens/verify";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import {
   seedTaskLaunchFixture,
@@ -712,3 +716,140 @@ it("LA13 a real transient audit failure permits same-key Librarian recovery with
     receipt,
   );
 });
+
+it.each([1, 2])(
+  "IT-EXAS-03 routes qualified task work through the real token intent owner v%i",
+  async (schemaVersion) => {
+    const { taskId } = await input();
+
+    if (schemaVersion === 2) {
+      const setPlacement = (value: boolean) =>
+        database.pool.query(
+          "UPDATE projects SET execution_host_auto_placement=$1 WHERE id=$2",
+          [value, fixture.projectId],
+        );
+
+      await setPlacement(true);
+      onTestFinished(async () => {
+        await setPlacement(false);
+      });
+    }
+    const { POST: launch } =
+      await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/launches/route");
+    const db = database.db;
+    const { projectId, userId } = fixture;
+    const { agentId } = await seedAgentDefinition(db, {
+      projectId,
+      installedPath: root + "/assistant-agent-" + schemaVersion,
+      terminalDelayMs: 0,
+    });
+    const { secret, tokenId } = await issueToken(
+      {
+        tokenKind: "user",
+        ownerUserId: userId,
+        projectId: null,
+        name: "Assistant launch",
+        scopes: [
+          "agents:launch",
+          "agents:read",
+          "runs:launch",
+          "runs:read",
+          "tasks:update",
+        ],
+      },
+      db,
+    );
+    const {
+      items: [agent],
+    } = await readAgentCatalog(db, projectId, await verifyToken(secret, db), {
+      agentId,
+      limit: 1,
+    });
+
+    await ready(taskId);
+    const key = randomUUID();
+    const body = {
+      taskId,
+      schemaVersion,
+      expectedTaskRevision: 0,
+      intent: "automatic",
+      effectiveRevision: agent.effectiveRevision,
+    };
+    const send = () =>
+      launch(request(body, secret, key), {
+        params: Promise.resolve({ slug: projectId, agentId }),
+      });
+    const first = await send();
+    const receipt = await first.json();
+
+    expect(receipt).toMatchObject({
+      nativeKind: "task_launch",
+      nativeId: expect.any(String),
+      status: "queued",
+    });
+    expect(first.status).toBe(202);
+    expect(await (await send()).json()).toEqual(receipt);
+    if (schemaVersion === 2) {
+      const { rows } = await database.pool.query(
+        "SELECT principal_kind,principal_id,state FROM task_launch_requests WHERE task_id=$1 AND id=$2",
+        [taskId, receipt.nativeId],
+      );
+
+      expect(rows).toEqual([
+        {
+          principal_kind: "project_token",
+          principal_id: tokenId,
+          state: "pending_source",
+        },
+      ]);
+
+      return;
+    }
+    const { rows } = await database.pool.query(
+      "SELECT principal_kind,principal_id,basis->>'kind' AS admission FROM task_launch_intents WHERE task_id=$1 AND id=$2",
+      [taskId, receipt.nativeId],
+    );
+
+    expect(rows).toEqual([
+      {
+        principal_kind: "project_token",
+        principal_id: tokenId,
+        admission: "automatic",
+      },
+    ]);
+    const { assertTaskLaunchDispatchAuthority } =
+      await import("@/lib/tasks/launch-dispatch-authority");
+    const { taskLaunchIntents } = await import("@/lib/db/schema");
+    const [intent] = await db
+      .select()
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, receipt.nativeId));
+
+    await database.pool.query(
+      "UPDATE project_tokens SET scopes=$1 WHERE id=$2",
+      [
+        JSON.stringify([
+          "runs:launch",
+          "runs:read",
+          "tasks:update",
+          "agents:read",
+        ]),
+        tokenId,
+      ],
+    );
+    await expect(
+      getDb().transaction((tx) =>
+        assertTaskLaunchDispatchAuthority(tx, intent),
+      ),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(
+      (
+        await database.pool.query(
+          "SELECT id FROM runs WHERE task_launch_intent_id=$1",
+          [receipt.nativeId],
+        )
+      ).rows,
+    ).toHaveLength(0);
+  },
+  60000,
+);

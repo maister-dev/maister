@@ -65,7 +65,7 @@ export type AgentActivitySummary = {
   lastCompleted: RunSummary | null;
 };
 
-const utcTimestamp = (
+export const utcTimestamp = (
   column: ReturnType<typeof sql>,
 ): ReturnType<typeof sql<string>> =>
   sql<string>`to_char(${column} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
@@ -179,7 +179,7 @@ export type ActivityPage<T> = {
   asOf: string;
 };
 
-async function activityPageBounds(
+export async function activityPageBounds(
   db: Db,
   scope: string,
   cursor: string | undefined,

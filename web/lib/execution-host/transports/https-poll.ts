@@ -36,6 +36,7 @@ import {
 import {
   executionHostLedgerRelaySchema,
   readLedgerControl,
+  reservationFenceRelayResult,
 } from "./ledger-control";
 import {
   assertExecutionHostReadOwner,
@@ -327,11 +328,13 @@ export async function receiveHttpsFrames(
                 },
                 "HTTPS delivery refused a pending command",
               );
+              const refusedBeforeDispatch = row.request.operation === "reserveRuntimeObject"
+                ? reservationFenceRelayResult(error, row.request.arguments[0]) : null;
               await tx
                 .update(executionHostReadRelays)
                 .set({
-                  state: "failed",
-                  result: null,
+                  state: refusedBeforeDispatch ? "done" : "failed",
+                  result: refusedBeforeDispatch,
                   transferBytes: null,
                   transferClaimed: false,
                   windowLength: null,

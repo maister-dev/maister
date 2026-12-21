@@ -130,13 +130,48 @@ describe("CT-LAU-06 librarian discovery tools route to the visibility-scoped ext
     expect(headers).not.toHaveProperty("Idempotency-Key");
   });
 
+  it("refuses an email before dispatch and points to the project member ID", async () => {
+    const result = await dispatchTool({
+      name: "clarification_request",
+      args: {
+        slug: "alpha",
+        taskId: "task-1",
+        recipientUserId: "member@example.invalid",
+        question: "Which region?",
+        reason: "The target is ambiguous",
+        answerFormat: "text",
+        blocking: true,
+        operationKey: "turn-1:clarification:1",
+      },
+      toolset: "librarian",
+      ctx,
+      baseUrl: BASE_URL,
+    });
+
+    expect(result).toMatchObject({
+      isError: true,
+      status: 422,
+      code: "CONFIG",
+      message: expect.stringContaining("project_members_list"),
+    });
+    expect(JSON.stringify(result)).not.toContain("member@example.invalid");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(
+      toolSpecForToolset("clarification_request", "librarian").inputSchema
+        .properties?.recipientUserId,
+    ).toMatchObject({
+      format: "uuid",
+      description: expect.stringContaining("project_members_list"),
+    });
+  });
+
   it("routes clarification requests and cancellations with operation keys", async () => {
     await dispatchTool({
       name: "clarification_request",
       args: {
         slug: "alpha",
         taskId: "task-1",
-        recipientUserId: "recipient-1",
+        recipientUserId: "55555555-1234-4444-8222-123456789abc",
         question: "Which region?",
         reason: "The target is ambiguous",
         answerFormat: "text",
@@ -154,7 +189,7 @@ describe("CT-LAU-06 librarian discovery tools route to the visibility-scoped ext
       (call().init.headers as Record<string, string>)["Idempotency-Key"],
     ).toBe("turn-1:clarification:1");
     expect(JSON.parse(call().init.body as string)).toEqual({
-      recipientUserId: "recipient-1",
+      recipientUserId: "55555555-1234-4444-8222-123456789abc",
       question: "Which region?",
       reason: "The target is ambiguous",
       answerFormat: "text",
@@ -245,6 +280,94 @@ describe("CT-LAU-06 librarian discovery tools route to the visibility-scoped ext
 });
 
 describe("CT-LAU-06 the librarian toolset lists only librarian-permitted tools", () => {
+  it("requires a native statement and operation key without advertising external sources", async () => {
+    const create = toolSpecForToolset("task_create", "librarian").inputSchema;
+    const update = toolSpecForToolset("task_update", "librarian").inputSchema;
+
+    expect(create.required).toEqual([
+      "slug",
+      "title",
+      "statement",
+      "operationKey",
+    ]);
+    expect(create.properties).not.toHaveProperty("source");
+    expect(create.properties?.statement).toMatchObject({
+      additionalProperties: false,
+    });
+    expect(update.required).toEqual(["slug", "taskId", "operationKey"]);
+    expect(
+      toolSpecForToolset("task_create", undefined).inputSchema.properties,
+    ).toHaveProperty("source");
+    const statement = {
+      context: "Review",
+      goal: "Record documents",
+      acceptance: ["Invoice attached"],
+      constraints: [],
+      outOfScope: [],
+      links: [],
+      openQuestions: [],
+    };
+    const request = {
+      name: "task_create",
+      toolset: "librarian",
+      ctx,
+      baseUrl: BASE_URL,
+    };
+    const args = {
+      slug: "billing",
+      title: "Record",
+      statement,
+      operationKey: "l12-create",
+    };
+
+    for (const [patch, field] of [
+      [{ operationKey: " " }, "operationKey"],
+      [{ statement: undefined }, "statement"],
+      [
+        { statement: { ...statement, acceptance: "private content" } },
+        "statement",
+      ],
+      [{ source: { kind: "tracker" } }, "source"],
+    ] as const) {
+      const result = await dispatchTool({
+        ...request,
+        args: { ...args, ...patch },
+      });
+
+      expect(result).toMatchObject({
+        isError: true,
+        status: 422,
+        code: "CONFIG",
+        message: expect.stringContaining(field),
+      });
+      expect(JSON.stringify(result)).not.toContain("private content");
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+    await dispatchTool({ ...request, args });
+    expect(call().init.headers).toMatchObject({
+      "Idempotency-Key": args.operationKey,
+    });
+    expect(JSON.parse(call().init.body as string)).toEqual({
+      title: args.title,
+      statement,
+    });
+  });
+
+  it("IT-LTA-01 keeps the opaque file receipt native, including an attach-only update",async()=>{
+    for(const name of ["task_create","task_update"]) {
+      expect(toolSpecForToolset(name,"librarian").inputSchema.properties).toHaveProperty("selection");
+      for(const profile of [undefined,"personal-assistant","project-integration"])
+        expect(toolSpecForToolset(name,profile).inputSchema.properties).not.toHaveProperty("selection");
+    }
+    const selection={selectionId:"selection",turnId:"turn",expectedRevision:0,expectedStatementRevision:null,expectedManifestDigest:"a".repeat(64)};
+    const request={name:"task_update",args:{slug:"billing",taskId:"42",operationKey:"task-key",selection},ctx,baseUrl:BASE_URL};
+    await dispatchTool({...request,toolset:"librarian"});
+    expect(JSON.parse(call().init.body as string)).toEqual({selection});
+    fetchSpy.mockClear();
+    expect(await dispatchTool({...request,toolset:"personal-assistant"})).toMatchObject({isError:true,status:422});
+    expect(await dispatchTool({...request,name:"task_statement_accept",toolset:"librarian"})).toMatchObject({isError:true,status:422});
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
   it("offers discovery and work-cycle tools but no human-only or coordinator tool", () => {
     const names = toolNamesForToolset("librarian");
 

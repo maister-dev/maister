@@ -191,6 +191,14 @@ erDiagram
 | `scheduled_task_launch_attempts_launch_idx` (ADR-139)       | `(scheduled_launch_id, created_at)`                                               | Recovery and audit lookup                              |
 | `scheduled_task_launch_events_launch_created_idx` (ADR-139) | `(scheduled_launch_id, created_at)`                                               | Ordered safe audit trail                               |
 
+## Recurring schedule lineage (Implemented, M-RSCHED, 0535)
+
+Migration `0535` adds `run_schedules.revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1)`. Configuration edits compare and advance it. Dispatch updates to next fire, overlap queues and last outcome leave it unchanged. Preserve the native one-time schedule and agent rule stores.
+
+Add `run_schedule_attempts` with `id text PRIMARY KEY`, immutable `project_id text`, `original_schedule_id text`, `schedule_revision integer`, `trigger_kind text`, `occurrence_stamp text`, `outcome text`, `created_at timestamptz` and nullable `schedule_id text REFERENCES run_schedules(id) ON DELETE SET NULL`, `manual_operation_id text`, `run_id text`, `error_code text` and `error_reason text`. Store only allowlisted errors. Preserve the original IDs independently of live FKs. Index history by project, original schedule, creation time and ID. Require a unique original schedule plus occurrence stamp across both manual and automatic fires, plus a unique non-null manual operation identity for manual fires. Backfill at most one marked historical row per schedule with an evidenced last outcome. Backfill requires an outcome and a timestamp. Only copy a Run ID for a launch outcome. The configuration trigger covers implicit runner removal. The attempt trigger protects identity and terminal evidence while allowing the live FK to clear. Only `catchup_queued` and `dispatching` can advance. Deletion marks unsettled attempts as failed.
+
+Under the schedule lock, admit an occurrence once. For manual calls take the authorized operation claim first. The native stamp is the schedule ID plus the original fire time in milliseconds. An attempt losing that stamp adopts the original authorized outcome without sending a second command. Persist its native stamp and preallocated launch identity before dispatch. Resume only that identity after a crash. A pending overlap keeps its original fire instant across daylight-saving changes. Race automatic fire, run-now, cancellation and deletion on separate connections. The loser observes the winning attempt and its actual Run or failure, including a `launch_failed` action with HTTP 200. Deletion severs the live FK without destroying history.
+
 ## Linked artifacts
 
 - Process flows: [`../system-analytics/scheduler.md`](../system-analytics/scheduler.md).

@@ -77,8 +77,10 @@ As built (`web/lib/queries/activity-feed.ts`, `getCrossProjectActivityFeed`):
   project exists.
 - **C2 browser continuation (Implemented).** The browser reads at most 100
   events on a page. Next preserves the filters. First clears the continuation
-  and keeps the filters. The Desk and bearer Activity feed retain their
-  bounded head reads.
+  and keeps the filters. The Desk retains its bounded head read, while the
+  bearer Activity feed also supports opt-in `pagination=snapshot` continuation,
+  `resumeCursor`/`waitMs` waits, and `/api/v1/ext/activity/stream` SSE
+  ([external signals and subscriptions](../system-analytics/external-signals-and-subscriptions.md)).
 
 Freshness comes from the attention stream (ADR-171): `AttentionLiveRefresh`
 holds one `EventSource`, and a pushed tick becomes `router.refresh()`. There is
@@ -121,6 +123,10 @@ stateDiagram-v2
   so a cursor set to the row's own millisecond would leave that row unread
   forever.
 - Liveness — `GET /api/attention/stream` (ADR-171).
+
+### External assistant handoff (API implemented, browser handoff designed)
+
+**Refresh activity** / **Обновить события**. On an invalid resume cursor, discard the old page and fetch a fresh authorized snapshot. Deduplicate by stable event ID. Preserve focus on the nearest visible item. Show connection-specific delivery separately from the source outcome. Use the native keyboard-accessible control, announce the outcome and return focus to the triggering element when dismissed.
 
 ## i18n
 

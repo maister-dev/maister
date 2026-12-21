@@ -63,9 +63,56 @@ export async function handleOwnedAgentWebhook(
       if (receipt.projectAdmission?.kind === "accepted")
         wakeAcceptedTaskLaunch(getDb(), receipt.projectAdmission.receipt);
 
-      return knowledgeJson(receipt.assignment, receipt.duplicate ? 200 : 201);
+      const status = receipt.duplicate ? 200 : 201;
+      const media = "application/vnd.maister.agent-event.v1+json";
+
+      if (request.headers.get("accept") === media) {
+        const { id, runIds, status: state } = receipt.assignment;
+        const admission = receipt.projectAdmission;
+        const response = knowledgeJson(
+          {
+            id,
+            runIds,
+            status: state,
+            ...(admission
+              ? {
+                  admission:
+                    admission.kind === "qualification_wait"
+                      ? admission
+                      : {
+                          kind: "accepted",
+                          intentId: admission.receipt.intentId,
+                          taskId: admission.receipt.taskId,
+                          state: admission.receipt.state,
+                          runId: admission.receipt.runId,
+                        },
+                }
+              : {}),
+          },
+          status,
+        );
+
+        response.headers.set("Content-Type", media);
+        response.headers.append("Vary", "Accept");
+
+        return response;
+      }
+
+      return knowledgeJson(receipt.assignment, status);
     },
     (error) => {
+      if (
+        error instanceof MaisterError &&
+        error.details?.reason === "external_write_paused"
+      )
+        return knowledgeJson(
+          {
+            code: "EXECUTOR_UNAVAILABLE",
+            message: "New webhook intake is paused",
+            details: { reason: "external_write_paused" },
+          },
+          503,
+        );
       const response = knowledgeErrorResponse(error, endpoint);
 
       if (

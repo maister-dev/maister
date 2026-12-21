@@ -16,6 +16,7 @@ import {
   librarianMessages,
   librarianOperations,
   librarianSegments,
+  librarianTaskSelections,
   librarianTurns,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -133,6 +134,14 @@ export async function acknowledgeLibrarianReset(
       .update(librarianSegments)
       .set({ endedAt: now })
       .where(eq(librarianSegments.id, segment.id));
+    await tx
+      .delete(librarianTaskSelections)
+      .where(
+        and(
+          eq(librarianTaskSelections.segmentId, segment.id),
+          inArray(librarianTaskSelections.state, ["pending", "selected"]),
+        ),
+      );
     await tx
       .update(librarianCards)
       .set({ status: "cleared_by_reset", decidedAt: now })

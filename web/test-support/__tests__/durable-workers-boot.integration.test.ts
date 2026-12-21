@@ -31,7 +31,7 @@ import path from "node:path";
 import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { readLaunchResult } from "@/e2e/_seed/launch-stream";
 import { enqueueProjectDependencies } from "@/lib/project-dependencies/store";
@@ -42,6 +42,7 @@ import {
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { postgresDiagnostics } from "@/test-support/production-fault-fixture";
 import {
   startRealSupervisor,
   type RealSupervisor,
@@ -225,6 +226,19 @@ const domains: DomainRow[] = [
 ];
 
 describe("P0-2 durable workers in the production web boot", () => {
+  beforeEach(({ onTestFailed, task }) => {
+    onTestFailed(async () => {
+      if (!testDatabase) return;
+      const diagnostics = await postgresDiagnostics(testDatabase);
+
+      await writeFile(
+        path.join(logs, `durable-workers-postgres-${task.id}.json`),
+        JSON.stringify({ test: task.name, ...diagnostics }, null, 2),
+        { mode: 0o600 },
+      );
+    }, 30_000);
+  });
+
   beforeAll(async () => {
     testDatabase = await startMainAndBrainPostgresTestDb({
       databaseName: "durable_workers_boot",

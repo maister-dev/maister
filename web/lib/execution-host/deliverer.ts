@@ -9,7 +9,11 @@ import type { CommandEnvelope, CommandKind } from "./types";
 import pino, { type Logger } from "pino";
 import { and, eq } from "drizzle-orm";
 
-import { admitsCommandEffect, readCommandAssignment, requiresOrdinaryReceipt } from "./command-authority";
+import {
+  admitsCommandEffect,
+  readCommandAssignment,
+  requiresOrdinaryReceipt,
+} from "./command-authority";
 import {
   claimDelivering,
   casTransition,
@@ -23,7 +27,10 @@ import {
 } from "./commands";
 import { UNKNOWN_OUTCOME_DETAIL } from "./contracts";
 import { SessionInventoryPending } from "./session-inventory";
-import { holdOutboundCommandForReceipt, OUTBOUND_RECEIPT_UNPROVEN } from "./outbound-command-continuity";
+import {
+  holdOutboundCommandForReceipt,
+  OUTBOUND_RECEIPT_UNPROVEN,
+} from "./outbound-command-continuity";
 import {
   COMMAND_REQUEST_SCHEMA,
   promptEnvelopeFromCommand,
@@ -304,6 +311,7 @@ export type DeliverOptions<TResult> = {
   // kind that passes it also keeps an exhausted UNKNOWN outcome open for the
   // receipt fold instead of marking it failed — the effect may have happened.
   onReject?: (tx: Db, error: unknown) => Promise<void>;
+  retainForReceipt?: boolean;
   // The caller owns a durable continuation that can re-deliver this command ID.
   deferBeforeSend?: (error: unknown) => boolean;
   resultSummary?: (result: TResult) => Record<string, unknown> | null;
@@ -431,6 +439,7 @@ async function claimUpload(
         ),
       )
       .for("share");
+
     if (
       !owner ||
       owner.stop ||
@@ -444,6 +453,7 @@ async function claimUpload(
           details: { reason: "delivery_deferred", commandId: command.id },
         },
       );
+
     return claimDelivering(tx, command.id, attempts, options);
   });
 }
@@ -516,6 +526,7 @@ export async function deliverCommand<TResult>(
         isMaisterError(err) &&
         (err.details?.reason === "runtime_object_upload_interrupted" ||
           err.details?.reason === "command_in_progress");
+
       if (
         claimed.row &&
         requiresOrdinaryReceipt(claimed.row) &&
@@ -525,27 +536,54 @@ export async function deliverCommand<TResult>(
         !isControlFlowDeferral
       ) {
         await holdOutboundCommandForReceipt(opts.db, claimed.row, now());
-        throw new MaisterError("EXECUTOR_UNAVAILABLE", "The previous command still needs its original receipt", {
-          cause: err,
-          details: { reason: "effect_unconfirmed", commandId: claimed.row.id, transport: UNKNOWN_OUTCOME_DETAIL },
-        });
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "The previous command still needs its original receipt",
+          {
+            cause: err,
+            details: {
+              reason: "effect_unconfirmed",
+              commandId: claimed.row.id,
+              transport: UNKNOWN_OUTCOME_DETAIL,
+            },
+          },
+        );
       }
 
-      if (claimed.row && isMaisterError(err) && (err.details?.reason === OUTBOUND_RECEIPT_UNPROVEN || err.details?.reason === "effect_unconfirmed")) {
+      if (
+        claimed.row &&
+        isMaisterError(err) &&
+        (err.details?.reason === OUTBOUND_RECEIPT_UNPROVEN ||
+          err.details?.reason === "effect_unconfirmed")
+      ) {
         await holdOutboundCommandForReceipt(opts.db, claimed.row, now());
         throw err;
       }
 
       if (claimed.row && opts.deferBeforeSend?.(err)) {
         const deferredAt = now();
-        await casTransition(opts.db, opts.command.id, ["delivering"], attempts, {
-          state: "queued",
-          deliveringSince: null,
-          maxAttempts: claimed.row.maxAttempts + 1,
-          lastError: errorRecord(err),
-        }, { logger, now: deferredAt });
-        logger.info({ commandId: opts.command.id, hostId: opts.command.executionHostId, kind },
-          "command-waiting-for-transport-capability");
+
+        await casTransition(
+          opts.db,
+          opts.command.id,
+          ["delivering"],
+          attempts,
+          {
+            state: "queued",
+            deliveringSince: null,
+            maxAttempts: claimed.row.maxAttempts + 1,
+            lastError: errorRecord(err),
+          },
+          { logger, now: deferredAt },
+        );
+        logger.info(
+          {
+            commandId: opts.command.id,
+            hostId: opts.command.executionHostId,
+            kind,
+          },
+          "command-waiting-for-transport-capability",
+        );
         throw err;
       }
 
@@ -710,6 +748,7 @@ export async function deliverCommand<TResult>(
         isMaisterError(err) &&
         (err.details?.reason === "runtime_object_upload_interrupted" ||
           err.details?.reason === "command_in_progress");
+
       if (isUnknownOutcome(err) || interruptedUpload) {
         if (
           kind === "runtime_object.upload" &&
@@ -717,17 +756,38 @@ export async function deliverCommand<TResult>(
             (isMaisterError(err) && err.details?.sourceRevoked === true))
         ) {
           const at = now();
-          await casTransition(opts.db, opts.command.id, ["delivering"], attempts, {
-            state: "queued", deliveringSince: null, transportState: "reconciliation_required",
-            maxAttempts: Math.max(opts.command.maxAttempts, attempts + 1),
-            nextAttemptAt: new Date(at.getTime() + 30_000),
-            lastError: errorRecord(err),
-          }, { logger, now: at });
-          throw new MaisterError("EXECUTOR_UNAVAILABLE", "The immutable upload awaits its original receipt or bytes", {
-            cause: err, details: { reason: "delivery_deferred", commandId: opts.command.id },
-          });
+
+          await casTransition(
+            opts.db,
+            opts.command.id,
+            ["delivering"],
+            attempts,
+            {
+              state: "queued",
+              deliveringSince: null,
+              transportState: "reconciliation_required",
+              maxAttempts: Math.max(opts.command.maxAttempts, attempts + 1),
+              nextAttemptAt: new Date(at.getTime() + 30_000),
+              lastError: errorRecord(err),
+            },
+            { logger, now: at },
+          );
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "The immutable upload awaits its original receipt or bytes",
+            {
+              cause: err,
+              details: {
+                reason: "delivery_deferred",
+                commandId: opts.command.id,
+              },
+            },
+          );
         }
-        if (opts.onReject && attempts >= opts.command.maxAttempts) {
+        if (
+          (opts.onReject || opts.retainForReceipt) &&
+          attempts >= opts.command.maxAttempts
+        ) {
           logger.warn(
             {
               commandId: opts.command.id,
@@ -1067,6 +1127,7 @@ export async function startAsyncPrompt(
           !Array.isArray(record.details)
             ? (record.details as Record<string, unknown>)
             : {};
+
         await markFailed(
           opts.db,
           commandId,
@@ -1178,8 +1239,11 @@ export async function startAsyncPrompt(
         throw hostPressuredError(error as MaisterError, commandId);
       }
       const exhausted =
-        attempts >= current.maxAttempts || failure.disposition !== "retry" ||
-        (isMaisterError(error) && (error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN || error.details?.reason === "effect_unconfirmed"));
+        attempts >= current.maxAttempts ||
+        failure.disposition !== "retry" ||
+        (isMaisterError(error) &&
+          (error.details?.reason === OUTBOUND_RECEIPT_UNPROVEN ||
+            error.details?.reason === "effect_unconfirmed"));
       const delayMs = exhausted
         ? 5_000
         : backoffMs(policy.backoffBaseMs, attempts);

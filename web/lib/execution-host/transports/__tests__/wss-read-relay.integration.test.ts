@@ -34,16 +34,20 @@ import {
   executionHosts,
   executionRuntimeObjects,
   users,
+  workspaces,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { mintAssignment } from "@/lib/execution-host/assignments";
+import { createExecutionHosts } from "@/lib/execution-host/client";
 import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
+import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
 import {
   EXECUTION_HOST_READ_WAKE_CHANNEL,
   type ActiveDeliveryLease,
 } from "@/lib/execution-host/enrollment/session-lease";
 import { downloadHttpsInputRange } from "@/lib/execution-host/transports/https-object-data";
+import { createOutboundExecutionHostTransport } from "@/lib/execution-host/transports/outbound";
 import {
   acceptHttpsFrames,
   receiveHttpsFrames,
@@ -55,6 +59,7 @@ import {
   createWssReadRelay,
 } from "@/lib/execution-host/transports/wss-read-relay";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
+import { addProjectMember, seedActiveUser } from "@/test-support/librarian-seed";
 import {
   registerApplicationLifecycle,
 } from "@/lib/server-lifecycle";
@@ -246,6 +251,75 @@ async function seedOutboundHostWithLease(
     },
   };
 }
+
+it("retires an input reservation fenced by Stop before the HTTPS relay sends it", async () => {
+  const db = sharedDatabase.db;
+  const gateway = createExecutionHostWssGateway(db);
+  const receiveAbort = new AbortController();
+  try {
+    const { hostId, sessionId, privateKey } = await seedOutboundHostWithLease(db, {
+      ownerGatewayId: `https-owner-${randomUUID()}`,
+      mode: "httpsPoll",
+      effectiveOperations: ["reserveRuntimeObject"],
+    });
+    registerApplicationLifecycle({
+      quiesce: () => undefined,
+      drain: async () => undefined,
+      outboundExecutionHostTransport: (id) => createOutboundExecutionHostTransport(id, gateway),
+    });
+    const project = await seedProjectRow(db);
+    const operatorId = await seedActiveUser(db);
+    await addProjectMember(db, { projectId: project.id, userId: operatorId, role: "owner" });
+    const runId = await seedRun(db, { projectId: project.id, runKind: "flow", status: "Pending" });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId, reason: "launch" }),
+    );
+    await db.insert(workspaces).values({
+      id: randomUUID(), runId, projectId: project.id, branch: `maister/${runId}`,
+      ownershipKind: "host_owned", executionHostId: hostId,
+      preparationAssignmentId: assignment.id, workspaceGeneration: 1,
+      workspaceInputDigest: "a".repeat(64),
+    });
+    const client = await createExecutionHosts({ db }).forAssignment(assignment);
+    const reservation = client.reserveRuntimeObject({
+      objectId: randomUUID(), kind: "attachment", logicalName: "input.txt",
+      mimeType: "text/plain", retentionClass: "run", generation: 1,
+      sizeBytes: 0, sha256: sha256Hex(new Uint8Array()),
+    });
+    void reservation.catch(() => undefined);
+    await expect.poll(async () => (await db.select().from(executionHostReadRelays)
+      .where(eq(executionHostReadRelays.hostId, hostId))).map((relay) => ({
+      operation: relay.request.operation, state: relay.state,
+    }))).toContainEqual({ operation: "reserveRuntimeObject", state: "queued" });
+    await expect(claimAddressedRunStop(db, runId, operatorId)).resolves.toMatchObject({
+      assignmentId: assignment.id, alreadyStopped: false,
+    });
+
+    const body = { sessionId, generation: "1", pollNonce: randomUUID() };
+    const auth = deliveryAuthorization(body, "receive", Date.now(), body, privateKey);
+    const frames = receiveHttpsFrames(db, auth, body, receiveAbort.signal).then(
+      (reply) => reply.frames,
+      (error: unknown) => {
+        if (error === receiveAbort.signal.reason) return [];
+        throw error;
+      },
+    );
+    void frames.catch(() => undefined);
+    try {
+      await expect(reservation).rejects.toMatchObject({ code: "CONFLICT", details: {
+        reason: "assignment_fenced", transport: "not_sent",
+      } });
+      expect(await db.select().from(executionCommands).where(eq(executionCommands.runId, runId))).toMatchObject([
+        { kind: "runtime_object.reserve", state: "fenced", transportState: "not_sent", attempts: 1 },
+      ]);
+    } finally {
+      receiveAbort.abort();
+      await expect(frames).resolves.toEqual([]);
+    }
+  } finally {
+    await gateway.shutdown();
+  }
+}, 30_000);
 
 it("scans again when Postgres wakes the WSS relay after its in-flight scan read the queue", async () => {
   const database = sharedDatabase;

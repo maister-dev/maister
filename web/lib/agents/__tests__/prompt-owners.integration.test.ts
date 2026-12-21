@@ -1761,6 +1761,21 @@ describe("Agent owned prompts through the production launcher", () => {
       const file = await readRuntimeObjectContent({ db, runId, objectId: resources[0].objectId });
       expect(Buffer.from(file.content.bytes)).toEqual(sample);
       const { readProjectRunHumanDecisions } = await import("@/lib/runs/human-decisions");
+      const { issueUserAccessToken } = await import("@/lib/tokens/issue");
+      const { verifyToken } = await import("@/lib/tokens/verify");
+      const { readHitlAnswer } = await import("@/lib/services/read-hitl-answer");
+      const token = await issueUserAccessToken({
+        ownerUserId: "agent-permission-user", name: "IT-EXTH-03 same Run", scopes: ["hitl:read"],
+      }, db);
+      const actor = await verifyToken(token.secret, db);
+      if (!actor.ownerUserId) throw new Error("Expected the personal reviewer");
+      const receipt = await readHitlAnswer(db, { ...actor, ownerUserId: actor.ownerUserId },
+        initial.projectId, runId, followup.hitlRequestId);
+      expect(receipt).toMatchObject({
+        state: "accepted", continuation: "continued", successorRunId: runId,
+        fileDelivery: "delivered", nextAction: "none",
+      });
+      expect(JSON.stringify(receipt)).not.toContain(sealed.attachmentId);
       const decisions = await readProjectRunHumanDecisions(db, "agent-permission-user", {
         runId, projectId: initial.projectId!,
       });

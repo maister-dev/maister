@@ -3,6 +3,8 @@ info:
   title: MAIster Web — user-scoped attention stream
   version: "1.1.0"
   description: |
+    The separate signed assistant-reference webhook has an explicit audience
+    and no effect on the browser notification counters or subscription filters.
     Browser-safe attention notifications delivered by
     `GET /api/attention/stream` (ADR-171).
 
@@ -59,6 +61,29 @@ servers:
     protocol: http
     description: Local Next.js server.
 channels:
+  /api/v1/ext/activity/stream:
+    x-maister-designed: false
+    x-credential-classes: [P]
+    x-required-scope: activity:read
+    description: |
+      Personal bearer only. Verify the current source before every frame.
+      Resume exclusively after Last-Event-ID, bound to viewer, filter and
+      scope. Reconcile by stable event ID. Closes the stream on scope/version
+      change or cursor expiry so the client fetches a fresh snapshot; never
+      reports hidden activity.
+    bindings: { http: { type: response, method: GET } }
+    subscribe:
+      operationId: externalActivityPointers
+      message:
+        name: ExternalActivityPointer
+        payload:
+          type: object
+          additionalProperties: false
+          required: [type, cursor, eventId]
+          properties:
+            type: { type: string, enum: [changed] }
+            cursor: { type: string, minLength: 1, maxLength: 2048 }
+            eventId: { type: string, minLength: 1, maxLength: 256 }
   /api/attention/stream:
     bindings:
       http:

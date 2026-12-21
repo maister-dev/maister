@@ -4,7 +4,9 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
+  startMainPostgresTestDbUpTo,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
@@ -25,7 +27,7 @@ afterAll(async () => {
   await testDatabase?.stop();
 });
 
-async function seedProject(): Promise<string> {
+async function seedProject(pool: Pool): Promise<string> {
   const projectId = randomUUID();
 
   await pool.query(
@@ -46,7 +48,7 @@ async function seedProject(): Promise<string> {
   return projectId;
 }
 
-async function seedAgent(): Promise<string> {
+async function seedAgent(pool: Pool): Promise<string> {
   const agentId = `test-pkg:agent-${randomUUID().slice(0, 8)}`;
 
   await pool.query(
@@ -110,8 +112,8 @@ describe("migration 0049 — platform agents", () => {
   });
 
   it("agent_schedules shape CHECKs enforce cron and event row fields", async () => {
-    const projectId = await seedProject();
-    const agentId = await seedAgent();
+    const projectId = await seedProject(pool);
+    const agentId = await seedAgent(pool);
 
     await expect(
       pool.query(
@@ -141,35 +143,47 @@ describe("migration 0049 — platform agents", () => {
     );
   });
 
-  it("partial unique (agent_id, trigger_event_id) makes redelivery converge to one run", async () => {
-    const projectId = await seedProject();
-    const agentId = await seedAgent();
-
-    const insertRun = (id: string, eventId: number | null) =>
-      pool.query(
-        `INSERT INTO "runs" ("id", "run_kind", "agent_id", "trigger_source", "trigger_event_id", "project_id", "flow_version", "flow_revision", "status")
-         VALUES ($1, 'agent', $2, $3, $4, $5, 'agent', 'manual', 'Pending')`,
-        [
-          id,
-          agentId,
-          eventId === null ? "manual" : "domain_event",
-          eventId,
-          projectId,
-        ],
-      );
-
-    await insertRun(randomUUID(), 12345);
-    await expect(insertRun(randomUUID(), 12345)).rejects.toThrow(
-      /runs_agent_trigger_event_uq/,
+  it("before 0529 the partial unique (agent_id, trigger_event_id) makes redelivery converge to one run", async () => {
+    // 0529 replaces this index with scoped claims. Exercise the original
+    // constraint against the final schema where it still governs writes.
+    const previous = await startMainPostgresTestDbUpTo(
+      { databaseName: "legacy_agent_delivery" },
+      "0528_agent_event_claims",
     );
-    // NULL trigger_event_id rows are outside the partial index.
-    await insertRun(randomUUID(), null);
-    await insertRun(randomUUID(), null);
-  });
+
+    try {
+      await declareCurrentTestDatabaseWriter(previous);
+      const projectId = await seedProject(previous.pool);
+      const agentId = await seedAgent(previous.pool);
+
+      const insertRun = (id: string, eventId: number | null) =>
+        previous.pool.query(
+          `INSERT INTO "runs" ("id", "run_kind", "agent_id", "trigger_source", "trigger_event_id", "project_id", "flow_version", "flow_revision", "status")
+           VALUES ($1, 'agent', $2, $3, $4, $5, 'agent', 'manual', 'Pending')`,
+          [
+            id,
+            agentId,
+            eventId === null ? "manual" : "domain_event",
+            eventId,
+            projectId,
+          ],
+        );
+
+      await insertRun(randomUUID(), 12345);
+      await expect(insertRun(randomUUID(), 12345)).rejects.toThrow(
+        /runs_agent_trigger_event_uq/,
+      );
+      // NULL trigger_event_id rows are outside the partial index.
+      await insertRun(randomUUID(), null);
+      await insertRun(randomUUID(), null);
+    } finally {
+      await previous.stop();
+    }
+  }, 180_000);
 
   it("project_tokens pairs token_kind=agent with agent_id", async () => {
-    const projectId = await seedProject();
-    const agentId = await seedAgent();
+    const projectId = await seedProject(pool);
+    const agentId = await seedAgent(pool);
 
     await expect(
       pool.query(
@@ -195,7 +209,7 @@ describe("migration 0049 — platform agents", () => {
   });
 
   it("tasks accept flowless simple-intent rows and the verdict columns", async () => {
-    const projectId = await seedProject();
+    const projectId = await seedProject(pool);
 
     await pool.query(
       `INSERT INTO "tasks" ("id", "project_id", "number", "title", "prompt", "triage_status", "target_branch", "promotion_mode")
@@ -215,8 +229,8 @@ describe("migration 0049 — platform agents", () => {
   });
 
   it("deleting an agent cascades links/schedules/tokens and detaches runs", async () => {
-    const projectId = await seedProject();
-    const agentId = await seedAgent();
+    const projectId = await seedProject(pool);
+    const agentId = await seedAgent(pool);
 
     await pool.query(
       `INSERT INTO "agent_project_links" ("id", "agent_id", "project_id") VALUES ($1, $2, $3)`,

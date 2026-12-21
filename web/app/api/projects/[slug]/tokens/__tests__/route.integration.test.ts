@@ -128,13 +128,74 @@ function makeRequest(body?: unknown): NextRequest {
 }
 
 describe("POST /api/projects/[slug]/tokens", () => {
+  it("IT-EXTI-07 checks S and U grants on create and against the locked token on edit", async () => {
+    const slug = `token-grants-${randomUUID().slice(0, 8)}`;
+    const { adminId } = await seedProject(slug);
+
+    asAdminSession(adminId);
+    const media = "application/vnd.maister.assistant-token.v1+json";
+    const create = (kind: "user" | "project", scopes?: string[]) => {
+      const request = makeRequest({ name: "Integration", kind, scopes });
+
+      request.headers.set(
+        "origin",
+        new URL(process.env.AUTH_URL || request.url).origin,
+      );
+      request.headers.set("content-type", media);
+
+      return POST(request, { params: Promise.resolve({ slug }) });
+    };
+
+    for (const kind of ["user", "project"] as const) {
+      for (const scopes of [
+        undefined,
+        [],
+        ["*"],
+        ["hitl:respond:human"],
+        ["librarian:cards"],
+        ["evaluations:context:read"],
+        ["agent_memory:propose"],
+        ["notifications:subscriptions"],
+      ])
+        expect((await create(kind, scopes)).status).toBe(422);
+      const allowed = kind === "project" ? "waits:signal" : "runs:message";
+      const denied = kind === "user" ? "waits:signal" : "runs:message";
+
+      expect((await create(kind, [denied])).status).toBe(422);
+      const created = await create(kind, [allowed]);
+
+      expect(created.status).toBe(201);
+      const token = await created.json();
+      const patch = (input: Record<string, unknown>) => {
+        const req = patchRequest(slug, token.id, input);
+
+        req.headers.set(
+          "origin",
+          new URL(process.env.AUTH_URL || req.url).origin,
+        );
+        req.headers.set("content-type", media);
+
+        return PATCH_handler(req, {
+          params: Promise.resolve({ slug, tokenId: token.id }),
+        });
+      };
+
+      expect((await patch({ scopes: [denied] })).status).toBe(422);
+      expect((await patch({ scopes: [] })).status).toBe(422);
+      const renamed = await patch({ name: "Renamed" });
+
+      expect(renamed.status).toBe(200);
+      expect(await renamed.json()).toMatchObject({ scopes: [allowed] });
+    }
+    clearSession();
+  });
   it("admin → 201 with plaintext token exactly once and matching prefix", async () => {
     const { slug } = { slug: `tok-post-${randomUUID().slice(0, 8)}` };
     const { adminId } = await seedProject(slug);
 
     asAdminSession(adminId);
 
-    const req = makeRequest({ name: "CI Token" });
+    const req = makeRequest({ name: "CI Token", scopes: ["tasks:read"] });
     const res = await POST(req, {
       params: Promise.resolve({ slug }),
     });
@@ -213,7 +274,7 @@ describe("POST /api/projects/[slug]/tokens", () => {
 
     asMemberSession(memberId);
 
-    const req = makeRequest({ name: "CI Token" });
+    const req = makeRequest({ name: "CI Token", scopes: ["tasks:read"] });
     const res = await POST(req, {
       params: Promise.resolve({ slug }),
     });
@@ -232,7 +293,10 @@ describe("GET /api/projects/[slug]/tokens", () => {
     asAdminSession(adminId);
 
     // Create a token first
-    const createReq = makeRequest({ name: "List Token" });
+    const createReq = makeRequest({
+      name: "List Token",
+      scopes: ["tasks:read"],
+    });
 
     await POST(createReq, { params: Promise.resolve({ slug }) });
 
@@ -269,9 +333,12 @@ describe("DELETE /api/projects/[slug]/tokens/[tokenId]", () => {
 
     asAdminSession(adminId);
 
-    const createRes = await POST(makeRequest({ name: "Delete Me" }), {
-      params: Promise.resolve({ slug }),
-    });
+    const createRes = await POST(
+      makeRequest({ name: "Delete Me", scopes: ["tasks:read"] }),
+      {
+        params: Promise.resolve({ slug }),
+      },
+    );
     const { id: tokenId } = await createRes.json();
 
     const delReq = new NextRequest(
@@ -295,9 +362,12 @@ describe("DELETE /api/projects/[slug]/tokens/[tokenId]", () => {
 
     // Create a token in project 1
     asAdminSession(adminId1);
-    const createRes = await POST(makeRequest({ name: "Project 1 Token" }), {
-      params: Promise.resolve({ slug: slug1 }),
-    });
+    const createRes = await POST(
+      makeRequest({ name: "Project 1 Token", scopes: ["tasks:read"] }),
+      {
+        params: Promise.resolve({ slug: slug1 }),
+      },
+    );
     const { id: tokenId } = await createRes.json();
 
     // Try to delete it from project 2
@@ -321,9 +391,12 @@ describe("DELETE /api/projects/[slug]/tokens/[tokenId]", () => {
 
     // Admin creates a token
     asAdminSession(adminId);
-    const createRes = await POST(makeRequest({ name: "Auth Test Token" }), {
-      params: Promise.resolve({ slug }),
-    });
+    const createRes = await POST(
+      makeRequest({ name: "Auth Test Token", scopes: ["tasks:read"] }),
+      {
+        params: Promise.resolve({ slug }),
+      },
+    );
     const { id: tokenId } = await createRes.json();
 
     // Member tries to delete
@@ -408,7 +481,7 @@ describe("PATCH /api/projects/[slug]/tokens/[tokenId]", () => {
     asAdminSession(adminId);
 
     const created = await (
-      await POST(makeRequest({ name: "CI" }), {
+      await POST(makeRequest({ name: "CI", scopes: ["tasks:read"] }), {
         params: Promise.resolve({ slug }),
       })
     ).json();
@@ -430,7 +503,7 @@ describe("PATCH /api/projects/[slug]/tokens/[tokenId]", () => {
     asAdminSession(adminId);
 
     const created = await (
-      await POST(makeRequest({ name: "CI" }), {
+      await POST(makeRequest({ name: "CI", scopes: ["tasks:read"] }), {
         params: Promise.resolve({ slug }),
       })
     ).json();
@@ -469,7 +542,7 @@ describe("DELETE /api/projects/[slug]/tokens/[tokenId] — revoke attribution", 
     asAdminSession(adminId);
 
     const created = await (
-      await POST(makeRequest({ name: "CI" }), {
+      await POST(makeRequest({ name: "CI", scopes: ["tasks:read"] }), {
         params: Promise.resolve({ slug }),
       })
     ).json();

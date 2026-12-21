@@ -194,6 +194,272 @@ beforeEach(async () => {
 });
 
 describe("POST /api/v1/ext/projects/[slug]/tasks", () => {
+  it("IT-EXTI-05 recovers a lost create, edit and triage reply without a second event or stale revision check", async () => {
+    const slug = "external-" + randomUUID().slice(0, 8);
+    const { projectId, flowId } = await seedProject(slug);
+
+    await testDatabase.pool.query(
+      "UPDATE flows SET enablement_state='Enabled',trust_status='trusted' WHERE id=$1",
+      [flowId],
+    );
+    const { secret } = await issueToken(
+      {
+        projectId,
+        tokenKind: "project",
+        name: "intake",
+        scopes: ["tasks:create", "tasks:update", "tasks:triage"],
+      },
+      db,
+    );
+    const request = (key: string, body: unknown, method = "POST") => {
+      const req = makeRequest(method, body);
+
+      req.headers.set("authorization", "Bearer " + secret);
+      req.headers.set("idempotency-key", key);
+
+      return req;
+    };
+    const source = {
+      kind: "github",
+      instance: "github.com",
+      scope: "acme/widgets",
+      externalId: "event-one",
+    };
+    const input = { title: "New task", prompt: "Do the work", source };
+    const submit = () =>
+      POST(request("intake-key", input), { params: Promise.resolve({ slug }) });
+    const [first, again] = await Promise.all([submit(), submit()]);
+
+    expect([first.status, again.status]).toEqual([201, 201]);
+    const created = await first.json();
+    const { taskId } = created;
+
+    expect(await again.json()).toEqual(created);
+    const header = "x-maister-operation-id";
+
+    expect(first.headers.get(header)).toBeTruthy();
+    expect(again.headers.get(header)).toBe(first.headers.get(header));
+    const pool = testDatabase.pool;
+    const row = (
+      await pool.query(
+        "SELECT revision,launch_intent,statement_revision,created_via_operation_id FROM tasks WHERE id=$1",
+        [taskId],
+      )
+    ).rows[0];
+
+    expect(row).toEqual({
+      revision: 0,
+      launch_intent: null,
+      statement_revision: null,
+      created_via_operation_id: null,
+    });
+    expect(
+      (
+        await pool.query(
+          "SELECT id FROM domain_events WHERE project_id=$1 AND kind='task.created'",
+          [projectId],
+        )
+      ).rowCount,
+    ).toBe(1);
+    expect(
+      (
+        await POST(request("another-key", input), {
+          params: Promise.resolve({ slug }),
+        })
+      ).status,
+    ).toBe(409);
+    const params = Promise.resolve({ slug, taskId });
+    const { PATCH } =
+      await import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/route");
+    const edit = () =>
+      PATCH(
+        request(
+          "edit-once",
+          { title: "Revised", expectedRevision: 0 },
+          "PATCH",
+        ),
+        { params },
+      );
+    const updated = await edit();
+
+    expect(updated.status).toBe(200);
+    expect(updated.headers.get(header)).toBeTruthy();
+    expect(
+      (
+        await PATCH(
+          request(
+            "edit-more",
+            { title: "Newer", expectedRevision: 1 },
+            "PATCH",
+          ),
+          { params },
+        )
+      ).status,
+    ).toBe(200);
+    const replay = await edit();
+
+    expect(replay.status).toBe(200);
+    expect(replay.headers.get(header)).toBe(updated.headers.get(header));
+    const { POST: lookup } =
+      await import("@/app/api/v1/ext/operations/lookup/route");
+    const lookupRequest = makeRequest("POST", {
+      kind: "extUpdateTask",
+      version: 1,
+      key: "edit-once",
+      destination: `/api/v1/ext/projects/${slug}/tasks/${taskId}`,
+    });
+
+    lookupRequest.headers.set("authorization", "Bearer " + secret);
+    expect(await (await lookup(lookupRequest)).json()).toEqual({
+      operationId: updated.headers.get(header),
+      nativeId: taskId,
+      nativeKind: "task",
+      status: "stored",
+      revision: 1,
+    });
+    expect(
+      (
+        await pool.query("SELECT title,revision FROM tasks WHERE id=$1", [
+          taskId,
+        ])
+      ).rows,
+    ).toEqual([{ title: "Newer", revision: 2 }]);
+    const { POST: triage } =
+      await import("@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/triage/route");
+
+    for (const [key, body] of [
+      ["flag-once", { flag: true }],
+      ["queue-key", { priority: "high" }],
+      ["route-key", { flowId }],
+    ] as const) {
+      const send = () => triage(request(key, body), { params });
+      const initial = await send();
+
+      expect(initial.status, await initial.clone().text()).toBe(200);
+      const before = await pool.query(
+        "SELECT id FROM task_activity WHERE task_id=$1 ORDER BY id",
+        [taskId],
+      );
+      const duplicate = await send();
+
+      expect(initial.headers.get(header)).toBeTruthy();
+      expect(duplicate.headers.get(header)).toBe(initial.headers.get(header));
+      expect(await duplicate.json()).toEqual(await initial.json());
+      expect(
+        (await triage(request(key, { priority: null }), { params })).status,
+      ).toBe(409);
+      expect(
+        (
+          await pool.query(
+            "SELECT id FROM task_activity WHERE task_id=$1 ORDER BY id",
+            [taskId],
+          )
+        ).rows,
+      ).toEqual(before.rows);
+    }
+    const preview =
+      await import("@/app/api/v1/ext/projects/[slug]/tasks/creation-preview/route");
+    const result = await preview.POST(request("preview-key", input), {
+      params,
+    });
+
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual({
+      mayTrigger: "unknown",
+      visibleRules: [],
+    });
+    expect(
+      (
+        await pool.query("SELECT id FROM tasks WHERE project_id=$1", [
+          projectId,
+        ])
+      ).rowCount,
+    ).toBe(1);
+  });
+
+  it("IT-EXTI-05 previews matching rules under current grants and serializes different keys for one tracker identity", async () => {
+    const slug = "preview-" + randomUUID().slice(0, 8);
+    const { projectId } = await seedProject(slug);
+    const owner = await seedUser("manager");
+
+    await seedProjectMember(projectId, owner, "admin");
+    const token = await issueGlobalUserToken(owner, ["tasks:create", "schedules:read"]);
+    const { pool } = testDatabase;
+
+    await pool.query(`INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path)
+      VALUES('preview','pack','v1','git','Watcher','test','none','session','["domain_event"]','read_only','/tmp/preview.md')`);
+    await pool.query(
+      "INSERT INTO agent_project_links(id,agent_id,project_id) VALUES('link','preview',$1)",
+      [projectId],
+    );
+    await pool.query(
+      `INSERT INTO agent_schedules(id,project_id,agent_id,trigger_type,event_match)
+      VALUES('eligible',$1,'preview','event','{"kinds":["task.created"]}'),
+      ('excluded',$1,'preview','event','{"kinds":["task.created"],"filters":{"taskStatuses":["Review"]}}')`,
+      [projectId],
+    );
+    const body = {
+      title: "Project intake",
+      prompt: "Implement",
+      source: {
+        kind: "github",
+        instance: "github.com",
+        scope: "acme/widgets",
+        externalId: "event-two",
+      },
+    };
+    const request = () => {
+      const req = makeRequest("POST", body);
+
+      req.headers.set("authorization", "Bearer " + token.secret);
+
+      return req;
+    };
+    const { POST: preview } =
+      await import("@/app/api/v1/ext/projects/[slug]/tasks/creation-preview/route");
+    const params = Promise.resolve({ slug });
+
+    expect(await (await preview(request(), { params })).json()).toEqual({
+      mayTrigger: "yes",
+      visibleRules: ["eligible"],
+    });
+    await pool.query(
+      "UPDATE project_members SET role='member' WHERE user_id=$1",
+      [owner],
+    );
+    expect(await (await preview(request(), { params })).json()).toEqual({
+      mayTrigger: "unknown",
+      visibleRules: [],
+    });
+    const pair = await Promise.all(
+      ["source-01", "source-02"].map((key) => {
+        const req = request();
+
+        req.headers.set("idempotency-key", key);
+
+        return POST(req, { params });
+      }),
+    );
+
+    expect(pair.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(
+      (
+        await pool.query(
+          "SELECT id FROM external_operations WHERE project_id=$1",
+          [projectId],
+        )
+      ).rowCount,
+    ).toBe(1);
+    expect(
+      (
+        await pool.query(
+          "SELECT id FROM domain_events WHERE kind='task.created' AND project_id=$1",
+          [projectId],
+        )
+      ).rowCount,
+    ).toBe(1);
+  });
+
   it("IT-LOP-02/05 IT-TST-04 IT-TST-05 IT-LAU-08: librarian effects stay owner-attributed and idempotent", async () => {
     const slug = `librarian-create-${randomUUID().slice(0, 8)}`;
     const { projectId, flowId } = await seedProject(slug);
@@ -772,6 +1038,17 @@ describe("POST /api/v1/ext/projects/[slug]/tasks", () => {
       db,
     );
 
+    const denied = makeRequest("POST", {
+      title: "No grant",
+      prompt: "Denied",
+      flowId,
+    });
+
+    denied.headers.set("authorization", `Bearer ${token.secret}`);
+    expect(
+      (await POST(denied, { params: Promise.resolve({ slug }) })).status,
+    ).toBe(404);
+    await seedProjectMember(projectId, ownerUserId);
     const req = makeRequest("POST", {
       title: "Owned Task",
       prompt: "Create with owner",

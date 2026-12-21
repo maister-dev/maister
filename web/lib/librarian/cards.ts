@@ -8,6 +8,7 @@ import { and, eq } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { proposeTaskSelection, taskFileProposalSchema } from "./task-selection";
 import { lockLibrarianKnowledgeContext } from "./knowledge-authority";
 import {
   isKnowledgeCardProposal,
@@ -41,6 +42,7 @@ type Db = ReturnType<typeof getDb>;
 
 export const librarianCardProposalSchema = z.discriminatedUnion("action", [
   ...knowledgeCardProposalSchemas,
+  taskFileProposalSchema,
   z
     .object({
       action: z.literal("memory_suggest"),
@@ -170,6 +172,8 @@ export async function cardTarget(
   ownerUserId: string,
   db: Db,
 ): Promise<CardTarget> {
+  if (proposal.action === "task_files")
+    throw new MaisterError("CONFLICT", "A private selection is required");
   if (isKnowledgeCardProposal(proposal))
     return db.transaction(async (tx) => {
       const { target, revision } = await prepareKnowledgeCard(
@@ -327,11 +331,28 @@ export async function proposeLibrarianCard(
     proposal: LibrarianCardProposal;
     turnId?: string;
     tokenId?: string;
-    recordCreated: (db: Db, cardId: string) => Promise<void>;
+    operationId?: string;
+    recordCreated: (
+      db: Db,
+      cardId: string,
+      selection?: Record<string, unknown>,
+    ) => Promise<void>;
   },
   db: Db = getDb(),
-): Promise<{ cardId: string; expiresAt: Date }> {
+): Promise<{
+  cardId: string;
+  expiresAt: Date;
+  selection?: Record<string, unknown>;
+}> {
   const proposal = librarianCardProposalSchema.parse(input.proposal);
+
+  if (proposal.action === "task_files")
+    return proposeTaskSelection(
+      db,
+      input,
+      proposal,
+      new Date(Date.now() + cardTtlMinutes() * 60_000),
+    );
 
   if (isKnowledgeCardProposal(proposal)) {
     if (!input.tokenId)

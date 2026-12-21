@@ -43,6 +43,7 @@ import {
 } from "@/lib/services/human-hitl-authority";
 import { assertMediaQuestionAssignment } from "@/lib/services/structured-ask-media";
 import { claimStructuredAskMedia } from "@/lib/services/hitl-media-claim";
+import { acceptedAnswer } from "@/lib/services/hitl-answer-receipt";
 import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
 import {
   canonicalStructuredAskResponse,
@@ -438,7 +439,7 @@ export async function answerScratchQuestion(
     await claimStructuredAskMedia(tx, question, attribution, response);
     await tx
       .update(hitlRequests)
-      .set({ response, additionalNote: note, answerAttribution: attribution })
+      .set({ ...acceptedAnswer(), response, additionalNote: note, answerAttribution: attribution })
       .where(eq(hitlRequests.id, questionId));
     await appendRunMessage(tx, {
       runId,
@@ -480,6 +481,7 @@ export async function markScratchQuestionDelivered(
   tx: Db,
   runId: string,
   messageId: string,
+  commandId: string,
 ): Promise<void> {
   const [row] = await tx
     .select({ operation: runMessages.viaOperationId })
@@ -491,7 +493,7 @@ export async function markScratchQuestionDelivered(
 
   await tx
     .update(hitlRequests)
-    .set({ respondedAt: new Date() })
+    .set({ respondedAt: new Date(), deliveryCommandId: commandId, continuationOutcome: "continued" })
     .where(
       and(
         eq(hitlRequests.id, questionId),

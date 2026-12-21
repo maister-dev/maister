@@ -293,12 +293,13 @@ describe("CronScheduleBuilder", () => {
         }),
       );
     });
-    expect(
-      host
-        .querySelector('[data-testid="cron-day-1"]')
-        ?.getAttribute("aria-disabled"),
-    ).toBe("true");
-    expect(host.querySelector("#cron-last-day-hint")?.textContent).toContain(
+    const lastDayBtn = host.querySelector('[data-testid="cron-day-1"]');
+
+    expect(lastDayBtn?.getAttribute("aria-disabled")).toBe("true");
+    const hintId = lastDayBtn?.getAttribute("aria-describedby");
+
+    expect(hintId).toBeTruthy();
+    expect(document.getElementById(hintId!)?.textContent).toContain(
       "cron.lastDayRequiredHint",
     );
   });

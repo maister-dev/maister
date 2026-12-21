@@ -6,14 +6,18 @@ import { z } from "zod";
 
 import {
   extResourceNotFoundResponse,
+  assertTokenControl,
   extRunUnavailableTo404,
   visibleRunProjectResolver,
 } from "../ext-run-visibility";
 
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
-import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
   handleExt,
@@ -44,19 +48,41 @@ export async function POST(
       endpoint: ENDPOINT,
       method: "POST",
       admitLibrarian: true,
+      checkPublicAction: true,
+      resolveProjectId: visibleRunProjectResolver(runId),
       resolveLibrarianProjectId: visibleRunProjectResolver(runId),
       successAuditInWork: true,
       idempotency: {
         kind: "run_stop",
         target: { runId },
-        parseBody: async (request) => bodySchema.parse(await request.json()),
+        parseBody: async (request) =>
+          bodySchema.parse(
+            await readBoundedJson(request, 16 * 1024, undefined, {
+              requireContentType: false,
+            }),
+          ),
       },
       db,
     },
     async (ctx) => {
       try {
-        bodySchema.parse(await req.json());
+        bodySchema.parse(
+          await readBoundedJson(req, 16 * 1024, undefined, {
+            requireContentType: false,
+          }),
+        );
       } catch (err) {
+        if (isJsonBodyTooLargeError(err)) {
+          return NextResponse.json(
+            {
+              code: "CONFIG",
+              message: err instanceof Error ? err.message : "body too large",
+              details: { reason: "json_body_too_large" },
+            },
+            { status: 413 },
+          );
+        }
+
         return NextResponse.json(
           {
             code: "CONFIG",
@@ -78,7 +104,7 @@ export async function POST(
       const ownerUserId = actorUserIdForToken(ctx.actor);
 
       try {
-        await assertScratchRunVisibleForActor(db, runId, ownerUserId);
+        await assertTokenControl(db, runId, ctx.actor);
       } catch (err) {
         const unavailable = extRunUnavailableTo404(err);
 

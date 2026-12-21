@@ -1,3 +1,5 @@
+import type { AgentDefinitionView } from "@/lib/agents/activity-access";
+
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -206,13 +208,17 @@ test("E2E-CAP-06 delivers a designer's human answer and keeps its MCP out of a c
   const agentView = await request.get(agentApi + "/definition");
 
   expect(agentView.ok(), await agentView.text()).toBe(true);
-  const { instance } = await agentView.json();
+  const { instance } = (await agentView.json()) as AgentDefinitionView;
+
+  if (!instance?.review)
+    throw new Error("The attached Studio agent has no binding review");
 
   expect(instance.connectedMcpRefs).toContain(fx.addition);
   expect(instance.inheritedMcpRefs).not.toContain(fx.addition);
   const addition = await request.patch(agentApi, {
     headers: { Origin: origin },
     data: {
+      review: instance.review,
       additionalMcpRefs: [fx.addition],
       expectedInstallId: instance.expectedInstallId,
       schedulesRevision: instance.revision,

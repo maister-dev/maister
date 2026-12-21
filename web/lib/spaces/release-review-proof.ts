@@ -36,6 +36,8 @@ type ReleaseIdentity = {
   agreementRevision: number;
 };
 
+export const releaseObservationLifetimeMs = 120_000;
+
 export async function readConfirmedReleasePin(
   db: SpaceDb,
   identity: ReleaseIdentity,
@@ -94,12 +96,7 @@ export async function readConfirmedReleasePin(
   const observed = await db
     .selectDistinctOn([spaceReleaseObservations.releaseStepId])
     .from(spaceReleaseObservations)
-    .where(
-      and(
-        eq(spaceReleaseObservations.releaseSetId, release.id),
-        eq(spaceReleaseObservations.verdict, "verified"),
-      ),
-    )
+    .where(eq(spaceReleaseObservations.releaseSetId, release.id))
     .orderBy(
       asc(spaceReleaseObservations.releaseStepId),
       desc(spaceReleaseObservations.createdAt),
@@ -110,6 +107,8 @@ export async function readConfirmedReleasePin(
 
     if (
       !proof ||
+      proof.verdict !== "verified" ||
+      Date.now() - proof.observedAt.getTime() > releaseObservationLifetimeMs ||
       proof.targetId !== target.id ||
       proof.observedRef !== step.expectedRef ||
       proof.observedDigest !== step.expectedDigest ||

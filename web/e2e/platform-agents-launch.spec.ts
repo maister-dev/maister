@@ -12,15 +12,20 @@ import { test, expect } from "@playwright/test";
 
 import { withE2EDb, singleValue } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
-import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
+import {
+  E2E_HOLD_TURN_MARKER,
+  STUB_SESSIONS_DIR,
+} from "./_seed/stub-supervisor";
 import { launchTaskAgent, waitForSession } from "./_seed/task-agent-launch";
 
 function releaseSession(sessionId: string): void {
-  writeFileSync(
-    path.join(STUB_SESSIONS_DIR, `${sessionId}.release`),
-    "go",
-    "utf8",
-  );
+  for (const marker of ["turn-release", "release"]) {
+    writeFileSync(
+      path.join(STUB_SESSIONS_DIR, `${sessionId}.${marker}`),
+      "go",
+      "utf8",
+    );
+  }
 }
 
 test("manual agent launch: run visible with the agent chip, then finalizes Done", async ({
@@ -45,11 +50,6 @@ test("manual agent launch: run visible with the agent chip, then finalizes Done"
       `/runs/${runId}`,
     );
   } finally {
-    writeFileSync(
-      path.join(STUB_SESSIONS_DIR, `${session.sessionId}.turn-release`),
-      "go",
-      "utf8",
-    );
     releaseSession(session.sessionId);
   }
 
@@ -71,13 +71,14 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
   browser,
 }) => {
   test.setTimeout(180_000);
-  const fx = loadFixtures().byKey.platformAgents;
+  const { scheduled, helperAgentId } = loadFixtures().byKey.platformAgents;
+  const fx = { ...scheduled, helperAgentId };
   const endpoint = `/api/projects/${fx.projectSlug}/agents/${fx.helperAgentId}`;
   const detailUrl = `/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.helperAgentId)}`;
-  const requestPrefix =
-    "Scheduled browser request A\nПроверить {{ literal }} 😀\n";
+  const requestPrefix = `Scheduled browser request A\nПроверить {{ literal }} 😀\n${E2E_HOLD_TURN_MARKER}\n`;
   const requestA = requestPrefix + "x".repeat(8000 - [...requestPrefix].length);
   const requestB = "Independent browser request B";
+  let heldSessionId: string | undefined;
   const open = async (): Promise<void> => {
     await page.goto(`${detailUrl}?tab=settings`);
     await page
@@ -95,7 +96,9 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
       .getByRole("dialog")
       .getByRole("button", { name: /^(Save|Сохранить)$/ })
       .click();
-    expect((await response).status()).toBe(200);
+    const saved = await response;
+
+    expect(saved.status(), await saved.text()).toBe(200);
     await expect(page.getByRole("dialog")).toHaveCount(0);
   };
 
@@ -106,9 +109,14 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
     await open();
     await page.getByRole("button", { name: "+ cron", exact: true }).click();
     await page.getByRole("button", { name: "+ cron", exact: true }).click();
-    await page.getByRole("dialog").getByRole("button", {
-      name: "Every day at 09:00", exact: true,
-    }).nth(1).click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", {
+        name: "Every day at 09:00",
+        exact: true,
+      })
+      .nth(1)
+      .click();
     const fieldA = page
       .locator("article")
       .filter({ has: page.getByText("*/30 * * * *", { exact: true }) })
@@ -189,6 +197,8 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
         record.prompts.some((prompt) => prompt.prompt.includes(requestA)),
     );
 
+    heldSessionId = session.sessionId;
+
     expect(session.prompts[0].prompt.split(requestA)).toHaveLength(2);
     await open();
     await fieldA.fill("Changed after claim");
@@ -227,6 +237,7 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
       await expect(fieldA).toHaveValue("Changed after claim");
     }
     releaseSession(session.sessionId);
+    heldSessionId = undefined;
     await expect
       .poll(
         () =>
@@ -334,10 +345,12 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
       );
     }
   } finally {
+    if (heldSessionId) releaseSession(heldSessionId);
     await withE2EDb((pool) =>
-      pool.query("DELETE FROM agent_schedules WHERE agent_id=$1", [
-        fx.helperAgentId,
-      ]),
+      pool.query(
+        "DELETE FROM agent_schedules WHERE agent_id=$1 AND project_id=$2",
+        [fx.helperAgentId, fx.projectId],
+      ),
     );
   }
 });

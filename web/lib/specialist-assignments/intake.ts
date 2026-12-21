@@ -28,6 +28,7 @@ import { insertDialogueAttachments } from "@/lib/attachments/dialogue-attachment
 import { contentDigest } from "@/lib/evaluations/digest";
 import { assertInstallationAppointment } from "@/lib/agents/installation-appointment";
 import { MaisterError } from "@/lib/errors";
+import { externalFamilyPaused } from "@/lib/tokens/external-write-drain";
 
 const log = pino({
   name: "specialist-intake",
@@ -202,6 +203,14 @@ export async function intakeSpecialistAssignmentInTransaction(
   const previous = await loadIntakeReplay(tx, principal, identity);
 
   if (previous) return previous;
+  if (source.kind === "webhook" && externalFamilyPaused("signals"))
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "New webhook intake is paused",
+      {
+        details: { reason: "external_write_paused" },
+      },
+    );
   const prepared = await prepare(tx);
   const { expectedResult: _expectedResult, ...objective } =
     prepared.objectiveInput;

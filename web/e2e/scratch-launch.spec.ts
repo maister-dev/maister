@@ -28,6 +28,7 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
   const fixtures = loadFixtures().byKey;
   const fx = fixtures.scratch;
   const branchName = `${fx.projectSlug}/scratch/existing-branch-${Date.now()}`;
+  const workspaceName = `Existing branch ${randomUUID()}`;
   const uploadPath = testInfo.outputPath("scratch-upload.txt");
 
   writeFileSync(uploadPath, "hello from playwright");
@@ -88,7 +89,7 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
     await chooseSelectOption(form, /Work mode/u, { value: "plan_first" });
     await chooseSelectOption(form, /Reasoning effort/u, { value: "extra" });
 
-    await form.getByLabel("Workspace name").fill("Existing branch");
+    await form.getByLabel("Workspace name").fill(workspaceName);
     await form.getByRole("button", { name: "Project team" }).click();
     await form.getByLabel("Branch name").fill(branchName);
     await form
@@ -97,17 +98,6 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
         "Try a deterministic scratch launch onto a branch that already exists.",
       );
 
-    const beforeRuns = await countRows("runs", "project_id = $1", [
-      fx.projectId,
-    ]);
-    const beforeScratchRuns = await countRows(
-      "scratch_runs",
-      "project_id = $1",
-      [fx.projectId],
-    );
-    const beforeWorkspaces = await countRows("workspaces", "project_id = $1", [
-      fx.projectId,
-    ]);
     const submitRefusedLaunch = async () => {
       const launchResponse = page.waitForResponse(
         (response) =>
@@ -127,7 +117,9 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
       return refusal.request();
     };
 
-    const payload = (await submitRefusedLaunch()).postDataJSON();
+    const payload = (await submitRefusedLaunch()).postDataJSON() as {
+      requestId: string;
+    };
 
     expect(payload).toMatchObject({
       projectId: fx.projectId,
@@ -147,21 +139,29 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
 
     expect(upload.headers()["content-type"]).toMatch(/^multipart\/form-data;/);
 
-    const afterRuns = await countRows("runs", "project_id = $1", [
-      fx.projectId,
-    ]);
-    const afterScratchRuns = await countRows(
-      "scratch_runs",
-      "project_id = $1",
-      [fx.projectId],
-    );
-    const afterWorkspaces = await countRows("workspaces", "project_id = $1", [
-      fx.projectId,
+    // Other Scratch specs can admit Runs in this project during these requests.
+    expect(
+      await countRows(
+        "scratch_runs",
+        "project_id = $1 AND (launch_request_id = $2 OR name = $3)",
+        [fx.projectId, payload.requestId, workspaceName],
+      ),
+    ).toBe(0);
+    expect(
+      await countRows("workspaces", "project_id = $1 AND branch = $2", [
+        fx.projectId,
+        branchName,
+      ]),
+    ).toBe(0);
+    const { stdout: worktrees } = await execFileAsync("git", [
+      "-C",
+      fx.repoPath,
+      "worktree",
+      "list",
+      "--porcelain",
     ]);
 
-    expect(afterRuns).toBe(beforeRuns);
-    expect(afterScratchRuns).toBe(beforeScratchRuns);
-    expect(afterWorkspaces).toBe(beforeWorkspaces);
+    expect(worktrees).not.toContain(`branch refs/heads/${branchName}\n`);
   } finally {
     await execFileAsync("git", ["-C", fx.repoPath, "branch", "-D", branchName]);
   }

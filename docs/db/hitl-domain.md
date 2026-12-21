@@ -1,9 +1,7 @@
 # HITL domain ERD
 
-Three tables — `hitl_requests`, the **(ADR-072 — Implemented, migration
-`0039`)** `review_comments` thread store, and the **(ADR-138 — Implemented,
-migration `0101`, terminal-invariant follow-up `0102`)** `gate_chat_turns` coordinator — plus the in-jsonb shape of the
-`schema` (form schema) and `response` payload. See
+This diagram covers native HITL questions, answer receipts, review threads
+(ADR-072) and the gate chat coordinator (ADR-138). See
 [`../system-analytics/hitl.md`](../system-analytics/hitl.md) and
 [`../system-analytics/review-comments.md`](../system-analytics/review-comments.md)
 for process flows.
@@ -11,6 +9,7 @@ for process flows.
 ```mermaid
 erDiagram
     RUNS ||--o{ HITL_REQUESTS : "raises during execution"
+    HITL_REQUESTS ||--o| HITL_API_ANSWER_RECEIPTS : "ordinary API winner"
     RUNS ||--o{ REVIEW_COMMENTS : "review threads (ADR-072)"
     HITL_REQUESTS ||--o{ REVIEW_COMMENTS : "authoring gate visit (ADR-072)"
     USERS ||--o{ REVIEW_COMMENTS : "author / resolver (SET NULL)"
@@ -38,8 +37,27 @@ erDiagram
         real human_confidence "Implemented ADR-054: responder self-report 0..1 (written at respond time, NULL while open)"
         text review_tip_sha "0041: branch tip SHA per review-gate visit (since-last-review diff base, ADR-082)"
         text dirty_resolution "0041: commit|discard|proceed reviewer dirty-worktree choice (nullable, ADR-082)"
-        timestamp responded_at "NULL while open"
+        timestamp responded_at "native closure"
+        text accepted_id UK
+        timestamp answer_accepted_at
+        timestamp closed_undelivered_at
+        text delivery_command_id UK
+        int delivery_attempt_count
+        text last_delivery_error_code
+        text last_delivery_error_reason
+        bigint retrigger_event_id
+        text successor_run_id
+        text continuation_outcome
+        text continuation_reason
         timestamp created_at
+    }
+    HITL_API_ANSWER_RECEIPTS {
+        text hitl_request_id PK,FK
+        text token_id
+        text owner_user_id
+        text credential_class
+        timestamp accepted_at
+        text answer_digest
     }
 
     GATE_CHAT_MESSAGES {
@@ -282,6 +300,7 @@ erDiagram
         text status "open|answered|cancelled|superseded"
         text cancel_reason "required when cancelled"
         text superseded_by_clarification_id "correction successor"
+        text answered_via_operation_id UK "native answer identity"
         text source_message_id FK "NULL -> librarian_messages SET NULL"
         text requested_via_operation_id "NULL, UNIQUE"
     }
@@ -332,6 +351,23 @@ reasons are listed in
 review fix).
 
 The row is never deleted (cascades from `runs` and `projects` only).
+
+## Answer receipts and delivery recovery (M-HITL)
+
+Main `0526_hitl_answer_receipts` implements native acceptance, API provenance,
+closure and continuation witnesses. The guard rejects replacement of a bound
+command, retrigger or successor. It records closure when the existing permission
+owner writes its terminal reason. Main `0527_clarification_answer_identity`
+adds the native clarification operation ID. The guard also preserves the
+accepted Structured Ask declaration, response and note during delivery recovery.
+
+Extend `hitl_requests` with nullable `answer_accepted_at timestamptz`, `delivery_command_id text`, `last_delivery_error_code text`, `last_delivery_error_reason text`, `retrigger_event_id bigint`, `successor_run_id text` and `closed_undelivered_at timestamptz`. Add `delivery_attempt_count integer NOT NULL DEFAULT 0 CHECK (delivery_attempt_count >= 0)`. Zero on an old row does not prove a delivery was never attempted. Add indexes on non-null retrigger and successor IDs, and a unique partial index on the stable non-null delivery command. Preserve the IDs as historical witnesses independently of Run and domain-event retention. Verify ownership when linking and again on lookup.
+
+Keep the Human `answer_attribution` check unchanged. For ordinary API winners add `hitl_api_answer_receipts` keyed by `hitl_request_id text REFERENCES hitl_requests(id) ON DELETE CASCADE`, with immutable `token_id text`, nullable `owner_user_id text`, credential class P/U/S, `accepted_at timestamptz` and a canonical answer digest. Require a non-null owner exactly for P/U. Never grant Human privileges from this receipt. Preserve the existing Flow acceptance record, specialist subject and 14-key `specialist_answer` guard. Do not infer acceptance from historical `responded_at`. A missing witness is unknown.
+
+Preserve native lock order across submit, retry, draft cancellation and cleanup. Ordinary permissions use Run → HITL → token. Task questions use Run → task → HITL → token → clarification. Scratch uses Scratch → HITL → grant → token. Flow uses Run → grant/token → attempt → HITL. Assignment responses use principal → Run → assignment → HITL. Lock the receipt last. Commit the normalized answer, receipt and recovery identity before host I/O. Reconcile the stable command or retrigger before attempting another delivery. Closing an undeliverable permission is terminal and distinct from delivery. Allocate a unique nullable `accepted_id text` on the winning commit, including a closed-undelivered permission with proven acceptance. Never synthesize it on unknown history. Retry by that identity, comparing the stored winner and using the original command. A new HTTP key cannot produce another effect. Add `continuation_outcome text` and `continuation_reason text` for durable pending, queued, continued, refused, skipped and terminal states. The agent trigger consumer records the outcome by retrigger ID for `task.clarification_answered`, and the triage consumer for `task.triage_requeued`. An operational continuation records the original Run. Reconcile interrupted consumers against their native attempt or successor before retrying. Flow media delivery is proven only by the native file consumer receipt. Race a session and a token, then two recovery workers. Assert one accepted payload, one live command and at most one successor.
+
+Migration `0527` adds nullable `task_clarifications.answered_via_operation_id text UNIQUE` with no forward dependency on M-OPS. Use a domain-separated digest of credential, project, task, clarification and optional client key. Unkeyed retries use the original native submission identity. Follow the [answer transaction](../../web/lib/tasks/clarification-requests.ts) through token, active recipient, clarification, task and current write grant. Authorize before comparing stored attribution, canonical answer and note. Resolve identical replay before the open-state precondition. A concurrent different PAT or Web answer cannot inherit the first receipt or release a hold twice.
 
 ## Linked artifacts
 

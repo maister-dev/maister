@@ -13,7 +13,7 @@ import {
 let database: StartedPostgresTestDb;
 const taskId = randomUUID();
 let projectId: string;
-let before: unknown;
+let before: Record<string, unknown>;
 
 beforeAll(async () => {
   database = await startMainPostgresTestDbUpTo(
@@ -42,13 +42,16 @@ it("populated upgrade classifies historical flags unknown without rewriting task
   await migrate(database.db, { migrationsFolder: "./lib/db/migrations" });
   const row = (
     await database.pool.query(
-      "SELECT to_jsonb(t)-'triage_flag_origin' AS value,triage_flag_origin FROM tasks t WHERE id=$1",
+      "SELECT to_jsonb(t) AS value FROM tasks t WHERE id=$1",
       [taskId],
     )
   ).rows[0];
 
-  expect(row.value).toEqual(before);
-  expect(row.triage_flag_origin).toBe("unknown");
+  expect(row.value).toEqual({
+    ...before,
+    triage_flag_origin: "unknown",
+    agent_event_claim_id: null,
+  });
 });
 
 it("future flags require a bounded origin, and unflagging must clear it", async () => {

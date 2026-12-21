@@ -7,6 +7,8 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
+import { MAX_OBJECT_RESPONSE_BYTES } from "../../../runtime/object-integrity";
+import { HUMAN_HITL_SCOPE, PERSONAL_ANSWER_UPLOAD_SCOPE, PERSONAL_MEDIA_READ_SCOPE } from "@/lib/services/human-hitl-authority";
 import {
   admitCompanyHitlRun,
   personalHitlReader,
@@ -30,7 +32,7 @@ import {
 } from "@/lib/services/structured-ask-references";
 import {
   structuredAskDeclaration,
-  structuredAskSchema,
+  versionedStructuredAskSchema,
 } from "@/lib/structured-ask";
 import { tokenHasScope } from "@/lib/tokens/scopes";
 
@@ -153,6 +155,7 @@ export async function pageExternalHitl<
       if (last) break;
       const {
         structuredAsk,
+        fields: _fields,
         workspaces: _selectors,
         ...summary
       } = projected as Record<string, unknown>;
@@ -279,7 +282,7 @@ export async function externalHitlDetails(
   },
 ) {
   if (!personalHitlReader(actor)) return {};
-  const parsed = structuredAskSchema.safeParse(
+  const parsed = versionedStructuredAskSchema.safeParse(
     structuredAskDeclaration(row.schema),
   );
   const run = "/api/v1/ext/runs/" + encodeURIComponent(row.runId);
@@ -380,6 +383,7 @@ export async function externalHitlDetails(
         companyId: row.companyId,
         allowTasks: tokenHasScope(actor.scopes, "tasks:read"),
         allowBrain: tokenHasScope(actor.scopes, "knowledge:read"),
+        mediaRunId: row.projectId && actor.scopes.includes(PERSONAL_MEDIA_READ_SCOPE) ? row.runId : undefined,
         allowWorktree: tokenHasScope(actor.scopes, "runs:changes:read")
           ? await authorizePinnedWorktreeReferences(db, {
               runId: row.runId,
@@ -408,8 +412,22 @@ export async function externalHitlDetails(
         )
       : null;
 
+  // A path lets the client inspect its current draft under a fresh grant check.
+  // Do not read or settle drafts as a side effect of paginating the Inbox.
+  const fields = disclosed?.version === 2 ? disclosed.sections.flatMap(({ questions }) =>
+    questions.filter(({ type }) => type === "file" || type === "image").map(({ id, type }) => ({
+      fieldId: id,
+      requiredGrants: [PERSONAL_ANSWER_UPLOAD_SCOPE, HUMAN_HITL_SCOPE],
+      maxBytes: MAX_OBJECT_RESPONSE_BYTES,
+      ...(type === "image" && { mediaTypes: ["image/png", "image/jpeg"] }),
+      ...(!row.projectId ? { unavailableReason: "project_run_required" }
+        : !actor.scopes.includes(PERSONAL_ANSWER_UPLOAD_SCOPE) ? { unavailableReason: "upload_scope_required" }
+        : { statusPath: hitl + "/fields/" + encodeURIComponent(id) + "/uploads" }),
+    }))) : [];
+
   return {
     ...(disclosed ? { structuredAsk: disclosed } : {}),
+    ...(fields.length ? { fields } : {}),
     ...(row.attribution ? { attribution: row.attribution } : {}),
     ...(row.additionalNote ? { additionalNote: row.additionalNote } : {}),
     ...(Object.keys(links).length ? { links } : {}),

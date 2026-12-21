@@ -10,6 +10,9 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
+import { isReferenceEvent } from "./taxonomy";
+
+import { MaisterError } from "@/lib/errors";
 import { webhookEvents } from "@/lib/db/schema";
 import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
 import { projectWebhookDataSql } from "@/lib/webhooks/knowledge-policy";
@@ -62,6 +65,12 @@ export async function emitWebhookEvent(
   input: EmitWebhookEventInput,
 ): Promise<string> {
   const id = randomUUID();
+
+  if (isReferenceEvent(input.type))
+    throw new MaisterError(
+      "CONFIG",
+      "Reference events require native recipient capture",
+    );
   const userScoped = isUserScoped(input);
 
   await input.db.insert(webhookEvents).values({

@@ -119,6 +119,29 @@ export async function assertStoredRunScheduleLaunchSource(
     typeof fire !== "string"
   )
     throw launchRefusal("launch_source_snapshot_incomplete", "PRECONDITION");
+  // Admission and edits serialize on the same row. A later tick cannot authorize a fenced fire.
+  const {
+    rows: [guard],
+  } = await db.execute<{
+    revision: number;
+    enabled: boolean;
+    schedule_revision: number | null;
+    trigger_kind: string;
+    outcome: string;
+  }>(sql`
+    SELECT rs.revision,rs.enabled,a.schedule_revision,a.trigger_kind,a.outcome FROM run_schedules rs
+    LEFT JOIN run_schedule_attempts a ON a.original_schedule_id=rs.id AND a.occurrence_stamp=${source.id}
+    WHERE rs.id=${scheduleId} FOR SHARE OF rs`);
+
+  if (
+    !guard ||
+    (guard.schedule_revision !== null &&
+      guard.trigger_kind !== "legacy" &&
+      (guard.schedule_revision !== guard.revision ||
+        (!guard.enabled && guard.trigger_kind !== "manual") ||
+        !["dispatching", "launched", "queued_pending"].includes(guard.outcome)))
+  )
+    throw launchRefusal("launch_source_changed", "PRECONDITION");
   const current = await loadRunScheduleLaunchScope(
     db,
     scheduleId,

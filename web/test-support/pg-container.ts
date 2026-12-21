@@ -71,6 +71,33 @@ const dockerClientTimeoutMs = 30_000;
 const logger = pino({ name: "test-database" });
 const DATABASE_ALLOCATION_LABEL = "maister.test.database-allocation";
 
+/** Retry only fixture operations that are safe to replay after an ambiguous disconnect. */
+export async function retryIdempotentPostgresOperation<T>(
+  run: () => Promise<T>,
+  context: Readonly<Record<string, string>>,
+): Promise<T> {
+  const deadline = Date.now() + 15_000;
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      const sqlState = pgErrorOf(error)?.code;
+      const disconnected =
+        error instanceof Error &&
+        error.message === "Connection terminated unexpectedly";
+      const restarting = sqlState === "57P01" || sqlState === "57P03";
+
+      if ((!disconnected && !restarting) || Date.now() >= deadline) throw error;
+      logger.warn(
+        { ...context, attempt, sqlState: sqlState ?? null, disconnected },
+        "retrying idempotent test database operation after disconnect",
+      );
+      await delay(1_000);
+    }
+  }
+}
+
 export type TestDatabaseLane = "integration" | "e2e";
 
 export type TestDatabaseOptions = {
@@ -690,17 +717,17 @@ export async function declareCurrentTestDatabaseWriter(
   await declare(database.pool);
 }
 
-// Apply a single main-lineage migration by tag, one statement at a time. Suits
-// migrations whose statements are self-contained (no cross-statement temp-table
-// or session state) — used to advance a partially-migrated test database across
-// one specific migration, e.g. the 0119 experiment drop.
+// Preserve transaction-scoped locks and temporary tables across breakpoints.
+// A caller inside another transaction gets a savepoint.
 export async function applyMainMigration(
   db: NodePgDatabase,
   tag: string,
 ): Promise<void> {
-  for (const statement of await readMainMigrationStatements(tag)) {
-    await db.execute(sql.raw(statement));
-  }
+  const statements = await readMainMigrationStatements(tag);
+
+  await db.transaction(async (tx) => {
+    for (const statement of statements) await tx.execute(sql.raw(statement));
+  });
 }
 
 // Like `startMainPostgresTestDb`, but stops after `targetTag` instead of running

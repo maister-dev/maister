@@ -73,6 +73,12 @@ Timeout is required and starts when the wait opens. The absolute lifetime ceilin
 
 A related-run selector names one run. The server verifies the directed task relation or the direct run parent-child relation within the same project. Both top-level and child Review can match. Registration reads the related run's current settled status and row revision in the same snapshot used to match later facts, including runs that predate Review events. A previously recovered crash or an earlier Review cannot override that state. After registration the first timely settlement that becomes visible wins, even if the related run has advanced again before dispatch. A comment must first become visible after the registration snapshot. A deleted relation or revoked source loses authority for further application.
 
+### External signals
+
+Use the project integration profile with a service token explicitly granted `waits:signal`. Resolve a push CI callback with `wait_callback_get` using the approved signal, ref and head. The declared issuer must match. Keep the original Run and occurrence when several publication generations share the tuple. A provider execution ID cannot select the generation.
+
+Use `wait_signal` with an issuer-specific key. A 202 records delivery. A matching retry returns 200 and the current application state. Read `wait_status_get` with Run ID, wait ID and the saved receipt ID after closure. Omit the receipt ID only when the issuer has at most one delivery. The configured push issuer can inspect the reservation before delivery. Generic senders need their own accepted receipt. The status reports the binding name, head when present, expiry, delivery and application without the submitted payload.
+
 ### Recovery
 
 | Window | Durable recovery owner |

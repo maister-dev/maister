@@ -2,7 +2,6 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
 import { z } from "zod";
 
-import { installationToolNames } from "../../runtime/installation-agent-tools";
 import taskQualificationSchema from "../../runtime/task-qualification.schema.json";
 import versionedScopedAskHumanInputSchema from "../../runtime/versioned-scoped-ask-human-input.schema.json";
 import versionedPrivateAskHumanInputSchema from "../../runtime/versioned-private-ask-human-input.schema.json";
@@ -10,21 +9,24 @@ import versionedTaskAskHumanInputSchema from "../../runtime/versioned-task-ask-h
 import scopedAskHumanInputSchema from "../../runtime/scoped-ask-human-input.schema.json";
 import askHumanInputSchema from "../../runtime/ask-human-input.schema.json";
 import agentMemorySchema from "../../runtime/agent-memory.schema.json";
-import { PERSONAL_KNOWLEDGE_TOOLS, PERSONAL_MEMORY_TOOLS } from "../../runtime/knowledge-tool-effects";
+
 import { isSpaceRepositoryTool } from "../../runtime/space-repository-tools";
 
+import {initiativeToolSpecs,isInitiativeTool,validInitiativeArguments,initiativeRoute} from "./initiative-tools";
+import { spaceToolSpecs,isSpaceTool,validSpaceArguments,spaceRoute } from "./space-tools";
+import { scratchToolSpecs,isScratchTool,validScratchArguments,scratchRoute } from "./scratch-tools";
+import { signalToolSpecs,isSignalTool,validSignalArguments,signalRoute } from "./signal-tools";
+import { scheduleToolSpecs,isScheduleTool,validScheduleArguments,scheduleRoute } from "./schedule-tools";
+import { agentToolSpecs, isAgentTool, validAgentArguments, agentRoute, validEventProfile } from "./agent-tools";
 import { type AuthContext, resolveAuthHeader } from "./auth";
-import {
-  callExt,
-  structuredResponseToToolError,
-  restResponseToToolError,
-} from "./rest";
+import { encodePathSegment, InvalidPathSegmentError } from "./path-segment";
+import { callExt, readToolResponse, uncertainResponse, type ToolSuccess } from "./rest";
 import {
   librarianVaultRoute,
   librarianVaultToolSpecs,
   vaultSearchInput,
 } from "./librarian-vault-tools";
-import { isToolsetName, TOOLSETS } from "./toolsets";
+import { allowedTools } from "./toolsets";
 import {
   isTaskLaunchTool,
   isVersionedTaskLaunchTool,
@@ -53,6 +55,16 @@ export type ToolSpec = {
   inputSchema: Tool["inputSchema"];
   annotations?: Tool["annotations"];
 };
+
+const operationSelector = z.union([
+  z.strictObject({ operationId: z.string().min(1).max(256).refine(id => id !== "." && id !== "..") }),
+  z.strictObject({
+    kind: z.string().min(1).max(256),
+    version: z.number().int().min(1).max(2147483647),
+    destination: z.string().min(1).max(512),
+    key: z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/),
+  }),
+]);
 
 const standOperationSelector: ToolSpec["inputSchema"] = {
   type: "object",
@@ -105,11 +117,6 @@ const vaultIndexRoutes = {
   memory_tags: "tags",
 } as const;
 
-type VaultIndexTool = keyof typeof vaultIndexRoutes;
-
-function isVaultIndexTool(name: string): name is VaultIndexTool {
-  return Object.hasOwn(vaultIndexRoutes, name);
-}
 
 // ADR-206: mirrors `TaskSourceInput` in the external OpenAPI.
 const TASK_SOURCE_PROPERTIES = {
@@ -126,9 +133,78 @@ const TASK_SOURCE_PROPERTIES = {
   url: { type: "string", maxLength: 2048, pattern: "^https://[^/@\\s]+(/|$)" },
 };
 
+const clarificationRecipient = z.guid();
+const recipientGuidance =
+  "Use the matching userId UUID from project_members_list for recipientUserId. Ask the owner if the name is ambiguous.";
+
+const statementText = { type: "string", minLength: 1 } as const;
+const statementList = { type: "array", items: statementText } as const;
+const statementFields = {
+  context: statementText,
+  goal: statementText,
+  acceptance: statementList,
+  constraints: statementList,
+  outOfScope: statementList,
+  links: statementList,
+  openQuestions: statementList,
+};
+const taskStatement = {
+  type: "object",
+  properties: statementFields,
+  required: Object.keys(statementFields),
+} as const;
+const librarianStatement = { ...taskStatement, additionalProperties: false };
+const librarianStatementInput = z.fromJSONSchema(librarianStatement);
+
+const taskCreation: ToolSpec = {
+  description:
+    "Create a new task in a project (flowId optional — a flowless task is a simple-intent task awaiting triage). `flowId` accepts either the flow's UUID or its ref (e.g. `aif-bugfix`), as returned by `flow_list` (`id` or `ref`).",
+  inputSchema: {
+    type: "object",
+    properties: {
+      slug: { type: "string" },
+      title: { type: "string", minLength: 1 },
+      prompt: { type: "string", minLength: 1 },
+      statement: taskStatement,
+      flowId: { type: "string", minLength: 1 },
+      operationKey: {
+        type: "string",
+        minLength: 1,
+        maxLength: 128,
+        description:
+          "Idempotency key for this effect (sent as the Idempotency-Key header). Required when acting as the librarian: reuse the SAME key when retrying the same effect, and a new key for a new effect.",
+      },
+      source: {
+        type: "object",
+        description:
+          "Structured external source identity (ADR-206). Identity is kind+instance+externalId within the project; a bound identity is refused 409 source_already_bound naming the existing task.",
+        properties: TASK_SOURCE_PROPERTIES,
+        required: ["kind", "instance", "scope", "externalId"],
+      },
+    },
+    required: ["slug", "title"],
+  },
+};
+const { operationKey: _createKey, ...previewFields } =
+  taskCreation.inputSchema.properties!;
+
 export const TOOL_SPECS: Record<string, ToolSpec> = {
+  ...spaceToolSpecs,
+  ...initiativeToolSpecs,
+  ...scratchToolSpecs,
+  ...signalToolSpecs,
+  ...scheduleToolSpecs,
+  ...agentToolSpecs,
   ...librarianVaultToolSpecs,
   ...spaceRepositoryToolSpecs,
+  operation_get: {
+    description: "Recover an external operation using the original credential. Supply its operationId or the original kind, version, canonical destination and client key. An expired receipt cannot be executed again.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      anyOf: operationSelector.options.map(option => z.toJSONSchema(option, { target: "draft-7" })),
+    },
+  },
   observatory_summary: {
     description:
       "Read scoped installation run counts, successful executions and elapsed durations by project.",
@@ -204,66 +280,11 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       },
     },
   },
-  task_create: {
-    description:
-      "Create a new task in a project (flowId optional — a flowless task is a simple-intent task awaiting triage). `flowId` accepts either the flow's UUID or its ref (e.g. `aif-bugfix`), as returned by `flow_list` (`id` or `ref`).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        slug: { type: "string" },
-        title: { type: "string", minLength: 1 },
-        prompt: { type: "string", minLength: 1 },
-        statement: {
-          type: "object",
-          properties: {
-            context: { type: "string", minLength: 1 },
-            goal: { type: "string", minLength: 1 },
-            acceptance: {
-              type: "array",
-              items: { type: "string", minLength: 1 },
-            },
-            constraints: {
-              type: "array",
-              items: { type: "string", minLength: 1 },
-            },
-            outOfScope: {
-              type: "array",
-              items: { type: "string", minLength: 1 },
-            },
-            links: { type: "array", items: { type: "string", minLength: 1 } },
-            openQuestions: {
-              type: "array",
-              items: { type: "string", minLength: 1 },
-            },
-          },
-          required: [
-            "context",
-            "goal",
-            "acceptance",
-            "constraints",
-            "outOfScope",
-            "links",
-            "openQuestions",
-          ],
-        },
-        flowId: { type: "string", minLength: 1 },
-        operationKey: {
-          type: "string",
-          minLength: 1,
-          maxLength: 128,
-          description:
-            "Idempotency key for this effect (sent as the Idempotency-Key header). Required when acting as the librarian: reuse the SAME key when retrying the same effect, and a new key for a new effect.",
-        },
-        source: {
-          type: "object",
-          description:
-            "Structured external source identity (ADR-206). Identity is kind+instance+externalId within the project; a bound identity is refused 409 source_already_bound naming the existing task.",
-          properties: TASK_SOURCE_PROPERTIES,
-          required: ["kind", "instance", "scope", "externalId"],
-        },
-      },
-      required: ["slug", "title"],
-    },
+  task_create: taskCreation,
+  task_creation_preview: {
+    description: "Preview visible task.created rules for this project and prompt. Hidden rules and concurrent changes can still start work.",
+    annotations: { readOnlyHint: true },
+    inputSchema: { ...taskCreation.inputSchema, properties: previewFields },
   },
   task_statement_accept: {
     description:
@@ -273,39 +294,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       properties: {
         slug: { type: "string" },
         taskId: { type: "string" },
-        statement: {
-          type: "object",
-          properties: {
-            context: { type: "string", minLength: 1 },
-            goal: { type: "string", minLength: 1 },
-            acceptance: {
-              type: "array",
-              items: { type: "string", minLength: 1 },
-            },
-            constraints: {
-              type: "array",
-              items: { type: "string", minLength: 1 },
-            },
-            outOfScope: {
-              type: "array",
-              items: { type: "string", minLength: 1 },
-            },
-            links: { type: "array", items: { type: "string", minLength: 1 } },
-            openQuestions: {
-              type: "array",
-              items: { type: "string", minLength: 1 },
-            },
-          },
-          required: [
-            "context",
-            "goal",
-            "acceptance",
-            "constraints",
-            "outOfScope",
-            "links",
-            "openQuestions",
-          ],
-        },
+        statement: taskStatement,
         expectedRevision: { type: "integer", minimum: 0 },
         operationKey: { type: "string", minLength: 1, maxLength: 128 },
       },
@@ -357,7 +346,11 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       properties: {
         slug: { type: "string" },
         taskId: { type: "string" },
-        recipientUserId: { type: "string", minLength: 1 },
+        recipientUserId: {
+          type: "string",
+          format: "uuid",
+          description: recipientGuidance,
+        },
         question: { type: "string", minLength: 1, maxLength: 2000 },
         reason: { type: "string", minLength: 1, maxLength: 2000 },
         answerFormat: { type: "string", enum: ["text", "choice", "yes_no"] },
@@ -389,6 +382,22 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       required: ["slug", "taskId", "clarificationId", "operationKey"],
     },
   },
+  clarification_answer: {
+    description: "Answer a clarification addressed to you with hitl:respond:human. Use the taskId and clarificationId from decisions_list. Retry with the same credential, answer, note and operationKey after an uncertain response.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        slug: { type: "string", pattern: "^[a-zA-Z0-9_-]+$" },
+        taskId: { type: "string", pattern: "^[a-zA-Z0-9_-]+$" },
+        clarificationId: { type: "string", pattern: "^[a-zA-Z0-9_-]+$" },
+        answer: { anyOf: [{ type: "string", minLength: 1, maxLength: 4000 }, { type: "boolean" }] },
+        additionalNote: { type: "string", maxLength: 2000 },
+        operationKey: { type: "string", pattern: "^[A-Za-z0-9._:-]{8,128}$" },
+      },
+      required: ["slug", "taskId", "clarificationId", "answer"],
+    },
+  },
   clarification_list: {
     description: "List task clarifications and their current states.",
     inputSchema: {
@@ -410,13 +419,17 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
     },
   },
   task_list: {
-    description: "List tasks in a project",
+    description: "List project tasks. With public credentials select pagination=snapshot, optionally status and limit. Follow nextCursor with identical filters. Start over on external_resync_required.",
     inputSchema: {
-      type: "object",
-      properties: {
-        slug: { type: "string" },
+      type:"object",
+      properties:{
+        slug:{type:"string"},
+        pagination:{type:"string",enum:["snapshot"]},
+        cursor:{type:"string",minLength:1,maxLength:2048},
+        status:{type:"string",enum:["Backlog","InFlight","Done","Abandoned"]},
+        limit:{type:"integer",minimum:1,maximum:100},
       },
-      required: ["slug"],
+      required:["slug"],
     },
   },
   task_find_by_source: {
@@ -907,6 +920,19 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       additionalProperties: false,
     },
   },
+  hitl_media_upload_cancel: {
+    description: "Cancel one current HITL upload with its observed draft version. Requires exact global personal hitl:attachments:upload. Refresh status after a stale draft conflict.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1 }, hitlRequestId: { type: "string", minLength: 1 },
+        fieldId: { type: "string", minLength: 1 }, uploadId: { type: "string", minLength: 1 },
+        expectedDraftVersion: { type: "integer", minimum: 0, maximum: 2147483647 },
+      },
+      required: ["runId", "hitlRequestId", "fieldId", "uploadId", "expectedDraftVersion"],
+      additionalProperties: false,
+    },
+  },
   hitl_media_upload_status: {
     description: "Inspect the current file draft or a specific reservation for one HITL field. Requires exact global personal hitl:attachments:upload.",
     inputSchema: {
@@ -1278,6 +1304,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
         action: {
           type: "string",
           enum: [
+            "task_files",
             "statement_accept",
             "hitl_respond",
             "run_promote",
@@ -1296,6 +1323,14 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
           enum: ["local_merge", "rebase_merge", "pull_request"],
         },
         reviewedTargetCommit: { type: "string" },
+        sources: {type:"array",minItems:1,maxItems:6,items:{oneOf:[
+          {type:"object",additionalProperties:false,required:["kind","position"],properties:{kind:{const:"composer"},position:{type:"integer",minimum:1,maximum:6}}},
+          {type:"object",additionalProperties:false,required:["kind","questionKey","fieldId"],properties:{kind:{const:"answer"},questionKey:{type:"string"},fieldId:{type:"string"}}},
+        ]}},
+        destination:{oneOf:[
+          {type:"object",additionalProperties:false,required:["kind","projectId","title","statement"],properties:{kind:{const:"create"},projectId:{type:"string"},title:{type:"string"},statement:taskCreation.inputSchema.properties!.statement,flowId:{type:"string"}}},
+          {type:"object",additionalProperties:false,required:["kind","projectId","taskId","expectedRevision"],properties:{kind:{const:"update"},projectId:{type:"string"},taskId:{type:"string"},expectedRevision:{type:"integer",minimum:0},title:{type:"string"},prompt:{type:"string"}}},
+        ]},
         memory: { type: "object" },
         operationKey: { type: "string", minLength: 1, maxLength: 128 },
       },
@@ -1476,12 +1511,13 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
     },
   },
   gate_report: {
-    description: "Report the result of an external gate check for a run",
+    description: "Report an external gate result. For a project service token repeat the same operationKey and body to recover the original artifact, even after Run settlement.",
     inputSchema: {
       type: "object",
       properties: {
         runId: { type: "string" },
         gateId: { type: "string" },
+        operationKey:{type:"string",pattern:"^[A-Za-z0-9._:-]{8,128}$"},
         status: { type: "string", enum: ["passed", "failed"] },
         externalRunUrl: { type: "string" },
         commitSha: { type: "string" },
@@ -1553,9 +1589,32 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       additionalProperties: false,
     },
   },
+  hitl_delivery_retry: {
+    description: "Retry delivery with the winning personal token only when hitl_answer_get reports retryAllowed. Use the original acceptedId. Never resubmit answer content.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 256 },
+        hitlRequestId: { type: "string", minLength: 1, maxLength: 256 },
+        acceptedId: { type: "string", minLength: 1, maxLength: 256 },
+      },
+      required: ["runId", "hitlRequestId", "acceptedId"], additionalProperties: false,
+    },
+  },
+  hitl_answer_get: {
+    description: "Read the winning answer receipt after a timeout or closure. Check delivery, file delivery and continuation separately. Requires a personal token with hitl:read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        runId: { type: "string", minLength: 1, maxLength: 256 },
+        hitlRequestId: { type: "string", minLength: 1, maxLength: 256 },
+      },
+      required: ["runId", "hitlRequestId"], additionalProperties: false,
+    },
+  },
   hitl_respond: {
     description:
-      "Answer a pending HITL request for a run. Human-kind requests, Structured Ask and agent questions require a global personal token with exact hitl:respond:human scope and current owner authority. For an ordinary review rework, first call hitl_review_preview and supply both fingerprints. A valid upstream JSON error is returned unchanged in tool content with isError=true.",
+      "Answer a pending HITL request for a run. Human-kind requests, Structured Ask and agent questions require a global personal token with exact hitl:respond:human scope and current owner authority. For an ordinary review rework, first call hitl_review_preview and supply both fingerprints. Safe public error fields are returned in tool content with isError=true.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1627,6 +1686,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       properties: {
         slug: { type: "string" },
         taskId: { type: "string" },
+        operationKey: { type: "string", pattern: "^[A-Za-z0-9._:-]{8,128}$" },
         flowId: { type: "string", minLength: 1 },
         runnerId: { type: "string", minLength: 1 },
         baseBranch: { type: "string", minLength: 1, maxLength: 255 },
@@ -1785,20 +1845,24 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   activity_feed: {
     description:
-      "The owner's cross-project activity feed, newest first. `projectId` narrows to one visible project (a project the owner cannot see yields an empty feed).",
+      "Read cross-project activity, newest first. Personal tokens can opt into pagination=snapshot and follow nextCursor. After the final page pass resumeCursor with waitMs for a bounded wait. Restart on external_resync_required.",
     inputSchema: {
-      type: "object",
-      properties: {
-        projectId: { type: "string" },
-        kind: { type: "string" },
-        limit: { type: "integer", minimum: 1, maximum: 200 },
+      type:"object",
+      properties:{
+        projectId:{type:"string"},
+        kind:{type:"string"},
+        limit:{type:"integer",minimum:1,maximum:200},
+        pagination:{type:"string",enum:["snapshot"]},
+        cursor:{type:"string",minLength:1,maxLength:2048},
+        resumeCursor:{type:"string",minLength:1,maxLength:2048},
+        waitMs:{type:"integer",minimum:1,maximum:25000},
       },
     },
   },
 };
 
 type DispatchResult =
-  | { isError?: false; [key: string]: unknown }
+  | ToolSuccess
   | {
       isError: true;
       status: number;
@@ -1813,29 +1877,108 @@ export function isDelegationAdmissionTool(
   return name === "run_delegate" || name === "run_plan";
 }
 
+// Precompiled JSON-Schema validators (hoisted out of dispatchTool hot path).
+const compiledInputValidators: Partial<Record<string, z.ZodTypeAny>> = {};
+
+function compiledInputValidator(name: string): z.ZodTypeAny {
+  let validator = compiledInputValidators[name];
+  if (!validator) {
+    validator = z.fromJSONSchema(
+      TOOL_SPECS[name]!.inputSchema as z.core.JSONSchema.JSONSchema,
+    );
+    compiledInputValidators[name] = validator;
+  }
+  return validator;
+}
+
 export async function dispatchTool(opts: {
   name: string;
   args: Record<string, unknown>;
   ctx: AuthContext;
   baseUrl: string;
   signal?: AbortSignal;
+  onResponse?: (status: number, operationId?: string) => void;
   toolset?: string;
   askHumanOrigin?: string;
   askHumanVersion?: string;
   nativeAskOwner?: string;
 }): Promise<DispatchResult> {
-  const { name, args, ctx, baseUrl, signal } = opts;
+  const { name, ctx, baseUrl, signal } = opts;
 
   const authHeader = resolveAuthHeader(ctx);
 
   if (!authHeader) {
-    return { isError: true, status: 401, message: "Missing bearer token" };
+    return {
+      isError: true,
+      status: 401,
+      code: "UNAUTHENTICATED",
+      message: "Missing bearer token",
+    };
   }
   const origin = questionOrigin(opts.toolset, opts.askHumanOrigin);
 
   if (name === "ask_human" && origin === null) {
-    return { isError: true, status: 403, message: "Invalid question origin for this toolset" };
+    return {
+      isError: true,
+      status: 403,
+      code: "UNAUTHORIZED",
+      message: "Invalid question origin for this toolset",
+    };
   }
+
+  // Coerce stringified numeric arguments BEFORE modular Zod validation so
+  // LLMs emitting `"25"` for integer limits work uniformly across modular tools
+  // (launch-admission and knowledge tools validate raw `opts.args` directly).
+  const args = coerceNumericArgs(
+    toolSpecForToolset(
+      name,
+      opts.toolset,
+      opts.askHumanOrigin,
+      opts.askHumanVersion,
+      opts.nativeAskOwner,
+    )?.inputSchema,
+    opts.args,
+  );
+
+  if ((opts.toolset === "personal-assistant" || opts.toolset === "project-integration") &&
+      ["task_create", "task_update", "triage_set", "comment_create", "relation_add", "relation_remove", "run_operator_message", "gate_report"].includes(name) &&
+      Object.hasOwn(args, "operationKey") &&
+      (typeof args.operationKey !== "string" || !/^[A-Za-z0-9._:-]{8,128}$/.test(args.operationKey)))
+    return { isError: true, status: 422, code: "CONFIG", message: "Invalid public operationKey" };
+
+  if(opts.toolset!=="installation"&&(name==="activity_feed"||name==="task_list")&&
+    (["cursor","resumeCursor","waitMs","status",...(name==="task_list"?["limit"]:[])].some(key=>key in args)&&args.pagination!=="snapshot"))
+    return {isError:true,status:422,code:"CONFIG",message:"Select snapshot pagination before supplying a cursor or filter"};
+  if(isInitiativeTool(name)&&!validInitiativeArguments(name,args))return {isError:true,status:422,code:"CONFIG",message:"Invalid initiative input"};
+  if(isSpaceTool(name)&&!validSpaceArguments(name,args))return {isError:true,status:422,code:"CONFIG",message:"Invalid Space input"};
+  if(isScratchTool(name)&&!validScratchArguments(name,args))return {isError:true,status:422,code:"CONFIG",message:"Invalid Scratch input"};
+  if (isSignalTool(name) && !validSignalArguments(name,args))
+    return {isError:true,status:422,code:"CONFIG",message:"Invalid signal or observation input"};
+  if (isScheduleTool(name) && !validScheduleArguments(name,args))
+    return {isError:true,status:422,code:"CONFIG",message:"Invalid schedule selection"};
+  if ((name==="agent_event_sources"||name==="agent_event_submit")&&!validEventProfile(args.variant,opts.toolset))
+    return {isError:true,status:422,code:"CONFIG",message:"Event variant is unavailable in this profile"};
+  if (isAgentTool(name) && !validAgentArguments(name,args))
+    return {isError:true,status:422,code:"CONFIG",message:"Invalid agent operation input"};
+
+  if (name === "operation_get" && !operationSelector.safeParse(args).success)
+    return { isError: true, status: 422, code: "CONFIG", message: "Supply operationId or the original kind, version, destination and key" };
+
+  if (name === "hitl_delivery_retry" &&
+      !compiledInputValidator(name).safeParse(args).success)
+    return { isError: true, status: 422, code: "CONFIG", message: "Provide only the original Run, question and acceptedId" };
+
+  if (name === "clarification_answer" &&
+      !compiledInputValidator(name).safeParse(args).success)
+    return { isError: true, status: 422, code: "CONFIG", message: "Provide the addressed task, clarification and answer" };
+
+  if (name === "hitl_media_upload_cancel" &&
+      !compiledInputValidator(name).safeParse(args).success)
+    return { isError: true, status: 422, code: "CONFIG", message: "Provide the upload identity and the observed draft version" };
+
+  if (name === "observatory_summary" &&
+      !compiledInputValidator(name).safeParse(args).success)
+    return { isError: true, status: 422, code: "CONFIG", message: "Invalid observatory summary query" };
 
   if (name === "memory" && !agentMemoryInput.safeParse(args).success)
     return {
@@ -1846,11 +1989,7 @@ export async function dispatchTool(opts: {
     };
 
   if (isDelegationAdmissionTool(name)) {
-    const parsed = z
-      .fromJSONSchema(
-        TOOL_SPECS[name].inputSchema as z.core.JSONSchema.JSONSchema,
-      )
-      .safeParse(args);
+    const parsed = compiledInputValidator(name).safeParse(args);
     const taskBacked =
       name === "run_plan" ||
       args.mode !== "run" ||
@@ -1879,7 +2018,7 @@ export async function dispatchTool(opts: {
   }
 
   if (isLaunchAdmissionTool(name)) {
-    const issues = taskLaunchArgumentIssues(name, args);
+    const issues = taskLaunchArgumentIssues(name, opts.args);
 
     if (issues) {
       const publicBody = {
@@ -1893,7 +2032,7 @@ export async function dispatchTool(opts: {
   }
 
   const nativeArguments = isKnowledgeTool(name)
-    ? parseKnowledgeToolArguments(name, args, opts.nativeAskOwner)
+    ? parseKnowledgeToolArguments(name, opts.args, opts.nativeAskOwner)
     : args;
 
   if (nativeArguments === null) {
@@ -1915,10 +2054,7 @@ export async function dispatchTool(opts: {
   // ADR-187: the librarian's operation key rides the `Idempotency-Key` header,
   // never the body — the ext routes validate their bodies strictly.
   const { operationKey, ...routedArgs } = nativeArguments;
-  const normalizedArgs = coerceNumericArgs(
-    toolSpecForToolset(name, opts.toolset, opts.askHumanOrigin, opts.askHumanVersion, opts.nativeAskOwner)?.inputSchema,
-    routedArgs,
-  );
+  const normalizedArgs = routedArgs;
   const installationPage =
     opts.toolset === "installation" && isInstallationPageTool(name)
       ? installationPageInputs[name].safeParse(normalizedArgs)
@@ -1945,7 +2081,65 @@ export async function dispatchTool(opts: {
       };
     repositoryRoute = routeSpaceRepositoryTool(name, input.data);
   }
+  if (
+    name === "clarification_request" &&
+    !clarificationRecipient.safeParse(args.recipientUserId).success
+  )
+    return {
+      isError: true,
+      status: 422,
+      code: "CONFIG",
+      message: recipientGuidance,
+    };
+
   const librarian = opts.toolset === "librarian";
+
+  if (librarian && (name === "task_create" || name === "task_update")) {
+    if (
+      typeof operationKey !== "string" ||
+      !operationKey.trim() ||
+      operationKey.trim().length > 128
+    )
+      return {
+        isError: true,
+        status: 422,
+        code: "CONFIG",
+        message: "Supply a stable operationKey of 1–128 characters",
+      };
+    if (name === "task_create") {
+      if (Object.hasOwn(args, "source"))
+        return {
+          isError: true,
+          status: 422,
+          code: "CONFIG",
+          message: "A Librarian task cannot have an external source",
+        };
+      if (!librarianStatementInput.safeParse(args.statement).success)
+        return {
+          isError: true,
+          status: 422,
+          code: "CONFIG",
+          message:
+            "Supply a typed statement with context and goal strings and acceptance, constraints, outOfScope, links and openQuestions arrays of strings",
+        };
+    }
+  }
+  if (
+    (name.startsWith("task_") &&
+      "selection" in args &&
+      (!librarian || !["task_create", "task_update"].includes(name))) ||
+    (name === "librarian_card_propose" &&
+      ("selection" in args ||
+        (args.action !== "task_files" &&
+          ("sources" in args || "destination" in args))))
+  ) {
+    return {
+      isError: true,
+      status: 422,
+      code: "CONFIG",
+      message: "Unexpected task selection",
+    };
+  }
   const confirmation =
     name === "agent_vault_propose_edit"
       ? {
@@ -1970,28 +2164,74 @@ export async function dispatchTool(opts: {
       ? normalizedArgs.idempotencyKey
       : operationKey;
   const scopedQuestion = name === "ask_human" && origin !== "task" && origin;
-  const { method, path, body } = scopedQuestion
-    ? {
-        method: "POST" as const,
-        path: `/api/v1/ext/${origin}/human-asks`,
-        body: normalizedArgs,
-      }
-    : confirmation
+  let method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  let path: string;
+  let body: unknown;
+
+  try {
+    const routed = scopedQuestion
       ? {
           method: "POST" as const,
-          path: "/api/v1/ext/librarian/cards",
-          body: confirmation,
+          path: `/api/v1/ext/${origin}/human-asks`,
+          body: normalizedArgs,
         }
-      : installationPage
-        ? routeInstallationPage(name, installationPage.data)
-        : (repositoryRoute ?? resolveRouting(name, normalizedArgs));
+      : confirmation
+        ? {
+            method: "POST" as const,
+            path: "/api/v1/ext/librarian/cards",
+            body: confirmation,
+          }
+        : installationPage
+          ? routeInstallationPage(name, installationPage.data)
+          : (repositoryRoute ?? resolveRouting(name, normalizedArgs));
+
+    method = routed.method;
+    path = routed.path;
+    body = routed.body;
+  } catch (err) {
+    if (err instanceof InvalidPathSegmentError || err instanceof z.ZodError) {
+      return {
+        isError: true,
+        status: 422,
+        code: "CONFIG",
+        message: "Invalid tool arguments",
+      };
+    }
+    throw err;
+  }
   const headers = {
+    ...(opts.toolset === "personal-assistant" || opts.toolset === "project-integration"
+      ? { "X-Maister-MCP-Profile": opts.toolset } : {}),
+    ...(name==="agent_event_submit"?(normalizedArgs.variant==="legacy_project_webhook"
+      ?{"X-Maister-Trigger-Event-Id":String(normalizedArgs.eventId)}
+      :{Accept:"application/vnd.maister.agent-event.v1+json","X-Maister-Owner-Kind":normalizedArgs.variant==="company_assignment"?"company":"project"}):{}),
+    ...(name==="notification_subscription_delete"?{
+      "If-Match":'"'+String((normalizedArgs.previous as {intentRevision:number}).intentRevision)+'"',
+      "X-Maister-Destination-Revision":String((normalizedArgs.previous as {destinationRevision:number}).destinationRevision),
+      "X-Maister-Consent-Digest":String(normalizedArgs.consentDigest),
+    }:{}),
+    ...((isScheduleTool(name)||isSpaceTool(name)) && typeof normalizedArgs.ifMatch==="string"?{"If-Match":normalizedArgs.ifMatch}:{}),
     ...(typeof contextKey === "string" && contextKey.length > 0 ? { "Idempotency-Key": contextKey } : {}),
     ...(isVersionedTaskLaunchTool(name) ? {
       Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
       ...(body !== undefined ? { "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE } : {}),
     } : {}),
   };
+
+  if (
+    contextKey !== undefined &&
+    (typeof contextKey !== "string" ||
+      contextKey.length > 256 ||
+      !/^[ -~]+$/.test(contextKey) ||
+      contextKey.trim().length === 0)
+  ) {
+    return {
+      isError: true,
+      status: 422,
+      code: "CONFIG",
+      message: "Invalid operationKey header value",
+    };
+  }
 
   let res: Response;
 
@@ -2005,46 +2245,12 @@ export async function dispatchTool(opts: {
       headers,
       signal,
     });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-
-    return { isError: true, status: 0, code: "NETWORK", message };
+  } catch {
+    return uncertainResponse(0, method);
   }
-
-  if (!res.ok) {
-    if (
-      name === "run_diff" ||
-      name === "run_changes" ||
-      name === "run_changed_file" ||
-      name === "run_artifacts" ||
-      name === "run_artifact_text" ||
-      name === "hitl_respond" ||
-      name === "hitl_review_preview" ||
-      name === "hitl_lookup_options" ||
-      name === "ask_human" ||
-      isLaunchAdmissionTool(name) ||
-      isDelegationAdmissionTool(name) ||
-      name === "memory" ||
-      name === "memory_promote" ||
-      name.startsWith("agent_vault_") ||
-      isVaultIndexTool(name) ||
-      name === "agent_memory_write" ||
-      isKnowledgeTool(name) ||
-      isSpaceRepositoryTool(name) ||
-      name.startsWith("stand_operation_")
-    )
-      return structuredResponseToToolError(res);
-
-    return restResponseToToolError(res);
-  }
-
-  try {
-    return (await res.json()) as { [key: string]: unknown };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-
-    return { isError: true, status: res.status, code: "UPSTREAM", message };
-  }
+  const id = res.headers.get("X-Maister-Operation-Id");
+  opts.onResponse?.(res.status, id && z.uuid().safeParse(id).success ? id : undefined);
+  return readToolResponse(res, name, method);
 }
 
 function propertyIsNumeric(prop: unknown): boolean {
@@ -2112,18 +2318,23 @@ function resolveRouting(
   path: string;
   body?: unknown;
 } {
+  if(isInitiativeTool(name)) return initiativeRoute(name,args);
+  if (isSpaceTool(name)) return spaceRoute(name,args);
+  if (isScratchTool(name)) return scratchRoute(name,args);
+  if (isSignalTool(name)) return signalRoute(name,args);
+  if (isScheduleTool(name)) return scheduleRoute(name,args);
+  if (isAgentTool(name)) return agentRoute(name,args);
   if (isTaskLaunchTool(name)) return taskLaunchRouting(name, args);
   if (isKnowledgeTool(name)) return knowledgeToolRouting(name, args);
   if (name.startsWith("agent_vault_")) return librarianVaultRoute(name, args);
 
   switch (name) {
+    case "operation_get":
+      return typeof args.operationId === "string"
+        ? { method: "GET", path: `/api/v1/ext/operations/${encodePathSegment(args.operationId, "operationId")}` }
+        : { method: "POST", path: "/api/v1/ext/operations/lookup", body: args };
     case "observatory_summary": {
-      const selection = z
-        .fromJSONSchema(
-          TOOL_SPECS.observatory_summary!
-            .inputSchema as z.core.JSONSchema.JSONSchema,
-        )
-        .parse(args);
+      const selection = compiledInputValidator("observatory_summary").parse(args);
       const params = new URLSearchParams();
 
       for (const [key, value] of Object.entries(
@@ -2141,7 +2352,7 @@ function resolveRouting(
     case "stand_operation_observe":
     case "stand_operation_dispatch":
     case "stand_operation_verify": {
-      const id = encodeURIComponent(String(args.operationId));
+      const id = encodePathSegment(args.operationId, "operationId");
       const path = `/api/v1/ext/stand-operations/${id}`;
 
       if (name === "stand_operation_get") return { method: "GET", path };
@@ -2159,7 +2370,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/specialist-assignments/${encodeURIComponent(assignmentId)}/operations`,
+        path: `/api/v1/ext/specialist-assignments/${encodePathSegment(assignmentId, "assignmentId")}/operations`,
         body,
       };
     }
@@ -2170,7 +2381,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/directory`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/directory`,
       };
     }
     case "task_search": {
@@ -2198,21 +2409,13 @@ function resolveRouting(
       };
     }
     case "activity_feed": {
-      const { projectId, kind, limit } = args as {
-        projectId?: string;
-        kind?: string;
-        limit?: number;
-      };
       const sp = new URLSearchParams();
-
-      if (projectId !== undefined) sp.set("projectId", projectId);
-      if (kind !== undefined) sp.set("kind", kind);
-      if (limit !== undefined) sp.set("limit", String(limit));
-
+      for(const k of ["projectId","kind","limit","pagination","cursor","resumeCursor","waitMs"])if(args[k]!==undefined)sp.set(k,String(args[k]));
       const suffix = sp.size > 0 ? `?${sp.toString()}` : "";
 
       return { method: "GET", path: `/api/v1/ext/activity/feed${suffix}` };
     }
+    case "task_creation_preview":
     case "task_create": {
       const { slug, title, prompt, statement, flowId, source } = args as {
         slug: string;
@@ -2228,10 +2431,11 @@ function resolveRouting(
       if (statement !== undefined) body.statement = statement;
       if (flowId !== undefined) body.flowId = flowId;
       if (source !== undefined) body.source = source;
+      if(args.selection!==undefined) body.selection=args.selection;
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks${name === "task_creation_preview" ? "/creation-preview" : ""}`,
         body,
       };
     }
@@ -2245,7 +2449,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/statement`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/statement`,
         body: { statement, expectedRevision },
       };
     }
@@ -2258,7 +2462,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/send-to-triage`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/send-to-triage`,
         body: { launchIntent },
       };
     }
@@ -2271,7 +2475,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/publish-excerpt`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/publish-excerpt`,
         body: { excerpt },
       };
     }
@@ -2296,7 +2500,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/clarifications`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/clarifications`,
         body: { recipientUserId, question, reason, answerFormat, blocking },
       };
     }
@@ -2309,7 +2513,15 @@ function resolveRouting(
 
       return {
         method: "DELETE",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/clarifications/${clarificationId}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/clarifications/${encodePathSegment(clarificationId, "clarificationId")}`,
+      };
+    }
+    case "clarification_answer": {
+      const { slug, taskId, clarificationId, answer, additionalNote } = args;
+      return {
+        method: "POST",
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/clarifications/${encodePathSegment(clarificationId, "clarificationId")}/answer`,
+        body: { answer, ...(additionalNote !== undefined && { additionalNote }) },
       };
     }
     case "clarification_list": {
@@ -2317,18 +2529,20 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/clarifications`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/clarifications`,
       };
     }
     case "project_members_list": {
       const { slug } = args as { slug: string };
 
-      return { method: "GET", path: `/api/v1/ext/projects/${slug}/members` };
+      return { method: "GET", path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/members` };
     }
     case "task_list": {
       const { slug } = args as { slug: string };
 
-      return { method: "GET", path: `/api/v1/ext/projects/${slug}/tasks` };
+      const params=new URLSearchParams();
+      for(const k of ["pagination","cursor","limit","status"])if(args[k]!==undefined)params.set(k,String(args[k]));
+      return { method: "GET", path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks`+(params.size?"?"+params:"") };
     }
     case "task_find_by_source": {
       const { slug, kind, instance, externalId } = args as {
@@ -2341,7 +2555,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/tasks/by-source?${sp.toString()}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/by-source?${sp.toString()}`,
       };
     }
     case "task_source_bind": {
@@ -2365,7 +2579,7 @@ function resolveRouting(
 
       return {
         method: "PUT",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/source`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/source`,
         body,
       };
     }
@@ -2374,18 +2588,18 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}`,
       };
     }
     case "flow_list": {
       const { slug } = args as { slug: string };
 
-      return { method: "GET", path: `/api/v1/ext/projects/${slug}/flows` };
+      return { method: "GET", path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/flows` };
     }
     case "runner_list": {
       const { slug } = args as { slug: string };
 
-      return { method: "GET", path: `/api/v1/ext/projects/${slug}/runners` };
+      return { method: "GET", path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/runners` };
     }
     case "evaluation_context_get":
       return { method: "GET", path: `/api/v1/ext/evaluations/context` };
@@ -2418,7 +2632,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/evaluations/evidence/${itemId}${suffix}`,
+        path: `/api/v1/ext/evaluations/evidence/${encodePathSegment(itemId, "itemId")}${suffix}`,
       };
     }
     case "evaluation_objective_results":
@@ -2456,7 +2670,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/memory?${sp.toString()}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/memory?${sp.toString()}`,
       };
     }
     case "memory_clusters": {
@@ -2477,7 +2691,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/memory/clusters${suffix}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/memory/clusters${suffix}`,
       };
     }
     case "memory_propose": {
@@ -2507,7 +2721,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/memory/proposals`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/memory/proposals`,
         body,
       };
     }
@@ -2526,7 +2740,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/memory`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/memory`,
         body,
       };
     }
@@ -2585,10 +2799,11 @@ function resolveRouting(
       if (prompt !== undefined) body.prompt = prompt;
       if (expectedRevision !== undefined)
         body.expectedRevision = expectedRevision;
+      if(args.selection!==undefined) body.selection=args.selection;
 
       return {
         method: "PATCH",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}`,
         body,
       };
     }
@@ -2605,7 +2820,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/complete`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/complete`,
         body,
       };
     }
@@ -2645,7 +2860,7 @@ function resolveRouting(
     case "run_get": {
       const { runId } = args as { runId: string };
 
-      return { method: "GET", path: `/api/v1/ext/runs/${runId}` };
+      return { method: "GET", path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}` };
     }
     case "activity_pulse": {
       const { since, salience } = args as {
@@ -2666,14 +2881,14 @@ function resolveRouting(
     case "run_changed_file":
     case "run_artifacts":
     case "run_artifact_text": {
-      const runId = encodeURIComponent(String(args.runId));
+      const runId = encodePathSegment(args.runId, "runId");
       const resource =
         name === "run_diff"
           ? "diff"
           : name === "run_artifacts"
             ? "artifacts"
             : name === "run_artifact_text"
-              ? "artifacts/" + encodeURIComponent(String(args.artifactId))
+              ? "artifacts/" + encodePathSegment(args.artifactId, "artifactId")
               : "changes";
       const params = new URLSearchParams();
 
@@ -2697,19 +2912,21 @@ function resolveRouting(
     }
     case "run_media_list":
     case "run_media_get": {
-      const base = "/api/v1/ext/runs/" + encodeURIComponent(String(args.runId)) + "/attachments";
+      const base = "/api/v1/ext/runs/" + encodePathSegment(args.runId, "runId") + "/attachments";
       const suffix = name === "run_media_get"
-        ? "/" + encodeURIComponent(String(args.attachmentId))
+        ? "/" + encodePathSegment(args.attachmentId, "attachmentId")
         : typeof args.after === "string" ? "?" + new URLSearchParams({ after: args.after }) : "";
       return { method: "GET", path: base + suffix };
     }
     case "hitl_media_upload_reserve":
+    case "hitl_media_upload_cancel":
     case "hitl_media_upload_status": {
       const { runId, hitlRequestId, fieldId, uploadId, ...body } = args;
-      const encode = (value: unknown) => encodeURIComponent(String(value));
-      const path = `/api/v1/ext/runs/${encode(runId)}/hitl/${encode(hitlRequestId)}/fields/${encode(fieldId)}/uploads`;
+      const path = `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/hitl/${encodePathSegment(hitlRequestId, "hitlRequestId")}/fields/${encodePathSegment(fieldId, "fieldId")}/uploads`;
+      if (name === "hitl_media_upload_cancel")
+        return { method: "DELETE", path: path + "/" + encodePathSegment(uploadId, "uploadId") + "?expectedDraftVersion=" + encodeURIComponent(String(body.expectedDraftVersion)) };
       return name === "hitl_media_upload_reserve" ? { method: "POST", path, body }
-        : { method: "GET", path: uploadId === undefined ? path : path + "/" + encode(uploadId) };
+        : { method: "GET", path: uploadId === undefined ? path : path + "/" + encodePathSegment(uploadId, "uploadId") };
     }
     case "run_activity": {
       const { runId, sinceId, limit, salience } = args as {
@@ -2728,7 +2945,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/runs/${runId}/activity${suffix}`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/activity${suffix}`,
       };
     }
     case "run_delegate": {
@@ -2787,19 +3004,19 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/product-artifacts`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/product-artifacts`,
         body: { ...input, version: 1, turnId: "current" },
       };
     }
     case "run_attachment_publish": {
       const { runId, ...input } = args as { runId: string } & Record<string, unknown>;
 
-      return { method: "POST", path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/attachments`, body: input };
+      return { method: "POST", path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/attachments`, body: input };
     }
     case "run_attachment_sources":
-      return { method: "GET", path: `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/attachments/sources` };
+      return { method: "GET", path: `/api/v1/ext/runs/${encodePathSegment(args.runId, "runId")}/attachments/sources` };
     case "run_attachment_status":
-      return { method: "GET", path: `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/attachments/intents/${encodeURIComponent(String(args.intentKey))}` };
+      return { method: "GET", path: `/api/v1/ext/runs/${encodePathSegment(args.runId, "runId")}/attachments/intents/${encodePathSegment(args.intentKey, "intentKey")}` };
     case "run_collect": {
       const { childRunId, all } = args as {
         childRunId?: string;
@@ -2826,7 +3043,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${runId}/stop`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/stop`,
         body: {},
       };
     }
@@ -2835,7 +3052,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${runId}/operator-message`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/operator-message`,
         body: { message },
       };
     }
@@ -2869,6 +3086,7 @@ function resolveRouting(
       };
     }
     case "librarian_card_propose": {
+      if(args.action==="task_files") return {method:"POST",path:"/api/v1/ext/librarian/cards",body:args};
       const {
         action,
         taskId,
@@ -2968,7 +3186,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/specialist-assignments/${encodeURIComponent(assignmentId)}/work/${encodeURIComponent(workId)}/decisions`,
+        path: `/api/v1/ext/specialist-assignments/${encodePathSegment(assignmentId, "assignmentId")}/work/${encodePathSegment(workId, "workId")}/decisions`,
         body,
       };
     }
@@ -3001,17 +3219,17 @@ function resolveRouting(
     case "run_recover": {
       const { runId } = args as { runId: string };
 
-      return { method: "POST", path: `/api/v1/ext/runs/${runId}/recover` };
+      return { method: "POST", path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/recover` };
     }
     case "run_discard": {
       const { runId } = args as { runId: string };
 
-      return { method: "POST", path: `/api/v1/ext/runs/${runId}/discard` };
+      return { method: "POST", path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/discard` };
     }
     case "readiness_get": {
       const { runId } = args as { runId: string };
 
-      return { method: "GET", path: `/api/v1/ext/runs/${runId}/readiness` };
+      return { method: "GET", path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/readiness` };
     }
     case "gate_report": {
       const {
@@ -3040,7 +3258,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${runId}/gates/${gateId}/report`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/gates/${encodePathSegment(gateId, "gateId")}/report`,
         body,
       };
     }
@@ -3050,13 +3268,13 @@ function resolveRouting(
       for (const key of ["cursor", "limit", "schemaRequestId", "schemaCursor"]) {
         if (args[key] !== undefined) query.set(key, String(args[key]));
       }
-      const path = `/api/v1/ext/runs/${encodeURIComponent(String(args.runId))}/hitl`;
+      const path = `/api/v1/ext/runs/${encodePathSegment(args.runId, "runId")}/hitl`;
 
       return { method: "GET", path: query.size ? `${path}?${query}` : path };
     }
     case "hitl_lookup_options": {
-      const lookup = ["runId", "hitlRequestId", "questionId"].map((key) =>
-        encodeURIComponent(String(args[key])),
+      const lookup = (["runId", "hitlRequestId", "questionId"] as const).map(
+        (key) => encodePathSegment(args[key], key),
       );
       const [runId, hitlRequestId, questionId] = lookup;
       const query = new URLSearchParams();
@@ -3094,10 +3312,21 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${encodeURIComponent(runId)}/hitl/${encodeURIComponent(hitlRequestId)}/review-feedback-preview`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/hitl/${encodePathSegment(hitlRequestId, "hitlRequestId")}/review-feedback-preview`,
         body: { response },
       };
     }
+    case "hitl_delivery_retry":
+      return {
+        method: "POST",
+        path: `/api/v1/ext/runs/${encodePathSegment(args.runId, "runId")}/hitl/${encodePathSegment(args.hitlRequestId, "hitlRequestId")}/answer/retry-delivery`,
+        body: { acceptedId: args.acceptedId },
+      };
+    case "hitl_answer_get":
+      return {
+        method: "GET",
+        path: `/api/v1/ext/runs/${encodePathSegment(args.runId, "runId")}/hitl/${encodePathSegment(args.hitlRequestId, "hitlRequestId")}/answer`,
+      };
     case "hitl_respond": {
       const {
         runId,
@@ -3131,7 +3360,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/runs/${runId}/hitl/${hitlRequestId}/respond`,
+        path: `/api/v1/ext/runs/${encodePathSegment(runId, "runId")}/hitl/${encodePathSegment(hitlRequestId, "hitlRequestId")}/respond`,
         body,
       };
     }
@@ -3149,7 +3378,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/human-asks`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/human-asks`,
         body,
       };
     }
@@ -3169,7 +3398,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/comments${suffix}`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/comments${suffix}`,
       };
     }
     case "comment_create": {
@@ -3181,7 +3410,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/comments`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/comments`,
         body: { body },
       };
     }
@@ -3240,7 +3469,7 @@ function resolveRouting(
 
       return {
         method: "POST",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/triage`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/triage`,
         body,
       };
     }
@@ -3249,7 +3478,7 @@ function resolveRouting(
 
       return {
         method: "GET",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/relations`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/relations`,
       };
     }
     case "relation_add":
@@ -3274,7 +3503,7 @@ function resolveRouting(
 
       return {
         method: name === "relation_add" ? "POST" : "DELETE",
-        path: `/api/v1/ext/projects/${slug}/tasks/${taskId}/relations`,
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/tasks/${encodePathSegment(taskId, "taskId")}/relations`,
         body,
       };
     }
@@ -3290,40 +3519,8 @@ export function toolNamesForToolset(
   askHumanOrigin?: string,
   mediaPublisher?: string,
 ): string[] {
-  const publicationTools = new Set(["run_attachment_publish", "run_attachment_sources", "run_attachment_status"]);
-  const mediaEnabled = mediaPublisher === "1" && (toolset === "product-flow" || toolset === "product-artifact");
-  const origin = questionOrigin(toolset, askHumanOrigin);
-  const names = Object.keys(TOOL_SPECS).filter((name) =>
-    (name !== "ask_human" || origin !== null) &&
-    (toolset === "space-librarian" || !isSpaceRepositoryTool(name)) &&
-    (mediaEnabled || !publicationTools.has(name)));
-
-  if (!isToolsetName(toolset)) {
-    const personal = new Set<string>([...PERSONAL_KNOWLEDGE_TOOLS, ...PERSONAL_MEMORY_TOOLS]);
-
-    return names.filter(
-      (name) => !personal.has(name) && name !== "product_artifact_publish",
-    );
-  }
-  const selection =
-    toolset === "installation"
-      ? installationToolNames(scopes)
-      : TOOLSETS[toolset];
-
-  if ("exclude" in selection) {
-    const excluded = new Set<string>(selection.exclude);
-
-    return names.filter((name) => !excluded.has(name));
-  }
-
-  const allowed = new Set<string>(selection);
-  if (toolset === "product-artifact" && mediaEnabled)
-    for (const name of publicationTools) allowed.add(name);
-
-  if (toolset === "vault" && origin === "flow-node")
-    allowed.add("ask_human");
-
-  return names.filter((name) => allowed.has(name));
+  const allowed = allowedTools(toolset, scopes, askHumanOrigin, mediaPublisher);
+  return Object.keys(TOOL_SPECS).filter((name) => allowed.has(name));
 }
 
 /** An invalid explicit origin must never select the ordinary task route. */
@@ -3370,6 +3567,60 @@ export function toolSpecForToolset(
       inputSchema: {
         ...(media ? mediaSchema : scopedAskHumanInputSchema),
         type: "object",
+      },
+    };
+  }
+  if (
+    toolset === "librarian" &&
+    (name === "task_create" || name === "task_update")
+  ) {
+    const pins =
+      name === "task_update"
+        ? {
+            expectedRevision: { type: "integer", minimum: 0 },
+            expectedStatementRevision: {
+              type: ["integer", "null"],
+              minimum: 0,
+            },
+            expectedManifestDigest: {
+              type: "string",
+              pattern: "^[a-f0-9]{64}$",
+            },
+          }
+        : {};
+    const properties = {
+      turnId: { type: "string" },
+      selectionId: { type: "string" },
+      ...pins,
+    };
+    const selection = {
+      type: "object",
+      additionalProperties: false,
+      properties,
+      required: Object.keys(properties),
+    };
+    const required = standard.inputSchema.required ?? [];
+
+    if (name === "task_update")
+      return {
+        ...standard,
+        inputSchema: {
+          ...standard.inputSchema,
+          required: [...required, "operationKey"],
+          properties: { ...standard.inputSchema.properties, selection },
+        },
+      };
+
+    const { source: _source, ...fields } = standard.inputSchema.properties!;
+
+    return {
+      ...standard,
+      description:
+        "Create a Backlog task with a typed statement and stable operationKey. Use empty arrays for unused statement lists. Choose an optional launchable flowId from flow_list.",
+      inputSchema: {
+        ...standard.inputSchema,
+        required: [...required, "statement", "operationKey"],
+        properties: { ...fields, statement: librarianStatement, selection },
       },
     };
   }
@@ -3421,6 +3672,6 @@ export function isToolInToolset(
 ): boolean {
   return (
     Object.hasOwn(TOOL_SPECS, name) &&
-    toolNamesForToolset(toolset, scopes, askHumanOrigin, mediaPublisher).includes(name)
+    allowedTools(toolset, scopes, askHumanOrigin, mediaPublisher).has(name)
   );
 }

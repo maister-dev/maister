@@ -99,6 +99,10 @@ const ANALYTICS_GROUPS = [
     traceabilityFile: basename(scratchInputDeliveryGroup.matrixPath),
   },
   {
+    ...COVERAGE_GROUPS["external-api-mcp"],
+    traceabilityFile: basename(COVERAGE_GROUPS["external-api-mcp"].matrixPath),
+  },
+  {
     ...hostBrowserAuthorizationGroup,
     traceabilityFile: basename(hostBrowserAuthorizationGroup.matrixPath),
   },

@@ -12,7 +12,12 @@ import {
   spaceNotFound,
 } from "./access";
 import { decodeSpaceCursor, encodeSpaceCursor } from "./http";
-import { readSpaceReviewBasis } from "./evidence";
+import { readConfirmedReleasePin } from "./release-review-proof";
+import {
+  readAuthorizedInitiativeAgreement,
+  readCurrentReviewBasis,
+  readSpaceReviewBasis,
+} from "./evidence";
 import { listSpaceReleaseSets } from "./release-set";
 import { canReadProposalRevision } from "./proposals";
 
@@ -26,11 +31,12 @@ import {
   spaceInitiativeTasks,
   spaceProposalRevisions,
   spaceProjects,
+  taskRelations,
   tasks,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
-  readableKnowledgeRunIds,
+  filterDisclosableRunIds,
   runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { projectRolesForActions } from "@/lib/authz";
@@ -38,7 +44,7 @@ import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { deriveWorkStage } from "@/lib/work/stage";
 
 type InitiativeRow = typeof spaceInitiatives.$inferSelect;
-type Viewer = Pick<SessionUser, "id" | "role">;
+type Viewer = Pick<SessionUser, "id" | "role"> & { knowledgeTokenId?: string };
 
 function summary(row: InitiativeRow, held: boolean): SpaceInitiativeSummary {
   return {
@@ -286,9 +292,11 @@ export async function readSpaceInitiative(
     .filter((entry) => entry.governed)
     .map((entry) => entry.id);
   const readable = guardedIds.length
-    ? await readableKnowledgeRunIds(
-        db as unknown as Parameters<typeof readableKnowledgeRunIds>[0],
-        { kind: "user", userId: viewer.id },
+    ? await filterDisclosableRunIds(
+        db as unknown as Parameters<typeof filterDisclosableRunIds>[0],
+        viewer.knowledgeTokenId
+          ? { kind: "token", tokenId: viewer.knowledgeTokenId }
+          : { kind: "user", userId: viewer.id },
         guardedIds,
       )
     : new Set<string>();
@@ -297,6 +305,7 @@ export async function readSpaceInitiative(
       .filter((entry) => !entry.governed || readable.has(entry.id))
       .map((entry) => [entry.taskId, entry]),
   );
+  const taskIds = new Set(mappings.map(({ task }) => task.id));
   const contributions = mappings.map(({ item, task, project }) => {
     const run = byTask.get(task.id);
     const work = deriveWorkStage({
@@ -307,7 +316,9 @@ export async function readSpaceInitiative(
       runKind: run?.kind ?? null,
       promotionState: run?.promotionState ?? null,
       workspaceRemoved: Boolean(run?.removedAt),
-      blockingRelationCount: blockers.get(task.id)?.length ?? 0,
+      blockingRelationCount:
+        blockers.get(task.id)?.filter((other) => taskIds.has(other.taskId))
+          .length ?? 0,
       openBlockingClarificationCount: 0,
       progress: null,
     });
@@ -423,4 +434,126 @@ export async function listTaskSpaceInitiatives(
   }
 
   return visible;
+}
+
+export async function initiativeProgress(
+  db: SpaceDb,
+  viewer: Viewer,
+  scopes: readonly string[],
+  spaceId: string,
+  initiativeId: string,
+) {
+  const detail = await getSpaceInitiative(db, viewer, spaceId, initiativeId);
+  const { initiative, agreement, proposal, memberRole, space } =
+    await readAuthorizedInitiativeAgreement(db, viewer, spaceId, initiativeId);
+  const basis = detail.reviewBasis;
+  const accepted = initiative.status === "accepted";
+  const holds: string[] = [];
+
+  if (
+    detail.initiative.status === "held" ||
+    space.status !== "active" ||
+    space.ownerFrozenAt
+  )
+    holds.push("scope_unavailable");
+  if (!accepted && initiative.status === "returned") holds.push("returned");
+  if (!accepted && agreement.coverageKind === "release_coupled") {
+    const snapshot = await readCurrentReviewBasis(db, initiative);
+    const pin = snapshot?.releaseSetId
+      ? await readConfirmedReleasePin(db, {
+          releaseId: snapshot.releaseSetId,
+          spaceId,
+          initiativeId,
+          agreementRevision: agreement.agreementRevision,
+        })
+      : null;
+
+    if (!pin || snapshot?.releaseSetDigest !== pin.pinDigest)
+      holds.push("release_unverified");
+  }
+  const criteria = agreement.criteria.map(({ criterionId, summary }) => {
+    const hasEvidence = basis?.evidence.some(
+      (e) => e.criterionId === criterionId,
+    );
+
+    return {
+      criterionId,
+      summary,
+      reviewerId: initiative.ownerUserId,
+      status: accepted ? "accepted" : hasEvidence ? "submitted" : "missing",
+      missingEvidence: hasEvidence || accepted ? [] : [criterionId],
+    };
+  });
+  const tasks = detail.tasks.map(
+    ({ taskId, itemId, projectId, taskKey, stage, blocked }) => ({
+      taskId,
+      itemId,
+      projectId,
+      taskKey,
+      stage,
+      blocked,
+    }),
+  );
+  const ids = new Map(tasks.map((task) => [task.itemId, task.taskId]));
+  const relations = await db
+    .select()
+    .from(taskRelations)
+    .where(
+      and(
+        eq(taskRelations.initiativeId, initiativeId),
+        eq(taskRelations.spaceId, spaceId),
+      ),
+    );
+  const edges = proposal.edges.map(({ fromItemId, toItemId, kind }) => ({
+    fromItemId,
+    toItemId,
+    kind,
+    relationId:
+      relations.find(
+        (r) =>
+          r.fromTaskId === ids.get(fromItemId) &&
+          r.toTaskId === ids.get(toItemId) &&
+          r.kind === kind,
+      )?.id ?? null,
+  }));
+  const allowedActions: string[] = [];
+
+  if (!accepted && !holds.includes("scope_unavailable")) {
+    if (memberRole !== "reader" && scopes.includes("initiatives:evidence"))
+      allowedActions.push("initiative_evidence");
+    if (basis?.eligibleToDecide && scopes.includes("initiatives:review"))
+      allowedActions.push("initiative_review");
+  }
+
+  return {
+    initiativeId,
+    objective: detail.outcomeSummary,
+    agreementRevision: initiative.currentAgreementRevision,
+    reviewGeneration: initiative.currentReviewGeneration,
+    scopeGeneration: space.scopeGeneration,
+    status: detail.initiative.status,
+    tasks,
+    edges,
+    criteria,
+    holds,
+    allowedActions,
+  };
+}
+
+export async function initiativePage(
+  db: SpaceDb,
+  viewer: Viewer,
+  scopes: readonly string[],
+  spaceId: string,
+  options: { limit: number; cursor?: string },
+) {
+  const page = await listSpaceInitiatives(db, viewer, spaceId, options);
+  const items = [];
+
+  for (const item of page.items)
+    items.push(
+      await initiativeProgress(db, viewer, scopes, spaceId, item.initiativeId),
+    );
+
+  return { items, nextCursor: page.nextCursor };
 }

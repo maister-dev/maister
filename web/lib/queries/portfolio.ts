@@ -1346,6 +1346,7 @@ function critRank(c: string | null): number {
  */
 export interface CrossProjectHitlScope {
   recipient?: KnowledgeRecipient;
+  scratchAuthorId?: string | null;
   projectIds?: readonly string[];
   /** Explicit project scopes never implicitly widen to company-owned work. */
   companyIds?: readonly string[];
@@ -1475,7 +1476,7 @@ export async function getCrossProjectHitlInbox(
         isNull(hitlRequests.respondedAt),
         visibleFlowNodeQuestion(),
         runIdVisibleToViewerSql(runs.id, userId),
-        visibleScratchQuestion(recipient),
+        visibleScratchQuestion(recipient.kind === "user" ? userId : scope.scratchAuthorId),
         scope.flowQuestionState === "awaiting_answer"
           ? isNull(hitlRequests.flowAnswerAcceptedAt)
           : undefined,

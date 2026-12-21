@@ -11,7 +11,7 @@ import type {
   SpaceProposalItem,
 } from "./proposal-contract";
 
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
@@ -39,6 +39,7 @@ import {
   tasks,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { cursorSignature } from "@/lib/cursor-signature";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { createTaskInTransaction, updateTask } from "@/lib/services/tasks";
@@ -60,6 +61,24 @@ function conflict(reason: string): never {
   );
 }
 
+export async function lockRelationProjects(
+  tx: SpaceDb,
+  viewerId: string,
+  spaceId: string,
+  requirements: Map<string, Set<ProjectAction>>,
+): Promise<void> {
+  const ids = [...requirements.keys()].sort();
+
+  if (!ids.length) return;
+  const visible = await tx.execute(sql`SELECT p.id FROM projects p
+    JOIN users u ON u.id=${viewerId} AND u.account_status='active' AND NOT u.must_change_password
+    WHERE p.id IN ${ids} AND p.archived_at IS NULL AND (u.role='admin' OR EXISTS(
+      SELECT 1 FROM project_members pm WHERE pm.user_id=u.id AND pm.project_id=p.id))`);
+
+  if (visible.rows.length !== ids.length) throw spaceNotFound();
+  await lockEligibleProjects(tx, viewerId, spaceId, requirements);
+}
+
 async function lockEligibleProjects(
   tx: SpaceDb,
   viewerId: string,
@@ -74,7 +93,7 @@ async function lockEligibleProjects(
     .from(projects)
     .where(and(inArray(projects.id, ids), isNull(projects.archivedAt)))
     .orderBy(asc(projects.id))
-    .for("no key update");
+    .for("update");
   const enrolled = await tx
     .select({ id: spaceProjects.projectId })
     .from(spaceProjects)
@@ -166,24 +185,68 @@ async function addOwnedRelation(
   }
 }
 
+type PublicationActor = SessionUser & { knowledgeTokenId?: string };
+type Selection = Omit<SpaceProposalConfirmInput, "previewId"> & {
+  discussionId: string;
+  proposalId: string;
+  amendment?: {
+    initiativeId: string;
+    spaceId: string;
+    expectedAgreementRevision: number;
+  };
+};
+type Consent = { key: string; previewId: string };
+type Preview = {
+  previewId: string;
+  digest: string;
+  expiresAt: string;
+  taskPublications: SpaceProposalItem[];
+  audience: string[];
+  expectedScopeGeneration: number;
+  expectedHead: string;
+};
+
+function publicationProof(digest: string, expires: number) {
+  return (
+    String(expires) +
+    "." +
+    cursorSignature(
+      "initiative-publication-v2",
+      digest + "." + expires,
+    ).toString("hex")
+  );
+}
+function checkProof(digest: string, previewId: string) {
+  const expires = Number(previewId.split(".")[0]);
+  const actual = Buffer.from(previewId);
+  const expected = Buffer.from(publicationProof(digest, expires));
+
+  if (
+    !Number.isSafeInteger(expires) ||
+    expires <= Date.now() ||
+    actual.length !== expected.length ||
+    !timingSafeEqual(actual, expected)
+  )
+    conflict("proposal_revision_stale");
+}
+
 async function materialize(
   db: SpaceDb,
-  viewer: SessionUser,
-  request: {
-    discussionId: string;
-    proposalId: string;
-    expectedRevision: number;
-    expectedScopeGeneration?: number;
-    payloadDigest: string;
-    key: string;
-    taskPublications?: SpaceProposalItem[];
-    amendment?: {
-      initiativeId: string;
-      spaceId: string;
-      expectedAgreementRevision: number;
-    };
-  },
-): Promise<Receipt> {
+  viewer: PublicationActor,
+  request: Selection,
+): Promise<Preview>;
+async function materialize(
+  db: SpaceDb,
+  viewer: PublicationActor,
+  request: Selection,
+  consent: Consent,
+): Promise<Receipt>;
+async function materialize(
+  db: SpaceDb,
+  viewer: PublicationActor,
+  request: Selection,
+  consent?: Consent,
+): Promise<Receipt | Preview> {
   return db.transaction(async (tx) => {
     const { discussion, space, spaceRole } =
       await authorizeDiscussionAccessInTx(tx, viewer, request.discussionId, {
@@ -199,11 +262,6 @@ async function materialize(
     )
       throw spaceNotFound();
     assertSpaceWritable(space);
-    if (
-      request.expectedScopeGeneration !== undefined &&
-      discussion.scopeGeneration !== request.expectedScopeGeneration
-    )
-      conflict("scope_generation_mismatch");
     const [head] = await tx
       .select()
       .from(spaceProposals)
@@ -239,7 +297,7 @@ async function materialize(
     const publications = [...(request.taskPublications ?? [])].sort((a, b) =>
       a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0,
     );
-    const digest = contentDigest({
+    const legacy = {
       v: 1,
       proposalId: head.id,
       expectedRevision: request.expectedRevision,
@@ -247,19 +305,32 @@ async function materialize(
       payloadDigest: request.payloadDigest,
       amendment: request.amendment,
       ...(publications.length ? { taskPublications: publications } : {}),
+    };
+    const digest = contentDigest({
+      ...legacy,
+      v: 2,
+      contextEpoch: request.contextEpoch,
     });
+    const legacyDigest = contentDigest({
+      ...legacy,
+      expectedScopeGeneration: request.amendment
+        ? undefined
+        : request.expectedScopeGeneration,
+    });
+    const matches = (stored: string) =>
+      stored === digest || stored === legacyDigest;
     const idemWhere = and(
       eq(spaceIdempotencyRecords.principalUserId, viewer.id),
       eq(spaceIdempotencyRecords.scopeKind, "proposal"),
       eq(spaceIdempotencyRecords.resourceId, head.id),
-      eq(spaceIdempotencyRecords.idempotencyKey, request.key),
+      eq(spaceIdempotencyRecords.idempotencyKey, consent?.key ?? ""),
     );
     const [replay] = await tx
       .select()
       .from(spaceIdempotencyRecords)
       .where(idemWhere);
 
-    if (replay && replay.requestDigest !== digest)
+    if (replay && !matches(replay.requestDigest))
       conflict("idempotency_payload_mismatch");
     if (revision.payloadDigest !== request.payloadDigest)
       conflict("proposal_revision_stale");
@@ -274,21 +345,27 @@ async function materialize(
         ),
       );
 
-    if (logical && logical.requestDigest !== digest)
+    if (logical && !matches(logical.requestDigest))
       conflict("proposal_revision_stale");
     const amendment = request.amendment;
 
+    if (!replay) {
+      if (
+        discussion.scopeGeneration !== request.expectedScopeGeneration ||
+        discussion.contextEpoch !== request.contextEpoch
+      )
+        conflict("scope_generation_mismatch");
+      if (
+        head.currentRevision !== revision.revision ||
+        revision.scopeGeneration !== discussion.scopeGeneration
+      )
+        conflict("proposal_revision_stale");
+    }
     if (!logical && head.status !== "draft")
       conflict("proposal_revision_stale");
     if (
-      head.currentRevision !== revision.revision ||
-      revision.scopeGeneration !== discussion.scopeGeneration
-    )
-      conflict("proposal_revision_stale");
-    if (
-      head.linkedInitiativeId &&
       !logical &&
-      head.linkedInitiativeId !== amendment?.initiativeId
+      (head.linkedInitiativeId ?? null) !== (amendment?.initiativeId ?? null)
     )
       conflict("stale_revision");
 
@@ -322,22 +399,21 @@ async function materialize(
     }
 
     const initiativeId = amendment?.initiativeId ?? randomUUID();
-    const prior =
-      amendment && !logical
-        ? await tx
-            .select()
-            .from(spaceInitiatives)
-            .where(
-              and(
-                eq(spaceInitiatives.id, initiativeId),
-                eq(spaceInitiatives.spaceId, space.id),
-              ),
-            )
-            .for("update")
-        : [];
+    const prior = amendment
+      ? await tx
+          .select()
+          .from(spaceInitiatives)
+          .where(
+            and(
+              eq(spaceInitiatives.id, initiativeId),
+              eq(spaceInitiatives.spaceId, space.id),
+            ),
+          )
+          .for("update")
+      : [];
     const previous = prior[0];
 
-    if (amendment && !logical) {
+    if (amendment) {
       if (!previous) throw spaceNotFound();
       if (previous.ownerUserId !== viewer.id && spaceRole !== "owner")
         throw new MaisterError(
@@ -346,8 +422,9 @@ async function materialize(
         );
       if (previous.originDiscussionId !== discussion.id) throw spaceNotFound();
       if (
+        !logical &&
         previous.currentAgreementRevision !==
-        amendment.expectedAgreementRevision
+          amendment.expectedAgreementRevision
       )
         conflict("stale_revision");
     }
@@ -360,7 +437,7 @@ async function materialize(
               eq(spaceInitiativeTasks.initiativeId, previous.id),
               eq(
                 spaceInitiativeTasks.agreementRevision,
-                previous.currentAgreementRevision,
+                amendment!.expectedAgreementRevision,
               ),
             ),
           )
@@ -393,7 +470,7 @@ async function materialize(
               eq(spaceAgreementRevisions.initiativeId, previous.id),
               eq(
                 spaceAgreementRevisions.agreementRevision,
-                previous.currentAgreementRevision,
+                amendment!.expectedAgreementRevision,
               ),
             ),
           )
@@ -432,30 +509,71 @@ async function materialize(
     if (!(await canReadProposalRevision(tx, viewer, revision)))
       throw spaceNotFound();
 
-    const remember = async (receipt: Receipt): Promise<void> => {
+    const audience = [
+      ...new Set(revision.items.map((item) => item.projectId)),
+    ].sort();
+    const proofDigest = async () =>
+      contentDigest({
+        action: amendment ? "amend" : "confirm",
+        actor: viewer.id,
+        token: viewer.knowledgeTokenId ?? null,
+        discussion: discussion.id,
+        digest,
+        audience,
+        spaceId: space.id,
+        generation: space.scopeGeneration,
+        scope: discussion.scopeGeneration,
+        epoch: discussion.contextEpoch,
+        members: (
+          await tx.execute(
+            sql`SELECT project_id,user_id,role FROM project_members WHERE project_id=ANY(${sql.param(audience)}::text[]) ORDER BY project_id,user_id FOR SHARE`,
+          )
+        ).rows,
+      });
+
+    if (consent && logical) {
+      if (amendment && amendment.initiativeId !== logical.initiativeId)
+        throw spaceNotFound();
+      if (!replay && logical.idempotencyKey !== consent.key)
+        checkProof(await proofDigest(), consent.previewId);
+      const receipt: Receipt = {
+        ...logical.receipt,
+        created: false,
+        tasks: logical.receipt.tasks.map((item) => ({
+          ...item,
+          taskKey: item.taskKey ?? null,
+        })),
+        edges:
+          logical.receipt.edges ??
+          revision.edges.map(({ fromItemId, toItemId, kind }) => ({
+            fromItemId,
+            toItemId,
+            kind,
+            relationId: null,
+          })),
+      };
+
+      await remember(receipt);
+
+      return receipt;
+    }
+    if (logical) conflict("proposal_revision_stale");
+    async function remember(receipt: Receipt): Promise<void> {
+      if (!consent || !space || !head)
+        throw new MaisterError("CRASH", "Missing agreement identity");
       if (replay) return;
       await tx.insert(spaceIdempotencyRecords).values({
         principalUserId: viewer.id,
         spaceId: space.id,
         scopeKind: "proposal",
         resourceId: head.id,
-        idempotencyKey: request.key,
+        idempotencyKey: consent.key,
         requestDigest: digest,
         responseStatus: 200,
         responseJson: receipt,
         expiresAt: new Date(Date.now() + 90 * 86400_000),
       });
     };
-
-    if (logical) {
-      if (amendment && amendment.initiativeId !== logical.initiativeId)
-        throw spaceNotFound();
-      const receipt = { ...logical.receipt, created: false };
-
-      await remember(receipt);
-
-      return receipt;
-    }
 
     // A Space transcript can shape generated task text independently of the
     // recorded sources. Only an explicit destination statement may cross into
@@ -484,6 +602,22 @@ async function materialize(
       );
     }
 
+    const proof = await proofDigest();
+
+    if (!consent) {
+      const expires = Date.now() + 300_000;
+
+      return {
+        previewId: publicationProof(proof, expires),
+        expiresAt: new Date(expires).toISOString(),
+        digest: proof,
+        taskPublications: publications,
+        audience,
+        expectedScopeGeneration: discussion.scopeGeneration,
+        expectedHead: String(revision.revision),
+      };
+    }
+    checkProof(proof, consent.previewId);
     const agreementRevision = (previous?.currentAgreementRevision ?? 0) + 1;
 
     if (!previous) {
@@ -578,7 +712,19 @@ async function materialize(
         }
       }
       if (!taskId) conflict("stale_revision");
-      const ref = { itemId: item.itemId, taskId, projectId: item.projectId };
+      const [published] = await tx
+        .select({ number: tasks.number, prefix: projects.taskKey })
+        .from(tasks)
+        .innerJoin(projects, eq(projects.id, tasks.projectId))
+        .where(and(eq(tasks.id, taskId), eq(tasks.projectId, item.projectId)));
+
+      if (!published) conflict("stale_revision");
+      const ref = {
+        itemId: item.itemId,
+        taskId,
+        projectId: item.projectId,
+        taskKey: published.prefix + "-" + published.number,
+      };
 
       taskRefsByItem.set(item.itemId, ref);
       await tx.insert(spaceInitiativeTasks).values({
@@ -629,8 +775,10 @@ async function materialize(
         tx,
       );
     }
+    const edges: NonNullable<Receipt["edges"]> = [];
+
     for (const edge of revision.edges) {
-      await addOwnedRelation(
+      const relationId = await addOwnedRelation(
         tx,
         viewer.id,
         space.id,
@@ -639,8 +787,17 @@ async function materialize(
         taskRefsByItem.get(edge.toItemId)!,
         edge.kind,
       );
+
+      edges.push({
+        fromItemId: edge.fromItemId,
+        toItemId: edge.toItemId,
+        kind: edge.kind,
+        relationId,
+      });
     }
-    const receipt = {
+    const receipt: Receipt = {
+      version: 2,
+      edges,
       initiativeId,
       agreementRevision,
       confirmationId,
@@ -655,7 +812,7 @@ async function materialize(
       proposalId: head.id,
       proposalRevision: revision.revision,
       confirmedByUserId: viewer.id,
-      idempotencyKey: request.key,
+      idempotencyKey: consent.key,
       requestDigest: digest,
       receipt,
     });
@@ -695,17 +852,31 @@ export function confirmSpaceProposal(
   input: SpaceProposalConfirmInput,
   key: string,
 ): Promise<Receipt> {
-  return materialize(db, viewer, { discussionId, proposalId, ...input, key });
+  return materialize(
+    db,
+    viewer,
+    { discussionId, proposalId, ...input },
+    { key, previewId: input.previewId },
+  );
 }
 
-export async function amendSpaceInitiative(
+export function previewSpaceProposal(
   db: SpaceDb,
   viewer: SessionUser,
+  discussionId: string,
+  proposalId: string,
+  input: Omit<SpaceProposalConfirmInput, "previewId">,
+) {
+  return materialize(db, viewer, { discussionId, proposalId, ...input });
+}
+
+type Amendment = Omit<SpaceInitiativeAmendmentInput, "previewId">;
+async function amendmentRequest(
+  db: SpaceDb,
   spaceId: string,
   initiativeId: string,
-  input: SpaceInitiativeAmendmentInput,
-  key: string,
-): Promise<Receipt> {
+  input: Amendment,
+): Promise<Selection> {
   const [proposal] = await db
     .select({ discussionId: spaceProposals.discussionId })
     .from(spaceProposals)
@@ -718,21 +889,48 @@ export async function amendSpaceInitiative(
 
   if (!proposal) throw spaceNotFound();
 
-  return materialize(db, viewer, {
+  return {
     discussionId: proposal.discussionId,
     proposalId: input.proposalId,
     expectedRevision: input.expectedProposalRevision,
+    expectedScopeGeneration: input.expectedScopeGeneration,
+    contextEpoch: input.contextEpoch,
     payloadDigest: input.payloadDigest,
-    ...(input.taskPublications
-      ? { taskPublications: input.taskPublications }
-      : {}),
-    key,
+    taskPublications: input.taskPublications,
     amendment: {
       initiativeId,
       spaceId,
       expectedAgreementRevision: input.expectedAgreementRevision,
     },
-  });
+  };
+}
+export async function previewSpaceAmendment(
+  db: SpaceDb,
+  viewer: SessionUser,
+  spaceId: string,
+  initiativeId: string,
+  input: Amendment,
+) {
+  return materialize(
+    db,
+    viewer,
+    await amendmentRequest(db, spaceId, initiativeId, input),
+  );
+}
+export async function amendSpaceInitiative(
+  db: SpaceDb,
+  viewer: SessionUser,
+  spaceId: string,
+  initiativeId: string,
+  input: SpaceInitiativeAmendmentInput,
+  key: string,
+) {
+  return materialize(
+    db,
+    viewer,
+    await amendmentRequest(db, spaceId, initiativeId, input),
+    { key, previewId: input.previewId },
+  );
 }
 
 export function createSpaceRelation(
@@ -743,6 +941,7 @@ export function createSpaceRelation(
     fromTaskId: string;
     toTaskId: string;
     kind: SpaceProposalEdge["kind"];
+    expectedScopeGeneration: number;
   },
   key: string,
 ): Promise<typeof input & { relationId: string; spaceId: string }> {
@@ -756,6 +955,8 @@ export function createSpaceRelation(
     );
 
     assertSpaceWritable(space);
+    if (space.scopeGeneration !== input.expectedScopeGeneration)
+      conflict("scope_generation_mismatch");
     const endpoints = await tx
       .select({ id: tasks.id, projectId: tasks.projectId })
       .from(tasks)
@@ -764,7 +965,7 @@ export function createSpaceRelation(
     const to = endpoints.find((task) => task.id === input.toTaskId);
 
     if (!from || !to) throw spaceNotFound();
-    await lockEligibleProjects(
+    await lockRelationProjects(
       tx,
       viewer.id,
       spaceId,
@@ -831,6 +1032,7 @@ export async function deleteSpaceRelation(
   viewer: SessionUser,
   spaceId: string,
   relationId: string,
+  expectedScopeGeneration: number,
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const { space } = await requireSpaceRole(
@@ -842,6 +1044,8 @@ export async function deleteSpaceRelation(
     );
 
     assertSpaceWritable(space);
+    if (space.scopeGeneration !== expectedScopeGeneration)
+      conflict("scope_generation_mismatch");
     const [relation] = await tx
       .select()
       .from(taskRelations)
@@ -850,7 +1054,8 @@ export async function deleteSpaceRelation(
           eq(taskRelations.id, relationId),
           eq(taskRelations.spaceId, spaceId),
         ),
-      );
+      )
+      .for("update");
 
     if (!relation || relation.initiativeId) throw spaceNotFound();
     const [to] = await tx
@@ -859,7 +1064,7 @@ export async function deleteSpaceRelation(
       .where(eq(tasks.id, relation.toTaskId));
 
     if (!to) throw spaceNotFound();
-    await lockEligibleProjects(
+    await lockRelationProjects(
       tx,
       viewer.id,
       spaceId,

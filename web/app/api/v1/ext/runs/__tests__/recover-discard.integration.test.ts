@@ -13,6 +13,10 @@ import {
 } from "vitest";
 
 import { MaisterError } from "@/lib/errors";
+import {
+  seedActiveUser,
+  addProjectMember,
+} from "@/test-support/librarian-seed";
 import { issueToken } from "@/lib/tokens/issue";
 import {
   testPlatformRunnerRow,
@@ -470,5 +474,35 @@ describe("POST /api/v1/ext/runs/[runId]/discard", () => {
     const rows = await auditRows();
 
     expect(rows[0]).toMatchObject({ result: "error", status_code: 409 });
+  });
+});
+
+it("IT-EDGE-EXAS-04 resolves the global user token project before native discard", async () => {
+  const { projectId, executorId } = await seedProject("personal-discard");
+  const runId = await seedCrashedRun(projectId, executorId);
+  const ownerUserId = await seedActiveUser(db);
+
+  await addProjectMember(db, {
+    projectId,
+    userId: ownerUserId,
+    role: "member",
+  });
+  const { secret } = await issueToken(
+    {
+      projectId: null,
+      ownerUserId,
+      tokenKind: "user",
+      name: "discard",
+      scopes: ["runs:recover"],
+    },
+    db,
+  );
+  const req = makeReq(runId, "discard");
+
+  req.headers.set("authorization", "Bearer " + secret);
+  expect((await discardPOST(req, routeParams(runId))).status).toBe(200);
+  expect(discardWorkbenchForTokenMock).toHaveBeenCalledWith(runId, {
+    projectId,
+    ownerUserId,
   });
 });

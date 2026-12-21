@@ -23,6 +23,7 @@ const log = pino({
 export async function closeTerminalScratchPermissions(
   db: Db,
   runId: string,
+  admit?: (tx: Db) => Promise<void>,
 ): Promise<
   Readonly<{
     runStatus: RunStatus;
@@ -31,6 +32,7 @@ export async function closeTerminalScratchPermissions(
 > {
   return db.transaction(async (tx) => {
     await lockScratchRunRows(tx, runId);
+    await admit?.(tx);
     const [run] = await tx.select().from(runs).where(eq(runs.id, runId));
     const [scratch] = await tx
       .select()

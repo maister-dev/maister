@@ -5,13 +5,14 @@ import { NextRequest, NextResponse } from "next/server";
 
 import {
   extResourceNotFoundResponse,
+  assertTokenControl,
   extRunUnavailableTo404,
+  visibleRunProjectResolver,
 } from "../ext-run-visibility";
 
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
-import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
 import { actorUserIdForToken } from "@/lib/tokens/verify";
 import { discardWorkbenchForToken } from "@/lib/workbench-lifecycle/service";
@@ -44,6 +45,8 @@ export async function POST(
       endpoint: ENDPOINT,
       method: "POST",
       requireScope: true,
+      checkPublicAction: true,
+      resolveProjectId: visibleRunProjectResolver(runId),
       db,
     },
     async (ctx) => {
@@ -62,7 +65,7 @@ export async function POST(
       try {
         const ownerUserId = actorUserIdForToken(ctx.actor);
 
-        await assertScratchRunVisibleForActor(db, runId, ownerUserId);
+        await assertTokenControl(db, runId, ctx.actor);
 
         const result = await discardWorkbenchForToken(runId, {
           projectId: ctx.projectId,

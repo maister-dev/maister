@@ -12,10 +12,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next-intl", () => ({
-  useTranslations:
-    (namespace: string) =>
-    (key: string): string =>
-      `${namespace}.${key}`,
+  useLocale: () => "en",
+  useTranslations: (namespace: string) => {
+    const fn = (key: string): string => `${namespace}.${key}`;
+
+    fn.has = (key: string): boolean => !key.includes("unknownScope");
+
+    return fn;
+  },
 }));
 
 vi.mock("next/navigation", () => ({
@@ -113,6 +117,34 @@ describe("PersonalTokensPanel — editing must not expose Revoke", () => {
 });
 
 describe("PersonalTokensPanel — the scope picker is the whole vocabulary", () => {
+  it("UT-EDGE-EXTI-07 clears the final base grant without silently enabling full access", async () => {
+    const host = render([]);
+
+    await act(async () => host.querySelector("button")!.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const checkbox = (key: string) =>
+      [...dialog.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes(key))!
+        .querySelector("input")!;
+    const button = dialog.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+
+    expect(checkbox("scopeLabels.all").checked).toBe(false);
+    expect(checkbox("scopeLabels.hitlRead").checked).toBe(true);
+    expect(checkbox("scopeLabels.hitlInboxRead").checked).toBe(true);
+    await act(async () => checkbox("create.humanHitl").click());
+    for (const key of ["scopeLabels.hitlRead", "scopeLabels.hitlInboxRead"])
+      await act(async () => checkbox(key).click());
+    expect(button.disabled).toBe(true);
+    expect(checkbox("scopeLabels.all").checked).toBe(false);
+    expect(dialog.querySelector('[aria-live="polite"]')?.textContent).toContain(
+      "scopesRequired",
+    );
+    await act(async () => checkbox("scopeLabels.spacesReleaseObserve").click());
+    expect(button.disabled).toBe(false);
+  });
+
   it("offers the grants ADR-168 exists to add after issuance", () => {
     const host = render([activeToken()]);
     const edit = byLabel(host, "account.personalTokens.actions.edit");
@@ -128,7 +160,8 @@ describe("PersonalTokensPanel — the scope picker is the whole vocabulary", () 
     for (const key of [
       "scopeLabels.flowsRead",
       "scopeLabels.runnersRead",
-      "scopeLabels.gatesReport",
+      "scopeLabels.schedulesRead",
+      "scopeLabels.spacesReleaseObserve",
       "scopeLabels.memoryRead",
     ]) {
       expect(labels.some((l) => l.includes(key))).toBe(true);
@@ -183,7 +216,7 @@ describe("PersonalTokensPanel — the scope picker is the whole vocabulary", () 
       );
       expect(JSON.parse(String(options.body))).toMatchObject({
         scopes: grants.map(([, scope]) => scope),
-        humanHitl: false,
+        ...(trigger === create ? { humanHitl: false } : {}),
       });
       await act(async () => {
         dialog.dispatchEvent(
@@ -258,14 +291,14 @@ it("submits the local expiry as an ISO timestamp and announces a failed creation
     expect.objectContaining({
       method: "POST",
       body: JSON.stringify({
-        scopes: ["hitl:inbox:read"],
+        scopes: ["hitl:inbox:read", "hitl:read"],
         humanHitl: false,
         expiresAt: new Date(value).toISOString(),
       }),
     }),
   );
   expect(form.querySelector('[role="alert"]')?.textContent).toBe(
-    "account.personalTokens.errors.generic",
+    "apiErrors.requestFailed",
   );
 });
 
@@ -307,4 +340,179 @@ it("confirms revocation and restores the row opener when cancelled", async () =>
   });
   expect(confirmation()).toBeNull();
   expect(opener.disabled).toBe(true);
+});
+
+it("renders grouped searchable scope picker, exact-only badges, StatusChip, LocalTime, and unknown scope fallback", async () => {
+  const host = render([
+    {
+      ...activeToken(),
+      scopes: ["tasks:read", "unknown:scope:legacy"],
+    },
+  ]);
+
+  expect(host.textContent).toContain("unknown:scope:legacy");
+  expect(host.querySelector("time")).not.toBeNull();
+  expect(host.textContent).toContain("account.personalTokens.status.active");
+
+  const opener = [...host.querySelectorAll("button")].find(
+    (button) => button.textContent === "account.personalTokens.actions.new",
+  )!;
+
+  await act(async () => opener.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+
+  expect(dialog.querySelector('[data-scope-group="broad"]')).not.toBeNull();
+  expect(dialog.querySelector('[data-scope-group="scratch"]')).not.toBeNull();
+  expect(
+    dialog.querySelectorAll('[data-scope-badge="exact-only"]').length,
+  ).toBeGreaterThan(0);
+  expect(
+    dialog.querySelectorAll('[data-scope-badge="high-privilege"]').length,
+  ).toBeGreaterThan(0);
+
+  const search = dialog.querySelector<HTMLInputElement>(
+    '[data-testid="scope-picker-search"]',
+  )!;
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+
+  await act(async () => {
+    setter.call(search, "scratch:start");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(dialog.querySelectorAll("[data-scope-item]").length).toBe(1);
+  expect(
+    dialog.querySelector('[data-scope-item="scratch:start"]'),
+  ).not.toBeNull();
+});
+
+it("resyncs table rows when tokens prop updates, resets create draft on close, and omits untouched expiresAt on PATCH", async () => {
+  const host = document.createElement("div");
+
+  document.body.append(host);
+  const root = createRoot(host);
+
+  roots.push(root);
+  const initial = {
+    ...activeToken(),
+    name: "Old token name",
+    expiresAt: "2027-06-01T12:30:45.000Z",
+  };
+
+  await act(async () => {
+    root.render(createElement(PersonalTokensPanel, { tokens: [initial] }));
+  });
+  expect(host.textContent).toContain("Old token name");
+
+  // Prop refresh from router.refresh() must update table rows.
+  await act(async () => {
+    root.render(
+      createElement(PersonalTokensPanel, {
+        tokens: [{ ...initial, name: "Refreshed token name" }],
+      }),
+    );
+  });
+  expect(host.textContent).toContain("Refreshed token name");
+  expect(host.textContent).not.toContain("Old token name");
+
+  // Abandoned create draft resets when closed.
+  const newBtn = [...host.querySelectorAll("button")].find(
+    (b) => b.textContent === "account.personalTokens.actions.new",
+  )!;
+
+  await act(async () => newBtn.click());
+  const nameInput = document.querySelector<HTMLInputElement>(
+    '[role="dialog"] input[type="text"]',
+  )!;
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+
+  await act(async () => {
+    setter.call(nameInput, "Abandoned draft");
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    nameInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+  await act(async () => newBtn.click());
+  expect(
+    document.querySelector<HTMLInputElement>(
+      '[role="dialog"] input[type="text"]',
+    )!.value,
+  ).toBe("");
+  await act(async () => {
+    document
+      .querySelector('[role="dialog"]')!
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+  });
+
+  // Editing name without touching expiresAt omits expiresAt from PATCH body.
+  const fetcher = vi.fn<typeof fetch>(
+    async () =>
+      new Response(JSON.stringify({ ...initial, name: "Renamed" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+  );
+
+  vi.stubGlobal("fetch", fetcher);
+  const edit = byLabel(host, "account.personalTokens.actions.edit")!;
+
+  await act(async () => edit.click());
+  const editInput = document.querySelector<HTMLInputElement>(
+    '[role="dialog"] input[type="text"]',
+  )!;
+
+  await act(async () => {
+    setter.call(editInput, "Renamed");
+    editInput.dispatchEvent(new Event("input", { bubbles: true }));
+    document
+      .querySelector<HTMLFormElement>('[role="dialog"] form')!
+      .requestSubmit();
+  });
+  expect(fetcher).toHaveBeenCalledOnce();
+  const body = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)) as Record<
+    string,
+    unknown
+  >;
+
+  expect(body).toEqual({ name: "Renamed" });
+  expect("expiresAt" in body).toBe(false);
+});
+
+it("surfaces clipboard copy failure in the secret reveal dialog", async () => {
+  const fetcher = vi.fn<typeof fetch>(
+    async () =>
+      new Response(
+        JSON.stringify({ ...activeToken(), token: "mai_secret_personal" }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      ),
+  );
+
+  vi.stubGlobal("fetch", fetcher);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+  });
+  const host = render([]);
+
+  await act(async () => host.querySelector("button")!.click());
+  await act(async () => {
+    document
+      .querySelector<HTMLFormElement>('[role="dialog"] form')!
+      .requestSubmit();
+  });
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const copyBtn = [...dialog.querySelectorAll("button")].find(
+    (b) => b.textContent === "account.personalTokens.actions.copy",
+  )!;
+
+  await act(async () => copyBtn.click());
+  expect(dialog.textContent).toContain("account.personalTokens.errors.copy");
 });

@@ -487,18 +487,39 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
         z.object({ ok: z.literal(true) }),
       );
     }
+    const agentsUrl = `/api/projects/${project.projectSlug}/agents`;
+    const reviewSchema = z.looseObject({ impactDigest: z.string().min(1) });
+
     for (const agentId of roles) {
-      await readResponse(
-        await request.post(`/api/projects/${project.projectSlug}/agents`, {
-          data: { agentId, enabled: true, runnerOverrideId: runner.id },
+      const catalog = await readResponse(
+        await request.get(agentsUrl),
+        z.object({
+          available: z.array(idSchema.extend({ review: reviewSchema })),
         }),
-        z.object({ ok: z.literal(true) }),
       );
+      const agent = catalog.available.find(({ id }) => id === agentId);
+
+      if (!agent) throw new Error(`Missing available binding for ${agentId}`);
+      const attached = await readResponse(
+        await request.post(agentsUrl, {
+          data: {
+            agentId,
+            enabled: true,
+            runnerOverrideId: runner.id,
+            review: agent.review,
+          },
+        }),
+        z.object({ ok: z.literal(true), review: reviewSchema }),
+      );
+
       await readResponse(
-        await request.patch(
-          `/api/projects/${project.projectSlug}/agents/${encodeURIComponent(agentId)}`,
-          { data: { canReadBrain: true, memoryEnabled: false } },
-        ),
+        await request.patch(`${agentsUrl}/${encodeURIComponent(agentId)}`, {
+          data: {
+            review: attached.review,
+            canReadBrain: true,
+            memoryEnabled: false,
+          },
+        }),
         z.object({ ok: z.literal(true) }),
       );
       const granted = await readResponse(

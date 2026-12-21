@@ -4,9 +4,17 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { requireActiveSession } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { revokeOwnerToken } from "@/lib/tokens/revoke";
+import {
+  assertBrowserOriginIfPresent,
+  issuanceFormat,
+} from "@/lib/tokens/public-issuance";
 import { TOKEN_SCOPE_VALUES, type TokenScope } from "@/lib/tokens/scopes";
 import { updateOwnerToken, type TokenUpdatePatch } from "@/lib/tokens/update";
 
@@ -62,6 +70,7 @@ const patchBodySchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     scopes: z.array(z.enum(TOKEN_SCOPE_VALUES)).min(1).optional(),
+    broadConsent: z.boolean().optional(),
     humanHitl: z.boolean().optional(),
     expiresAt: z.string().datetime().nullable().optional(),
   })
@@ -86,6 +95,7 @@ function patchFromBody(
 
   if (body.name !== undefined) patch.name = body.name;
   if (body.scopes !== undefined) patch.scopes = body.scopes;
+  if (body.broadConsent !== undefined) patch.broadConsent = body.broadConsent;
   if (body.humanHitl !== undefined) patch.humanHitl = body.humanHitl;
   // JSON has no `undefined`, so a present key is the only way to reach here.
   if (body.expiresAt !== undefined) {
@@ -106,8 +116,23 @@ export async function PATCH(
     let body: z.infer<typeof patchBodySchema>;
 
     try {
-      body = patchBodySchema.parse(await req.json());
+      body = patchBodySchema.parse(
+        await readBoundedJson(req, 64 * 1024, undefined, {
+          requireContentType: false,
+        }),
+      );
     } catch (err) {
+      if (isJsonBodyTooLargeError(err)) {
+        return NextResponse.json(
+          {
+            code: "CONFIG",
+            message: err instanceof Error ? err.message : "body too large",
+            details: { reason: "json_body_too_large" },
+          },
+          { status: 413 },
+        );
+      }
+
       throw new MaisterError(
         "CONFIG",
         `invalid PATCH body: ${(err as Error).message}`,
@@ -116,7 +141,7 @@ export async function PATCH(
 
     const result = await updateOwnerToken(
       { tokenId, ownerUserId: user.id },
-      patchFromBody(body),
+      { ...patchFromBody(body), issuance: issuanceFormat(req) },
       { userId: user.id, label: `user:${user.id}` },
     );
 
@@ -150,13 +175,14 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { tokenId } = await params;
 
   try {
     const user = await requireActiveSession();
+    assertBrowserOriginIfPresent(req);
     const { outcome } = await revokeOwnerToken(
       { tokenId, ownerUserId: user.id },
       { userId: user.id, label: `user:${user.id}` },

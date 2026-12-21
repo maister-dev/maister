@@ -55,6 +55,9 @@ jobs:
       - name: Validate docs, Company Brain traceability and API contracts
         run: |
           pnpm validate:docs:all
+          pnpm site-docs:validate
+          pnpm --filter @maister/site-docs links
+          node --test scripts/validate-external-collection.test.mjs
           pnpm validate:contracts
           pnpm test:supervisor-onboarding
 
@@ -67,7 +70,9 @@ jobs:
         run: pnpm --filter maister-web typecheck
 
       - name: Unit tests (web)
-        run: pnpm --filter maister-web test:unit
+        run: |
+          pnpm --filter maister-web test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-unit.json"
+          node scripts/validate-external-collection.mjs unit "$RUNNER_TEMP/external-unit.json"
 
       - name: Lint (supervisor)
         run: pnpm --filter @maister/supervisor lint
@@ -88,12 +93,142 @@ jobs:
           pnpm --filter @maister/mcp verify:stdio-contract
 
       - name: Unit, API and stdio tests (internal MCP)
-        run: pnpm --filter @maister/mcp test
+        run: |
+          pnpm --filter @maister/mcp test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-mcp.json"
+          node scripts/validate-external-collection.mjs mcp "$RUNNER_TEMP/external-mcp.json"
+          pnpm --filter @maister/mcp test:integration --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-wire.json"
+          node scripts/validate-external-collection.mjs wire "$RUNNER_TEMP/external-wire.json"
 
       - name: Typecheck and integration tests (Stand Connector)
         run: |
           pnpm --filter @maister/stand-connector typecheck
           pnpm --filter @maister/stand-connector test:integration
+
+  external-api-integration:
+    name: External API, MCP packaged & migration integration (web testcontainers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+
+      - name: Install dependencies (monorepo root)
+        run: pnpm install --frozen-lockfile
+
+      - name: Run external API, packaged MCP and migration integration suites
+        env:
+          MAISTER_BUILD_PROFILE: cold-no-maps
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+        run: |
+          MAISTER_TEST_WORKTREE_INVOCATION_ID="$(node -p 'require("node:crypto").randomUUID()')"
+          MAISTER_TEST_PROCESS_LEDGER="$(mktemp -d "$RUNNER_TEMP/external-processes.XXXXXXXX")"
+          export MAISTER_TEST_WORKTREE_INVOCATION_ID MAISTER_TEST_PROCESS_LEDGER
+          pnpm --filter maister-web exec node --import tsx --import ./scripts/_register-shim.mjs --input-type=module \
+            --eval 'import { buildProductionWeb } from "./test-support/real-web.ts"; await buildProductionWeb(process.argv[1]);' \
+            "$RUNNER_TEMP/external-next-build.log"
+          pnpm --filter maister-web test:integration \
+            app/api/__tests__/task-launch-external.integration.test.ts \
+            app/api/account/tokens/__tests__/route.integration.test.ts \
+            app/api/agents/\[agentId\]/event/__tests__/route.integration.test.ts \
+            app/api/projects/\[slug\]/tokens/__tests__/route.integration.test.ts \
+            app/api/v1/ext/__tests__/agents.integration.test.ts \
+            app/api/v1/ext/__tests__/initiatives.integration.test.ts \
+            app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts \
+            app/api/v1/ext/__tests__/operations.integration.test.ts \
+            app/api/v1/ext/__tests__/public-credentials.integration.test.ts \
+            app/api/v1/ext/__tests__/schedules.integration.test.ts \
+            app/api/v1/ext/__tests__/scratch.integration.test.ts \
+            app/api/v1/ext/__tests__/signals.integration.test.ts \
+            app/api/v1/ext/__tests__/spaces.integration.test.ts \
+            app/api/v1/ext/projects/\[slug\]/tasks/\[taskId\]/comments/__tests__/route.integration.test.ts \
+            app/api/v1/ext/projects/\[slug\]/tasks/\[taskId\]/relations/__tests__/route.integration.test.ts \
+            app/api/v1/ext/projects/\[slug\]/tasks/__tests__/route.integration.test.ts \
+            app/api/v1/ext/runs/\[runId\]/gates/\[gateId\]/report/__tests__/route.integration.test.ts \
+            app/api/v1/ext/runs/\[runId\]/hitl/__tests__/route.integration.test.ts \
+            app/api/v1/ext/runs/\[runId\]/operator-message/__tests__/route.integration.test.ts \
+            app/api/v1/ext/runs/\[runId\]/waits/\[waitId\]/signal/__tests__/route.integration.test.ts \
+            app/api/v1/ext/runs/__tests__/recover-discard.integration.test.ts \
+            lib/agents/__tests__/agent-flow-launch.integration.test.ts \
+            lib/agents/__tests__/retry-batch.integration.test.ts \
+            lib/agents/__tests__/triggers.integration.test.ts \
+            lib/db/__tests__/migration-agent-event-claims.integration.test.ts \
+            lib/db/__tests__/migration-hitl-answer-receipts.integration.test.ts \
+            lib/db/__tests__/migration-personal-destinations.integration.test.ts \
+            lib/librarian/__tests__/message-attachments.integration.test.ts \
+            lib/notifications/__tests__/subscriptions.integration.test.ts \
+            lib/run-schedules/__tests__/dispatch.integration.test.ts \
+            lib/scheduler/handlers/__tests__/flow-run-admission.integration.test.ts \
+            lib/scratch-runs/__tests__/scratch-steering.integration.test.ts \
+            lib/services/__tests__/agent-question.integration.test.ts \
+            lib/services/__tests__/flow-node-question.integration.test.ts \
+            lib/services/__tests__/hitl.integration.test.ts \
+            lib/social/__tests__/social-domain.integration.test.ts \
+            lib/spaces/__tests__/release-steps.integration.test.ts \
+            lib/tasks/__tests__/clarification-requests.integration.test.ts \
+            lib/webhooks/__tests__/user-scoped-events.integration.test.ts \
+            --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-integration.json"
+          node scripts/validate-external-collection.mjs integration "$RUNNER_TEMP/external-integration.json"
+
+      - name: Preserve failed external integration build and test reports
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: external-integration-diagnostics
+          path: |
+            ${{ runner.temp }}/external-next-build.log
+            ${{ runner.temp }}/external-integration.json
+
+  external-browser-acceptance:
+    name: External API and schedules browser acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+
+      - name: Install dependencies (monorepo root)
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium for external browser acceptance
+        run: pnpm --filter maister-web exec playwright install --with-deps chromium
+
+      - name: Verify external browser acceptance workflows and collection
+        env:
+          MAISTER_BUILD_PROFILE: cold-no-maps
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/external-browser.json
+        run: |
+          pnpm --filter maister-web test:e2e --project=authed \
+            e2e/m16-external-operations.spec.ts \
+            e2e/r1-structured-ask.spec.ts \
+            e2e/run-schedules.spec.ts \
+            e2e/scratch-detail.spec.ts \
+            --reporter=list,json
+          node scripts/validate-external-collection.mjs browser "$PLAYWRIGHT_JSON_OUTPUT_FILE"
 
   integration:
     name: integration remainder (web testcontainers)
@@ -124,6 +259,41 @@ jobs:
       - name: Integration tests outside the mandatory A/B and isolation jobs
         run: pnpm --filter maister-web test:integration:remainder
 
+  browser-acceptance:
+    name: Full web browser acceptance
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.labels.*.name, 'integration')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+
+      - name: Install dependencies (monorepo root)
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium for web acceptance
+        run: pnpm --filter maister-web exec playwright install --with-deps chromium
+
+      - name: Verify browser workflows and collected external cases
+        env:
+          MAISTER_BUILD_PROFILE: cold
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/external-browser.json
+        run: |
+          pnpm --filter maister-web test:e2e --reporter=list,json
+          node scripts/validate-external-collection.mjs browser "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+
   librarian-acceptance:
     name: Librarian browser acceptance
     runs-on: ubuntu-latest
@@ -142,7 +312,7 @@ jobs:
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web test:e2e:librarian
         env:
-          MAISTER_BUILD_PROFILE: cold
+          MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           # Runtime client initialization includes Docker, Compose discovery and DNS.
           # Keep container/exec output namespaces disabled; diagnose the unchanged probe deadline.
@@ -157,7 +327,7 @@ jobs:
       matrix:
         suite: [ProjectUI, ReviewUI]
     env:
-      MAISTER_BUILD_PROFILE: cold
+      MAISTER_BUILD_PROFILE: cold-no-maps
       TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
     steps:
       - uses: actions/checkout@v7.0.1
@@ -194,7 +364,7 @@ jobs:
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web test:e2e --project=authed e2e/company-brain.spec.ts e2e/specialist-assignments.spec.ts
         env:
-          MAISTER_BUILD_PROFILE: cold
+          MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
 
   studio-catalog-acceptance:
@@ -202,7 +372,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      MAISTER_BUILD_PROFILE: cold
+      # Reduce memory pressure from the two cold production builds.
+      MAISTER_BUILD_PROFILE: cold-no-maps
       TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
     steps:
       - uses: actions/checkout@v7.0.1
@@ -231,7 +402,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      MAISTER_BUILD_PROFILE: cold
+      MAISTER_BUILD_PROFILE: cold-no-maps
       TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
     steps:
       - uses: actions/checkout@v7.0.1
@@ -350,7 +521,7 @@ jobs:
     env:
       MAISTER_TEST_MAX_WORKERS: "1"
       MAISTER_BUILD_MAX_WORKERS: "1"
-      MAISTER_BUILD_PROFILE: cold
+      MAISTER_BUILD_PROFILE: cold-no-maps
       NODE_OPTIONS: --max-old-space-size=4096
       TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
     steps:
@@ -431,9 +602,9 @@ jobs:
           trap 'status=$?; printf "preflight_exit_code=%s\npreflight_end_seconds=%s\n" "$status" "$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"' EXIT
           node scripts/run-isolation-ci-stage.mjs preflight ${{ matrix.part }} 2>&1 | tee "$MAISTER_TEST_EVIDENCE_DIR/preflight.log"
           echo "preflight_complete_seconds=$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"
-      - name: Enable PostgreSQL crash capture in the part 4 guest
+      - name: Enable PostgreSQL crash capture for production worker and fault suites
         id: postgres_crash_capture
-        if: matrix.part == 4
+        if: matrix.part == 2 || matrix.part == 3 || matrix.part == 4 || matrix.part == 5
         shell: bash
         run: |
           core_dir="$RUNNER_TEMP/maister-postgres-cores"
@@ -612,7 +783,8 @@ jobs:
   execution-image:
     name: Production image transport and shutdown
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A cold image build and both browser smoke suites can fill 30 minutes on a hosted runner.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0
@@ -626,7 +798,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: >-
           docker build --target production --build-arg MAISTER_BUILD_MAX_WORKERS="$MAISTER_BUILD_MAX_WORKERS"
-          --build-arg MAISTER_BUILD_PROFILE=cold --build-arg TURBO_TASKS_AVAILABLE_PARALLELISM=2
+          --build-arg MAISTER_BUILD_PROFILE=cold-no-maps --build-arg TURBO_TASKS_AVAILABLE_PARALLELISM=2
           --tag maister-ab:ci .
       - name: Verify the packaged internal MCP tool schemas
         run: docker run --rm --workdir /app/mcp --entrypoint node maister-ab:ci --import tsx scripts/verify-stdio-contract.ts
@@ -698,7 +870,8 @@ jobs:
       - run: pnpm --filter maister-web build
         env:
           # The runtime smoke consumes the build once, so there is no cache to reuse.
-          MAISTER_BUILD_PROFILE: cold
+          MAISTER_BUILD_PROFILE: cold-no-maps
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
       - name: Verify cross-replica routing, multi-window 25 MiB transfers, rolling recovery and HTTPS fallback
         working-directory: web
         env:
@@ -779,7 +952,7 @@ jobs:
     runs-on: ubuntu-latest
     # Keep both control series serial on the signed build and leave headroom for
     # the installed Scratch input and remote-project production-proxy probes.
-    timeout-minutes: 95
+    timeout-minutes: 120
     env:
       # PR #66 implements invitation onboarding and precedes browser enrollment.
       MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION: 463493c303dbd252338c1a7f5f17c514cd3d55ce
@@ -968,7 +1141,8 @@ jobs:
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - run: pnpm --filter maister-web build
         env:
-          MAISTER_BUILD_PROFILE: cold
+          MAISTER_BUILD_PROFILE: cold-no-maps
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           MAISTER_STAGE_D_BUILD: "1"
       - name: Verify installed release evidence and remote project refusal cases
         run: pnpm test:stage-d-evidence
@@ -980,7 +1154,7 @@ jobs:
           set -euo pipefail
           mkdir -p stage-d-production-proxy
           pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir /opt/maister-supervisor/current --scratch-inputs \
-            | tee stage-d-production-proxy/scratch-inputs.log
+            2>&1 | tee stage-d-production-proxy/scratch-inputs.log
           node --input-type=module -e '
             import assert from "node:assert/strict";
             import { readFileSync, writeFileSync } from "node:fs";

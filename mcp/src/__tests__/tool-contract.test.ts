@@ -5,8 +5,19 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-import { TOOL_SPECS, toolSpecForToolset } from "@/tools";
+import { INSTALLATION_SCOPE_TOOLS } from "../../../runtime/installation-agent-tools";
+import { TOOLSETS } from "@/toolsets";
+import { TOOL_SPECS, toolNamesForToolset, toolSpecForToolset } from "@/tools";
+import {
+  EXACT_ONLY_TOKEN_SCOPES,
+  TOKEN_SCOPE_VALUES,
+  PUBLIC_TOKEN_GRANTS,
+  isTokenScope,
+} from "../../../web/types/token-scopes";
 import { isTaskLaunchTool, isVersionedTaskLaunchTool, TASK_LAUNCH_V2_MEDIA_TYPE } from "@/task-launch-tools";
+import {
+  catalogErrors, CONDITIONAL_OPERATIONS, DESIGNED_BINDINGS, EXCLUSIONS, TOOL_OP, validateOperationManifest,
+} from "@/operation-manifest";
 import { parseKnowledgeToolArguments } from "@/knowledge-tools";
 
 // Contract guard: the MCP facade `TOOL_SPECS` are a HAND-MAINTAINED mirror of
@@ -138,6 +149,10 @@ type OpenApiDoc = {
       {
         parameters?: OpParameter[];
         security?: Record<string, string[]>[];
+        "x-required-scope"?: string;
+        "x-maister-tool"?: string;
+        "x-tool-variant"?: string;
+        "x-credential-classes"?: string[];
         requestBody?: {
           content?: Record<string, { schema?: JsonSchema }>;
         };
@@ -175,417 +190,7 @@ function deref<T extends { $ref?: string }>(node: T): T {
   return node;
 }
 
-// Each MCP tool maps to exactly one ext operation. The (method, path) pair is
-// the same routing `resolveRouting` encodes; restating it here as the contract
-// anchor means a divergence in either place is caught.
-const TOOL_OP: Record<string, { method: string; path: string }> = {
-  product_artifact_publish: {
-    method: "post",
-    path: "/api/v1/ext/runs/{runId}/product-artifacts",
-  },
-  run_attachment_publish: {
-    method: "post",
-    path: "/api/v1/ext/runs/{runId}/attachments",
-  },
-  run_attachment_sources: {
-    method: "get",
-    path: "/api/v1/ext/runs/{runId}/attachments/sources",
-  },
-  run_attachment_status: {
-    method: "get",
-    path: "/api/v1/ext/runs/{runId}/attachments/intents/{intentKey}",
-  },
-  assignment_question_ask: {
-    method: "post",
-    path: "/api/v1/ext/specialist-assignments/{assignmentId}/questions",
-  },
-  assignment_question_respond: {
-    method: "post",
-    path: "/api/v1/ext/specialist-assignments/{assignmentId}/questions/{questionId}/respond",
-  },
-  assignment_get: {
-    method: "get",
-    path: "/api/v1/ext/specialist-assignments/{assignmentId}",
-  },
-  assignment_context_update: {
-    method: "patch",
-    path: "/api/v1/ext/specialist-assignments/{assignmentId}/context",
-  },
-  assignment_context_get: {
-    method: "get",
-    path: "/api/v1/ext/specialist-assignments/{assignmentId}/context",
-  },
-  stand_operation_get: {
-    method: "get",
-    path: "/api/v1/ext/stand-operations/{operationId}",
-  },
-  stand_operation_observe: {
-    method: "post",
-    path: "/api/v1/ext/stand-operations/{operationId}/observe",
-  },
-  stand_operation_dispatch: {
-    method: "post",
-    path: "/api/v1/ext/stand-operations/{operationId}/dispatch",
-  },
-  stand_operation_verify: {
-    method: "post",
-    path: "/api/v1/ext/stand-operations/{operationId}/verification",
-  },
-  stand_operation_logs: {
-    method: "post",
-    path: "/api/v1/ext/stand-operations/{operationId}/logs",
-  },
-  stand_operation_create: {
-    method: "post",
-    path: "/api/v1/ext/specialist-assignments/{assignmentId}/operations",
-  },
-  knowledge_witness_get: {
-    method: "get",
-    path: "/api/v1/ext/knowledge/witnesses/{witnessId}",
-  },
-  knowledge_propose: {
-    method: "post",
-    path: "/api/v1/ext/knowledge/proposals",
-  },
-  knowledge_proposal_get: {
-    method: "get",
-    path: "/api/v1/ext/knowledge/proposals/{proposalId}",
-  },
-  knowledge_proposals_list: {
-    method: "get",
-    path: "/api/v1/ext/knowledge/proposals",
-  },
-  knowledge_decide: {
-    method: "post",
-    path: "/api/v1/ext/knowledge/proposals/{proposalId}/decision",
-  },
-  knowledge_confirm: {
-    method: "post",
-    path: "/api/v1/ext/knowledge/{recordId}/confirmations",
-  },
-  knowledge_search: { method: "get", path: "/api/v1/ext/knowledge" },
-  knowledge_folders: { method: "get", path: "/api/v1/ext/knowledge/folders" },
-  knowledge_connections: { method: "get", path: "/api/v1/ext/knowledge/{recordId}/connections" },
-  knowledge_result_get: { method: "get", path: "/api/v1/ext/knowledge/results/{runId}/{revision}" },
-  personal_memory_search: { method: "get", path: "/api/v1/ext/librarian/memory" },
-  personal_memory_get: { method: "get", path: "/api/v1/ext/librarian/memory/{itemId}" },
-  knowledge_revisions_list: {
-    method: "get",
-    path: "/api/v1/ext/knowledge/{recordId}/revisions",
-  },
-  proposal_reviews_list: { method: "get", path: "/api/v1/ext/inbox/reviews" },
-  proposal_review_get: {
-    method: "get",
-    path: "/api/v1/ext/inbox/reviews/{kind}/{proposalId}",
-  },
-  proposal_review_decide: {
-    method: "post",
-    path: "/api/v1/ext/inbox/reviews/{kind}/{proposalId}/decision",
-  },
-  personal_vault_list: { method: "get", path: "/api/v1/ext/knowledge/vaults" },
-  personal_vault_view: {
-    method: "get",
-    path: "/api/v1/ext/knowledge/vaults/{locationId}/view",
-  },
-  personal_vault_revisions: {
-    method: "get",
-    path: "/api/v1/ext/knowledge/vaults/{locationId}/notes/{noteId}/revisions",
-  },
-  personal_vault_revision_get: {
-    method: "get",
-    path: "/api/v1/ext/knowledge/vaults/{locationId}/notes/{noteId}/revisions/{revisionId}",
-  },
-  knowledge_get: { method: "get", path: "/api/v1/ext/knowledge/{recordId}" },
-  knowledge_evidence: {
-    method: "get",
-    path: "/api/v1/ext/knowledge/{recordId}/evidence",
-  },
-  knowledge_conflicts: {
-    method: "get",
-    path: "/api/v1/ext/knowledge/{recordId}/conflicts",
-  },
-  knowledge_capture_source: {
-    method: "post",
-    path: "/api/v1/ext/knowledge/sources",
-  },
-  task_create: { method: "post", path: "/api/v1/ext/projects/{slug}/tasks" },
-  task_find_by_source: {
-    method: "get",
-    path: "/api/v1/ext/projects/{slug}/tasks/by-source",
-  },
-  task_source_bind: {
-    method: "put",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/source",
-  },
-  task_list: { method: "get", path: "/api/v1/ext/projects/{slug}/tasks" },
-  task_get: {
-    method: "get",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}",
-  },
-  task_update: {
-    method: "patch",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}",
-  },
-  task_complete: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/complete",
-  },
-  flow_list: { method: "get", path: "/api/v1/ext/projects/{slug}/flows" },
-  runner_list: { method: "get", path: "/api/v1/ext/projects/{slug}/runners" },
-  space_repository_file: {
-    method: "get",
-    path: "/api/v1/ext/spaces/repository/file",
-  },
-  space_repository_tree: {
-    method: "get",
-    path: "/api/v1/ext/spaces/repository/tree",
-  },
-  evaluation_context_get: {
-    method: "get",
-    path: "/api/v1/ext/evaluations/context",
-  },
-  evaluation_evidence_list: {
-    method: "get",
-    path: "/api/v1/ext/evaluations/evidence",
-  },
-  evaluation_evidence_read: {
-    method: "get",
-    path: "/api/v1/ext/evaluations/evidence/{itemId}",
-  },
-  evaluation_objective_results: {
-    method: "get",
-    path: "/api/v1/ext/evaluations/objective-results",
-  },
-  evaluation_result_submit: {
-    method: "post",
-    path: "/api/v1/ext/evaluations/result",
-  },
-  run_launch: { method: "post", path: "/api/v1/ext/runs" },
-  task_launch: { method: "post", path: "/api/v1/ext/task-launch-intents" },
-  task_launch_options: {
-    method: "get",
-    path: "/api/v1/ext/task-launch-intents/options",
-  },
-  task_launch_status: {
-    method: "get",
-    path: "/api/v1/ext/task-launch-intents/{intentId}",
-  },
-  task_launch_cancel: {
-    method: "post",
-    path: "/api/v1/ext/task-launch-intents/{intentId}/cancel",
-  },
-  task_launch_replace: {
-    method: "post",
-    path: "/api/v1/ext/task-launch-intents/{intentId}/replace",
-  },
-  task_launch_v2: { method: "post", path: "/api/v1/ext/task-launch-intents" },
-  task_launch_options_v2: { method: "get", path: "/api/v1/ext/task-launch-intents/options" },
-  task_launch_status_v2: { method: "get", path: "/api/v1/ext/task-launch-intents/{intentId}" },
-  task_launch_cancel_v2: { method: "post", path: "/api/v1/ext/task-launch-intents/{intentId}/cancel" },
-  task_launch_replace_v2: { method: "post", path: "/api/v1/ext/task-launch-intents/{intentId}/replace" },
-  run_get: { method: "get", path: "/api/v1/ext/runs/{runId}" },
-  activity_pulse: { method: "get", path: "/api/v1/ext/activity" },
-  run_diff: { method: "get", path: "/api/v1/ext/runs/{runId}/diff" },
-  run_changes: { method: "get", path: "/api/v1/ext/runs/{runId}/changes" },
-  run_changed_file: { method: "get", path: "/api/v1/ext/runs/{runId}/changes" },
-  run_artifacts: { method: "get", path: "/api/v1/ext/runs/{runId}/artifacts" },
-  run_artifact_text: {
-    method: "get",
-    path: "/api/v1/ext/runs/{runId}/artifacts/{artifactId}",
-  },
-  run_media_get: { method: "get", path: "/api/v1/ext/runs/{runId}/attachments/{attachmentId}" },
-  run_media_list: { method: "get", path: "/api/v1/ext/runs/{runId}/attachments" },
-  run_activity: {
-    method: "get",
-    path: "/api/v1/ext/runs/{runId}/activity",
-  },
-  run_delegate: { method: "post", path: "/api/v1/ext/runs/delegate" },
-  run_plan: { method: "post", path: "/api/v1/ext/runs/plan" },
-  run_collect: { method: "post", path: "/api/v1/ext/runs/collect" },
-  run_cancel: { method: "post", path: "/api/v1/ext/runs/cancel" },
-  run_message: { method: "post", path: "/api/v1/ext/runs/message" },
-  run_promote: { method: "post", path: "/api/v1/ext/runs/promote" },
-  run_rework: { method: "post", path: "/api/v1/ext/runs/rework" },
-  specialist_assignment_work_decide: {
-    method: "post",
-    path: "/api/v1/ext/specialist-assignments/{assignmentId}/work/{workId}/decisions",
-  },
-  run_sync: { method: "post", path: "/api/v1/ext/runs/sync" },
-  run_reopen: { method: "post", path: "/api/v1/ext/runs/reopen" },
-  run_recover: { method: "post", path: "/api/v1/ext/runs/{runId}/recover" },
-  run_discard: { method: "post", path: "/api/v1/ext/runs/{runId}/discard" },
-  readiness_get: {
-    method: "get",
-    path: "/api/v1/ext/runs/{runId}/readiness",
-  },
-  gate_report: {
-    method: "post",
-    path: "/api/v1/ext/runs/{runId}/gates/{gateId}/report",
-  },
-  memory_recall: {
-    method: "get",
-    path: "/api/v1/ext/projects/{slug}/memory",
-  },
-  memory_clusters: {
-    method: "get",
-    path: "/api/v1/ext/projects/{slug}/memory/clusters",
-  },
-  memory_propose: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/memory/proposals",
-  },
-  memory_retain: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/memory",
-  },
-  memory: {
-    method: "post",
-    path: "/api/v1/ext/agent/memory/commands",
-  },
-  memory_search: { method: "get", path: "/api/v1/ext/agent/memory/search" },
-  memory_backlinks: {
-    method: "get",
-    path: "/api/v1/ext/agent/memory/backlinks",
-  },
-  memory_tags: { method: "get", path: "/api/v1/ext/agent/memory/tags" },
-  observatory_summary: {
-    method: "get",
-    path: "/api/v1/ext/observatory/summary",
-  },
-  memory_promote: { method: "post", path: "/api/v1/ext/agent/memory/promote" },
-  // ADR-152: the ONE facade tool with no `slug` — the project comes from the
-  // run-bound token (D15/D24).
-  agent_memory_write: {
-    method: "post",
-    path: "/api/v1/ext/agent/memory",
-  },
-  hitl_list: { method: "get", path: "/api/v1/ext/runs/{runId}/hitl" },
-  hitl_lookup_options: {
-    method: "get",
-    path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/lookup/{questionId}",
-  },
-  hitl_media_upload_reserve: {
-    method: "post",
-    path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/fields/{fieldId}/uploads",
-  },
-  hitl_media_upload_status: {
-    method: "get",
-    path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/fields/{fieldId}/uploads",
-  },
-  hitl_inbox: { method: "get", path: "/api/v1/ext/hitl" },
-  hitl_review_preview: {
-    method: "post",
-    path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/review-feedback-preview",
-  },
-  hitl_respond: {
-    method: "post",
-    path: "/api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/respond",
-  },
-  ask_human: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/human-asks",
-  },
-  comment_list: {
-    method: "get",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/comments",
-  },
-  comment_create: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/comments",
-  },
-  triage_set: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/triage",
-  },
-  relation_list: {
-    method: "get",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/relations",
-  },
-  relation_add: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/relations",
-  },
-  relation_remove: {
-    method: "delete",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/relations",
-  },
-  // ADR-186: the librarian's visibility-scoped discovery reads.
-  project_list: { method: "get", path: "/api/v1/ext/projects" },
-  project_get: {
-    method: "get",
-    path: "/api/v1/ext/projects/{slug}/directory",
-  },
-  task_search: { method: "get", path: "/api/v1/ext/tasks/search" },
-  work_list: { method: "get", path: "/api/v1/ext/work" },
-  decisions_list: { method: "get", path: "/api/v1/ext/decisions" },
-  activity_feed: { method: "get", path: "/api/v1/ext/activity/feed" },
-  project_members_list: {
-    method: "get",
-    path: "/api/v1/ext/projects/{slug}/members",
-  },
-  run_stop: { method: "post", path: "/api/v1/ext/runs/{runId}/stop" },
-  run_operator_message: {
-    method: "post",
-    path: "/api/v1/ext/runs/{runId}/operator-message",
-  },
-  task_statement_accept: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/statement",
-  },
-  task_send_to_triage: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/send-to-triage",
-  },
-  task_publish_excerpt: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/publish-excerpt",
-  },
-  clarification_request: {
-    method: "post",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/clarifications",
-  },
-  clarification_cancel: {
-    method: "delete",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/clarifications/{clarificationId}",
-  },
-  clarification_list: {
-    method: "get",
-    path: "/api/v1/ext/projects/{slug}/tasks/{taskId}/clarifications",
-  },
-  agent_vault_list: { method: "get", path: "/api/v1/ext/librarian/vaults" },
-  agent_vault_view: {
-    method: "get",
-    path: "/api/v1/ext/librarian/vaults/{vaultId}/view",
-  },
-  agent_vault_search: {
-    method: "get",
-    path: "/api/v1/ext/librarian/vaults/{vaultId}/search",
-  },
-  agent_vault_backlinks: {
-    method: "get",
-    path: "/api/v1/ext/librarian/vaults/{vaultId}/backlinks",
-  },
-  agent_vault_tags: {
-    method: "get",
-    path: "/api/v1/ext/librarian/vaults/{vaultId}/tags",
-  },
-  agent_vault_propose_edit: {
-    method: "post",
-    path: "/api/v1/ext/librarian/cards",
-  },
-  librarian_card_propose: {
-    method: "post",
-    path: "/api/v1/ext/librarian/cards",
-  },
-  librarian_memory_remember: {
-    method: "post",
-    path: "/api/v1/ext/librarian/memory",
-  },
-  librarian_history_search: {
-    method: "get",
-    path: "/api/v1/ext/librarian/history/search",
-  },
-};
+
 
 // A spec field or parameter marked `x-maister-designed: true` is part of an
 // accepted contract whose implementation phase has not landed yet (docs R6
@@ -623,6 +228,7 @@ function headerParamNames(op: { parameters?: OpParameter[] }): string[] {
 
     if (p.in === "header" && p.name === "Idempotency-Key" && !isDesigned(p))
       out.push("operationKey");
+    if (p.in === "header" && p.name === "If-Match" && !isDesigned(p)) out.push("ifMatch");
   }
 
   return out;
@@ -775,7 +381,163 @@ function expectTargetUnionMirrors(
   );
 }
 
+type Binding = { operation: string; tool: string; profile: string; scope: string };
+
+function bindingErrors(bindings: readonly Binding[], declared: readonly string[]): string[] {
+  return bindings.flatMap(({ operation, tool, profile, scope }) => {
+    const errors: string[] = [];
+    if (!declared.includes(operation)) errors.push(`${tool}: unknown operation`);
+    if (!isTokenScope(scope)) errors.push(`${tool}: non-public scope`);
+    if (!["personal-assistant", "project-integration"].includes(profile))
+      errors.push(`${tool}: unknown profile`);
+    if (Object.hasOwn(TOOL_SPECS, tool)) errors.push(`${tool}: prematurely enabled`);
+    return errors;
+  });
+}
+
 describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
+  const web = parse(readFileSync(resolve(here, "../../../docs/api/web.openapi.yaml"), "utf8")) as OpenApiDoc;
+  const event = "/api/agents/{agentId}/event";
+
+  it("publishes a grant on every external operation and an explicit event bearer", () => {
+    expect(web.paths[event].post.security).toEqual([{ projectToken: [] }]);
+    for (const [path, operations] of Object.entries(openapi.paths)) {
+      for (const [method, operation] of Object.entries(operations)) {
+        if (!/^(get|post|put|delete|patch|head)$/.test(method)) continue;
+        expect(operation["x-required-scope"], `${method} ${path}`).toBeTruthy();
+      }
+    }
+    for (const { operation, scope } of DESIGNED_BINDINGS) {
+      const [method, path] = operation.split(" ");
+      const spec = path === event ? web : openapi;
+      expect(spec.paths[path][method]["x-required-scope"], operation).toEqual(scope);
+    }
+  });
+
+  it("matches the token registry and keeps Human consent out of account scope input", () => {
+    const schemas = web.components!.schemas!;
+    expect(schemas.TokenScope.enum).toEqual(TOKEN_SCOPE_VALUES);
+    expect(schemas.AccountTokenScope.enum).toEqual(
+      ["*", ...schemas.AssistantPGrant.enum!],
+    );
+    for (const actor of ["P", "U", "S"] as const) {
+      const active = schemas[`Assistant${actor}Grant`].enum!;
+      expect([...active].sort()).toEqual([...PUBLIC_TOKEN_GRANTS[actor]].sort());
+      expect(active).not.toContain("hitl:respond:human");
+      expect(active).not.toContain("*");
+      expect(active).not.toContain("hitl:scratch:request");
+      for (const grant of schemas[`Assistant${actor}PlannedGrant`].enum!)
+        expect(active).not.toContain(grant);
+    }
+    for (const body of ["CreateAccountTokenBody", "PatchAccountTokenBody"])
+      expect(schemas[body].properties!.scopes.items?.$ref).toBe("#/components/schemas/AccountTokenScope");
+  });
+
+  it("UT-EXTM-04 rejects drift in routes, public profiles and tool registration", () => {
+    validateOperationManifest(openapi.paths, web.paths);
+    const missingLookup = CONDITIONAL_OPERATIONS.filter(([name]) => name !== "operation_get");
+    expect(() => validateOperationManifest(openapi.paths, web.paths, missingLookup))
+      .toThrow("Missing MCP disposition for post /api/v1/ext/operations/lookup");
+    const tools = Object.keys(TOOL_SPECS);
+    const profiles = {
+      "personal-assistant": toolNamesForToolset("personal-assistant"),
+      "project-integration": toolNamesForToolset("project-integration"),
+    };
+    const runtime = Object.fromEntries(Object.keys(TOOLSETS).map((name) => [
+      name, toolNamesForToolset(name, Object.keys(INSTALLATION_SCOPE_TOOLS), undefined, "1"),
+    ]));
+    expect(catalogErrors(tools, { ...runtime, legacy: toolNamesForToolset(undefined) })).toEqual([]);
+    for (const [name, binding] of Object.entries(TOOL_OP)) {
+      const v2 = isVersionedTaskLaunchTool(name);
+      expect(binding.variant).toBe(v2 ? "launch-v2" : "default");
+      expect(binding.contentType).toBe(v2 ? TASK_LAUNCH_V2_MEDIA_TYPE : "application/json");
+    }
+    expect(catalogErrors([...tools, "fixture"], profiles)).toContain("unregistered tool fixture");
+    expect(catalogErrors(tools, {
+      ...profiles, "personal-assistant": profiles["personal-assistant"].filter((name) => name !== "task_list"),
+    })).toContain("personal-assistant missing task_list");
+    expect(catalogErrors(tools, {
+      ...profiles, "project-integration": [...profiles["project-integration"], "agent_memory_write"],
+    })).toContain("project-integration unexpected agent_memory_write");
+    const partial = { ...TOOL_OP };
+    delete partial.task_list;
+    expect(catalogErrors(tools, profiles, partial)).toContain("unregistered tool task_list");
+  });
+
+  it("UT-EDGE-EXTM-04 requires a disposition for each external operation", () => {
+    const declared = Object.entries(openapi.paths).flatMap(([path, operations]) =>
+      Object.keys(operations)
+        .filter((method) => /^(get|post|put|delete|patch|head)$/.test(method) && !isDesigned(operations[method]))
+        .map((method) => `${method} ${path}`),
+    );
+    const primary = Object.values(TOOL_OP).map(({ method, path }) => `${method} ${path}`);
+    const covered = new Set(primary);
+    for (const [tool, profile, operation] of CONDITIONAL_OPERATIONS) {
+      expect(toolNamesForToolset(profile), operation).toContain(tool);
+      covered.add(operation);
+    }
+    expect(web.paths[event]?.post).toBeDefined();
+    declared.push(`post ${event}`);
+    expect(bindingErrors(DESIGNED_BINDINGS, declared)).toEqual([]);
+    const dispositions = [
+      ...covered,
+      ...DESIGNED_BINDINGS.map(({ operation }) => operation),
+      ...Object.keys(EXCLUSIONS),
+    ];
+    // Array equality also rejects stale exclusions for now-covered pairs.
+    expect(dispositions.sort()).toEqual(declared.sort());
+  });
+
+  it("tracks designed operations separately from active MCP dispatch", () => {
+    const designs = Object.values(openapi.paths)
+      .flatMap((methods) => Object.values(methods)).filter(isDesigned);
+    expect(designs.length).toBeGreaterThan(0);
+    const tools = new Set<string>();
+    for (const op of designs) {
+      expect(op.security).toEqual([{ projectToken: [] }]);
+      const classes = op["x-credential-classes"] ?? [];
+      expect(classes.length).toBeGreaterThan(0);
+      for (const actor of classes) {
+        expect(["P", "U", "S"]).toContain(actor);
+        const grants = [
+          ...web.components!.schemas![`Assistant${actor}Grant`].enum!,
+          ...web.components!.schemas![`Assistant${actor}PlannedGrant`].enum!,
+        ];
+        expect(grants).not.toContain("hitl:scratch:request");
+        const grant = op["x-required-scope"];
+        if (grant === "original-operation-grants") continue;
+        if (grant === "hitl:respond:human") {
+          expect(actor).toBe("P");
+          expect(web.components!.schemas!.AssistantPTokenInput.properties).toHaveProperty("humanHitl");
+        } else {
+          expect(grants, `${actor} issuing ${op["x-maister-tool"]}`).toContain(grant);
+        }
+      }
+      const name = op["x-maister-tool"];
+      expect(name).toBeTruthy();
+      if (!name || name === "http-only") continue;
+      expect(TOOL_SPECS).not.toHaveProperty(name);
+      const binding = `${name}/${op["x-tool-variant"] ?? "default"}`;
+      expect(tools.has(binding), binding).toBe(false);
+      tools.add(binding);
+    }
+  });
+
+  it("rejects missing targets and profiles and keeps the Scratch request grant native", () => {
+    const binding={operation:"get /planned",tool:"planned_fixture",profile:"personal-assistant",scope:"notifications:subscriptions"};
+    const scope = "hitl:scratch:request";
+    expect(EXACT_ONLY_TOKEN_SCOPES.has(scope)).toBe(true);
+    expect(bindingErrors([
+      { ...binding, operation: "" },
+      { ...binding, profile: "" },
+      { ...binding, scope },
+    ], [binding.operation])).toEqual([
+      `${binding.tool}: unknown operation`,
+      `${binding.tool}: unknown profile`,
+      `${binding.tool}: non-public scope`,
+    ]);
+  });
+
   it("maps every registered tool to an operation, and vice versa", () => {
     expect(Object.keys(TOOL_OP).sort()).toEqual(Object.keys(TOOL_SPECS).sort());
   });
@@ -810,7 +572,7 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
 
   it("every mapped operation exists in the spec", () => {
     for (const [tool, { method, path }] of Object.entries(TOOL_OP)) {
-      const op = openapi.paths[path]?.[method];
+      const op = (path===event?web:openapi).paths[path]?.[method];
 
       expect(op, `${tool} → ${method.toUpperCase()} ${path}`).toBeDefined();
       if (tool.startsWith("knowledge_"))
@@ -825,13 +587,23 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
     // Optional-chain at collection time: a missing operation must fail the
     // existence test below, not crash the whole file with a TypeError while
     // vitest is still collecting.
-    const op = openapi.paths[path]?.[method];
+    const op = (path===event?web:openapi).paths[path]?.[method];
 
     it("has its operation in the spec", () => {
       expect(op, `${toolName} → ${method.toUpperCase()} ${path}`).toBeDefined();
     });
 
     if (!op) return;
+    if(path===event){
+      it("bridges the Web owner and delivery headers with closed input variants",()=>{
+        expect(toolName).toBe("agent_event_submit");
+        expect(method).toBe("post");
+        expect(op).toMatchObject({"x-required-scope":"agents:trigger","x-additional-scope-by-owner":{project:"assignments:submit",company:"assignments:submit"}});
+        expect(op.parameters?.map(field=>field.name)).toEqual(["agentId","X-Maister-Owner-Kind","Idempotency-Key","X-Maister-Trigger-Event-Id"]);
+        expect(TOOL_SPECS[toolName].inputSchema.oneOf).toHaveLength(3);
+      });
+      return;
+    }
 
     const params = pathParams(path);
     const queryFields = queryParamSchemas(op);
@@ -885,17 +657,41 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
               $ref: "#/components/schemas/LibrarianVaultEditInput",
             })
           : bodySchema(op, versioned ? TASK_LAUNCH_V2_MEDIA_TYPE : undefined);
-    const bodyProps = implementedEntries(body?.properties ?? {});
+    const subscription=toolName.startsWith("notification_subscription_");
+    // The reviewed connection supplies the path and both delete revisions.
+    if(subscription&&params.includes("subscriptionId"))params.splice(params.indexOf("subscriptionId"),1,"previous");
+    // A single MCP object advertises the union of agent selectors. Only
+    // fields shared by both closed arms are unconditionally required.
+    const variants = toolName==="agent_launch" || toolName==="agent_preflight" || toolName==="initiative_review" || subscription
+      ? body?.oneOf?.map(arm=>deref<JsonSchema>(arm)).filter(arm=>!subscription||!arm.properties?.transport) : undefined;
+    const bodyProps=implementedEntries(variants
+      ? Object.assign({},...variants.map(arm=>arm.properties))
+      : body?.properties ?? {});
 
+    if((subscription||toolName==="initiative_review")&&variants){
+      for(const field of subscription?["action","purpose"]:["decision"]){
+        const values=variants.flatMap(v=>v.properties?.[field]?.enum??[]);
+        if(values.length)bodyProps[field]={type:"string",enum:[...new Set(values)]};
+      }
+    }
     if (toolName === "agent_vault_propose_edit") delete bodyProps.action;
-    const bodyRequired = (body?.required ?? []).filter((name) =>
+    const sharedRequired=variants?.[0].required?.filter(name=>variants.every(arm=>arm.required?.includes(name)));
+    const bodyRequired = (sharedRequired ?? body?.required ?? []).filter((name) =>
       Object.hasOwn(bodyProps, name),
     );
     const headerFields = headerParamNames(op);
+    if(toolName==="notification_subscription_delete"){
+      expect(op.parameters?.filter(p=>p.in==="header").map(p=>p.name).sort()).toEqual(["If-Match","X-Maister-Consent-Digest","X-Maister-Destination-Revision"]);
+      headerFields.splice(0,headerFields.length);
+      bodyProps.consentDigest=deref<JsonSchema>({$ref:"#/components/schemas/AssistantDestinationInputDisable"}).properties!.consentDigest;
+      bodyRequired.push("consentDigest");
+    }
 
     const generated = toolSpec(toolName);
     const spec =
-      toolName === "personal_vault_view"
+      toolName === "operation_get"
+        ? generated.anyOf!.find(variant => variant.required?.includes("operationId"))!
+        : toolName === "personal_vault_view"
         ? (generated.anyOf?.find((variant) =>
             variant.required?.includes("path"),
           ) ?? generated)
@@ -942,6 +738,17 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
 
       return;
     }
+    if (toolName === "operation_get") {
+      it("requires the full lookup tuple on the conditional POST route", () => {
+        const tuple = generated.anyOf!.find(variant => variant.required?.includes("key"))!;
+        const lookup = bodySchema(openapi.paths["/api/v1/ext/operations/lookup"].post)!;
+        expect(tuple.additionalProperties).toBe(false);
+        expect(tuple.required?.slice().sort()).toEqual(lookup.required?.slice().sort());
+        expect(Object.keys(tuple.properties!).sort()).toEqual(Object.keys(lookup.properties!).sort());
+        for (const [field, definition] of Object.entries(lookup.properties!))
+          expect(inputContractShape(tuple.properties![field])).toEqual(inputContractShape(definition));
+      });
+    }
     if (toolName === "personal_vault_view") {
       it("also mirrors the stable note-ID selector without a path", () => {
         const byNote = generated.anyOf?.find((variant) =>
@@ -980,6 +787,7 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
       const expected = new Set([
         ...params,
         ...bodyRequired,
+        ...headerFields.filter(name=>name==="ifMatch"),
         ...(toolName === "run_changed_file" ? ["path", "sourceWitness"] : []),
         ...queryParameters(op)
           .filter((parameter) => parameter.required)

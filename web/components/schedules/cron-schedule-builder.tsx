@@ -8,7 +8,14 @@ import {
   XMarkIcon,
 } from "@heroicons/react/24/outline";
 import clsx from "clsx";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useLocale, useTranslations } from "next-intl";
 
 import {
@@ -212,6 +219,7 @@ export function CronScheduleBuilder({
   const t = useTranslations("scheduleBuilder");
   const locale = useLocale();
   const isClient = useIsClient();
+  const lastDayHintId = useId();
   const isInert = disabled || readOnly;
 
   const parsedState = useMemo(() => parseCronToState(cronExpr), [cronExpr]);
@@ -584,7 +592,7 @@ export function CronScheduleBuilder({
                   <Button
                     key={day}
                     aria-describedby={
-                      isLastSelected ? "cron-last-day-hint" : undefined
+                      isLastSelected ? lastDayHintId : undefined
                     }
                     aria-disabled={isLastSelected || undefined}
                     aria-pressed={active}
@@ -613,7 +621,7 @@ export function CronScheduleBuilder({
             {st.days.length === 1 ? (
               <p
                 className="font-mono text-[10.5px] text-mute"
-                id="cron-last-day-hint"
+                id={lastDayHintId}
               >
                 {t("cron.lastDayRequiredHint")}
               </p>
@@ -848,6 +856,7 @@ export function CronScheduleBuilder({
                       <li
                         key={iso}
                         suppressHydrationWarning
+                        data-instant={iso}
                         data-testid="cron-preview-run"
                       >
                         {formatPreviewInstant(iso, timezone, locale)}

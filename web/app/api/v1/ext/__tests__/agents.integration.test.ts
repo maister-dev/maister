@@ -1,0 +1,1115 @@
+import type { TokenScope } from "@/types/token-scopes";
+
+import { randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { sql } from "drizzle-orm";
+import { NextRequest } from "next/server";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+
+import { renderAgentDefinition } from "@/lib/agents/definition";
+import { readBindingImpact } from "@/lib/agents/binding-review";
+import {
+  attachAgent,
+  detachAgent,
+  updateAgentLink,
+} from "@/lib/agents/project-links";
+import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import {
+  agents,
+  packageInstalls,
+  platformAcpRunners,
+  tasks,
+} from "@/lib/db/schema";
+import { resolveTokenAgentActivityAccess } from "@/lib/agents/activity-access";
+import { verifyToken } from "@/lib/tokens/verify";
+import { issueToken } from "@/lib/tokens/issue";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
+import { seedProjectRow } from "@/test-support/execution-host-seed";
+import {
+  seedActiveUser,
+  addProjectMember,
+} from "@/test-support/librarian-seed";
+import {
+  startMainPostgresTestDb,
+  type StartedPostgresTestDb,
+} from "@/test-support/pg-container";
+
+vi.mock(
+  import("@/lib/scheduler/start-allocated-run"),
+  () => import("@/test-support/queued-allocated-run"),
+);
+
+let pg: StartedPostgresTestDb;
+const agentId = "sample:helper";
+const slug = "catalog";
+let projectId: string;
+let owner: string;
+let viewer: string;
+let install: string;
+
+vi.mock("@/lib/db/client", () => ({ getDb: () => pg.db }));
+
+async function token(
+  kind: "P" | "U" | "S",
+  scopes: TokenScope[],
+  user = owner,
+) {
+  return issueToken(
+    {
+      name: "integration",
+      tokenKind: kind === "S" ? "project" : "user",
+      ownerUserId: kind === "S" ? null : user,
+      projectId: kind === "P" ? null : projectId,
+      scopes,
+    },
+    pg.db,
+  );
+}
+
+function request(
+  secret: string,
+  path = "",
+  method = "GET",
+  body?: unknown,
+  key: string = randomUUID(),
+) {
+  return new NextRequest(
+    `http://localhost/api/v1/ext/projects/${slug}/agents${path}`,
+    {
+      method,
+      headers: {
+        authorization: "Bearer " + secret,
+        "content-type": "application/json",
+        "idempotency-key": key,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    },
+  );
+}
+
+beforeAll(async () => {
+  pg = await startMainPostgresTestDb({ databaseName: "external_agents" });
+  const db = pg.db;
+
+  owner = await seedActiveUser(db);
+  viewer = await seedActiveUser(db);
+  projectId = (await seedProjectRow(db, { slug })).id;
+  await addProjectMember(db, { userId: owner, projectId, role: "admin" });
+  await addProjectMember(db, { userId: viewer, projectId, role: "viewer" });
+  install = randomUUID();
+  const root = await mkdtemp(join(tmpdir(), "maister-ext-agents-"));
+
+  await mkdir(join(root, "maister-agents"));
+  await db.insert(packageInstalls).values({
+    id: install,
+    name: "sample",
+    sourceUrl: "https://example.org/sample",
+    versionLabel: "v1",
+    resolvedRevision: "rev-1",
+    manifest: {},
+    manifestDigest: "digest",
+    installedPath: root,
+    packageStatus: "Installed",
+    trustStatus: "trusted",
+  });
+  await db.execute(sql`INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name)
+    VALUES (${randomUUID()},${projectId},${install},'sample')`);
+  for (const stem of ["helper", "other", "hidden"]) {
+    const id = "sample:" + stem;
+    const sourcePath = join(root, "maister-agents", stem + ".md");
+
+    await writeFile(
+      sourcePath,
+      renderAgentDefinition({
+        id,
+        name: stem,
+        description: "Catalog helper",
+        mode: "session",
+        triggers:
+          stem === "other" ? ["manual"] : ["manual", "cron", "domain_event"],
+        workspace: "none",
+        riskTier: "read_only",
+        prompt: "private-body",
+        config: [
+          { key: "mode", type: "enum", values: ["a", "b"], default: "a" },
+          { key: "apiToken", type: "string" },
+        ],
+      }),
+    );
+    await db.insert(agents).values({
+      id,
+      name: stem,
+      description: "hidden-detail",
+      versionLabel: "global",
+      packageName: "sample",
+      origin: "git",
+      sourcePath,
+      mode: "session",
+      workspace: "none",
+      triggers: ["manual"],
+      riskTier: "read_only",
+      enabled: stem !== "hidden",
+    });
+  }
+  await attachAgent(
+    { agentId, projectId, enabled: false, config: { apiToken: "preserve-me" } },
+    db,
+  );
+}, 120000);
+
+afterAll(async () => {
+  await pg?.stop();
+});
+
+it("IT-EXAS-01 discovers only project-pinned, visible definitions with the real token principal", async () => {
+  const { GET } = await import("@/app/api/v1/ext/projects/[slug]/agents/route");
+  const { GET: detail } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/route");
+  const list = (secret: string, query = "") =>
+    GET(request(secret, query), { params: Promise.resolve({ slug }) });
+  const read = (secret: string, id = agentId) =>
+    detail(request(secret, "/" + encodeURIComponent(id)), {
+      params: Promise.resolve({ slug, agentId: id }),
+    });
+  const scope: TokenScope[] = ["agents:read"];
+
+  for (const kind of ["P", "U", "S"] as const) {
+    const { secret, tokenId } = await token(kind, scope);
+    const access = await resolveTokenAgentActivityAccess(
+      pg.db,
+      projectId,
+      agentId,
+      await verifyToken(secret, pg.db),
+    );
+
+    expect(access.recipient).toEqual({ kind: "token", tokenId });
+    const result = await list(secret, "?limit=1");
+
+    expect(result.status).toBe(200);
+    const first = await result.json();
+
+    expect(first.items).toMatchObject([
+      {
+        agentId,
+        installed: true,
+        attached: true,
+        enabled: false,
+        installRevision: install,
+        triggers: ["manual", "cron", "domain_event"],
+        blockers: expect.arrayContaining(["disabled"]),
+      },
+    ]);
+    expect(first.nextCursor).toBeTruthy();
+    const next = await list(
+      secret,
+      "?limit=1&cursor=" + encodeURIComponent(first.nextCursor),
+    );
+    const page = await next.json();
+
+    expect(page.items).toMatchObject([
+      { agentId: "sample:other", installed: true, attached: false },
+    ]);
+    expect(page.nextCursor).toBeUndefined();
+    const found = await read(secret);
+
+    expect(found.status).toBe(200);
+    expect(JSON.stringify(await found.json())).not.toMatch(
+      /private-body|hidden-detail|sourcePath|promptOverride|additionalMcpRefs/,
+    );
+    expect((await read(secret, "sample:hidden")).status).toBe(404);
+    expect((await read(secret, "missing:other")).status).toBe(404);
+  }
+  expect((await list((await token("P", ["*"])).secret)).status).toBe(403);
+  expect((await list((await token("P", scope, viewer)).secret)).status).toBe(
+    404,
+  );
+  const issued = await token("P", scope);
+
+  await pg.db.execute(
+    sql`UPDATE projects SET archived_at=now() WHERE id=${projectId}`,
+  );
+  try {
+    expect((await list(issued.secret)).status).toBe(404);
+  } finally {
+    await pg.db.execute(
+      sql`UPDATE projects SET archived_at=NULL WHERE id=${projectId}`,
+    );
+  }
+});
+
+it("IT-EXAS-02 and IT-EDGE-EXAS-02 serialize binding changes, reject stale identity and replay the winner", async () => {
+  const { POST: preview } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/binding/preview/route");
+  const { PATCH, POST: attach } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/binding/route");
+  const { POST: detach } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/binding/detach/route");
+  const { GET } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/route");
+  const { secret } = await token("P", ["agents:configure", "agents:read"]);
+  const base = "/" + encodeURIComponent(agentId);
+  const route = { params: Promise.resolve({ slug, agentId }) };
+  const load = async () => (await GET(request(secret, base), route)).json();
+  const review = async (body: unknown) =>
+    preview(request(secret, base + "/binding/preview", "POST", body), route);
+  const guard = async () => {
+    const { linkId, linkRevision, installRevision, schedulesRevision } =
+      await load();
+
+    return {
+      linkId,
+      expectedRevision: linkRevision,
+      installRevision,
+      schedulesRevision,
+    };
+  };
+  const change = async (body: unknown, key = randomUUID()) =>
+    PATCH(request(secret, base + "/binding", "PATCH", body, key), route);
+  const hidden = async () =>
+    (
+      await pg.db.execute(
+        sql`SELECT config->>'apiToken' AS token FROM agent_project_links WHERE project_id=${projectId}`,
+      )
+    ).rows[0].token;
+  const initial = await guard();
+  const target = { projectId, agentId };
+  const { guard: original } = await readBindingImpact(pg.db, target);
+
+  for (const patch of [
+    { promptOverride: "private" },
+    { additionalMcpRefs: ["private"] },
+    { promptOverride: null },
+    { additionalMcpRefs: [] },
+  ]) {
+    await expect(
+      updateAgentLink(
+        {
+          ...target,
+          actorUserId: viewer,
+          review: original,
+          patch: {
+            ...patch,
+            expectedInstallId: install,
+            schedulesRevision: initial.schedulesRevision,
+          },
+        },
+        pg.db,
+      ),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  }
+  expect(initial.expectedRevision).toBe(1);
+  const edits = {
+    ...initial,
+    enabled: true,
+    configuration: [{ name: "mode", value: "b" }],
+  };
+  const impact = await review({ action: "update", ...edits });
+
+  expect(impact.status).toBe(200);
+  const body = { ...edits, impactDigest: (await impact.json()).digest };
+  const key = randomUUID();
+  const other = await token("U", ["agents:configure"]);
+
+  expect(
+    (
+      await PATCH(
+        request(other.secret, base + "/binding", "PATCH", body),
+        route,
+      )
+    ).status,
+  ).toBe(409);
+  const results = await Promise.all([change(body, key), change(body, key)]);
+
+  expect(results.map((r) => r.status)).toEqual([200, 200]);
+  const receipt = await results[0].json();
+
+  expect(receipt).toMatchObject({
+    operationId: expect.any(String),
+    status: "stored",
+    revision: 2,
+    nativeId: initial.linkId,
+  });
+  expect(await results[1].json()).toEqual(receipt);
+  expect((await change(body)).status).toBe(409);
+  expect((await change({ ...body, enabled: false }, key)).status).toBe(409);
+  const changed = await guard();
+
+  expect(changed.expectedRevision).toBe(2);
+  expect(await hidden()).toBe("preserve-me");
+  const clear = { ...changed, configuration: [] };
+  const clearKey = randomUUID();
+  const cleared = {
+    ...clear,
+    impactDigest: (await (await review({ action: "update", ...clear })).json())
+      .digest,
+  };
+
+  for (let i = 0; i < 2; i++) {
+    const result = await change(cleared, clearKey);
+
+    expect(result.status).toBe(200);
+    expect(JSON.stringify([await result.json(), await load()])).not.toMatch(
+      /apiToken|preserve-me/,
+    );
+    expect(await hidden()).toBe("preserve-me");
+  }
+  const current = await guard();
+
+  expect(
+    (await review({ action: "update", ...current, promptOverride: "secret" }))
+      .status,
+  ).toBe(422);
+  expect(
+    (
+      await review({
+        action: "update",
+        ...current,
+        configuration: [{ name: "password", value: "value" }],
+      })
+    ).status,
+  ).toBe(422);
+  const remove = {
+    ...current,
+    impactDigest: (
+      await (await review({ action: "detach", ...current })).json()
+    ).digest,
+  };
+  const drop = (input: unknown) =>
+    detach(request(secret, base + "/binding/detach", "POST", input), route);
+
+  expect((await drop(remove)).status).toBe(200);
+  const add = { installRevision: install, enabled: false };
+  const previewed = await review({ action: "attach", ...add });
+
+  expect(previewed.status).toBe(200);
+  const create = {
+    ...add,
+    expectedAbsent: true,
+    impactDigest: (await previewed.json()).digest,
+  };
+  const bind = () =>
+    attach(request(secret, base + "/binding", "POST", create), route);
+  const [source] = await pg.db.select().from(packageInstalls);
+  const second = randomUUID();
+
+  await pg.db.insert(packageInstalls).values({
+    ...source,
+    id: second,
+    versionLabel: "v2",
+    resolvedRevision: "rev-2",
+  });
+  const pin = (id: string) =>
+    pg.db.execute(
+      sql`UPDATE project_package_attachments SET package_install_id=${id} WHERE project_id=${projectId}`,
+    );
+
+  await pin(second);
+  try {
+    expect((await bind()).status).toBe(409);
+  } finally {
+    await pin(install);
+  }
+  expect((await bind()).status).toBe(201);
+  expect((await bind()).status).toBe(409);
+  expect((await guard()).linkId).not.toEqual(initial.linkId);
+  expect((await change(body)).status).toBe(409);
+  expect((await drop(remove)).status).toBe(409);
+  const schedules = {
+    schedules: [],
+    schedulesRevision: initial.schedulesRevision,
+  };
+
+  await expect(
+    updateAgentLink({ ...target, review: original, patch: schedules }, pg.db),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  const live = await guard();
+  const changes = { ...live, runnerOverrideId: null };
+  const reviewed = {
+    ...changes,
+    impactDigest: (
+      await (await review({ action: "update", ...changes })).json()
+    ).digest,
+  };
+  const removal = {
+    ...live,
+    impactDigest: (await (await review({ action: "detach", ...live })).json())
+      .digest,
+  };
+
+  await pin(second);
+  try {
+    expect((await change(reviewed)).status).toBe(409);
+    expect((await drop(removal)).status).toBe(409);
+  } finally {
+    await pin(install);
+  }
+  const { guard: fresh } = await readBindingImpact(pg.db, target);
+
+  await updateAgentLink({ ...target, review: fresh, patch: schedules }, pg.db);
+  expect((await change(reviewed)).status).toBe(409);
+  expect((await drop(removal)).status).toBe(409);
+});
+
+it("IT-EXAS-03 admits one standalone Run under pressure, fences runtime changes and preserves automatic authority", async () => {
+  const { POST: preview } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/preflight/route");
+  const { POST: launch } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/launches/route");
+  const { GET } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/route");
+  const db = pg.db;
+
+  await fakeExecutionHosts(db);
+  const runner = randomUUID(),
+    replacement = randomUUID();
+
+  await db
+    .insert(platformAcpRunners)
+    .values([
+      testPlatformRunnerRow(runner, "claude"),
+      testPlatformRunnerRow(replacement, "codex"),
+    ]);
+  await db.execute(
+    sql`INSERT INTO platform_runtime_settings(id,default_runner_id) VALUES ('singleton',${runner}) ON CONFLICT (id) DO UPDATE SET default_runner_id=excluded.default_runner_id`,
+  );
+  const grants: TokenScope[] = ["agents:launch", "agents:read", "runs:read"];
+  const { secret } = await token("P", grants);
+  const base = "/" + encodeURIComponent(agentId);
+  const route = { params: Promise.resolve({ slug, agentId }) };
+  const read = async () => (await GET(request(secret, base), route)).json();
+  const start = (body: unknown, key: string = randomUUID(), auth = secret) =>
+    launch(request(auth, base + "/launches", "POST", body, key), route);
+  const check = (body: unknown) =>
+    preview(request(secret, base + "/preflight", "POST", body), route);
+
+  expect(
+    (await start({ effectiveRevision: (await read()).effectiveRevision }))
+      .status,
+  ).toBe(409);
+  const target = { projectId, agentId };
+
+  await updateAgentLink({ ...target, patch: { enabled: true } }, db);
+  const original = { effectiveRevision: (await read()).effectiveRevision };
+
+  expect((await check(original)).status).toBe(200);
+  await db.execute(
+    sql`UPDATE platform_acp_runners SET model='replacement-with-same-id' WHERE id=${runner}`,
+  );
+  expect((await start(original)).status).toBe(409);
+  await updateAgentLink(
+    { ...target, patch: { runnerOverrideId: replacement } },
+    db,
+  );
+  expect((await start(original)).status).toBe(409);
+  const input = {
+    effectiveRevision: (await read()).effectiveRevision,
+    input: [{ name: "mode", value: "b" }],
+  };
+
+  expect(
+    (
+      await start(
+        input,
+        randomUUID(),
+        (await token("P", grants, viewer)).secret,
+      )
+    ).status,
+  ).toBe(404);
+  const taskId = randomUUID();
+
+  await db.insert(tasks).values({
+    id: taskId,
+    projectId,
+    number: 7,
+    title: "Protected",
+    prompt: "manual",
+  });
+  const task = {
+    effectiveRevision: input.effectiveRevision,
+    taskId,
+    schemaVersion: 1,
+    intent: "automatic",
+    expectedTaskRevision: 0,
+  };
+
+  expect((await start(task)).status).toBe(403);
+  const protectedLaunch = await start(
+    task,
+    randomUUID(),
+    (await token("P", [...grants, "runs:launch"])).secret,
+  );
+
+  expect(protectedLaunch.status).toBe(409);
+  expect(await protectedLaunch.json()).toMatchObject({
+    details: { nextAction: "open_web" },
+  });
+  const count = async () =>
+    (
+      await db.execute(
+        sql`SELECT id,agent_config FROM runs WHERE project_id=${projectId}`,
+      )
+    ).rows;
+
+  expect(await count()).toHaveLength(0);
+  const key = randomUUID();
+  const pair = await Promise.all([start(input, key), start(input, key)]);
+
+  expect(pair.map((r) => r.status)).toEqual([202, 202]);
+  const first = await pair[0].json();
+
+  expect(first).toMatchObject({
+    operationId: expect.any(String),
+    nativeKind: "run",
+    nativeId: expect.any(String),
+    status: "queued",
+  });
+  expect(await pair[1].json()).toEqual(first);
+  expect(await count()).toEqual([
+    { id: first.nativeId, agent_config: { mode: "b" } },
+  ]);
+  expect((await start({ ...input, input: [] }, key)).status).toBe(409);
+  const { GET: attempts } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/attempts/route");
+  const history = await attempts(request(secret, base + "/attempts"), route);
+
+  expect(await history.json()).toMatchObject({
+    items: [
+      {
+        runId: first.nativeId,
+        outcome: "queued",
+        queuePosition: 1,
+        resultValidity: "missing",
+      },
+    ],
+  });
+  const { assertExternalAgentDispatch } =
+    await import("@/lib/agents/external-launch");
+
+  await assertExternalAgentDispatch(db, first.nativeId);
+  const membership = (role: "viewer" | "admin") =>
+    db.execute(
+      sql`UPDATE project_members SET role=${role} WHERE user_id=${owner} AND project_id=${projectId}`,
+    );
+
+  await membership("viewer");
+  try {
+    expect((await start(input, key)).status).toBe(404);
+    await expect(
+      assertExternalAgentDispatch(db, first.nativeId),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  } finally {
+    await membership("admin");
+  }
+  await updateAgentLink({ ...target, patch: { enabled: false } }, db);
+  await expect(
+    assertExternalAgentDispatch(db, first.nativeId),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  const { POST: stop } =
+    await import("@/app/api/v1/ext/runs/[runId]/stop/route");
+  const { POST: send } =
+    await import("@/app/api/v1/ext/runs/[runId]/operator-message/route");
+  const control = await token("P", ["runs:cancel", "runs:message"]);
+  const address = { params: Promise.resolve({ runId: first.nativeId }) };
+
+  expect(
+    (await stop(request(control.secret, "/stop", "POST", {}), address)).status,
+  ).toBe(409);
+  await updateAgentLink({ ...target, patch: { enabled: true } }, db);
+  const active = await (
+    await start({ effectiveRevision: (await read()).effectiveRevision })
+  ).json();
+  const { tryStartRun } = await import("@/lib/scheduler");
+
+  expect(await tryStartRun(active.nativeId, { db })).toMatchObject({
+    started: true,
+  });
+  const live = { params: Promise.resolve({ runId: active.nativeId }) };
+  const stopped = await stop(
+    request(control.secret, "/stop", "POST", {}),
+    live,
+  );
+
+  expect(await stopped.json()).toMatchObject({
+    runId: active.nativeId,
+    status: "Abandoned",
+  });
+  expect(
+    (await stop(request(control.secret, "/stop", "POST", {}), live)).status,
+  ).toBe(409);
+  const response = await send(
+    request(control.secret, "/operator-message", "POST", {
+      message: "continue",
+    }),
+    live,
+  );
+
+  expect(response.status).toBe(409);
+}, 60000);
+
+it("IT-EXAS-07 guards project cron, event and mention rules and preserves private requests", async () => {
+  const { POST, GET } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/schedules/route");
+  const { POST: preview } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/schedules/preview/route");
+  const { GET: detail, PATCH } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/schedules/[scheduleId]/route");
+  const { POST: fire } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/schedules/[scheduleId]/run-now/route");
+  const { GET: attempts } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/schedules/[scheduleId]/attempts/route");
+  const { POST: remove } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/schedules/[scheduleId]/delete/route");
+  const db = pg.db;
+  const path = "/" + encodeURIComponent(agentId) + "/schedules";
+  const route = { params: Promise.resolve({ slug, agentId }) };
+  const other = { projectId, agentId: "sample:other" };
+  const grants: TokenScope[] = [
+    "schedules:read",
+    "schedules:manage",
+    "schedules:trigger",
+  ];
+  const { secret } = await token("P", grants);
+  const { secret: limited } = await token("P", grants, viewer);
+  const at = (scheduleId: string) => ({
+    params: Promise.resolve({ slug, agentId, scheduleId }),
+  });
+  const draft = async (rules: unknown[], scheduleId?: string) => {
+    const { binding } = await (await GET(request(secret, path), route)).json();
+
+    return { agentId, ...binding, rules, scheduleId };
+  };
+  const check = (body: unknown, auth = secret) =>
+    preview(request(auth, path + "/preview", "POST", body), route);
+  const review = async (rules: unknown[], scheduleId?: string) => {
+    const input = await draft(rules, scheduleId);
+    const response = await check(input);
+    const result = await response.json();
+
+    expect(response.status, JSON.stringify(result)).toBe(200);
+    const { agentId: _, rules: items, scheduleId: __, ...guard } = input;
+
+    return { guard: { ...guard, impactDigest: result.digest }, rules: items };
+  };
+  const save = (body: unknown, key = randomUUID()) =>
+    POST(request(secret, path, "POST", body, key), route);
+  const cron = {
+    kind: "cron",
+    cron: "0 8 * * *",
+    timezone: "UTC",
+    enabled: true,
+    requestAtLaunch: "private instruction",
+  };
+
+  await attachAgent({ ...other, enabled: true }, db);
+  const { guard: second } = await readBindingImpact(db, other);
+  const refused = await preview(
+    request(secret, "/sample%3Aother/schedules/preview", "POST", {
+      agentId: other.agentId,
+      linkId: second.linkId,
+      linkRevision: second.expectedRevision,
+      expectedSchedulesRevision: second.schedulesRevision,
+      installRevision: second.installRevision,
+      rules: [{ kind: "mention", enabled: true }],
+    }),
+    { params: Promise.resolve({ slug, agentId: other.agentId }) },
+  );
+
+  expect(refused.status).toBe(422);
+  const boundary = "😀".repeat(8000);
+
+  expect(
+    (await check(await draft([{ ...cron, requestAtLaunch: boundary }]))).status,
+  ).toBe(200);
+  expect(
+    (await check(await draft([{ ...cron, requestAtLaunch: boundary + "a" }])))
+      .status,
+  ).toBe(422);
+  const original = await review([cron]);
+
+  await updateAgentLink({ ...other, patch: { enabled: false } }, db);
+  expect((await save(original)).status).toBe(409);
+  const input = await review([cron]);
+  const key = randomUUID();
+  const created = await save(input, key);
+
+  expect(created.status).toBe(201);
+  const first = await created.json();
+
+  expect(await (await save(input, key)).json()).toEqual(first);
+  const id = first.nativeId;
+  const read = async () =>
+    (await detail(request(secret, path + "/" + id), at(id))).json();
+  const unauthorized = await GET(request(limited, path), route);
+
+  expect(unauthorized.status).toBe(200);
+  expect(JSON.stringify(await unauthorized.json())).not.toContain(
+    "private instruction",
+  );
+  expect(
+    (await check({ ...(await draft([cron])), contextRepos: [] })).status,
+  ).toBe(422);
+  const event = {
+    kind: "event",
+    event: "task.created",
+    enabled: true,
+    context: [],
+    filters: [{ field: "actorTypes", operator: "in", values: ["user"] }],
+  };
+
+  expect(
+    (
+      await check(
+        await draft([{ ...event, context: ["producing_run"] }]),
+        limited,
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (await check(await draft([{ ...event, requestAtLaunch: "secret" }])))
+      .status,
+  ).toBe(422);
+  const evt = await save(await review([event]));
+
+  expect(evt.status).toBe(201);
+  const mention = { kind: "mention", enabled: true };
+
+  expect((await save(await review([mention]))).status).toBe(201);
+  const overlap = await check(await draft([event]));
+
+  expect(overlap.status).toBe(422);
+  const rows = await db.execute(
+    sql`SELECT creation_key FROM agent_schedules WHERE project_id=${projectId}`,
+  );
+
+  expect(rows.rows).toEqual(Array(3).fill({ creation_key: null }));
+  const data = await read();
+
+  expect(data.rule.requestAtLaunch).toBe("private instruction");
+  const update = await review(
+    [
+      {
+        ruleId: id,
+        kind: "cron",
+        enabled: true,
+        cron: "0 7 * * *",
+        timezone: "UTC",
+      },
+    ],
+    id,
+  );
+  const changed = await PATCH(
+    request(secret, path + "/" + id, "PATCH", {
+      expectedRevision: data.revision,
+      schedule: update,
+    }),
+    at(id),
+  );
+
+  expect(changed.status).toBe(200);
+  const live = await read();
+
+  expect(live.rule.requestAtLaunch).toBe("private instruction");
+  const runKey = randomUUID();
+  const start = () =>
+    fire(
+      request(
+        secret,
+        path + "/" + id + "/run-now",
+        "POST",
+        live.runNowGuard,
+        runKey,
+      ),
+      at(id),
+    );
+  const fired = await start();
+
+  expect(fired.status).toBe(202);
+  const receipt = await fired.json();
+
+  expect(await (await start()).json()).toEqual(receipt);
+  expect((await read()).lastAttempt.attemptId).toBe(receipt.nativeId);
+  expect((await read()).nextFireAt).toBe(live.nextFireAt);
+  expect(
+    (
+      await (
+        await attempts(request(secret, path + "/" + id + "/attempts"), at(id))
+      ).json()
+    ).items,
+  ).toHaveLength(1);
+  // Unknown scheduleId returns 404 instead of an empty 200 list.
+  const unknownScheduleId = randomUUID();
+
+  expect(
+    (
+      await attempts(
+        request(secret, path + "/" + unknownScheduleId + "/attempts"),
+        at(unknownScheduleId),
+      )
+    ).status,
+  ).toBe(404);
+  const page = await (await GET(request(secret, path), route)).json();
+
+  expect(page.items.map((r: { kind: string }) => r.kind).sort()).toEqual([
+    "agent_cron",
+    "agent_event",
+    "agent_mention",
+  ]);
+  const { GET: aggregate } =
+    await import("@/app/api/v1/ext/projects/[slug]/automations/route");
+  const { POST: previewAny } =
+    await import("@/app/api/v1/ext/projects/[slug]/automations/preview/route");
+  const project = { params: Promise.resolve({ slug }) };
+  const result = await aggregate(request(secret, "/automations"), project);
+
+  expect(result.status).toBe(200);
+  const collection = await result.json();
+
+  expect(
+    collection.items.map((row: { kind: string }) => row.kind).sort(),
+  ).toEqual(["agent_cron", "agent_event", "agent_mention"]);
+  expect(
+    collection.items.find((row: { kind: string }) => row.kind === "agent_cron")
+      .lastAttempt.attemptId,
+  ).toBe(receipt.nativeId);
+  expect(JSON.stringify(collection)).not.toContain("private instruction");
+  const proposed = await draft(
+    [{ ...cron, ruleId: id, timezone: "America/New_York", cron: "30 1 * * *" }],
+    id,
+  );
+  const upcoming = await previewAny(
+    request(secret, "/automations/preview?from=2026-11-01T04:00:00Z", "POST", {
+      schedule: proposed,
+    }),
+    project,
+  );
+
+  expect(await upcoming.json()).toMatchObject({
+    nextFireAt: "2026-11-01T05:30:00.000Z",
+    dstPolicy: "croner",
+  });
+  const drop = await review([], id);
+
+  expect(
+    (
+      await remove(
+        request(secret, path + "/" + id + "/delete", "POST", drop.guard),
+        at(id),
+      )
+    ).status,
+  ).toBe(200);
+  const [pkg] = await db.select().from(packageInstalls);
+
+  await writeFile(
+    join(pkg.installedPath, "maister-agents", "other.md"),
+    renderAgentDefinition({
+      id: other.agentId,
+      name: "other",
+      description: "Specialist",
+      mode: "session",
+      workspace: "none",
+      riskTier: "read_only",
+      triggers: ["manual", "cron", "domain_event"],
+      prompt: "private",
+      specialist: {
+        responsibilities: ["Inspect authorized state"],
+        targetClasses: ["stand"],
+      },
+    }),
+  );
+  await updateAgentLink({ ...other, patch: { enabled: true } }, db);
+  const otherRoute = {
+    params: Promise.resolve({ slug, agentId: other.agentId }),
+  };
+  const otherPath = "/sample%3Aother/schedules";
+
+  for (const source of [cron, event]) {
+    const { binding } = await (
+      await GET(request(secret, otherPath), otherRoute)
+    ).json();
+    const inspect = (rules: unknown[]) =>
+      preview(
+        request(secret, otherPath + "/preview", "POST", {
+          ...binding,
+          agentId: other.agentId,
+          rules,
+        }),
+        otherRoute,
+      );
+
+    expect((await inspect([source])).status).toBe(422);
+    const rules = [{ ...source, reviewForAssignments: true }];
+    const approved = await inspect(rules);
+
+    expect(approved.status).toBe(200);
+    const guard = { ...binding, impactDigest: (await approved.json()).digest };
+    const saved = await POST(
+      request(secret, otherPath, "POST", { guard, rules }),
+      otherRoute,
+    );
+
+    expect(saved.status).toBe(201);
+    const { nativeId } = await saved.json();
+    const {
+      rows: [reviewed],
+    } = await db.execute(
+      sql`SELECT project_source_review FROM agent_schedules WHERE id=${nativeId}`,
+    );
+
+    expect(reviewed.project_source_review).toMatchObject({
+      reviewerUserId: owner,
+      ...(source.kind === "event" && { sourceSharing: "none" }),
+    });
+  }
+  await detachAgent(other, db);
+}, 60000);
+
+it("IT-EXAS-03 hands off unmanaged worktrees and reads readiness on the addressed host", async () => {
+  const db = pg.db;
+  const id = "sample:other";
+  const runnerId = randomUUID();
+  const [pkg] = await db.select().from(packageInstalls);
+
+  await writeFile(
+    join(pkg.installedPath, "maister-agents", "other.md"),
+    renderAgentDefinition({
+      id,
+      name: "other",
+      description: "Standalone",
+      mode: "session",
+      triggers: ["manual"],
+      workspace: "worktree",
+      riskTier: "read_only",
+      prompt: "private",
+    }),
+  );
+  await db.execute(sql`UPDATE agents SET workspace='worktree' WHERE id=${id}`);
+  await db
+    .insert(platformAcpRunners)
+    .values(testPlatformRunnerRow(runnerId, "claude"));
+  const target = { projectId, agentId: id };
+
+  await attachAgent({ ...target, runnerOverrideId: runnerId }, db);
+  const route = { params: Promise.resolve({ slug, agentId: id }) };
+  const { secret } = await token("P", ["agents:read", "agents:launch"]);
+  const { POST } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/launches/route");
+  const { GET } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/route");
+  const path = "/" + encodeURIComponent(id);
+  const read = async () => (await GET(request(secret, path), route)).json();
+  const local = await read();
+  const result = await POST(
+    request(secret, path + "/launches", "POST", {
+      effectiveRevision: local.effectiveRevision,
+    }),
+    route,
+  );
+
+  expect(await result.json()).toMatchObject({
+    details: { nextAction: "open_web" },
+  });
+  expect(
+    (await db.execute(sql`SELECT id FROM runs WHERE source_agent_id=${id}`))
+      .rows,
+  ).toEqual([]);
+  await db.execute(
+    sql`UPDATE projects SET repo_url='https://git.example.test/taskless.git' WHERE id=${projectId}`,
+  );
+  await db.execute(
+    sql`UPDATE platform_acp_runners SET readiness_status='NotReady' WHERE id=${runnerId}`,
+  );
+  const { hostId } = await seedReadyProjectSupervisor(db, {
+    projectId,
+    adminId: owner,
+    runnerId,
+    slots: 2,
+  });
+
+  await db.execute(
+    sql`UPDATE projects SET default_execution_host_id=${hostId} WHERE id=${projectId}`,
+  );
+  expect(await read()).toMatchObject({ runnerId, placement: "ready" });
+  await detachAgent(target, db);
+});
+
+it("IT-EDGE-EXAS-02 invalidates runner FK clears and preserves native detach after removing a package", async () => {
+  const db = pg.db;
+  const target = { projectId, agentId: "sample:other" };
+  const override = randomUUID();
+
+  await db
+    .insert(platformAcpRunners)
+    .values(testPlatformRunnerRow(override, "claude"));
+  await attachAgent({ ...target, runnerOverrideId: override }, db);
+  const { guard } = await readBindingImpact(db, target);
+
+  await db.execute(sql`DELETE FROM platform_acp_runners WHERE id=${override}`);
+  const changed = await readBindingImpact(db, target);
+
+  expect(changed.guard.expectedRevision).toBe(guard.expectedRevision! + 1);
+  await expect(
+    updateAgentLink(
+      { ...target, review: guard, patch: { enabled: false } },
+      db,
+    ),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  await db.execute(
+    sql`DELETE FROM project_package_attachments WHERE project_id=${projectId}`,
+  );
+  const { guard: review } = await readBindingImpact(db, target);
+
+  expect(review.installRevision).toBeNull();
+  await expect(
+    updateAgentLink({ ...target, review, patch: { enabled: true } }, db),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  await detachAgent({ ...target, review }, db);
+  expect((await readBindingImpact(db, target)).guard.linkId).toBeNull();
+});
+
+it("redacts hidden governed run-only attempts in GET /agents/[agentId]/attempts without leaking runId, status, or open_web", async () => {
+  const db = pg.db;
+  const { GET: listAttempts } =
+    await import("@/app/api/v1/ext/projects/[slug]/agents/[agentId]/attempts/route");
+  const governedRunId = randomUUID();
+
+  // Mark the run as knowledge-governed so a token lacking knowledge:read
+  // (or lacking access to the restricted source) cannot disclose it.
+  await db.execute(sql`SET maister.task_launch_writer='v3'`);
+  await db.execute(sql`
+    INSERT INTO runs(id, project_id, agent_id, source_agent_id, run_kind, flow_version, status, knowledge_access, activity_sort_at, activity_timestamp_provenance)
+    VALUES (
+      ${governedRunId},
+      ${projectId},
+      ${agentId},
+      ${agentId},
+      'agent',
+      'agent',
+      'Running',
+      ${JSON.stringify({
+        schemaVersion: 1,
+        state: "complete",
+        generation: 1,
+        restrictions: [],
+      })}::jsonb,
+      now(),
+      'migration_estimate'
+    )
+  `);
+
+  const { secret } = await token("P", ["agents:read", "runs:read"]);
+  const res = await listAttempts(
+    request(secret, "/" + encodeURIComponent(agentId) + "/attempts"),
+    { params: Promise.resolve({ slug, agentId }) },
+  );
+
+  expect(res.status, await res.clone().text()).toBe(200);
+  const body = (await res.json()) as {
+    items: Array<{ attemptId: string; runId: string | null }>;
+  };
+
+  expect(JSON.stringify(body)).not.toContain(governedRunId);
+});

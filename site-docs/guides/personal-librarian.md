@@ -53,6 +53,10 @@ For active scratch sessions or persistent agent Runs, ask the librarian to pass 
 
 **Recent operations** displays the result of each action. **In progress** or **Outcome uncertain** does not prove failure: inspect the linked task or Run before asking for another copy. Inside a batch, some items can succeed while others receive a refusal.
 
+### Select private files for a task
+
+Name the project or task and the image position, for example “Attach the second image to BILL-42”. You can also select a file you submitted in an enabled private question. Check the file names, types, sizes and project audience before confirming a changed choice. The selection stays private. Project copying is pending, so keep the draft until publication is available.
+
 ## Ask a teammate before execution
 
 For a Backlog task, name the teammate, the exact question, and whether an answer blocks launch. Example: "Ask Maria on BILL-12 whether CSV should include archived invoices. Make this a blocking yes/no question." The recipient must be an active project member allowed to answer.
@@ -95,9 +99,22 @@ MAIster checks project permissions at use time. Losing access can make earlier l
 
 If sending is disabled, check the displayed reason: administrator disabled the feature, missing or unready runner, active context reset, or daily limit reached. History stays readable while the librarian is disabled. A failed reply does not undo completed task operations; inspect **Recent operations** before trying again.
 
-## Action history (planned)
+## Action history
 
 Action history keeps completed actions and linked tasks reachable after a context reset. Confirmations and operations with uncertain outcomes stay visible in the attention cue.
+
+## Relay a task clarification to a personal assistant
+
+Keep the private Librarian conversation in MAIster. Give the assistant a
+global personal token. It can discover an addressed question with `decisions_list` and `decisions:read`. Use
+`clarification_list` with `tasks:read` to check the project, task and recipient.
+Have the recipient approve the exact answer before `clarification_answer`
+with `hitl:respond:human`. Keep the original key on retry. Check whether the
+blocking question closed before requesting a launch.
+
+Use [the Human request guide](/administration/mcp-and-secrets) for Run decisions
+and file answers. Answering a file field leaves private task file selection
+and publication as separate actions.
 
 ## Related guides
 

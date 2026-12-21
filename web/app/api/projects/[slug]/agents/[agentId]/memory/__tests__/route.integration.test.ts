@@ -40,6 +40,7 @@ let testDatabase: import("@/test-support/pg-container").StartedPostgresTestDb;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => testDatabase.db }));
 
+import { readBindingImpact } from "@/lib/agents/binding-review";
 import {
   agentMemoryPath,
   hashAgentMemory,
@@ -337,10 +338,39 @@ describe("T-C9a / REQ-C9 — the owner memory surface", () => {
   });
 
   it("REQ-C9 AC3 — memoryEnabled flows through the EXISTING aggregating PATCH, not a per-field route", async () => {
+    const install = randomUUID();
+
+    await testDatabase.db.insert(schemaModule.packageInstalls).values({
+      id: install,
+      name: "mem-pkg",
+      sourceUrl: "https://example.org/mem-pkg",
+      versionLabel: "v1.0.0",
+      resolvedRevision: "rev-1",
+      manifest: {},
+      manifestDigest: "digest",
+      installedPath: root,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    });
+    await testDatabase.db
+      .insert(schemaModule.projectPackageAttachments)
+      .values({
+        id: randomUUID(),
+        projectId,
+        packageName: "mem-pkg",
+        packageInstallId: install,
+      });
+    const { guard } = await readBindingImpact(testDatabase.db, {
+      projectId,
+      agentId: AGENT_ID,
+    });
     const patchRes = await PATCH(
       new NextRequest(
         `http://localhost/api/projects/${SLUG}/agents/${AGENT_ID}`,
-        { method: "PATCH", body: JSON.stringify({ memoryEnabled: true }) },
+        {
+          method: "PATCH",
+          body: JSON.stringify({ memoryEnabled: true, review: guard }),
+        },
       ),
       routeParams,
     );

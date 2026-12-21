@@ -5,11 +5,19 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import {
+  isJsonBodyTooLargeError,
+  readBoundedJson,
+} from "@/lib/http/bounded-json";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { revokeToken } from "@/lib/tokens/revoke";
+import {
+  assertBrowserOriginIfPresent,
+  issuanceFormat,
+} from "@/lib/tokens/public-issuance";
 import { TOKEN_SCOPE_VALUES } from "@/lib/tokens/scopes";
 import { updateProjectToken, type TokenUpdatePatch } from "@/lib/tokens/update";
 
@@ -27,6 +35,7 @@ function httpStatusForAuthz(code: string): number {
       return 401;
     case "UNAUTHORIZED":
     case "PASSWORD_CHANGE_REQUIRED":
+    case "ACCOUNT_INACTIVE":
       return 403;
     case "PRECONDITION":
     case "CONFLICT":
@@ -65,6 +74,7 @@ const patchBodySchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     scopes: z.array(z.enum(TOKEN_SCOPE_VALUES)).min(1).optional(),
+    broadConsent: z.boolean().optional(),
     expiresAt: z.string().datetime().nullable().optional(),
   })
   .strict()
@@ -79,6 +89,7 @@ function patchFromBody(
 
   if (body.name !== undefined) patch.name = body.name;
   if (body.scopes !== undefined) patch.scopes = body.scopes;
+  if (body.broadConsent !== undefined) patch.broadConsent = body.broadConsent;
   // JSON has no `undefined`, so a present key is the only way to reach here.
   if (body.expiresAt !== undefined) {
     patch.expiresAt = body.expiresAt === null ? null : new Date(body.expiresAt);
@@ -95,17 +106,7 @@ export async function PATCH(
 
   try {
     const user = await requireActiveSession();
-    let body: z.infer<typeof patchBodySchema>;
-
-    try {
-      body = patchBodySchema.parse(await req.json());
-    } catch (err) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid PATCH body: ${(err as Error).message}`,
-      );
-    }
-
+    const format = issuanceFormat(req);
     const db = getDb() as unknown as { select: any };
 
     const projectRows = await db
@@ -120,9 +121,35 @@ export async function PATCH(
 
     await requireProjectAction(project.id, "editSettings");
 
+    let body: z.infer<typeof patchBodySchema>;
+
+    try {
+      body = patchBodySchema.parse(
+        await readBoundedJson(req, 64 * 1024, undefined, {
+          requireContentType: false,
+        }),
+      );
+    } catch (err) {
+      if (isJsonBodyTooLargeError(err)) {
+        return NextResponse.json(
+          {
+            code: "CONFIG",
+            message: err instanceof Error ? err.message : "body too large",
+            details: { reason: "json_body_too_large" },
+          },
+          { status: 413 },
+        );
+      }
+
+      throw new MaisterError(
+        "CONFIG",
+        `invalid PATCH body: ${(err as Error).message}`,
+      );
+    }
+
     const result = await updateProjectToken(
       { tokenId, projectId: project.id },
-      patchFromBody(body),
+      { ...patchFromBody(body), issuance: format },
       { userId: user.id, label: `user:${user.id}` },
     );
 
@@ -145,13 +172,14 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { slug, tokenId } = await params;
 
   try {
     const user = await requireActiveSession();
+    assertBrowserOriginIfPresent(req);
     const db = getDb() as unknown as { select: any };
 
     const projectRows = await db

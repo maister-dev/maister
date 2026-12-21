@@ -191,7 +191,8 @@ it("IT-SPC-11 upgrades legacy tasks, links, evidence, and installed packages wit
     const remaining = journal.entries.slice(end + 1);
 
     expect(remaining[0]?.tag).toBe("0427_space_review_hardening");
-    for (const { tag } of remaining) await applyMainMigration(database.db, tag);
+    for (const { tag } of remaining)
+      await database.db.transaction((tx) => applyMainMigration(tx, tag));
     const { listSpaceDiscussionMessages } = await import("../conversations");
     const visible = await listSpaceDiscussionMessages(
       database.db,

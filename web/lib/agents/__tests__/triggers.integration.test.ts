@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
@@ -25,6 +26,7 @@ import {
 
 import {
   claimCronAgentAttempt,
+  claimEventAgentAttempt,
   assertProjectAgentTriggerClaim,
   reconcileAgentTriggerAttempts,
 } from "@/lib/agents/trigger-attempts";
@@ -994,7 +996,7 @@ describe("agent_triggers outbox consumer (ADR-086/087)", () => {
     );
 
     const consumer = triggers.buildAgentTriggersConsumer({ db });
-    const event = fakeEvent({ id: 777 as unknown as DomainEventRow["id"] });
+    const event = await persistTaskEvent(fakeEvent({}));
 
     // Same window delivered twice (crash-before-advance redelivery).
     await consumer.handle([event]);
@@ -1006,7 +1008,7 @@ describe("agent_triggers outbox consumer (ADR-086/087)", () => {
     );
 
     expect(runs.rows).toHaveLength(1);
-    expect(Number(runs.rows[0].trigger_event_id)).toBe(777);
+    expect(Number(runs.rows[0].trigger_event_id)).toBe(Number(event.id));
   });
 
   // ADR-163: `run.review` now has a SECOND emitter — the flow graph runner's
@@ -1029,9 +1031,8 @@ describe("agent_triggers outbox consumer (ADR-086/087)", () => {
 
     const consumer = triggers.buildAgentTriggersConsumer({ db });
 
-    await consumer.handle([
+    const review = await persistTaskEvent(
       fakeEvent({
-        id: 4242 as unknown as DomainEventRow["id"],
         kind: "run.review",
         actorType: "system",
         actorId: null,
@@ -1041,7 +1042,9 @@ describe("agent_triggers outbox consumer (ADR-086/087)", () => {
           parentRunId: randomUUID(),
         },
       }),
-    ]);
+    );
+
+    await consumer.handle([review]);
 
     const runs = await pool.query(
       `SELECT "trigger_event_id" FROM "runs" WHERE "agent_id" = $1`,
@@ -1049,7 +1052,7 @@ describe("agent_triggers outbox consumer (ADR-086/087)", () => {
     );
 
     expect(runs.rows).toHaveLength(1);
-    expect(Number(runs.rows[0].trigger_event_id)).toBe(4242);
+    expect(Number(runs.rows[0].trigger_event_id)).toBe(Number(review.id));
   });
 
   // ADR-151 D8: the generic matcher filters trigger_type='event' explicitly,
@@ -1220,12 +1223,13 @@ describe("agent_triggers outbox consumer (ADR-086/087)", () => {
 
     // The human's reply re-triggers it.
     await consumer.handle([
-      fakeEvent({
-        id: 1002 as unknown as DomainEventRow["id"],
-        kind: "task.comment_added",
-        actorType: "user",
-        actorId: randomUUID(),
-      }),
+      await persistTaskEvent(
+        fakeEvent({
+          kind: "task.comment_added",
+          actorType: "user",
+          actorId: randomUUID(),
+        }),
+      ),
     ]);
 
     runs = await pool.query(
@@ -1669,6 +1673,69 @@ describe("mention summons in the agent_triggers consumer (ADR-151)", () => {
     expect(await runCount(other.agentId)).toBe(1);
   });
 
+  it("IT-EXTI-02 never adopts a same-number webhook for a lost native attempt", async () => {
+    const { agentId, scheduleId } = await seedMentionAgent({ id: "adoption" });
+    const event = await commentEvent({
+      id: 5050,
+      taskId: await seedTask(),
+      mentionedAgentIds: [agentId],
+    });
+    const attempt = await claimEventAgentAttempt(
+      testDatabase.db,
+      scheduleId!,
+      new Date(),
+      Number(event.id),
+    );
+
+    expect(attempt).toBeTruthy();
+    await activeWebhook(agentId, event);
+    expect(
+      await reconcileAgentTriggerAttempts(
+        testDatabase.db,
+        new Date(Date.now() + 360_000),
+      ),
+    ).toEqual({ adopted: 0, unknown: 1 });
+  });
+
+  async function activeWebhook(
+    agentId: string,
+    event: DomainEventRow,
+  ): Promise<void> {
+    await testDatabase.db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.agent_event_claim_writer='v1'`);
+      await tx.execute(sql`WITH c AS (
+        INSERT INTO agent_event_claims(project_id,source_agent_id,trigger_source,issuer_kind,issuer_key,
+        issuer_token_id,external_event_id,payload_digest)
+        VALUES (${projectId},${agentId},'webhook','S','token','token',${Number(event.id)},agent_event_digest('{}')) RETURNING id)
+        INSERT INTO runs(id,project_id,task_id,agent_id,run_kind,status,flow_version,trigger_source,trigger_event_id,agent_event_claim_id)
+        SELECT gen_random_uuid()::text,${projectId},${event.taskId},${agentId},'agent','Running','v1','webhook',${Number(event.id)},c.id FROM c`);
+    });
+  }
+
+  it.each(["webhook", "manual", "cron"])(
+    "IT-EXTI-02 a busy %s still suppresses the mention",
+    async (source) => {
+      const { agentId } = await seedMentionAgent({ id: "collision" });
+      const taskId = await seedTask();
+      const event = await commentEvent({
+        id: 5051,
+        taskId,
+        mentionedAgentIds: [agentId],
+      });
+
+      if (source === "webhook") await activeWebhook(agentId, event);
+      else
+        await pool.query(
+          `INSERT INTO runs(id,project_id,task_id,agent_id,run_kind,status,flow_version,trigger_source)
+       VALUES ($1,$2,$3,$4,'agent','Running','v1',$5)`,
+          [randomUUID(), projectId, taskId, agentId, source],
+        );
+      await triggers.buildAgentTriggersConsumer({ db }).handle([event, event]);
+      expect(await suppressionRows(taskId)).toHaveLength(1);
+      expect(await runCount(agentId)).toBe(1);
+    },
+  );
+
   // Rows 5 + 12 — suppression, and its structural idempotency.
   it("suppresses when the agent already has an active run and stays one row under redelivery", async () => {
     const { agentId, scheduleId } = await seedMentionAgent({ id: "m-busy" });
@@ -1734,7 +1801,7 @@ describe("mention summons in the agent_triggers consumer (ADR-151)", () => {
     },
   );
 
-  // Row 8 — the claim is the run INSERT under runs_agent_trigger_event_uq.
+  // Row 8 — the scoped claim owns one initial Run.
   it("redelivery of the same event creates exactly one run", async () => {
     const { agentId, scheduleId } = await seedMentionAgent({ id: "m-dedup" });
     const taskId = await seedTask();
@@ -1865,6 +1932,64 @@ describe("mention summons in the agent_triggers consumer (ADR-151)", () => {
       last_outcome: "deduplicated",
     });
   });
+
+  it.each(["mention", "event"] as const)(
+    "IT-EXTI-02 reconfiguration after %s delivery cannot change the native winner",
+    async (first) => {
+      const { agentId, scheduleId } = await seedMentionAgent({
+        id: "reconfigured",
+        bindingEnabled: first === "mention",
+      });
+      const genericId = randomUUID();
+
+      await pool.query(
+        `INSERT INTO agent_schedules(id,project_id,agent_id,trigger_type,event_match,enabled)
+      VALUES($1,$2,$3,'event','{"kinds":["task.comment_added"]}',$4)`,
+        [genericId, projectId, agentId, first === "event"],
+      );
+      const event = await commentEvent({
+        id: 5053,
+        taskId: await seedTask(),
+        mentionedAgentIds: [agentId],
+      });
+      const consumer = triggers.buildAgentTriggersConsumer({ db });
+
+      await consumer.handle([event]);
+      const original = (
+        await pool.query(
+          "SELECT id,agent_schedule_id,agent_event_claim_id FROM runs WHERE agent_id=$1",
+          [agentId],
+        )
+      ).rows;
+
+      expect(original).toEqual([
+        {
+          id: expect.any(String),
+          agent_schedule_id: first === "event" ? genericId : scheduleId,
+          agent_event_claim_id: expect.any(String),
+        },
+      ]);
+      await pool.query("DELETE FROM agent_schedules WHERE agent_id=$1", [
+        agentId,
+      ]);
+      await pool.query(
+        `INSERT INTO agent_schedules(id,project_id,agent_id,trigger_type,event_match)
+      VALUES($1,$2,$3,'mention',null),($4,$2,$3,'event','{"kinds":["task.comment_added"]}')`,
+        [randomUUID(), projectId, agentId, randomUUID()],
+      );
+      await consumer.handle([event, event]);
+      expect(await runCount(agentId)).toBe(1);
+      expect(await suppressionRows(event.taskId!)).toHaveLength(0);
+      expect(
+        (
+          await pool.query(
+            "SELECT run_id FROM agent_event_claims WHERE source_agent_id=$1",
+            [agentId],
+          )
+        ).rows,
+      ).toEqual([{ run_id: original[0].id }]);
+    },
+  );
 
   it("leaves a mention-free comment on the generic path untouched", async () => {
     const agentId = await seedAgent({

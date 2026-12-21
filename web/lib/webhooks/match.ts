@@ -16,6 +16,8 @@ import "server-only";
  * two independent axes; so it does not.
  */
 
+import { isReferenceEvent } from "./taxonomy";
+
 export interface MatchableEvent {
   type: string;
   /** `null` for a user-scoped `attention.*` event. */
@@ -63,6 +65,8 @@ export function subscriptionMatches(
   event: MatchableEvent,
   sub: MatchableSubscription,
 ): boolean {
+  // References require the receipt written by the source transaction.
+  if (isReferenceEvent(event.type)) return false;
   const typeOk =
     sub.eventTypes.includes("*") || sub.eventTypes.includes(event.type);
 

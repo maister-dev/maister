@@ -110,6 +110,11 @@ beforeAll(async () => {
       taskKey: "EXO",
     },
   ]);
+  await db.insert(schema.projectMembers).values({
+    projectId: fx.projectId,
+    userId: fx.ownerId,
+    role: "member",
+  });
   await db.insert(schema.flows).values([
     {
       id: fx.flowId,
@@ -287,7 +292,7 @@ describe("ext comment routes (ADR-078 D12)", () => {
 
   // ADR-151 — the assistant-over-MCP posts summoning comments through this
   // route, so the response must report what resolved without a second call.
-  it("reports resolved agent mentions with their write-time summonability", async () => {
+  it("IT-EXTI-06 races a keyed mention and reports resolved agent mentions with their write-time summonability", async () => {
     await pool.query(
       `insert into agents
          (id, package_name, version_label, origin, name, description, workspace,
@@ -306,10 +311,16 @@ describe("ext comment routes (ADR-078 D12)", () => {
       [randomUUID(), fx.projectId],
     );
 
-    const res = await POST(
-      request("POST", fx.userToken, { body: "@triager please dedupe" }),
-      routeParams(SLUG, fx.taskId),
-    );
+    const deliver = () => {
+      const req = request("POST", fx.userToken, {
+        body: "@triager please dedupe",
+      });
+
+      req.headers.set("Idempotency-Key", "mention-retry");
+
+      return POST(req, routeParams(SLUG, fx.taskId));
+    };
+    const [res, replay] = await Promise.all([deliver(), deliver()]);
 
     expect(res.status).toBe(201);
 
@@ -318,6 +329,16 @@ describe("ext comment routes (ADR-078 D12)", () => {
       mentionedAgents?: Array<{ id: string; summonable: boolean }>;
     };
 
+    expect(await replay.json()).toEqual(payload);
+    expect(payload.comment).not.toHaveProperty("via");
+    const effects = await pool.query(
+      `SELECT c.id FROM task_comments c JOIN domain_events e
+         ON e.payload->>'commentId' = c.id AND e.kind='task.comment_added'
+       WHERE c.task_id=$1 AND c.via_operation_id LIKE 'ext:%'`,
+      [fx.taskId],
+    );
+
+    expect(effects.rows).toHaveLength(1);
     expect(payload.comment.body).toBe(
       "[@core:triager](/agents/core:triager) please dedupe",
     );

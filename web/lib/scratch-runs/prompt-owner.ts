@@ -52,6 +52,7 @@ import {
   staleSessionBinding,
 } from "@/lib/execution-host/session-binding";
 import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
+import { PromptIncarnationPending } from "@/lib/execution-host/prompt-incarnation";
 import { isFencedError } from "@/lib/execution-host/deliverer";
 import { isUnsettledPromptQuarantine } from "@/lib/execution-host/prompt-evidence";
 import { MaisterError } from "@/lib/errors";
@@ -194,6 +195,27 @@ export async function admitScratchPrompt(
 
   if (!binding)
     throw new PromptOwnerInvariantError("scratch_admission_incarnation");
+  // Cancellation is session-scoped. A retry targeting this incarnation must
+  // settle before a successor can take over the session.
+  const [cancel] = await tx
+    .select({ id: executionCommands.id })
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.executionAssignmentId, assignment.id),
+        eq(executionCommands.targetSessionId, hostSessionId),
+        eq(executionCommands.kind, "session.cancel"),
+        inArray(executionCommands.state, ["queued", "delivering", "accepted"]),
+      ),
+    )
+    .limit(1);
+
+  if (cancel)
+    throw new PromptIncarnationPending({
+      runId,
+      assignmentId: assignment.id,
+      hostSessionId,
+    });
   const identity = scratchTurnIdentity(owner, assignment.id);
 
   const common = {
@@ -324,7 +346,7 @@ export async function prepareScratchPrompt(input: {
           throw new PromptOwnerDeferred("scratch_transcript_pending");
       }
       if (outcome.state === "succeeded" && ref.variant === "message")
-        await markScratchQuestionDelivered(tx, ref.runId, ref.messageId);
+        await markScratchQuestionDelivered(tx, ref.runId, ref.messageId, command.id);
       if (packageTurn && assistantEventId)
         await journalFlowAssistantTurnAction(tx, {
           runId: ref.runId,

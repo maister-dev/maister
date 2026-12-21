@@ -123,17 +123,27 @@ vi.mock("@/lib/db/client", () => ({
   getDb: () => fakeDb,
 }));
 
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: vi.fn(async () => ({
-    id: "user-1",
-    role: "member",
-    mustChangePassword: false,
-  })),
-  requireProjectAction: vi.fn(async () => ({
-    user: { id: "user-1", role: "member" },
-    role: "member",
-  })),
-}));
+vi.mock("@/lib/authz", () => {
+  const requireProjectAction = vi.fn(
+    async (_projectId: string, _action: string) => ({
+      user: { id: "user-1", role: "member" },
+      role: "member",
+    }),
+  );
+
+  return {
+    requireActiveSession: vi.fn(async () => ({
+      id: "user-1",
+      role: "member",
+      mustChangePassword: false,
+    })),
+    requireProjectAction,
+    requireProjectActionForUser: vi.fn(
+      async (_userId: string, projectId: string, action: string) =>
+        requireProjectAction(projectId, action),
+    ),
+  };
+});
 
 // ADR-166 (strict): the wire client no longer exports a bare `deleteSession`;
 // the execution-host module mock routes the bound client's `session.delete` to

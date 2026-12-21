@@ -873,6 +873,8 @@ The request binds to the exact admitted prompt and incarnation. Stop and termina
 
 ## Per-conversation visibility controls (Implemented — ADR-233)
 
+The [personal Scratch API](external-personal-workspaces.md#private-scratch) restricts every view and message to the project Run author. A shared Run remains absent from peer token listings. A new text message compares the current user message ID while holding the native Run and dialog locks. The stop service verifies the actor before teardown and at command admission. The administrative slot stop independently checks its administrator session. Web and external requests use the same recovery and discard services. A reviewed excerpt creates a literal comment without linking the conversation. Only a confirmed link can widen visibility through this interface.
+
 Project-scoped scratch runs carry an explicit `visibility` (`'private' | 'project'`,
 `NOT NULL`) with `'private'` as the default for new launches. Migration 0440 backfills pre-existing rows to `'project'`. Point guards and SQL predicates in `web/lib/scratch-runs/visibility.ts` share the Scratch ownership policy across application reads and actions.
 

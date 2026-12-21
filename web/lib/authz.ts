@@ -119,9 +119,9 @@ export function projectRolesForActions(
   );
 }
 
-async function loadUser(id: string) {
+async function loadUser(id: string, connection?: ReturnType<typeof db>) {
   log.debug({ userId: id }, "[authz] loadUser");
-  const rows = await db()
+  const rows = await (connection ?? db())
     .select({
       id: users.id,
       role: users.role,
@@ -334,8 +334,9 @@ export async function requireGlobalRole(min: GlobalRole): Promise<SessionUser> {
 export async function getProjectRole(
   userId: string,
   projectId: string,
+  connection?: ReturnType<typeof db>,
 ): Promise<ProjectRole | null> {
-  const rows = await db()
+  const rows = await (connection ?? db())
     .select({ role: projectMembers.role })
     .from(projectMembers)
     .where(
@@ -430,8 +431,9 @@ export async function requireCompanyActionForUser(
 
 export async function requireActiveUserById(
   userId: string,
+  connection?: ReturnType<typeof db>,
 ): Promise<SessionUser> {
-  const row = await loadUser(userId);
+  const row = await loadUser(userId, connection);
 
   if (!row) {
     log.warn({ userId }, "denied: missing user");
@@ -474,6 +476,7 @@ async function requireProjectRoleForActiveUser(
   user: SessionUser,
   projectId: string,
   min: ProjectRole,
+  connection?: ReturnType<typeof db>,
 ): Promise<ProjectAccess> {
   // ADR-185: a project-less run (a librarian conversation, a local-package
   // assistant) has no project to grant access to. A route that cast its NULL
@@ -494,7 +497,7 @@ async function requireProjectRoleForActiveUser(
     return { user, role: "owner" };
   }
 
-  const role = await getProjectRole(user.id, projectId);
+  const role = await getProjectRole(user.id, projectId, connection);
   const granted = role !== null && PROJECT_ORDER[role] >= PROJECT_ORDER[min];
 
   log.debug({ userId: user.id, projectId, role, min, granted }, "project role");
@@ -527,10 +530,11 @@ export async function requireProjectRoleForUser(
   userId: string,
   projectId: string,
   min: ProjectRole,
+  connection?: ReturnType<typeof db>,
 ): Promise<ProjectAccess> {
-  const user = await requireActiveUserById(userId);
+  const user = await requireActiveUserById(userId, connection);
 
-  return requireProjectRoleForActiveUser(user, projectId, min);
+  return requireProjectRoleForActiveUser(user, projectId, min, connection);
 }
 
 export function requireProjectAction(
@@ -544,11 +548,13 @@ export function requireProjectActionForUser(
   userId: string,
   projectId: string,
   action: ProjectAction,
+  connection?: ReturnType<typeof db>,
 ): Promise<ProjectAccess> {
   return requireProjectRoleForUser(
     userId,
     projectId,
     PROJECT_ACTION_MIN[action],
+    connection,
   );
 }
 

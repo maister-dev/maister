@@ -19,7 +19,7 @@ import { lockPersonalMediaGrant, PERSONAL_ANSWER_UPLOAD_SCOPE } from "./human-hi
 import {
   structuredAskDeclaration,
   structuredAskResponseSchema,
-  versionedStructuredAskPublicationSchema,
+  versionedStructuredAskSchema,
 } from "@/lib/structured-ask";
 
 const attachment = z.strictObject({ attachmentId: z.uuid() });
@@ -38,7 +38,7 @@ export async function claimStructuredAskMedia(
   attribution: HumanAnswerAttribution,
   response: unknown,
 ): Promise<void> {
-  const declaration = versionedStructuredAskPublicationSchema.safeParse(
+  const declaration = versionedStructuredAskSchema.safeParse(
     structuredAskDeclaration(request.schema),
   );
   if (!declaration.success || declaration.data.version !== 2) return;

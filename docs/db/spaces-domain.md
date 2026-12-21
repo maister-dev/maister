@@ -34,6 +34,8 @@ erDiagram
 
 ## Proposals, initiatives, confirmation, and outcome review (`0423`–`0424`)
 
+Each direct edit stores the caller's source message with inherited disclosure constraints and a null turn on the immutable proposal revision. Assistant revisions retain their originating turn. Version 2 of `space_initiative_confirmations.receipt_json` includes the publication-time task keys and directed relation IDs. Readers preserve missing historical IDs as null and never reconstruct them from a later agreement. Preview proofs are short-lived and excluded from the replay digest.
+
 Confirmed proposals materialize into `space_initiatives`, immutable `space_agreement_revisions` (`deliverable_only | release_coupled`), `space_initiative_tasks`, and `space_initiative_confirmations`, while outcome review freezes `space_review_bases`, `space_criterion_evidence`, and `space_review_decisions`.
 
 ```mermaid
@@ -170,6 +172,14 @@ readiness and review use the named checks from the active generation.
 
 - Project deletion (`projects`) never blocks on Spaces: `space_projects`, `space_discussions` (project-scoped), `space_initiative_tasks`, and `space_release_targets` cascade or nullify per above, while `task_relations.space_id` uses `ON DELETE SET NULL` and `space_criterion_evidence.producer_project_id` uses `ON DELETE SET NULL` so historical evidence and cross-project task dependencies survive project removal cleanly.
 - Lock ordering across multi-table writes: `spaces (FOR UPDATE)` -> `space_discussions (FOR UPDATE)` -> `space_proposals` / `space_initiatives (FOR UPDATE)` -> participating `projects` sorted ascending by `project_id` (`FOR NO KEY UPDATE` prior to `lockProjectWriteGrant` `FOR SHARE` on `users, projects`) -> `takeGatingRelationLock(tx)` -> `space_release_targets` / `space_release_claims`.
+
+## Direct proposal edits and confirmation receipts (Implemented)
+
+No new column or relaxed constraint is required. `space_proposal_revisions.turn_id` is nullable and `space_proposal_revisions_turn_uq` permits distinct nulls. The required `source_message_id` still references `space_discussion_messages` with NO ACTION. Under the native discussion and proposal locks compare actor, head, context epoch and scope generation. Insert a real author message with the same visibility references, then a revision with a null turn in the same transaction. Race two edits from one head and prove one message/revision pair survives. A subsequent edit at the new head must also succeed.
+
+Use the existing `space_idempotency_records` principal, scope, resource and qualified key. Bind a signed, expiring preview to actor, payload, audience, scope and head, plus agreement revision for amendments. Recheck inside the native confirmation transaction. For confirm and amend, reauthorize the destination, then resolve exact replay against the stored semantic digest before testing preview expiry or a changed head. The digest excludes the transient proof. Require fresh proof for a new effect. Extend `space_initiative_confirmations.receipt_json` with a version, task keys and directed edges. Return explicit unknown for missing historical evidence. Preserve uniqueness by proposal and revision. Keep `space_release_observations_replay_uq` on release step and non-null qualified key. Reauthorize the observer and sources, then compare the stored epoch and digest before requiring an active lease for a new observation. An exact historical replay need not renew its lease.
+
+Migration 0536 adds the `initiative_hold_transitions` table (wired into outbox capture in 0538 and audience filtering in 0539) keyed by initiative, agreement revision, review basis and observed proof version. Keep reason, expiry deadline and event ID. The release reconciler scans due proofs on restart, locks the initiative and observation, then compares the current basis, expiry and replacement proof. Discard superseded work. Insert the held transition and matching outbox event atomically on the first successful comparison. Concurrent readers derive the hold from current proof even before reconciliation. Race proof replacement and two expiry workers, asserting at most one event per superseded basis and zero events if renewal wins.
 
 ## Linked artifacts
 

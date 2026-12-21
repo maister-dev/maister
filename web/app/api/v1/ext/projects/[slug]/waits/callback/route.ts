@@ -33,7 +33,7 @@ export async function GET(
     request,
     { slug, db, scopeLabel: "waits:signal", endpoint, method: "GET" },
     async ({ actor, projectId }) => {
-      if (actor.tokenKind !== "project")
+      if (actor.publicCredential !== "S")
         return privateJson(
           { code: "UNAUTHORIZED", message: "Project token required" },
           403,
@@ -80,7 +80,8 @@ export async function GET(
           runId: runWaits.runId,
           waitId: runWaits.id,
           state: runWaits.state,
-          expired: sql<boolean>`coalesce(${runWaits.state}='reserved' AND ${runWaits.reservedUntil} <= clock_timestamp(), false)`,
+          expired: sql<boolean>`coalesce((${runWaits.state}='reserved' AND ${runWaits.reservedUntil} <= clock_timestamp())
+            OR (${runWaits.state}='open' AND ${runWaits.deadlineAt} <= clock_timestamp()), false)`,
         })
         .from(runWaits)
         .innerJoin(
@@ -116,7 +117,12 @@ export async function GET(
         );
       const [match] = matches;
 
-      if (!match || match.expired || match.state === "closed")
+      if (
+        !match ||
+        match.expired ||
+        match.state === "closed" ||
+        match.state === "resolved"
+      )
         return privateJson(
           { code: "NOT_FOUND", message: "Wait callback not found" },
           404,

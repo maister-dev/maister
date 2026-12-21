@@ -1,9 +1,6 @@
 import "server-only";
 
-
 import type { Db } from "@/lib/execution-host/db";
-import { budgetExportConflict, budgetExportSchema, type BudgetExport } from "@/lib/execution-host/budget-park-authority";
-import { exportBudgetPark, reviewBudgetExport } from "@/lib/workbench-lifecycle/budget-park";
 import type {
   BudgetAxis,
   BudgetScope,
@@ -47,15 +44,36 @@ import {
   assertPersonalReviewWorkspaceReady,
   isSpecialPlanReview,
 } from "./personal-hitl-review";
-import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
+import {
+  acceptedAnswer,
+  beginDeliveryRetry,
+  markDeliveryFailure,
+  recordApiAnswer,
+} from "./hitl-answer-receipt";
+import {
+  authorizePendingReplay,
+  authorizeStoredRecovery,
+  currentAnswerAttempt,
+  type RecoveryIdentity,
+} from "./hitl-delivery-recovery";
+import { bindAnswerContinuation } from "./hitl-continuation";
 
+import {
+  budgetExportConflict,
+  budgetExportSchema,
+  type BudgetExport,
+} from "@/lib/execution-host/budget-park-authority";
+import {
+  exportBudgetPark,
+  reviewBudgetExport,
+} from "@/lib/workbench-lifecycle/budget-park";
+import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { authorizeRunStructuredAskSelections } from "@/lib/services/structured-ask-options";
 import { claimStructuredAskMedia } from "@/lib/services/hitl-media-claim";
 import {
   canonicalStructuredAskResponse,
   structuredAskDeclaration,
-  versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
@@ -152,6 +170,7 @@ import {
   readAgentPermissionResume,
 } from "@/lib/agents/permission-resume";
 import {
+  assertAgentPermissionDelivery,
   prepareAgentPermissionResponse,
   completeAgentPermissionDelivery,
 } from "@/lib/agents/permission";
@@ -425,7 +444,9 @@ export async function claimAgentResumeSlot(
   executionHosts?: ExecutionHosts,
 ): Promise<AgentResumeClaim> {
   const hosts = executionHosts ?? createExecutionHosts({ db });
-  const placementHost = await resolveRunPlacementHost(db, runId, { transport: hosts.transport });
+  const placementHost = await resolveRunPlacementHost(db, runId, {
+    transport: hosts.transport,
+  });
   const [current] = await db
     .select({ status: runs.status })
     .from(runs)
@@ -746,6 +767,7 @@ export type HitlActor =
     }
   | {
       kind: "api_token";
+      publicCredential?: import("@/lib/tokens/verify").PublicCredential;
       tokenId: string;
       projectId: string;
       label: string;
@@ -818,6 +840,7 @@ type HandlerArgs = {
   recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
   onAcceptanceAuditCommitted?: () => void;
   retryStoredStructuredAnswer?: true;
+  recovery?: RecoveryIdentity;
   // ADR-166: every host-bound command of the run goes through a client bound
   // to its execution assignment.
   executionHosts: ExecutionHosts;
@@ -1243,7 +1266,8 @@ async function handlePermissionResponse(
   };
   const projectScratch =
     runRow.runKind === "scratch" && typeof runRow.projectId === "string";
-  let assignmentClaim = projectScratch
+  const claimUnderLock = projectScratch || args.recovery || hitlRow.acceptedId;
+  let assignmentClaim = claimUnderLock
     ? null
     : await claimAssignmentForResponse(assignmentInput);
 
@@ -1339,7 +1363,17 @@ async function handlePermissionResponse(
         tx,
       );
     }
-    if (projectScratch)
+    if (args.recovery)
+      await authorizeStoredRecovery(tx, lockedRun, lockedHitl, args.recovery);
+    else if (lockedHitl.response?.optionId === optionId)
+      await authorizePendingReplay(
+        tx,
+        lockedRun,
+        lockedHitl,
+        hitlRow,
+        args.actor,
+      );
+    if (claimUnderLock)
       assignmentClaim = await claimAssignmentForResponse({
         ...assignmentInput,
         db: tx,
@@ -1375,6 +1409,28 @@ async function handlePermissionResponse(
       await assertFlowPermissionDelivery(tx, lockedHitl.schema ?? {});
       const deliverySchema = lockedHitl.schema as typeof schema;
       const client = await args.executionHosts.forRun(runId);
+
+      if (
+        args.recovery ||
+        (lockedHitl.deliveryCommandId &&
+          args.actor.kind === "api_token" &&
+          args.actor.publicCredential === "P")
+      ) {
+        await assertAgentPermissionDelivery(tx, deliverySchema);
+        const prepared = await client.reattachPermissionInput(
+          tx,
+          lockedHitl.deliveryCommandId,
+          deliverySchema.supervisorSessionId,
+          {
+            kind: "permission",
+            action: "select",
+            requestId: deliverySchema.requestId,
+            optionId,
+          },
+        );
+
+        return { client, prepared };
+      }
       const prepared =
         (await prepareFlowPermissionResponse(tx, client, hitlRequestId)) ??
         (await prepareAgentPermissionResponse(tx, client, hitlRequestId)) ??
@@ -1389,6 +1445,7 @@ async function handlePermissionResponse(
     };
 
     if (stored && stored.optionId === optionId) {
+      await beginDeliveryRetry(tx, lockedHitl);
       const delivery = await prepareDelivery();
 
       return {
@@ -1414,10 +1471,18 @@ async function handlePermissionResponse(
     const companyConsent = isCompanyFlowResource(lockedRun)
       ? retainCompanyPermissionConsent(args.actor, assignmentClaim)
       : null;
+    const receipt = acceptedAnswer();
 
     await tx
       .update(hitlRequests)
       .set({
+        ...receipt,
+        answerAttribution: await resolveAnswerAttribution(
+          tx,
+          args.actor,
+          lockedRun.projectId,
+          lockedRun.companyId,
+        ),
         response: {
           optionId,
           ...(companyConsent ? { _audit: { companyConsent } } : {}),
@@ -1432,6 +1497,19 @@ async function handlePermissionResponse(
       );
 
     const delivery = await prepareDelivery();
+
+    if (delivery?.prepared.commandId)
+      await tx
+        .update(hitlRequests)
+        .set({ deliveryCommandId: delivery.prepared.commandId })
+        .where(eq(hitlRequests.id, hitlRequestId));
+    await recordApiAnswer(
+      tx,
+      hitlRequestId,
+      args.actor,
+      receipt.answerAcceptedAt,
+      { optionId },
+    );
 
     return {
       kind: "claimed",
@@ -1682,6 +1760,11 @@ async function handlePermissionResponse(
     } catch (err) {
       if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE")
         throw err;
+      await markDeliveryFailure(
+        db,
+        hitlRequestId,
+        deliveryUnavailableReason(err),
+      );
       log.warn(
         {
           runId,
@@ -2219,12 +2302,19 @@ async function handlePermissionResponse(
           if (runRow.runKind === "scratch") {
             await tx
               .update(runSessionIncarnations)
-              .set({ state: "checkpointed", terminalReason: { reason: "checkpoint" } })
-              .where(and(
-                eq(runSessionIncarnations.runId, runId),
-                eq(runSessionIncarnations.hostSessionId, schema.supervisorSessionId),
-                inArray(runSessionIncarnations.state, ["created", "active"]),
-                sql`EXISTS (
+              .set({
+                state: "checkpointed",
+                terminalReason: { reason: "checkpoint" },
+              })
+              .where(
+                and(
+                  eq(runSessionIncarnations.runId, runId),
+                  eq(
+                    runSessionIncarnations.hostSessionId,
+                    schema.supervisorSessionId,
+                  ),
+                  inArray(runSessionIncarnations.state, ["created", "active"]),
+                  sql`EXISTS (
                   SELECT 1 FROM execution_commands c
                   JOIN runs r ON r.id = c.run_id AND r.execution_assignment_id = c.execution_assignment_id
                   WHERE c.id = ${prepared.commandId} AND c.kind = 'session.input'
@@ -2234,7 +2324,8 @@ async function handlePermissionResponse(
                     AND c.execution_host_id = ${runSessionIncarnations.executionHostId}
                     AND c.target_session_id = ${runSessionIncarnations.hostSessionId}
                 )`,
-              ));
+                ),
+              );
           }
           await withdrawRefusedDelivery();
 
@@ -2412,6 +2503,11 @@ async function handlePermissionResponse(
     }
 
     if (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
+      await markDeliveryFailure(
+        db,
+        hitlRequestId,
+        deliveryUnavailableReason(err),
+      );
       log.warn(
         {
           runId,
@@ -3793,11 +3889,28 @@ async function handleFormHumanResponse(
       lockedRun.projectId,
       lockedRun.companyId,
     );
+
     if (reviewPreviewFingerprints && lockedRun.projectId)
-      await authorizeReviewFeedback(tx, runId, lockedRun.projectId, answerAttribution);
+      await authorizeReviewFeedback(
+        tx,
+        runId,
+        lockedRun.projectId,
+        answerAttribution,
+      );
     else await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
 
-    if (args.retryStoredStructuredAnswer && args.actor.kind === "user") {
+    if (args.recovery) {
+      await authorizeStoredRecovery(tx, lockedRun, lockedHitl, args.recovery);
+    } else if (args.retryStoredStructuredAnswer && args.actor.kind === "user") {
+      if (
+        lockedHitl.response &&
+        !lockedHitl.respondedAt &&
+        !(await currentAnswerAttempt(tx, lockedHitl, lockedRun))
+      )
+        throw new MaisterError(
+          "CONFLICT",
+          "This request no longer owns the active attempt",
+        );
       if (
         lockedRun.projectId &&
         !(await lockProjectWriteGrant(
@@ -3857,6 +3970,15 @@ async function handleFormHumanResponse(
       }
 
       // same payload — idempotent retry. Fall through to artifact write.
+      if (!args.recovery)
+        await authorizePendingReplay(
+          tx,
+          lockedRun,
+          lockedHitl,
+          hitlRow,
+          args.actor,
+        );
+      await beginDeliveryRetry(tx, lockedHitl);
       const assignmentClaim = await claimAssignmentForResponse({
         db: tx,
         hitlRequestId,
@@ -3904,7 +4026,13 @@ async function handleFormHumanResponse(
         lockedHitl.schema,
         rawResponse,
       );
-    if (answerAttribution) await claimStructuredAskMedia(tx, lockedHitl, answerAttribution, rawResponse);
+    if (answerAttribution)
+      await claimStructuredAskMedia(
+        tx,
+        lockedHitl,
+        answerAttribution,
+        rawResponse,
+      );
     if (
       answerAttribution?.answeredVia === "personal_token" &&
       isReviewSchema(lockedHitl.schema)
@@ -3973,10 +4101,12 @@ async function handleFormHumanResponse(
 
     const confidenceFields =
       confidence !== undefined ? { humanConfidence: confidence } : {};
+    const receipt = acceptedAnswer();
 
     await tx
       .update(hitlRequests)
       .set({
+        ...receipt,
         response: responseToStore,
         additionalNote,
         answerAttribution,
@@ -3991,6 +4121,17 @@ async function handleFormHumanResponse(
         ),
       );
 
+    await recordApiAnswer(
+      tx,
+      hitlRequestId,
+      args.actor,
+      receipt.answerAcceptedAt,
+      {
+        response: responseToStore,
+        additionalNote,
+        ...confidenceFields,
+      },
+    );
     if (answerAttribution?.answeredVia === "personal_token") {
       await args.recordSuccessAudit?.(tx, 202);
     }
@@ -4021,7 +4162,10 @@ async function handleFormHumanResponse(
 
   if (claim.kind === "claimed" && claim.auditedAtAcceptance)
     args.onAcceptanceAuditCommitted?.();
-  if (claim.kind === "claimed" && structuredAskDeclaration(hitlRow.schema) !== undefined)
+  if (
+    claim.kind === "claimed" &&
+    structuredAskDeclaration(hitlRow.schema) !== undefined
+  )
     runEventWakeBus.wake(runId);
 
   if (claim.kind === "already-delivered") {
@@ -4091,6 +4235,7 @@ async function handleFormHumanResponse(
 
     await atomicWriteJson(inputPath, artifact);
   } catch (err) {
+    await markDeliveryFailure(db, hitlRequestId, "delivery_unavailable");
     // respondedAt is still null — leave the row claimed and retryable.
     // The user's intent is durably stored in the DB; the runner's
     // resume-from-existing-input branch will read it on the next try.
@@ -4120,9 +4265,37 @@ async function handleFormHumanResponse(
   // isResume detection); flipping status here would defeat the
   // resume gate and restart the flow at step 0.
   await db.transaction(async (tx: any) => {
+    // The delivery webhook references the Run. Lock Run before HITL so a
+    // concurrent response cannot hold the Run while waiting on this HITL row.
+    await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .for("no key update");
+
+    // Persist the idle wake before attempting to claim immediate capacity.
+    if (structuredAskDeclaration(hitlRow.schema) !== undefined) {
+      await tx
+        .update(runs)
+        .set({
+          resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
+        })
+        .where(
+          and(
+            eq(runs.id, runId),
+            eq(runs.status, "NeedsInputIdle"),
+            eq(runs.currentStepId, hitlRow.stepId),
+          ),
+        );
+    }
     const stamped = await tx
       .update(hitlRequests)
-      .set({ respondedAt: new Date() })
+      .set({
+        respondedAt: new Date(),
+        ...(structuredAskDeclaration(hitlRow.schema) !== undefined && {
+          continuationOutcome: "queued",
+        }),
+      })
       .where(
         and(
           eq(hitlRequests.id, hitlRequestId),
@@ -5039,7 +5212,13 @@ async function preflightParkExportBranch(args: {
     );
   }
   if (workspace.ownershipKind === "host_owned")
-    return reviewBudgetExport(args.db, workspace, args.pauseId, args.actorId, args.branchName);
+    return reviewBudgetExport(
+      args.db,
+      workspace,
+      args.pauseId,
+      args.actorId,
+      args.branchName,
+    );
 
   if (!workspace.worktreePath || !workspace.parentRepoPath) {
     throw new MaisterError(
@@ -5422,12 +5601,19 @@ async function handleBudgetBreachResponse(args: {
   }
 
   let reviewedExport: BudgetExport | undefined;
+
   if (decision.optionId === "park" && decision.mode === "export") {
     if (args.actor.kind !== "user" || args.actor.personalTokenId)
-      throw new MaisterError("UNAUTHORIZED", "Budget export requires an interactive user");
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Budget export requires an interactive user",
+      );
     if (needsPreClaimChecks)
       reviewedExport = await preflightParkExportBranch({
-        db, runId, pauseId: hitlRequestId, actorId: args.actor.userId,
+        db,
+        runId,
+        pauseId: hitlRequestId,
+        actorId: args.actor.userId,
         branchName: decision.branchName ?? "",
       });
   }
@@ -5487,8 +5673,10 @@ async function handleBudgetBreachResponse(args: {
       if (decision.optionId === "park") {
         return {
           transition: "park-claimed",
-          parkExport: locked.response?.parkExport === undefined ? undefined :
-            budgetExportSchema.parse(locked.response.parkExport),
+          parkExport:
+            locked.response?.parkExport === undefined
+              ? undefined
+              : budgetExportSchema.parse(locked.response.parkExport),
           reDrive: true,
           stage: claim.stage,
           ref: budgetBreachClaimRef(locked.response),
@@ -5640,21 +5828,25 @@ async function handleBudgetBreachResponse(args: {
         throw new MaisterError("CONFIG", "budget park decision lost narrowing");
       }
 
-      if (outcome.parkExport && (args.actor.kind !== "user" ||
-        outcome.parkExport.actorId !== args.actor.userId ||
-        outcome.parkExport.pauseId !== hitlRequestId)) budgetExportConflict();
+      if (
+        outcome.parkExport &&
+        (args.actor.kind !== "user" ||
+          outcome.parkExport.actorId !== args.actor.userId ||
+          outcome.parkExport.pauseId !== hitlRequestId)
+      )
+        budgetExportConflict();
       const parked =
         outcome.reDrive && outcome.stage === "terminalized"
           ? { runStatus: "Abandoned", ref: outcome.ref ?? null }
           : outcome.parkExport
             ? await exportBudgetPark(db, runId, outcome.parkExport)
             : await performBudgetPark({
-              db,
-              executionHosts,
-              decision,
-              runId,
-              hitlRequestId,
-            });
+                db,
+                executionHosts,
+                decision,
+                runId,
+                hitlRequestId,
+              });
 
       if (!(outcome.reDrive && outcome.stage === "terminalized")) {
         await setBudgetBreachStage({
@@ -6076,7 +6268,9 @@ export async function claimNodeInterruptResume(
   }
   if (current?.status !== "NeedsInputIdle") return "noop";
   const hosts = executionHosts ?? createExecutionHosts({ db });
-  const placementHost = await resolveRunPlacementHost(db, runId, { transport: hosts.transport });
+  const placementHost = await resolveRunPlacementHost(db, runId, {
+    transport: hosts.transport,
+  });
   const claim = await db.transaction(
     async (tx: any): Promise<NodeInterruptResumeClaim> => {
       await takeSchedulerLock(tx);
@@ -6741,6 +6935,7 @@ async function handleNodeInterruptResponse(args: {
 
     let addressedRestore:
       { checkpointId: string; actorId: string; attemptId: string } | undefined;
+
     if (addressedCheckpoint) {
       if (actor.kind !== "user" || !targetNodeId)
         throw new MaisterError(
@@ -6754,6 +6949,7 @@ async function handleNodeInterruptResponse(args: {
         runId,
         targetNodeId,
       );
+
       if (checkpoint.ref !== addressedCheckpoint)
         throw new MaisterError(
           "CHECKPOINT",
@@ -6977,6 +7173,7 @@ async function handleAgentQuestionResponse(
         humanActor,
         task.projectId,
       );
+
       await authorizePersonalHumanAnswerSource(tx, answerAttribution, runId);
 
       const reTriggerMode = lockedHitl.reTriggerMode;
@@ -7121,12 +7318,23 @@ async function handleAgentQuestionResponse(
       }
 
       if (answerAttribution)
-        await claimStructuredAskMedia(tx, lockedHitl, answerAttribution, response);
+        await claimStructuredAskMedia(
+          tx,
+          lockedHitl,
+          answerAttribution,
+          response,
+        );
       const now = new Date();
 
       await tx
         .update(hitlRequests)
-        .set({ response, additionalNote, answerAttribution, respondedAt: now })
+        .set({
+          ...acceptedAnswer(now),
+          response,
+          additionalNote,
+          answerAttribution,
+          respondedAt: now,
+        })
         .where(
           and(
             eq(hitlRequests.id, hitlRequestId),
@@ -7217,9 +7425,6 @@ async function handleAgentQuestionResponse(
       });
 
       if (reTriggerMode === "triage") {
-        const declaration = versionedStructuredAskPublicationSchema.safeParse(
-          structuredAskDeclaration(lockedHitl.schema),
-        );
         const projectRows = await tx
           .select({ taskKey: projects.taskKey })
           .from(projects)
@@ -7239,7 +7444,7 @@ async function handleAgentQuestionResponse(
           taskRef: `${project.taskKey}-${task.number}`,
           title: task.title,
           actor: eventActor,
-          ...(source.agentKind !== "operational" && declaration.success && declaration.data.version === 2 && {
+          ...(source.agentKind !== "operational" && {
             clarificationSource: { runId, hitlRequestId },
           }),
         });
@@ -7273,6 +7478,13 @@ async function handleAgentQuestionResponse(
         },
       });
 
+      await bindAnswerContinuation(
+        tx,
+        runId,
+        hitlRequestId,
+        task.id,
+        source.agentKind === "operational" ? "operational" : reTriggerMode,
+      );
       await args.recordSuccessAudit?.(
         tx,
         source.agentKind === "operational" ? 202 : 200,
@@ -7357,6 +7569,7 @@ export async function respondToHitl(
     executionHosts?: ExecutionHosts;
     wakeFlowQueue?: () => void;
     restartPrincipal?: InteractiveTaskLaunchPrincipal;
+    recovery?: RecoveryIdentity;
   },
 ): Promise<NextResponse> {
   const { db, recordSuccessAudit } = deps;
@@ -7407,67 +7620,8 @@ export async function respondToHitl(
     }
   }
 
-  const hitlRows = await db
-    .select()
-    .from(hitlRequests)
-    .where(eq(hitlRequests.id, hitlRequestId));
-  const hitlRow = hitlRows[0];
-
-  if (!hitlRow) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `hitl request not found: ${hitlRequestId}`,
-    );
-  }
-  if (hitlRow.runId !== runId) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `hitl request ${hitlRequestId} does not belong to run ${runId}`,
-    );
-  }
-  const structured = structuredAskDeclaration(hitlRow.schema) !== undefined;
-  const retryStoredStructuredAnswer = body.retryDelivery === true;
-
-  if (
-    retryStoredStructuredAnswer &&
-    (!structured ||
-      bodyKeys.length !== 1 ||
-      bodyKeys[0] !== "retryDelivery" ||
-      !ownsStructuredAskFileDelivery({
-        kind: hitlRow.kind,
-        flowNodeAttemptId: hitlRow.flowNodeAttemptId,
-        scratchQuestionSource: hitlRow.scratchQuestionSource,
-      }) ||
-      actor.kind !== "user" ||
-      actor.personalTokenId)
-  )
-    throw new MaisterError(
-      "CONFIG",
-      "This request does not accept a stored delivery retry",
-    );
-
-  if (
-    structured &&
-    !retryStoredStructuredAnswer &&
-    (!bodyKeys.includes("response") ||
-      bodyKeys.some((key) => key !== "response" && key !== "additionalNote"))
-  )
-    throw new MaisterError(
-      "CONFIG",
-      "A Structured Ask accepts response and an optional additional note",
-    );
-
-  // AUTHZ branch on actor kind
-  if (
-    actor.kind === "user" &&
-    actor.personalTokenId &&
-    isSpecialPlanReview(hitlRow.schema)
-  )
-    throw new MaisterError(
-      "UNAUTHORIZED",
-      "Plan review requires a browser session",
-    );
-
+  // AUTHZ before loading or validating HITL request details so unauthorized
+  // callers never learn whether a request belongs to the run or its schema kind.
   if (actor.kind === "user") {
     // ADR-097: a project-less local-package assistant run (projectId NULL)
     // carries member-level RBAC (any active user, per ADR-096); a project run
@@ -7487,7 +7641,44 @@ export async function respondToHitl(
     ) {
       await requireProjectAction(runRow.projectId, "answerHitl");
     }
-  } else {
+  } else if (actor.projectId !== runRow.projectId) {
+    // Defense-in-depth project scope (the ext route already existence-hides a
+    // cross-project run as 404; this re-check guarantees the service alone never
+    // answers across projects).
+    throw new MaisterError("UNAUTHORIZED", "actor project mismatch");
+  }
+
+  const hitlRows = await db
+    .select()
+    .from(hitlRequests)
+    .where(eq(hitlRequests.id, hitlRequestId));
+  const hitlRow = hitlRows[0];
+
+  if (!hitlRow) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `hitl request not found: ${hitlRequestId}`,
+    );
+  }
+  if (hitlRow.runId !== runId) {
+    throw new MaisterError(
+      "PRECONDITION",
+      `hitl request ${hitlRequestId} does not belong to run ${runId}`,
+    );
+  }
+
+  // Request-kind authority gates before body shape validation.
+  if (
+    actor.kind === "user" &&
+    actor.personalTokenId &&
+    isSpecialPlanReview(hitlRow.schema)
+  )
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Plan review requires a browser session",
+    );
+
+  if (actor.kind !== "user") {
     // D7 (ADR-055): a `human`-kind HITL (incl. graph human_review) is a Flow gate
     // that ONLY a human actor may satisfy. A machine token can never answer it,
     // even holding hitl:respond scope. Enforced here (the shared chokepoint),
@@ -7512,19 +7703,46 @@ export async function respondToHitl(
         `a ${hitlRow.kind}-kind HITL request requires a human actor`,
       );
     }
-    // Defense-in-depth project scope (the ext route already existence-hides a
-    // cross-project run as 404; this re-check guarantees the service alone never
-    // answers across projects).
-    if (actor.projectId !== runRow.projectId) {
-      throw new MaisterError("UNAUTHORIZED", "actor project mismatch");
-    }
   }
+
+  const structured = structuredAskDeclaration(hitlRow.schema) !== undefined;
+  const retryStoredStructuredAnswer = body.retryDelivery === true;
+
+  if (
+    retryStoredStructuredAnswer &&
+    (!structured ||
+      bodyKeys.length !== 1 ||
+      bodyKeys[0] !== "retryDelivery" ||
+      !ownsStructuredAskFileDelivery({
+        kind: hitlRow.kind,
+        flowNodeAttemptId: hitlRow.flowNodeAttemptId,
+        scratchQuestionSource: hitlRow.scratchQuestionSource,
+      }) ||
+      actor.kind !== "user" ||
+      (actor.personalTokenId && !deps.recovery))
+  )
+    throw new MaisterError(
+      "CONFIG",
+      "This request does not accept a stored delivery retry",
+    );
+
+  if (
+    structured &&
+    !retryStoredStructuredAnswer &&
+    (!bodyKeys.includes("response") ||
+      bodyKeys.some((key) => key !== "response" && key !== "additionalNote"))
+  )
+    throw new MaisterError(
+      "CONFIG",
+      "A Structured Ask accepts response and an optional additional note",
+    );
 
   if (hitlRow.kind === "permission") {
     log.debug({ runId, hitlRequestId, branch: "permission" }, "dispatch");
 
     return await handlePermissionResponse({
       db,
+      recovery: deps.recovery,
       hitlRow,
       runRow,
       bodyKeys,
@@ -7810,6 +8028,7 @@ export async function respondToHitl(
 
   return await handleFormHumanResponse({
     db,
+    recovery: deps.recovery,
     hitlRow,
     runRow,
     bodyKeys,

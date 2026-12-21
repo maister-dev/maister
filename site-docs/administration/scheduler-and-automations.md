@@ -86,6 +86,27 @@ schedule. Claimed and terminal intents stay in history without edit controls.
 The scheduler claims due work with leases and idempotency keys, so repeating a
 tick never spawns a second Run for the same claimed intent.
 
+## Manage project schedules through MCP
+
+Use a personal token, either global or bound to the project. To edit an agent
+rule, the owner needs permission to edit project settings, read repository
+files and launch Runs.
+
+Use `schedules:read` and `schedule_list` to find the schedule in its project.
+Select the matching family and review the local time, time zone and next
+occurrence, especially across daylight saving changes.
+
+| Schedule | Guard for a change | Where to check dispatch |
+| --- | --- | --- |
+| One-time launch | Copy the quoted `etag` to `ifMatch` | `scheduled_launch_attempts` |
+| Recurring task | Send its current `expectedRevision` | `task_schedule_attempts` |
+| Agent rule | Review the latest binding and `impactDigest` | `agent_schedule_attempts` |
+
+Use `schedules:manage` for configuration and `schedules:trigger` for a manual
+fire. On conflict, read the current schedule and preview again. On a timeout,
+retry with the original key. A saved rule can still miss a launch. Check the
+attempt outcome before following its Run. See the [MCP examples](/administration/mcp-and-secrets).
+
 ## Related pages
 
 - [Project platform agents](/administration/project-platform-agents)

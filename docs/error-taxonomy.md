@@ -11,6 +11,17 @@ import { MaisterError, isMaisterError } from "@/lib/errors";
 throw new MaisterError("CONFIG", "DB_URL env is required");
 ```
 
+## MCP response handling
+
+The packaged client carries HTTP status in `_meta.httpStatus` and keeps the public
+JSON result in text content. A successful refusal such as `refused_requires_rework`
+or `launch_failed` remains a business outcome. Documented bodyless deletes return
+`{"status":204}`. Error text includes bounded code, message and approved details
+such as `reason` and `currentRevision`. Malformed or incomplete receipts use the
+facade code `UPSTREAM`. A broken connection uses `NETWORK`. For an uncertain
+write, `details.outcome=unknown` and `nextAction=reconcile` direct clients to
+recover the original identity before attempting another effect.
+
 ## Why a typed taxonomy
 
 - **UI rendering.** Components switch on `code` to pick the right action
@@ -868,7 +879,9 @@ includes the tokens below. The UI still branches on `code`;
 | `message_not_queued` | `CONFLICT` / 409 | Withdraw reaches a message whose turn has already started or whose delivery state is no longer queued. | Read the latest message state; Stop response is available for a running turn. |
 | `question_awaiting_answer` | `CONFLICT` / 409 | A new composer message arrives while the active turn is parked on a structured question. An exact message replay returns its existing receipt. | Answer the question or stop the response. |
 | `question_closed` | `CONFLICT` / 410 | The owner tries to answer a closed card or a card from a prior segment. | Refresh the conversation. A closed question cannot accept an answer. |
-| `target_changed` | `CONFLICT` / 409 | `POST /api/librarian/cards/{cardId}/decide` re-reads the bound target under its lock and finds it drifted — task `revision`, reviewed head SHA, HITL request or question revision, run status — or finds the card past `expires_at` (LOP-08). | The card executes nothing. The librarian proposes a fresh card against the current target. |
+| `agent_catalog_changed` | `CONFLICT` / 409 | Catalog cursor no longer matches the current project, visible definitions or token. | Start a new agent listing. |
+| `task_attachment_publication_unavailable` | `PRECONDITION` / 409 | Native task creation or update carries a private selection and project retention is unavailable. | Keep the draft. Never silently omit the selected files. |
+| `target_changed` | `CONFLICT` or `PRECONDITION` / 409 | `POST /api/librarian/cards/{cardId}/decide` re-reads the bound target under its lock and finds it drifted — task `revision`, reviewed head SHA, HITL request or question revision, run status — or finds the card past `expires_at` (LOP-08). | The card executes nothing. The librarian proposes a fresh card against the current target. |
 | `governed_preview_limit` | `PRECONDITION` / 409 | A complete governed confirmation preview exceeds 16,384 UTF-16 code units. | No card is created. A smaller effect can be proposed for inspection. |
 | `governed_memory_source` | `PRECONDITION` / 409 | A direct personal-memory write or suggestion comes from a turn with retained governed sources. | The scoped source stays on the turn and the personal-memory store is unchanged. |
 | `stale_revision` | `CONFLICT` / 409 | A task PATCH (session or ext) or a statement accept carries `expectedRevision` ≠ `tasks.revision`, compared under `SELECT … FOR UPDATE` (TST-02). | Re-read the task and re-apply on its current revision. |
@@ -1225,7 +1238,7 @@ Allowlisted `details.reason` tokens emitted across Scratch launch, follow-up tur
 | HTTP | Code | Reason | Recovery |
 | --- | --- | --- | --- |
 | 400 | `CONFIG` | `invalid_placement` | Choose an authorized placement (`inherit`, `anyEligible`, or an eligible `pinned` host). |
-| 400 | `CONFIG` | `file_limit_exceeded` | Stay within the Scratch upload count and byte limits (at most 10 files, 25 MiB each, 100 MiB total). |
+| 400 / 413 | `CONFIG` | `file_limit_exceeded` | Stay within the Scratch upload count and byte limits (at most 10 files, 25 MiB each, 100 MiB total). |
 | 400 / 409 | `PRECONDITION` | `linked_task_requires_project_visibility` | Select project visibility when linking a Scratch Run to a task. |
 | 400 / 409 | `PRECONDITION` | `private_scratch_managed_branch` | Do not target a shared managed branch from a private Scratch Run. |
 | 403 / 409 | `UNAUTHORIZED` / `PRECONDITION` | `sender_grant_revoked` | Re-verify project and host access before retrying the turn. |
@@ -1237,7 +1250,7 @@ Allowlisted `details.reason` tokens emitted across Scratch launch, follow-up tur
 | 409 | `CONFLICT` | `launch_workspace_changed` | Refresh launch options and confirm the updated workspace target. |
 | 409 | `CONFLICT` | `workspace_input_changed` | Re-attach or re-verify modified workspace file references before sending. |
 | 409 | `PRECONDITION` | `host_ineligible` | Select an eligible, authorized execution host for the project and visibility scope. |
-| 409 | `PRECONDITION` | `multi_window_upload_unsupported` | Upgrade the execution host or reduce attachment size below the single-window limit. |
+| 409 / 413 | `PRECONDITION` | `multi_window_upload_unsupported` | Upgrade the execution host or reduce attachment size below the single-window limit. |
 | 409 | `PRECONDITION` | `workspace_file_ref_unsupported` | Upgrade the execution host to a release advertising `workspaceFileRefV1` or attach files directly. |
 | 409 | `PRECONDITION` | `data_plane_unsupported` | Select a host that advertises the required Stage B data-plane capabilities. |
 | 409 | `PRECONDITION` | `capabilities_identity_incomplete` | Upgrade or restart the supervisor so profile-2 capability snapshots include coupled `hostKey`, `bootId`, and `storeId`. |
@@ -1254,3 +1267,43 @@ Allowlisted `details.reason` tokens emitted across Scratch launch, follow-up tur
 | 503 | `EXECUTOR_UNAVAILABLE` | `runtime_object_read_pressure` | Wait for bounded read-spool capacity (4 slots / 128 MiB) and retry the read. |
 | 503 | `EXECUTOR_UNAVAILABLE` | `runtime_object_spool_failed` | Retry the read; the temporary spool failed verification or I/O before delivery. |
 | 503 | `EXECUTOR_UNAVAILABLE` | `pre_create_deadline_exceeded` | Startup preparation exceeded its deadline; stop/discard or start a new Scratch Run. |
+
+## External assistant operations (Implemented)
+
+Use the existing public error envelope and `details.reason` only after authorizing disclosure. Preserve generic 404 for concealed objects. Reuse `stale_revision`, `idempotency_payload_mismatch`, `delivery_unavailable`, `scope_generation_mismatch` and `review_basis_stale` where applicable. A transport failure without a validated write receipt has an unknown outcome.
+
+| Reason | Code and HTTP status | Client action |
+| --- | --- | --- |
+| `public_credential_required` | `UNAUTHORIZED` 403 | A runtime or ambiguous credential cannot act as a public integration. |
+| `external_write_paused` | `EXECUTOR_UNAVAILABLE` 503 | External writes for this family are paused by operator drain (`MAISTER_EXTERNAL_WRITE_DRAIN`). Retry after the drain lifts. |
+| `external_key_expired` | `PRECONDITION` 409 | The original effect is retained as a tombstone. Do not reuse its key. |
+| `external_resync_required` | `CONFLICT` 409 | The snapshot, grants or retained range changed. Restart authorized discovery. |
+| `agent_binding_changed` | `CONFLICT` 409 | Reload the installed agent, review the current link and schedule revisions and pending work, then confirm again. |
+| `agent_event_identity_unknown` | `PRECONDITION` 409 | A historical carrier lacks proven issuer or source. Require operator reconciliation. |
+| `destination_revision_changed` | `CONFLICT` 409 | The target or consent changed. Review it before any new delivery. |
+| `answer_identity_changed` | `CONFLICT` 409 | Read the winning receipt before retrying delivery. Never resubmit the answer. |
+| `external_scope_selection_required` | `CONFIG` 422 | Choose at least one allowed scope and explicitly confirm any broad grant. |
+| `unsupported_media_type` | `CONFIG` 415 | Send `Content-Type: application/octet-stream` when uploading external Scratch input bytes. |
+| `upload_size_mismatch` | `CONFIG` 400 | Upload the exact byte count declared at reservation. |
+| `upload_digest_mismatch` | `CONFIG` 400 | Upload bytes matching the SHA-256 digest declared at reservation (and optional `Content-Digest` header). |
+| `upload_timeout` | `CONFIG` 408 | Upload stream timed out before completion; reserve a new upload or retry before expiry. |
+| `transfer_interrupted` | `CONFIG` 400 | Upload stream was aborted or interrupted before all bytes arrived; retry PUT with the same `uploadId` before expiry or reserve a new upload. |
+| `upload_expired` | `CONFLICT` 409 | The reserved or sealed Scratch upload draft expired; reserve a new upload. |
+| `upload_not_sealed` | `CONFLICT` 409 | Upload and seal all reserved Scratch inputs before referencing their `inputId` in start or message calls. |
+| `upload_already_consumed` | `CONFLICT` 409 | Each sealed Scratch upload is single-use; reserve a fresh upload for a new turn. |
+| `upload_quota_exceeded` | `BUDGET_EXCEEDED` 429 | Wait for in-flight Scratch upload drafts to be consumed or expire before reserving more. |
+| `file_limit_exceeded` | `PRECONDITION` 413 | Keep uploads within the per-file size cap and at most 10 files per Scratch start or message. |
+| `multi_window_upload_unsupported` | `PRECONDITION` 413 | Target outbound host does not support multi-window uploads (> 8 MiB); reduce file size or target a capable host. |
+| `host_unavailable` | `EXECUTOR_UNAVAILABLE` 503 | No eligible execution host is available for the requested Scratch upload placement; retry once a host is online. |
+| `scratch_unavailable` | `PRECONDITION` 409 | Scratch workspace state or host placement is unavailable for the requested operation; inspect the Run before retrying. |
+| `scratch_share_blocked` | `PRECONDITION` 409 | Scratch sharing is blocked (for example, personal-memory protected or missing workspace evidence). |
+| `scratch_turn_changed` | `CONFLICT` 409 | Reload the Scratch dialog and retry against the latest `turnId`. |
+| `scratch_checkpoint_unavailable` | `PRECONDITION` 409 | The requested Scratch checkpoint is no longer branchable; inspect available checkpoints before retrying. |
+| `schedule_changed` | `CONFLICT` 409 | Reload the schedule and retry with its current `expectedRevision`. |
+| `schedule_dispatching` | `CONFLICT` 409 | A previous trigger for this schedule is still dispatching; inspect its attempt receipt before retrying. |
+| `schedule_admitted` | `CONFLICT` 409 | The schedule occurrence was already admitted; inspect the existing attempt receipt. |
+| `task_revision_changed` | `CONFLICT` 409 | Reload the task and retry with its current `expectedRevision`. |
+| `public_project_grant_changed` | `CONFLICT` 409 | Token scopes or project role changed during the operation; re-read authority and retry. |
+| `operation_expired` | `PRECONDITION` 409 | The recorded operation receipt passed its retention window; inspect current resource state before issuing a new key. |
+| `launch_review_required` | `PRECONDITION` 409 | Complete the required binding/source review preview before launching. |
+| `retry_preview_stale` | `CONFLICT` 409 | Re-read retry options and confirm with the current retry selector. |

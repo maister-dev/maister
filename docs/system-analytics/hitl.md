@@ -2,6 +2,8 @@
 
 ## Purpose
 
+A [personal Scratch view](external-personal-workspaces.md#private-scratch) points to the authorized Run HITL collection while a structured question is ready. Sending a message cannot answer a question. An answer from another authorized client removes the pointer on the next read.
+
 **HITL** — human-in-the-loop — covers every transition where a run
 needs an operator decision before it can continue. HITL is not a
 sidecar feature; it is a first-class state of a run. The domain spans
@@ -1138,6 +1140,11 @@ type}`; the stage `type` MUST be resolved by compiling each distinct flow
 
 ### Structured Ask and personal acceptance (Implemented)
 
+The [personal delivery contract](external-personal-hitl.md#delivery-recovery)
+defines the recovery identity and eligibility. A committed form input queues
+its Flow continuation in the same transaction as the delivery marker. The
+continuation worker can recover the current waiting attempt after process loss.
+
 [Structured Ask](structured-ask.md) adds a strict declaration and canonical values to the native question owners. First acceptance includes the note and immutable responder channel. The owning transaction commits the claim, answer, and required audit. Delivery completion records the native receipt. A replay compares the canonical answer including its note and native retry witnesses. A same-content replay checks the responder’s current domain and source authority before returning a receipt or retrying delivery. It retains the original channel and note. A different answer conflicts. A legacy browser retry sends the saved note alongside the stored replay envelope.
 
 | Owner | Pending and open | Accepted and delivery | Terminal or stale |
@@ -1156,6 +1163,22 @@ type}`; the stage `type` MUST be resolved by compiling each distinct flow
 **R1-07.** An eligible personal review decision must satisfy all ordinary review guards. Plan-review parents/children, restart and dirty-worktree mutation remain on their existing session paths. A live gate chat, stale fingerprints or outstanding required dirty resolution refuses adoption.
 
 The project Run's decision history reads accepted Structured Ask answers and ordinary review decisions from their canonical HITL records. It requires current Run transcript and source disclosure on every page. Only answers with stored human provenance appear. Each entry identifies the responder by current display name or retained user ID, shows the recorded answer and optional note, and marks personal-token submissions. Dynamic selections use the current viewer's lookup authority. The history dates the request separately from the answer and uses the native acceptance timestamp where available. It retains an accepted answer even if delivery has yet to settle.
+
+### External assistant access
+
+A global personal credential with `hitl:read` can fetch a receipt through
+`GET /api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/answer` or
+`hitl_answer_get`. The server checks current Run and knowledge access,
+including Scratch authorship. An accepted answer retains its original channel.
+The response reports the winner relative to the reader and omits token IDs,
+private answer values and the original delivery command. A historical closure
+without proof of acceptance has unknown delivery.
+
+Delivery, file consumption and continuation each have independent evidence.
+An authorized successor may appear after the source Run ends. The designed
+retry operation accepts only the winning identity. Session-only actions and
+private Librarian questions have no public decision branch. See the
+[authority inventory](external-operations.md).
 
 ## Expectations
 

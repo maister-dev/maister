@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { ReserveMessage } from "@/lib/tokens/operator-admission";
 import type { Db } from "@/lib/execution-host/db";
 import type { AgentTurn, Run, RunStatus } from "@/lib/db/schema";
 
@@ -194,6 +195,7 @@ export async function acceptAgentMessage(
   options: Readonly<{
     requestKey?: string;
     requestedByUserId?: string;
+    reserveMessage?: ReserveMessage;
     recordAccepted?: (tx: Db, turn: AgentTurn) => Promise<void>;
   }> = {},
 ): Promise<AgentTurn> {
@@ -213,9 +215,12 @@ export async function acceptAgentMessage(
   const logicalKey = messageLogicalKey(options.requestKey);
   const accepted = await db.transaction(async (tx): Promise<AgentTurn> => {
     const txDb = tx as unknown as Db;
+    const bind = await options.reserveMessage?.(txDb);
     const run = await lockPersistentAgentRun(txDb, runId);
     const existing = await sameKeyMessage(txDb, runId, logicalKey, prompt);
 
+    if (existing && bind)
+      throw new MaisterError("CONFLICT", "Unbound agent message identity");
     if (existing) return existing;
     assertAcceptsAgentMessage(run);
 
@@ -227,6 +232,7 @@ export async function acceptAgentMessage(
       options.requestedByUserId,
     );
 
+    await bind?.(turn.id);
     await options.recordAccepted?.(txDb, turn);
 
     return turn;

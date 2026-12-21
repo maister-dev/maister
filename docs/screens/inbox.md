@@ -259,6 +259,8 @@ After acceptance, the conversation keeps a compact summary. Expand it to
 inspect the recorded answers and note. The **via API token** badge identifies
 the credential used and names its owner. If an accepted answer is still being
 delivered, the available retry uses that same saved decision.
+The personal assistant can also [recover eligible deliveries](../system-analytics/external-personal-hitl.md#delivery-recovery).
+After a retry, refresh the receipt before taking further action.
 
 [Structured Ask lifecycle and authority](../system-analytics/structured-ask.md)
 
@@ -290,6 +292,10 @@ delivered, the available retry uses that same saved decision.
   `POST /api/projects/{slug}/tasks/{number}/clarifications/{id}/answer`
   (session auth, recipient only). Behaviour in
   [`../system-analytics/task-clarifications.md`](../system-analytics/task-clarifications.md).
+
+### External assistant handoff (Designed)
+
+**Answer saved. Retry delivery** / **Ответ сохранён. Повторить доставку**. Show the original channel and acceptance time separately from delivery, continuation and successor. Retry the accepted identity only. Disable the control when the current owner loses authority. Keep session-only decisions on the native card. Use the native keyboard-accessible control, announce the outcome and return focus to the triggering element when dismissed.
 
 ## i18n
 

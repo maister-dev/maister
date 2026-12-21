@@ -711,6 +711,7 @@ it("DB02 upgrades immutable v1 intent history without inventing missing executio
       ).rows[0].value,
     ).toEqual({
       ...historicalTrigger,
+      agent_event_claim_id: null,
       company_id: null,
       specialist_assignment: null,
       stand_inspection: null,

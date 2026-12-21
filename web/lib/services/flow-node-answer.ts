@@ -9,10 +9,11 @@ import type {
 } from "@/lib/db/schema";
 
 import pino from "pino";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { assertAgentQuestionResponse } from "./agent-question-response";
 import { claimStructuredAskMedia } from "./hitl-media-claim";
+import { acceptedAnswer } from "./hitl-answer-receipt";
 import {
   assertPersonalHumanAnswerAllowed,
   authorizePersonalHumanAnswerSource,
@@ -31,6 +32,7 @@ import {
   hitlRequests,
   nodeAttempts,
   projectMembers,
+  projects,
   runs,
   users,
 } from "@/lib/db/schema";
@@ -53,6 +55,18 @@ async function authorizeResponder(
   projectId: string,
   userId: string,
 ): Promise<void> {
+  const [project] = await tx
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)))
+    .for("share");
+
+  if (!project)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Project is archived or unavailable",
+      { details: { reason: "node_question_project_archived" } },
+    );
   const [user] = await tx
     .select()
     .from(users)
@@ -250,6 +264,7 @@ export async function answerFlowNodeQuestion(
         "This question's human assignment is closed or claimed by another responder",
       );
     await claimStructuredAskMedia(tx, question, attribution, canonical);
+    const receipt = acceptedAnswer();
     const [updated] = await tx
       .update(hitlRequests)
       .set({
@@ -257,7 +272,8 @@ export async function answerFlowNodeQuestion(
         additionalNote: note,
         answerAttribution: attribution,
         flowAnswerUserId: userId,
-        flowAnswerAcceptedAt: new Date(),
+        ...receipt,
+        flowAnswerAcceptedAt: receipt.answerAcceptedAt,
       })
       .where(eq(hitlRequests.id, questionId))
       .returning();

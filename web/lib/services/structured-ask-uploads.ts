@@ -65,7 +65,7 @@ import {
 } from "@/lib/specialist-assignments/question-authority";
 import {
   structuredAskDeclaration,
-  versionedStructuredAskPublicationSchema,
+  versionedStructuredAskSchema,
 } from "@/lib/structured-ask";
 
 import { assertFlowNodeQuestionOwner } from "./flow-node-answer";
@@ -425,7 +425,7 @@ async function lockQuestionUploadOwner(tx: Db, owner: QuestionUploadOwner) {
 }
 
 function uploadField(schema: unknown, fieldId: string) {
-  const form = versionedStructuredAskPublicationSchema.safeParse(structuredAskDeclaration(schema));
+  const form = versionedStructuredAskSchema.safeParse(structuredAskDeclaration(schema));
   if (!form.success || form.data.version !== 2) unavailable();
   const field = form.data.sections.flatMap(({ questions }) => questions).find(({ id }) => id === fieldId);
   if (field?.type !== "file" && field?.type !== "image") unavailable();

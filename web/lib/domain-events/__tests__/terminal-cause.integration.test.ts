@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, desc, eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
@@ -31,6 +31,8 @@ const schema = fullSchema as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase;
+
+vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
@@ -82,11 +84,13 @@ async function seedFlowRun(status: string): Promise<string> {
 async function seedScratchRun(): Promise<string> {
   const { projectId, runnerId } = await seedProject();
   const runId = randomUUID();
-  const userId = randomUUID();
+  const userId = runId;
 
-  await db
-    .insert(schema.users)
-    .values({ id: userId, email: `u-${userId.slice(0, 8)}@test.local` });
+  await db.insert(schema.users).values({
+    id: userId,
+    accountStatus: "active",
+    email: `u-${userId.slice(0, 8)}@test.local`,
+  });
   await db.insert(schema.runs).values({
     id: runId,
     runKind: "scratch",
@@ -96,6 +100,9 @@ async function seedScratchRun(): Promise<string> {
     flowVersion: "scratch",
     status: "Running",
   });
+  await db
+    .insert(schema.projectMembers)
+    .values({ userId, projectId, role: "owner" });
   await db.insert(schema.scratchRuns).values({
     runId,
     projectId,
@@ -220,7 +227,7 @@ describe("the terminal cause on each writer (D-B2)", () => {
     const runId = await seedScratchRun();
 
     expect(
-      await stopScratchWorkbench(runId, { db: db as never }),
+      await stopScratchWorkbench(runId, { db: db as never, userId: runId }),
     ).toMatchObject({ runStatus: "Abandoned" });
     expect((await newestPayload(runId, "run.abandoned")).cause).toEqual({
       code: null,
@@ -245,8 +252,8 @@ describe("the terminal cause on each writer (D-B2)", () => {
         runId,
       ]);
       const racers = Promise.all([
-        stopScratchWorkbench(runId, { db: db as never }),
-        stopScratchWorkbench(runId, { db: db as never }),
+        stopScratchWorkbench(runId, { db: db as never, userId: runId }),
+        stopScratchWorkbench(runId, { db: db as never, userId: runId }),
       ]);
       const deadline = Date.now() + 30_000;
 
