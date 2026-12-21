@@ -27,8 +27,14 @@ import {
   planObjectUploadWindows,
 } from "../../../../../runtime/object-transfer-windows";
 import {
+  findMissingMarkdownSections,
+  workspaceOutputVerificationRequestDigest,
+} from "../../../../../runtime/workspace-output-verification";
+import {
   workspaceOutputVerificationControl,
 } from "@/lib/execution-host/workspace-output-verification-control";
+import { projectExecutionEvents } from "@/lib/execution-host/events/projector";
+import { canonicalRuntimeObjectProjector } from "@/lib/execution-host/events/runtime-object-projector";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -382,8 +388,9 @@ async function attachHostOwnedRun(input: {
           continue;
         }
         if (f.requiredSections?.length) {
-          const missing = f.requiredSections.filter(
-            (s) => !entry.content.toLowerCase().includes(`# ${s.toLowerCase()}`),
+          const missing = findMissingMarkdownSections(
+            entry.content,
+            f.requiredSections,
           );
           if (missing.length > 0) {
             entries.push({
@@ -691,7 +698,8 @@ describe("Phase 4 host-authoritative AI file output repair & promotion", () => {
     const mArts = await getArtifacts(hMixed.seeded.runId);
     expect(mArts.find((a) => a.artifactDefId === "a")?.validity).toBe("failed");
 
-    // 3. Stale fence / generation error from verification fails closed with FENCED and 0 repair turns.
+    // 3. Stale fence / generation error from post-turn verification yields cleanly
+    // (ADR-166 E-EH-11 / S27): zero repair turns, zero terminal DB writes.
     const hFence = await attachHostOwnedRun({
       manifest: {
         schemaVersion: 1,
@@ -723,9 +731,10 @@ describe("Phase 4 host-authoritative AI file output repair & promotion", () => {
     });
     expect(hFence.prompts).toHaveLength(1);
     const fRun = await getRun(hFence.seeded.runId);
-    expect(fRun.status).toBe("Failed");
+    expect(fRun.status).toBe("Running");
     const [fAttempt] = await getAttempts(hFence.seeded.runId);
-    expect(fAttempt.errorCode).toBe("CONFLICT");
+    expect(fAttempt.status).toBe("Running");
+    expect(fAttempt.outputRepair).toBeNull();
 
     // 4. Outbound transport (W/H) codec & fail-closed rehydration for unknown commandId.
     const sampleReq: WorkspaceOutputVerificationRequest = {
@@ -779,4 +788,391 @@ describe("Phase 4 host-authoritative AI file output repair & promotion", () => {
       }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
   });
+
+  it("IT-AOV-06 projects >8 MiB (up to 25 MiB) workspaceDeclaredOutput and baseOutputObjectId events via canonicalRuntimeObjectProjector", async () => {
+    const h = await attachHostOwnedRun({
+      manifest: {
+        schemaVersion: 1,
+        name: "large-projector",
+        compat: { engine_min: "3.18.0" },
+        nodes: [
+          {
+            id: "gen",
+            type: "ai_coding",
+            action: { prompt: "write large artifact" },
+            output: {
+              produces: [{ id: "big", kind: "generic_file", path: "big.bin" }],
+              repair: { enabled: true, max_turns: 1 },
+            },
+            transitions: { success: "done" },
+          },
+        ],
+      },
+      onTurn: async ({ emit }) => emit("done"),
+    });
+    const nineMiB = 9 * 1024 * 1024;
+    const declaredObjId = randomUUID();
+    const basePlanId = randomUUID();
+    const revPlanId = randomUUID();
+    const attemptId = randomUUID();
+
+    await db.insert(schema.executionRuntimeObjects).values({
+      id: basePlanId,
+      runId: h.seeded.runId,
+      executionHostId: h.hostId,
+      executionAssignmentId: h.assignmentId,
+      assignmentEpoch: h.assignmentEpoch,
+      kind: "plan_review",
+      logicalName: "plan-document.md",
+      mimeType: "text/markdown",
+      sizeBytes: 128n,
+      sha256: "b".repeat(64),
+      generation: 1,
+      retentionClass: "run",
+      state: "available",
+      sealedAt: new Date(),
+    });
+
+    const eventStreamId = randomUUID();
+    await db.insert(schema.executionEventStreams).values({
+      id: eventStreamId,
+      executionHostId: h.hostId,
+      streamId: eventStreamId,
+      state: "active",
+    });
+
+    await db.insert(schema.executionEvents).values([
+      {
+        id: randomUUID(),
+        source: "host",
+        runId: h.seeded.runId,
+        eventStreamId,
+        hostSequence: 100n,
+        runSequence: 100n,
+        executionHostId: h.hostId,
+        hostBootId: h.fake.identity.bootId,
+        envelopeVersion: 1,
+        executionAssignmentId: h.assignmentId,
+        assignmentEpoch: h.assignmentEpoch,
+        ingestDisposition: "accepted",
+        eventType: "runtime_object.available",
+        payloadSchema: "maister.runtime_object.available.v1",
+        payload: {
+          objectId: declaredObjId,
+          kind: "diagnostic",
+          logicalName: "big.bin",
+          mimeType: "application/octet-stream",
+          sizeBytes: nineMiB,
+          sha256: "c".repeat(64),
+          generation: 1,
+          retentionClass: "run",
+          state: "available",
+          sealedAt: new Date().toISOString(),
+          expiresAt: null,
+          workspaceDeclaredOutput: {
+            handle: h.handle,
+            generation: 1,
+            attemptId,
+            promptOrdinal: 0,
+            artifactId: "big",
+          },
+        },
+        occurredAt: new Date(),
+      },
+      {
+        id: randomUUID(),
+        source: "host",
+        runId: h.seeded.runId,
+        eventStreamId,
+        hostSequence: 101n,
+        runSequence: 101n,
+        executionHostId: h.hostId,
+        hostBootId: h.fake.identity.bootId,
+        envelopeVersion: 1,
+        executionAssignmentId: h.assignmentId,
+        assignmentEpoch: h.assignmentEpoch,
+        ingestDisposition: "accepted",
+        eventType: "runtime_object.available",
+        payloadSchema: "maister.runtime_object.available.v1",
+        payload: {
+          objectId: revPlanId,
+          kind: "plan_review",
+          logicalName: "plan-document.md",
+          mimeType: "text/markdown",
+          sizeBytes: nineMiB,
+          sha256: "d".repeat(64),
+          generation: 1,
+          retentionClass: "run",
+          state: "available",
+          sealedAt: new Date().toISOString(),
+          expiresAt: null,
+          baseOutputObjectId: basePlanId,
+        },
+        occurredAt: new Date(),
+      },
+    ]);
+
+    await projectExecutionEvents({
+      db: db as unknown as Db,
+      runId: h.seeded.runId,
+      projector: canonicalRuntimeObjectProjector,
+    });
+
+    const projected = await db
+      .select({ id: schema.executionRuntimeObjects.id, sizeBytes: schema.executionRuntimeObjects.sizeBytes, state: schema.executionRuntimeObjects.state })
+      .from(schema.executionRuntimeObjects)
+      .where(eq(schema.executionRuntimeObjects.runId, h.seeded.runId));
+
+    expect(projected.find((r) => r.id === declaredObjId)).toMatchObject({
+      sizeBytes: BigInt(nineMiB),
+      state: "available",
+    });
+    expect(projected.find((r) => r.id === revPlanId)).toMatchObject({
+      sizeBytes: BigInt(nineMiB),
+      state: "available",
+    });
+  }, 60_000);
+
+  it("IT-AOV-03 rehydrates empty verifiedArtifacts after a previously valid file disappears so W/H relay matches runner digest", async () => {
+    let rehydratedOnOrdinal2: WorkspaceOutputVerificationRequest | null = null;
+    let liveReqOnOrdinal2: WorkspaceOutputVerificationRequest | null = null;
+    let hostIdRef = "";
+    let handleRef = "";
+
+    const h = await attachHostOwnedRun({
+      manifest: {
+        schemaVersion: 1,
+        name: "relay-empty-staged",
+        compat: { engine_min: "3.18.0" },
+        nodes: [
+          {
+            id: "gen",
+            type: "ai_coding",
+            action: { prompt: "write a and b" },
+            output: {
+              produces: [
+                { id: "a", kind: "generic_file", path: "a.md" },
+                { id: "b", kind: "generic_file", path: "b.md" },
+              ],
+              repair: { enabled: true, max_turns: 3 },
+            },
+            transitions: { success: "done" },
+          },
+        ],
+      },
+      onTurn: async ({ turn, files, emit }) => {
+        if (turn === 0) {
+          // Turn 0 creates A only -> round 1 stages verifiedArtifacts: [A]
+          files.set("a.md", { kind: "present", content: "a v1" });
+        } else if (turn === 1) {
+          // Turn 1 deletes A and still omits B -> round 2 stages verifiedArtifacts: []
+          files.delete("a.md");
+        } else {
+          files.set("a.md", { kind: "present", content: "a v2" });
+          files.set("b.md", { kind: "present", content: "b v1" });
+        }
+        emit(`turn ${turn}`);
+      },
+      overrideVerify: async (req, def) => {
+        if (req.payload.mode === "verify" && req.payload.promptOrdinal === 2) {
+          liveReqOnOrdinal2 = req;
+          const rehydrated = await workspaceOutputVerificationControl(
+            db as unknown as Db,
+            hostIdRef,
+            { operation: "verifyWorkspaceOutputs", arguments: [req.commandId] },
+          );
+          rehydratedOnOrdinal2 = rehydrated
+            .arguments[1] as WorkspaceOutputVerificationRequest;
+        }
+        return def();
+      },
+    });
+    hostIdRef = h.hostId;
+    handleRef = h.handle;
+
+    await runFlow(h.seeded.runId, {
+      db: db as unknown as Db,
+      runtimeRoot: h.runtimeRoot,
+      executionHosts: h.hosts,
+    });
+
+    const [attempt] = await getAttempts(h.seeded.runId);
+    expect(attempt.outputRepair?.rounds[0].verifiedArtifacts).toHaveLength(1);
+    // Round 2 explicitly records verifiedArtifacts: [] (not omitted) so relay never resurrects round 1's A.
+    expect(attempt.outputRepair?.rounds[1].verifiedArtifacts).toEqual([]);
+    expect(liveReqOnOrdinal2).not.toBeNull();
+    expect(rehydratedOnOrdinal2).not.toBeNull();
+    expect(
+      rehydratedOnOrdinal2!.payload.files.every((f) => f.priorCandidate === undefined),
+    ).toBe(true);
+    // Exact canonical requestDigest parity between runner and W/H relay rehydration (no 409 command_digest_mismatch!).
+    expect(
+      workspaceOutputVerificationRequestDigest(handleRef, rehydratedOnOrdinal2!),
+    ).toBe(workspaceOutputVerificationRequestDigest(handleRef, liveReqOnOrdinal2!));
+  }, 60_000);
+
+  it("rejects reserved logicalNames and colliding markers in canonicalRuntimeObjectProjector, and fails closed when baseline verification omits a declared file", async () => {
+    const h = await attachHostOwnedRun({
+      manifest: {
+        schemaVersion: 1,
+        name: "projector-and-baseline-guards",
+        compat: { engine_min: "3.18.0" },
+        nodes: [
+          {
+            id: "gen",
+            type: "ai_coding",
+            action: { prompt: "write a and b" },
+            output: {
+              produces: [
+                { id: "a", kind: "generic_file", path: "a.md" },
+                { id: "b", kind: "generic_file", path: "b.md" },
+              ],
+              repair: { enabled: true, max_turns: 1 },
+            },
+            transitions: { success: "done" },
+          },
+        ],
+      },
+      onTurn: async ({ emit }) => emit("done"),
+      overrideVerify: async (req, def) => {
+        if (req.payload.mode === "baseline") {
+          const res = await def();
+          return { ...res, entries: res.entries.slice(0, 1) };
+        }
+        return def();
+      },
+    });
+
+    // 1. Baseline verification omitting declared file `b` fails closed with ACP_PROTOCOL.
+    await runFlow(h.seeded.runId, {
+      db: db as unknown as Db,
+      runtimeRoot: h.runtimeRoot,
+      executionHosts: h.hosts,
+    });
+    const [failedRun] = await db
+      .select({ status: schema.runs.status })
+      .from(schema.runs)
+      .where(eq(schema.runs.id, h.seeded.runId));
+    expect(failedRun.status).toBe("Failed");
+    const [failedAttempt] = await getAttempts(h.seeded.runId);
+    expect(failedAttempt.status).toBe("Failed");
+    expect(failedAttempt.errorCode).toBe("ACP_PROTOCOL");
+
+    // 2. Projector rejects workspaceDeclaredOutput events carrying reserved internal logicalName
+    //    or mixing baseOutputObjectId / mediaCaptureCommandId markers.
+    const badLogicalObjId = randomUUID();
+    const mixedMarkerObjId = randomUUID();
+    const baseRevId = randomUUID();
+    const now = new Date();
+    const existingEvents = await db
+      .select({ runSequence: schema.executionEvents.runSequence })
+      .from(schema.executionEvents)
+      .where(eq(schema.executionEvents.runId, h.seeded.runId));
+    const maxSeq = existingEvents.reduce(
+      (max, row) => (row.runSequence > max ? row.runSequence : max),
+      0n,
+    );
+    const seqBase = maxSeq + 100n;
+    const shaHex = createHash("sha256").update("bad").digest("hex");
+    const eventStreamId = randomUUID();
+    await db.insert(schema.executionEventStreams).values({
+      id: eventStreamId,
+      executionHostId: h.hostId,
+      streamId: eventStreamId,
+      state: "active",
+    });
+
+    await db.insert(schema.executionEvents).values([
+      {
+        id: randomUUID(),
+        source: "host",
+        runId: h.seeded.runId,
+        eventStreamId,
+        executionHostId: h.hostId,
+        hostBootId: h.fake.identity.bootId,
+        envelopeVersion: 1,
+        executionAssignmentId: h.assignmentId,
+        assignmentEpoch: h.assignmentEpoch,
+        hostSessionId: null,
+        runSequence: seqBase,
+        hostSequence: seqBase,
+        eventType: "runtime_object.available",
+        payloadSchema: "maister.runtime_object.available.v1",
+        payload: {
+          objectId: badLogicalObjId,
+          kind: "diagnostic",
+          logicalName: "structured-ask-upload",
+          mimeType: "text/plain",
+          retentionClass: "run",
+          generation: 1,
+          sizeBytes: 3,
+          sha256: shaHex,
+          state: "available",
+          sealedAt: now.toISOString(),
+          expiresAt: null,
+          workspaceDeclaredOutput: {
+            handle: h.handle,
+            generation: 1,
+            attemptId: failedAttempt.id,
+            promptOrdinal: 0,
+            artifactId: "a",
+          },
+        },
+        occurredAt: now,
+        ingestDisposition: "accepted",
+      },
+      {
+        id: randomUUID(),
+        source: "host",
+        runId: h.seeded.runId,
+        eventStreamId,
+        executionHostId: h.hostId,
+        hostBootId: h.fake.identity.bootId,
+        envelopeVersion: 1,
+        executionAssignmentId: h.assignmentId,
+        assignmentEpoch: h.assignmentEpoch,
+        hostSessionId: null,
+        runSequence: seqBase + 1n,
+        hostSequence: seqBase + 1n,
+        eventType: "runtime_object.available",
+        payloadSchema: "maister.runtime_object.available.v1",
+        payload: {
+          objectId: mixedMarkerObjId,
+          kind: "diagnostic",
+          logicalName: "safe.md",
+          mimeType: "text/markdown",
+          retentionClass: "run",
+          generation: 1,
+          sizeBytes: 3,
+          sha256: shaHex,
+          state: "available",
+          sealedAt: now.toISOString(),
+          expiresAt: null,
+          workspaceDeclaredOutput: {
+            handle: h.handle,
+            generation: 1,
+            attemptId: failedAttempt.id,
+            promptOrdinal: 0,
+            artifactId: "a",
+          },
+          baseOutputObjectId: baseRevId,
+        },
+        occurredAt: now,
+        ingestDisposition: "accepted",
+      },
+    ]);
+
+    const summary = await projectExecutionEvents({
+      db: db as unknown as Db,
+      runId: h.seeded.runId,
+      projector: canonicalRuntimeObjectProjector,
+    });
+    expect(summary.poisoned).toBe(true);
+    const projected = await db
+      .select({ id: schema.executionRuntimeObjects.id })
+      .from(schema.executionRuntimeObjects)
+      .where(eq(schema.executionRuntimeObjects.runId, h.seeded.runId));
+    expect(projected.map((p) => p.id)).not.toContain(badLogicalObjId);
+    expect(projected.map((p) => p.id)).not.toContain(mixedMarkerObjId);
+  }, 60_000);
 });

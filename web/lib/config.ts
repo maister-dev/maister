@@ -14,10 +14,14 @@ import {
   AUTONOMOUS_COMPLETION_ENGINE_MIN,
   usesAutonomousCompletionSyntax,
 } from "@/lib/auto-promotion/completion-policy";
+import { normalizeWorkspaceRelativeFilePath } from "../../runtime/repository-path";
 import { isPublicChangePath } from "../../runtime/workspace-change-preview";
 import { declaredWorkloadArtifacts } from "@/lib/flows/addressed-workload-input";
 import { verifyOutputRepairAndFreshAttempt } from "@/lib/flows/graph/compile";
-import { firstOutputRepairFeature as findFirstOutputRepairFeature } from "@/lib/flows/graph/output-repair";
+import {
+  firstOutputRepairFeature as findFirstOutputRepairFeature,
+  isAiOutputNodeType,
+} from "@/lib/flows/graph/output-repair";
 import { transitionNodeId } from "@/lib/flows/graph/transition-target";
 import { waitTransitionError } from "@/lib/waits/manifest";
 import { compileWaitPayloadSchema } from "@/lib/waits/payload-schema";
@@ -2093,10 +2097,7 @@ function validateArtifacts(
             `produces "${p.id}" path "${p.path}" must be a non-empty relative file path (no '..', no trailing slash) in ${flowYamlPath}`,
           );
         }
-        const isAiOutputNode =
-          n.type === "ai_coding" ||
-          n.type === "judge" ||
-          n.type === "orchestrator";
+        const isAiOutputNode = isAiOutputNodeType(n.type);
         if (
           n.type !== "cli" &&
           n.type !== "check" &&
@@ -2110,11 +2111,12 @@ function validateArtifacts(
         if (
           semverGte(engineMin, OUTPUT_REPAIR_ENGINE_MIN) &&
           !p.visual_evidence &&
-          !isPublicChangePath(p.path)
+          (!isPublicChangePath(p.path) ||
+            (isAiOutputNode && normalizeWorkspaceRelativeFilePath(p.path) === null))
         ) {
           throw new MaisterError(
             "CONFIG",
-            `produces "${p.id}" path "${p.path}" is not a public repository change path in ${flowYamlPath}`,
+            `produces "${p.id}" path "${p.path}" is not a safe public repository change path in ${flowYamlPath}`,
           );
         }
       }

@@ -10,7 +10,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { closeDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
-import { authorizeOutputRepair } from "@/lib/flows/graph/action-resume";
+import {
+  authorizeOutputRepair,
+  isProvedPreAcceptSessionLoss,
+} from "@/lib/flows/graph/action-resume";
 import { compactDeficiencyRecord } from "@/lib/flows/graph/output-repair";
 import { FlowPromptContinuationPending } from "@/lib/flows/graph/prompt-owner";
 import { releaseKeptSession } from "@/lib/flows/runner-agent";
@@ -469,4 +472,326 @@ describe("Phase 3 — AI output repair recovery, teardown, and Stop boundaries",
 
     expect(budgetAuth).toEqual({ outcome: "stopped", reason: "budget_breached" });
   }, 60_000);
+
+  it("IT-EDGE-AOR-04 reattaches an already-accepted live_reuse repair command after restart even if its source incarnation later exited", async () => {
+    const seeded = await seedRun({
+      schemaVersion: 1,
+      name: "repair-accepted-live-reattach",
+      compat: { engine_min: "3.18.0" },
+      nodes: [
+        {
+          id: "impl",
+          type: "ai_coding",
+          action: { prompt: "Emit verdict." },
+          output: {
+            result: { schema: SCHEMA, required: true },
+            repair: { enabled: true, max_turns: 2, on_session_unavailable: "fail" },
+          },
+          transitions: { success: "done" },
+        },
+      ],
+    });
+    const fake = createFakeExecutionHost();
+    const { hosts } = await fakeExecutionHosts(db as never, {
+      fake,
+      runId: seeded.runId,
+    });
+    const prompts: string[] = [];
+    let turnCount = 0;
+
+    fake.setPromptBehavior(async (ctx) => {
+      turnCount += 1;
+      prompts.push(ctx.envelope.payload.prompt);
+      if (turnCount === 1) {
+        fake.pushEvent(ctx.sessionId, {
+          type: "session.update",
+          sessionId: ctx.sessionId,
+          monotonicId: 1,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "missing structured output" },
+          },
+        } as SupervisorEvent);
+        return { stopReason: "end_turn", meta: null };
+      }
+
+      fake.pushEvent(ctx.sessionId, {
+        type: "session.update",
+        sessionId: ctx.sessionId,
+        monotonicId: 2,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: block({ verdict: "reattached" }) },
+        },
+      } as SupervisorEvent);
+      // Simulate Web losing its driver claim right as turn 1 completes on the host
+      // (before actionCompletion / validation commits), so Pass 1 yields cleanly.
+      await db
+        .update(schema.runs)
+        .set({ flowDriverToken: null, flowDriverLeaseExpiresAt: null })
+        .where(eq(schema.runs.id, seeded.runId));
+      return { stopReason: "end_turn", meta: null };
+    });
+
+    // Pass 1: turn 0 completes -> authorizeOutputRepair commits live_reuse ordinal 1 ->
+    // ordinal 1 is accepted + completed on host, then Pass 1 yields on FlowDriverClaimLost.
+    await runFlow(seeded.runId, { db, executionHosts: hosts });
+
+    const midRun = await getRun(seeded.runId);
+    const [midAttempt] = await getAttempts(seeded.runId);
+    expect(midRun.status).toBe("Running");
+    expect(midAttempt.actionPromptOrdinal).toBe(1);
+    expect(midAttempt.actionResume).toMatchObject({
+      kind: "output_repair",
+      dispatchMode: "live_reuse",
+      promptOrdinal: 1,
+    });
+
+    // Now the source incarnation exits before Web restarts (and adapter is non-resumable /
+    // on_session_unavailable: "fail"). Web MUST still reattach the accepted ordinal-1 command!
+    await db
+      .update(schema.runSessionIncarnations)
+      .set({ state: "exited" })
+      .where(eq(schema.runSessionIncarnations.runId, seeded.runId));
+
+    const createCallsBefore = fake.callsOf("createSession").length;
+    const promptCallsBefore = fake.callsOf("startPrompt").length + fake.callsOf("sendPrompt").length;
+
+    await runFlow(seeded.runId, { db, executionHosts: hosts });
+
+    expect(fake.callsOf("createSession")).toHaveLength(createCallsBefore);
+    expect(
+      fake.callsOf("startPrompt").length + fake.callsOf("sendPrompt").length,
+    ).toBe(promptCallsBefore);
+    expect((await getRun(seeded.runId)).status).toBe("Review");
+    const [finalAttempt] = await getAttempts(seeded.runId);
+    expect(finalAttempt.status).toBe("Succeeded");
+    expect(finalAttempt.outputRepair).toMatchObject({
+      status: "repaired",
+      usedTurns: 1,
+    });
+    expect(finalAttempt.vars).toMatchObject({ verdict: "reattached" });
+  }, 60_000);
+
+  it("isProvedPreAcceptSessionLoss requires session-loss evidence and rejects generic not-found errors", () => {
+    expect(
+      isProvedPreAcceptSessionLoss({
+        state: "failed",
+        acceptedAt: null,
+        transportState: "acknowledged",
+        lastError: { message: "session_not_found on host" },
+      }),
+    ).toBe(true);
+    expect(
+      isProvedPreAcceptSessionLoss({
+        state: "failed",
+        acceptedAt: null,
+        transportState: "acknowledged",
+        lastError: { message: "upstream returned error", details: { httpStatus: 404 } },
+      }),
+    ).toBe(true);
+    expect(
+      isProvedPreAcceptSessionLoss({
+        state: "failed",
+        acceptedAt: null,
+        transportState: "acknowledged",
+        lastError: { message: "model not found in catalog" },
+      }),
+    ).toBe(false);
+    expect(
+      isProvedPreAcceptSessionLoss({
+        state: "failed",
+        acceptedAt: null,
+        transportState: "unknown",
+        lastError: { message: "session_not_found", details: { httpStatus: 404 } },
+      }),
+    ).toBe(false);
+    expect(
+      isProvedPreAcceptSessionLoss({
+        state: "failed",
+        acceptedAt: new Date(),
+        transportState: "acknowledged",
+        lastError: { message: "session_not_found", details: { httpStatus: 404 } },
+      }),
+    ).toBe(false);
+  });
+
+  it("yields cleanly on a non-repair turn when a checkpoint teardown races a 404 session_exited error", async () => {
+    const seeded = await seedRun({
+      schemaVersion: 1,
+      name: "non-repair-checkpoint-404",
+      compat: { engine_min: "3.18.0" },
+      nodes: [
+        {
+          id: "impl",
+          type: "ai_coding",
+          action: { prompt: "Implement feature." },
+          transitions: { success: "done" },
+        },
+      ],
+    });
+    const fake = createFakeExecutionHost();
+    const { hosts } = await fakeExecutionHosts(db as never, {
+      fake,
+      runId: seeded.runId,
+    });
+
+    fake.setPromptBehavior(async (ctx) => {
+      fake.pushEvent(ctx.sessionId, {
+        type: "session.exited",
+        sessionId: ctx.sessionId,
+        monotonicId: 1,
+        exitCode: 0,
+        reason: "checkpoint",
+      } as SupervisorEvent);
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "session_exited during checkpoint", {
+        details: { httpStatus: 404, reason: "session_exited" },
+      });
+    });
+
+    await runFlow(seeded.runId, { db, executionHosts: hosts });
+
+    const finalRun = await getRun(seeded.runId);
+    const [attempt] = await getAttempts(seeded.runId);
+    // Must not fail the attempt or run when checkpoint exit is observed on a non-repair turn.
+    expect(finalRun.status).not.toBe("Failed");
+    expect(attempt.status).not.toBe("Failed");
+  }, 30_000);
+
+  it("yields cleanly without falling into recordActionFailure when live_reuse pre-accept promotion is fenced by Stop or refused as accepted_or_unknown", async () => {
+    const manifest = {
+      schemaVersion: 1 as const,
+      name: "repair-not-promotable-guards",
+      compat: { engine_min: "3.18.0" },
+      nodes: [
+        {
+          id: "impl",
+          type: "ai_coding" as const,
+          action: { prompt: "Emit JSON." },
+          output: {
+            result: {
+              required: true,
+              schema: SCHEMA,
+            },
+            repair: { enabled: true, max_turns: 2 },
+          },
+          retry_policy: {
+            attempts: 3,
+            on_errors: ["EXECUTOR_UNAVAILABLE", "ACP_PROTOCOL"],
+          },
+          transitions: { success: "done" },
+        },
+      ],
+    };
+
+    // Case A: Addressed Stop claims the assignment right as Round 1 live_reuse hits pre-accept 404.
+    // The driver must yield to Stop without triggering recordActionFailure or retry_policy.
+    const seededStop = await seedRun(manifest);
+    const fakeStop = createFakeExecutionHost();
+    const { hosts: hostsStop } = await fakeExecutionHosts(db as never, {
+      fake: fakeStop,
+      runId: seededStop.runId,
+    });
+    fakeStop.setPromptBehavior(async (ctx) => {
+      fakeStop.pushEvent(ctx.sessionId, {
+        type: "session.update",
+        sessionId: ctx.sessionId,
+        monotonicId: 1,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "missing structured output" },
+        },
+      } as SupervisorEvent);
+      fakeStop.failOnce(
+        "startPrompt",
+        new MaisterError("PRECONDITION", "session_not_found", {
+          details: { httpStatus: 404, reason: "session_not_found" },
+        }),
+      );
+      return { stopReason: "end_turn", meta: null };
+    });
+    let stopStartCalls = 0;
+    fakeStop.onCall("startPrompt", async () => {
+      stopStartCalls += 1;
+      if (stopStartCalls === 2) {
+        const [asgn] = await db
+          .select()
+          .from(schema.executionAssignments)
+          .where(eq(schema.executionAssignments.runId, seededStop.runId))
+          .limit(1);
+        await db
+          .update(schema.workspaces)
+          .set({
+            ownershipKind: "host_owned",
+            worktreePath: null,
+            parentRepoPath: null,
+            executionHostId: asgn.executionHostId,
+            executionWorkspaceId: asgn.executionWorkspaceId,
+            preparationAssignmentId: asgn.id,
+            workspaceGeneration: 1,
+            workspaceInputDigest: "a".repeat(64),
+          })
+          .where(eq(schema.workspaces.runId, seededStop.runId));
+        await db
+          .update(schema.executionAssignments)
+          .set({
+            addressedStopRequestedAt: new Date(),
+            addressedStopRequestedBy: "operator-1",
+          })
+          .where(eq(schema.executionAssignments.id, asgn.id));
+      }
+    });
+
+    await runFlow(seededStop.runId, { db, executionHosts: hostsStop });
+    expect(stopStartCalls).toBe(2);
+    const stopAttempts = await getAttempts(seededStop.runId);
+    expect(stopAttempts).toHaveLength(1);
+    expect(stopAttempts[0].status).not.toBe("Failed");
+
+    // Case B: promoteRepairOrdinalOnPreAcceptSessionLoss returns { outcome: "not_promotable", reason: "accepted_or_unknown" }
+    // when the Round 1 command row already recorded acceptance before a stale 404 arrives.
+    // handlePreAcceptSessionLossPromotion must yield via FlowPromptContinuationPending instead of falling into recordActionFailure/retry_policy.
+    const seededUnknown = await seedRun(manifest);
+    const fakeUnknown = createFakeExecutionHost();
+    const { hosts: hostsUnknown } = await fakeExecutionHosts(db as never, {
+      fake: fakeUnknown,
+      runId: seededUnknown.runId,
+    });
+    fakeUnknown.setPromptBehavior(async (ctx) => {
+      fakeUnknown.pushEvent(ctx.sessionId, {
+        type: "session.update",
+        sessionId: ctx.sessionId,
+        monotonicId: 1,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "missing structured output" },
+        },
+      } as SupervisorEvent);
+      fakeUnknown.failOnce(
+        "startPrompt",
+        new MaisterError("PRECONDITION", "session_not_found", {
+          details: { httpStatus: 404, reason: "session_not_found" },
+        }),
+      );
+      return { stopReason: "end_turn", meta: null };
+    });
+    let unknownStartCalls = 0;
+    fakeUnknown.onCall("startPrompt", async (call) => {
+      unknownStartCalls += 1;
+      if (unknownStartCalls === 2 && call.envelope) {
+        await db
+          .update(schema.executionCommands)
+          .set({ state: "accepted", acceptedAt: new Date() })
+          .where(eq(schema.executionCommands.id, call.envelope.command.id));
+      }
+    });
+
+    await runFlow(seededUnknown.runId, { db, executionHosts: hostsUnknown });
+    expect(unknownStartCalls).toBe(2);
+    const unknownAttempts = await getAttempts(seededUnknown.runId);
+    expect(unknownAttempts).toHaveLength(1);
+    expect(unknownAttempts[0].status).toBe("Running");
+    expect(unknownAttempts[0].actionPromptOrdinal).toBe(1);
+    expect(unknownAttempts[0].actionResume?.kind).toBe("output_repair");
+  }, 30_000);
 });

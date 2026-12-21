@@ -34,7 +34,11 @@ import { PromptOwnerInvariantError } from "@/lib/execution-host/prompt-owners";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 
 import { assertFlowDriverCommit } from "./driver-claim";
-import { compactDeficiencyRecord } from "./output-repair";
+import {
+  boundOutputRepairRecord,
+  compactDeficiencyRecord,
+} from "./output-repair";
+import { notifyOutputRepairChanged } from "@/lib/runs/peek-wake";
 
 type ActionResumeIdentity = Readonly<{
   version: 1;
@@ -663,22 +667,30 @@ export async function authorizeOutputRepair(
   const compactDeficiencies = input.deficiencies
     .slice(0, 25)
     .map((d) => compactDeficiencyRecord(d));
+  const effectivePromptText =
+    dispatchMode === "fresh_fallback" && input.pendingPrompt.fallbackText
+      ? input.pendingPrompt.fallbackText
+      : input.pendingPrompt.deltaText;
+  const effectivePromptSha256 =
+    dispatchMode === "fresh_fallback" && input.pendingPrompt.fallbackSha256
+      ? input.pendingPrompt.fallbackSha256
+      : input.pendingPrompt.deltaSha256;
   const roundEntry: OutputRepairRound = {
     round: nextRound,
     promptOrdinal: nextOrdinal,
-    promptSha256: input.pendingPrompt.deltaSha256,
-    promptBytes: Buffer.byteLength(input.pendingPrompt.deltaText, "utf8"),
+    promptSha256: effectivePromptSha256,
+    promptBytes: Buffer.byteLength(effectivePromptText, "utf8"),
     sessionMode: dispatchMode,
     workspacePreserved: true,
     authorizedAt: nowIso,
     deficiencies: compactDeficiencies,
-    ...(input.verifiedArtifacts && input.verifiedArtifacts.length > 0
+    ...(input.verifiedArtifacts !== undefined
       ? { verifiedArtifacts: [...input.verifiedArtifacts] }
       : {}),
     ...(input.truncated ? { truncated: true } : {}),
   };
 
-  const outputRepair: NodeAttemptOutputRepair = {
+  const outputRepair: NodeAttemptOutputRepair = boundOutputRepairRecord({
     schemaVersion: 1,
     status: "pending",
     maxTurns: input.maxTurns,
@@ -690,7 +702,7 @@ export async function authorizeOutputRepair(
         .map((d) => compactDeficiencyRecord(d)),
     },
     rounds: [...(existingRepair?.rounds ?? []), roundEntry],
-  };
+  });
 
   const prevSnapshot = attempt.outputRepairSnapshot;
   const outputRepairSnapshot: NodeAttemptOutputRepairSnapshot = {
@@ -727,6 +739,8 @@ export async function authorizeOutputRepair(
     return { outcome: "already_advanced" };
   }
 
+  await notifyOutputRepairChanged(tx, run.id);
+
   log.info(
     {
       runId: run.id,
@@ -754,7 +768,7 @@ export async function authorizeOutputRepair(
   };
 }
 
-function isProvedPreAcceptSessionLoss(command: {
+export function isProvedPreAcceptSessionLoss(command: {
   state: string;
   acceptedAt: Date | null;
   transportState: string;
@@ -778,7 +792,7 @@ function isProvedPreAcceptSessionLoss(command: {
 
   return (
     errObj?.details?.httpStatus === 404 ||
-    /session_not_found|session_exited|session not found|not found/i.test(
+    /session_not_found|session_exited|session not found/i.test(
       `${reason} ${message}`,
     )
   );
@@ -921,6 +935,7 @@ export async function promoteRepairOrdinalOnPreAcceptSessionLoss(
     promptOrdinal: nextOrdinal,
     dispatchMode: input.nextDispatchMode,
   };
+  const fallbackText = attempt.outputRepairSnapshot?.pendingPrompt?.fallbackText;
   const rounds = attempt.outputRepair.rounds.map((r, idx) =>
     idx === attempt.outputRepair!.rounds.length - 1
       ? {
@@ -929,15 +944,20 @@ export async function promoteRepairOrdinalOnPreAcceptSessionLoss(
           sessionMode: input.nextDispatchMode,
           ...(input.nextDispatchMode === "fresh_fallback" &&
           resume.fallbackPromptSha256
-            ? { promptSha256: resume.fallbackPromptSha256 }
+            ? {
+                promptSha256: resume.fallbackPromptSha256,
+                ...(fallbackText !== undefined
+                  ? { promptBytes: Buffer.byteLength(fallbackText, "utf8") }
+                  : {}),
+              }
             : {}),
         }
       : r,
   );
-  const nextRepair: NodeAttemptOutputRepair = {
+  const nextRepair: NodeAttemptOutputRepair = boundOutputRepairRecord({
     ...attempt.outputRepair,
     rounds,
-  };
+  });
 
   if (input.driverClaim) {
     await assertFlowDriverCommit(tx, input.driverClaim);
@@ -952,6 +972,8 @@ export async function promoteRepairOrdinalOnPreAcceptSessionLoss(
       outputRepair: nextRepair,
     })
     .where(eq(nodeAttempts.id, attempt.id));
+
+  await notifyOutputRepairChanged(tx, run.id);
 
   log.info(
     {

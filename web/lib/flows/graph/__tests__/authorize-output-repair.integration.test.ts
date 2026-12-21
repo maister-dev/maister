@@ -716,5 +716,116 @@ describe("IT-AOR-06 authorizeOutputRepair CAS, Stop/driver guards, and incarnati
       [fx.attemptId],
     );
     expect(sizeRow.rows[0].sz).toBeLessThanOrEqual(65_536);
+
+    // Worst-case 13 files × 25 long missingSections across 5 rounds is deterministically
+    // bounded below the 64 KiB CHECK constraint without triggering PG 23514.
+    const fxBig = await seedAttemptFixture();
+    const longSections = Array.from(
+      { length: 25 },
+      (_, j) => `Section ${j} ${"S".repeat(140)}`,
+    );
+    const thirteenFiles = Array.from({ length: 13 }, (_, i) =>
+      compactDeficiencyRecord({
+        code: "file_missing_sections",
+        artifactId: `doc_${i}`,
+        logicalPath: `docs/very-long-architecture-section-document-${i}.md`,
+        missingSections: longSections,
+        summary: `Missing 25 required sections in document ${i}: ${"M".repeat(160)}`,
+      }),
+    );
+
+    for (let r = 0; r < 5; r += 1) {
+      const res = await db.transaction((tx) =>
+        authorizeOutputRepair(tx, {
+          runId: fxBig.runId,
+          assignmentId: fxBig.assignmentId,
+          nodeAttemptId: fxBig.attemptId,
+          expectedPromptOrdinal: r,
+          expectedUsedTurns: r,
+          maxTurns: 5,
+          sourceCommandId: fxBig.sourceCommandId,
+          sourceIncarnationId: fxBig.incarnationId,
+          resumeSessionId: fxBig.acpSessionId,
+          hasLiveHostSession: true,
+          adapterSupportsResume: true,
+          onSessionUnavailable: "fail",
+          originalFailure: {
+            recordedAt: "2026-12-18T20:00:00.000Z",
+            errorCode: "CONFIG",
+            summary: "13 files missing 25 sections each",
+            deficiencies: thirteenFiles,
+          },
+          deficiencies: thirteenFiles,
+          pendingPrompt: {
+            round: r + 1,
+            deltaText: "p".repeat(16_000),
+            deltaSha256: SHA_DELTA,
+          },
+        }),
+      );
+      expect(res.outcome).toBe("authorized");
+    }
+
+    const bigSizeRow = await testDatabase.pool.query<{ sz: number }>(
+      `SELECT pg_column_size(output_repair)::int AS sz FROM node_attempts WHERE id = $1`,
+      [fxBig.attemptId],
+    );
+    expect(bigSizeRow.rows[0].sz).toBeLessThanOrEqual(65_536);
+    const [bigAttempt] = await db
+      .select()
+      .from(nodeAttempts)
+      .where(eq(nodeAttempts.id, fxBig.attemptId));
+    expect(bigAttempt.outputRepair?.rounds).toHaveLength(5);
+    expect(bigAttempt.outputRepair?.usedTurns).toBe(5);
+    expect(
+      bigAttempt.outputRepair?.originalFailure.truncated ||
+        bigAttempt.outputRepair?.rounds.some((r) => r.truncated),
+    ).toBe(true);
+  }, 60_000);
+
+  it("IT-AOR-06 records fresh_fallback promptSha256 and promptBytes from fallbackText", async () => {
+    const fx = await seedAttemptFixture({ incarnationState: "exited" });
+    const deltaText = "short delta";
+    const fallbackText = "full recap prompt with original instructions and delta payload";
+
+    const res = await db.transaction((tx) =>
+      authorizeOutputRepair(tx, {
+        runId: fx.runId,
+        assignmentId: fx.assignmentId,
+        nodeAttemptId: fx.attemptId,
+        expectedPromptOrdinal: 0,
+        expectedUsedTurns: 0,
+        maxTurns: 2,
+        sourceCommandId: fx.sourceCommandId,
+        sourceIncarnationId: fx.incarnationId,
+        resumeSessionId: fx.acpSessionId,
+        hasLiveHostSession: false,
+        adapterSupportsResume: false,
+        onSessionUnavailable: "new_session",
+        originalFailure: sampleFailure(),
+        deficiencies: sampleFailure().deficiencies,
+        pendingPrompt: {
+          round: 1,
+          deltaText,
+          deltaSha256: SHA_DELTA,
+          fallbackText,
+          fallbackSha256: SHA_FALLBACK,
+        },
+      }),
+    );
+
+    expect(res).toMatchObject({
+      outcome: "authorized",
+      dispatchMode: "fresh_fallback",
+    });
+    const [row] = await db
+      .select()
+      .from(nodeAttempts)
+      .where(eq(nodeAttempts.id, fx.attemptId));
+    expect(row.outputRepair?.rounds[0]).toMatchObject({
+      sessionMode: "fresh_fallback",
+      promptSha256: SHA_FALLBACK,
+      promptBytes: Buffer.byteLength(fallbackText, "utf8"),
+    });
   }, 60_000);
 });

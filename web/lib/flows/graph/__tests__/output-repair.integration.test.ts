@@ -13,8 +13,12 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { closeDb } from "@/lib/db/client";
+import type { Db } from "@/lib/execution-host/db";
+import { projectExecutionEvents } from "@/lib/execution-host/events/projector";
 import { MaisterError } from "@/lib/errors";
+import { planReviewOutputBindings } from "@/lib/flows/graph/plan-review-artifact";
 import { runFlow } from "@/lib/flows/runner";
+import { canonicalCostProjector } from "@/lib/runs/cost-rollups";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -618,7 +622,7 @@ describe("Phase 3 — AI output repair integration", () => {
         },
       },
     );
-    const { hosts } = await attachHost(seeded.runId, async ({ turn, emit }) => {
+    const { fake, hosts } = await attachHost(seeded.runId, async ({ turn, emit }) => {
       emit(
         turn === 0
           ? `${OPEN}\n{broken ${CANARY_SECRET} https://u:${CANARY_SECRET}@example.com\n${CLOSE}`
@@ -644,6 +648,125 @@ describe("Phase 3 — AI output repair integration", () => {
     expect(attempts[0].endedAt!.getTime()).toBeGreaterThanOrEqual(
       attempts[0].startedAt.getTime(),
     );
+
+    // S30: token/cost accounting across turn 0 + corrective turn 1 sums into run_cost_rollups & node_attempt_cost_rollups.
+    const [runRow] = await db
+      .select()
+      .from(schema.runs)
+      .where(eq(schema.runs.id, seeded.runId));
+    const [hostRow] = await db
+      .select()
+      .from(schema.executionHosts)
+      .where(eq(schema.executionHosts.hostKey, fake.identity.hostKey))
+      .limit(1);
+    const existingEvents = await getRunStreamEvents(seeded.runId);
+    const baseSeq =
+      (existingEvents[existingEvents.length - 1]?.runSequence ?? 0n) + 1n;
+
+    const [existingStream] = await db
+      .select()
+      .from(schema.executionEventStreams)
+      .where(eq(schema.executionEventStreams.executionHostId, hostRow!.id))
+      .limit(1);
+    const costStreamId = existingStream?.id ?? randomUUID();
+
+    if (!existingStream) {
+      await db.insert(schema.executionEventStreams).values({
+        id: costStreamId,
+        executionHostId: hostRow!.id,
+        streamId: costStreamId,
+        state: "active",
+      });
+    }
+    const maxHostSeq = existingEvents.reduce(
+      (max, e) =>
+        e.hostSequence !== null && e.hostSequence > max ? e.hostSequence : max,
+      baseSeq,
+    );
+
+    await db.insert(schema.executionEvents).values([
+      {
+        id: randomUUID(),
+        source: "host",
+        runId: seeded.runId,
+        eventStreamId: costStreamId,
+        hostSequence: maxHostSeq + 1n,
+        runSequence: baseSeq,
+        executionHostId: hostRow!.id,
+        hostBootId: fake.identity.bootId,
+        envelopeVersion: 1,
+        executionAssignmentId: runRow.executionAssignmentId,
+        assignmentEpoch: 1,
+        ingestDisposition: "accepted",
+        eventType: "usage.recorded",
+        payloadSchema: "maister.usage.recorded.v1",
+        payload: {
+          inputTokens: 100,
+          outputTokens: 40,
+          cacheReadInputTokens: 20,
+          cacheCreationInputTokens: 10,
+          model: "claude-sonnet-4",
+          sessionName: "default",
+          nodeAttemptId: attempts[0].id,
+          resumed: false,
+        },
+        occurredAt: new Date(),
+      },
+      {
+        id: randomUUID(),
+        source: "host",
+        runId: seeded.runId,
+        eventStreamId: costStreamId,
+        hostSequence: maxHostSeq + 2n,
+        runSequence: baseSeq + 1n,
+        executionHostId: hostRow!.id,
+        hostBootId: fake.identity.bootId,
+        envelopeVersion: 1,
+        executionAssignmentId: runRow.executionAssignmentId,
+        assignmentEpoch: 1,
+        ingestDisposition: "accepted",
+        eventType: "usage.recorded",
+        payloadSchema: "maister.usage.recorded.v1",
+        payload: {
+          inputTokens: 60,
+          outputTokens: 30,
+          cacheReadInputTokens: 15,
+          cacheCreationInputTokens: 0,
+          model: "claude-sonnet-4",
+          sessionName: "default",
+          nodeAttemptId: attempts[0].id,
+          resumed: false,
+        },
+        occurredAt: new Date(),
+      },
+    ]);
+    await projectExecutionEvents({
+      db: db as unknown as Db,
+      runId: seeded.runId,
+      projector: canonicalCostProjector,
+    });
+
+    const [runCost] = await db
+      .select()
+      .from(schema.runCostRollups)
+      .where(eq(schema.runCostRollups.runId, seeded.runId));
+    const [attemptCost] = await db
+      .select()
+      .from(schema.nodeAttemptCostRollups)
+      .where(eq(schema.nodeAttemptCostRollups.nodeAttemptId, attempts[0].id));
+
+    expect(runCost).toMatchObject({
+      inputTokens: 160,
+      outputTokens: 70,
+      cacheReadTokens: 35,
+      cacheCreationTokens: 10,
+    });
+    expect(attemptCost).toMatchObject({
+      inputTokens: 160,
+      outputTokens: 70,
+      cacheReadTokens: 35,
+      cacheCreationTokens: 10,
+    });
 
     const events = await getRunStreamEvents(seeded.runId);
     const repairEvents = events.filter((e) => e.eventType.startsWith("node.output_repair."));
@@ -807,4 +930,532 @@ describe("Phase 3 — AI output repair integration", () => {
     expect(ctxAttempts[0].errorCode).toBe("ACP_PROTOCOL");
     expect(ctxAttempts[0].outputRepair).toBeNull();
   }, 60_000);
+
+  it("IT-AOR-08 and IT-AOV-07 repair missing/invalid plan_review outputs in-session using report_all revisions and advance to review gate", async () => {
+    const seeded = await seedRun({
+      schemaVersion: 1,
+      name: "plan-review-repair",
+      compat: { engine_min: "3.18.0" },
+      nodes: [
+        {
+          id: "plan",
+          type: "ai_coding",
+          action: { prompt: "Write the implementation plan and structured review contract.\n{{ review_comments }}" },
+          output: {
+            produces: [
+              { id: "plan-document", kind: "plan" },
+              { id: "plan-review", kind: "plan" },
+            ],
+            repair: { enabled: true, max_turns: 2 },
+          },
+          transitions: { success: "review_plan" },
+        },
+        {
+          id: "review_plan",
+          type: "human",
+          finish: { human: { decisions: ["approve", "rework"] } },
+          settings: {
+            plan_review: {
+              plan_document_artifact: "plan-document",
+              plan_review_artifact: "plan-review",
+              comments_var: "review_comments",
+              answers_var: "plan_answers",
+              rework_transition: "rework",
+              max_decision_reworks: 1,
+            },
+          },
+          rework: {
+            allowedTargets: ["plan"],
+            workspacePolicies: ["keep"],
+            maxLoops: 1,
+            commentsVar: "review_comments",
+          },
+          transitions: { approve: "done", rework: "plan" },
+        },
+      ],
+    });
+
+    const validPlanContract = {
+      schemaVersion: 1,
+      plan: {
+        title: "Repaired Plan",
+        documentArtifact: "plan-document",
+      },
+      assumptions: [],
+      decisions: [
+        {
+          id: "mode",
+          question: "Which repair mode?",
+          options: [
+            { id: "live", label: "Live", consequences: "Reuse active session." },
+            { id: "resume", label: "Resume", consequences: "Resume prior handle." },
+          ],
+          recommendation: "live",
+          blocking: true,
+        },
+      ],
+    };
+
+    let boundAssignmentId = "";
+    const { fake, hosts, prompts } = await attachHost(
+      seeded.runId,
+      async ({ turn, nodeAttemptId, emit }) => {
+        const bindings = planReviewOutputBindings({
+          runId: seeded.runId,
+          nodeAttemptId: nodeAttemptId!,
+          assignmentId: boundAssignmentId,
+        });
+
+        if (turn === 0) {
+          // Turn 0 omits plan-document.md and writes invalid JSON to plan-review.json.
+          fake.writeRuntimeOutput(
+            bindings.planReview.objectId,
+            Buffer.from("{not valid json", "utf8"),
+          );
+          emit("Drafted plan review contract.");
+        } else {
+          // Repair turn 1 supplies missing plan-document.md and overwrites plan-review.json
+          // with a valid V1 contract (sealed as a new immutable revisionObjectId).
+          fake.writeRuntimeOutput(
+            bindings.planDocument.objectId,
+            Buffer.from("# Repaired Plan\n\nComplete plan body.\n", "utf8"),
+          );
+          fake.writeRuntimeOutput(
+            bindings.planReview.objectId,
+            Buffer.from(JSON.stringify(validPlanContract), "utf8"),
+          );
+          emit("Supplied missing plan document and fixed plan review contract.");
+        }
+
+        return { stopReason: "end_turn", meta: null };
+      },
+    );
+    const [runWithAssign] = await db
+      .select({ assignmentId: schema.runs.executionAssignmentId })
+      .from(schema.runs)
+      .where(eq(schema.runs.id, seeded.runId));
+    boundAssignmentId = runWithAssign.assignmentId!;
+
+    await runFlow(seeded.runId, { db, executionHosts: hosts });
+
+    expect(prompts).toHaveLength(2);
+    expect(fake.callsOf("createSession")).toHaveLength(1);
+    expect(prompts[1]).toContain("plan-document.md");
+    expect(prompts[1]).toContain("plan-review.json");
+
+    const finalRun = await getRun(seeded.runId);
+    expect(finalRun.status).toBe("NeedsInput");
+    expect(finalRun.currentStepId).toBe("review_plan");
+
+    const attempts = await getAttempts(seeded.runId);
+    const planAttempt = attempts.find((a) => a.nodeId === "plan")!;
+    expect(planAttempt.status).toBe("Succeeded");
+    expect(planAttempt.outputRepair).toMatchObject({
+      status: "repaired",
+      usedTurns: 1,
+      disposition: "repaired",
+    });
+    expect(
+      planAttempt.outputRepair?.originalFailure.deficiencies.map((d) => d.code).sort(),
+    ).toEqual(["plan_review_invalid", "plan_review_missing"]);
+
+    const arts = await db
+      .select()
+      .from(schema.artifactInstances)
+      .where(eq(schema.artifactInstances.runId, seeded.runId));
+    const docArt = arts.find((a) => a.artifactDefId === "plan-document");
+    const revArt = arts.find((a) => a.artifactDefId === "plan-review");
+    expect(docArt?.validity).toBe("current");
+    expect(revArt?.validity).toBe("current");
+    const baseBindings = planReviewOutputBindings({
+      runId: seeded.runId,
+      nodeAttemptId: planAttempt.id,
+      assignmentId: boundAssignmentId,
+    });
+    expect((revArt?.locator as { objectId?: string })?.objectId).not.toBe(
+      baseBindings.planReview.objectId,
+    );
+  }, 60_000);
+
+  it("preserves legacy output.result.on_mismatch retry when output.repair is disabled alongside output.changes", async () => {
+    const wt = await makeGitWorktree();
+    const seeded = await seedRun(
+      {
+        schemaVersion: 1,
+        name: "legacy-on-mismatch-with-changes",
+        compat: { engine_min: "3.18.0" },
+        nodes: [
+          {
+            id: "edit",
+            type: "ai_coding",
+            action: { prompt: "Modify src/a.ts and return verdict.\n{{ rework_comments }}" },
+            output: {
+              result: { schema: SCHEMA, required: true, on_mismatch: "retry" },
+              changes: { required: true, paths: ["src/**"] },
+              repair: { enabled: false },
+            },
+            rework: {
+              allowedTargets: ["edit"],
+              workspacePolicies: ["keep"],
+              maxLoops: 1,
+              commentsVar: "rework_comments",
+            },
+            transitions: { success: "done" },
+          },
+        ],
+      },
+      {
+        repoPath: wt.repoPath,
+        workspace: {
+          worktreePath: wt.worktreePath,
+          parentRepoPath: wt.repoPath,
+          branch: wt.branch,
+          baseBranch: "main",
+        },
+      },
+    );
+
+    const { hosts, prompts } = await attachHost(seeded.runId, async ({ turn, emit }) => {
+      if (turn === 0) {
+        await mkdir(join(wt.worktreePath, "src"), { recursive: true });
+        await writeFile(join(wt.worktreePath, "src/a.ts"), "export const a = 1;\n");
+        await git(wt.worktreePath, "add", "-A");
+        await git(wt.worktreePath, "commit", "-q", "-m", "add src/a.ts");
+        emit("not valid structured output");
+      } else {
+        emit(block({ verdict: "ok", score: 99 }));
+      }
+
+      return { stopReason: "end_turn", meta: null };
+    });
+
+    await runFlow(seeded.runId, { db, executionHosts: hosts });
+    const run = await getRun(seeded.runId);
+    const attempts = await getAttempts(seeded.runId);
+
+    expect(run.status).toBe("Review");
+    expect(prompts).toHaveLength(2);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0].status).toBe("Reworked");
+    expect(attempts[0].outputRepair).toBeNull();
+    expect(attempts[1].status).toBe("Succeeded");
+    expect(attempts[1].vars).toMatchObject({ verdict: "ok", score: 99 });
+  }, 60_000);
+
+  it("reconstructs prior-round plan_review revision objects durably across a Web restart", async () => {
+    const seeded = await seedRun({
+      schemaVersion: 1,
+      name: "plan-review-multi-round-restart",
+      compat: { engine_min: "3.18.0" },
+      nodes: [
+        {
+          id: "plan",
+          type: "ai_coding",
+          action: { prompt: "Produce plan document and plan review contract.\n{{ review_comments }}" },
+          output: {
+            produces: [
+              { id: "plan-document", kind: "plan" },
+              { id: "plan-review", kind: "plan" },
+            ],
+            repair: { enabled: true, max_turns: 2 },
+          },
+          transitions: { success: "review_plan" },
+        },
+        {
+          id: "review_plan",
+          type: "human",
+          finish: { human: { decisions: ["approve", "rework"] } },
+          settings: {
+            plan_review: {
+              plan_document_artifact: "plan-document",
+              plan_review_artifact: "plan-review",
+              comments_var: "review_comments",
+              answers_var: "plan_answers",
+              rework_transition: "rework",
+              max_decision_reworks: 1,
+            },
+          },
+          rework: {
+            allowedTargets: ["plan"],
+            workspacePolicies: ["keep"],
+            maxLoops: 1,
+            commentsVar: "review_comments",
+          },
+          transitions: { approve: "done", rework: "plan" },
+        },
+      ],
+    });
+
+    const validPlanContract = {
+      schemaVersion: 1,
+      plan: { title: "Restart Safe Plan", documentArtifact: "plan-document" },
+      assumptions: [],
+      decisions: [
+        {
+          id: "scope",
+          question: "Ship?",
+          options: [
+            { id: "yes", label: "Yes", consequences: "Proceed." },
+            { id: "no", label: "No", consequences: "Hold." },
+          ],
+          recommendation: "yes",
+          blocking: true,
+        },
+      ],
+    };
+
+    let boundAssignmentId = "";
+    const { fake, hosts, prompts } = await attachHost(
+      seeded.runId,
+      async ({ turn, nodeAttemptId, emit }) => {
+        const bindings = planReviewOutputBindings({
+          runId: seeded.runId,
+          nodeAttemptId: nodeAttemptId!,
+          assignmentId: boundAssignmentId,
+        });
+
+        if (turn === 0) {
+          // Turn 0 writes an empty (invalid) base plan-document and invalid plan-review.
+          fake.writeRuntimeOutput(bindings.planDocument.objectId, Buffer.from("   \n", "utf8"));
+          fake.writeRuntimeOutput(bindings.planReview.objectId, Buffer.from("{bad", "utf8"));
+          emit("Initial incomplete attempt.");
+        } else if (turn === 1) {
+          // Round 1 fixes plan-document (sealed as a revision object) while plan-review stays invalid.
+          fake.writeRuntimeOutput(
+            bindings.planDocument.objectId,
+            Buffer.from("# Restart Safe Plan\n\nComplete plan body from round 1.\n", "utf8"),
+          );
+          emit("Fixed plan document.");
+        } else {
+          // Round 2 fixes ONLY plan-review (does not touch plan-document) and simulates a
+          // Web restart by clearing flowDriverToken before Round 2 evaluation commits.
+          fake.writeRuntimeOutput(
+            bindings.planReview.objectId,
+            Buffer.from(JSON.stringify(validPlanContract), "utf8"),
+          );
+          emit("Fixed plan review JSON.");
+          await db
+            .update(schema.runs)
+            .set({ flowDriverToken: null, flowDriverLeaseExpiresAt: null })
+            .where(eq(schema.runs.id, seeded.runId));
+        }
+
+        return { stopReason: "end_turn", meta: null };
+      },
+    );
+
+    const [runWithAssign] = await db
+      .select({ assignmentId: schema.runs.executionAssignmentId })
+      .from(schema.runs)
+      .where(eq(schema.runs.id, seeded.runId));
+    boundAssignmentId = runWithAssign.assignmentId!;
+
+    // Pass 1 yields right after Round 2 finishes on the host (driver claim lost).
+    await runFlow(seeded.runId, { db, executionHosts: hosts });
+    expect((await getRun(seeded.runId)).status).toBe("Running");
+
+    // Pass 2 starts with empty in-memory resolvedPlanReviewObjectIds, reattaches Round 2,
+    // reconstructs Round 1's revision object for plan-document, and advances to review_plan.
+    await runFlow(seeded.runId, { db, executionHosts: hosts });
+
+    expect(prompts).toHaveLength(3);
+    const finalRun = await getRun(seeded.runId);
+    expect(finalRun.status).toBe("NeedsInput");
+    expect(finalRun.currentStepId).toBe("review_plan");
+
+    const attempts = await getAttempts(seeded.runId);
+    const planAttempt = attempts.find((a) => a.nodeId === "plan")!;
+    expect(planAttempt.status).toBe("Succeeded");
+    expect(planAttempt.outputRepair).toMatchObject({
+      status: "repaired",
+      usedTurns: 2,
+      disposition: "repaired",
+    });
+
+    const arts = await db
+      .select()
+      .from(schema.artifactInstances)
+      .where(eq(schema.artifactInstances.runId, seeded.runId));
+    const docArt = arts.find((a) => a.artifactDefId === "plan-document");
+    const revArt = arts.find((a) => a.artifactDefId === "plan-review");
+    const baseBindings = planReviewOutputBindings({
+      runId: seeded.runId,
+      nodeAttemptId: planAttempt.id,
+      assignmentId: boundAssignmentId,
+    });
+    expect(docArt?.validity).toBe("current");
+    expect(revArt?.validity).toBe("current");
+    expect((docArt?.locator as { objectId?: string })?.objectId).not.toBe(
+      baseBindings.planDocument.objectId,
+    );
+    expect((revArt?.locator as { objectId?: string })?.objectId).not.toBe(
+      baseBindings.planReview.objectId,
+    );
+  }, 60_000);
+
+  it("IT-AOV-07 rejects a Turn 0 valid plan-document deleted during Round 1 live_reuse via runtimeObjectOutcomes instead of falling back to the base object", async () => {
+    const manifest = {
+      schemaVersion: 1 as const,
+      name: "plan-review-deleted-during-repair",
+      compat: { engine_min: "3.18.0" },
+      nodes: [
+        {
+          id: "plan",
+          type: "ai_coding" as const,
+          action: { prompt: "Draft the plan document and plan-review JSON.\n{{ review_comments }}" },
+          output: {
+            produces: [
+              { id: "plan-document", kind: "plan" },
+              { id: "plan-review", kind: "plan" },
+            ],
+            repair: { enabled: true, max_turns: 2 },
+          },
+          transitions: { success: "review_plan" },
+        },
+        {
+          id: "review_plan",
+          type: "human" as const,
+          settings: {
+            plan_review: {
+              plan_document_artifact: "plan-document",
+              plan_review_artifact: "plan-review",
+              comments_var: "review_comments",
+              answers_var: "plan_answers",
+              rework_transition: "rework",
+              max_decision_reworks: 1,
+            },
+          },
+          rework: {
+            allowedTargets: ["plan"],
+            workspacePolicies: ["keep"],
+            maxLoops: 1,
+            commentsVar: "review_comments",
+          },
+          finish: { human: { decisions: ["approve", "rework"] } },
+          transitions: { approve: "done", rework: "plan" },
+        },
+      ],
+    };
+
+    const seeded = await seedRun(manifest);
+    const validPlanContract = {
+      schemaVersion: 1,
+      plan: { title: "Deletion Safe Plan", documentArtifact: "plan-document" },
+      assumptions: [],
+      decisions: [
+        {
+          id: "scope",
+          question: "Ship?",
+          options: [
+            { id: "yes", label: "Yes", consequences: "Proceed." },
+            { id: "no", label: "No", consequences: "Hold." },
+          ],
+          recommendation: "yes",
+          blocking: true,
+        },
+      ],
+    };
+
+    let boundAssignmentId = "";
+    const { fake, hosts, prompts } = await attachHost(
+      seeded.runId,
+      async ({ turn, nodeAttemptId, emit }) => {
+        const bindings = planReviewOutputBindings({
+          runId: seeded.runId,
+          nodeAttemptId: nodeAttemptId!,
+          assignmentId: boundAssignmentId,
+        });
+
+        if (turn === 0) {
+          // Turn 0 writes a valid plan-document (sealed as available baseId) + invalid plan-review.
+          fake.writeRuntimeOutput(
+            bindings.planDocument.objectId,
+            Buffer.from("# Turn 0 Plan\n\nValid body.\n", "utf8"),
+          );
+          fake.writeRuntimeOutput(
+            bindings.planReview.objectId,
+            Buffer.from("{broken", "utf8"),
+          );
+          emit("Turn 0: wrote plan-document and malformed plan-review.");
+        } else if (turn === 1) {
+          // Round 1 fixes plan-review BUT deletes plan-document from the live session output path.
+          fake.deleteRuntimeOutput(bindings.planDocument.objectId);
+          fake.writeRuntimeOutput(
+            bindings.planReview.objectId,
+            Buffer.from(JSON.stringify(validPlanContract), "utf8"),
+          );
+          emit("Round 1: fixed plan-review but accidentally deleted plan-document.");
+        } else {
+          // Round 2 restores plan-document so both outputs exist on disk.
+          fake.writeRuntimeOutput(
+            bindings.planDocument.objectId,
+            Buffer.from("# Restored Plan\n\nRestored body.\n", "utf8"),
+          );
+          emit("Round 2: restored plan-document.");
+        }
+
+        return { stopReason: "end_turn", meta: null };
+      },
+    );
+
+    const [runWithAssign] = await db
+      .select({ assignmentId: schema.runs.executionAssignmentId })
+      .from(schema.runs)
+      .where(eq(schema.runs.id, seeded.runId));
+    boundAssignmentId = runWithAssign.assignmentId!;
+
+    await runFlow(seeded.runId, { db, executionHosts: hosts });
+
+    // Must NOT advance after Round 1; must request Round 2 for missing plan-document.md.
+    expect(prompts).toHaveLength(3);
+    expect(prompts[2]).toContain("plan-document.md");
+    const finalRun = await getRun(seeded.runId);
+    expect(finalRun.status).toBe("NeedsInput");
+    expect(finalRun.currentStepId).toBe("review_plan");
+
+    const attempts = await getAttempts(seeded.runId);
+    const planAttempt = attempts.find((a) => a.nodeId === "plan")!;
+    expect(planAttempt.status).toBe("Succeeded");
+    expect(planAttempt.outputRepair?.usedTurns).toBe(2);
+    expect(planAttempt.outputRepair?.rounds[0]?.outcome).toBe("still_deficient");
+    expect(planAttempt.outputRepair?.rounds[1]?.outcome).toBe("repaired");
+  }, 60_000);
+
+  it("leaves output_repair null and emits no output_repair events on non-recoverable failure when output.repair is disabled", async () => {
+    const manifest = {
+      schemaVersion: 1 as const,
+      name: "disabled-repair-non-recoverable",
+      compat: { engine_min: "3.18.0" },
+      nodes: [
+        {
+          id: "analyze",
+          type: "ai_coding" as const,
+          action: { prompt: "Analyze." },
+          output: {
+            result: {
+              schema: "missing-schema-file.json",
+              required: true,
+            },
+          },
+          transitions: { success: "done" },
+        },
+      ],
+    };
+
+    const seeded = await seedRun(manifest);
+    const { hosts } = await attachHost(seeded.runId, async ({ emit }) => {
+      emit(block({ verdict: "ok" }));
+      return { stopReason: "end_turn", meta: null };
+    });
+
+    await runFlow(seeded.runId, { db, executionHosts: hosts });
+
+    const finalRun = await getRun(seeded.runId);
+    expect(finalRun.status).toBe("Failed");
+    const [attempt] = await getAttempts(seeded.runId);
+    expect(attempt.status).toBe("Failed");
+    expect(attempt.outputRepair).toBeNull();
+    const events = await getRunStreamEvents(seeded.runId);
+    expect(events.some((e) => e.eventType.startsWith("node.output_repair."))).toBe(false);
+  }, 30_000);
 });

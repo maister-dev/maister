@@ -18,6 +18,16 @@ export const OUTPUT_REPAIR_HARD_MAX_TURNS = 5 as const;
 /** Mirrors WORKSPACE_MAX_ARTIFACTS without pulling Node builtins into client bundles. */
 export const OUTPUT_REPAIR_MAX_ARTIFACTS = 13 as const;
 export const OUTPUT_REPAIR_MAX_SUMMARY_CHARS = 160 as const;
+export const OUTPUT_REPAIR_MAX_SERIALIZED_BYTES = 56_000 as const;
+
+/** Shared predicate for AI node types eligible for output repair and workspace file outputs. */
+export function isAiOutputNodeType(nodeType: string | undefined): boolean {
+  return (
+    nodeType === "ai_coding" ||
+    nodeType === "judge" ||
+    nodeType === "orchestrator"
+  );
+}
 
 export type OutputRepairStatus =
   | "pending"
@@ -179,8 +189,7 @@ export function firstOutputRepairFeature(manifest: {
     if (n.rework?.allow_session_override !== undefined) {
       return `node "${n.id}" rework.allow_session_override`;
     }
-    const isAi =
-      n.type === "ai_coding" || n.type === "judge" || n.type === "orchestrator";
+    const isAi = isAiOutputNodeType(n.type);
 
     for (const p of n.output?.produces ?? []) {
       const pid = p.id ?? "";
@@ -364,7 +373,7 @@ export function terminalErrorCodeForDeficiency(
     case "evidence_storage_unavailable":
       return "EXECUTOR_UNAVAILABLE";
     case "workspace_fenced":
-      return "FENCED";
+      return "CONFLICT";
     case "context_exhausted":
     case "max_output_tokens":
       return "ACP_PROTOCOL";
@@ -476,6 +485,96 @@ export function toOriginalFailureSummary(
   };
 }
 
+const utf8Encoder = new TextEncoder();
+
+function serializedUtf8Bytes(value: unknown): number {
+  return utf8Encoder.encode(JSON.stringify(value)).byteLength;
+}
+
+function shrinkDeficiency(
+  item: OutputRepairDeficiencyRecord,
+  opts: { maxSummary: number; maxSections: number; maxSectionChars: number },
+): OutputRepairDeficiencyRecord {
+  const { missingSections, ...rest } = item;
+  const trimmedSections =
+    opts.maxSections > 0 && missingSections && missingSections.length > 0
+      ? missingSections
+          .slice(0, opts.maxSections)
+          .map((s) => truncateSummary(s, opts.maxSectionChars))
+      : undefined;
+
+  return {
+    ...rest,
+    summary: truncateSummary(item.summary, opts.maxSummary),
+    ...(trimmedSections && trimmedSections.length > 0
+      ? { missingSections: trimmedSections }
+      : {}),
+  };
+}
+
+/**
+ * Deterministically bounds `node_attempts.output_repair` serialized UTF-8 size
+ * so PostgreSQL `pg_column_size(output_repair) <= 65536` never fails on worst-
+ * case multi-file / `missingSections` payloads while keeping `rounds.length === usedTurns`.
+ */
+export function boundOutputRepairRecord(
+  repair: NodeAttemptOutputRepair,
+  maxUtf8Bytes: number = OUTPUT_REPAIR_MAX_SERIALIZED_BYTES,
+): NodeAttemptOutputRepair {
+  if (serializedUtf8Bytes(repair) <= maxUtf8Bytes) return repair;
+
+  const stages: ReadonlyArray<{
+    maxSummary: number;
+    maxSections: number;
+    maxSectionChars: number;
+    maxDeficiencies: number;
+  }> = [
+    { maxSummary: 120, maxSections: 4, maxSectionChars: 48, maxDeficiencies: 25 },
+    { maxSummary: 80, maxSections: 0, maxSectionChars: 0, maxDeficiencies: 15 },
+    { maxSummary: 48, maxSections: 0, maxSectionChars: 0, maxDeficiencies: 6 },
+    { maxSummary: 32, maxSections: 0, maxSectionChars: 0, maxDeficiencies: 3 },
+  ];
+
+  let current = repair;
+
+  for (const stage of stages) {
+    current = {
+      ...current,
+      originalFailure: {
+        ...current.originalFailure,
+        summary: truncateSummary(current.originalFailure.summary, stage.maxSummary),
+        deficiencies: current.originalFailure.deficiencies
+          .slice(0, stage.maxDeficiencies)
+          .map((d) => shrinkDeficiency(d, stage)),
+        truncated: true,
+      },
+      rounds: current.rounds.map((r) => ({
+        ...r,
+        deficiencies: r.deficiencies
+          .slice(0, stage.maxDeficiencies)
+          .map((d) => shrinkDeficiency(d, stage)),
+        truncated: true,
+      })),
+    };
+    if (serializedUtf8Bytes(current) <= maxUtf8Bytes) return current;
+  }
+
+  return {
+    ...current,
+    originalFailure: {
+      ...current.originalFailure,
+      deficiencies: current.originalFailure.deficiencies.slice(0, 1),
+      truncated: true,
+    },
+    rounds: current.rounds.map((r) => ({
+      ...r,
+      deficiencies: r.deficiencies.slice(0, 1),
+      ...(r.verifiedArtifacts ? { verifiedArtifacts: r.verifiedArtifacts.slice(0, 13) } : {}),
+      truncated: true,
+    })),
+  };
+}
+
 export function classifyRoutingOutcome(input: {
   decideFrom?: string;
   outcome: string | undefined;
@@ -548,4 +647,62 @@ export function resolveEffectiveRepairPolicy(input: {
     onExhaustion: chosen.on_exhaustion ?? "fail",
     source,
   };
+}
+
+/**
+ * Public-safe corrective-turn badge metadata attached to recorded AI
+ * output-repair prompt rows in the Run transcript (ADR-247, RWS-07).
+ */
+export interface TranscriptOutputRepairTurn {
+  round: number;
+  maxTurns: number;
+  sessionMode: OutputRepairDispatchMode;
+}
+
+/**
+ * Resolves whether a recorded `run_messages.prompt_dispatch_key` belongs to a
+ * corrective AI output-repair prompt on `nodeAttemptId` using only public
+ * `output_repair` state (never `output_repair_snapshot`).
+ */
+export function resolveOutputRepairTurnForDispatchKey(
+  promptDispatchKey: string | null | undefined,
+  nodeAttemptId: string | null | undefined,
+  outputRepair: NodeAttemptOutputRepairPublic | null | undefined,
+): TranscriptOutputRepairTurn | undefined {
+  if (
+    !promptDispatchKey ||
+    !nodeAttemptId ||
+    !outputRepair ||
+    outputRepair.rounds.length === 0
+  ) {
+    return undefined;
+  }
+  const prefix = `dispatch:flow_node_attempt:node:${nodeAttemptId}:`;
+
+  if (!promptDispatchKey.startsWith(prefix)) return undefined;
+  const ordinalStr = promptDispatchKey.slice(prefix.length);
+
+  if (!/^[1-9]\d*$/.test(ordinalStr)) return undefined;
+  const ordinal = Number(ordinalStr);
+
+  const exact = outputRepair.rounds.find((r) => r.promptOrdinal === ordinal);
+
+  if (exact) {
+    return {
+      round: exact.round,
+      maxTurns: outputRepair.maxTurns,
+      sessionMode: exact.sessionMode,
+    };
+  }
+  const promoted = outputRepair.rounds.find((r) => r.promptOrdinal > ordinal);
+
+  if (promoted) {
+    return {
+      round: promoted.round,
+      maxTurns: outputRepair.maxTurns,
+      sessionMode: promoted.sessionMode,
+    };
+  }
+
+  return undefined;
 }

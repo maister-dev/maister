@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
 import { WORKSPACE_MAX_ARTIFACTS } from "../../../../runtime/workspace-prepare";
+import { findMissingMarkdownSections } from "../../../../runtime/workspace-output-verification";
 import { validateGraphManifest } from "@/lib/config";
 import { flowYamlV1Schema } from "@/lib/config.schema";
 import {
@@ -661,5 +662,82 @@ nodes:
         - { id: a, kind: generic_file, path: a.md, root: workspace }
 `;
     expect(() => parseAndCompile(cliWorkspaceRoot)).toThrow(/root/i);
+
+    // Pathless produces (e.g. diff) cannot satisfy output.repair verifiable output check.
+    const pathlessRepair = `
+schemaVersion: 1
+name: pathless-repair
+compat: { engine_min: "3.18.0" }
+nodes:
+  - id: n
+    type: ai_coding
+    action: { prompt: "hi" }
+    output:
+      produces:
+        - { id: diff, kind: diff }
+      repair:
+        enabled: true
+`;
+    expect(() => parseAndCompile(pathlessRepair)).toThrow(/verifiable/i);
+
+    // Direct compileManifest rejects secret/internal and Windows-reserved produces[].path.
+    for (const badPath of [".git/config", ".env", "docs/CON.md", ".maister/state.json"]) {
+      const parsed = flowYamlV1Schema.parse(
+        parseYaml(`
+schemaVersion: 1
+name: bad-path
+compat: { engine_min: "3.18.0" }
+nodes:
+  - id: n
+    type: ai_coding
+    action: { prompt: "hi" }
+    output:
+      produces:
+        - { id: a, kind: generic_file, path: "${badPath}" }
+`),
+      );
+      expect(() => compileManifest(parsed), `compileManifest should reject ${badPath}`).toThrow();
+    }
+
+    // output.changes with required: false on non-AI node or invalid glob paths is rejected.
+    const cliChangesFalse = `
+schemaVersion: 1
+name: cli-changes-false
+compat: { engine_min: "3.18.0" }
+nodes:
+  - id: n
+    type: cli
+    action: { command: "echo ok" }
+    output:
+      changes: { required: false, paths: ["src/**"] }
+`;
+    expect(() => parseAndCompile(cliChangesFalse)).toThrow(/output\.changes/i);
+
+    const badGlob = `
+schemaVersion: 1
+name: bad-glob
+compat: { engine_min: "3.18.0" }
+nodes:
+  - id: n
+    type: ai_coding
+    action: { prompt: "hi" }
+    output:
+      changes: { required: true, paths: ["../escape/**"] }
+`;
+    expect(() => parseAndCompile(badGlob)).toThrow(/output\.changes\.paths/i);
+
+    // YAML frontmatter closing --- must NOT match as a Setext H2 heading for the last key.
+    const mdWithFrontmatter = `---
+title: Architecture
+Overview: draft
+---
+
+# Real Section
+
+Body text.
+`;
+    expect(findMissingMarkdownSections(mdWithFrontmatter, ["Overview: draft", "Real Section"])).toEqual([
+      "Overview: draft",
+    ]);
   });
 });

@@ -8,7 +8,10 @@ import type {
 
 import pino from "pino";
 
-import { isLiteralRepositoryPath } from "../../../../runtime/repository-path";
+import {
+  isPublicWorkspaceFilePath,
+  isSafeChangeGlob,
+} from "../../../../runtime/repository-path";
 import { OUTPUT_REPAIR_MAX_ARTIFACTS } from "./output-repair";
 import { parseWhen } from "./when-grammar";
 import { transitionNodeId, type TransitionTarget } from "./transition-target";
@@ -407,18 +410,30 @@ export function verifyOutputRepairAndFreshAttempt(
     );
   }
 
-  if (node.output?.changes?.required === true) {
+  if (node.output?.changes !== undefined) {
     if (!isAiNode) {
       fail(
         "changes_non_ai_node",
-        `node "${node.id}" (type ${node.type}) declares output.changes.required, which is only supported on ai_coding, judge, or orchestrator nodes`,
+        `node "${node.id}" (type ${node.type}) declares output.changes, which is only supported on ai_coding, judge, or orchestrator nodes`,
       );
     }
-    if (workspaceMode === "none") {
+    if (
+      workspaceMode === "none" &&
+      (node.output.changes.required === true ||
+        (node.output.changes.paths?.length ?? 0) > 0)
+    ) {
       fail(
         "changes_workspace_none",
-        `node "${node.id}" declares output.changes.required on a flow with execution.workspace "none"`,
+        `node "${node.id}" declares output.changes on a flow with execution.workspace "none"`,
       );
+    }
+    for (const pattern of node.output.changes.paths ?? []) {
+      if (!isSafeChangeGlob(pattern)) {
+        fail(
+          "invalid_changes_path_glob",
+          `node "${node.id}" output.changes.paths entry "${pattern}" must be a safe repository-relative glob`,
+        );
+      }
     }
   }
 
@@ -472,10 +487,10 @@ export function verifyOutputRepairAndFreshAttempt(
       seenPaths.add(foldKey);
 
       if (isAiNode) {
-        if (!isLiteralRepositoryPath(item.path)) {
+        if (!isPublicWorkspaceFilePath(item.path)) {
           fail(
             "invalid_produces_path",
-            `node "${node.id}" produces "${item.id}" path "${item.path}" must be a literal relative repository path`,
+            `node "${node.id}" produces "${item.id}" path "${item.path}" must be a safe public relative repository path`,
           );
         }
         if (workspaceMode === "none") {
@@ -499,7 +514,9 @@ export function verifyOutputRepairAndFreshAttempt(
 
   const hasVerifiableOutput =
     node.output?.result !== undefined ||
-    (node.output?.produces?.some((p) => p.visual_evidence === undefined) ??
+    (node.output?.produces?.some(
+      (p) => p.path !== undefined && p.visual_evidence === undefined,
+    ) ??
       false) ||
     node.output?.changes?.required === true ||
     isPlanReviewProducerNode(node, nodesById) ||

@@ -88,6 +88,7 @@ import {
   type FlowOutputRepairResume,
 } from "./action-resume";
 import {
+  isAiOutputNodeType,
   resolveEffectiveRepairPolicy,
   toOriginalFailureSummary,
   type NodeAttemptOutputRepair,
@@ -102,9 +103,11 @@ import {
   dispatchAiWorkspaceVerification,
   emitOutputRepairStreamEvent,
   evaluateAiAttemptOutputs,
+  evaluatePlanReviewOutputs,
   isPreAcceptSessionLossError,
   lookupSourceTurnBinding,
   persistOutputRepairState,
+  promptCommandRequiresReattach,
   reconcileArtifactCandidates,
   recoverKeptSessionForIncarnation,
   totalRepairDurationMs,
@@ -2521,6 +2524,7 @@ async function recordComposedCommentsEvidence(
 type RespondedHitl = {
   id: string;
   schema: unknown;
+  sessionPolicy: SessionPolicy | null;
 };
 
 async function findLatestRespondedHitl(
@@ -2529,7 +2533,11 @@ async function findLatestRespondedHitl(
   db: Db,
 ): Promise<RespondedHitl | null> {
   const rows = (await db
-    .select({ id: hitlRequests.id, schema: hitlRequests.schema })
+    .select({
+      id: hitlRequests.id,
+      schema: hitlRequests.schema,
+      sessionPolicy: hitlRequests.sessionPolicy,
+    })
     .from(hitlRequests)
     .where(
       and(
@@ -3499,8 +3507,37 @@ export async function runGraph(
   // finished `gate-*` / `*-verify-*` substep session out of the node's dispatch
   // structurally rather than by filtering. An absent handle already degrades
   // observably through `setSessionFallback`; no second fallback is added.
+  const latestFinishWithFreshAttempt =
+    isDurableContinuation || isCrashResume
+      ? [...priorAttempts]
+          .reverse()
+          .find(
+            (attempt) => attempt.finishContinuation?.freshAttemptExcludeNodeId,
+          )
+      : null;
+  const freshAttemptFinishIdx = latestFinishWithFreshAttempt
+    ? priorAttempts.indexOf(latestFinishWithFreshAttempt)
+    : -1;
+  const freshAttemptTarget =
+    latestFinishWithFreshAttempt?.finishContinuation
+      ?.freshAttemptExcludeNodeId ?? null;
+  const freshAttemptAlreadySucceeded =
+    freshAttemptTarget !== null && freshAttemptFinishIdx >= 0
+      ? priorAttempts
+          .slice(freshAttemptFinishIdx + 1)
+          .some(
+            (attempt) =>
+              attempt.nodeId === freshAttemptTarget &&
+              attempt.status === "Succeeded",
+          )
+      : false;
   let pendingFreshAttemptExcludeNodeId: string | null =
-    restoredFinish?.freshAttemptExcludeNodeId ?? null;
+    restoredFinish?.freshAttemptExcludeNodeId ??
+    (freshAttemptTarget &&
+    freshAttemptTarget === loaded.run.currentStepId &&
+    !freshAttemptAlreadySucceeded
+      ? freshAttemptTarget
+      : null);
   let pendingSessionPolicy: { nodeId: string; policy: SessionPolicy } | null =
     restoredFinish?.sessionPolicy && restoredFinish.targetNodeId
       ? {
@@ -4904,7 +4941,7 @@ export async function runGraph(
         graph,
         node.id,
       );
-      let planReviewBindings = planReviewCaptureTarget
+      const basePlanReviewBindings = planReviewCaptureTarget
         ? planReviewOutputBindings({
             runId,
             nodeAttemptId,
@@ -4914,10 +4951,12 @@ export async function runGraph(
                 : (await ensureExecution()).client.assignment.id,
           })
         : undefined;
-      const isRepairEligibleAiNode =
-        node.nodeType === "ai_coding" ||
-        node.nodeType === "judge" ||
-        node.nodeType === "orchestrator";
+      let planReviewBindings = basePlanReviewBindings;
+      let resolvedPlanReviewObjectIds: {
+        planDocument?: string;
+        planReview?: string;
+      } = {};
+      const isRepairEligibleAiNode = isAiOutputNodeType(node.nodeType);
       const declaredAiFiles =
         isRepairEligibleAiNode && !reusesCompletedAttempt
           ? declaredAiWorkspaceFiles(node.source.node)
@@ -5047,7 +5086,7 @@ export async function runGraph(
             reason,
           },
         );
-        log2.warn(
+        log2.info(
           {
             runId,
             nodeId: node.id,
@@ -5065,11 +5104,100 @@ export async function runGraph(
         repairOutcomeAction = "fail_terminal";
       };
 
+      const closeRepairCancelled = async (
+        reason: string,
+        now: Date,
+        opts?: {
+          originalFailure?: ReturnType<typeof toOriginalFailureSummary>;
+          snapshotBase?: NodeAttemptOutputRepairSnapshot;
+        },
+      ): Promise<void> => {
+        await dropKeptSession();
+        const closed = buildClosedRepairRecord({
+          existing: currentOutputRepair,
+          status: "cancelled",
+          disposition: reason,
+          roundOutcome:
+            currentOutputRepair && currentOutputRepair.rounds.length > 0
+              ? "cancelled"
+              : undefined,
+          completedAt: now,
+          originalFailure: opts?.originalFailure,
+          maxTurns: repairPolicy.maxTurns,
+        });
+        const snapshotToSave = opts?.snapshotBase ?? currentOutputRepairSnapshot;
+
+        try {
+          await persistOutputRepairState(db, {
+            runId,
+            nodeAttemptId,
+            ...(closed ? { outputRepair: closed } : {}),
+            outputRepairSnapshot: snapshotToSave
+              ? {
+                  ...snapshotToSave,
+                  pendingPrompt: null,
+                  pendingVerification: null,
+                }
+              : null,
+            clearActionResume: repairPendingResume !== null,
+            driverClaim: repairDriverClaim,
+          });
+        } catch (err) {
+          if (isFlowDriverClaimLost(err) || isFencedError(err)) {
+            keptSession = null;
+            log2.warn(
+              {
+                runId,
+                nodeId: node.id,
+                nodeAttemptId,
+                reason,
+              },
+              "driver-yielded while persisting stopped output repair",
+            );
+            repairOutcomeAction = "return";
+
+            return;
+          }
+          throw err;
+        }
+        await emitOutputRepairStreamEvent(
+          db,
+          runId,
+          `output-repair:${nodeAttemptId}:stopped`,
+          "node.output_repair.stopped",
+          {
+            runId,
+            nodeId: node.id,
+            nodeAttemptId,
+            usedTurns: closed?.usedTurns ?? 0,
+            disposition: "cancelled",
+            reason,
+          },
+        );
+        log2.info(
+          {
+            runId,
+            nodeId: node.id,
+            nodeAttemptId,
+            usedTurns: closed?.usedTurns ?? 0,
+            durationMs: totalRepairDurationMs(closed),
+            disposition: "cancelled",
+            reason,
+          },
+          "output_repair.stopped",
+        );
+        repairOutcomeAction = "return";
+      };
+
       const tryPromotePreAcceptLoss = async (
         resume: FlowOutputRepairResume,
         nextMode: "session_resume" | "fresh_fallback",
         advanceOrdinal: boolean,
-      ): Promise<"promoted" | "already_advanced" | "not_promotable"> => {
+      ): Promise<
+        | { outcome: "promoted" }
+        | { outcome: "already_advanced" }
+        | { outcome: "not_promotable"; reason: string }
+      > => {
         const promoted = await db.transaction((tx: Db) =>
           promoteRepairOrdinalOnPreAcceptSessionLoss(tx, {
             runId,
@@ -5110,9 +5238,62 @@ export async function runGraph(
             },
             "output repair dispatch mode promoted after pre-accept session loss",
           );
+
+          return { outcome: "promoted" };
+        }
+        if (promoted.outcome === "already_advanced") {
+          return { outcome: "already_advanced" };
         }
 
-        return promoted.outcome;
+        return { outcome: "not_promotable", reason: promoted.reason };
+      };
+
+      const handlePreAcceptSessionLossPromotion = async (
+        resume: FlowOutputRepairResume,
+        nextMode: "session_resume" | "fresh_fallback" | null,
+        advanceOrdinal: boolean,
+        unavailableReason: string,
+      ): Promise<"continue" | "break"> => {
+        if (nextMode) {
+          const promo = await tryPromotePreAcceptLoss(
+            resume,
+            nextMode,
+            advanceOrdinal,
+          );
+
+          if (promo.outcome === "promoted") return "continue";
+          if (promo.outcome === "already_advanced") {
+            repairOutcomeAction = "return";
+
+            return "break";
+          }
+          if (promo.reason === "cancelled") {
+            await closeRepairCancelled(promo.reason, new Date());
+
+            return "break";
+          }
+          if (promo.reason === "accepted_or_unknown") {
+            log2.warn(
+              {
+                runId,
+                nodeId: node.id,
+                nodeAttemptId,
+                promptOrdinal: resume.promptOrdinal,
+                nextMode,
+              },
+              "output repair pre-accept promotion refused because command is accepted or unknown — yielding for reattach",
+            );
+            throw new FlowPromptContinuationPending(
+              null,
+              new Error(
+                `output repair pre-accept promotion refused (${promo.reason})`,
+              ),
+            );
+          }
+        }
+        await closeRepairUnavailable(unavailableReason, new Date());
+
+        return "break";
       };
 
       const nextFallbackModeFor = (
@@ -5197,16 +5378,31 @@ export async function runGraph(
           );
         }
         const onMismatch = node.output?.result?.on_mismatch;
-        const canRouteOnMismatch =
-          repairPolicy.onExhaustion === "on_mismatch" &&
+        // ADR-247 (AOR-01): when output.repair is disabled/omitted on a node
+        // that also declares output.changes or AI produces[].path, preserve
+        // legacy output.result.on_mismatch routing (including "retry").
+        const canRouteLegacyOnMismatch =
+          !repairPolicy.enabled &&
+          currentOutputRepair === null &&
+          !evaluated.structuredOutput.ok &&
           onMismatch !== undefined &&
-          onMismatch !== "retry" &&
           node.rework !== undefined &&
-          resolveTransition(node, onMismatch) !== undefined &&
-          resolveTransition(node, onMismatch) !== node.id;
+          (onMismatch === "retry" ||
+            (resolveTransition(node, onMismatch) !== undefined &&
+              resolveTransition(node, onMismatch) !== node.id));
+        const canRouteOnMismatch =
+          canRouteLegacyOnMismatch ||
+          (repairPolicy.onExhaustion === "on_mismatch" &&
+            onMismatch !== undefined &&
+            onMismatch !== "retry" &&
+            node.rework !== undefined &&
+            resolveTransition(node, onMismatch) !== undefined &&
+            resolveTransition(node, onMismatch) !== node.id);
 
         if (canRouteOnMismatch) {
-          structuredOutput = { ok: false, reason: summaryMsg };
+          structuredOutput = canRouteLegacyOnMismatch
+            ? evaluated.structuredOutput
+            : { ok: false, reason: summaryMsg };
           repairOutcomeAction = "on_mismatch";
         } else {
           repairFailureSite =
@@ -5397,31 +5593,57 @@ export async function runGraph(
                   });
                 }
                 if (!keptSession) {
-                  const nextMode = nextFallbackModeFor(repairPendingResume);
-
-                  if (nextMode) {
-                    const promo = await tryPromotePreAcceptLoss(
-                      repairPendingResume,
-                      nextMode,
-                      true,
-                    );
-
-                    if (promo === "promoted") continue repairTurnLoop;
-                  }
-                  await closeRepairUnavailable(
-                    "source_session_exited",
-                    new Date(),
+                  // ADR-247 (S24): if an execution_commands row for this ordinal
+                  // already exists and was NOT proved pre-accept failed (e.g.
+                  // accepted/applied/unknown before Web restart), proceed into
+                  // executeNodeAction so reattachNodePrompt can settle it.
+                  const mustReattach = await promptCommandRequiresReattach(
+                    db,
+                    runId,
+                    nodeAttemptId,
+                    repairPendingResume.promptOrdinal,
                   );
-                  break repairTurnLoop;
+
+                  if (mustReattach) {
+                    log2.debug(
+                      {
+                        runId,
+                        nodeId: node.id,
+                        nodeAttemptId,
+                        promptOrdinal: repairPendingResume.promptOrdinal,
+                      },
+                      "output repair live_reuse command already exists — reattaching instead of failing",
+                    );
+                    turnResumeSessionId = undefined;
+                    turnRepairOverride = {
+                      text: pendingPrompt.deltaText,
+                      sha256: pendingPrompt.deltaSha256,
+                      round: repairPendingResume.round,
+                      dispatchMode: "live_reuse",
+                    };
+                  } else {
+                    const nextMode = nextFallbackModeFor(repairPendingResume);
+                    const disposition =
+                      await handlePreAcceptSessionLossPromotion(
+                        repairPendingResume,
+                        nextMode,
+                        true,
+                        "source_session_exited",
+                      );
+
+                    if (disposition === "continue") continue repairTurnLoop;
+                    break repairTurnLoop;
+                  }
+                } else {
+                  turnReuseKept = keptSession;
+                  turnResumeSessionId = undefined;
+                  turnRepairOverride = {
+                    text: pendingPrompt.deltaText,
+                    sha256: pendingPrompt.deltaSha256,
+                    round: repairPendingResume.round,
+                    dispatchMode: "live_reuse",
+                  };
                 }
-                turnReuseKept = keptSession;
-                turnResumeSessionId = undefined;
-                turnRepairOverride = {
-                  text: pendingPrompt.deltaText,
-                  sha256: pendingPrompt.deltaSha256,
-                  round: repairPendingResume.round,
-                  dispatchMode: "live_reuse",
-                };
               } else if (
                 repairPendingResume.dispatchMode === "session_resume"
               ) {
@@ -5543,22 +5765,15 @@ export async function runGraph(
               ) {
                 keptSession = null;
                 const nextMode = nextFallbackModeFor(repairPendingResume);
+                const disposition = await handlePreAcceptSessionLossPromotion(
+                  repairPendingResume,
+                  nextMode,
+                  true,
+                  "session_not_found_pre_accept",
+                );
 
-                if (nextMode) {
-                  const promo = await tryPromotePreAcceptLoss(
-                    repairPendingResume,
-                    nextMode,
-                    true,
-                  );
-
-                  if (promo === "promoted") continue repairTurnLoop;
-                } else {
-                  await closeRepairUnavailable(
-                    "session_not_found_pre_accept",
-                    new Date(),
-                  );
-                  break repairTurnLoop;
-                }
+                if (disposition === "continue") continue repairTurnLoop;
+                break repairTurnLoop;
               }
               if (
                 repairPendingResume?.dispatchMode === "session_resume" &&
@@ -5566,22 +5781,19 @@ export async function runGraph(
                 err.code === "CHECKPOINT"
               ) {
                 keptSession = null;
-                if (
+                const checkpointNextMode =
                   repairPendingResume.onSessionUnavailable === "new_session" &&
                   repairPendingResume.fallbackPromptSha256
-                ) {
-                  const promo = await tryPromotePreAcceptLoss(
-                    repairPendingResume,
-                    "fresh_fallback",
-                    true,
-                  );
-
-                  if (promo === "promoted") continue repairTurnLoop;
-                }
-                await closeRepairUnavailable(
+                    ? ("fresh_fallback" as const)
+                    : null;
+                const disposition = await handlePreAcceptSessionLossPromotion(
+                  repairPendingResume,
+                  checkpointNextMode,
+                  true,
                   "checkpoint_resume_failed",
-                  new Date(),
                 );
+
+                if (disposition === "continue") continue repairTurnLoop;
                 break repairTurnLoop;
               }
 
@@ -5720,22 +5932,15 @@ export async function runGraph(
             ) {
               keptSession = null;
               const nextMode = nextFallbackModeFor(repairPendingResume);
+              const disposition = await handlePreAcceptSessionLossPromotion(
+                repairPendingResume,
+                nextMode,
+                true,
+                "session_not_found_pre_accept",
+              );
 
-              if (nextMode) {
-                const promo = await tryPromotePreAcceptLoss(
-                  repairPendingResume,
-                  nextMode,
-                  true,
-                );
-
-                if (promo === "promoted") continue repairTurnLoop;
-              } else {
-                await closeRepairUnavailable(
-                  "session_not_found_pre_accept",
-                  new Date(),
-                );
-                break repairTurnLoop;
-              }
+              if (disposition === "continue") continue repairTurnLoop;
+              break repairTurnLoop;
             }
             await dropKeptSession();
             // ADR-215: context_exhausted / max_output_tokens / protocol errors
@@ -5745,11 +5950,15 @@ export async function runGraph(
               const isContextLimit =
                 result.errorReason === "context_exhausted" ||
                 result.errorReason === "max_output_tokens";
+              const stopDisposition = isContextLimit
+                ? "non_recoverable"
+                : "failed";
+              const stopReason =
+                result.errorReason ?? result.errorCode ?? "turn_failed";
               const closed = buildClosedRepairRecord({
                 existing: currentOutputRepair,
-                status: isContextLimit ? "non_recoverable" : "exhausted",
-                disposition:
-                  result.errorReason ?? result.errorCode ?? "turn_failed",
+                status: "non_recoverable",
+                disposition: stopReason,
                 roundOutcome: "failed",
                 completedAt: now,
                 commandId: result.appliedCommandId ?? null,
@@ -5780,10 +5989,21 @@ export async function runGraph(
                   nodeId: node.id,
                   nodeAttemptId,
                   usedTurns: closed?.usedTurns ?? 0,
-                  disposition: isContextLimit ? "non_recoverable" : "failed",
-                  reason:
-                    result.errorReason ?? result.errorCode ?? "turn_failed",
+                  disposition: stopDisposition,
+                  reason: stopReason,
                 },
+              );
+              log2.info(
+                {
+                  runId,
+                  nodeId: node.id,
+                  nodeAttemptId,
+                  usedTurns: closed?.usedTurns ?? 0,
+                  durationMs: totalRepairDurationMs(closed),
+                  disposition: stopDisposition,
+                  reason: stopReason,
+                },
+                "output_repair.stopped",
               );
             }
             repairOutcomeAction = "proceed_raw";
@@ -5833,38 +6053,102 @@ export async function runGraph(
                 fileExtraDeficiencies = reconciled.deficiencies;
                 fileExtraPreserved = reconciled.preservedOutputs;
               } catch (error) {
-                if (isFlowDriverClaimLost(error)) {
-                  await dropKeptSession();
-                  repairOutcomeAction = "return";
-                  break repairTurnLoop;
-                }
                 const reason = isMaisterError(error) ? refusalReason(error) : "verification_failed";
                 const fenced =
                   isFencedError(error) ||
                   reason === "stale_assignment_epoch" ||
                   reason === "stale_workspace_claim" ||
                   reason === "workspace_generation_mismatch";
+                // ADR-166 E-EH-11: a fenced driver MUST yield immediately with
+                // zero Run/attempt/repair writes so it cannot corrupt the newer
+                // driver generation.
+                if (isFlowDriverClaimLost(error) || fenced) {
+                  keptSession = null;
+                  log2.warn(
+                    {
+                      runId,
+                      nodeId: node.id,
+                      nodeAttemptId,
+                      reason,
+                      assignmentId: execution?.client.assignment.id,
+                      assignmentEpoch: execution?.client.assignment.epoch,
+                    },
+                    "driver-yielded during post-turn output verification",
+                  );
+                  repairOutcomeAction = "return";
+                  break repairTurnLoop;
+                }
                 const unavailable =
                   isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE";
+                const rootUnverified = reason === "workspace_root_unverified";
                 fileExtraDeficiencies = [
                   {
-                    code: fenced
-                      ? "workspace_fenced"
-                      : unavailable
-                        ? "evidence_storage_unavailable"
+                    code: unavailable
+                      ? "evidence_storage_unavailable"
+                      : rootUnverified
+                        ? "workspace_root_unverified"
                         : "file_unreadable",
                     summary: isMaisterError(error)
                       ? error.message
                       : "Host-authoritative output verification failed",
-                    errorCode: fenced
-                      ? "CONFLICT"
-                      : unavailable
-                        ? "EXECUTOR_UNAVAILABLE"
-                        : "PRECONDITION",
+                    errorCode: unavailable
+                      ? "EXECUTOR_UNAVAILABLE"
+                      : "PRECONDITION",
                   },
                 ];
               }
             }
+          }
+
+          let planReviewExpected:
+            | { documentArtifactId: string; reviewArtifactId: string }
+            | undefined;
+          if (
+            planReviewCaptureTarget &&
+            (repairPolicy.enabled ||
+              currentOutputRepair !== null ||
+              initialRepairResume !== null) &&
+            planReviewBindings &&
+            basePlanReviewBindings
+          ) {
+            planReviewExpected = {
+              documentArtifactId:
+                planReviewCaptureTarget.settings.plan_document_artifact,
+              reviewArtifactId:
+                planReviewCaptureTarget.settings.plan_review_artifact,
+            };
+            const planReviewTransportForHost = opts.executionHosts?.transport
+              ? async () => opts.executionHosts!.transport!
+              : undefined;
+            const prEval = await evaluatePlanReviewOutputs({
+              db,
+              runId,
+              nodeId: node.id,
+              nodeAttemptId,
+              assignmentId:
+                execution?.client.assignment.id ??
+                loaded.run.executionAssignmentId ??
+                undefined,
+              bindings: planReviewBindings,
+              baseBindings: basePlanReviewBindings,
+              commandId: result.appliedCommandId ?? null,
+              priorResolved: resolvedPlanReviewObjectIds,
+              priorRounds: currentOutputRepair?.rounds,
+              documentArtifactId: planReviewExpected.documentArtifactId,
+              reviewArtifactId: planReviewExpected.reviewArtifactId,
+              maxBytes: nodeOutputMaxBytes(),
+              signal: opts.driver?.signal,
+              transportForHost: planReviewTransportForHost,
+            });
+            resolvedPlanReviewObjectIds = prEval.resolvedObjectIds;
+            fileExtraDeficiencies = [
+              ...fileExtraDeficiencies,
+              ...prEval.deficiencies,
+            ];
+            fileExtraPreserved = [
+              ...fileExtraPreserved,
+              ...prEval.preservedOutputs,
+            ];
           }
 
           const evaluated = await evaluateAiAttemptOutputs({
@@ -5888,6 +6172,7 @@ export async function runGraph(
             priorSnapshot: currentOutputRepairSnapshot,
             extraDeficiencies: fileExtraDeficiencies,
             extraPreservedOutputs: fileExtraPreserved,
+            planReviewExpected,
           });
 
           structuredOutput = evaluated.structuredOutput;
@@ -6009,92 +6294,105 @@ export async function runGraph(
 
           if (!evaluated.classified.recoverable) {
             await dropKeptSession();
-            const { resolvedCodes, remainingCodes } = diffRoundDeficiencyCodes(
-              currentOutputRepair?.rounds[
-                currentOutputRepair.rounds.length - 1
-              ],
-              evaluated.classified.deficiencyCodes,
-            );
-            const closed = buildClosedRepairRecord({
-              existing: currentOutputRepair,
-              status: "non_recoverable",
-              disposition:
-                evaluated.classified.deficiencies[0]?.code ?? "non_recoverable",
-              roundOutcome:
-                currentOutputRepair && currentOutputRepair.rounds.length > 0
-                  ? "non_recoverable"
-                  : undefined,
-              completedAt: now,
-              commandId: result.appliedCommandId ?? null,
-              resolvedCodes,
-              remainingCodes,
-              originalFailure: origFailure,
-              maxTurns: repairPolicy.maxTurns,
-            });
-            const lastRound =
-              closed && closed.rounds.length > 0
-                ? closed.rounds[closed.rounds.length - 1]
-                : undefined;
+            if (repairPolicy.enabled || currentOutputRepair !== null) {
+              const { resolvedCodes, remainingCodes } = diffRoundDeficiencyCodes(
+                currentOutputRepair?.rounds[
+                  currentOutputRepair.rounds.length - 1
+                ],
+                evaluated.classified.deficiencyCodes,
+              );
+              const closed = buildClosedRepairRecord({
+                existing: currentOutputRepair,
+                status: "non_recoverable",
+                disposition:
+                  evaluated.classified.deficiencies[0]?.code ??
+                  "non_recoverable",
+                roundOutcome:
+                  currentOutputRepair && currentOutputRepair.rounds.length > 0
+                    ? "non_recoverable"
+                    : undefined,
+                completedAt: now,
+                commandId: result.appliedCommandId ?? null,
+                resolvedCodes,
+                remainingCodes,
+                originalFailure: origFailure,
+                maxTurns: repairPolicy.maxTurns,
+              });
+              const lastRound =
+                closed && closed.rounds.length > 0
+                  ? closed.rounds[closed.rounds.length - 1]
+                  : undefined;
 
-            await persistOutputRepairState(db, {
-              runId,
-              nodeAttemptId,
-              outputRepair: closed,
-              outputRepairSnapshot: {
-                ...snapshotBase,
-                pendingPrompt: null,
-                pendingVerification: null,
-              },
-              clearActionResume: repairPendingResume !== null,
-              driverClaim: repairDriverClaim,
-            });
-            if (lastRound) {
+              await persistOutputRepairState(db, {
+                runId,
+                nodeAttemptId,
+                outputRepair: closed,
+                outputRepairSnapshot: {
+                  ...snapshotBase,
+                  pendingPrompt: null,
+                  pendingVerification: null,
+                },
+                clearActionResume: repairPendingResume !== null,
+                driverClaim: repairDriverClaim,
+              });
+              if (lastRound) {
+                await emitOutputRepairStreamEvent(
+                  db,
+                  runId,
+                  `output-repair:${nodeAttemptId}:round:${lastRound.round}`,
+                  "node.output_repair.round_completed",
+                  {
+                    runId,
+                    nodeId: node.id,
+                    nodeAttemptId,
+                    round: lastRound.round,
+                    promptOrdinal: lastRound.promptOrdinal,
+                    outcome: "non_recoverable",
+                    resolvedCodes,
+                    remainingCodes,
+                    durationMs: lastRound.durationMs ?? 0,
+                  },
+                );
+              }
               await emitOutputRepairStreamEvent(
                 db,
                 runId,
-                `output-repair:${nodeAttemptId}:round:${lastRound.round}`,
-                "node.output_repair.round_completed",
+                `output-repair:${nodeAttemptId}:stopped`,
+                "node.output_repair.stopped",
                 {
                   runId,
                   nodeId: node.id,
                   nodeAttemptId,
-                  round: lastRound.round,
-                  promptOrdinal: lastRound.promptOrdinal,
-                  outcome: "non_recoverable",
-                  resolvedCodes,
-                  remainingCodes,
-                  durationMs: lastRound.durationMs ?? 0,
+                  usedTurns: closed?.usedTurns ?? 0,
+                  disposition: "non_recoverable",
+                  reason:
+                    evaluated.classified.deficiencies[0]?.code ??
+                    "non_recoverable",
                 },
               );
+              log2.info(
+                {
+                  runId,
+                  nodeId: node.id,
+                  nodeAttemptId,
+                  usedTurns: closed?.usedTurns ?? 0,
+                  durationMs: totalRepairDurationMs(closed),
+                  disposition: "non_recoverable",
+                  deficiencyCodes: evaluated.classified.deficiencyCodes,
+                },
+                "output_repair.non_recoverable",
+              );
+            } else {
+              log2.info(
+                {
+                  runId,
+                  nodeId: node.id,
+                  nodeAttemptId,
+                  deficiencyCodes: evaluated.classified.deficiencyCodes,
+                },
+                "output validation non_recoverable failure with output.repair disabled",
+              );
             }
-            await emitOutputRepairStreamEvent(
-              db,
-              runId,
-              `output-repair:${nodeAttemptId}:stopped`,
-              "node.output_repair.stopped",
-              {
-                runId,
-                nodeId: node.id,
-                nodeAttemptId,
-                usedTurns: closed?.usedTurns ?? 0,
-                disposition: "non_recoverable",
-                reason:
-                  evaluated.classified.deficiencies[0]?.code ??
-                  "non_recoverable",
-              },
-            );
-            log2.warn(
-              {
-                runId,
-                nodeId: node.id,
-                nodeAttemptId,
-                usedTurns: closed?.usedTurns ?? 0,
-                durationMs: totalRepairDurationMs(closed),
-                disposition: "non_recoverable",
-                deficiencyCodes: evaluated.classified.deficiencyCodes,
-              },
-              "output_repair.non_recoverable",
-            );
             repairFailureSite = "output_repair_non_recoverable";
             repairFailureCode = (evaluated.classified.primaryErrorCode ??
               "CONFIG") as MaisterErrorCode;
@@ -6260,7 +6558,9 @@ export async function runGraph(
               originalFailure: origFailure,
               deficiencies: evaluated.classified.deficiencies,
               truncated: evaluated.truncated || built.truncated,
-              verifiedArtifacts: stagedVerifiedArtifacts,
+              ...(declaredAiFiles.length > 0
+                ? { verifiedArtifacts: stagedVerifiedArtifacts }
+                : {}),
               pendingPrompt,
               driverClaim: repairDriverClaim,
               now,
@@ -6308,6 +6608,7 @@ export async function runGraph(
 
             if (
               latest?.actionResume?.kind === "output_repair" &&
+              latest.actionResume.assignmentId === assignmentId &&
               latest.actionCompletion === null &&
               latest.outputRepairSnapshot?.pendingPrompt
             ) {
@@ -6317,63 +6618,15 @@ export async function runGraph(
               currentOutputRepairSnapshot = latest.outputRepairSnapshot;
               continue repairTurnLoop;
             }
+            keptSession = null;
             repairOutcomeAction = "return";
             break repairTurnLoop;
           }
           if (auth.outcome === "stopped") {
-            await dropKeptSession();
-            const closed = buildClosedRepairRecord({
-              existing: currentOutputRepair,
-              status: "cancelled",
-              disposition: auth.reason,
-              completedAt: now,
+            await closeRepairCancelled(auth.reason, now, {
               originalFailure: origFailure,
-              maxTurns: repairPolicy.maxTurns,
+              snapshotBase,
             });
-
-            try {
-              await persistOutputRepairState(db, {
-                runId,
-                nodeAttemptId,
-                outputRepair: closed,
-                outputRepairSnapshot: {
-                  ...snapshotBase,
-                  pendingPrompt: null,
-                  pendingVerification: null,
-                },
-                clearActionResume: repairPendingResume !== null,
-                driverClaim: repairDriverClaim,
-              });
-            } catch (err) {
-              if (!isFlowDriverClaimLost(err) && !isFencedError(err)) throw err;
-            }
-            await emitOutputRepairStreamEvent(
-              db,
-              runId,
-              `output-repair:${nodeAttemptId}:stopped`,
-              "node.output_repair.stopped",
-              {
-                runId,
-                nodeId: node.id,
-                nodeAttemptId,
-                usedTurns: closed?.usedTurns ?? 0,
-                disposition: "cancelled",
-                reason: auth.reason,
-              },
-            );
-            log2.info(
-              {
-                runId,
-                nodeId: node.id,
-                nodeAttemptId,
-                usedTurns: closed?.usedTurns ?? 0,
-                durationMs: totalRepairDurationMs(closed),
-                disposition: "cancelled",
-                reason: auth.reason,
-              },
-              "output_repair.stopped",
-            );
-            repairOutcomeAction = "return";
             break repairTurnLoop;
           }
           if (auth.outcome === "session_unavailable") {
@@ -7275,7 +7528,11 @@ export async function runGraph(
             db,
             runId,
             bindings: planReviewBindings,
+            resolvedObjectIds: resolvedPlanReviewObjectIds,
             maxBytes: nodeOutputMaxBytes(),
+            transportForHost: opts.executionHosts?.transport
+              ? async () => opts.executionHosts!.transport!
+              : undefined,
           });
           const definitions = new Map(
             (node.output?.produces ?? []).map((produces) => [
@@ -8306,24 +8563,11 @@ export async function runGraph(
                 }
               ).defaults?.session_policy,
             });
-            const [latestGateHitl] = (await tx
-              .select({
-                id: hitlRequests.id,
-                sessionPolicy: hitlRequests.sessionPolicy,
-              })
-              .from(hitlRequests)
-              .where(
-                and(
-                  eq(hitlRequests.runId, runId),
-                  eq(hitlRequests.stepId, node.id),
-                  eq(hitlRequests.kind, "human"),
-                ),
-              )
-              .orderBy(desc(hitlRequests.createdAt))
-              .limit(1)) as Array<{
-              id: string;
-              sessionPolicy: SessionPolicy | null;
-            }>;
+            const latestGateHitl = await findLatestRespondedHitl(
+              runId,
+              node.id,
+              tx,
+            );
             const persistedSessionPolicy =
               latestGateHitl?.sessionPolicy ?? result.sessionPolicy ?? null;
             const effective = resolveRunnerReworkSessionPolicy({

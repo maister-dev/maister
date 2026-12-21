@@ -2,6 +2,7 @@ import "server-only";
 
 import type { NodeAttemptOutputContract } from "@/lib/db/schema";
 import type { BoundClient } from "@/lib/execution-host";
+import type { RuntimeObjectTransportResolver } from "@/lib/execution-host/runtime-objects";
 import type { Db } from "@/lib/execution-host/db";
 import type { StepResult } from "../types";
 import type { AgentExecution, KeptAgentSession } from "../runner-agent";
@@ -26,18 +27,19 @@ import type {
 import { redactUntrustedRepairText } from "./repair-feedback";
 import type { StructuredOutputOutcome } from "./node-output";
 
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
   executionCommands,
+  executionEvents,
   executionHosts,
   executionRuntimeObjects,
   nodeAttempts,
   runSessionIncarnations,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { isFencedError } from "@/lib/execution-host";
+import { isFencedError, readRuntimeObjectContent } from "@/lib/execution-host";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { verifyAddressedWorkspaceOutputs } from "@/lib/execution-host/workspace-preparation";
 import {
@@ -48,7 +50,10 @@ import {
   type DeclaredAiWorkspaceFile,
   type ReconciledArtifactCandidates,
 } from "@/lib/execution-host/workspace-output-verification-control";
-import { workspaceOutputVerificationRequestDigest } from "../../../../runtime/workspace-output-verification";
+import {
+  deterministicRevisionObjectId,
+  workspaceOutputVerificationRequestDigest,
+} from "../../../../runtime/workspace-output-verification";
 import type {
   WorkspaceOutputVerificationMode,
   WorkspaceOutputVerificationRequest,
@@ -57,8 +62,10 @@ import type {
 import { isUnknownOutcome } from "@/lib/execution-host/deliverer";
 import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
 import { nodeOutputMaxBytes } from "@/lib/instance-config";
+import { notifyOutputRepairChanged } from "@/lib/runs/peek-wake";
 import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";
 
+import { isProvedPreAcceptSessionLoss } from "./action-resume";
 import { computeDecideOutcome } from "./decide-eval";
 import { assertFlowDriverCommit, isFlowDriverClaimLost } from "./driver-claim";
 import { readNodeChangedPaths } from "./gates-exec";
@@ -69,9 +76,16 @@ import {
   validateNodeStructuredOutput,
 } from "./node-output";
 import {
+  boundOutputRepairRecord,
   classifyOutputDeficiencies,
   classifyRoutingOutcome,
 } from "./output-repair";
+import {
+  parsePlanReviewBytes,
+  planReviewOutputBindings,
+  type PlanReviewOutputBindings,
+  type ResolvedPlanReviewObjectIds,
+} from "./plan-review-artifact";
 import { FlowPromptContinuationPending } from "./prompt-owner";
 import { isCompanyFlowRun, requireRepositoryFlowRun } from "./runner-core";
 
@@ -112,6 +126,7 @@ export interface EvaluateAiAttemptOutputsInput {
   /** Phase 4 (T21) extension hook for declared file & plan_review verification. */
   extraDeficiencies?: readonly OutputRepairDeficiencyInput[];
   extraPreservedOutputs?: readonly RepairPreservedOutput[];
+  planReviewExpected?: { documentArtifactId: string; reviewArtifactId: string };
 }
 
 export interface EvaluatedAiAttemptOutputs {
@@ -472,7 +487,7 @@ export async function evaluateAiAttemptOutputs(
     structuredOutput,
     retainedStructuredOutput,
     preservedOutputs,
-    expectedContract: buildRepairExpectedContract(node),
+    expectedContract: buildRepairExpectedContract(node, input.planReviewExpected),
     truncated,
   };
 }
@@ -513,7 +528,7 @@ export function buildClosedRepairRecord(input: {
   if (!input.existing) {
     if (!input.originalFailure) return null;
 
-    return {
+    return boundOutputRepairRecord({
       schemaVersion: 1,
       status: input.status,
       maxTurns: Math.max(0, Math.min(5, input.maxTurns)),
@@ -521,7 +536,7 @@ export function buildClosedRepairRecord(input: {
       originalFailure: input.originalFailure,
       rounds: [],
       ...(input.disposition ? { disposition: input.disposition } : {}),
-    };
+    });
   }
   const rounds = input.existing.rounds.map((round, idx) => {
     if (idx !== input.existing!.rounds.length - 1 || !input.roundOutcome) {
@@ -545,12 +560,12 @@ export function buildClosedRepairRecord(input: {
     };
   });
 
-  return {
+  return boundOutputRepairRecord({
     ...input.existing,
     status: input.status,
     rounds,
     ...(input.disposition ? { disposition: input.disposition } : {}),
-  };
+  });
 }
 
 export function totalRepairDurationMs(
@@ -594,6 +609,9 @@ export async function persistOutputRepairState(
           eq(nodeAttempts.runId, input.runId),
         ),
       );
+    if (input.outputRepair !== undefined) {
+      await notifyOutputRepairChanged(tx, input.runId);
+    }
   });
 }
 
@@ -752,6 +770,41 @@ export async function recoverKeptSessionForIncarnation(
   };
 }
 
+/**
+ * True when an `execution_commands` row already exists for this repair ordinal
+ * and was NOT proved pre-accept failed (so crash recovery must reattach via
+ * `reattachNodePrompt` instead of promoting or failing `session_unavailable`).
+ */
+export async function promptCommandRequiresReattach(
+  db: Db,
+  runId: string,
+  nodeAttemptId: string,
+  promptOrdinal: number,
+): Promise<boolean> {
+  const [cmd] = await db
+    .select({
+      state: executionCommands.state,
+      acceptedAt: executionCommands.acceptedAt,
+      transportState: executionCommands.transportState,
+      lastError: executionCommands.lastError,
+    })
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.runId, runId),
+        eq(
+          executionCommands.logicalOperationKey,
+          `flow_node_attempt:node:${nodeAttemptId}:${promptOrdinal}`,
+        ),
+      ),
+    )
+    .limit(1);
+
+  if (!cmd) return false;
+
+  return !isProvedPreAcceptSessionLoss(cmd);
+}
+
 export async function commandFailedPreAcceptSessionLoss(
   db: Db,
   runId: string,
@@ -777,30 +830,481 @@ export async function commandFailedPreAcceptSessionLoss(
     )
     .limit(1);
 
-  if (!cmd || cmd.state !== "failed" || cmd.acceptedAt !== null) return false;
-  const errObj =
-    cmd.lastError && typeof cmd.lastError === "object"
-      ? (cmd.lastError as {
-          message?: unknown;
-          details?: { reason?: unknown; transport?: unknown; httpStatus?: unknown };
-        })
-      : null;
+  if (!cmd) return false;
 
-  if (
-    cmd.transportState !== "acknowledged" &&
-    errObj?.details?.transport !== "not_sent"
-  ) {
-    return false;
+  return isProvedPreAcceptSessionLoss(cmd);
+}
+
+/**
+ * ADR-247 (AOR-08 / AOV-07): evaluate host-sealed `plan_review` runtime objects
+ * (including immutable `revisionObjectId` revisions sealed under `report_all`
+ * live reuse and ordinal bindings on Tier 2/3) before closing the ACP session.
+ */
+export async function evaluatePlanReviewOutputs(input: {
+  db: Db;
+  runId: string;
+  nodeId: string;
+  nodeAttemptId: string;
+  assignmentId?: string;
+  bindings: PlanReviewOutputBindings;
+  baseBindings: PlanReviewOutputBindings;
+  commandId: string | null;
+  priorResolved?: ResolvedPlanReviewObjectIds;
+  priorRounds?: readonly OutputRepairRound[];
+  documentArtifactId: string;
+  reviewArtifactId: string;
+  maxBytes?: number;
+  signal?: AbortSignal;
+  transportForHost?: RuntimeObjectTransportResolver;
+}): Promise<{
+  deficiencies: OutputRepairDeficiencyInput[];
+  preservedOutputs: RepairPreservedOutput[];
+  resolvedObjectIds: ResolvedPlanReviewObjectIds;
+}> {
+  const maxBytes = input.maxBytes ?? nodeOutputMaxBytes();
+
+  // Inspect authoritative supervisor `report_all` sealing outcomes recorded on
+  // the turn's `execution_commands.result` so a file deleted, corrupted, or
+  // blocked by runtime storage during a `live_reuse` repair round cannot fall
+  // back to an earlier turn's still-available base object (AOV-07 / EDGE-AOV-01).
+  type SealRevisionOutcome = {
+    objectId: string;
+    status: string;
+    reason?: string;
+    revisionObjectId?: string;
+  };
+  const outcomesByObjectId = new Map<string, SealRevisionOutcome>();
+
+  if (input.commandId) {
+    const [cmdRow] = await input.db
+      .select({ result: executionCommands.result })
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.id, input.commandId),
+          eq(executionCommands.runId, input.runId),
+        ),
+      )
+      .limit(1);
+    const rawOutcomes = (
+      cmdRow?.result as { runtimeObjectOutcomes?: unknown } | null | undefined
+    )?.runtimeObjectOutcomes;
+
+    if (Array.isArray(rawOutcomes)) {
+      for (const item of rawOutcomes) {
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof (item as { objectId?: unknown }).objectId === "string" &&
+          typeof (item as { status?: unknown }).status === "string"
+        ) {
+          const rec = item as {
+            objectId: string;
+            status: string;
+            reason?: unknown;
+            revisionObjectId?: unknown;
+          };
+
+          outcomesByObjectId.set(rec.objectId, {
+            objectId: rec.objectId,
+            status: rec.status,
+            ...(typeof rec.reason === "string" ? { reason: rec.reason } : {}),
+            ...(typeof rec.revisionObjectId === "string"
+              ? { revisionObjectId: rec.revisionObjectId }
+              : {}),
+          });
+        }
+      }
+    }
   }
-  const reason = String(errObj?.details?.reason ?? "");
-  const message = String(errObj?.message ?? "");
 
-  return (
-    errObj?.details?.httpStatus === 404 ||
-    /session_not_found|session_exited|session not found/i.test(
-      `${reason} ${message}`,
-    )
+  const buildCandidates = (
+    slot: "planDocument" | "planReview",
+  ): string[] => {
+    const out: string[] = [];
+    const baseId = input.baseBindings[slot].objectId;
+    const turnId = input.bindings[slot].objectId;
+    const priorId = input.priorResolved?.[slot];
+    const outcome = outcomesByObjectId.get(turnId);
+
+    // Newest-first precedence:
+    // 0) explicit revisionObjectId reported by supervisor for this turn
+    // 1) live_reuse per-command revision of baseId for the current turn
+    // 2) ordinal-bound object for current session_resume / fresh_fallback turn
+    // 3) in-memory previously resolved valid object from an earlier round
+    // 4) durably reconstructed prior-round revisions/ordinal objects (survives Web restart)
+    // 5) turn-0 baseId
+    if (outcome?.revisionObjectId) {
+      out.push(outcome.revisionObjectId);
+    }
+    if (input.commandId && turnId === baseId) {
+      out.push(deterministicRevisionObjectId(baseId, input.commandId));
+    }
+    if (turnId !== baseId) out.push(turnId);
+    if (priorId) out.push(priorId);
+    if (input.priorRounds && input.priorRounds.length > 0) {
+      for (let i = input.priorRounds.length - 1; i >= 0; i -= 1) {
+        const round = input.priorRounds[i];
+
+        if (round.sessionMode === "live_reuse" && round.commandId) {
+          out.push(deterministicRevisionObjectId(baseId, round.commandId));
+        } else if (
+          round.sessionMode !== "live_reuse" &&
+          round.promptOrdinal > 0 &&
+          input.assignmentId
+        ) {
+          out.push(
+            planReviewOutputBindings({
+              runId: input.runId,
+              nodeAttemptId: input.nodeAttemptId,
+              assignmentId: input.assignmentId,
+              promptOrdinal: round.promptOrdinal,
+            })[slot].objectId,
+          );
+        }
+      }
+    }
+    out.push(baseId);
+
+    return [...new Set(out)];
+  };
+
+  const docCandidates = buildCandidates("planDocument");
+  const reviewCandidates = buildCandidates("planReview");
+  const allCandidates = [...new Set([...docCandidates, ...reviewCandidates])];
+
+  // Wait only for candidate runtime objects that actually emitted a
+  // `runtime_object.available` event (never stall on genuinely missing outputs).
+  const emittedRows = await input.db
+    .select({
+      objectId: sql<string>`${executionEvents.payload}->>'objectId'`,
+    })
+    .from(executionEvents)
+    .where(
+      and(
+        eq(executionEvents.runId, input.runId),
+        eq(executionEvents.eventType, "runtime_object.available"),
+        inArray(sql`${executionEvents.payload}->>'objectId'`, allCandidates),
+      ),
+    );
+  const emittedIds = emittedRows
+    .map((r) => r.objectId)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+
+  if (emittedIds.length > 0) {
+    await waitForProjectedRuntimeObjects({
+      db: input.db,
+      runId: input.runId,
+      objectIds: emittedIds,
+      signal: input.signal,
+    });
+  }
+
+  const availableRows = await input.db
+    .select({ id: executionRuntimeObjects.id })
+    .from(executionRuntimeObjects)
+    .where(
+      and(
+        eq(executionRuntimeObjects.runId, input.runId),
+        eq(executionRuntimeObjects.state, "available"),
+        inArray(executionRuntimeObjects.id, allCandidates),
+      ),
+    );
+  const availableSet = new Set(availableRows.map((r) => r.id));
+
+  const deficiencies: OutputRepairDeficiencyInput[] = [];
+  const preservedOutputs: RepairPreservedOutput[] = [];
+  const resolvedObjectIds: ResolvedPlanReviewObjectIds = {
+    ...(input.priorResolved ?? {}),
+  };
+
+  const authoritativeOutcomeDeficiency = (
+    slot: "planDocument" | "planReview",
+    artifactId: string,
+    logicalName: string,
+    envVar: string,
+  ): OutputRepairDeficiencyInput | null => {
+    const turnId = input.bindings[slot].objectId;
+    const baseId = input.baseBindings[slot].objectId;
+    const sameLivePath = turnId === baseId;
+    const outcome = outcomesByObjectId.get(turnId);
+
+    if (!outcome) return null;
+    if (outcome.status === "storage_unavailable") {
+      delete resolvedObjectIds[slot];
+      log.warn(
+        {
+          runId: input.runId,
+          nodeId: input.nodeId,
+          nodeAttemptId: input.nodeAttemptId,
+          commandId: input.commandId,
+          artifactId,
+          status: outcome.status,
+          reason: outcome.reason ?? "runtime_storage_unavailable",
+        },
+        "plan_review authoritative seal outcome reported storage unavailable",
+      );
+
+      return {
+        code: "evidence_storage_unavailable",
+        artifactId,
+        logicalPath: logicalName,
+        summary: `${logicalName} could not be sealed because runtime storage is unavailable (${outcome.reason ?? "runtime_storage_unavailable"})`,
+        errorCode: "EXECUTOR_UNAVAILABLE",
+      };
+    }
+    if (outcome.status === "invalid") {
+      delete resolvedObjectIds[slot];
+      log.warn(
+        {
+          runId: input.runId,
+          nodeId: input.nodeId,
+          nodeAttemptId: input.nodeAttemptId,
+          commandId: input.commandId,
+          artifactId,
+          status: outcome.status,
+          reason: outcome.reason ?? "runtime_object_invalid",
+        },
+        "plan_review authoritative seal outcome rejected invalid file",
+      );
+
+      return {
+        code: "plan_review_invalid",
+        artifactId,
+        logicalPath: logicalName,
+        summary: `${logicalName} failed host sealing (${outcome.reason ?? "runtime_object_invalid"})`,
+        errorCode: "CONFIG",
+      };
+    }
+    if (outcome.status === "missing" && sameLivePath) {
+      delete resolvedObjectIds[slot];
+      log.warn(
+        {
+          runId: input.runId,
+          nodeId: input.nodeId,
+          nodeAttemptId: input.nodeAttemptId,
+          commandId: input.commandId,
+          artifactId,
+          status: outcome.status,
+        },
+        "plan_review authoritative live_reuse seal outcome reported missing file",
+      );
+
+      return {
+        code: "plan_review_missing",
+        artifactId,
+        logicalPath: logicalName,
+        summary: `Plan review output ${logicalName} is missing from the session output path (write ${envVar})`,
+        errorCode: "PRECONDITION",
+      };
+    }
+
+    return null;
+  };
+
+  const docOutcomeDeficiency = authoritativeOutcomeDeficiency(
+    "planDocument",
+    input.documentArtifactId,
+    input.bindings.planDocument.logicalName,
+    "MAISTER_PLAN_DOCUMENT_FILE",
   );
+  const docId = docOutcomeDeficiency
+    ? undefined
+    : docCandidates.find((id) => availableSet.has(id));
+
+  if (docOutcomeDeficiency) {
+    deficiencies.push(docOutcomeDeficiency);
+  } else if (!docId) {
+    delete resolvedObjectIds.planDocument;
+    deficiencies.push({
+      code: "plan_review_missing",
+      artifactId: input.documentArtifactId,
+      logicalPath: input.bindings.planDocument.logicalName,
+      summary: `Plan review document ${input.bindings.planDocument.logicalName} was not produced (write MAISTER_PLAN_DOCUMENT_FILE)`,
+      errorCode: "PRECONDITION",
+    });
+  } else {
+    try {
+      const read = await readRuntimeObjectContent({
+        db: input.db,
+        runId: input.runId,
+        objectId: docId,
+        signal: input.signal,
+        transportForHost: input.transportForHost,
+      });
+      const sizeBytes = Number(read.object.sizeBytes ?? read.content.bytes.byteLength);
+
+      if (sizeBytes > maxBytes) {
+        delete resolvedObjectIds.planDocument;
+        deficiencies.push({
+          code: "plan_review_invalid",
+          artifactId: input.documentArtifactId,
+          logicalPath: input.bindings.planDocument.logicalName,
+          summary: `${input.bindings.planDocument.logicalName} exceeds the ${maxBytes}-byte limit`,
+          errorCode: "CONFIG",
+        });
+      } else {
+        let text = "";
+
+        try {
+          text = new TextDecoder("utf-8", {
+            fatal: true,
+            ignoreBOM: true,
+          }).decode(read.content.bytes);
+        } catch {
+          delete resolvedObjectIds.planDocument;
+          deficiencies.push({
+            code: "plan_review_invalid",
+            artifactId: input.documentArtifactId,
+            logicalPath: input.bindings.planDocument.logicalName,
+            summary: `${input.bindings.planDocument.logicalName} is not valid UTF-8 Markdown`,
+            errorCode: "CONFIG",
+          });
+        }
+        if (deficiencies.every((d) => d.artifactId !== input.documentArtifactId)) {
+          if (text.trim().length === 0) {
+            delete resolvedObjectIds.planDocument;
+            deficiencies.push({
+              code: "plan_review_invalid",
+              artifactId: input.documentArtifactId,
+              logicalPath: input.bindings.planDocument.logicalName,
+              summary: `${input.bindings.planDocument.logicalName} is empty`,
+              errorCode: "CONFIG",
+            });
+          } else {
+            resolvedObjectIds.planDocument = docId;
+            preservedOutputs.push({
+              kind: "plan_review",
+              id: input.documentArtifactId,
+              path: input.bindings.planDocument.logicalName,
+            });
+          }
+        }
+      }
+    } catch (error) {
+      delete resolvedObjectIds.planDocument;
+      if (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") {
+        deficiencies.push({
+          code: "evidence_storage_unavailable",
+          artifactId: input.documentArtifactId,
+          logicalPath: input.bindings.planDocument.logicalName,
+          summary: error.message,
+          errorCode: "EXECUTOR_UNAVAILABLE",
+        });
+      } else {
+        deficiencies.push({
+          code: "plan_review_invalid",
+          artifactId: input.documentArtifactId,
+          logicalPath: input.bindings.planDocument.logicalName,
+          summary: isMaisterError(error)
+            ? error.message
+            : `Failed to read ${input.bindings.planDocument.logicalName}`,
+          errorCode: "CONFIG",
+        });
+      }
+    }
+  }
+
+  const reviewOutcomeDeficiency = authoritativeOutcomeDeficiency(
+    "planReview",
+    input.reviewArtifactId,
+    input.bindings.planReview.logicalName,
+    "MAISTER_PLAN_REVIEW_FILE",
+  );
+  const reviewId = reviewOutcomeDeficiency
+    ? undefined
+    : reviewCandidates.find((id) => availableSet.has(id));
+
+  if (reviewOutcomeDeficiency) {
+    deficiencies.push(reviewOutcomeDeficiency);
+  } else if (!reviewId) {
+    delete resolvedObjectIds.planReview;
+    deficiencies.push({
+      code: "plan_review_missing",
+      artifactId: input.reviewArtifactId,
+      logicalPath: input.bindings.planReview.logicalName,
+      summary: `Plan review contract ${input.bindings.planReview.logicalName} was not produced (write MAISTER_PLAN_REVIEW_FILE)`,
+      errorCode: "PRECONDITION",
+    });
+  } else {
+    try {
+      const read = await readRuntimeObjectContent({
+        db: input.db,
+        runId: input.runId,
+        objectId: reviewId,
+        signal: input.signal,
+        transportForHost: input.transportForHost,
+      });
+      const sizeBytes = Number(read.object.sizeBytes ?? read.content.bytes.byteLength);
+
+      if (sizeBytes > maxBytes) {
+        delete resolvedObjectIds.planReview;
+        deficiencies.push({
+          code: "plan_review_invalid",
+          artifactId: input.reviewArtifactId,
+          logicalPath: input.bindings.planReview.logicalName,
+          summary: `${input.bindings.planReview.logicalName} exceeds the ${maxBytes}-byte limit`,
+          errorCode: "CONFIG",
+        });
+      } else {
+        const parsed = parsePlanReviewBytes(read.content.bytes);
+
+        if (parsed.plan.documentArtifact !== input.documentArtifactId) {
+          delete resolvedObjectIds.planReview;
+          deficiencies.push({
+            code: "plan_review_invalid",
+            artifactId: input.reviewArtifactId,
+            logicalPath: input.bindings.planReview.logicalName,
+            summary: `${input.bindings.planReview.logicalName} plan.documentArtifact must be "${input.documentArtifactId}"`,
+            errorCode: "CONFIG",
+          });
+        } else {
+          resolvedObjectIds.planReview = reviewId;
+          preservedOutputs.push({
+            kind: "plan_review",
+            id: input.reviewArtifactId,
+            path: input.bindings.planReview.logicalName,
+          });
+        }
+      }
+    } catch (error) {
+      delete resolvedObjectIds.planReview;
+      if (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") {
+        deficiencies.push({
+          code: "evidence_storage_unavailable",
+          artifactId: input.reviewArtifactId,
+          logicalPath: input.bindings.planReview.logicalName,
+          summary: error.message,
+          errorCode: "EXECUTOR_UNAVAILABLE",
+        });
+      } else {
+        deficiencies.push({
+          code: "plan_review_invalid",
+          artifactId: input.reviewArtifactId,
+          logicalPath: input.bindings.planReview.logicalName,
+          summary: isMaisterError(error)
+            ? error.message
+            : `${input.bindings.planReview.logicalName} does not satisfy the V1 plan-review contract`,
+          errorCode: "CONFIG",
+        });
+      }
+    }
+  }
+
+  log.debug(
+    {
+      runId: input.runId,
+      nodeId: input.nodeId,
+      nodeAttemptId: input.nodeAttemptId,
+      commandId: input.commandId,
+      resolvedDocumentObjectId: resolvedObjectIds.planDocument ?? null,
+      resolvedReviewObjectId: resolvedObjectIds.planReview ?? null,
+      deficiencyCount: deficiencies.length,
+    },
+    "plan_review outputs evaluated for output repair",
+  );
+
+  return { deficiencies, preservedOutputs, resolvedObjectIds };
 }
 
 export function isPreAcceptSessionLossError(err: unknown): boolean {
@@ -980,6 +1484,22 @@ export async function dispatchAiWorkspaceVerification(input: {
           { details: { reason: entry.status, artifactId: entry.id } },
         );
       }
+    }
+    const missingBaselineIds = input.declared
+      .map((d) => d.id)
+      .filter((id) => !(id in map));
+
+    if (missingBaselineIds.length > 0) {
+      throw new MaisterError(
+        "ACP_PROTOCOL",
+        "Selected host omitted declared files from baseline verification",
+        {
+          details: {
+            reason: "incomplete_verification_response",
+            missingIds: missingBaselineIds,
+          },
+        },
+      );
     }
     nextBaseline = map;
   }

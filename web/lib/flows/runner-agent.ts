@@ -1898,7 +1898,8 @@ async function dispatchAgentStep(
   if (
     isProjectNode &&
     ctx.agentBinding &&
-    role.personaId === ctx.agentBinding.id &&
+    (role.personaId === ctx.agentBinding.id ||
+      ctx.repairPromptOverride?.dispatchMode === "fresh_fallback") &&
     !ctx.prepareSessionCapabilities &&
     (ctx.promptOwner?.variant === "node" ||
       ctx.promptOwner?.variant === "permission_resume")
@@ -2620,16 +2621,20 @@ async function runNewSession(
         // with a failure ("ACP connection closed") that is NOT the step's — the
         // consumer sees `session.exited{reason:"checkpoint"}` on the stream.
         // Give that signal a moment to land, then treat the turn as paused.
-        if (
-          isMaisterError(err) &&
-          (err.details?.httpStatus === 404 ||
-            /session_not_found|session_exited/i.test(
-              `${String(err.details?.reason ?? "")} ${err.message}`,
-            ))
-        ) {
-          throw err;
-        }
         if (await assignmentIsCurrent(ctx.db ?? getDb(), execution)) {
+          // ADR-247: Tier 1 live_reuse against a gone session fails pre-accept
+          // with 404/session_not_found/session_exited; fail fast for Tier 1→2
+          // promotion only when the assignment is still current.
+          if (
+            ctx.reuseKeptSession !== undefined &&
+            isMaisterError(err) &&
+            (err.details?.httpStatus === 404 ||
+              /session_not_found|session_exited/i.test(
+                `${String(err.details?.reason ?? "")} ${err.message}`,
+              ))
+          ) {
+            throw err;
+          }
           if (
             isFencedError(err) ||
             !(await consumer.checkpointObserved(10_000))

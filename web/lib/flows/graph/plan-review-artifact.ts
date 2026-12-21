@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Db } from "./runner-core";
 import type { RuntimeObjectOutputBinding } from "@/lib/execution-host";
+import type { RuntimeObjectTransportResolver } from "@/lib/execution-host/runtime-objects";
 import type { ExecutionRuntimeObject } from "@/lib/db/schema";
 
 import pino from "pino";
@@ -81,9 +82,10 @@ function validateOutputMetadata(
   metadata: ExecutionRuntimeObject,
   binding: RuntimeObjectOutputBinding,
   maxBytes: number,
+  expectedObjectId: string = binding.objectId,
 ): CapturedPlanReviewArtifact {
   if (
-    metadata.id !== binding.objectId ||
+    metadata.id !== expectedObjectId ||
     metadata.kind !== binding.kind ||
     metadata.logicalName !== binding.logicalName ||
     metadata.mimeType !== binding.mimeType ||
@@ -133,33 +135,48 @@ export function parsePlanReviewBytes(data: Uint8Array): PlanReviewV1 {
   }
 }
 
+export type ResolvedPlanReviewObjectIds = {
+  planDocument?: string;
+  planReview?: string;
+};
+
 export async function capturePlanReviewArtifacts(input: {
   db: Db;
   runId: string;
   bindings: PlanReviewOutputBindings;
+  resolvedObjectIds?: ResolvedPlanReviewObjectIds;
   maxBytes: number;
+  transportForHost?: RuntimeObjectTransportResolver;
 }): Promise<CapturedPlanReviewArtifacts> {
+  const docObjectId =
+    input.resolvedObjectIds?.planDocument ?? input.bindings.planDocument.objectId;
+  const reviewObjectId =
+    input.resolvedObjectIds?.planReview ?? input.bindings.planReview.objectId;
   const [planDocument, planReview] = await Promise.all([
     readRuntimeObjectContent({
       db: input.db,
       runId: input.runId,
-      objectId: input.bindings.planDocument.objectId,
+      objectId: docObjectId,
+      transportForHost: input.transportForHost,
     }),
     readRuntimeObjectContent({
       db: input.db,
       runId: input.runId,
-      objectId: input.bindings.planReview.objectId,
+      objectId: reviewObjectId,
+      transportForHost: input.transportForHost,
     }),
   ]);
   const planDocumentMetadata = validateOutputMetadata(
     planDocument.object,
     input.bindings.planDocument,
     input.maxBytes,
+    docObjectId,
   );
   const planReviewMetadata = validateOutputMetadata(
     planReview.object,
     input.bindings.planReview,
     input.maxBytes,
+    reviewObjectId,
   );
   const contract = parsePlanReviewBytes(planReview.content.bytes);
   const captured = {
