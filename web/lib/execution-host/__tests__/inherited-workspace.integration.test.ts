@@ -326,6 +326,25 @@ async function reserveWorkspaceFixture(options?: {
         : {}),
       ...(cutoff
         ? {
+            insertRunner: async (runner) => {
+              await testDb.pool.query(
+                `INSERT INTO platform_acp_runners
+                 (id, adapter, capability_agent, model, provider, permission_policy,
+                  readiness_status, readiness_reasons, enabled)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+                [
+                  runner.id,
+                  runner.adapter,
+                  runner.capabilityAgent,
+                  runner.model,
+                  JSON.stringify(runner.provider),
+                  runner.permissionPolicy,
+                  runner.readinessStatus,
+                  JSON.stringify(runner.readinessReasons),
+                  runner.enabled,
+                ],
+              );
+            },
             insertTask: async (task) => {
               await testDb.pool.query(
                 `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id)
@@ -402,7 +421,12 @@ async function reserveWorkspaceFixture(options?: {
   vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", health.host.hostKey);
   const transport = createLocalDirectTransport();
-  const registration = await ensureLocalExecutionHost({ db, transport });
+  const registration = await ensureLocalExecutionHost({
+    db,
+    transport,
+    // Direct runner refresh reads the entire current row. Defer it until after replay.
+    refreshDirectRunners: !cutoff,
+  });
 
   if (registration.status !== "registered")
     throw new Error("fixture supervisor did not register");
@@ -486,6 +510,12 @@ async function reserveWorkspaceFixture(options?: {
     expect(await getLatestAssignment(db, runId)).toEqual(previousAssignment);
     expect(await listCommandsForRun(db, runId)).toEqual(previousCommands);
   }
+  const current = cutoff
+    ? await ensureLocalExecutionHost({ db, transport })
+    : registration;
+
+  if (current.status !== "registered" || current.host.id !== host.id)
+    throw new Error("The retained fixture lost its original supervisor");
   startRuntimeEventConsumer({ db, transport, executionHostId: host.id });
   const projectEvidence = async () => {
     await projectCanonicalRuntimeObjects({ db, runId });
@@ -539,7 +569,7 @@ async function reserveWorkspaceFixture(options?: {
 
   return {
     db,
-    host,
+    host: current.host,
     initial,
     base,
     projectId,
