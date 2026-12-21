@@ -125,6 +125,11 @@ test(
 
         return {
           reservation,
+          target: {
+            hostKey: "fixture-host",
+            storeId: randomUUID(),
+            bootId: randomUUID(),
+          },
           workspace,
           effect: join(workingDirectory, "owned-effect"),
           input: {
@@ -175,6 +180,7 @@ test(
             signal: stop.signal,
             owner: {
               reservation: control.reservation,
+              target: control.target,
               workspace: control.workspace,
               async registerScope(scope) {
                 registered.resolve(scope);
@@ -255,6 +261,7 @@ test(
                 signal: stop.signal,
                 owner: {
                   reservation: control.reservation,
+                  target: control.target,
                   workspace: control.workspace,
                   async registerScope(scope) {
                     workerPid = scope.workerPid;
@@ -291,6 +298,7 @@ test(
               signal: t.signal,
               owner: {
                 reservation: control.reservation,
+                target: control.target,
                 workspace: control.workspace,
                 async registerScope(scope) {
                   workerPid = scope.workerPid;
@@ -333,6 +341,7 @@ test(
               signal: t.signal,
               owner: {
                 reservation: control.reservation,
+                target: control.target,
                 workspace: control.workspace,
                 async registerScope() {
                   assert.fail("Replaced gate must never register a scope");
@@ -363,6 +372,7 @@ test(
               signal: t.signal,
               owner: {
                 reservation: control.reservation,
+                target: control.target,
                 workspace: control.workspace,
                 async registerScope() {
                   assert.fail("Replaced profile must never register");

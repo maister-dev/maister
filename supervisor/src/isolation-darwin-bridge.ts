@@ -47,6 +47,11 @@ export function createDurableDarwinScopeOwner(
   const { commandId, runId, assignmentId, epoch } = owner;
   const { handle, generation } = address;
   const { key: physicalKey, generation: physicalGeneration } = physical;
+  const target = Object.freeze({
+    hostKey: state.hostKey,
+    storeId: state.storeId,
+    bootId: state.bootId,
+  });
 
   const proof = {
     executionId: reservation.executionId,
@@ -66,8 +71,9 @@ export function createDurableDarwinScopeOwner(
       scope.run_id !== runId ||
       scope.assignment_id !== assignmentId ||
       scope.epoch !== epoch ||
-      scope.host_key !== state.hostKey ||
-      scope.store_id !== state.storeId ||
+      scope.host_key !== target.hostKey ||
+      scope.store_id !== target.storeId ||
+      scope.supervisor_boot_id !== target.bootId ||
       scope.driver !== "darwin_seatbelt" ||
       scope.workspace_handle !== handle ||
       scope.workspace_generation !== generation ||
@@ -94,14 +100,13 @@ export function createDurableDarwinScopeOwner(
     const execution = state.getWorkspaceExecutionState(handle);
 
     if (
-      scope.supervisor_boot_id !== state.bootId ||
       (scope.phase !== "pending" && scope.phase !== "registered") ||
       fence?.assignmentId !== assignmentId ||
       fence.epoch !== epoch ||
       receipt?.phase !== "accepted" ||
       receipt.kind !== "session.create" ||
       receipt.requestDigest !== proof.requestDigest ||
-      receipt.hostKey !== state.hostKey ||
+      receipt.hostKey !== target.hostKey ||
       receipt.runId !== runId ||
       receipt.assignmentId !== assignmentId ||
       receipt.epoch !== epoch ||
@@ -194,6 +199,7 @@ export function createDurableDarwinScopeOwner(
 
   const durableOwner: DarwinOwnedScopeOwner = {
     reservation,
+    target,
     workspace,
     async registerScope(scope) {
       assertNativeRegistration(scope);

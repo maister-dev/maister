@@ -379,15 +379,34 @@ static int read_owned_environment(int descriptor, char *payload, char **environm
     return 0;
 }
 
+static int64_t clock_milliseconds(clockid_t clock) {
+    struct timespec now;
+    if (clock_gettime(clock, &now) != 0) return -1;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 static enum scope_event wait_for_scope_event(int queue, pid_t child,
-        int watcher, int release, int timeout_ms, enum launch_scope scope) {
-    struct kevent changes[4];
+        int watcher, int release, int timeout_ms, int64_t deadline_ms, enum launch_scope scope) {
+    struct kevent changes[5];
     EV_SET(&changes[0], LEASE_FD, EVFILT_READ, EV_ADD, 0, 0, NULL);
     EV_SET(&changes[1], child, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
     EV_SET(&changes[2], 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
         NOTE_MACH_CONTINUOUS_TIME | NOTE_CRITICAL, timeout_ms, NULL);
     EV_SET(&changes[3], watcher, EVFILT_READ, EV_ADD, 0, 0, NULL);
-    if (kevent(queue, changes, 4, NULL, 0, NULL) != 0) {
+    int change_count = 4;
+    int64_t monotonic_deadline = 0;
+    if (scope == MONITORED_OWNED_COALITION) {
+        const int64_t started = clock_milliseconds(CLOCK_MONOTONIC_RAW);
+        if (started < 0) {
+            close(release);
+            return SCOPE_ERROR;
+        }
+        monotonic_deadline = started + timeout_ms;
+        EV_SET(&changes[4], 2, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
+            NOTE_ABSOLUTE | NOTE_MACH_CONTINUOUS_TIME | NOTE_CRITICAL, deadline_ms, NULL);
+        change_count++;
+    }
+    if (kevent(queue, changes, change_count, NULL, 0, NULL) != 0) {
         close(release);
         return SCOPE_ERROR;
     }
@@ -410,13 +429,22 @@ static enum scope_event wait_for_scope_event(int queue, pid_t child,
             const int received = receive_authorization(authorization, &authorization_bytes, event.data);
             if (received == 0) continue;
             if (received == 1) {
-                const int flags = fcntl(release, F_GETFL);
-                const ssize_t opened = flags >= 0 && fcntl(release, F_SETFL, flags | O_NONBLOCK) == 0
-                    ? write(release, authorization, authorization_bytes) : -1;
-                close(release);
-                release = -1;
-                if (opened != (ssize_t)authorization_bytes) return SCOPE_ERROR;
-                continue;
+                const int64_t wall_now = clock_milliseconds(CLOCK_REALTIME);
+                const int64_t monotonic_now = clock_milliseconds(CLOCK_MONOTONIC_RAW);
+                if (wall_now < 0 || monotonic_now < 0) {
+                    observed = -1;
+                } else if (wall_now >= deadline_ms || monotonic_now >= monotonic_deadline) {
+                    // A lease event can arrive alongside a timer event.
+                    event.filter = EVFILT_TIMER;
+                } else {
+                    const int flags = fcntl(release, F_GETFL);
+                    const ssize_t opened = flags >= 0 && fcntl(release, F_SETFL, flags | O_NONBLOCK) == 0
+                        ? write(release, authorization, authorization_bytes) : -1;
+                    close(release);
+                    release = -1;
+                    if (opened != (ssize_t)authorization_bytes) return SCOPE_ERROR;
+                    continue;
+                }
             }
         }
         if (release >= 0) {
@@ -481,7 +509,7 @@ static int acknowledge_coalition_retirement(struct darwin_coalition coalition,
     return 0;
 }
 
-static int supervise(char **arguments, char **environment, int timeout_ms,
+static int supervise(char **arguments, char **environment, int timeout_ms, int64_t deadline_ms,
         char *view, enum launch_scope scope, const struct darwin_coalition *coalition,
         struct workload_limits limits) {
     if (fcntl(LEASE_FD, F_GETFD) < 0 || fcntl(APPLIED_FD, F_GETFD) < 0 ||
@@ -550,7 +578,7 @@ static int supervise(char **arguments, char **environment, int timeout_ms,
     enum scope_event event = SCOPE_ERROR;
     if ((coalition != NULL && resource_coalition_id(child) != coalition->resource_id) ||
         signal(SIGPIPE, SIG_IGN) == SIG_ERR) close(barrier[1]);
-    else event = wait_for_scope_event(queue, child, watcher[0], barrier[1], timeout_ms, scope);
+    else event = wait_for_scope_event(queue, child, watcher[0], barrier[1], timeout_ms, deadline_ms, scope);
     // The worker PID remains reserved until this monitor reaps the child.
     if (event != SCOPE_EXIT &&
         kill(child, SIGKILL) < 0 && errno != ESRCH) return refuse("scope kill");
@@ -644,7 +672,15 @@ int main(int argc, char **argv, char **environment) {
     const int supervised = probe || cohort ||
         (argc > 1 && strcmp(argv[1], "supervise") == 0);
     int first = cohort ? 5 : probe ? 4 : supervised ? 3 : 1;
+    rlim_t deadline_ms = 0;
     struct workload_limits limits = { 0 };
+    if (owned) {
+        if (argc <= first + 1 || strcmp(argv[first], "--deadline-ms") != 0 ||
+            parse_limit(argv[first + 1], INT64_MAX / 1000000, &deadline_ms) != 0 ||
+            deadline_ms == 0)
+            return refuse("owned scope deadline");
+        first += 2;
+    }
     if (supervised && argc > first && strcmp(argv[first], "--limits") == 0) {
         if (argc <= first + 2 ||
             parse_limit(argv[first + 1], INT_MAX, &limits.cpu_seconds) != 0 ||
@@ -668,7 +704,8 @@ int main(int argc, char **argv, char **environment) {
                 return refuse("coalition channels");
         }
         char *offline_environment[] = { NULL };
-        return supervise(&argv[first], owned ? offline_environment : environment, (int)duration,
+        return supervise(&argv[first], owned ? offline_environment : environment,
+            (int)duration, (int64_t)deadline_ms,
             cohort ? argv[4] : probe ? argv[3] : NULL,
             owned ? MONITORED_OWNED_COALITION : cohort ? MONITORED_COALITION : MONITORED_SINGLE,
             cohort ? &coalition : NULL, limits);

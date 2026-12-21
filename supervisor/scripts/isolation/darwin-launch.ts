@@ -19,6 +19,7 @@ import {
   assertDarwinOwnedScopeOwner,
   assertDarwinOwnedProtectedEnvironment,
   authorizeDarwinOwnedScope,
+  createDarwinOwnedScopeDeadline,
   type DarwinOwnedProtectedEnvironment,
   type DarwinOwnedScopeOwner,
   type DarwinOwnedScopeRegistration,
@@ -411,8 +412,6 @@ async function startProbe(
   input: DarwinIsolationProbeInput,
   owned?: DarwinOwnedProbe,
 ): Promise<DarwinIsolationProbe> {
-  const uid = await checkIdentity(input.mode);
-
   if (
     !Number.isInteger(input.timeoutMs) ||
     input.timeoutMs < 1 ||
@@ -422,6 +421,15 @@ async function startProbe(
       "Darwin fixture timeout must be from 1 to 60000 milliseconds",
     );
 
+  const deadline = owned
+    ? createDarwinOwnedScopeDeadline(
+        input.timeoutMs,
+        owned.signal,
+        owned.protectedEnvironment?.intent,
+      )
+    : undefined;
+
+  const uid = await checkIdentity(input.mode);
   const [fixtureRoot, workingDirectory, gatePath, executable, profile] =
     await Promise.all([
       checkDirectory(input.fixtureRoot, uid),
@@ -530,18 +538,20 @@ async function startProbe(
     await verifyExecutableIdentity(input.executable, input.executableIdentity);
     if (owned)
       await verifyExecutableIdentity(input.gatePath, owned.gateIdentity);
-    owned?.signal.throwIfAborted();
+    deadline?.signal.throwIfAborted();
+    const remainingMs = deadline?.remainingMs() ?? input.timeoutMs;
+
     bootstrapAttempted = true;
-    const deadline = AbortSignal.timeout(input.timeoutMs);
 
     await control.bootstrap({
       label,
       arguments: [
         gatePath,
         owned ? "supervise-owned-coalition" : "supervise-coalition",
-        String(input.timeoutMs),
+        String(remainingMs),
         channelRoot,
         workingDirectory,
+        ...(deadline ? ["--deadline-ms", String(deadline.expiresAtMs)] : []),
         profile,
         executable,
         ...(input.args ?? []),
@@ -608,7 +618,7 @@ async function startProbe(
       });
     }
 
-    if (owned) {
+    if (owned && deadline) {
       registration = await authorizeDarwinOwnedScope(
         controlSocket,
         {
@@ -648,7 +658,7 @@ async function startProbe(
               workingDirectory,
             ),
           ]),
-        AbortSignal.any([deadline, owned.signal]),
+        deadline,
         owned.protectedEnvironment,
       );
       application = "C";

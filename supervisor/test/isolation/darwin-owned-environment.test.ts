@@ -17,7 +17,7 @@ import {
 } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -31,6 +31,7 @@ import {
 } from "../../scripts/isolation/darwin-launch";
 import {
   authorizeDarwinOwnedScope,
+  createDarwinOwnedScopeDeadline,
   type DarwinOwnedScopeOwner,
 } from "../../src/darwin-owned-scope";
 import { openHostState } from "../../src/host-state";
@@ -69,10 +70,8 @@ function reservation(workspace: string) {
   } as const satisfies DarwinOwnedScopeOwner["reservation"];
 }
 
-test(
-  "Darwin owned child sees only the prepared HOME after durable scope registration",
-  { timeout: 20_000 },
-  async (t) => {
+function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
+  return async (t: TestContext) => {
     assert.equal(process.platform, "darwin");
     const root = await realpath(await mkdtemp("/tmp/ms-env."));
     const worktree = join(root, "checkout");
@@ -109,7 +108,12 @@ test(
         ]),
       ]);
       const policy = resolveIsolationPolicy({
-        platform: { required: true, workspace: "worktree", network: "none" },
+        platform: {
+          required: true,
+          workspace: "worktree",
+          network: "none",
+          ...(deadline === "policy" ? { limits: { timeoutMs: 1200 } } : {}),
+        },
         restrictions: [],
         assignedGrants: {},
         demand: { required: true, workspace: "worktree", network: "none" },
@@ -125,6 +129,7 @@ test(
       const hostSessionId = randomUUID();
       const physical = await assertCanonicalDirectoryNoFollow(worktree);
       const parent = await assertCanonicalDirectoryNoFollow(runtime);
+      const expiresAt = Date.now() + (deadline === "intent" ? 1800 : 60_000);
       const intent = parseIsolationIntent({
         version: 1,
         owner: {
@@ -140,12 +145,15 @@ test(
           storeId: state.storeId,
           bootId: state.bootId,
           capabilityDigest,
-          workspace: { id: workspace.handle, generation: workspace.generation },
+          workspace: {
+            id: workspace.handle,
+            generation: workspace.generation,
+          },
         },
         authorityDigest,
         policy: policy.policy,
         policyDigest: policy.policyDigest,
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        expiresAt: new Date(expiresAt).toISOString(),
       });
 
       state.setFence(owner.runId, owner.assignmentId, owner.epoch);
@@ -243,7 +251,10 @@ test(
       });
       const profilePath = join(root, "profile.sb");
 
-      await writeFile(profilePath, profile.source, { flag: "wx", mode: 0o600 });
+      await writeFile(profilePath, profile.source, {
+        flag: "wx",
+        mode: 0o600,
+      });
       let checked = false;
       const durable = createDurableDarwinScopeOwner(state, {
         reservation: request,
@@ -254,12 +265,24 @@ test(
             state.isolation.get(request.executionId)?.phase,
             "registered",
           );
-          assert.equal(
-            state.sessionProcessesForRun(owner.runId)[0]?.phase,
-            "registered",
-          );
+          const processOwner = state.sessionProcessesForRun(owner.runId)[0];
+
+          assert.equal(processOwner?.phase, "registered");
           await assert.rejects(access(effect), { code: "ENOENT" });
           checked = true;
+          if (deadline !== "none") {
+            assert.ok(processOwner?.processGroup);
+            const wait =
+              deadline === "intent"
+                ? Math.max(0, expiresAt - Date.now()) + 350
+                : 1700;
+
+            // Keep the manager's event loop stalled. Only the native deadline can retire this worker now.
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+            assert.throws(() => process.kill(processOwner.processGroup, 0), {
+              code: "ESRCH",
+            });
+          }
         },
       });
 
@@ -285,6 +308,45 @@ test(
         owner: durable,
         protectedEnvironment: { intent, launch },
       } satisfies Parameters<typeof startOwnedDarwinIsolationProbe>[0];
+
+      if (deadline !== "none") {
+        await assert.rejects(
+          startOwnedDarwinIsolationProbe(input),
+          /deadline|aborted/i,
+        );
+        assert.equal(checked, true);
+        await assert.rejects(access(effect), { code: "ENOENT" });
+        assert.equal(
+          state.isolation.get(request.executionId)?.phase,
+          "retired",
+        );
+
+        return;
+      }
+
+      for (const [identity, wrong] of [
+        ["hostKey", "different-host"],
+        ["storeId", "different-store"],
+        ["bootId", randomUUID()],
+      ]) {
+        const altered = parseIsolationIntent({
+          ...intent,
+          target: { ...intent.target, [identity]: wrong },
+        });
+
+        await assert.rejects(async () => {
+          const wronglyAuthorized = await startOwnedDarwinIsolationProbe({
+            ...input,
+            protectedEnvironment: { intent: altered, launch },
+          });
+
+          try {
+            await wronglyAuthorized.waitForRetirement();
+          } finally {
+            await wronglyAuthorized.dispose();
+          }
+        }, /does not match its accepted fresh session/u);
+      }
       const broaderProfile =
         profile.source +
         `\n(allow file-read* (literal ${JSON.stringify(sibling)}))`;
@@ -343,65 +405,101 @@ test(
           await rm(root, { recursive: true });
       }
     }
-  },
+  };
+}
+
+test(
+  "Darwin owned child sees only the prepared HOME after durable scope registration",
+  { timeout: 20_000 },
+  exerciseOwnedEnvironment("none"),
 );
 
-test("Darwin rechecks revoked authority after executable verification and sends no release", async () => {
-  const root = await realpath(await mkdtemp("/tmp/ms-recheck."));
-  const server = createServer();
-  let peer: Socket | undefined;
-  let control: Socket | undefined;
+for (const deadline of ["intent", "policy"] as const) {
+  test(
+    `Darwin owned monitor stops before release when the ${deadline} deadline elapses during registration`,
+    { timeout: 20_000 },
+    exerciseOwnedEnvironment(deadline),
+  );
+}
 
-  try {
-    const endpoint = join(root, "control");
+for (const condition of ["revoked", "expired"] as const) {
+  test(`Darwin sends no release when authority is ${condition} at the final check`, async () => {
+    const root = await realpath(await mkdtemp("/tmp/ms-recheck."));
+    const server = createServer();
+    let peer: Socket | undefined;
+    let control: Socket | undefined;
 
-    server.listen(endpoint);
-    await once(server, "listening");
-    const connected = once(server, "connection");
+    try {
+      const endpoint = join(root, "control");
 
-    peer = createConnection(endpoint);
-    const [accepted] = (await connected) as [Socket];
+      server.listen(endpoint);
+      await once(server, "listening");
+      const connected = once(server, "connection");
 
-    control = accepted;
-    let authorized = true;
-    let nativeEffect = false;
-    const lease = peer;
-    const leaseClosed = once(lease, "close", {
-      signal: AbortSignal.timeout(2000),
-    });
+      peer = createConnection(endpoint);
+      const [accepted] = (await connected) as [Socket];
 
-    lease.on("data", () => {
-      nativeEffect = true;
-      lease.write("C");
-    });
-    lease.write("R 101 102 103\n");
-    const workspace = await assertCanonicalDirectoryNoFollow(root);
+      control = accepted;
+      let authorized = true;
+      let nativeEffect = false;
+      const lease = peer;
+      const leaseClosed = once(lease, "close", {
+        signal: AbortSignal.timeout(2000),
+      });
 
-    await assert.rejects(
-      authorizeDarwinOwnedScope(
-        control,
-        {
-          reservation: reservation(root),
-          workspace,
-          async registerScope() {},
-          async assertCurrent() {
-            if (!authorized)
-              throw new Error("owner revoked during executable verification");
+      lease.on("data", () => {
+        nativeEffect = true;
+        lease.write("C");
+      });
+      lease.write("R 101 102 103\n");
+      const workspace = await assertCanonicalDirectoryNoFollow(root);
+      const timeout = condition === "expired" ? 250 : 2000;
+      const deadline = createDarwinOwnedScopeDeadline(
+        timeout,
+        new AbortController().signal,
+      );
+
+      await assert.rejects(
+        authorizeDarwinOwnedScope(
+          control,
+          {
+            reservation: reservation(root),
+            target: {
+              hostKey: "fixture-host",
+              storeId: randomUUID(),
+              bootId: randomUUID(),
+            },
+            workspace,
+            async registerScope() {},
+            async assertCurrent() {
+              if (condition === "expired") {
+                Atomics.wait(
+                  new Int32Array(new SharedArrayBuffer(4)),
+                  0,
+                  0,
+                  timeout + 100,
+                );
+              } else if (!authorized) {
+                throw new Error("owner revoked during executable verification");
+              }
+            },
           },
-        },
-        async () => {
-          authorized = false;
-        },
-        AbortSignal.timeout(2000),
-      ),
-      /owner revoked during executable verification/u,
-    );
-    await leaseClosed;
-    assert.equal(nativeEffect, false);
-  } finally {
-    control?.destroy();
-    peer?.destroy();
-    server.close();
-    await rm(root, { recursive: true });
-  }
-});
+          async () => {
+            authorized = false;
+          },
+          deadline,
+        ),
+        condition === "expired"
+          ? /deadline.*expired/u
+          : /owner revoked during executable verification/u,
+      );
+      await leaseClosed;
+      assert.equal(nativeEffect, false);
+    } finally {
+      control?.destroy();
+      peer?.destroy();
+      server.close();
+      await rm(root, { recursive: true });
+    }
+  });
+}

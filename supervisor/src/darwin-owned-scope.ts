@@ -4,7 +4,10 @@ import type {
   IsolationReservation,
 } from "./isolation-store";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
-import type { IsolationIntent } from "../../runtime/execution-isolation";
+import type {
+  IsolationIntent,
+  IsolationTarget,
+} from "../../runtime/execution-isolation";
 import type { ProtectedCodexSessionLaunch } from "./spawn";
 
 import { once } from "node:events";
@@ -42,6 +45,7 @@ export type DarwinOwnedScopeLifecycle = Readonly<{
 
 export type DarwinOwnedScopeOwner = Readonly<{
   reservation: IsolationReservation;
+  target: Pick<IsolationTarget, "hostKey" | "storeId" | "bootId">;
   workspace: WorkspaceFileRoot;
   registerScope: (scope: DarwinOwnedScopeRegistration) => Promise<void>;
   assertCurrent: () => Promise<void>;
@@ -53,15 +57,62 @@ export type DarwinOwnedProtectedEnvironment = Readonly<{
   launch: ProtectedCodexSessionLaunch;
 }>;
 
+export type DarwinOwnedScopeDeadline = Readonly<{
+  signal: AbortSignal;
+  expiresAtMs: number;
+  remainingMs: () => number;
+}>;
+
+export function createDarwinOwnedScopeDeadline(
+  timeoutMs: number,
+  signal: AbortSignal,
+  intent?: IsolationIntent,
+): DarwinOwnedScopeDeadline {
+  const wallStart = Date.now();
+  const monotonicStart = performance.now();
+  const duration = intent
+    ? Math.min(
+        timeoutMs,
+        intent.policy.limits.timeoutMs,
+        Date.parse(intent.expiresAt) - wallStart,
+      )
+    : timeoutMs;
+  const expiresAtMs = wallStart + duration;
+  const monotonicExpiresAt = monotonicStart + duration;
+
+  function remainingMs(): number {
+    const remaining = Math.floor(
+      Math.min(
+        expiresAtMs - Date.now(),
+        monotonicExpiresAt - performance.now(),
+      ),
+    );
+
+    if (!Number.isSafeInteger(remaining) || remaining < 1)
+      throw new Error("Darwin scope deadline expired before authorization");
+
+    return remaining;
+  }
+
+  return {
+    expiresAtMs,
+    remainingMs,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(remainingMs())]),
+  };
+}
+
 export function assertDarwinOwnedProtectedEnvironment(
   owner: DarwinOwnedScopeOwner,
   value: DarwinOwnedProtectedEnvironment,
 ): void {
-  const { reservation } = owner;
+  const { reservation, target } = owner;
   const intent = parseIsolationIntent(value.intent);
   const { launch } = value;
   const admitted = reservation.owner;
   const claimed = intent.owner;
+
+  if (Date.parse(intent.expiresAt) <= Date.now())
+    throw new Error("Darwin protected intent deadline expired");
 
   if (
     admitted.kind !== "acp_session" ||
@@ -72,12 +123,14 @@ export function assertDarwinOwnedProtectedEnvironment(
     claimed.assignmentId !== admitted.assignmentId ||
     claimed.assignmentEpoch !== admitted.epoch ||
     claimed.slot !== (launch.request.sessionName ?? "default") ||
+    intent.target.hostKey !== target.hostKey ||
+    intent.target.storeId !== target.storeId ||
+    intent.target.bootId !== target.bootId ||
     intent.target.workspace?.id !== reservation.workspace?.handle ||
     intent.target.workspace?.generation !== reservation.workspace?.generation ||
     intent.target.capabilityDigest !== reservation.capabilityDigest ||
     intent.policyDigest !== reservation.policyDigest ||
     intent.authorityDigest !== reservation.authorityDigest ||
-    Date.parse(intent.expiresAt) <= Date.now() ||
     intent.policy.network !== "none" ||
     [
       intent.policy.toolIds,
@@ -241,7 +294,7 @@ export async function authorizeDarwinOwnedScope(
   control: Socket,
   owner: DarwinOwnedScopeOwner,
   recheckExecutable: () => Promise<unknown>,
-  deadline: AbortSignal,
+  deadline: DarwinOwnedScopeDeadline,
   environment?: DarwinOwnedProtectedEnvironment,
 ): Promise<DarwinOwnedScopeRegistration> {
   assertDarwinOwnedScopeOwner(owner);
@@ -257,7 +310,7 @@ export async function authorizeDarwinOwnedScope(
 
   control.once("close", close);
   control.once("end", close);
-  const signal = AbortSignal.any([deadline, lost.signal]);
+  const signal = AbortSignal.any([deadline.signal, lost.signal]);
   let rejectCancelled: (reason: unknown) => void = () => {};
   const cancelled = new Promise<never>((_resolve, reject) => {
     rejectCancelled = reject;
@@ -290,9 +343,10 @@ export async function authorizeDarwinOwnedScope(
         ),
         cancelled,
       ]);
-      assertDarwinOwnedProtectedEnvironment(owner, environment);
     }
     await Promise.race([owner.assertCurrent(), cancelled]);
+    if (environment) assertDarwinOwnedProtectedEnvironment(owner, environment);
+    deadline.remainingMs();
     signal.throwIfAborted();
     if (control.destroyed || control.readableEnded || !control.writable)
       throw new Error("Darwin native control lease is no longer writable");
