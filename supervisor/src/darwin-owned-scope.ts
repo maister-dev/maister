@@ -33,6 +33,7 @@ export type DarwinOwnedScopeLifecycle = Readonly<{
 }>;
 
 export type DarwinOwnedScopeOwner = Readonly<{
+  hostSessionId?: string;
   reservation: IsolationReservation;
   target: Pick<IsolationTarget, "hostKey" | "storeId" | "bootId">;
   workspace: WorkspaceFileRoot;

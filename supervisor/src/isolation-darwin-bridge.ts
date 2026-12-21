@@ -198,6 +198,7 @@ export function createDurableDarwinScopeOwner(
   }
 
   const durableOwner: DarwinOwnedScopeOwner = {
+    hostSessionId,
     reservation,
     target,
     workspace,

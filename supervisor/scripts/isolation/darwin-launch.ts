@@ -1,3 +1,4 @@
+import type { HostState } from "../../src/host-state.ts";
 import type {
   DarwinOwnedSessionRetirement,
   DarwinOwnedSessionTransport,
@@ -38,6 +39,13 @@ import {
   type DarwinFixtureState,
   type InstalledDarwinLaunchControl,
 } from "./darwin-launch-control.ts";
+import {
+  assertOriginalDeveloperDarwinOwnedRecovery,
+  darwinOwnedRecoveryAddress,
+  inspectOriginalDarwinDeveloperService,
+  readDurableDarwinOwnedRecovery,
+  retainDeveloperDarwinOwnedRecovery,
+} from "./darwin-owned-recovery.ts";
 
 export type {
   DarwinFixtureJob,
@@ -514,6 +522,14 @@ async function startProbe(
     (() => Promise<DarwinOwnedSessionRetirement>) | undefined;
   let settlementAttempted = false;
   let retirementConfirmed = false;
+  const recoveryAddress = owned
+    ? darwinOwnedRecoveryAddress(
+        fixtureRoot,
+        owned.owner.reservation.executionId,
+        uid,
+      )
+    : undefined;
+  let recoveryRecorded = false;
 
   async function cleanUp(): Promise<void> {
     try {
@@ -556,6 +572,7 @@ async function startProbe(
         await control.bootout(label);
       }
       await rm(channelRoot, { recursive: true, force: true });
+      if (recoveryAddress && recoveryRecorded) await rm(recoveryAddress.record);
     } finally {
       for (const channel of channels) {
         channel.socket()?.destroy();
@@ -661,13 +678,16 @@ async function startProbe(
       });
     }
 
-    if (owned && deadline) {
+    if (owned && deadline && recoveryAddress) {
       registration = await authorizeDarwinOwnedScope(
         controlSocket,
         {
           ...owned.owner,
           async registerScope(scope) {
-            const pid = (await control.inspect(label)).pid;
+            const { pid } = await inspectOriginalDarwinDeveloperService(
+              recoveryAddress,
+              scope.registration.witness.scopeKey,
+            );
 
             if (
               pid !== scope.registration.witness.monitorPid ||
@@ -685,6 +705,18 @@ async function startProbe(
               recordVerifiedRetirement(scope, terminal);
               retirementConfirmed = true;
             };
+            if (owned.owner.hostSessionId) {
+              await retainDeveloperDarwinOwnedRecovery(
+                recoveryAddress,
+                {
+                  hostSessionId: owned.owner.hostSessionId,
+                  target: owned.owner.target,
+                  workspaceRoot: owned.owner.workspace,
+                },
+                scope,
+              );
+              recoveryRecorded = true;
+            }
             await owned.owner.registerScope(scope);
           },
         },
@@ -979,5 +1011,103 @@ export async function recoverDeveloperDarwinRetirement(
   return async () => {
     await control.bootout(label);
     await rm(channel, { recursive: true, force: true });
+  };
+}
+
+/** Reopen a registered developer-owned scope under a new supervisor on the same OS boot. */
+export async function recoverOwnedDeveloperDarwinRetirement(
+  input: Readonly<{
+    state: HostState;
+    executionId: string;
+    fixtureRoot: string;
+    coalitionObserver: DarwinExecutableIdentity;
+  }>,
+): Promise<() => Promise<void>> {
+  const uid = await checkIdentity({ kind: "developer" });
+  const root = await checkDirectory(input.fixtureRoot, uid);
+
+  if (root !== input.fixtureRoot)
+    throw new Error(
+      "Darwin owned recovery requires its canonical fixture root",
+    );
+  const address = darwinOwnedRecoveryAddress(root, input.executionId, uid);
+
+  await checkDirectory(address.channel, uid);
+  const recovery = readDurableDarwinOwnedRecovery(
+    input.state,
+    input.executionId,
+  );
+  const { snapshot } = recovery;
+  const scopeKey = snapshot.witness.scopeKey;
+  const proof = await waitUntil(
+    async () => {
+      if (
+        !(await assertOriginalDeveloperDarwinOwnedRecovery(address, snapshot))
+      )
+        return undefined;
+      const terminal = await inspectOriginalDarwinDeveloperService(
+        address,
+        scopeKey,
+      );
+
+      if (terminal.pid !== null) return undefined;
+      if (terminal.exitCode !== 0 && terminal.exitCode !== 137)
+        throw new Error(
+          `Unconfirmed Darwin owned retirement status: ${terminal.exitCode ?? "missing"}`,
+        );
+      const observer = await verifyExecutableIdentity(
+        input.coalitionObserver.path,
+        input.coalitionObserver,
+      );
+      const { stdout } = await execute(observer, [scopeKey], {
+        timeout: 1000,
+        env: {},
+      });
+      const counts = /^([1-9][0-9]{0,19}) ([1-9][0-9]{0,19})\n$/u.exec(stdout);
+
+      if (!counts)
+        throw new Error("Invalid Darwin coalition lifetime evidence");
+      if (counts[1] !== counts[2]) return undefined;
+
+      return {
+        terminal: { exitCode: terminal.exitCode, signal: null } as const,
+        counts: [counts[1], counts[2]] as const,
+      };
+    },
+    retirementBudgetMs,
+    `No durable retirement proof for developer scope ${address.label}`,
+  );
+
+  await recovery.verifyWorkspace();
+  if (!(await assertOriginalDeveloperDarwinOwnedRecovery(address, snapshot)))
+    throw new Error(
+      "Darwin owned recovery lost its positive retirement marker",
+    );
+  const terminal = await inspectOriginalDarwinDeveloperService(
+    address,
+    scopeKey,
+  );
+
+  if (terminal.pid !== null || terminal.exitCode !== proof.terminal.exitCode)
+    throw new Error("Darwin owned recovery lost its verified launchd service");
+  recovery.retire(proof.terminal, proof.counts);
+
+  const control = createDeveloperDarwinLaunchControl(uid, address.channel);
+
+  return async () => {
+    if (!(await assertOriginalDeveloperDarwinOwnedRecovery(address, snapshot)))
+      throw new Error(
+        "Darwin owned cleanup lost its positive retirement marker",
+      );
+    const observed = await inspectOriginalDarwinDeveloperService(
+      address,
+      scopeKey,
+    );
+
+    if (observed.pid !== null || observed.exitCode !== proof.terminal.exitCode)
+      throw new Error("Darwin owned cleanup lost its verified launchd service");
+    await control.bootout(address.label);
+    await rm(address.channel, { recursive: true });
+    await rm(address.record);
   };
 }

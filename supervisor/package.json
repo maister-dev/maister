@@ -18,7 +18,7 @@
     "test": "pnpm test:unit && pnpm test:integration",
     "test:unit": "vitest run --project unit",
     "test:integration": "sh ../scripts/heavy-check.sh node ../scripts/run-supervisor-integration.mjs",
-    "test:isolation:darwin": "node --import tsx --test --test-concurrency=1 test/isolation/darwin-gate.test.mjs test/isolation/darwin-profile.test.ts test/isolation/darwin-worktree.test.ts test/isolation/darwin-retirement.test.ts test/isolation/darwin-protected-codex-environment.test.ts test/isolation/darwin-protected-launch-preparation.test.ts test/isolation/darwin-owned-scope.test.ts test/isolation/darwin-owned-environment.test.ts test/isolation/darwin-offline-acp.test.ts test/isolation/darwin-offline-http.test.ts",
+    "test:isolation:darwin": "node --import tsx --test --test-concurrency=1 test/isolation/darwin-gate.test.mjs test/isolation/darwin-profile.test.ts test/isolation/darwin-worktree.test.ts test/isolation/darwin-retirement.test.ts test/isolation/darwin-protected-codex-environment.test.ts test/isolation/darwin-protected-launch-preparation.test.ts test/isolation/darwin-owned-scope.test.ts test/isolation/darwin-owned-environment.test.ts test/isolation/darwin-owned-restart.test.ts test/isolation/darwin-offline-acp.test.ts test/isolation/darwin-offline-http.test.ts",
     "test:isolation:darwin:codex": "node --import tsx --test test/isolation/darwin-codex.test.ts",
     "benchmark:acp-startup": "node --import tsx scripts/benchmark-acp-startup.ts",
     "test:watch": "vitest --project unit"
