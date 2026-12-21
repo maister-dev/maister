@@ -3,6 +3,40 @@ x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
 x-remote-project-scope: "Token REST and its MCP tools retain their declared scopes. Reauthorize all Run reads, delegation, messages, signals and review on the current source. No new registration, owner consent or project push tool."
 x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml
 x-remote-operational-scope: "Host-stamped project-run and company bearer tokens enforce host/project/company scopes; triage_set returns 202 candidate qualificationId and stand_operation_* routes server-side to the target direct connector."
+x-execution-isolation-v1:
+  x-implementation-status: Designed
+  webContract: ../web.openapi.yaml
+  admission:
+    x-implementation-status: Designed
+    description: |
+      Preserve each REST and MCP operation's authentication, scopes, request
+      shape, key and receipt. The native owner derives the applicable requirement
+      from server settings and active authority. A public request cannot supply
+      an effective isolation policy. Recheck authority before revealing an
+      existing receipt. For an uncertain response reuse the original operation
+      identity and payload. A 202 receipt proves only acceptance. Settings,
+      private diagnostics and applied evidence stay within authorized internal
+      reads. Webhook delivery remains a Web side effect under its existing scope.
+    refusal:
+      propertyPath: details.reason
+      status409:
+        code: PRECONDITION
+        reason: launch_isolation_unavailable
+        message: The selected executor cannot enforce the required isolation
+      status503:
+        code: EXECUTOR_UNAVAILABLE
+        reason: launch_isolation_executor_unavailable
+        message: The selected executor is temporarily unavailable
+      staleSettings:
+        status: 409
+        code: CONFLICT
+        reason: launch_settings_changed
+      description: |
+        Bounded reason values for the operation's existing error envelope, on
+        routes that report the corresponding status. A deterministic conflict
+        before admission creates no reservation or dispatch. Executor
+        unavailability may leave delivery uncertain after acceptance. Use the
+        original key to reconcile before making another request.
 info:
   title: MAIster External Operations API
   version: "1.1.0"
@@ -2517,6 +2551,8 @@ paths:
         and personal tokens enforce `ownerUserId === created_by_user_id` even
         when the owner is a global admin.
       operationId: extLaunchRun
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       x-maister-m43-legacy-steps:
         status: 422
         code: CONFIG
@@ -2657,6 +2693,8 @@ paths:
         the existing child Run identity and status. The audit uses
         `assignments:update` and has no project identity.
       operationId: extDelegateRun
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       security:
         - projectToken: []
       parameters:
@@ -4983,6 +5021,14 @@ paths:
         (`NOT_FOUND`); only the author's
         personal token (`ownerUserId === created_by_user_id`) may respond.
       operationId: extRespondRunHitl
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        description: |
+          Reauthorize exact replay and return the original success without a second
+          effect. Check required fingerprints before workspace dirtiness on new
+          rework. An explicitly offered fresh-attempt requires verified retirement
+          before checkpoint restore and a fresh admitted scope. Preserve the
+          engine-version default for omitted sessionPolicy.
       security:
         - projectToken: []
       parameters:
@@ -6396,6 +6442,9 @@ paths:
       tags: [runs]
       summary: Read versioned automatic launch options
       operationId: extTaskLaunchOptions
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        description: The existing settings token binds the server-derived decision. The token conveys no private policy or grant.
       description: |
         Scope runs:launch and the current project launchRun action. Read the
         current task revision and settings token before accepting a launch.
@@ -6493,6 +6542,8 @@ paths:
         - runs
       summary: "Implemented — ADR-200: AcceptTaskLaunchIntent"
       operationId: extAcceptTaskLaunchIntent
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       description:
         Scope runs:launch for writes, runs:read for metadata. Token scope and live
         owner/project action are rechecked. Automated roots require current accepted ready
@@ -6900,6 +6951,8 @@ paths:
         - runs
       summary: "Implemented — ADR-200: ReplaceTaskLaunchIntent"
       operationId: extReplaceTaskLaunchIntent
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       description:
         Scope runs:launch for writes, runs:read for metadata. Token scope and live
         owner/project action are rechecked. Automated roots require current accepted ready
@@ -11126,6 +11179,9 @@ paths:
   /api/v1/ext/runs/{runId}/hitl/{hitlRequestId}/review-feedback-preview:
     post:
       operationId: extPreviewRunHitlReview
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        description: Recheck current target eligibility before offering an explicit fresh-attempt choice.
       summary: Preview ordinary Human review without submitting an answer
       security:
         - projectToken: []
@@ -12601,6 +12657,8 @@ paths:
   /api/v1/ext/projects/{slug}/agents/{agentId}/launches:
     post:
       operationId: externalAgentLaunch
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       description: "Require runs:launch for task work, tasks:update on edits and runs:read for Run status. Delegate the declared schemaVersion to native launch admission. A required interactive principal yields a Web handoff."
       summary: Agent Launch
       x-maister-tool: agent_launch
@@ -12798,6 +12856,8 @@ paths:
   /api/v1/ext/projects/{slug}/scheduled-launches/{scheduleId}/run-now:
     post:
       operationId: externalScheduledLaunchRunNow
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       summary: Scheduled Launch Run Now
       x-maister-tool: scheduled_launch_run_now
       x-credential-classes: [P, U]
@@ -13377,6 +13437,8 @@ paths:
         "503": { $ref: "#/components/responses/AssistantError503" }
     post:
       operationId: externalScratchStart
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       summary: Scratch Start
       x-maister-tool: scratch_start
       x-credential-classes: [P]

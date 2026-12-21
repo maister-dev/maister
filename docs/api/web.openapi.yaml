@@ -4,6 +4,199 @@ x-remote-project-scope: "Web registration, consent and binding status. The remot
 x-designed-remote-operational-profile: remote-operational-execution.schema.yaml
 x-remote-operational-scope: "Operational launch placement, sanitized refusal details, and default-deny company host grants/offers/preferences (ADR-251)."
 x-designed-stage-c-workspace-profile: stage-c-workspace.schema.yaml
+x-execution-isolation-v1:
+  x-implementation-status: Designed
+  profile: execution-isolation.schema.yaml
+  paths:
+    /api/admin/execution-isolation:
+      get:
+        summary: Read the platform execution isolation ceiling
+        security: [{ sessionCookie: [] }]
+        x-required-global-role: admin
+        responses:
+          "200":
+            description: Current platform settings and revision. Cache-Control is private, no-store.
+            content:
+              application/json:
+                schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
+          "401": { $ref: "#/components/responses/Unauthenticated" }
+          "403": { $ref: "#/components/responses/Forbidden" }
+      patch:
+        summary: Update the platform execution isolation ceiling
+        description: Authenticate, authorize and require same origin before parsing.
+        security: [{ sessionCookie: [] }]
+        x-required-global-role: admin
+        x-max-request-bytes: 32768
+        requestBody:
+          required: true
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }
+              example: { expectedRevision: 0, value: { required: true, network: none } }
+        responses:
+          "200":
+            description: Committed settings and revision. Cache-Control is private, no-store.
+            content:
+              application/json:
+                schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
+          "401": { $ref: "#/components/responses/Unauthenticated" }
+          "403": { $ref: "#/components/responses/Forbidden" }
+          "409": { $ref: "#/x-execution-isolation-v1/settings/responses/409" }
+          "422": { $ref: "#/x-execution-isolation-v1/settings/responses/422" }
+  settings:
+    x-implementation-status: Designed
+    description: |
+      Session authentication and mutation origin checks precede body parsing.
+      Runner settings require the platform admin role. Project policy requires
+      editSettings. Readers receive only the local value and revision for the
+      authorized owner. Client-supplied authority, local paths and arbitrary
+      service addresses are invalid. Recheck authorization and expectedRevision
+      in the write transaction. A refusal applies no settings or readiness changes.
+      Initial creation compares against revision 0. An explicit clear advances
+      the revision and leaves a versioned null value. Omission on aggregate PATCH
+      preserves the field and revision. A non-null value replaces the local layer.
+      An exhausted revision returns conflict without incrementing.
+      A grant list with zero entries denies every grant of that kind. Omitted
+      members inherit the applicable upstream restriction. The effective policy
+      can only become more restrictive at a lower authority layer.
+    responses:
+      "409":
+        description: Stale revision or required policy cannot be activated. Refresh the authorized settings or select compatible readiness before retrying.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
+            example:
+              code: CONFLICT
+              message: Execution isolation settings have changed
+              details: { reason: isolation_settings_revision_changed }
+      "422":
+        description: Invalid fields, combination or limit. Correct the request before retrying.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
+            example:
+              code: CONFIG
+              message: Invalid execution isolation settings
+              details: { reason: isolation_settings_invalid }
+  preview:
+    x-implementation-status: Designed
+    description: |
+      Resolve each existing launch slot from current authority, pinned workload,
+      settings restrictions and current host evidence. Derive eligibility server-side.
+      When the response carries a settings token, bind the policy revisions and
+      server decision to the token. Preview grants no launch authority. A host
+      directory read alone does not produce this token or a per-slot decision.
+    responseProperty:
+      isolation: { $ref: "#/components/schemas/ExecutionIsolationLaunchPreview" }
+  admission:
+    x-implementation-status: Designed
+    description: |
+      Preserve each operation's authentication, versioned request, reservation
+      lane and receipt. Browser, token, scheduled and recovery paths use the
+      existing effect owner. Resolve protection from current server authority
+      and settings. A placement or runner selector never grants or removes a
+      requirement. Refuse new work before any reservation, charge or dispatch
+      when a required policy is unsatisfied. A durable source-pending request
+      retains its first witness until the existing promotion or failure path
+      settles it. Authorized same-key replay returns the original receipt
+      even after settings drift. A lost response after acceptance reconciles by
+      the original key and payload on the existing operation. Outcome acceptance
+      alone provides no applied proof and never authorizes adapter input.
+    responses:
+      "409":
+        description: Unsatisfied policy or stale launch settings. Refresh or correct the requested selection before a new launch.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecutionIsolationLaunchError" }
+            examples:
+              requiredIsolation:
+                value:
+                  code: PRECONDITION
+                  message: The selected executor cannot enforce the required isolation
+                  details: { reason: launch_isolation_unavailable }
+              staleSettings:
+                value:
+                  code: CONFLICT
+                  message: Launch settings have changed
+                  details: { reason: launch_settings_changed }
+      "503":
+        description: Temporary executor unavailability on routes that report it. Preserve the original request identity if acceptance is uncertain.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecutionIsolationLaunchError" }
+            example:
+              code: EXECUTOR_UNAVAILABLE
+              message: The selected executor is temporarily unavailable
+              details: { reason: launch_isolation_executor_unavailable }
+  projection:
+    x-implementation-status: Designed
+    description: |
+      The authorized Run page and snapshot read share the existing Run identity,
+      current source and knowledge disclosure checks. readRepoFiles still gates
+      source and diff. Projectless personal and company Runs use their own
+      existing owner checks. Filter before RSC or SSE serialization. Protected
+      flags, grants, applied proof digests, policy bytes, process and session
+      handles and raw filesystem paths do not appear in this projection.
+      Historical absence is unverified. Requested and verified are distinct
+      from acceptance, status, result validity, and physical retirement.
+    responseProperty:
+      isolation: { $ref: "#/components/schemas/ExecutionIsolationRunProjection" }
+  examples:
+    projectEdit:
+      request:
+        isolation: { expectedRevision: 7, value: { required: true, network: none } }
+      responseAddition:
+        isolation: { version: 1, revision: 8, value: { required: true, network: none } }
+      repeatedRevisionStatus: 409
+    clearOverride:
+      request:
+        isolation: { expectedRevision: 8, value: null }
+      responseAddition:
+        isolation: { version: 1, revision: 9, value: null }
+    emptyGrant:
+      request:
+        isolation: { expectedRevision: 9, value: { toolIds: [] } }
+      effect: deny every optional tool grant at this layer
+    maximumTimeout:
+      request:
+        isolation: { expectedRevision: 8, value: { limits: { timeoutMs: 86400000 } } }
+    excessiveTimeout:
+      request:
+        isolation: { expectedRevision: 8, value: { limits: { timeoutMs: 86400001 } } }
+      status: 422
+    zeroTimeout:
+      request:
+        isolation: { expectedRevision: 8, value: { limits: { timeoutMs: 0 } } }
+      status: 422
+    pinnedProtectedLaunch:
+      operationId: AcceptTaskLaunchIntent
+      mediaType: application/vnd.maister.task-launch.v2+json
+      fixtureHost: B
+      headers: { Idempotency-Key: isolation-example-launch-1 }
+      request:
+        taskId: 3e4f5a6b-7c8d-49e0-8f1a-2b3c4d5e6f7a
+        expectedTaskRevision: 3
+        expectedSettingsToken: 27bd518af471dd8794f5fa9d82939276bab11f2efbdf3f640924843da451b021
+        runnerId: codex-default
+        placement: { kind: pinned, executionHostId: host-isolation-example-b }
+      response:
+        status: 202
+        headers:
+          Location: /api/task-launch-intents/4f5a6b7c-8d9e-40f1-a2b3-c4d5e6f7a8b9
+          Content-Type: application/vnd.maister.task-launch.v2+json
+          Cache-Control: no-store
+        body:
+          schemaVersion: 2
+          requestId: 4f5a6b7c-8d9e-40f1-a2b3-c4d5e6f7a8b9
+          stateVersion: 1
+          kind: pendingSource
+          requestedAt: "2026-12-20T09:58:00.000Z"
+          deadline: "2026-12-20T10:08:00.000Z"
+          placement: { kind: pinned, executionHostId: host-isolation-example-b }
+          requestedRef: main
+          reason: waiting_for_source_verification
+          readinessDetail: waiting_for_source_verification
+      recovery: Replay the original key and body after a lost response. The pending source receipt carries no applied proof.
 info:
   title: MAIster Web HTTP API
   version: "0.12.0"
@@ -2301,6 +2494,11 @@ paths:
       summary: List platform ACP runners
       description: Admin-only. Returns platform runner catalog entries, readiness state, and usage references without exposing secret values.
       operationId: getAdminAcpRunners
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        settings: { $ref: "#/x-execution-isolation-v1/settings" }
+        runnerItemProperties:
+          isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
       responses:
         "200":
           description: Platform ACP runner catalog.
@@ -2371,6 +2569,15 @@ paths:
         and ACP smoke evidence. `dangerously_skip_permissions` is allowed only
         for `claude` and `agy` (explicit opt-in; default is `default`).
       operationId: postAdminAcpRunner
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        settings: { $ref: "#/x-execution-isolation-v1/settings" }
+        requestProperties:
+          isolation:
+            allOf: [{ $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }]
+            properties:
+              expectedRevision: { type: integer, enum: [0] }
+        description: Read the committed isolation revision through the authorized runner collection GET.
       requestBody:
         required: true
         content:
@@ -2438,6 +2645,12 @@ paths:
         fields. Disabling is refused while usage references exist. Adapter and
         capability-agent identity are immutable after create.
       operationId: patchAdminAcpRunner
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        settings: { $ref: "#/x-execution-isolation-v1/settings" }
+        requestProperties:
+          isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }
+        description: Read the committed isolation revision through the authorized runner collection GET.
       parameters:
         - name: runnerId
           in: path
@@ -3606,6 +3819,8 @@ paths:
         ordinary and concurrent launch. Otherwise it is null. Acceptance and
         dispatch recheck enforcement; preview grants no execution authority.
       operationId: getRunLaunchOptions
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/preview"
       x-maister-m43-legacy-steps:
         status: 200
         flowIssue: incompatible
@@ -3664,6 +3879,11 @@ paths:
     post:
       tags: [runs]
       operationId: postInteractiveRunLaunchOptions
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        preview: { $ref: "#/x-execution-isolation-v1/preview" }
+        responsePropertyPath: options.isolation
+        description: Draft runner slots require current editSettings. Other previews use launchRun.
       summary: (Implemented) Preview a browser launch with a revision-scoped runner draft
       description: |
         Active session and same origin. Read-only. Every response carries
@@ -3723,6 +3943,17 @@ paths:
         wrappers. One invalid sub-section rejects the whole PATCH with no
         partial application.
       operationId: patchProjectSettings
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        settings: { $ref: "#/x-execution-isolation-v1/settings" }
+        requestProperties:
+          isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }
+        responseProperties:
+          isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
+        description: |
+          A request containing isolation returns the committed state for that section.
+          An authorized server-rendered settings read provides its current revision.
+          Runner defaults and host binding remain on their existing routes.
       parameters:
         - name: slug
           in: path
@@ -5753,6 +5984,13 @@ paths:
       summary: (M34 — Implemented) Manually launch an agent run
       description: "Project membership `member`+ (`launchRun`). Identifiers: `slug` and\n`agentId` are url-params; body `taskId` (optional task-bound context)\nis validated to belong to the project; body `runnerId` (optional\nlaunch override, tier 1 of the standalone chain) is validated against\nthe enabled runner catalog; body `workspace` (optional launch override)\nis the workspace used for runner compatibility, cwd selection, and\npersisted `runs.agent_workspace`. Every fresh session launch, including taskless\noperational agents, requires canonical same-origin authorization before parsing or allocation.\nRefusals: disabled/quarantined agent,\n`risk_tier=destructive` (ADR-041 gate), `manual` missing from the\nagent's `triggers`, or a dirty `repo_read` baseline → `409\nPRECONDITION`; runner resolution/incompatibility → `503\nEXECUTOR_UNAVAILABLE`. Operational and taskless agents retain their\ndirect launch receipt. Task-bound code-delivery agents use the same\none-shot manual task-launch contract as POST /api/task-launch-intents:\nfirst read /api/task-launch-intents/options with taskId and agentId,\nthen send expectedTaskRevision, expectedSettingsToken and a stable\nIdempotency-Key from an actual same-origin session action. A selected\nstandalone agent remains an agent target; a Flow-driving agent selects\nits real declared Flow and retains its driving-agent provenance. No\naccepted qualification is required for this manual decision. The 202\nTaskLaunchReceipt can wait for capacity and its Location is recoverable;\nselecting options alone does not execute or arm automation. A code-delivery\nrequest missing the optimistic fields is refused with\nlaunch_request_upgrade_required. Operational runs still queue as Pending\nwhen execution capacity is unavailable.\n\n\nA closed `CBProjectManualAssignmentEnvelope` instead submits durable\nspecialist work. Owner and attachment derive only from this authenticated\npath, the result contract derives from the pinned specialist/coordinator,\nand caller runner/workspace/authority overrides are refused. The\nuser/idempotency identity and content digest match the native manual\nassignment endpoint, so concurrent entry points adopt one assignment and\ndurable launch intent. A coordinator may remain queued without a Run until the existing worker binds its intent. New work returns 201, exact replay 200, both private/no-store. Current\nproject/source access is required on replay; completed history does not\nrequire current provider readiness or attachment enablement.\n"
       operationId: postProjectAgentLaunch
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        admission: { $ref: "#/x-execution-isolation-v1/admission" }
+        description: |
+          Task-bound code delivery uses intent admission. Operational, taskless and
+          manual assignment variants retain their native owner and authorize the
+          selected workload before launch or resumption.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -9136,6 +9374,8 @@ paths:
       tags: [runs]
       summary: Accept an explicit task launch through the compatibility adapter
       operationId: postRun
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       description: |
         Implemented — ADR-200. Authenticates an active session before parsing,
         requires same-origin interactive authorization and current project scope,
@@ -9227,6 +9467,10 @@ paths:
         reusable `branches` + `defaultBaseBranch` subset formalized as
         `BranchOptions`.
       operationId: getScratchRunLaunchOptions
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        preview: { $ref: "#/x-execution-isolation-v1/preview" }
+        description: Resolve the runner and selected workspace under current Scratch owner and project authority.
       parameters:
         - name: projectId
           in: query
@@ -9362,6 +9606,15 @@ paths:
         (`runStatus: Running`, `dialogStatus: WaitingForUser`) — an error
         would invite a second launch of the same work.
       operationId: postScratchRun
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        admission: { $ref: "#/x-execution-isolation-v1/admission" }
+        description: |
+          Check deterministic refusal before opening progress or accepting work.
+          Before open use the existing HTTP JSON error. After open preserve the
+          redacted Scratch error frame and retryable flag. After commit the original
+          Run and request owner settle ambiguous execution. The session_ready stage
+          requires an accepted applied receipt for a protected launch.
       requestBody:
         required: true
         content:
@@ -10732,6 +10985,10 @@ paths:
         A private scratch outside the caller's access returns 404 with
         `PRECONDITION { reason: "run_unavailable" }` before reading graph data.
       operationId: getRunGraphStatus
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        projection: { $ref: "#/x-execution-isolation-v1/projection" }
+        description: Project isolation only with the current Run and complete source and knowledge authority.
       parameters:
         - name: runId
           in: path
@@ -12174,6 +12431,9 @@ paths:
         For an addressed workspace, the owning supervisor verifies the digest
         of the same pinned snapshot used by the review diff.
       operationId: previewRunReviewFeedback
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        description: Recheck current target eligibility and offer a fresh-attempt choice only under the existing authorized review rules.
       parameters:
         - name: runId
           in: path
@@ -12563,6 +12823,13 @@ paths:
         the runner processes their stored intent. Observe subsequent run
         status changes through the run stream.
       operationId: respondHitl
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        description: |
+          Reauthorize exact replay and return the original success without a second
+          effect. For new rework check required fingerprints before checking dirty
+          workspace. An explicitly offered fresh-attempt needs verified retirement
+          before checkpoint restore and revalidation before protected session start.
       parameters:
         - name: runId
           in: path
@@ -17286,6 +17553,26 @@ paths:
         the current run/source grant.
         See `async/web-runs.asyncapi.yaml`.
       operationId: streamRunEvents
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        projection: { $ref: "#/x-execution-isolation-v1/projection" }
+        eventType: execution.isolation_changed
+        asyncapi: async/web-runs.asyncapi.yaml
+        parameter:
+          name: isolation
+          in: query
+          required: false
+          schema: { type: string, enum: ["1"] }
+        description: |
+          Check the current Run, source and knowledge disclosure before enqueueing
+          each protected invalidation and on reconnect. Emit a canonical cursor
+          wake for a fresh authorized snapshot. Loss of authority closes the
+          subscription and invalidates cached isolation values.
+          The opt-in lets a visible inspector follow unresolved physical
+          retirement on a terminal Run. Drain the closing invalidation on
+          verified retirement. Preserve the existing quiet timeout and replay
+          cursor. Reconnect only while an authorized visible inspector needs
+          the state. Without the opt-in, the existing terminal close applies.
       parameters:
         - name: runId
           in: path
@@ -23870,6 +24157,11 @@ paths:
   /api/task-launch-intents/hosts:
     get:
       operationId: stageDTaskLaunchHostChoices
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        responsePropertyPath: hosts[].isolation
+        schema: { $ref: "#/components/schemas/ExecutionIsolationHostReadiness" }
+        description: Scoped host readiness hint under current launchRun, independently of launch options and their settings token.
       summary: Page the current project's approved supervisors for task launch
       security:
         - sessionCookie: []
@@ -23905,6 +24197,13 @@ paths:
       tags: [runs]
       summary: Read versioned manual task launch options
       operationId: taskLaunchOptions
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        preview: { $ref: "#/x-execution-isolation-v1/preview" }
+        description: |
+          Return the preview for a resolved target under the current launchRun grant.
+          The metadata-only target:null read continues to provide the revision and
+          token without inventing a per-slot decision. Conceal inaccessible tasks with 404.
       description: |
         An active session and the current project launchRun action are required. Read the
         current task revision and settings token before accepting a launch.
@@ -24023,6 +24322,8 @@ paths:
         - runs
       summary: "Implemented — ADR-200: AcceptTaskLaunchIntent"
       operationId: AcceptTaskLaunchIntent
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       description:
         Active session and live project launchRun/policy grants for writes; readBoard for
         metadata and readRepoFiles before any source-bearing content. Explicit session Launch records
@@ -24252,6 +24553,8 @@ paths:
         - runs
       summary: Accept a separately authorized concurrent manual task launch
       operationId: AcceptConcurrentTaskLaunchIntent
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       description:
         Active session and live project launchRun/policy grants for writes; readBoard for
         metadata and readRepoFiles before any source-bearing content. Explicit session Launch records
@@ -24679,6 +24982,8 @@ paths:
         - runs
       summary: "Implemented — ADR-200: ReplaceTaskLaunchIntent"
       operationId: ReplaceTaskLaunchIntent
+      x-execution-isolation-v1:
+        $ref: "#/x-execution-isolation-v1/admission"
       description:
         Active session and live project launchRun/policy grants for writes; readBoard for
         metadata and readRepoFiles before any source-bearing content. Explicit session Launch records
@@ -31430,6 +31735,11 @@ paths:
   /api/admin/execution-hosts:
     get:
       operationId: stageDInventory
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        responsePropertyPath: hosts[].isolation
+        schema: { $ref: "#/components/schemas/ExecutionIsolationHostReadiness" }
+        description: Admin-only isolation readiness under the current host evidence revision.
       summary: Read paged, admin-scoped execution-host inventory
       description: Requires an active administrator session. Cursors are scoped to that administrator.
       responses:
@@ -31481,6 +31791,10 @@ paths:
   /api/admin/execution-hosts/stream:
     get:
       operationId: stageDInventorySse
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        asyncapi: async/execution-host-inventory.asyncapi.yaml
+        description: Isolation readiness changes advance inventory revision. Existing pointers trigger an authorized reload.
       summary: Read revision pointers or scoped reset
       description: Requires an active administrator session. Streams the current durable revision and later
         changes. Sends a scoped reset before closing if the reader loses administrator access.
@@ -32213,6 +32527,11 @@ paths:
           maxLength: 128
     get:
       operationId: stageDProjectHostSettings
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        responsePropertyPath: isolation
+        schema: { $ref: "#/components/schemas/ExecutionIsolationHostReadiness" }
+        description: Current editSettings authority. Project the scoped readiness for the selected host and optional runner.
       summary: Read project-scoped placement and binding revisions
       description: |
         Requires current project editSettings authority. The signed cursor binds the page to its
@@ -32669,6 +32988,10 @@ paths:
   /api/projects/{slug}/settings/execution-host/v2/stream:
     get:
       operationId: stageDProjectHostSettingsStream
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        asyncapi: async/execution-host-project-settings.asyncapi.yaml
+        description: Isolation readiness changes advance viewRevision. Existing pointers trigger an authorized reload.
       summary: Stream invalidations for the current project host settings
       description: |
         The session needs current project editSettings authority. The stream emits
@@ -41049,6 +41372,264 @@ components:
           enum: [claude, codex, gemini, opencode, mimo, agy]
         declared: { type: string, enum: [strict] }
         capability: { type: string, enum: [instructed, unsupported] }
+    ExecutionIsolationSettingsPatch:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, value]
+      properties:
+        expectedRevision: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        value:
+          oneOf:
+            - { $ref: "#/components/schemas/ExecutionIsolationPolicyRestriction" }
+            - { type: object, nullable: true, enum: [null] }
+    ExecutionIsolationSettingsState:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [version, revision, value]
+      properties:
+        version: { type: integer, enum: [1] }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        value:
+          oneOf:
+            - { $ref: "#/components/schemas/ExecutionIsolationPolicyRestriction" }
+            - { type: object, nullable: true, enum: [null] }
+    ExecutionIsolationPolicyRestriction:
+      x-implementation-status: Designed
+      x-max-canonical-json-bytes: 16384
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: |
+        Local version 1 restriction. Resolve its value with the upper layers
+        to obtain the private host policy. Protection requires explicit grants
+        for optional network, writes, listeners and shared resources. Policy
+        editors use registered opaque references at their scope. The effective
+        policy uses the tightest applicable finite ceilings. The default
+        protected ceilings are 3600000 ms, 1073741824 bytes, 128 processes and
+        1000 millicores. The host must prove it can enforce the selected limits.
+        hardLimits adds required hard enforcement for the named resource limits.
+        Lower layers cannot remove earlier hard requirements. The local finite
+        deadline is mandatory regardless of this list.
+      properties:
+        required: { type: boolean, enum: [true] }
+        workspace: { $ref: "#/components/schemas/ExecutionIsolationWorkspace" }
+        network: { type: string, enum: [none, allowlist, public] }
+        destinationIds: { $ref: "#/components/schemas/ExecutionIsolationGrantIds" }
+        serviceIds: { $ref: "#/components/schemas/ExecutionIsolationGrantIds" }
+        toolIds: { $ref: "#/components/schemas/ExecutionIsolationGrantIds" }
+        mcpIds: { $ref: "#/components/schemas/ExecutionIsolationGrantIds" }
+        readOnlyRootIds: { $ref: "#/components/schemas/ExecutionIsolationGrantIds" }
+        writableRootIds: { $ref: "#/components/schemas/ExecutionIsolationGrantIds" }
+        hardLimits:
+          type: array
+          uniqueItems: true
+          maxItems: 3
+          items: { type: string, enum: [memoryBytes, processes, cpuMillicores] }
+        limits:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            timeoutMs: { type: integer, minimum: 1, maximum: 86400000 }
+            memoryBytes: { type: integer, minimum: 1, maximum: 68719476736 }
+            processes: { type: integer, minimum: 1, maximum: 4096 }
+            cpuMillicores: { type: integer, minimum: 1, maximum: 64000 }
+      not:
+        anyOf:
+          - required: [network, destinationIds]
+            properties:
+              network: { type: string, enum: [none, public] }
+              destinationIds: { type: array, minItems: 1 }
+          - required: [network, serviceIds]
+            properties:
+              network: { type: string, enum: [none] }
+              serviceIds: { type: array, minItems: 1 }
+    ExecutionIsolationGrantIds:
+      x-implementation-status: Designed
+      type: array
+      maxItems: 32
+      uniqueItems: true
+      items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+    ExecutionIsolationWorkspace:
+      x-implementation-status: Designed
+      type: string
+      enum: [none, repo_read, worktree]
+    ExecutionIsolationAdmissionSlot:
+      x-implementation-status: Designed
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
+      description: Frozen admission slot key, such as consensus:gate:reviewer.
+    ExecutionIsolationSettingsError:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [code, message, details]
+      properties:
+        code: { type: string, enum: [CONFIG, CONFLICT, PRECONDITION] }
+        message: { type: string, minLength: 1, maxLength: 512 }
+        details:
+          type: object
+          additionalProperties: false
+          required: [reason]
+          properties:
+            reason: { type: string, enum: [isolation_settings_invalid, isolation_settings_revision_changed, isolation_settings_unavailable] }
+    ExecutionIsolationLaunchError:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [code, message, details]
+      properties:
+        code: { type: string, enum: [CONFLICT, PRECONDITION, EXECUTOR_UNAVAILABLE] }
+        message: { type: string, minLength: 1, maxLength: 512 }
+        details:
+          type: object
+          additionalProperties: false
+          required: [reason]
+          properties:
+            reason:
+              type: string
+              enum: [launch_settings_changed, launch_isolation_unavailable, launch_isolation_access_exceeds_ceiling, launch_isolation_executor_unavailable]
+    ExecutionIsolationLimitingLayer:
+      x-implementation-status: Designed
+      type: string
+      nullable: true
+      enum: [platform, runner, project, company, personal, workspace, workload, host, null]
+    ExecutionIsolationAction:
+      x-implementation-status: Designed
+      type: string
+      nullable: true
+      enum: [choose_host, refresh_settings, adjust_settings, wait_for_host, retry_verification, null]
+    ExecutionIsolationHostReadiness:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [version, os, status, action]
+      properties:
+        version: { type: integer, enum: [1] }
+        os: { type: string, nullable: true, enum: [darwin, linux, win32, null] }
+        status: { type: string, enum: [eligible, unavailable, unverified] }
+        action: { $ref: "#/components/schemas/ExecutionIsolationAction" }
+      description: A scoped host readiness summary. Exact workload, runner and grants are evaluated at preview and admission.
+    ExecutionIsolationLaunchPreview:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [version, slots]
+      properties:
+        version: { type: integer, enum: [1] }
+        slots:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [slotKey, class, eligible, limitingLayer, reason, action]
+            properties:
+              slotKey:
+                type: string
+                minLength: 1
+                maxLength: 256
+                pattern: '^[^\x00-\x1f\x7f]+$'
+                description: Existing scoped launch slot key such as consensus:gate:reviewer. The host binds the resolved slot independently of the private session name.
+              class: { type: string, enum: [isolated, legacy] }
+              eligible: { type: boolean }
+              limitingLayer: { $ref: "#/components/schemas/ExecutionIsolationLimitingLayer" }
+              reason: { type: string, nullable: true, enum: [launch_isolation_unavailable, launch_isolation_access_exceeds_ceiling, launch_isolation_executor_unavailable, null] }
+              action: { $ref: "#/components/schemas/ExecutionIsolationAction" }
+            oneOf:
+              - properties:
+                  eligible: { type: boolean, enum: [true] }
+                  reason: { type: string, nullable: true, enum: [null] }
+                anyOf:
+                  - properties:
+                      class: { type: string, enum: [legacy] }
+                  - properties:
+                      class: { type: string, enum: [isolated] }
+                      slotKey: { $ref: "#/components/schemas/ExecutionIsolationAdmissionSlot" }
+              - properties:
+                  eligible: { type: boolean, enum: [false] }
+                  reason: { type: string }
+      example:
+        version: 1
+        slots:
+          - slotKey: default
+            class: isolated
+            eligible: true
+            limitingLayer: project
+            reason: null
+            action: null
+    ExecutionIsolationRunProjection:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [version, slots]
+      properties:
+        version: { type: integer, enum: [1] }
+        slots:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/ExecutionIsolationRunSlot"
+      description: Current execution instances for the existing Run slots. Historical rows without capture remain unverified. Unknown metadata uses null.
+      example:
+        version: 1
+        slots:
+          - slotKey: default
+            class: isolated
+            os: darwin
+            workspace: worktree
+            status: verified
+            retirement: active
+            limitingLayer: project
+            action: null
+    ExecutionIsolationRunSlot:
+      x-implementation-status: Designed
+      type: object
+      additionalProperties: false
+      required: [slotKey, class, os, workspace, status, retirement, limitingLayer, action]
+      properties:
+        slotKey:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[^\x00-\x1f\x7f]+$'
+          description: Existing scoped launch slot key. Private addressed host session names are separate.
+        class: { type: string, enum: [isolated, legacy] }
+        os: { type: string, nullable: true, enum: [darwin, linux, win32, null] }
+        workspace: { type: string, nullable: true, enum: [none, repo_read, worktree, null] }
+        status:
+          type: string
+          enum: [requested, verified, unavailable, unverified]
+          description: |
+            Verified requires persisted matching applied proof for the current
+            incarnation from the event, create acknowledgement or original
+            command receipt. Missing, stale or divergent proof cannot advance
+            requested or unavailable to verified.
+        retirement:
+          type: string
+          enum: [not_started, active, pending, verified, held, unknown]
+          description: Verified retirement requires positive evidence for the full physical scope under the current owner. Uncertain retirement conserves the hold.
+        limitingLayer: { $ref: "#/components/schemas/ExecutionIsolationLimitingLayer" }
+        action: { $ref: "#/components/schemas/ExecutionIsolationAction" }
+      oneOf:
+        - properties:
+            class: { type: string, enum: [legacy] }
+            status: { type: string, enum: [unverified] }
+            retirement: { type: string, enum: [unknown] }
+        - properties:
+            class: { type: string, enum: [isolated] }
+            slotKey: { $ref: "#/components/schemas/ExecutionIsolationAdmissionSlot" }
+            status: { type: string, enum: [requested, unavailable] }
+            retirement: { type: string, enum: [not_started, pending, verified, held, unknown] }
+        - properties:
+            class: { type: string, enum: [isolated] }
+            slotKey: { $ref: "#/components/schemas/ExecutionIsolationAdmissionSlot" }
+            status: { type: string, enum: [verified] }
+            os: { type: string, enum: [darwin, linux] }
+            workspace: { $ref: "#/components/schemas/ExecutionIsolationWorkspace" }
+            retirement: { type: string, enum: [active, pending, verified, held] }
     TaskLaunchError:
       type: object
       additionalProperties: false

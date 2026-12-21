@@ -31,6 +31,17 @@ channels:
             properties:
               runnerId: { type: string, minLength: 1, maxLength: 128 }
       operationId: stageDProjectHostSettingsStream
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        payload: { $ref: "#/components/schemas/SettingsChanged" }
+        projection: GET /api/projects/{slug}/settings/execution-host/v2
+        description: |
+          A change in visible isolation readiness for the bound host and
+          selected runner advances viewRevision. Recheck current editSettings
+          and source scope before publishing and before the authorized reload.
+          Access loss emits only the existing SettingsAccessEnded pointer and
+          closes the subscription. Drop the previous projection on access loss.
+          Host-specific diagnostics and policy stay outside the SSE payload.
       message:
         name: ProjectExecutionHostSettingsEvent
         payload:

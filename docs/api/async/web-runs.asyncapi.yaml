@@ -66,6 +66,16 @@ channels:
         method: POST
     subscribe:
       operationId: subscribeScratchLaunchStream
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        description: |
+          A protected launch reports session_ready only after the original
+          create owner validates the applied receipt. Before acceptance, use
+          existing HTTP JSON refusals where the stream has not opened. After
+          open use the existing redacted error frame, with runner_unqualified
+          for unsupported isolation and host_unavailable for temporary
+          unavailability. Recovery after acceptance retains its existing Run
+          and request identity. Replay does not start a second workload.
       summary: Implemented (ADR-245) — staged Scratch Run launch SSE response
       description: |
         Emitted on `POST /api/scratch-runs` (`text/event-stream`, no SSE `id:`)
@@ -128,6 +138,28 @@ channels:
         method: GET
     subscribe:
       operationId: subscribeRunEvents
+      x-execution-isolation-v1:
+        x-implementation-status: Designed
+        message: { $ref: "#/components/messages/RunIsolationChanged" }
+        query:
+          type: object
+          properties:
+            isolation: { type: string, enum: ["1"] }
+        description: |
+          Commit the redacted snapshot and its canonical invalidation under
+          the original Run owner. The existing durable Run sequence advances
+          once for each committed projection change. RunStreamProvider reloads
+          the authorized snapshot on invalidation or reconnect. Recheck the
+          current Run reader and complete source and knowledge disclosure
+          after asynchronous reads and before enqueueing each isolation wake.
+          Close on revocation without emitting more protected frames. The
+          wake carries no isolation outcome or private execution identity.
+          With isolation=1 a visible inspector may follow pending retirement
+          after terminal Run status. Keep the current quiet bound, and drain
+          the settlement pointer before closing on verified retirement.
+          Reconnect from the original cursor after refreshing the authorized
+          snapshot. The ordinary terminal-close behavior still applies when
+          the client omits isolation.
       summary: Replay and follow browser-safe canonical run notifications
       description: |
         Authentication is principal-derived. Project runs require the viewer
@@ -256,6 +288,27 @@ channels:
           - $ref: "#/components/messages/OutputRepairStopped"
 components:
   messages:
+    RunIsolationChanged:
+      x-implementation-status: Designed
+      name: execution.isolation_changed
+      summary: Canonical pointer to an authorized Run isolation projection
+      payload:
+        type: object
+        additionalProperties: false
+        required: [type, eventId, runSequence, occurredAt, hostSessionId]
+        properties:
+          type: { type: string, const: execution.isolation_changed }
+          eventId: { type: string, format: uuid }
+          runSequence: { type: string, pattern: "^(0|[1-9][0-9]{0,18})$" }
+          occurredAt: { type: string, format: date-time }
+          hostSessionId: { type: "null" }
+      examples:
+        - payload:
+            type: execution.isolation_changed
+            eventId: 59d83570-19f7-4b80-9ab8-d65a22e4f244
+            runSequence: "43"
+            occurredAt: "2026-12-20T10:00:01.210Z"
+            hostSessionId: null
     LivePreviewFrame:
       name: LivePreviewFrame
       summary: Ephemeral pointer fetched from the authorized frame endpoint

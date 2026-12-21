@@ -1,4 +1,13 @@
 asyncapi: 2.6.0
+x-designed-execution-isolation: ../execution-isolation.schema.yaml#/definitions/SessionCreatedWithIsolation
+x-designed-execution-isolation-example: ../execution-isolation.schema.yaml#/x-examples/protectedCreate/event
+x-designed-execution-isolation-workload: ../execution-isolation.schema.yaml#/x-effect-rules/boundedCommand
+x-designed-execution-isolation-replay: |
+  Protected session.created keeps the host sequence and envelope and uses
+  maister.session.created.v2. Persist the event and scheduling before ACK.
+  Bind the session only when its applied proof matches the original intent
+  and the current fenced incarnation. Missing or stale evidence blocks
+  prompts and leaves recovery with the original command owner.
 x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
 x-remote-project-scope: "Terminal extends canonical workspace.command.terminal evidence. Apply before acknowledging."
 x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml
