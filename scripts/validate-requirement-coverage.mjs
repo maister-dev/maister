@@ -31,6 +31,16 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "execution-isolation": {
+    label: "Execution isolation",
+    planPath: ".ai-factory/plans/codex-multihost-agent-isolation.md",
+    documents: ["execution-isolation.md"],
+    prefixes: ["ISO"],
+    matrixPath: "docs/system-analytics/execution-isolation-traceability.md",
+    implementationPhases: /^T\d+[a-z]?$/,
+    testRoots: ["runtime", "web", "supervisor", "mcp", "scripts"],
+    validateInventory: executionIsolationInventory,
+  },
   "ai-output-repair": {
     label: "AI output repair",
     planPath: ".ai-factory/plans/ai_output_repair_plan.md",
@@ -448,8 +458,9 @@ export function evaluateCoverage({
   prefixes,
   implementationPhases,
   requireAllTitles = false,
+  validateInventory,
 }) {
-  const failures = [];
+  const failures = validateInventory ? validateInventory(ids, rows, tasks) : [];
   const idRe = testIdPattern(prefixes);
 
   if (ids.length === 0) failures.push("no requirement ids discovered");
@@ -516,6 +527,39 @@ export function evaluateCoverage({
     }
   }
 
+  return failures;
+}
+
+// Freeze both inventories so deleting an owner or requirement on both sides still fails.
+function executionIsolationInventory(ids, rows, tasks) {
+  const failures = [];
+  const sequence = (length) => Array.from({ length }, (_, i) => String(i + 1).padStart(2, "0"));
+  const expected = new Set(sequence(24).map((n) => Number(n) <= 12 ? `ISO-${n}` : `EDGE-ISO-${n}`));
+  const owners = new Set([...sequence(40).map((n) => `T${n}`), "T02a", "T03a", "T12a", "T14a"]);
+
+  for (const task of owners) {
+    if (!tasks.includes(task)) failures.push(`${task}: missing plan task`);
+  }
+  for (const task of tasks) {
+    if (!owners.has(task)) failures.push(`${task}: unexpected plan task`);
+  }
+  for (const id of expected) {
+    if (!ids.includes(id)) failures.push(`${id}: missing declaration`);
+  }
+  for (const id of ids) {
+    if (!expected.has(id)) failures.push(`${id}: unexpected declaration`);
+    const row = rows.get(id);
+    if (!row) continue;
+    if (!row.contract) failures.push(`${id}: missing contract`);
+    if (row.status !== "Planned" && row.status !== "Implemented") {
+      failures.push(`${id}: unsupported status ${row.status}`);
+    }
+    const tier = id === "ISO-11" ? "E2E" : id === "EDGE-ISO-20" ? "QL" : "IT";
+    const titles = row.primaryTest.match(/\b[A-Z][A-Z0-9]*-(?:EDGE-)?ISO-[\w-]+/g) ?? [];
+    if (titles.length !== 1 || titles[0] !== `${tier}-${id}`) {
+      failures.push(`${id}: wrong primary test, expected ${tier}-${id}`);
+    }
+  }
   return failures;
 }
 
@@ -756,6 +800,7 @@ export function checkGroupCoverage(group) {
       prefixes: group.prefixes,
       implementationPhases: group.implementationPhases,
       requireAllTitles: group.requireAllTitles,
+      validateInventory: group.validateInventory,
     }),
   );
   return { failures, ids, rows, tasks, suiteIds };

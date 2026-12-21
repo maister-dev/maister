@@ -1,7 +1,12 @@
 # Execution isolation on assigned hosts
 
-**Designed.** The [implementation plan](../../.ai-factory/plans/codex-multihost-agent-isolation.md)
-defines the release checkpoints. All 24 requirements await the witnesses in the
+**Partially implemented.** The [implementation plan](../../.ai-factory/plans/codex-multihost-agent-isolation.md)
+defines the release checkpoints. The [settings API](../api/web.openapi.yaml)
+stores versioned restrictions on the platform, a runner or a project. A write
+that would require protection returns `409 isolation_settings_unavailable`.
+The supervisor has no production qualification source. The following contract
+defines the intended launch and recovery behavior. Release qualification
+requires the witnesses in the
 [traceability matrix](execution-isolation-traceability.md).
 
 ## Purpose
@@ -49,7 +54,7 @@ provider authentication proxying and credential migration are separate work.
 
 See the [execution-host ERD](../db/execution-hosts-domain.md), the
 [consolidated ERD](../db/erd.dbml) and the
-[designed isolation storage model](../db/execution-isolation.md) for the
+[isolation storage model](../db/execution-isolation.md) for the
 relational keys, private host store and recovery queries.
 
 ## State machine
@@ -260,6 +265,8 @@ executor failure after acceptance. Recovery of the latter is a receipt read
 under the original owner, never an unguarded replacement.
 
 ## Linked artifacts
+
+- [ADR-253, assigned execution ownership](../decisions/adr-253.md)
 
 - [Traceability matrix](execution-isolation-traceability.md) and [plan tasks](../../.ai-factory/plans/codex-multihost-agent-isolation.md#tasks)
 - [Execution hosts](execution-hosts.md), [outbound delivery](execution-host-channel.md), [placement](execution-host-placement.md) and [workspaces](workspaces.md)

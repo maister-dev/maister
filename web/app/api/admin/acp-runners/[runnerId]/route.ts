@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { PlatformRunnerProvider } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
 
 import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
@@ -21,14 +22,19 @@ import {
   type RunnerUsageReference,
 } from "@/lib/acp-runners/usage";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { platformAcpRunners } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   executionHosts,
   type SupervisorDiagnostics,
 } from "@/lib/execution-host";
-
-const { platformAcpRunners } = schemaModule as unknown as Record<string, any>;
+import {
+  assertIsolationMutationOrigin,
+  isolationSettingsErrorDetails,
+  parseIsolationPatch,
+  prepareRunnerIsolationWrite,
+  recordIsolationEdit,
+} from "@/lib/execution-isolation/settings";
 
 const log = pino({
   name: "api-admin-acp-runner",
@@ -114,6 +120,7 @@ const patchBodySchema = z
     provider: providerSchema.optional(),
     permissionPolicy: z.enum(PERMISSION_POLICIES).optional(),
     enabled: z.boolean().optional(),
+    isolation: z.unknown().optional(),
   })
   .strict()
   .refine((body) => Object.keys(body).length > 0, {
@@ -150,7 +157,11 @@ function statusForCode(code: string): number {
 function errorResponse(err: unknown, runnerId: string): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
-      { code: err.code, message: err.message },
+      {
+        code: err.code,
+        message: err.message,
+        ...isolationSettingsErrorDetails(err),
+      },
       { status: statusForCode(err.code) },
     );
   }
@@ -187,12 +198,18 @@ async function loadDiagnosticsForReadiness(): Promise<{
   };
 }
 
-async function loadRunner(db: any, runnerId: string): Promise<LoadedRunner> {
+async function loadRunner(db: Db, runnerId: string): Promise<LoadedRunner> {
   const rows = await db
-    .select()
+    .select({
+      adapter: platformAcpRunners.adapter,
+      capabilityAgent: platformAcpRunners.capabilityAgent,
+      enabled: platformAcpRunners.enabled,
+      permissionPolicy: platformAcpRunners.permissionPolicy,
+      provider: platformAcpRunners.provider,
+    })
     .from(platformAcpRunners)
     .where(eq(platformAcpRunners.id, runnerId));
-  const runner = rows[0] as LoadedRunner | undefined;
+  const runner = rows[0];
 
   if (!runner) {
     throw new MaisterError("PRECONDITION", `ACP runner not found: ${runnerId}`);
@@ -226,7 +243,7 @@ function assertProviderSupported(args: {
 }
 
 async function assertCanDisable(
-  db: any,
+  db: Db,
   runnerId: string,
   enabled: boolean | undefined,
 ): Promise<void> {
@@ -312,7 +329,9 @@ export async function PATCH(
   const { runnerId } = await params;
 
   try {
-    await requireGlobalRole("admin");
+    const actor = await requireGlobalRole("admin");
+
+    assertIsolationMutationOrigin(req);
 
     const parsed = patchBodySchema.safeParse(await parseJson(req));
 
@@ -323,42 +342,48 @@ export async function PATCH(
       );
     }
 
-    const db = getDb() as any;
-
-    const currentRunner = await loadRunner(db, runnerId);
-
-    await assertCanDisable(db, runnerId, parsed.data.enabled);
-    const nextRunner: LoadedRunner = {
-      ...currentRunner,
-      ...parsed.data,
-    };
-
-    assertProviderSupported({
-      adapter: nextRunner.adapter,
-      providerKind: nextRunner.provider.kind,
-      permissionPolicy: nextRunner.permissionPolicy,
-    });
+    const { isolation, ...changes } = parsed.data;
+    const patch =
+      isolation === undefined ? undefined : parseIsolationPatch(isolation);
     const diagnostics = await loadDiagnosticsForReadiness();
-    const readiness = evaluateRunnerReadiness({
-      runner: {
-        adapter: nextRunner.adapter,
-        capabilityAgent: nextRunner.capabilityAgent,
-        enabled: nextRunner.enabled,
-        permissionPolicy: nextRunner.permissionPolicy,
-        provider: nextRunner.provider,
-      },
-      diagnostics: diagnostics.diagnostics,
-    });
 
-    await db
-      .update(platformAcpRunners)
-      .set({
-        ...parsed.data,
-        readinessStatus: readiness.status,
-        readinessReasons: readiness.reasons,
-        updatedAt: new Date(),
-      })
-      .where(eq(platformAcpRunners.id, runnerId));
+    await getDb().transaction(async (tx) => {
+      const columns = patch
+        ? await prepareRunnerIsolationWrite(tx, actor.id, runnerId, patch)
+        : undefined;
+      const currentRunner = await loadRunner(tx, runnerId);
+
+      await assertCanDisable(tx, runnerId, changes.enabled);
+      const nextRunner = { ...currentRunner, ...changes };
+
+      assertProviderSupported({
+        adapter: nextRunner.adapter,
+        providerKind: nextRunner.provider.kind,
+        permissionPolicy: nextRunner.permissionPolicy,
+      });
+      const readiness = evaluateRunnerReadiness({
+        runner: nextRunner,
+        diagnostics: diagnostics.diagnostics,
+      });
+
+      await tx
+        .update(platformAcpRunners)
+        .set({
+          ...changes,
+          ...columns,
+          readinessStatus: readiness.status,
+          readinessReasons: readiness.reasons,
+          updatedAt: new Date(),
+        })
+        .where(eq(platformAcpRunners.id, runnerId));
+      if (columns) {
+        await recordIsolationEdit(
+          tx,
+          { scope: "runner", ownerId: runnerId, actorUserId: actor.id },
+          columns,
+        );
+      }
+    });
 
     return NextResponse.json({ ok: true });
   } catch (err) {

@@ -145,6 +145,8 @@ stateDiagram-v2
 
 ## Process flows
 
+**Designed under [ADR-253](../decisions/adr-253.md).** A protected workspace stays with its [physical owner](execution-isolation.md#lost-reply-checkpoint-and-re-entry) through checkpoint, cancellation and reconciliation. Verify the exact checkout generation, all descendant scopes and the existing disposal conditions before reusing a path. A successful Git operation proves only its own effect.
+
 ### Create a worktree (Implemented)
 
 ```mermaid

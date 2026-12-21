@@ -6,7 +6,8 @@ description: |
   assignment fences, lease generations, event cursors and receipt owners
   carry these variants after qualification. T09 records the local Darwin
   findings. Installed-host qualification remains mandatory before enablement.
-  Existing wire schemas are unchanged in this checkout.
+  The optional capability reader and operation inventory are available.
+  Production protected dispatch remains disabled.
 x-implementation-status: Designed
 x-negotiation:
   token: execution.isolation.v1
@@ -14,7 +15,7 @@ x-negotiation:
   optionalMethods: [capabilities, createSession, startPrompt, deliverInput, steer, checkpointSession, cancelPrompt, deleteSession, sendWorkspaceWorkload, cancelWorkspaceWorkload, runProjectSetup, getCommandReceipt, getWorkspaceCommandReceipt, getProjectOperationReceipt, streamRuntimeEvents]
   capabilityProfileHeader: { name: x-maister-capability-profile, value: "2" }
   optInHeader: { name: x-maister-execution-isolation, value: "1" }
-  vary: [x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-execution-host-key, x-maister-execution-isolation]
+  vary: [x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation]
   description: |
     A directly addressed manager opts in explicitly. A connector forwards
     the opt-in only when the active, authenticated lease negotiated both
@@ -360,14 +361,14 @@ definitions:
             network: { const: none }
         then:
           properties:
-            destinationIds: { maxItems: 0 }
-            serviceIds: { maxItems: 0 }
+            destinationIds: { type: array, maxItems: 0 }
+            serviceIds: { type: array, maxItems: 0 }
       - if:
           properties:
             network: { const: public }
         then:
           properties:
-            destinationIds: { maxItems: 0 }
+            destinationIds: { type: array, maxItems: 0 }
   HardLimit: { enum: [memoryBytes, processes, cpuMillicores] }
   Target:
     type: object
@@ -442,6 +443,7 @@ definitions:
         then:
           properties:
             scope:
+              type: object
               properties:
                 kind: { const: project }
   IsolationIntent:
@@ -460,18 +462,22 @@ definitions:
       owner: { $ref: '#/definitions/Owner' }
       target: { $ref: '#/definitions/Target' }
       expiresAt: { $ref: '#/definitions/Timestamp' }
-    if:
-      properties:
-        owner:
+    allOf: &assignedWorkspace
+      - if:
           properties:
-            kind: { enum: [acp_session, workspace_command] }
-    then:
-      properties:
-        target:
+            owner:
+              type: object
+              properties:
+                kind: { enum: [acp_session, workspace_command] }
+        then:
           properties:
-            workspace: { type: object }
+            target:
+              type: object
+              properties:
+                workspace: { type: object }
   IsolationApplied:
     type: object
+    allOf: *assignedWorkspace
     additionalProperties: false
     required: [version, policyDigest, authorityDigest, owner, target, executionId, driver, class, appliedAt]
     properties:
@@ -488,12 +494,14 @@ definitions:
     if:
       properties:
         owner:
+          type: object
           properties:
             kind: { const: acp_session }
     then:
+      properties: { hostSessionId: true }
       required: [hostSessionId]
     else:
-      not: { required: [hostSessionId] }
+      properties: { hostSessionId: false }
   IsolationBinding:
     type: object
     additionalProperties: false
@@ -514,8 +522,10 @@ definitions:
       isolationApplied:
         allOf:
           - $ref: '#/definitions/IsolationApplied'
-          - properties:
+          - type: object
+            properties:
               owner:
+                type: object
                 properties:
                   kind: { const: acp_session }
   IsolationCapability:
@@ -562,6 +572,7 @@ definitions:
         driver: { const: linux_bwrap }
   IsolationRetirement:
     type: object
+    allOf: *assignedWorkspace
     additionalProperties: false
     required: [version, owner, target, reason, policyDigest, evidenceDigest, observedAt]
     properties:
@@ -579,8 +590,9 @@ definitions:
       properties:
         reason: { const: no_start }
     then:
-      not: { required: [executionId] }
+      properties: { executionId: false }
     else:
+      properties: { executionId: true }
       required: [executionId]
   SessionCreatedWithIsolation:
     type: object
@@ -614,8 +626,10 @@ definitions:
           isolationApplied:
             allOf:
               - $ref: '#/definitions/IsolationApplied'
-              - properties:
+              - type: object
+                properties:
                   owner:
+                    type: object
                     properties:
                       kind: { const: acp_session }
   IsolationRefusal:
@@ -638,6 +652,7 @@ definitions:
         then:
           properties:
             details:
+              type: object
               properties:
                 reason: { enum: [isolation_unavailable, access_exceeds_ceiling, isolation_intent_required, isolation_proof_unavailable] }
       - if:
@@ -646,6 +661,7 @@ definitions:
         then:
           properties:
             details:
+              type: object
               properties:
                 reason: { const: assignment_fenced }
       - if:
@@ -654,6 +670,7 @@ definitions:
         then:
           properties:
             details:
+              type: object
               properties:
                 reason: { const: isolation_payload_changed }
       - if:
@@ -662,6 +679,7 @@ definitions:
         then:
           properties:
             details:
+              type: object
               properties:
                 reason: { enum: [execution_host_unavailable, session_create_exit_unconfirmed] }
 x-examples:

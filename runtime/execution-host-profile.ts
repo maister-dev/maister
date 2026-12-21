@@ -3,6 +3,12 @@ import catalog from "./execution-host-operations.json" with { type: "json" };
 
 export const MAX_HOST_OPERATIONS = 128;
 export const { workloadVariants, connectorCapabilities, operations: operationCatalog } = catalog;
+export const EXECUTION_ISOLATION = catalog.additionalWorkloadVariants.isolationCapabilities.token;
+
+export function negotiatedExecutionIsolation(effective: readonly string[]): boolean {
+  return effective.includes("capabilities") && effective.includes(CAPABILITY_PROFILE_V2) &&
+    effective.includes(EXECUTION_ISOLATION);
+}
 export const WORKSPACE_GIT_RECOVERY =
   catalog.additionalWorkloadVariants.gitRecovery.token;
 export const WORKSPACE_ANSWER_FILES =

@@ -1,4 +1,11 @@
 import type { FlowRunnerConfig, RunnerSlot } from "@/lib/config.schema";
+import type { StoredIsolationDecision } from "@/lib/db/isolation-storage-types";
+import type { RunnerIsolationContext } from "./isolation-policy";
+
+import {
+  projectRunnerIsolation,
+  requireIsolationAuthority,
+} from "./isolation-policy";
 
 import { runnerSlotProfileRef } from "@/lib/config.schema";
 import { MaisterError } from "@/lib/errors";
@@ -57,6 +64,7 @@ export type PlatformRunnerProvider =
   | { kind: "agent_native" };
 
 export type RunnerResolutionInput = {
+  readonly isolation?: RunnerIsolationContext;
   readonly launchOverrideRunnerId?: string | null;
   readonly step: { readonly runnerId?: string | null };
   readonly projectFlow: { readonly defaultRunnerId?: string | null };
@@ -83,6 +91,7 @@ export type RunnerResolution = {
   readonly runnerResolutionTier: RunnerResolutionTier;
   readonly capabilityAgent: string;
   readonly runnerSnapshot: RunnerSnapshot;
+  readonly isolationDecision?: StoredIsolationDecision;
   readonly resolutionWarning?: RunnerResolutionWarning;
 };
 
@@ -165,6 +174,7 @@ function assertLaunchableRunner(
 }
 
 export type AgentRunnerResolutionInput = {
+  readonly isolation?: RunnerIsolationContext;
   readonly launchOverrideRunnerId?: string | null;
   readonly link: { readonly runnerOverrideId?: string | null };
   readonly agent: {
@@ -184,6 +194,7 @@ export type AgentRunnerResolutionInput = {
 export function resolveAgentRunner(
   input: AgentRunnerResolutionInput,
 ): RunnerResolution {
+  requireIsolationAuthority("project", input.isolation);
   const candidates: readonly Candidate[] = [
     { tier: "launchOverride", runnerId: input.launchOverrideRunnerId },
     { tier: "agentLinkOverride", runnerId: input.link.runnerOverrideId },
@@ -192,27 +203,41 @@ export function resolveAgentRunner(
     { tier: "platformDefault", runnerId: input.platform.defaultRunnerId },
   ];
 
-  return resolveStandaloneRunner(input.agent, input.runners, candidates);
+  return resolveStandaloneRunner(
+    input.agent,
+    input.runners,
+    candidates,
+    input.isolation,
+  );
 }
 
 /** Company bindings participate in the shared resolver without a project tier. */
 export function resolveCompanyAgentRunner(input: {
+  readonly isolation?: RunnerIsolationContext;
   readonly bindingRunnerId: string | null;
   readonly agent: AgentRunnerResolutionInput["agent"];
   readonly platform: { readonly defaultRunnerId: string | null };
   readonly runners: readonly RunnerCatalogEntry[];
 }): RunnerResolution {
-  return resolveStandaloneRunner(input.agent, input.runners, [
-    { tier: "binding", runnerId: input.bindingRunnerId },
-    { tier: "agentDefault", runnerId: input.agent.runnerId },
-    { tier: "platformDefault", runnerId: input.platform.defaultRunnerId },
-  ]);
+  requireIsolationAuthority("company", input.isolation);
+
+  return resolveStandaloneRunner(
+    input.agent,
+    input.runners,
+    [
+      { tier: "binding", runnerId: input.bindingRunnerId },
+      { tier: "agentDefault", runnerId: input.agent.runnerId },
+      { tier: "platformDefault", runnerId: input.platform.defaultRunnerId },
+    ],
+    input.isolation,
+  );
 }
 
 function resolveStandaloneRunner(
   agent: AgentRunnerResolutionInput["agent"],
   runners: readonly RunnerCatalogEntry[],
   candidates: readonly Candidate[],
+  isolation: RunnerIsolationContext | undefined,
 ): RunnerResolution {
   const runnerById = new Map(runners.map((runner) => [runner.id, runner]));
 
@@ -252,6 +277,7 @@ function resolveStandaloneRunner(
       runnerResolutionTier: candidate.tier,
       capabilityAgent: runner.capabilityAgent,
       runnerSnapshot: snapshotRunner(runner),
+      ...projectRunnerIsolation(runner, "default", isolation, agent.workspace),
     };
   }
 
@@ -262,6 +288,7 @@ function resolveStandaloneRunner(
 }
 
 export type SyncRunnerResolutionInput = {
+  readonly isolation?: RunnerIsolationContext;
   readonly launchOverrideRunnerId?: string | null;
   readonly project: {
     readonly syncRunnerId?: string | null;
@@ -300,6 +327,7 @@ export function resolveSyncRunner(
       runnerResolutionTier: candidate.tier,
       capabilityAgent: runner.capabilityAgent,
       runnerSnapshot: snapshotRunner(runner),
+      ...projectRunnerIsolation(runner, "default", input.isolation),
     };
   }
 
@@ -340,6 +368,7 @@ export function resolveRunner(input: RunnerResolutionInput): RunnerResolution {
       runnerResolutionTier: candidate.tier,
       capabilityAgent: runner.capabilityAgent,
       runnerSnapshot: snapshotRunner(runner),
+      ...projectRunnerIsolation(runner, "default", input.isolation),
     };
   }
 
@@ -575,6 +604,7 @@ function intentLabel(config: FlowRunnerConfig): string {
 }
 
 export type RunnerSlotResolutionInput = {
+  readonly isolation?: RunnerIsolationContext;
   readonly slotKey: string;
   readonly slot: RunnerSlot | undefined;
   // Ephemeral per-run override (Launch dialog) — wins over everything.
@@ -601,6 +631,9 @@ export function resolveRunnerSlot(
   const runnerById = new Map(
     input.runners.map((runner) => [runner.id, runner]),
   );
+  const isolationSlot = input.slotKey.startsWith("session:")
+    ? input.slotKey.slice("session:".length)
+    : input.slotKey;
 
   const resolved = (
     tier: RunnerResolutionTier,
@@ -612,6 +645,7 @@ export function resolveRunnerSlot(
     runnerResolutionTier: tier,
     capabilityAgent: runner.capabilityAgent,
     runnerSnapshot: snapshotRunner(runner),
+    ...projectRunnerIsolation(runner, isolationSlot, input.isolation),
     resolutionSource,
     ...(resolutionWarning ? { resolutionWarning } : {}),
   });
@@ -754,6 +788,7 @@ export function resolveConsensusRunner(
 }
 
 export type RunSessionResolutionInput = {
+  readonly isolationBySession?: ReadonlyMap<string, RunnerIsolationContext>;
   readonly sessions: readonly RunSessionSlot[];
   readonly runnerProfiles: Record<string, FlowRunnerConfig> | undefined;
   readonly bindings: readonly RunnerSlotBinding[];
@@ -794,8 +829,20 @@ export function resolveRunSessions(
 
   for (const session of input.sessions) {
     const slotKey = `session:${session.name}`;
+    const isolation = input.isolationBySession?.get(session.name);
+
+    if (input.isolationBySession && !isolation) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Execution isolation settings are missing for the session",
+        {
+          details: { reason: "launch_isolation_unavailable" },
+        },
+      );
+    }
     const slotResolution = resolveRunnerSlot({
       slotKey,
+      isolation,
       slot: session.runner,
       overrideRunnerId: input.ephemeralOverrides?.[session.name],
       binding: bindingBySlotKey.get(slotKey),
@@ -838,6 +885,7 @@ export function resolveRunSessions(
         runnerResolutionTier: candidate.tier,
         capabilityAgent: runner.capabilityAgent,
         runnerSnapshot: snapshotRunner(runner),
+        ...projectRunnerIsolation(runner, session.name, isolation),
         resolutionSource: candidate.tier,
       };
       break;

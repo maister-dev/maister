@@ -14,7 +14,11 @@ import { workloadVariants } from "../../../runtime/execution-host-profile";
 import { MULTI_WINDOW_OBJECT_UPLOAD_CAPABILITY } from "../../../runtime/object-transfer-windows";
 import { executionAssignments, executionHosts } from "@/lib/db/schema";
 
-import { evidenceMatchesActiveLease } from "./capability-evidence";
+import {
+  DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS,
+  evidenceMatchesActiveLease,
+  isDirectEvidenceFresh,
+} from "./capability-evidence";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 
 export type CapabilityDecisionReason =
@@ -78,12 +82,7 @@ const OUTBOUND_RUNTIME_OBJECT_OPERATIONS = [
   "openRuntimeObjectContent",
 ] as const;
 
-/**
- * Direct-host capability evidence freshness bound, aligned with the 60 s
- * `system_sweep` direct-registration refresh and 30 s `HOST_MEMO_TTL_MS`.
- */
-export const DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS = 2 * 60_000;
-const DIRECT_CAPABILITY_EVIDENCE_FUTURE_SKEW_MS = 60_000;
+export { DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS, isDirectEvidenceFresh } from "./capability-evidence";
 
 export type CapabilityEvaluationOptions = Readonly<{
   nowMs?: number;
@@ -118,29 +117,6 @@ function readDataPlaneRuntimeObjects(
   }
 
   return (dataPlane as { runtimeObjects?: unknown }).runtimeObjects === true;
-}
-
-export function isDirectEvidenceFresh(
-  evidence: NonNullable<ReturnType<typeof parseCapabilityEvidenceEnvelope>>,
-  host: CapabilityHostSnapshot,
-  nowMs: number = Date.now(),
-  maxDirectAgeMs: number = DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS,
-): boolean {
-  if (
-    evidence.sourceMode !== "direct" ||
-    host.lastBootId === null ||
-    evidence.bootId !== host.lastBootId
-  ) {
-    return false;
-  }
-  const observedMs = Date.parse(evidence.observedAt);
-  if (!Number.isFinite(observedMs)) return false;
-  const ageMs = nowMs - observedMs;
-
-  return (
-    ageMs <= maxDirectAgeMs &&
-    ageMs >= -DIRECT_CAPABILITY_EVIDENCE_FUTURE_SKEW_MS
-  );
 }
 
 /**

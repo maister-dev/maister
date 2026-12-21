@@ -1,7 +1,6 @@
 import "server-only";
 
-import type { InferSelectModel } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import type { Db } from "@/lib/execution-host/db";
 
 import {
   flowRevisions,
@@ -12,14 +11,6 @@ import {
   runs,
   runSessions,
 } from "@/lib/db/schema";
-
-type Db = {
-  select: () => {
-    from: <TTable extends PgTable>(
-      table: TTable,
-    ) => Promise<InferSelectModel<TTable>[]> | InferSelectModel<TTable>[];
-  };
-};
 
 const ACTIVE_RUN_STATUSES = new Set([
   "Pending",
@@ -243,7 +234,7 @@ function snapshotRunnerId(snapshot: unknown): string | null {
 }
 
 export async function loadRunnerUsageReferences(
-  db: Db,
+  db: Pick<Db, "select">,
   runnerId: string,
 ): Promise<RunnerUsageReference[]> {
   const [

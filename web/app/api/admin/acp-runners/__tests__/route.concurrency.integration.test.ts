@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schemaModule from "@/lib/db/schema";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -21,11 +22,11 @@ import {
 const schema = schemaModule as unknown as Record<string, any>;
 const { platformAcpRunners } = schema;
 
-// requireGlobalRole is mocked to the seeded bootstrap admin (avoids the
+// requireGlobalRole is mocked to the current fixture admin (avoids the
 // @/auth -> next-auth module graph); the DB itself is the real container.
 vi.mock("@/lib/authz", () => ({
   requireGlobalRole: vi.fn(async () => ({
-    id: "usr_bootstrap_admin",
+    id: "runner-admin",
     role: "admin",
     mustChangePassword: false,
   })),
@@ -44,28 +45,46 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase;
+const origin = "http://localhost:3999";
+let routes: typeof import("../route");
+let runner: typeof import("../[runnerId]/route");
 
 beforeAll(async () => {
+  vi.stubEnv("AUTH_URL", origin);
   testDatabase = await startMainPostgresTestDb({
     databaseName: "acp_runner_race_test",
   });
   db = testDatabase.db;
+  await declareCurrentTestDatabaseWriter(testDatabase);
+  await testDatabase.pool.query(
+    "INSERT INTO users (id,email,role,account_status) VALUES ('runner-admin','runner-admin@example.test','admin','active')",
+  );
+  routes = await import("../route");
+  runner = await import("../[runnerId]/route");
 }, 120_000);
 
 afterAll(async () => {
+  vi.unstubAllEnvs();
   await testDatabase?.stop();
 });
 
-function postRequest(body: unknown): NextRequest {
-  return new Request("http://x/api/admin/acp-runners", {
-    method: "POST",
-    body: JSON.stringify(body),
-  }) as unknown as NextRequest;
+function mutation(
+  body: unknown,
+  runnerId?: string,
+  source = origin,
+): NextRequest {
+  return new Request(
+    `${origin}/api/admin/acp-runners${runnerId ? "/" + runnerId : ""}`,
+    {
+      method: runnerId ? "PATCH" : "POST",
+      headers: { origin: source, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  ) as unknown as NextRequest;
 }
 
 describe("POST /api/admin/acp-runners — concurrency (real postgres)", () => {
   it("two concurrent creates of the same id resolve to exactly one 201 + one 409, never 500", async () => {
-    const { POST } = await import("../route");
     const body = {
       id: `race-${randomUUID().slice(0, 8)}`,
       adapter: "claude",
@@ -74,8 +93,8 @@ describe("POST /api/admin/acp-runners — concurrency (real postgres)", () => {
     };
 
     const [r1, r2] = await Promise.all([
-      POST(postRequest(body)),
-      POST(postRequest(body)),
+      routes.POST(mutation(body)),
+      routes.POST(mutation(body)),
     ]);
 
     const statuses = [r1.status, r2.status].sort();
@@ -94,5 +113,153 @@ describe("POST /api/admin/acp-runners — concurrency (real postgres)", () => {
       .where(eq(platformAcpRunners.id, body.id));
 
     expect(rows).toHaveLength(1);
+  });
+
+  it("runner isolation revisions serialize concurrent edits and protect unrelated runner fields", async () => {
+    const id = `isolation-${randomUUID()}`;
+    const params = { params: Promise.resolve({ runnerId: id }) };
+    const patch = (body: unknown) => runner.PATCH(mutation(body, id), params);
+    const read = async () => {
+      const response = await routes.GET();
+
+      expect(response.status).toBe(200);
+      const { runners } = (await response.json()) as {
+        runners: { id: string }[];
+      };
+      const row = runners.find((value) => value.id === id);
+
+      expect(row).not.toHaveProperty("isolationPolicy");
+      expect(row).not.toHaveProperty("isolationRevision");
+
+      return row;
+    };
+    const value = { network: "none", toolIds: [] };
+    const body = {
+      id,
+      adapter: "claude",
+      model: "initial",
+      provider: { kind: "anthropic" },
+    };
+    const proposal = { ...body, isolation: { expectedRevision: 0, value } };
+    const created = await routes.POST(mutation(proposal));
+
+    expect(created.status).toBe(201);
+    expect((await routes.POST(mutation(proposal))).status).toBe(409);
+    expect(await read()).toMatchObject({
+      isolation: { version: 1, revision: 1, value },
+    });
+    expect((await patch({ model: "legacy" })).status).toBe(200);
+    expect(await read()).toMatchObject({
+      model: "legacy",
+      isolation: { revision: 1, value },
+    });
+    const results = await Promise.all(
+      ["first", "second"].map((model) =>
+        patch({ model, isolation: { expectedRevision: 1, value: null } }),
+      ),
+    );
+
+    expect(results.map((res) => res.status).sort()).toEqual([200, 409]);
+    expect(
+      await results.find((res) => res.status === 409)!.json(),
+    ).toMatchObject({
+      details: { reason: "isolation_settings_revision_changed" },
+    });
+    const winner = {
+      model: results[0].ok ? "first" : "second",
+      isolation: { revision: 2, value: null },
+    };
+
+    expect(await read()).toMatchObject(winner);
+    const denied = await patch({
+      model: "refused",
+      isolation: { expectedRevision: 2, value: { required: true } },
+    });
+
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toMatchObject({
+      details: { reason: "isolation_settings_unavailable" },
+    });
+    expect(await read()).toMatchObject(winner);
+    const invalid = await patch({
+      isolation: { expectedRevision: 2, value: { rawPath: "/tmp" } },
+    });
+
+    expect(invalid.status).toBe(422);
+    expect(await invalid.json()).toMatchObject({
+      details: { reason: "isolation_settings_invalid" },
+    });
+    expect(
+      (await patch({ isolation: { expectedRevision: 2, value } })).status,
+    ).toBe(200);
+    expect(await read()).toMatchObject({ isolation: { revision: 3, value } });
+    const { rows } = await testDatabase.pool.query(
+      `SELECT revision, actor_user_id, cleared FROM execution_isolation_setting_edits
+       WHERE scope = 'runner' AND owner_id = $1 ORDER BY id`,
+      [id],
+    );
+
+    expect(rows).toEqual([
+      { revision: "1", actor_user_id: "runner-admin", cleared: false },
+      { revision: "2", actor_user_id: "runner-admin", cleared: true },
+      { revision: "3", actor_user_id: "runner-admin", cleared: false },
+    ]);
+  });
+
+  it("checks origin before parsing and rechecks admin authority before a runner write", async () => {
+    const id = `revoked-${randomUUID()}`;
+    const params = { params: Promise.resolve({ runnerId: id }) };
+    const foreign = mutation({ bad: true }, id, "https://foreign.example");
+
+    expect((await runner.PATCH(foreign, params)).status).toBe(403);
+    expect(foreign.bodyUsed).toBe(false);
+    const body = {
+      id,
+      adapter: "claude",
+      model: "initial",
+      provider: { kind: "anthropic" },
+      isolation: { expectedRevision: 0, value: { network: "none" } },
+    };
+
+    await testDatabase.pool.query(
+      "UPDATE users SET role='viewer' WHERE id='runner-admin'",
+    );
+    try {
+      expect((await routes.POST(mutation(body))).status).toBe(403);
+    } finally {
+      await testDatabase.pool.query(
+        "UPDATE users SET role='admin' WHERE id='runner-admin'",
+      );
+    }
+    expect(
+      await db
+        .select()
+        .from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, id)),
+    ).toHaveLength(0);
+  });
+
+  it("rolls back runner creation when the audit identity exceeds its bound", async () => {
+    const id = "r".repeat(257);
+    const response = await routes.POST(
+      mutation({
+        id,
+        adapter: "claude",
+        model: "initial",
+        provider: { kind: "anthropic" },
+        isolation: { expectedRevision: 0, value: { network: "none" } },
+      }),
+    );
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({
+      details: { reason: "isolation_settings_invalid" },
+    });
+    expect(
+      await db
+        .select()
+        .from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, id)),
+    ).toHaveLength(0);
   });
 });

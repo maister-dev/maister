@@ -77,7 +77,7 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
 function request(body: unknown): NextRequest {
   return new Request("http://x/api/projects/demo/settings", {
     method: "PATCH",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://x").origin },
     body: JSON.stringify(body),
   }) as NextRequest;
 }

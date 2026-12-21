@@ -7,45 +7,11 @@ x-designed-stage-c-workspace-profile: stage-c-workspace.schema.yaml
 x-execution-isolation-v1:
   x-implementation-status: Designed
   profile: execution-isolation.schema.yaml
-  paths:
-    /api/admin/execution-isolation:
-      get:
-        summary: Read the platform execution isolation ceiling
-        security: [{ sessionCookie: [] }]
-        x-required-global-role: admin
-        responses:
-          "200":
-            description: Current platform settings and revision. Cache-Control is private, no-store.
-            content:
-              application/json:
-                schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
-          "401": { $ref: "#/components/responses/Unauthenticated" }
-          "403": { $ref: "#/components/responses/Forbidden" }
-      patch:
-        summary: Update the platform execution isolation ceiling
-        description: Authenticate, authorize and require same origin before parsing.
-        security: [{ sessionCookie: [] }]
-        x-required-global-role: admin
-        x-max-request-bytes: 32768
-        requestBody:
-          required: true
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }
-              example: { expectedRevision: 0, value: { required: true, network: none } }
-        responses:
-          "200":
-            description: Committed settings and revision. Cache-Control is private, no-store.
-            content:
-              application/json:
-                schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
-          "401": { $ref: "#/components/responses/Unauthenticated" }
-          "403": { $ref: "#/components/responses/Forbidden" }
-          "409": { $ref: "#/x-execution-isolation-v1/settings/responses/409" }
-          "422": { $ref: "#/x-execution-isolation-v1/settings/responses/422" }
   settings:
-    x-implementation-status: Designed
+    x-implementation-status: Implemented
     description: |
+      The settings routes store restrictions while protected execution is disabled.
+      A request to require protection returns 409 isolation_settings_unavailable.
       Session authentication and mutation origin checks precede body parsing.
       Runner settings require the platform admin role. Project policy requires
       editSettings. Readers receive only the local value and revision for the
@@ -394,6 +360,45 @@ tags:
       `/api/v1/ext/spaces/{spaceId}/release-steps/{stepId}/observations` in
       `external/operations.openapi.yaml`.
 paths:
+  /api/admin/execution-isolation:
+    get:
+      operationId: getAdminExecutionIsolation
+      tags: [admin]
+      summary: Read the platform execution isolation ceiling
+      security: [{ sessionCookie: [] }]
+      x-required-global-role: admin
+      responses:
+        "200":
+          description: Current platform settings and revision. Cache-Control is private, no-store.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      operationId: patchAdminExecutionIsolation
+      tags: [admin]
+      summary: Update the platform execution isolation ceiling
+      description: Authenticate, authorize and require same origin before parsing.
+      security: [{ sessionCookie: [] }]
+      x-required-global-role: admin
+      x-max-request-bytes: 32768
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }
+            example: { expectedRevision: 0, value: { network: none } }
+      responses:
+        "200":
+          description: Committed settings and revision. Cache-Control is private, no-store.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/x-execution-isolation-v1/settings/responses/409" }
+        "422": { $ref: "#/x-execution-isolation-v1/settings/responses/422" }
   /api/studio/local-packages/{id}/catalog/search:
     get:
       operationId: searchDraftCatalog
@@ -2495,7 +2500,7 @@ paths:
       description: Admin-only. Returns platform runner catalog entries, readiness state, and usage references without exposing secret values.
       operationId: getAdminAcpRunners
       x-execution-isolation-v1:
-        x-implementation-status: Designed
+        x-implementation-status: Implemented
         settings: { $ref: "#/x-execution-isolation-v1/settings" }
         runnerItemProperties:
           isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
@@ -2510,7 +2515,10 @@ paths:
                 properties:
                   runners:
                     type: array
-                    items: { type: object }
+                    items:
+                      type: object
+                      properties:
+                        isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
                   defaultRunnerId: { type: string, nullable: true }
                   presets:
                     type: array
@@ -2570,7 +2578,7 @@ paths:
         for `claude` and `agy` (explicit opt-in; default is `default`).
       operationId: postAdminAcpRunner
       x-execution-isolation-v1:
-        x-implementation-status: Designed
+        x-implementation-status: Implemented
         settings: { $ref: "#/x-execution-isolation-v1/settings" }
         requestProperties:
           isolation:
@@ -2587,6 +2595,12 @@ paths:
               required: [id, adapter, model, provider]
               additionalProperties: false
               properties:
+                isolation:
+                  allOf:
+                    - { $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }
+                    - type: object
+                      properties:
+                        expectedRevision: { type: integer, enum: [0] }
                 id: { type: string }
                 adapter:
                   {
@@ -2646,7 +2660,7 @@ paths:
         capability-agent identity are immutable after create.
       operationId: patchAdminAcpRunner
       x-execution-isolation-v1:
-        x-implementation-status: Designed
+        x-implementation-status: Implemented
         settings: { $ref: "#/x-execution-isolation-v1/settings" }
         requestProperties:
           isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }
@@ -2665,6 +2679,7 @@ paths:
               additionalProperties: false
               minProperties: 1
               properties:
+                isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }
                 model: { type: string }
                 env:
                   type: object
@@ -3944,7 +3959,7 @@ paths:
         partial application.
       operationId: patchProjectSettings
       x-execution-isolation-v1:
-        x-implementation-status: Designed
+        x-implementation-status: Implemented
         settings: { $ref: "#/x-execution-isolation-v1/settings" }
         requestProperties:
           isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }
@@ -41373,7 +41388,7 @@ components:
         declared: { type: string, enum: [strict] }
         capability: { type: string, enum: [instructed, unsupported] }
     ExecutionIsolationSettingsPatch:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
       required: [expectedRevision, value]
@@ -41384,7 +41399,7 @@ components:
             - { $ref: "#/components/schemas/ExecutionIsolationPolicyRestriction" }
             - { type: object, nullable: true, enum: [null] }
     ExecutionIsolationSettingsState:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
       required: [version, revision, value]
@@ -41396,7 +41411,7 @@ components:
             - { $ref: "#/components/schemas/ExecutionIsolationPolicyRestriction" }
             - { type: object, nullable: true, enum: [null] }
     ExecutionIsolationPolicyRestriction:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       x-max-canonical-json-bytes: 16384
       type: object
       additionalProperties: false
@@ -41462,7 +41477,7 @@ components:
       pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
       description: Frozen admission slot key, such as consensus:gate:reviewer.
     ExecutionIsolationSettingsError:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
       required: [code, message, details]
@@ -46232,6 +46247,7 @@ components:
       additionalProperties: false
       minProperties: 1
       properties:
+        isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsPatch" }
         knowledgeLanguage:
           type: string
           enum:
@@ -46428,6 +46444,7 @@ components:
       additionalProperties: false
       required: [ok, projectId]
       properties:
+        isolation: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
         syncStrategyDefault: { type: string, enum: [rebase, merge] }
         syncRunnerId: { type: string, nullable: true }
         autonomousCompletion:

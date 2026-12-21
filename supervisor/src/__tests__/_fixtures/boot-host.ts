@@ -3,6 +3,8 @@ import type { RuntimeLimits } from "../../runtime-limits";
 // execution-host state store (temp dir) with a fake ACP adapter fixture.
 import type { FastifyInstance } from "fastify";
 import type { HostState } from "../../host-state";
+import type { VerifiedIsolationSource } from "../../workload-profile";
+import type { IsolationCapability } from "../../../../runtime/execution-isolation";
 import { registerProjectRunnerCheck } from "../../runner-smoke-engine";
 import { registerWorkloadProjectBindings } from "../../workload-project-bindings";
 import { registerWorkloadCompanyBindings } from "../../workload-company-bindings";
@@ -33,6 +35,17 @@ export const FIXTURES_DIR = resolve(
 );
 
 export const silentLogger = pino({ level: "silent" });
+
+/** Wire fixture only. No native driver is started or qualified by bootHost. */
+export function fixtureIsolationCapability(
+  { hostKey, storeId, bootId }: Pick<HostState, "hostKey" | "storeId" | "bootId">,
+): IsolationCapability {
+  return {
+    hostKey, storeId, bootId, version: 1, build: "fixture-build", os: "darwin", osVersion: "26.2", arch: "arm64",
+    driver: "darwin_seatbelt", driverVersion: "fixture-driver",
+    profiles: [{ workloadClass: "acp_session", workspace: "worktree", network: "none", hardLimits: [] }],
+  };
+}
 
 // `pendingPermissions` is a module singleton with ONE cap handler, and a test
 // file may hold several hosts at once. The handler is installed once, over
@@ -96,6 +109,7 @@ export type BootHostOptions = {
   logger?: Logger;
   hostState?: HostState;
   enrolledWorkload?: true;
+  verifiedIsolation?: VerifiedIsolationSource;
   runtimeEventSubscribers?: RuntimeEventSubscribers;
   // Full override (a custom spawn function without a binary override); wins
   // over `fixture` / `fixtureArgs`.
@@ -162,6 +176,7 @@ export async function bootHost(
         )
       : undefined,
     companyWorkspaceEnabled: Boolean(runnerChecks),
+    verifiedIsolation: opts.verifiedIsolation,
     workspaceRoots,
     runtimeEventSubscribers: opts.runtimeEventSubscribers,
     dispatchStandRestart: opts.dispatchStandRestart,

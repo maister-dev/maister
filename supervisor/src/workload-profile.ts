@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 import { PROTECTED_WORKSPACE_INPUTS } from "../../runtime/execution-host-control";
-import { intersectOperations, MAX_HOST_OPERATIONS, WORKSPACE_ANSWER_FILES } from "../../runtime/execution-host-profile";
+import { EXECUTION_ISOLATION, intersectOperations, MAX_HOST_OPERATIONS, WORKSPACE_ANSWER_FILES } from "../../runtime/execution-host-profile";
+import { IsolationCapabilitySchema, type IsolationCapability } from "../../runtime/execution-isolation";
 import { supportsProtectedWorkspaceInputs, workspaceShell } from "./workspace-platform";
 import { isRuntimeEventWatermark } from "../../runtime/execution-host-reads";
 import type { SupervisorRelease } from "./release-manifest";
@@ -39,14 +40,33 @@ export const workloadProfileShape = z.strictObject({
 export type WorkloadProfile = z.infer<typeof workloadProfileShape>;
 type WorkloadIdentity = Pick<WorkloadProfile, "hostKey" | "storeId" | "bootId">;
 
+/** The installed driver must withdraw its observation on quarantine or a build/OS change. */
+export type VerifiedIsolationSource = () => IsolationCapability | null;
+
+export function currentIsolationCapability(
+  identity: WorkloadIdentity,
+  source?: VerifiedIsolationSource,
+): IsolationCapability | undefined {
+  const observation = source?.();
+  if (!observation) return undefined;
+  const parsed = IsolationCapabilitySchema.safeParse(observation);
+  if (!parsed.success || parsed.data.hostKey !== identity.hostKey ||
+      parsed.data.storeId !== identity.storeId || parsed.data.bootId !== identity.bootId)
+    return undefined;
+  return parsed.data;
+}
+
 export function describeHostProcessWorkload(
   identity: WorkloadIdentity,
   release: SupervisorRelease | null,
   outboxContinuity: ExecutionHostOutboxContinuity,
+  verifiedIsolation?: VerifiedIsolationSource,
 ): WorkloadProfile {
   const shell = workspaceShell();
   const protectedInputs = supportsProtectedWorkspaceInputs();
+  const isolation = currentIsolationCapability(identity, verifiedIsolation);
   const methods = artifactExecutionProfile.operations.filter((name) =>
+    (name !== EXECUTION_ISOLATION || (isolation && (!release || isolation.build === release.buildId))) &&
     (shell || name !== "sendWorkspaceWorkload") &&
     (protectedInputs || (name !== PROTECTED_WORKSPACE_INPUTS && name !== WORKSPACE_ANSWER_FILES)));
   return workloadProfileShape.parse({

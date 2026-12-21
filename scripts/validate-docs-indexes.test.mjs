@@ -179,7 +179,12 @@ const AI_OUTPUT_REPAIR = {
     ["rework-session-selection.md", "RWS-01", "EDGE-RWS-01"],
   ],
 };
-const GROUPS = [AI_OUTPUT_REPAIR, REMOTE_OPERATIONAL, REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
+const EXECUTION_ISOLATION = {
+  label: "Execution isolation",
+  traceabilityFile: "execution-isolation-traceability.md",
+  documents: [["execution-isolation.md", "ISO-01", "EDGE-ISO-13"]],
+};
+const GROUPS = [EXECUTION_ISOLATION, AI_OUTPUT_REPAIR, REMOTE_OPERATIONAL, REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;
@@ -253,6 +258,16 @@ async function withFixture(run) {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+test("execution isolation indexes require both the expectation and its edge witness", async () => {
+  await withFixture(async (root) => {
+    const matrix = join(root, "system-analytics", EXECUTION_ISOLATION.traceabilityFile);
+    await writeFile(matrix, "# No evidence\n");
+    const failures = validateDocsIndexes(root).failures.join("\n");
+    assert.match(failures, /ISO-01: missing traceability row with primary test/);
+    assert.match(failures, /EDGE-ISO-13: missing traceability row with primary test/);
+  });
+});
 
 test("accepts a complete, indexed Stage B specification fixture", async () => {
   await withFixture(async (root) => {

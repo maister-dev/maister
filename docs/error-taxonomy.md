@@ -637,6 +637,26 @@ transport is `503`. The response body stays the normal safe `MaisterError`
 shape; host paths, payload bytes, and transport diagnostics remain server logs
 only.
 
+## Assigned workload isolation (Designed)
+
+[Web admission](api/web.openapi.yaml) and the [host receipt](api/execution-isolation.schema.yaml)
+use separate reason sets. Return the existing route-specific envelope after
+authorization. Exclude paths, native identities, destinations and grant
+contents. The external API retains its own [public subset](api/external/operations.openapi.yaml).
+
+| Boundary | HTTP and code | Reason | Recovery |
+| --- | --- | --- | --- |
+| Settings | 422 `CONFIG` | `isolation_settings_invalid` | Correct the value, combination or limit. |
+| Settings | 409 `CONFLICT` | `isolation_settings_revision_changed` | Reload the authorized revision before editing. |
+| Settings | 409 `PRECONDITION` | `isolation_settings_unavailable` | Confirm rollout state and host support before requiring protection. |
+| Launch | 409 `CONFLICT` | `launch_settings_changed` | Refresh preview. Preserve an already accepted receipt. |
+| Launch | 409 `PRECONDITION` | `launch_isolation_unavailable`, `launch_isolation_access_exceeds_ceiling` | Select an eligible host or revise the authorized restrictions before new admission. |
+| Launch | 503 `EXECUTOR_UNAVAILABLE` | `launch_isolation_executor_unavailable` | Refresh readiness. Reconcile uncertain acceptance under the same key. |
+| Supervisor | 409 `PRECONDITION` | `isolation_unavailable`, `access_exceeds_ceiling`, `isolation_intent_required` | Refuse before dispatch. Never strip the requirement on retry. |
+| Supervisor | 409 `PRECONDITION` | `isolation_proof_unavailable` | Block new input and reconcile the original receipt. Preserve any physical hold. |
+| Supervisor | 409 `FENCED` or `CONFLICT` | `assignment_fenced` or `isolation_payload_changed`, respectively | Only the current owner may reconcile. Changed bytes cannot claim the original effect. |
+| Supervisor | 503 `EXECUTOR_UNAVAILABLE` | `execution_host_unavailable`, `session_create_exit_unconfirmed` | Recover through the assigned store. Require positive retirement evidence before reuse. |
+
 ## A/B stabilization reasons (Designed)
 
 The existing `MaisterError`/`SupervisorError` code families remain the public

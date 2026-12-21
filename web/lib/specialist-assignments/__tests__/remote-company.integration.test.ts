@@ -197,6 +197,7 @@ import {
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import { executionProfileDigest } from "@/lib/execution-host/capability-evidence";
 
 const mockedAuthState = vi.hoisted(() => ({
   actor: null as { id: string; email: string; name: string; role: string } | null,
@@ -4289,13 +4290,15 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       // Wait for production WssGateway reconcileBindings to apply binding AND run checkCompanyRunner -> recordCompanyRunnerReadiness
       const readyDeadline = Date.now() + 25_000;
       let readinessRow:
-        | { ready: boolean; grantRevision: bigint }
+        | { ready: boolean; grantRevision: bigint; effectiveProfileDigest: string; smokeProfileDigest: string | null }
         | undefined;
       while (Date.now() < readyDeadline) {
         [readinessRow] = await db
           .select({
             ready: executionHostCompanyReadiness.ready,
             grantRevision: executionHostCompanyReadiness.grantRevision,
+            effectiveProfileDigest: executionHostCompanyReadiness.effectiveProfileDigest,
+            smokeProfileDigest: executionHostCompanyReadiness.runnerSmokeProfileDigest,
           })
           .from(executionHostCompanyReadiness)
           .where(
@@ -4314,6 +4317,11 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       }
       expect(readinessRow?.ready).toBe(true);
       expect(readinessRow?.grantRevision).toBe(BigInt(grant.revision));
+      const readyLease = await readActiveDeliveryLease(db, pair.hostId);
+      if (!readyLease) throw new Error("Expected the lease that qualified the company runner");
+      expect(readinessRow?.effectiveProfileDigest).toBe(executionProfileDigest(readyLease));
+      expect(readinessRow?.smokeProfileDigest).toMatch(/^[0-9a-f]{64}$/u);
+      expect(readinessRow?.smokeProfileDigest).not.toBe(readinessRow?.effectiveProfileDigest);
 
       // P2-H17 (H-1): Manual and user-request intake callers both enforce execution_host_company_readiness
       const hosts = createExecutionHosts({ db: db as never, transport: pair.transport });

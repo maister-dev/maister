@@ -39,6 +39,8 @@ stateDiagram-v2
 
 ## Process flows
 
+**Designed under [ADR-253](../decisions/adr-253.md).** Verification reads from the authorized producer path under the [assigned workspace boundary](execution-isolation.md#commands-and-independent-authorities). Replaying a verification receipt cannot grant a new writable path or replace a sealed revision.
+
 The diagram shows how Web rehydrates declared paths from pinned `flow_revisions` and invokes `verifyWorkspaceOutputs` on the owning supervisor without touching the workspace filesystem.
 
 ```mermaid

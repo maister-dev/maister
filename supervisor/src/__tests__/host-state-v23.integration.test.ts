@@ -12,6 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HOST_STATE_FILE, HOST_STATE_SCHEMA_VERSION, openHostState } from "../host-state";
+import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
 
 const dirs: string[] = [];
 
@@ -73,6 +74,7 @@ describe("host-state v23 session_process_run_idx (IDX-12)", () => {
     const prior = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
 
     try {
+      removeIsolationStoreSchema(prior);
       prior.exec(
         "DROP TABLE host_channel_state; DROP INDEX IF EXISTS session_process_run_idx; PRAGMA user_version = 22;",
       );

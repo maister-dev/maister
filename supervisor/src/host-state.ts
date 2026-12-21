@@ -3,9 +3,68 @@ import type { HostState, OpenHostStateOptions } from "./host-state/types";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-import { projectReceiptStore } from "./non-run-receipts";
-import { createOperationalIntegrityStore } from "./operational-integrity-store";
-import { auditRuntimeFileBudget } from "./runtime-file-budget";
+import { EXECUTION_HOST_KEY_PATTERN } from "../../runtime/execution-host-address";
+import {
+  WORKSPACE_RUN_OPERATION, isWorkspaceCancelTarget, isWorkspaceGenerationTarget,
+  isWorkspaceTerminalPayload, workspaceEvidenceDigest,
+} from "../../runtime/workspace-prepare";
+import type { WorkspacePrepareInput, WorkspaceTerminalPayload } from "../../runtime/workspace-prepare";
+import { SupervisorError } from "./types";
+
+import { PROJECT_RECEIPTS_SCHEMA, projectReceiptStore } from "./non-run-receipts";
+import {
+  OPERATIONAL_INTEGRITY_SCHEMA,
+  createOperationalIntegrityStore,
+  type OperationalIntegrityStore,
+} from "./operational-integrity-store";
+import {
+  ISOLATION_SCOPE_TABLE,
+  ISOLATION_STORE_SCHEMA,
+  createIsolationStore,
+  workspaceIsolationKey,
+  type IsolationApplication,
+  type IsolationProcessScope,
+  type IsolationRegistration,
+  type IsolationReservation,
+  type IsolationStore,
+} from "./isolation-store";
+import { reuseSqliteStatements } from "./sqlite-statements";
+import {
+  readHostProcessContext,
+  workspaceProcessSchema,
+  type HostProcessContext,
+} from "./session-process-context";
+import { commandReceiptPayloadV2 } from "./command-event";
+import {
+  DEFAULT_RUNTIME_LIMITS,
+  MAX_RECEIPT_BODY_BYTES,
+  sqliteControlHeadroomBytes,
+  runtimeLimitsFromEnv,
+  validateRuntimeLimits,
+  type RuntimeLimits,
+} from "./runtime-limits";
+import {
+  admitReceipt,
+  assertStoredOutboxFits,
+  closeProducerWallet,
+  outboxBudgetSnapshot,
+  outboxPressureEpisode,
+  outboxRefusesFrames,
+  outboxRefusesNewWork,
+  OUTBOX_BUDGET_SCHEMA,
+  ACTIVE_FRAME_SCHEMA,
+  FRAME_EVENT_ROWS,
+  refreshOutboxBudget,
+  retainedAtThreshold,
+  RUNTIME_EVENT_PRESSURE_EPISODE_COLUMNS,
+  markProducerEnded,
+  reserveFrameCapacity,
+  settleReceiptBudget,
+  type ReceiptAdmission,
+  spendEventCapacity,
+  type EventFunding,
+  type OutboxBudgetSnapshot,
+} from "./outbox-budget";
 import { inventoryRuntimeFiles } from "./runtime-file-inventory";
 import { runtimeLimitsFromEnv, validateRuntimeLimits } from "./runtime-limits";
 import { readHostProcessContext } from "./session-process-context";
@@ -31,49 +90,1626 @@ export {
   HOST_STATE_SCHEMA_VERSION,
   HostKeyConflictError,
   HostRuntimeEventError,
-  HostStateUnwritableError,
-  RUNTIME_EVENT_HEALTH_SNAPSHOT_SQL,
-  RUNTIME_EVENT_PRUNE_INTERVAL_MS,
-  defaultHostStateDir,
-  hostStateDirFromEnv,
-  isUnconfirmedWorkspaceReceipt,
-  keyPrefix,
-  mintHostKey,
-} from "./host-state/types";
-export type {
-  AppendRuntimeEventInput,
-  BoundedPruner,
-  BoundedPrunerPass,
-  CommandReceiptRow,
-  CommandRetirementProof,
-  HostCompanyBindingRow,
-  HostRuntimeEventRow,
-  HostRuntimeObjectRow,
-  HostState,
-  OpenHostStateOptions,
-  OperationalQuiescenceCheck,
-  OperationalQuiescenceMode,
-  ReceiptPhase,
-  ReceiptRetirementOutcome,
-  RegisterSessionProcess,
-  RunFence,
-  RuntimeEventHealthSnapshot,
-  RuntimeEventOutboxStats,
-  RuntimeEventPressureEpisode,
-  RuntimeEventPruneMode,
-  RuntimeEventPruneState,
-  RuntimeEventSpanPage,
-  RuntimeEventSpanUnavailableReason,
-  SessionProcessObligation,
-  SettledReceiptRow,
-  WorkspaceExecutionState,
-  WorkspaceRow,
-  WorkspaceWaitWitness,
-} from "./host-state/types";
-export {
-  startBoundedPruner,
-  startRuntimeEventPruner,
-} from "./host-state/pruner";
+  outboxLimitOf,
+  type NewWorkRefusal,
+} from "./host-runtime-errors";
+import {
+  createSqliteStorage,
+  type SqliteStorageSnapshot,
+} from "./sqlite-storage";
+import {
+  OUTBOX_ACK_SCHEMA,
+  recordRuntimeEventAck,
+  RUNTIME_EVENT_ACK_TIMESTAMP_SQL,
+} from "./outbox-ack";
+import {
+  RUNTIME_FILE_BUDGET_SCHEMA,
+  ACTIVE_FILE_PROGRESS_SCHEMA,
+  reserveRuntimeFrameFiles,
+  producerIsStarting,
+  auditRuntimeFileBudget,
+  claimRuntimeFileWriter,
+  releaseRuntimeFileWriter,
+  reserveProducerFileWallet,
+  runtimeFileBudgetSnapshot,
+  refreshRuntimeFileBudget,
+  getRuntimeFile,
+  reserveRuntimeFile,
+  growRuntimeFile,
+  recordRuntimeFileBytes,
+  recordProducerFileBytes,
+  sealRuntimeFile,
+  releaseRuntimeFile,
+  type RuntimeFileBudgetSnapshot,
+  type RuntimeFileRow,
+  type RuntimeFileFunding,
+} from "./runtime-file-budget";
+import {
+  buildRuntimeEventEnvelope,
+  deterministicRuntimeEventId,
+  MAX_RUNTIME_EVENT_BYTES,
+  RuntimeEventWireEnvelopeSchema,
+  type RuntimeEventDraft,
+} from "./runtime-events";
+
+// ADR-166 D1/D3/D6/D7: the supervisor-private execution-host state store. One
+// node:sqlite file holds the durable half of the host contract — its identity,
+// the per-run fence high-water, adopted-workspace handles, and command
+// receipts. The web tier never reads it.
+
+export const HOST_KEY_PATTERN = EXECUTION_HOST_KEY_PATTERN;
+export const HOST_STATE_FILE = "state.sqlite";
+// The compacted body of a retired receipt: disposition stays in `phase` /
+// `http_status`, so the tombstone needs no payload of its own.
+const RETIRED_RECEIPT_BODY = JSON.stringify({ retired: true });
+
+export type CommandRetirementProof = {
+  expectedRequestSha256: string | null;
+  expectedPhase: "completed" | "rejected";
+  assignmentEpoch: number;
+};
+
+export type ReceiptRetirementOutcome =
+  | {
+      outcome: "retired" | "already_retired";
+      commandId: string;
+      requestSha256: string | null;
+      phase: "completed" | "rejected";
+      retiredAt: string;
+    }
+  | {
+      outcome:
+        | "missing"
+        | "not_terminal"
+        | "identity_mismatch"
+        | "terminal_event_unacked"
+        | "producer_open";
+    };
+export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
+// `PRAGMA user_version` of the state file; bumped with every migration below.
+export const HOST_STATE_SCHEMA_VERSION = 32;
+
+/** Native retirement survives registry loss. Released identities share the receipt tombstone's permanent retention and cannot reactivate. */
+export type SessionProcessObligation = Readonly<{
+  commandId: string;
+  runId: string;
+  assignmentId: string;
+  epoch: number;
+  hostSessionId: string | null;
+  processGroup: number | null;
+  processOwnerToken: string | null;
+  phase: "registered" | "unproven" | "released";
+  /** For unproven legacy owners this is first durable observation, not a claimed spawn time. */
+  registeredAt: string;
+  retiredAt: string | null;
+  osBootIdentity: string | null;
+  pidNamespace: string | null;
+  retiredOsBootIdentity: string | null;
+}>;
+
+export type RegisterSessionProcess = Readonly<{
+  commandId: string;
+  runId: string;
+  assignmentId: string;
+  epoch: number;
+  hostSessionId: string;
+  processGroup: number;
+  processOwnerToken?: string;
+  isolation?: IsolationRegistration;
+}>;
+const MAX_HOST_EVENT_SEQUENCE = (1n << 63n) - 1n;
+const HOST_EVENT_SEQUENCE_SORT_WIDTH = 20;
+
+export const HARD_RUNTIME_EVENT_OUTBOX_BYTES =
+  DEFAULT_RUNTIME_LIMITS.eventHardBytes;
+export const SOFT_RUNTIME_EVENT_OUTBOX_BYTES =
+  DEFAULT_RUNTIME_LIMITS.eventSoftBytes;
+export const TERMINAL_RUNTIME_EVENT_RESERVE_BYTES =
+  DEFAULT_RUNTIME_LIMITS.eventControlBytes;
+export const MAX_RUNTIME_EVENT_OUTBOX_BYTES =
+  HARD_RUNTIME_EVENT_OUTBOX_BYTES + TERMINAL_RUNTIME_EVENT_RESERVE_BYTES;
+export const RUNTIME_EVENT_ACK_PRUNE_GRACE_MS =
+  DEFAULT_RUNTIME_LIMITS.eventAckGraceMs;
+export const RUNTIME_EVENT_PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
+
+export { HostRuntimeEventError } from "./host-runtime-errors";
+
+export class HostKeyConflictError extends Error {
+  readonly storedKeyPrefix: string;
+  readonly pinnedKeyPrefix: string;
+
+  constructor(storedKey: string, pinnedKey: string) {
+    super(
+      `MAISTER_EXECUTION_HOST_KEY (${keyPrefix(pinnedKey)}…) conflicts with the stored execution-host key (${keyPrefix(storedKey)}…); unset the pin, or deliberately wipe the state dir`,
+    );
+    this.name = "HostKeyConflictError";
+    this.storedKeyPrefix = keyPrefix(storedKey);
+    this.pinnedKeyPrefix = keyPrefix(pinnedKey);
+  }
+}
+
+export class HostStateUnwritableError extends Error {
+  readonly stateDir: string;
+
+  constructor(stateDir: string, cause: unknown) {
+    super(
+      `execution-host state dir is not writable: ${stateDir} (${cause instanceof Error ? cause.message : String(cause)})`,
+      { cause },
+    );
+    this.name = "HostStateUnwritableError";
+    this.stateDir = stateDir;
+  }
+}
+
+export function keyPrefix(key: string): string {
+  return key.slice(0, 8);
+}
+
+export type RunFence = {
+  runId: string;
+  assignmentId: string;
+  epoch: number;
+  updatedAt: string;
+};
+
+export type ReceiptPhase = "accepted" | "completed" | "rejected";
+
+export type CommandReceiptRow = {
+  commandId: string;
+  runId: string;
+  kind: string;
+  assignmentId: string | null;
+  epoch: number;
+  hostSessionId: string | null;
+  requestDigest: string | null;
+  // Absent/null values identify a legacy receipt; never synthesize bindings.
+  requestVersion?: 1 | 2;
+  requestSchema?: string | null;
+  hostKey?: string | null;
+  acceptedSequence?: string | null;
+  terminalStreamId?: string | null;
+  terminalSequence?: string | null;
+  eventId: string | null;
+  phase: ReceiptPhase;
+  httpStatus: number;
+  body: unknown;
+  receivedAt: string;
+  completedAt: string | null;
+};
+
+export function isUnconfirmedWorkspaceReceipt(row: CommandReceiptRow): boolean {
+  const body = row.body as { workspacePhase?: string; result?: { quiescence?: string } };
+
+  return (row.phase === "rejected" && body.workspacePhase === "indeterminate") ||
+    ((row.kind === "workspace.run" || row.kind === "workspace.cancel") && row.phase === "completed" &&
+      body.workspacePhase === "completed" && body.result?.quiescence === "uncertain");
+}
+
+export type SettledReceiptRow = CommandReceiptRow & {
+  phase: Exclude<ReceiptPhase, "accepted">;
+};
+
+export type WorkspaceRow = {
+  companyId?: string | null;
+  id: string;
+  runId: string;
+  projectSlug: string;
+  kind: string;
+  path: string;
+  realPath: string;
+  fileRoots?: WorkspaceFileRoots;
+  repoPath: string | null;
+  runDir: string;
+  contextMounts: unknown[] | null;
+  adoptedAt: string;
+  releasedAt: string | null;
+};
+
+export type WorkspaceWaitWitness = {
+  waitId: string;
+  workspaceId: string;
+  runId: string;
+  assignmentId: string;
+  generation: number;
+  headSha: string;
+};
+
+export type WorkspaceExecutionState = Readonly<{
+  generation: number;
+  inputDigest: string | null;
+  preparationMode: WorkspacePrepareInput["mode"] | null;
+  materializationGeneration: number;
+  materializationDigest: string | null;
+  operationFence: number;
+  operationClaimId: string | null;
+  publicationFence: number;
+}>;
+
+// This row is deliberately supervisor-private. `privatePath` is never put in
+// an event, response, or manager-owned record; callers use only `id`.
+export type HostRuntimeObjectRow = {
+  id: string;
+  runId: string;
+  assignmentId: string;
+  assignmentEpoch: number;
+  hostSessionId: string | null;
+  kind: string;
+  logicalName: string;
+  mimeType: string;
+  sizeBytes: number | null;
+  sha256: string | null;
+  generation: number;
+  retentionClass: string;
+  state:
+    | "pending"
+    | "available"
+    | "deleting"
+    | "missing"
+    | "deleted"
+    | "expired"
+    | "corrupt";
+  privatePath: string;
+  producerPath: string | null;
+  sealedDevice: string | null;
+  sealedInode: string | null;
+  createdAt: string;
+  sealedAt: string | null;
+  expiresAt: string | null;
+  deletedAt: string | null;
+  lastError: Record<string, unknown> | null;
+};
+
+export type HostRuntimeEventRow = {
+  streamId: string;
+  sequence: string;
+  eventId: string;
+  envelope: Record<string, unknown>;
+  encodedBytes: number;
+  occurredAt: string;
+  acknowledgedAt: string | null;
+  createdAt: string;
+};
+
+/** Why a retained span cannot be served; never a command outcome. */
+export type RuntimeEventSpanUnavailableReason =
+  "replay_floor_lost" | "stream_identity_changed" | "beyond_emitted";
+
+/** One bounded page of the retained range `(after, through]`. */
+export type RuntimeEventSpanPage =
+  | Readonly<{
+      state: "complete" | "partial";
+      nextAfter: string | null;
+      events: HostRuntimeEventRow[];
+    }>
+  | Readonly<{
+      state: "unavailable";
+      reason: RuntimeEventSpanUnavailableReason;
+    }>;
+
+type WorkspaceTerminalDraft = {
+  runId: string;
+  assignmentId: string;
+  assignmentEpoch: number;
+  hostSessionId: null;
+  eventType: "workspace.command.terminal";
+  occurredAt: string;
+  payload: WorkspaceTerminalPayload;
+};
+
+export type AppendRuntimeEventInput<
+  Draft extends RuntimeEventDraft | WorkspaceTerminalDraft = RuntimeEventDraft,
+> = {
+  draft: Draft;
+  terminal?: boolean;
+  funding?: EventFunding;
+};
+
+type OutboxEventInput = AppendRuntimeEventInput<RuntimeEventDraft | WorkspaceTerminalDraft>;
+
+function appliedEvidenceForEvent(
+  scope: IsolationProcessScope,
+  receipt: CommandReceiptRow,
+  event: OutboxEventInput,
+  expectedDigest: string,
+): unknown {
+  const body = receipt.body as { isolationApplied?: unknown; result?: { isolationApplied?: unknown }; outcomeSha256?: string } | null;
+  const draft = event.draft;
+  if (draft.runId === receipt.runId && draft.assignmentId === receipt.assignmentId &&
+    draft.assignmentEpoch === receipt.epoch) {
+    if (scope.owner_kind === "workspace_command") {
+      const payload = draft.payload;
+      if (draft.eventType === "workspace.command.terminal" && isWorkspaceTerminalPayload(payload) &&
+        payload.operationId === WORKSPACE_RUN_OPERATION && payload.target.kind === "workspace" &&
+        payload.target.handle === scope.workspace_handle && payload.target.generation === scope.workspace_generation &&
+        payload.owner.kind === "assignment" && payload.owner.hostKey === scope.host_key &&
+        payload.owner.runId === scope.run_id && payload.owner.assignmentId === scope.assignment_id &&
+        payload.owner.assignmentEpoch === scope.epoch &&
+        payload.commandId === receipt.commandId && payload.requestSha256 === scope.request_digest &&
+        payload.phase === "completed" && payload.outcomeSha256 === body?.outcomeSha256 &&
+        payload.outcomeSha256 === workspaceEvidenceDigest({ result: body?.result }) &&
+        body?.result?.isolationApplied !== undefined &&
+        workspaceEvidenceDigest(body.result.isolationApplied) === expectedDigest) return body.result.isolationApplied;
+    } else if (scope.owner_kind === "acp_session" && draft.eventType === "session.created" &&
+      draft.hostSessionId === receipt.hostSessionId) {
+      const eventEvidence = (draft.payload as { isolationApplied?: unknown } | null)?.isolationApplied;
+      if (eventEvidence !== undefined && workspaceEvidenceDigest(eventEvidence) === expectedDigest &&
+        body?.isolationApplied !== undefined && workspaceEvidenceDigest(body.isolationApplied) === expectedDigest)
+        return body.isolationApplied;
+    }
+  }
+  throw new HostRuntimeEventError("command_invariant_conflict", "The runtime event must carry the exact applied isolation evidence");
+}
+
+export type RuntimeEventOutboxStats = {
+  budget: OutboxBudgetSnapshot;
+  streamId: string;
+  acknowledgedThrough: string | null;
+  replayFloor: string | null;
+  unacknowledgedCount: number;
+  unacknowledgedBytes: number;
+  retainedCount: number;
+  retainedBytes: number;
+};
+
+export type RuntimeEventPruneMode = "grace" | "retained_pressure";
+
+export type RuntimeEventPruneState = Readonly<{
+  retainedCount: number;
+  retainedBytes: number;
+  // Rows no prune may touch: with every ACKed row prunable (ADR-184), these
+  // are what a stalled retained-pressure pass is left with.
+  unacknowledgedCount: number;
+  acknowledgedThrough: string | null;
+  oldestRetainedCreatedAt: string | null;
+}>;
+
+export type RuntimeEventPressureEpisode = Readonly<{
+  since: string;
+  unacknowledgedCountAtStart: number;
+  unacknowledgedBytesAtStart: number;
+  episodes: number;
+}>;
+
+export type RuntimeEventHealthSnapshot = Readonly<{
+  streamId: string;
+  headSequence: string | null;
+  unacknowledgedCount: number;
+  retainedCount: number;
+  pressured: boolean;
+  oldestUnacknowledgedAgeMs: number | null;
+  pressure: RuntimeEventPressureEpisode | null;
+  // ADR-183 amendment 2026-09-28: the host-wide limit a new create or prompt
+  // would meet now, or null — what the manager's admission fence follows.
+  newWorkRefusedBy: NewWorkRefusal | null;
+}>;
+
+type RuntimeEventHealthSnapshotDbRow = {
+  stream_id: string;
+  next_sequence: string;
+  unacknowledged_count: number;
+  retained_count: number;
+  pressured: number;
+  since_ms: number | null;
+  unacknowledged_count_at_start: number | null;
+  unacknowledged_bytes_at_start: number | null;
+  episodes: number;
+  oldest_unacknowledged_created_at: string | null;
+};
+
+export const RUNTIME_EVENT_HEALTH_SNAPSHOT_SQL = `
+SELECT
+  s.stream_id,
+  s.next_sequence,
+  totals.unacknowledged_count,
+  totals.retained_count,
+  p.pressured,
+  p.since_ms,
+  p.unacknowledged_count_at_start,
+  p.unacknowledged_bytes_at_start,
+  p.episodes,
+  (
+    SELECT e.created_at
+    FROM runtime_event_outbox e
+    WHERE e.stream_id = s.stream_id
+      AND e.sequence_sort_key > COALESCE(s.acknowledged_sort_key, '')
+    ORDER BY e.sequence_sort_key
+    LIMIT 1
+  ) AS oldest_unacknowledged_created_at
+FROM runtime_event_streams s
+CROSS JOIN (
+  SELECT
+    COALESCE(SUM(unacknowledged_count), 0) AS unacknowledged_count,
+    COALESCE(SUM(retained_count), 0) AS retained_count
+  FROM runtime_event_budget
+) totals
+CROSS JOIN runtime_event_pressure p
+WHERE p.id = 1
+ORDER BY s.created_at
+LIMIT 1`;
+
+export type OperationalQuiescenceMode = "strict" | "idle_session";
+
+export type OperationalQuiescenceCheck = Readonly<
+  | { quiescent: true }
+  | {
+      quiescent: false;
+      reason:
+        | "workspace_missing"
+        | "workspace_released"
+        | "operation_claim_active"
+        | "session_process_active"
+        | "workspace_workload_active"
+        | "session_prompt_active";
+    }
+>;
+
+export type HostState = {
+  readonly limits: RuntimeLimits;
+  runtimeFileBudget(): RuntimeFileBudgetSnapshot;
+  getRuntimeFile(fileId: string): RuntimeFileRow | null;
+  claimRuntimeFileWriter(fileId: string, token: string): void;
+  releaseRuntimeFileWriter(fileId: string, token: string): void;
+  reserveRuntimeFile(file: RuntimeFileRow, funding: RuntimeFileFunding): void;
+  growRuntimeFile(
+    fileId: string,
+    bytes: number,
+    funding: RuntimeFileFunding,
+  ): void;
+  recordRuntimeFileBytes(fileId: string, writtenBytes: number): void;
+  recordProducerFileBytes(fileId: string, writtenBytes: number): void;
+  sealRuntimeFile(fileId: string, writtenBytes: number): void;
+  releaseRuntimeFile(fileId: string): void;
+  releaseRuntimeSpool(fileId: string): void;
+  releaseRuntimeSpoolsByPrefix(prefix: string): number;
+  runtimeStorageAvailable(): boolean;
+  reportRuntimeStorageFailure(error: unknown): void;
+  subscribeRuntimeStorageFailure(listener: () => void): () => void;
+  runtimeStorageSnapshot(): SqliteStorageSnapshot;
+  readonly hostKey: string;
+  readonly bootId: string;
+  readonly storeId: string;
+  readonly projectOperations: ReturnType<typeof projectReceiptStore>;
+  readonly operationalIntegrity: OperationalIntegrityStore;
+  readonly isolation: IsolationStore;
+  applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
+  getProjectRepository(repositoryId: string): string | undefined;
+  getProjectRepositoryRevision(repositoryId: string): string | undefined;
+  boundRepository(
+    projectId: string,
+    grant: string,
+    source: string,
+  ): string | undefined;
+  countProjectRepositories(): number;
+  applyCompanyBinding(request: CompanyBindingRequest): CompanyBindingOutcome;
+  getCompanyBinding(companyId: string): HostCompanyBindingRow | undefined;
+  getActiveCompanyBinding(companyId: string): HostCompanyBindingRow | undefined;
+  countActiveCompanyBindings(): number;
+  // Realpath of the state dir (null in memory): path checks against it must
+  // compare realpaths, or a symlinked dir (macOS /tmp) slips past them.
+  readonly stateDirReal: string | null;
+  getFence(runId: string): RunFence | null;
+  setFence(runId: string, assignmentId: string, epoch: number): void;
+  registerSessionProcess(input: RegisterSessionProcess): void;
+  pendingSessionProcesses(): readonly SessionProcessObligation[];
+  outstandingWorkspaceWorkloads(): boolean;
+  sessionProcessesForRun(runId: string): readonly SessionProcessObligation[];
+  releaseSessionProcess(commandId: string, retiredAt: string): void;
+  releaseSessionProcessesFromPriorBoot(): number;
+  getReceipt(commandId: string): CommandReceiptRow | null;
+  // ADR-183 D5: an accepted receipt names its admission; a settlement
+  // (completed / rejected) admits nothing, so it names none.
+  putReceipt(row: CommandReceiptRow, admission: ReceiptAdmission, isolation?: IsolationReservation): void;
+  putReceipt(row: SettledReceiptRow): void;
+  // ADR-183: whether a producer wallet can still fund terminal evidence; a
+  // teardown of a session whose wallet closed writes regular rows instead.
+  producerWalletOpen(walletId: string): boolean;
+  reserveProducerReceipt(
+    row: CommandReceiptRow,
+    outputBindingCount: number,
+  ): void;
+  closeProducerWallet(walletId: string): void;
+  bindProducerSession(walletId: string, hostSessionId: string): void;
+  tryReserveRuntimeFrame(
+    walletId: string,
+    frameBytes?: number,
+    rowCount?: number,
+  ): string | null;
+  // ADR-183: whether the OUTBOX (unACKed pressure or no room under hard) is
+  // what refuses frames, as opposed to runtime-file or physical headroom.
+  runtimeEventOutboxRefusesFrames(): boolean;
+  releaseRuntimeFrame(reservationId: string): void;
+  subscribeRuntimeCapacity(
+    listener: (snapshot: OutboxBudgetSnapshot) => void,
+  ): () => void;
+  // Startup may settle lost turns only after their native process obligation
+  // is released. Missing in-memory sessions never prove physical retirement.
+  recoverAcceptedPromptReceipts(): number;
+  recoverReleasedSessionProcess(commandId: string): number;
+  retainedReceiptCount(): number;
+  retireReceipt(
+    commandId: string,
+    request: CommandRetirementProof,
+  ): ReceiptRetirementOutcome;
+  findWorkspaceByRealPath(runId: string, realPath: string): WorkspaceRow | null;
+  activeWorkspacePathOwner(realPath: string): { runId: string } | null;
+  listActiveRunIdsForRealPath(realPath: string): string[];
+  checkOperationalWorkspaceQuiescence(
+    workspaceId: string,
+    mode: OperationalQuiescenceMode,
+  ): OperationalQuiescenceCheck;
+  getWorkspace(id: string): WorkspaceRow | null;
+  getWorkspaceExecutionState(id: string): WorkspaceExecutionState | null;
+  workspacePreparationBaseline(handle: string, generation: number): string | null;
+  journalWorkspaceRemoval(commandId: string, dispositionId: string, proof: string): void;
+  recordWorkspaceInput(id: string, generation: number, digest: string, mode: WorkspacePrepareInput["mode"]): void;
+  recordWorkspaceMaterialization(id: string, generation: number, digest: string): void;
+  recordWorkspaceWorkloadProcess(commandId: string, group: number, physicalKey: string, ownerToken?: string): boolean;
+  recordWorkspacePreparationStop(commandId: string, requestDigest: string): void;
+  recordWorkspaceWorkloadRetirement(commandId: string, group: number): void;
+  pinCheckpointCommit(commandId: string, snapshot: string): boolean;
+  claimWorkspaceGitOperation(input: Readonly<{
+    commandId: string;
+    runId: string;
+    assignmentId: string;
+    assignmentEpoch: number;
+    handle: string;
+    generation: number;
+    physicalKey: string;
+    retainedFence?: number;
+    disposition?: "archive" | "clean_verified" | "empty_verified" | "diagnostic_archive";
+    requireExclusiveHandle?: true;
+  }>): boolean;
+  isWorkspaceWorkloadCancelled(input: Readonly<{
+    commandId: string;
+    runId: string;
+    assignmentId: string;
+    assignmentEpoch: number;
+    handle: string;
+    generation: number;
+  }>): boolean;
+  insertWorkspace(row: WorkspaceRow): void;
+  releaseWorkspace(id: string, releasedAt: string): boolean;
+  getWorkspaceWait(waitId: string): WorkspaceWaitWitness | null;
+  insertWorkspaceWait(witness: WorkspaceWaitWitness): void;
+  getRuntimeObject(id: string): HostRuntimeObjectRow | null;
+  runtimeObjectsByState(
+    state: HostRuntimeObjectRow["state"],
+    afterId: string,
+    limit: number,
+  ): HostRuntimeObjectRow[];
+  // Accepted upload/delete receipts name their object, so a restart can settle
+  // them from the durable object row (reserve receipts carry no target).
+  acceptedRuntimeObjectReceipts(
+    afterCommandId: string,
+    limit: number,
+  ): CommandReceiptRow[];
+  insertRuntimeObject(row: HostRuntimeObjectRow): void;
+  sealCapturedRuntimeObject(
+    row: HostRuntimeObjectRow,
+    fileId: string,
+    writtenBytes: number,
+  ): void;
+  sealRuntimeObject(
+    id: string,
+    patch: Pick<
+      HostRuntimeObjectRow,
+      "state" | "sizeBytes" | "sha256" | "sealedAt" | "deletedAt" | "lastError"
+    > &
+      Partial<Pick<HostRuntimeObjectRow, "sealedDevice" | "sealedInode">>,
+    fileId: string,
+    writtenBytes: number,
+  ): HostRuntimeObjectRow;
+  reserveRuntimeObject(
+    row: HostRuntimeObjectRow,
+    capacityBytes: number,
+    funding: RuntimeFileFunding,
+  ): void;
+  deleteRuntimeObject(id: string): boolean;
+  updateRuntimeObject(
+    id: string,
+    patch: Pick<
+      HostRuntimeObjectRow,
+      "state" | "sizeBytes" | "sha256" | "sealedAt" | "deletedAt" | "lastError"
+    > &
+      Partial<Pick<HostRuntimeObjectRow, "sealedDevice" | "sealedInode">>,
+  ): HostRuntimeObjectRow;
+  failRuntimeObject(
+    id: string,
+    state: "missing" | "corrupt",
+  ): HostRuntimeObjectRow;
+  appendRuntimeEvent(input: AppendRuntimeEventInput): HostRuntimeEventRow;
+  appendRuntimeFrameEvents(
+    inputs: readonly AppendRuntimeEventInput[],
+  ): readonly HostRuntimeEventRow[];
+  putReceiptWithRuntimeEvent(
+    receipt: CommandReceiptRow,
+    event: AppendRuntimeEventInput,
+    admission: ReceiptAdmission,
+  ): HostRuntimeEventRow;
+  putReceiptWithRuntimeEvent(
+    receipt: SettledReceiptRow,
+    event: AppendRuntimeEventInput<WorkspaceTerminalDraft>,
+    admission?: undefined,
+    isolation?: IsolationApplication,
+  ): HostRuntimeEventRow;
+  putReceiptWithRuntimeEvent(
+    receipt: SettledReceiptRow,
+    event: AppendRuntimeEventInput,
+    admission?: undefined,
+    isolation?: IsolationApplication,
+  ): HostRuntimeEventRow;
+  getRuntimeEventStreamId(): string;
+  nextRuntimeEventPosition(): { streamId: string; sequence: string };
+  runtimeEventsAfter(
+    streamId: string,
+    afterSequence: string | null,
+    limit?: number,
+  ): HostRuntimeEventRow[];
+  pendingRuntimeEvents(streamId: string, limit?: number): HostRuntimeEventRow[];
+  // Read-only: never acknowledges, prunes or creates a stream position.
+  runtimeEventsInRange(
+    streamId: string,
+    after: string,
+    through: string,
+    limit?: number,
+  ): RuntimeEventSpanPage;
+  hasRuntimeEventsAfter(streamId: string, sequence: string): boolean;
+  ackRuntimeEvents(streamId: string, throughSequence: string): string;
+  runtimeEventOutboxStats(): RuntimeEventOutboxStats;
+  maxReservableFrameCount(): number;
+  runtimeEventHealthSnapshot(): RuntimeEventHealthSnapshot;
+  // One bounded page (≤ 100 rows / 1 MiB). `grace` prunes rows ACKed before
+  // `olderThan` and the replay grace; `retained_pressure` (ADR-183) prunes any
+  // confirmed-ACKed row, because retained rows reached the soft budget.
+  pruneAcknowledgedRuntimeEvents(
+    olderThan: Date,
+    options?: { mode?: RuntimeEventPruneMode },
+  ): number;
+  runtimeEventPruneState(): RuntimeEventPruneState;
+  subscribeRuntimeEvents(
+    listener: (event: HostRuntimeEventRow) => void,
+  ): () => void;
+  close(): void;
+};
+
+export type OpenHostStateOptions = {
+  limits?: RuntimeLimits;
+  stateDir?: string;
+  // Tests and route-only boots: an ephemeral store with a minted key.
+  inMemory?: boolean;
+  pinnedKey?: string;
+  logger?: Logger;
+  now?: () => Date;
+};
+
+export function defaultHostStateDir(runtimeRoot: string): string {
+  return path.resolve(runtimeRoot, ".maister", "execution-host");
+}
+
+export function hostStateDirFromEnv(
+  runtimeRoot: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const configured = env.MAISTER_EXECUTION_HOST_STATE_DIR;
+
+  return configured
+    ? path.resolve(configured)
+    : defaultHostStateDir(runtimeRoot);
+}
+
+export function mintHostKey(): string {
+  return `eh_${randomUUID().replace(/-/g, "")}`;
+}
+
+const WORKSPACES_COLUMNS = `
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  project_slug TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  path TEXT NOT NULL,
+  real_path TEXT NOT NULL,
+  repo_path TEXT,
+  run_dir TEXT NOT NULL,
+  context_mounts TEXT,
+  adopted_at TEXT NOT NULL,
+  released_at TEXT`;
+
+// One ACTIVE handle per (run, realpath). Released rows stay as history, so the
+// same path can be re-adopted after a release (an ADR-141 reopen re-creates
+// the worktree at the same path).
+const WORKSPACES_ACTIVE_INDEX = `CREATE UNIQUE INDEX IF NOT EXISTS workspaces_active_uq
+  ON workspaces (run_id, real_path) WHERE released_at IS NULL`;
+
+// Inventory probes paths across all runs; index only the exceptional corrupt rows.
+const RUNTIME_OBJECTS_CORRUPT_PATH_INDEX = `
+CREATE INDEX IF NOT EXISTS runtime_objects_corrupt_path_idx
+  ON runtime_objects (private_path) WHERE state = 'corrupt';
+`;
+
+// IDX-12: `sessionProcessesForRun` reads all phases (including released) for one
+// run ordered by (registered_at, command_id), so the partial pending index
+// cannot serve it. Shared by the fresh schema and MIGRATE_V22_TO_V23.
+const SESSION_PROCESS_RUN_INDEX = `
+CREATE INDEX IF NOT EXISTS session_process_run_idx
+  ON session_process_obligations(run_id, registered_at, command_id);
+`;
+
+const SESSION_PROCESS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS session_process_obligations (
+  command_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  assignment_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL CHECK (typeof(epoch)='integer' AND epoch > 0),
+  host_session_id TEXT UNIQUE,
+  process_group INTEGER CHECK (process_group IS NULL OR typeof(process_group)='integer' AND process_group > 0),
+  process_owner_kind TEXT NOT NULL DEFAULT 'posix_pgid' CHECK (process_owner_kind IN ('posix_pgid','win32_job')),
+  process_owner_token TEXT CHECK ((process_owner_kind='posix_pgid' AND process_owner_token IS NULL)
+    OR (process_owner_kind='win32_job' AND typeof(process_owner_token)='text' AND length(process_owner_token)=32 AND process_owner_token NOT GLOB '*[^0-9a-f]*')),
+  os_boot_identity TEXT,
+  pid_namespace TEXT,
+  retired_os_boot_identity TEXT,
+  phase TEXT NOT NULL CHECK (phase IN ('registered','unproven','released')),
+  registered_at TEXT NOT NULL CHECK (datetime(registered_at) IS NOT NULL),
+  retired_at TEXT CHECK (retired_at IS NULL OR datetime(retired_at) IS NOT NULL),
+  CHECK (phase='released' OR retired_os_boot_identity IS NULL),
+  CHECK ((phase = 'unproven' AND process_group IS NULL AND retired_at IS NULL)
+    OR (phase = 'registered' AND process_group IS NOT NULL AND process_group > 0 AND host_session_id IS NOT NULL AND retired_at IS NULL AND os_boot_identity IS NOT NULL AND pid_namespace IS NOT NULL)
+    OR (phase = 'released' AND retired_at IS NOT NULL AND (
+      process_group IS NOT NULL AND host_session_id IS NOT NULL
+      OR os_boot_identity IS NOT NULL AND retired_os_boot_identity IS NOT NULL AND os_boot_identity<>retired_os_boot_identity)))
+);
+CREATE INDEX IF NOT EXISTS session_process_pending_run_idx
+  ON session_process_obligations(run_id, registered_at) WHERE phase <> 'released';
+CREATE UNIQUE INDEX IF NOT EXISTS session_process_active_group_uq
+  ON session_process_obligations(process_group) WHERE phase = 'registered';
+${SESSION_PROCESS_RUN_INDEX}
+`;
+
+const SESSION_PROCESS_COLUMNS = `command_id AS commandId, run_id AS runId,
+  assignment_id AS assignmentId, epoch, host_session_id AS hostSessionId,
+  process_group AS processGroup, process_owner_token AS processOwnerToken, phase, registered_at AS registeredAt, retired_at AS retiredAt,
+  os_boot_identity AS osBootIdentity,pid_namespace AS pidNamespace,retired_os_boot_identity AS retiredOsBootIdentity`;
+
+const WORKSPACE_WAIT_SCHEMA = `CREATE TABLE IF NOT EXISTS workspace_wait_witnesses (
+  wait_id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL,
+  assignment_id TEXT NOT NULL,
+  generation INTEGER NOT NULL CHECK (generation > 0),
+  head_sha TEXT NOT NULL
+);`;
+
+const WORKSPACE_EXECUTION_SCHEMA = `
+CREATE TABLE workspace_execution_state (
+  workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+  generation INTEGER NOT NULL DEFAULT 1 CHECK (typeof(generation) = 'integer' AND generation > 0),
+  input_digest TEXT CHECK (input_digest IS NULL OR
+    (length(input_digest) = 64 AND input_digest NOT GLOB '*[^0-9a-f]*')),
+  materialization_generation INTEGER NOT NULL DEFAULT 0 CHECK (typeof(materialization_generation) = 'integer' AND materialization_generation >= 0),
+  materialization_digest TEXT,
+  operation_fence INTEGER NOT NULL DEFAULT 0 CHECK (typeof(operation_fence) = 'integer' AND operation_fence >= 0),
+  operation_claim_id TEXT,
+  CHECK ((materialization_generation = 0 AND materialization_digest IS NULL)
+    OR (materialization_generation > 0 AND materialization_digest IS NOT NULL
+      AND length(materialization_digest) = 64 AND materialization_digest NOT GLOB '*[^0-9a-f]*')),
+  CHECK (operation_claim_id IS NULL OR (operation_fence > 0 AND length(operation_claim_id) = 36))
+);
+INSERT INTO workspace_execution_state(workspace_id) SELECT id FROM workspaces;
+CREATE TRIGGER seed_workspace_execution_state AFTER INSERT ON workspaces
+  BEGIN INSERT INTO workspace_execution_state(workspace_id) VALUES (NEW.id); END;
+`;
+
+const WORKSPACE_PREPARATION_MODE_SCHEMA = `
+ALTER TABLE workspace_execution_state ADD COLUMN preparation_mode TEXT CHECK (
+  preparation_mode IN ('ownWorktree', 'sharedWorktree', 'readOnlyCheckout', 'directory', 'emptyDirectory'));
+WITH verified AS (
+  SELECT w.id, min(json_extract(r.body_json, '$.result.workspace.mode')) AS mode
+  FROM command_receipts r
+  JOIN workspaces w ON w.run_id = r.run_id AND w.id = json_extract(r.body_json, '$.result.workspace.handle')
+  JOIN workspace_execution_state x ON x.workspace_id = w.id
+  JOIN host_identity h ON h.host_key = r.host_key
+  WHERE r.kind = 'workspace.prepare' AND r.phase = 'completed' AND r.retired_at IS NULL
+    AND r.request_schema = 'maister.workspace.command.request.v1'
+    AND json_extract(r.body_json, '$.result.workspace.generation') = x.generation
+    AND json_extract(r.body_json, '$.result.inputDigest') = x.input_digest
+    AND ((w.kind = 'git_worktree' AND json_extract(r.body_json, '$.result.workspace.mode') IN
+      ('ownWorktree', 'sharedWorktree', 'readOnlyCheckout'))
+      OR (w.kind = 'directory' AND json_extract(r.body_json, '$.result.workspace.mode') IN
+      ('directory', 'emptyDirectory')))
+  GROUP BY w.id HAVING count(DISTINCT json_extract(r.body_json, '$.result.workspace.mode')) = 1
+)
+UPDATE workspace_execution_state AS x SET preparation_mode = verified.mode
+  FROM verified WHERE verified.id = x.workspace_id;
+`;
+
+const WORKSPACE_CANCEL_FENCE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS workspace_workload_cancel_fences (
+  target_command_id TEXT PRIMARY KEY,
+  cancellation_command_id TEXT NOT NULL UNIQUE REFERENCES command_receipts(command_id),
+  run_id TEXT NOT NULL,
+  assignment_id TEXT NOT NULL,
+  assignment_epoch INTEGER NOT NULL CHECK (assignment_epoch > 0),
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+  generation INTEGER NOT NULL CHECK (generation > 0)
+);
+`;
+
+const WORKSPACE_PUBLICATION_FENCE_SCHEMA = `
+ALTER TABLE workspace_execution_state ADD COLUMN publication_fence INTEGER NOT NULL DEFAULT 0
+  CHECK (typeof(publication_fence) = 'integer' AND publication_fence >= 0);
+`;
+
+const HOST_CHANNEL_SCHEMA = `
+CREATE TABLE IF NOT EXISTS host_channel_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  store_id TEXT NOT NULL CHECK (length(store_id) = 36),
+  instance_id TEXT,
+  credential_id TEXT,
+  credential_generation INTEGER,
+  CHECK ((instance_id IS NULL AND credential_id IS NULL AND credential_generation IS NULL)
+      OR (instance_id IS NOT NULL AND credential_id IS NOT NULL AND credential_generation IS NOT NULL
+          AND credential_generation > 0))
+) STRICT;
+`;
+
+const HOST_PROJECT_BINDING_SCHEMA = `
+CREATE TABLE IF NOT EXISTS host_project_bindings (
+  repository_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  digest TEXT NOT NULL CHECK (length(digest) = 64),
+  source_revision TEXT,
+  locator TEXT,
+  ref TEXT,
+  CHECK ((source_revision IS NULL AND locator IS NULL AND ref IS NULL)
+      OR (source_revision IS NOT NULL AND locator IS NOT NULL AND ref IS NOT NULL))
+) STRICT;
+`;
+
+const HOST_COMPANY_BINDING_SCHEMA = `
+CREATE TABLE IF NOT EXISTS host_company_bindings (
+  company_id TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  digest TEXT NOT NULL CHECK (length(digest) = 64),
+  applied_at TEXT NOT NULL,
+  removed_at TEXT
+) STRICT;
+`;
+
+const SCHEMA = `
+${HOST_CHANNEL_SCHEMA}
+${HOST_PROJECT_BINDING_SCHEMA}
+${HOST_COMPANY_BINDING_SCHEMA}
+${PROJECT_RECEIPTS_SCHEMA}
+${OPERATIONAL_INTEGRITY_SCHEMA}
+CREATE TABLE IF NOT EXISTS host_identity (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  host_key TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_fences (
+  run_id TEXT PRIMARY KEY,
+  assignment_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workspaces (${WORKSPACES_COLUMNS},file_roots TEXT,company_id TEXT CHECK ((company_id IS NULL AND project_slug <> '_company') OR (company_id IS NOT NULL AND length(company_id) BETWEEN 1 AND 128 AND project_slug='_company' AND kind='directory' AND repo_path IS NULL AND context_mounts IS NULL)));
+${WORKSPACES_ACTIVE_INDEX};
+${WORKSPACE_WAIT_SCHEMA}
+${WORKSPACE_EXECUTION_SCHEMA}
+CREATE TABLE IF NOT EXISTS command_receipts (
+  command_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  assignment_id TEXT,
+  epoch INTEGER NOT NULL,
+  host_session_id TEXT,
+  request_digest TEXT,
+  request_schema TEXT,
+  request_version INTEGER NOT NULL DEFAULT 1 CHECK (request_version IN (1, 2)),
+  host_key TEXT,
+  accepted_sequence TEXT,
+  terminal_stream_id TEXT,
+  terminal_sequence TEXT,
+  event_id TEXT,
+  phase TEXT NOT NULL,
+  http_status INTEGER NOT NULL,
+  body_json TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  completed_at TEXT,
+  retired_at TEXT
+);
+CREATE INDEX IF NOT EXISTS command_receipts_received_idx ON command_receipts (received_at);
+CREATE INDEX IF NOT EXISTS command_receipts_event_idx ON command_receipts (event_id) WHERE event_id IS NOT NULL;
+${WORKSPACE_PREPARATION_MODE_SCHEMA}
+${WORKSPACE_CANCEL_FENCE_SCHEMA}
+${WORKSPACE_PUBLICATION_FENCE_SCHEMA}
+${SESSION_PROCESS_SCHEMA}
+CREATE TABLE IF NOT EXISTS runtime_objects (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  assignment_id TEXT NOT NULL,
+  assignment_epoch INTEGER NOT NULL,
+  host_session_id TEXT,
+  kind TEXT NOT NULL,
+  logical_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER,
+  sha256 TEXT,
+  generation INTEGER NOT NULL CHECK (generation >= 1),
+  retention_class TEXT NOT NULL,
+  state TEXT NOT NULL,
+  private_path TEXT NOT NULL,
+  producer_path TEXT,
+  sealed_device TEXT,
+  sealed_inode TEXT,
+  created_at TEXT NOT NULL,
+  sealed_at TEXT,
+  expires_at TEXT,
+  deleted_at TEXT,
+  last_error_json TEXT
+);
+CREATE INDEX IF NOT EXISTS runtime_objects_run_state_idx ON runtime_objects (run_id, state, created_at);
+CREATE INDEX IF NOT EXISTS runtime_objects_expiry_idx ON runtime_objects (expires_at) WHERE expires_at IS NOT NULL;
+${RUNTIME_OBJECTS_CORRUPT_PATH_INDEX}
+CREATE TABLE IF NOT EXISTS runtime_event_streams (
+  stream_id TEXT PRIMARY KEY,
+  next_sequence TEXT NOT NULL,
+  acknowledged_through TEXT,
+  acknowledged_sort_key TEXT,
+  replay_floor_sequence TEXT,
+  replay_floor_sort_key TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runtime_event_outbox (
+  stream_id TEXT NOT NULL,
+  sequence TEXT NOT NULL,
+  sequence_sort_key TEXT NOT NULL,
+  event_id TEXT NOT NULL UNIQUE,
+  envelope_json TEXT NOT NULL,
+  encoded_bytes INTEGER NOT NULL CHECK (encoded_bytes >= 0),
+  budget_partition TEXT NOT NULL DEFAULT 'regular' CHECK (budget_partition IN ('regular', 'control', 'emergency')),
+  occurred_at TEXT NOT NULL,
+  acknowledged_at TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (stream_id, sequence),
+  FOREIGN KEY (stream_id) REFERENCES runtime_event_streams (stream_id)
+);
+CREATE INDEX IF NOT EXISTS runtime_event_outbox_stream_replay_idx
+  ON runtime_event_outbox (stream_id, sequence_sort_key);
+CREATE INDEX IF NOT EXISTS runtime_event_outbox_stream_pending_idx
+  ON runtime_event_outbox (stream_id, acknowledged_at, sequence_sort_key);
+${OUTBOX_BUDGET_SCHEMA}
+${RUNTIME_EVENT_PRESSURE_EPISODE_COLUMNS}
+${OUTBOX_ACK_SCHEMA}
+${RUNTIME_FILE_BUDGET_SCHEMA}
+`;
+
+// user_version 0 stores carry an inline UNIQUE (run_id, real_path) on
+// `workspaces`, which CREATE TABLE IF NOT EXISTS cannot drop: rebuild the
+// table under the partial unique index, keeping every row.
+const MIGRATE_V0_TO_V1 = `
+BEGIN;
+CREATE TABLE workspaces_v1 (${WORKSPACES_COLUMNS});
+INSERT INTO workspaces_v1
+  SELECT id, run_id, project_slug, kind, path, real_path, repo_path, run_dir, context_mounts, adopted_at, released_at
+  FROM workspaces;
+DROP TABLE workspaces;
+ALTER TABLE workspaces_v1 RENAME TO workspaces;
+${WORKSPACES_ACTIVE_INDEX};
+PRAGMA user_version = 1;
+COMMIT;
+`;
+
+// Event sequences are decimal strings rather than SQLite INTEGER values: the
+// public event envelope promises precision beyond JavaScript's safe integer
+// range, while lexical sort keys retain an indexed, deterministic replay
+// order through the signed 64-bit host counter limit.
+const MIGRATE_V1_TO_V2 = `
+BEGIN;
+CREATE TABLE runtime_event_streams (
+  stream_id TEXT PRIMARY KEY,
+  next_sequence TEXT NOT NULL,
+  acknowledged_through TEXT,
+  acknowledged_sort_key TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE runtime_event_outbox (
+  stream_id TEXT NOT NULL,
+  sequence TEXT NOT NULL,
+  sequence_sort_key TEXT NOT NULL,
+  event_id TEXT NOT NULL UNIQUE,
+  envelope_json TEXT NOT NULL,
+  encoded_bytes INTEGER NOT NULL CHECK (encoded_bytes >= 0),
+  occurred_at TEXT NOT NULL,
+  acknowledged_at TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (stream_id, sequence),
+  FOREIGN KEY (stream_id) REFERENCES runtime_event_streams (stream_id)
+);
+CREATE INDEX runtime_event_outbox_stream_replay_idx
+  ON runtime_event_outbox (stream_id, sequence_sort_key);
+CREATE INDEX runtime_event_outbox_stream_pending_idx
+  ON runtime_event_outbox (stream_id, acknowledged_at, sequence_sort_key);
+PRAGMA user_version = 2;
+COMMIT;
+`;
+
+const MIGRATE_V2_TO_V3 = `
+BEGIN;
+ALTER TABLE runtime_event_streams ADD COLUMN replay_floor_sequence TEXT;
+ALTER TABLE runtime_event_streams ADD COLUMN replay_floor_sort_key TEXT;
+PRAGMA user_version = 3;
+COMMIT;
+`;
+
+// Stage A receipt rows predate request identity and canonical event linkage.
+// They remain readable as legacy rows (NULL columns); every Stage B write
+// supplies both values when it atomically emits a session command event.
+const MIGRATE_V3_TO_V4 = `
+BEGIN;
+ALTER TABLE command_receipts ADD COLUMN request_digest TEXT;
+ALTER TABLE command_receipts ADD COLUMN event_id TEXT;
+PRAGMA user_version = 4;
+COMMIT;
+`;
+
+// The Stage B async prompt recovery boundary needs the assignment fence and
+// host session that accepted the turn. Earlier Stage A rows remain readable
+// with NULL provenance and continue through the bounded legacy path.
+const MIGRATE_V4_TO_V5 = `
+BEGIN;
+ALTER TABLE command_receipts ADD COLUMN assignment_id TEXT;
+ALTER TABLE command_receipts ADD COLUMN host_session_id TEXT;
+PRAGMA user_version = 5;
+COMMIT;
+`;
+
+const MIGRATE_V5_TO_V6 = `
+BEGIN;
+CREATE TABLE runtime_objects (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  assignment_id TEXT NOT NULL,
+  assignment_epoch INTEGER NOT NULL,
+  host_session_id TEXT,
+  kind TEXT NOT NULL,
+  logical_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER,
+  sha256 TEXT,
+  generation INTEGER NOT NULL CHECK (generation >= 1),
+  retention_class TEXT NOT NULL,
+  state TEXT NOT NULL,
+  private_path TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  sealed_at TEXT,
+  expires_at TEXT,
+  deleted_at TEXT,
+  last_error_json TEXT
+);
+CREATE INDEX runtime_objects_run_state_idx ON runtime_objects (run_id, state, created_at);
+CREATE INDEX runtime_objects_expiry_idx ON runtime_objects (expires_at) WHERE expires_at IS NOT NULL;
+PRAGMA user_version = 6;
+COMMIT;
+`;
+
+const MIGRATE_V6_TO_V7 = `
+BEGIN IMMEDIATE;
+ALTER TABLE runtime_event_outbox ADD COLUMN budget_partition TEXT NOT NULL DEFAULT 'regular'
+  CHECK (budget_partition IN ('regular', 'control', 'emergency'));
+${OUTBOX_BUDGET_SCHEMA}
+UPDATE runtime_event_budget SET
+  retained_count = (SELECT COUNT(*) FROM runtime_event_outbox),
+  retained_bytes = (SELECT COALESCE(SUM(encoded_bytes), 0) FROM runtime_event_outbox),
+  unacknowledged_count = (SELECT COUNT(*) FROM runtime_event_outbox WHERE acknowledged_at IS NULL),
+  unacknowledged_bytes = (SELECT COALESCE(SUM(encoded_bytes), 0) FROM runtime_event_outbox WHERE acknowledged_at IS NULL)
+WHERE partition = 'regular';
+PRAGMA user_version = 7;
+COMMIT;
+`;
+
+const MIGRATE_V7_TO_V8 = `
+BEGIN IMMEDIATE;
+${OUTBOX_ACK_SCHEMA}
+PRAGMA user_version = 8;
+COMMIT;
+`;
+
+const MIGRATE_V8_TO_V9 = `
+BEGIN IMMEDIATE;
+${RUNTIME_FILE_BUDGET_SCHEMA}
+INSERT OR IGNORE INTO runtime_files (file_id, private_path, temporary_path, kind, wallet_id, capacity_bytes, written_bytes, sealed)
+SELECT 'object:' || id, private_path, private_path || '.' || generation || '.partial', 'object', NULL,
+  CASE WHEN state IN ('deleted', 'expired') THEN 0 WHEN state = 'pending' THEN 2 * COALESCE(size_bytes, 26214400) ELSE COALESCE(size_bytes, 26214400) END,
+  CASE WHEN state IN ('available', 'deleting', 'corrupt') THEN COALESCE(size_bytes, 0) ELSE 0 END,
+  CASE WHEN state = 'pending' THEN 0 ELSE 1 END FROM runtime_objects;
+INSERT OR IGNORE INTO runtime_file_wallets (wallet_id, remaining_bytes)
+SELECT wallet_id, 8388608 FROM runtime_event_wallets WHERE closed = 0;
+PRAGMA user_version = 9;
+COMMIT;
+`;
+
+const MIGRATE_V9_TO_V10 = `
+BEGIN IMMEDIATE;
+ALTER TABLE command_receipts ADD COLUMN request_schema TEXT;
+ALTER TABLE command_receipts ADD COLUMN host_key TEXT;
+ALTER TABLE command_receipts ADD COLUMN accepted_sequence TEXT;
+ALTER TABLE command_receipts ADD COLUMN terminal_stream_id TEXT;
+ALTER TABLE command_receipts ADD COLUMN terminal_sequence TEXT;
+PRAGMA user_version = 10;
+COMMIT;
+`;
+
+const MIGRATE_V10_TO_V11 = `
+BEGIN IMMEDIATE;
+ALTER TABLE command_receipts ADD COLUMN request_version INTEGER NOT NULL DEFAULT 1 CHECK (request_version IN (1, 2));
+PRAGMA user_version = 11;
+COMMIT;
+`;
+
+const MIGRATE_V11_TO_V12 = `
+BEGIN IMMEDIATE;
+ALTER TABLE command_receipts ADD COLUMN retired_at TEXT;
+PRAGMA user_version = 12;
+COMMIT;
+`;
+
+const MIGRATE_V12_TO_V13 = `
+BEGIN IMMEDIATE;
+ALTER TABLE runtime_objects ADD COLUMN producer_path TEXT;
+ALTER TABLE runtime_objects ADD COLUMN sealed_device TEXT;
+ALTER TABLE runtime_objects ADD COLUMN sealed_inode TEXT;
+PRAGMA user_version = 13;
+COMMIT;
+`;
+
+// Idempotent: a store reconstructed from the current schema may already carry
+// the columns. The v13 bit also counted retained rows, so it is cleared and
+// recomputed at open under the unACKed-only predicate (ADR-183).
+function migrateV13ToV14(db: DatabaseSync): void {
+  const columns = new Set(
+    (
+      db.prepare("PRAGMA table_info(runtime_event_pressure)").all() as Array<{
+        name: string;
+      }>
+    ).map((column) => column.name),
+  );
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (columns.has("since_ms")) {
+      db.exec(`UPDATE runtime_event_pressure SET pressured = 0, since_ms = NULL,
+        unacknowledged_count_at_start = NULL, unacknowledged_bytes_at_start = NULL`);
+    } else {
+      db.exec("UPDATE runtime_event_pressure SET pressured = 0");
+      db.exec(RUNTIME_EVENT_PRESSURE_EPISODE_COLUMNS);
+    }
+    db.exec("PRAGMA user_version = 14");
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+const MIGRATE_V14_TO_V15 = `
+BEGIN IMMEDIATE;
+${RUNTIME_OBJECTS_CORRUPT_PATH_INDEX}
+PRAGMA user_version = 15;
+COMMIT;
+`;
+
+/** Wallet closure and absent history cannot prove physical retirement; preserve unknown owners independently. */
+function seedMissingSessionProcesses(
+  db: DatabaseSync,
+  context: HostProcessContext,
+  observedAt: string,
+): void {
+  const corrupt = db
+    .prepare(
+      `SELECT 1 FROM runtime_event_wallets wallet
+      LEFT JOIN command_receipts receipt ON receipt.command_id=wallet.wallet_id
+      WHERE (wallet.closed=0 AND receipt.command_id IS NULL)
+        OR receipt.command_id IS NOT NULL AND (receipt.kind<>'session.create'
+          OR receipt.run_id IS NOT wallet.run_id OR receipt.assignment_id IS NOT wallet.assignment_id
+          OR receipt.epoch IS NOT wallet.assignment_epoch) LIMIT 1`,
+    )
+    .get();
+
+  if (corrupt)
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      "A legacy producer wallet has missing or conflicting create identity; preserve the store for diagnosis",
+    );
+  const isolationOwner = db.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?",
+  ).get(ISOLATION_SCOPE_TABLE)
+    ? "AND NOT EXISTS (SELECT 1 FROM isolation_process_scopes s WHERE s.command_id=w.wallet_id)"
+    : "";
+  db.prepare(
+    `INSERT INTO session_process_obligations
+      (command_id,run_id,assignment_id,epoch,host_session_id,process_group,phase,registered_at,retired_at,os_boot_identity,pid_namespace)
+      SELECT w.wallet_id,w.run_id,w.assignment_id,w.assignment_epoch,w.host_session_id,NULL,'unproven',?,NULL,?,?
+      FROM runtime_event_wallets w LEFT JOIN command_receipts r ON r.command_id=w.wallet_id
+      WHERE NOT EXISTS(SELECT 1 FROM session_process_obligations p WHERE p.command_id=w.wallet_id)
+        ${isolationOwner}
+        AND (r.phase='rejected' AND r.http_status BETWEEN 400 AND 599 AND r.completed_at IS NOT NULL
+          AND w.host_session_id IS NULL AND r.host_session_id IS NULL
+          AND json_type(r.body_json,'$.details.sessionCreateQuiescence')='object'
+          AND json_type(r.body_json,'$.details.sessionCreateQuiescence.version')='integer'
+          AND json_extract(r.body_json,'$.details.sessionCreateQuiescence.version')=1
+          AND json_extract(r.body_json,'$.details.sessionCreateQuiescence.process')='not_started'
+          AND (SELECT count(*) FROM json_each(r.body_json,'$.details.sessionCreateQuiescence'))=2
+          AND NOT EXISTS(SELECT 1 FROM runtime_event_outbox e
+            WHERE json_extract(e.envelope_json,'$.eventType')='session.created'
+              AND json_extract(e.envelope_json,'$.payload.createdByCommandId')=w.wallet_id)) IS NOT TRUE`,
+  ).run(observedAt, context.osBootIdentity, context.pidNamespace);
+}
+
+function migrateV15ToV16(
+  db: DatabaseSync,
+  context: HostProcessContext,
+  observedAt: string,
+): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(SESSION_PROCESS_SCHEMA);
+    seedMissingSessionProcesses(db, context, observedAt);
+    db.exec("PRAGMA user_version=16");
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+const MIGRATE_V16_TO_V17 = `
+BEGIN IMMEDIATE;
+ALTER TABLE workspaces ADD COLUMN company_id TEXT CHECK ((company_id IS NULL AND project_slug <> '_company') OR (company_id IS NOT NULL AND length(company_id) BETWEEN 1 AND 128 AND project_slug='_company' AND kind='directory' AND repo_path IS NULL AND context_mounts IS NULL));
+PRAGMA user_version = 17;
+COMMIT;
+`;
+
+const MIGRATE_V22_TO_V23 = `
+BEGIN IMMEDIATE;
+${SESSION_PROCESS_RUN_INDEX}
+PRAGMA user_version = 23;
+COMMIT;
+`;
+
+function assertSupportedHostStore(db: DatabaseSync, version: number): void {
+  // The isolation pilot used overlapping user_version values for unrelated
+  // tables. Keep its bytes and identity intact until an explicit migration.
+  const objects = db.prepare(`
+    SELECT name FROM sqlite_schema WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%'
+  `).all() as Array<{ name: string }>;
+  const names = new Set(objects.map(({ name }) => name));
+  if (names.size === 0 && version === 0) return;
+
+  const required = ["host_identity", "run_fences", "command_receipts", "workspaces"];
+  if (version >= 22) required.push("workspace_execution_state", "workspace_workload_cancel_fences");
+  if (version >= 23) required.push("session_process_run_idx");
+  if (version >= 24) required.push("host_channel_state");
+  if (version >= 25) required.push("host_project_bindings");
+  const receipts = ["non_run_command_receipts", "managed_project_checkouts", "managed_project_current"];
+  const hasRoots = db.prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name='file_roots'").get() !== undefined;
+  if (version >= 29 || (version === 28 && (!hasRoots || receipts.some((name) => names.has(name)))))
+    required.push(...receipts);
+  if (version >= 29 && !hasRoots)
+    throw new HostRuntimeEventError("stream_corrupt", "missing workspace root identity column");
+  if (version >= 30)
+    required.push(
+      "operational_integrity_snapshots",
+      "operational_integrity_commands",
+      "operational_worktree_branches",
+    );
+  if (version >= 31)
+    required.push("host_company_bindings");
+  if (version >= 32)
+    required.push(ISOLATION_SCOPE_TABLE, "isolation_active_native_scope_uq",
+      "isolation_scope_recovery_idx", "isolation_scope_workspace_hold_idx");
+  const divergences = objects.filter(({ name }) =>
+    name.startsWith("operation_") || name === "session_isolation_scopes" ||
+    name === "workspace_root_identities",
+  );
+  const missing = required.filter((name) => !names.has(name));
+
+  // The overlapping pilot and manager-local formats are also distinguishable
+  // by the published workspace fence and the session-process Run index.
+  const workspaceFence = version < 22 || db.prepare(
+    "SELECT name FROM pragma_table_info('workspace_execution_state') WHERE name = 'publication_fence'",
+  ).get() !== undefined;
+  const sessionRunIndex = version < 23 || (db.prepare(
+    "SELECT name FROM pragma_index_info('session_process_run_idx') ORDER BY seqno",
+  ).all() as Array<{ name: string }>).map(({ name }) => name).join(",") ===
+    "run_id,registered_at,command_id";
+
+  const scopeColumns = version < 32 || db.prepare(`
+    SELECT COUNT(*) AS count FROM pragma_table_info('isolation_process_scopes')
+    WHERE name IN ('execution_id','command_id','operation_id','session_process_command_id',
+      'host_key','store_id','capability_digest','physical_key','physical_generation','native_witness_json',
+      'retirement_digest','compacted_at')
+  `).get()?.count === 12;
+  const scopeOwnerKeys = version < 32 || db.prepare(`
+    SELECT COUNT(*) AS count FROM pragma_foreign_key_list('isolation_process_scopes')
+    WHERE on_delete='RESTRICT' AND
+      (("table"='command_receipts' AND "from"='command_id' AND "to"='command_id')
+      OR ("table"='session_process_obligations' AND "from"='session_process_command_id' AND "to"='command_id')
+      OR ("table"='non_run_command_receipts' AND "from"='operation_id' AND "to"='operation_id'))
+  `).get()?.count === 3;
+  const scopeGuards = version < 32 || db.prepare(`
+    SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='trigger' AND name IN (
+      'isolation_scope_insert_guard','isolation_scope_update_guard','isolation_scope_delete_guard',
+      'isolation_scope_command_success','isolation_scope_operation_success','isolation_scope_acp_release',
+      'isolation_scope_command_retirement','isolation_scope_operation_retirement',
+      'isolation_scope_command_compaction','isolation_scope_operation_compaction',
+      'isolation_scope_workspace_release','isolation_scope_workspace_reuse',
+      'isolation_scope_workspace_delete','isolation_scope_managed_checkout_release')
+  `).get()?.count === 14;
+  const unexpectedScopeTable = version < 32 && names.has(ISOLATION_SCOPE_TABLE);
+
+  if (divergences.length || missing.length || !workspaceFence || !sessionRunIndex || !scopeColumns ||
+    !scopeOwnerKeys || !scopeGuards || unexpectedScopeTable) {
+    throw new HostRuntimeEventError("stream_corrupt", "unsupported host state schema fingerprint");
+  }
+}
+
+function applySchema(
+  db: DatabaseSync,
+  userVersion: number,
+  context: HostProcessContext,
+  observedAt: string,
+): void {
+  const fresh =
+    db
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'host_identity'",
+      )
+      .get() === undefined;
+
+  if (fresh) {
+    installIsolationSchema(db, SCHEMA);
+    return;
+  }
+
+  if (userVersion < 1) db.exec(MIGRATE_V0_TO_V1);
+  if (userVersion < 2) db.exec(MIGRATE_V1_TO_V2);
+  if (userVersion < 3) db.exec(MIGRATE_V2_TO_V3);
+  if (userVersion < 4) db.exec(MIGRATE_V3_TO_V4);
+  if (userVersion < 5) db.exec(MIGRATE_V4_TO_V5);
+  if (userVersion < 6) db.exec(MIGRATE_V5_TO_V6);
+  if (userVersion < 7) db.exec(MIGRATE_V6_TO_V7);
+  if (userVersion < 8) db.exec(MIGRATE_V7_TO_V8);
+  if (userVersion < 9) db.exec(MIGRATE_V8_TO_V9);
+  if (userVersion < 10) db.exec(MIGRATE_V9_TO_V10);
+  if (userVersion < 11) db.exec(MIGRATE_V10_TO_V11);
+  if (userVersion < 12) db.exec(MIGRATE_V11_TO_V12);
+  if (userVersion < 13) db.exec(MIGRATE_V12_TO_V13);
+  if (userVersion < 14) migrateV13ToV14(db);
+  if (userVersion < 15) db.exec(MIGRATE_V14_TO_V15);
+  if (userVersion < 16) migrateV15ToV16(db, context, observedAt);
+  if (userVersion < 17) db.exec(MIGRATE_V16_TO_V17);
+  if (userVersion < 18)
+    db.exec(
+      `BEGIN IMMEDIATE; ${WORKSPACE_WAIT_SCHEMA} PRAGMA user_version = 18; COMMIT;`,
+    );
+  if (userVersion < 19) {
+    db.exec(
+      `BEGIN IMMEDIATE; ${WORKSPACE_EXECUTION_SCHEMA} PRAGMA user_version = 19; COMMIT;`,
+    );
+  }
+  if (userVersion < 20) {
+    db.exec(
+      `BEGIN IMMEDIATE; ${WORKSPACE_PREPARATION_MODE_SCHEMA} PRAGMA user_version = 20; COMMIT;`,
+    );
+  }
+  if (userVersion < 21)
+    db.exec(`BEGIN IMMEDIATE; ${WORKSPACE_CANCEL_FENCE_SCHEMA} PRAGMA user_version = 21; COMMIT;`);
+  if (userVersion < 22)
+    db.exec(`BEGIN IMMEDIATE; ${WORKSPACE_PUBLICATION_FENCE_SCHEMA} PRAGMA user_version = 22; COMMIT;`);
+  if (userVersion < 23) db.exec(MIGRATE_V22_TO_V23);
+  if (userVersion < 24) {
+    db.exec(`BEGIN IMMEDIATE; ${HOST_CHANNEL_SCHEMA} PRAGMA user_version = 24; COMMIT;`);
+  }
+  if (userVersion < 25) {
+    db.exec(`BEGIN IMMEDIATE; ${HOST_PROJECT_BINDING_SCHEMA} PRAGMA user_version = 25; COMMIT;`);
+  }
+  if (userVersion < 26) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('session_process_obligations') WHERE name='process_owner_kind'").get()) {
+        db.exec(`ALTER TABLE session_process_obligations ADD COLUMN process_owner_kind TEXT NOT NULL DEFAULT 'posix_pgid'
+          CHECK (process_owner_kind IN ('posix_pgid','win32_job'));
+          ALTER TABLE session_process_obligations ADD COLUMN process_owner_token TEXT
+          CHECK ((process_owner_kind='posix_pgid' AND process_owner_token IS NULL)
+            OR (process_owner_kind='win32_job' AND typeof(process_owner_token)='text' AND length(process_owner_token)=32 AND process_owner_token NOT GLOB '*[^0-9a-f]*'));`);
+      }
+      db.exec("PRAGMA user_version = 27; COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  } else if (userVersion === 26) {
+    // v26 allowed a NULL Windows token through SQL three-valued logic. Never invent a witness.
+    const columns = `command_id,run_id,assignment_id,epoch,host_session_id,process_group,
+      process_owner_kind,process_owner_token,os_boot_identity,pid_namespace,retired_os_boot_identity,
+      phase,registered_at,retired_at`;
+    try {
+      db.exec(`BEGIN IMMEDIATE;
+        ALTER TABLE session_process_obligations RENAME TO prior_process_obligations;
+        DROP INDEX session_process_pending_run_idx;
+        DROP INDEX session_process_active_group_uq;
+        DROP INDEX session_process_run_idx;
+        ${SESSION_PROCESS_SCHEMA}
+        INSERT INTO session_process_obligations (${columns}) SELECT ${columns} FROM prior_process_obligations;
+        DROP TABLE prior_process_obligations;
+        PRAGMA user_version = 27;
+        COMMIT;`);
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  // Both v28 lineages exist. Install missing receipt tables and leave old root identities unknown.
+  if (userVersion < 29) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(PROJECT_RECEIPTS_SCHEMA);
+      // A pre-upgrade directory may already have changed. Never backfill a
+      // witness from a later observation of an untrusted filesystem path.
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name='file_roots'").get())
+        db.exec("ALTER TABLE workspaces ADD COLUMN file_roots TEXT");
+      db.exec("PRAGMA user_version = 29; COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  if (userVersion < 30) {
+    db.exec(`BEGIN IMMEDIATE; ${OPERATIONAL_INTEGRITY_SCHEMA} PRAGMA user_version = 30; COMMIT;`);
+  }
+  if (userVersion < 31) {
+    db.exec(`BEGIN IMMEDIATE; ${HOST_COMPANY_BINDING_SCHEMA} PRAGMA user_version = 31; COMMIT;`);
+  }
+  if (userVersion < 32) installIsolationSchema(db, "");
+}
+
+function installIsolationSchema(db: DatabaseSync, predecessorSchema: string): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(predecessorSchema);
+    db.exec(ISOLATION_STORE_SCHEMA);
+    if (db.prepare("PRAGMA foreign_key_check").get())
+      throw new HostRuntimeEventError("stream_corrupt", "Host store contains invalid isolation owner references");
+    db.exec(`PRAGMA user_version = ${HOST_STATE_SCHEMA_VERSION}; COMMIT;`);
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+export type HostCompanyBindingRow = Readonly<{
+  companyId: string;
+  revision: number;
+  digest: string;
+  appliedAt: string;
+  removedAt: string | null;
+}>;
+
+type StoredCompanyBinding = {
+  company_id: string;
+  revision: number;
+  digest: string;
+  applied_at: string;
+  removed_at: string | null;
+};
+
+function toCompanyBindingRow(row: StoredCompanyBinding): HostCompanyBindingRow {
+  return {
+    companyId: row.company_id,
+    revision: row.revision,
+    digest: row.digest,
+    appliedAt: row.applied_at,
+    removedAt: row.removed_at,
+  };
+}
+
+function applyHostCompanyBinding(
+  db: DatabaseSync,
+  request: CompanyBindingRequest,
+  nowIso: string,
+): CompanyBindingOutcome {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const current = db.prepare(`
+      SELECT company_id, revision, digest, applied_at, removed_at
+      FROM host_company_bindings WHERE company_id = ?
+    `).get(request.companyId) as StoredCompanyBinding | undefined;
+    if (current) {
+      if (current.revision > request.grantRevision) return "stale";
+      if (current.revision === request.grantRevision) {
+        if (current.digest !== request.bindingDigest) return "conflict";
+        const currentlyActive = current.removed_at === null;
+        if (!currentlyActive && request.action === "install") return "stale";
+        if (currentlyActive === (request.action === "install")) return "replayed";
+      }
+    }
+    const appliedAt =
+      request.action === "remove" && current?.applied_at
+        ? current.applied_at
+        : nowIso;
+    const removedAt = request.action === "remove" ? nowIso : null;
+    db.prepare(`
+      INSERT INTO host_company_bindings
+        (company_id, revision, digest, applied_at, removed_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (company_id) DO UPDATE SET
+        revision = excluded.revision,
+        digest = excluded.digest,
+        applied_at = excluded.applied_at,
+        removed_at = excluded.removed_at
+    `).run(request.companyId, request.grantRevision, request.bindingDigest, appliedAt, removedAt);
+    db.exec("COMMIT");
+    return "applied";
+  } finally {
+    if (db.isTransaction) db.exec("ROLLBACK");
+  }
+}
+
+type StoredProjectBinding = {
+  project_id: string;
+  revision: string;
+  digest: string;
+  source_revision: string | null;
+  locator: string | null;
+  ref: string | null;
+};
+
+function applyHostProjectBinding(
+  db: DatabaseSync,
+  update: ProjectBindingUpdate,
+): ProjectBindingOutcome {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const current = db.prepare(`
+      SELECT project_id, CAST(revision AS TEXT) AS revision, digest, source_revision, locator, ref
+      FROM host_project_bindings WHERE repository_id = ?
+    `).get(update.repositoryId) as StoredProjectBinding | undefined;
+    const revision = BigInt(update.revision);
+    const sourceRevision = update.kind === "install" ? update.sourceRevision : null;
+    const locator = update.kind === "install" ? update.locator : null;
+    const ref = update.kind === "install" ? update.ref : null;
+    if (current) {
+      if (current.project_id !== update.projectId) return "conflict";
+      const currentRevision = BigInt(current.revision);
+      if (currentRevision > revision) return "stale";
+      if (currentRevision === revision) {
+        if (current.digest !== update.digest) return "conflict";
+        if (current.locator === null && locator !== null) return "stale";
+        if (current.locator === locator)
+          return current.source_revision === sourceRevision && current.ref === ref
+            ? "replayed"
+            : "conflict";
+        if (locator !== null) return "conflict";
+      }
+    }
+    db.prepare(`
+      INSERT INTO host_project_bindings
+        (repository_id, project_id, revision, digest, source_revision, locator, ref)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (repository_id) DO UPDATE SET
+        revision = excluded.revision, digest = excluded.digest,
+        source_revision = excluded.source_revision, locator = excluded.locator, ref = excluded.ref
+    `).run(update.repositoryId, update.projectId, revision, update.digest, sourceRevision, locator, ref);
+    db.exec("COMMIT");
+    return "applied";
+  } finally {
+    if (db.isTransaction) db.exec("ROLLBACK");
+  }
+}
 
 export function openHostState(opts: OpenHostStateOptions = {}): HostState {
   const limits = opts.limits
@@ -95,7 +1731,108 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
   });
 
   try {
-    const hostKey = resolveOrMintHostKey(db, opts.pinnedKey, now);
+    if (stateDir) {
+      mkdirSync(stateDir, { recursive: true });
+      accessSync(stateDir, fsConstants.W_OK);
+      stateDirReal = realpathSync(stateDir);
+    }
+    db = new DatabaseSync(
+      stateDir ? path.join(stateDir, HOST_STATE_FILE) : ":memory:",
+    );
+    openedDatabase = db;
+    const { user_version: userVersion } = db
+      .prepare("PRAGMA user_version")
+      .get() as {
+      user_version: number;
+    };
+
+    if (userVersion > HOST_STATE_SCHEMA_VERSION) {
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "host state schema is newer than this supervisor",
+      );
+    }
+    assertSupportedHostStore(db, userVersion);
+    db.exec("PRAGMA foreign_keys = ON");
+    if (db.prepare("PRAGMA foreign_keys").get()?.foreign_keys !== 1)
+      throw new HostRuntimeEventError("stream_corrupt", "SQLite host store requires foreign-key enforcement");
+    if (stateDir) {
+      db.exec("PRAGMA journal_mode = WAL");
+      // A command receipt and its durable event are a recovery boundary; NORMAL
+      // risks acknowledging an ACP side effect whose outbox row is absent after
+      // a power loss. Stage B chooses correctness over the local write latency.
+      db.exec("PRAGMA synchronous = FULL");
+    }
+    db.exec("PRAGMA cache_size = -65536");
+    db.exec("PRAGMA temp_store = MEMORY");
+    applySchema(db, userVersion, processContext, now().toISOString());
+    if (userVersion > 0 && userVersion < HOST_STATE_SCHEMA_VERSION) {
+      log?.info(
+        { from: userVersion, to: HOST_STATE_SCHEMA_VERSION },
+        "host state schema upgraded",
+      );
+    }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare("INSERT INTO host_channel_state (id, store_id) VALUES (1, ?) ON CONFLICT (id) DO NOTHING")
+        .run(randomUUID());
+      const channel = db.prepare("SELECT store_id FROM host_channel_state WHERE id = 1").get() as { store_id: string };
+      storeId = channel.store_id;
+      seedMissingSessionProcesses(db, processContext, now().toISOString());
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+    db.exec(ACTIVE_FRAME_SCHEMA);
+    db.exec(ACTIVE_FILE_PROGRESS_SCHEMA);
+    db = reuseSqliteStatements(db, log);
+  } catch (err) {
+    openedDatabase?.close();
+    throw new HostStateUnwritableError(stateDir ?? ":memory:", err);
+  }
+
+  const identityRow = db
+    .prepare("SELECT host_key FROM host_identity WHERE id = 1")
+    .get() as { host_key: string } | undefined;
+  const pinned = opts.pinnedKey?.trim() || undefined;
+
+  if (pinned && !HOST_KEY_PATTERN.test(pinned)) {
+    db.close();
+    throw new Error(
+      "MAISTER_EXECUTION_HOST_KEY must match ^[A-Za-z0-9_-]{8,64}$",
+    );
+  }
+
+  let hostKey: string;
+
+  if (identityRow) {
+    if (pinned && pinned !== identityRow.host_key) {
+      db.close();
+      throw new HostKeyConflictError(identityRow.host_key, pinned);
+    }
+    hostKey = identityRow.host_key;
+  } else {
+    hostKey = pinned ?? mintHostKey();
+    db.prepare(
+      "INSERT INTO host_identity (id, host_key, created_at) VALUES (1, ?, ?)",
+    ).run(hostKey, now().toISOString());
+  }
+
+  try {
+    auditRuntimeEventState(db);
+    assertStoredOutboxFits(db, limits);
+    auditRuntimeFileBudget(db, limits);
+  } catch (error) {
+    db.close();
+    if (error instanceof HostRuntimeEventError) throw error;
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      `runtime event outbox startup audit failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
 
   runStartupAudits(db, limits, auditRuntimeEventState, auditRuntimeFileBudget);
   const storage = createSqliteStorage({
@@ -105,18 +1842,23 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     logger: log,
   });
   const bootId = randomUUID();
-  const ctx = createHostStateContext({
-    db,
-    storage,
-    limits,
-    hostKey,
-    bootId,
-    storeId,
-    stateDirReal,
-    processContext,
-    log,
-    now,
-  });
+  const isolation = createIsolationStore({ db, storage, hostKey, storeId, bootId, now, ...processContext });
+  // The OR'd "constrained" bit funds completions and teardown from producer
+  // wallets and drains output on teardown. It is NOT the manager-facing
+  // pressure (`stream.pressured`, unACKed only — ADR-183): retained rows at
+  // soft, file pressure and physical headroom constrain funding too.
+  const constrained = (
+    budget: OutboxBudgetSnapshot,
+    filePressure: boolean,
+  ): boolean =>
+    budget.pressured ||
+    retainedAtThreshold(
+      budget.regular,
+      limits.eventSoftBytes,
+      limits.eventSoftRows,
+    ) ||
+    filePressure ||
+    !physicalCapacityAvailable(budget, 0);
 
   // An old process cannot still own a parser reservation on this single host.
   db.exec("DELETE FROM runtime_frame_file_credits");
@@ -145,7 +1887,9 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     bootId,
     storeId,
     stateDirReal,
-    projectOperations: projectReceiptStore({
+    projectOperations: projectReceiptStore({db,storage,hostKey,storeId,stateDirReal,now,assertPhysicalAdmission,isolation}),
+    isolation,
+    operationalIntegrity: createOperationalIntegrityStore({
       db,
       storage,
       hostKey,
@@ -159,12 +1903,1714 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     reportRuntimeStorageFailure: storage.reportFailure,
     subscribeRuntimeStorageFailure: storage.subscribeFailure,
     runtimeStorageSnapshot: storage.snapshot,
-    ...createBindingsStore(ctx),
-    ...createFencesAndProcessesStore(ctx),
-    ...createWorkspacesStore(ctx),
-    ...createRuntimeFilesAndObjectsStore(ctx),
-    ...outbox,
-    ...receipts,
+    getFence(runId) {
+      const row = db
+        .prepare(
+          "SELECT run_id, assignment_id, epoch, updated_at FROM run_fences WHERE run_id = ?",
+        )
+        .get(runId) as
+        | {
+            run_id: string;
+            assignment_id: string;
+            epoch: number;
+            updated_at: string;
+          }
+        | undefined;
+
+      return row
+        ? {
+            runId: row.run_id,
+            assignmentId: row.assignment_id,
+            epoch: Number(row.epoch),
+            updatedAt: row.updated_at,
+          }
+        : null;
+    },
+    setFence(runId, assignmentId, epoch) {
+      return storage.write(() => {
+        db.prepare(
+          `INSERT INTO run_fences (run_id, assignment_id, epoch, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (run_id) DO UPDATE SET
+           assignment_id = excluded.assignment_id,
+           epoch = excluded.epoch,
+           updated_at = excluded.updated_at`,
+        ).run(runId, assignmentId, epoch, now().toISOString());
+      });
+    },
+    registerSessionProcess(input) {
+      return storage.write(() => {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const admitted = db
+            .prepare(
+              `SELECT 1 FROM command_receipts receipt
+            JOIN runtime_event_wallets wallet ON wallet.wallet_id=receipt.command_id
+            JOIN run_fences fence ON fence.run_id=receipt.run_id
+            WHERE receipt.command_id=? AND receipt.kind='session.create' AND receipt.phase='accepted'
+              AND receipt.run_id=? AND receipt.assignment_id=? AND receipt.epoch=?
+              AND wallet.run_id=receipt.run_id AND wallet.assignment_id=receipt.assignment_id
+              AND wallet.assignment_epoch=receipt.epoch AND wallet.closed=0
+              AND (wallet.host_session_id IS NULL OR wallet.host_session_id=?)
+              AND (receipt.host_session_id IS NULL OR receipt.host_session_id=?)
+              AND (receipt.host_key IS NULL OR receipt.host_key=?)
+              AND fence.assignment_id=receipt.assignment_id AND fence.epoch=receipt.epoch
+              AND NOT EXISTS (
+                SELECT 1 FROM workspaces owned JOIN workspaces physical ON physical.real_path=owned.real_path
+                JOIN workspace_execution_state operation ON operation.workspace_id=physical.id
+                WHERE owned.run_id=receipt.run_id AND operation.operation_claim_id IS NOT NULL
+              )`,
+            )
+            .get(
+              input.commandId,
+              input.runId,
+              input.assignmentId,
+              input.epoch,
+              input.hostSessionId,
+              input.hostSessionId,
+              hostKey,
+            );
+
+          if (
+            !admitted ||
+            !input.hostSessionId ||
+            !Number.isSafeInteger(input.processGroup) ||
+            input.processGroup <= 0 ||
+            (process.platform === "win32") !== Boolean(input.processOwnerToken) ||
+            (input.processOwnerToken !== undefined && !/^[a-f0-9]{32}$/u.test(input.processOwnerToken))
+          )
+            throw new HostRuntimeEventError(
+              "command_invariant_conflict",
+              "Session process registration requires its current accepted create and open producer wallet",
+            );
+          if (!input.isolation && isolation.hasCommandHold(input.commandId))
+            throw new HostRuntimeEventError("command_invariant_conflict", "Protected ACP registration requires its native isolation proof");
+          const existing = db
+            .prepare(
+              `SELECT ${SESSION_PROCESS_COLUMNS} FROM session_process_obligations WHERE command_id=?`,
+            )
+            .get(input.commandId) as SessionProcessObligation | undefined;
+
+          if (existing) {
+            if (
+              existing.runId !== input.runId ||
+              existing.assignmentId !== input.assignmentId ||
+              existing.epoch !== input.epoch ||
+              existing.hostSessionId !== input.hostSessionId ||
+              existing.processGroup !== input.processGroup ||
+              existing.processOwnerToken !== (input.processOwnerToken ?? null) ||
+              existing.osBootIdentity !== processContext.osBootIdentity ||
+              existing.pidNamespace !== processContext.pidNamespace ||
+              existing.phase !== "registered"
+            )
+              throw new HostRuntimeEventError(
+                "command_invariant_conflict",
+                "Session process identity cannot be replaced or reactivated",
+              );
+          } else {
+            db.prepare(
+              `INSERT INTO session_process_obligations
+              (command_id,run_id,assignment_id,epoch,host_session_id,process_group,phase,registered_at,retired_at,os_boot_identity,pid_namespace,process_owner_kind,process_owner_token)
+              VALUES (?,?,?,?,?,?,'registered',?,NULL,?,?,?,?)`,
+            ).run(
+              input.commandId,
+              input.runId,
+              input.assignmentId,
+              input.epoch,
+              input.hostSessionId,
+              input.processGroup,
+              now().toISOString(),
+              processContext.osBootIdentity,
+              processContext.pidNamespace,
+              input.processOwnerToken ? "win32_job" : "posix_pgid",
+              input.processOwnerToken ?? null,
+            );
+          }
+          if (input.isolation)
+            isolation.registerInTransaction(input.isolation, input.commandId);
+          db.exec("COMMIT");
+        } catch (error) {
+          if (db.isTransaction) db.exec("ROLLBACK");
+          throw error;
+        }
+      });
+    },
+    outstandingWorkspaceWorkloads() {
+      return Boolean(db.prepare(`
+        SELECT 1 FROM command_receipts
+        WHERE kind IN ('workspace.run', 'workspace.cancel') AND (
+          phase = 'accepted' OR
+          (phase = 'rejected' AND json_extract(body_json, '$.workspacePhase') = 'indeterminate') OR
+          (phase = 'completed' AND json_extract(body_json, '$.result.quiescence') = 'uncertain')
+        ) LIMIT 1
+      `).get());
+    },
+    pendingSessionProcesses() {
+      return db
+        .prepare(
+          `SELECT ${SESSION_PROCESS_COLUMNS} FROM session_process_obligations
+        WHERE phase<>'released' ORDER BY registered_at,command_id`,
+        )
+        .all() as SessionProcessObligation[];
+    },
+    sessionProcessesForRun(runId) {
+      return db
+        .prepare(
+          `SELECT ${SESSION_PROCESS_COLUMNS} FROM session_process_obligations
+        WHERE run_id=? ORDER BY registered_at,command_id`,
+        )
+        .all(runId) as SessionProcessObligation[];
+    },
+    releaseSessionProcess(commandId, retiredAt) {
+      return storage.write(() => {
+        if (isolation.hasCommandHold(commandId))
+          throw new HostRuntimeEventError("command_invariant_conflict", "Protected ACP retirement requires its native isolation proof");
+        const existing = db
+          .prepare(
+            `SELECT ${SESSION_PROCESS_COLUMNS} FROM session_process_obligations WHERE command_id=?`,
+          )
+          .get(commandId) as SessionProcessObligation | undefined;
+
+        if (
+          !existing ||
+          existing.processGroup === null ||
+          !Number.isFinite(Date.parse(retiredAt))
+        )
+          throw new HostRuntimeEventError(
+            "command_invariant_conflict",
+            "Session process retirement requires its known registered group and explicit retirement time",
+          );
+        if (existing.phase === "released") return;
+        if (
+          existing.osBootIdentity !== processContext.osBootIdentity ||
+          existing.pidNamespace !== processContext.pidNamespace
+        )
+          throw new HostRuntimeEventError(
+            "command_invariant_conflict",
+            "A different OS boot or PID namespace cannot retire a stored numeric process group",
+          );
+        db.prepare(
+          `UPDATE session_process_obligations SET phase='released',retired_at=?
+          WHERE command_id=? AND phase='registered'`,
+        ).run(retiredAt, commandId);
+      });
+    },
+    releaseSessionProcessesFromPriorBoot() {
+      const current = readHostProcessContext();
+
+      return storage.write(() =>
+        Number(
+          db
+            .prepare(
+              `UPDATE session_process_obligations
+        SET phase='released',retired_at=?,retired_os_boot_identity=?
+        WHERE phase<>'released' AND os_boot_identity IS NOT NULL AND os_boot_identity<>?
+          AND NOT EXISTS (SELECT 1 FROM isolation_process_scopes s
+            WHERE s.command_id=session_process_obligations.command_id AND s.phase<>'retired')`,
+            )
+            .run(
+              now().toISOString(),
+              current.osBootIdentity,
+              current.osBootIdentity,
+            ).changes,
+        ),
+      );
+    },
+    getReceipt(commandId) {
+      const row = db
+        .prepare(
+          `SELECT ${RECEIPT_COLUMNS} FROM command_receipts WHERE command_id = ?`,
+        )
+        .get(commandId) as CommandReceiptDbRow | undefined;
+
+      return row ? toCommandReceiptRow(row) : null;
+    },
+    acceptedRuntimeObjectReceipts(afterCommandId, limit) {
+      return (
+        db
+          .prepare(
+            `SELECT ${RECEIPT_COLUMNS} FROM command_receipts
+             WHERE phase = 'accepted' AND host_session_id IS NOT NULL
+               AND kind IN ('runtime_object.upload', 'runtime_object.delete')
+               AND command_id > ? ORDER BY command_id LIMIT ?`,
+          )
+          .all(afterCommandId, limit) as CommandReceiptDbRow[]
+      ).map(toCommandReceiptRow);
+    },
+    putReceipt(row: CommandReceiptRow, admission?: ReceiptAdmission, protectedReservation?: IsolationReservation) {
+      return storage.write(() => {
+        try {
+          if (row.phase === "accepted" && admission?.kind !== "teardown")
+            assertPhysicalAdmission();
+          db.exec("BEGIN IMMEDIATE");
+          admitRuntimeReceipt(row, admission);
+          const dispositionId = (row.body as { archiveDispositionId?: unknown }).archiveDispositionId;
+          if (row.kind === "workspace.release" && row.phase === "accepted" && typeof dispositionId === "string" &&
+            db.prepare(`SELECT 1 FROM command_receipts WHERE kind='workspace.release'
+              AND command_id<>? AND json_extract(body_json, '$.archiveDispositionId')=?
+              AND (phase IN ('accepted','completed') OR json_extract(body_json, '$.workspacePhase')='indeterminate')`
+            ).get(row.commandId, dispositionId))
+            throw new SupervisorError("CONFLICT", "Another command owns this retained release", {
+              details: { reason: "workspace_writer_active" },
+            });
+          writeReceiptRow(db, row);
+          if (protectedReservation) {
+            if (row.phase !== "accepted" || !("commandId" in protectedReservation.owner) ||
+              protectedReservation.owner.commandId !== row.commandId)
+              throw new HostRuntimeEventError("command_invariant_conflict", "Isolation reservation requires its own accepted receipt");
+            isolation.reserveInTransaction(protectedReservation);
+          }
+          if (row.kind === "workspace.cancel" && row.phase === "accepted") {
+            const target = (row.body as { workspaceTarget?: unknown }).workspaceTarget;
+            if (!row.assignmentId || !isWorkspaceCancelTarget(target))
+              throw new HostRuntimeEventError("command_invariant_conflict", "Invalid workspace cancellation owner");
+            db.prepare(`
+              INSERT INTO workspace_workload_cancel_fences (
+                target_command_id, cancellation_command_id, run_id, assignment_id,
+                assignment_epoch, workspace_id, generation
+              ) SELECT ?, ?, ?, ?, ?, ?, ?
+                WHERE NOT EXISTS (SELECT 1 FROM command_receipts WHERE command_id = ?)
+              ON CONFLICT(target_command_id) DO NOTHING
+            `).run(target.commandId, row.commandId, row.runId, row.assignmentId, row.epoch,
+              target.handle, target.generation, target.commandId);
+          }
+          settleReceiptBudget(db, row);
+          db.exec("COMMIT");
+        } catch (error) {
+          if (db.isTransaction) db.exec("ROLLBACK");
+          logAdmissionRefusal(row, admission, error);
+          throw error;
+        }
+        notifyCapacity();
+      });
+    },
+    producerWalletOpen(walletId) {
+      return (
+        db
+          .prepare(
+            "SELECT 1 FROM runtime_event_wallets WHERE wallet_id = ? AND closed = 0",
+          )
+          .get(walletId) !== undefined
+      );
+    },
+    reserveProducerReceipt(row, outputBindingCount) {
+      state.putReceipt(row, { kind: "producer", outputBindingCount });
+    },
+    bindProducerSession(walletId, hostSessionId) {
+      return storage.write(() => {
+        const result = db
+          .prepare(
+            `UPDATE runtime_event_wallets SET host_session_id = ?
+        WHERE wallet_id = ? AND closed = 0 AND (host_session_id IS NULL OR host_session_id = ?)`,
+          )
+          .run(hostSessionId, walletId, hostSessionId);
+
+        if (result.changes !== 1)
+          throw new HostRuntimeEventError(
+            "stream_identity_conflict",
+            "producer session does not match its reserved wallet",
+          );
+      });
+    },
+    closeProducerWallet(walletId) {
+      return storage.write(() => {
+        closeProducerWallet(db, walletId);
+        notifyCapacity();
+      });
+    },
+    runtimeEventOutboxRefusesFrames() {
+      return outboxRefusesFrames(db, limits);
+    },
+    tryReserveRuntimeFrame(walletId, frameBytes = 1048576, rowCount) {
+      const reservedBytes = physicalReservationBytes(
+        outboxBudgetSnapshot(db),
+        8 * 1024 * 1024 + 4 * 16 * 1024,
+      );
+
+      return storage.admit(reservedBytes, (physical) => {
+        const reservationId = randomUUID();
+
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const reserved = reserveFrameCapacity(db, limits, {
+            reservationId,
+            bootId,
+            walletId,
+            nowMs: now().getTime(),
+            rowCount,
+          });
+
+          if (reserved)
+            reserveRuntimeFrameFiles(db, limits, {
+              reservationId,
+              walletId,
+              frameBytes,
+              freeBytes: physical.filesystemFreeBytes,
+            });
+          db.exec("COMMIT");
+          // A reservation — granted or refused — frees no capacity, so it
+          // wakes no waiter: when a refusal did, each paused producer's
+          // refusal made every other one retry (a cascade factorial in the
+          // number of waiters that pegged the host), and a grant re-woke
+          // every paused producer into a refusal once per frame.
+          observeCapacity();
+
+          return reserved ? reservationId : null;
+        } catch (error) {
+          if (db.isTransaction) db.exec("ROLLBACK");
+          if (
+            error instanceof HostRuntimeEventError &&
+            error.reason === "runtime_storage_pressure" &&
+            !producerIsStarting(db, walletId)
+          )
+            return null;
+          throw error;
+        }
+      });
+    },
+    releaseRuntimeFrame(reservationId) {
+      return storage.writeTemporary(() => {
+        // The TEMP foreign key releases file credits in the same statement.
+        db.prepare(
+          "DELETE FROM active_runtime_event_frames WHERE reservation_id = ? AND boot_id = ?",
+        ).run(reservationId, bootId);
+        notifyCapacity();
+      });
+    },
+    subscribeRuntimeCapacity(listener) {
+      capacityListeners.add(listener);
+
+      return () => capacityListeners.delete(listener);
+    },
+    recoverReleasedSessionProcess(commandId) {
+      if (isolation.hasCommandHold(commandId)) return 0;
+      const process = db
+        .prepare(
+          `SELECT ${SESSION_PROCESS_COLUMNS} FROM session_process_obligations
+        WHERE command_id=? AND phase='released'`,
+        )
+        .get(commandId) as SessionProcessObligation | undefined;
+
+      if (!process) return 0;
+      const rows = db
+        .prepare(
+          `SELECT command_id,run_id,kind,assignment_id,epoch,host_session_id,
+        request_digest,request_schema,request_version,host_key,accepted_sequence,received_at
+        FROM command_receipts WHERE phase='accepted' AND run_id=? AND assignment_id=? AND epoch=?
+          AND (kind='session.create' AND command_id=? OR kind='session.prompt' AND host_session_id=?)
+        ORDER BY received_at,command_id`,
+        )
+        .all(
+          process.runId,
+          process.assignmentId,
+          process.epoch,
+          commandId,
+          process.hostSessionId,
+        ) as LostReceipt[];
+
+      for (const row of rows)
+        settleLostSessionReceipt(
+          row,
+          lostWalletFor(row.command_id, row.host_session_id),
+        );
+      const wallet = db
+        .prepare(
+          `SELECT wallet_id,run_id,assignment_id,assignment_epoch,host_session_id
+        FROM runtime_event_wallets WHERE wallet_id=? AND run_id=? AND assignment_id=? AND assignment_epoch=?
+          AND closed=0 AND session_ended=0`,
+        )
+        .get(commandId, process.runId, process.assignmentId, process.epoch) as
+        LostWallet | undefined;
+
+      if (wallet) settleLostSessionWallet(wallet);
+
+      return rows.length;
+    },
+    recoverAcceptedPromptReceipts() {
+      let recoveredCount = 0;
+
+      // This is an unresolved outcome update, not a fabricated terminal fact.
+      // Keep the existing safe handshake cause and all producer credits open.
+      for (const process of state.pendingSessionProcesses()) {
+        const receipt = state.getReceipt(process.commandId);
+
+        if (
+          !receipt ||
+          receipt.kind !== "session.create" ||
+          receipt.phase !== "accepted"
+        )
+          continue;
+        const prior = receipt.body as {
+          details?: { sessionCreateFailure?: unknown };
+        };
+        const body = {
+          code: "EXECUTOR_UNAVAILABLE",
+          message:
+            "Session creation still owns an unconfirmed process; reconcile its physical retirement before retrying",
+          details: {
+            reason: "session_create_exit_unconfirmed",
+            runId: process.runId,
+            ...(process.hostSessionId
+              ? { sessionId: process.hostSessionId }
+              : {}),
+            stage: "process_exit",
+            ...(prior?.details?.sessionCreateFailure
+              ? { sessionCreateFailure: prior.details.sessionCreateFailure }
+              : {}),
+          },
+        };
+
+        storage.write(() =>
+          db
+            .prepare(
+              `UPDATE command_receipts SET http_status=503,body_json=?
+          WHERE command_id=? AND phase='accepted'`,
+            )
+            .run(JSON.stringify(body), process.commandId),
+        );
+      }
+
+      // Each repair commits separately so both transient memory and the SQLite
+      // write transaction are bounded even for an older receipt backlog.
+      for (;;) {
+        const rows = db
+          .prepare(
+            `SELECT command_id, run_id, kind, assignment_id, epoch,
+            host_session_id, request_digest, request_schema, request_version, host_key, accepted_sequence, received_at FROM command_receipts
+          WHERE phase = 'accepted' AND assignment_id IS NOT NULL AND (
+            (kind = 'session.prompt' AND host_session_id IS NOT NULL) OR
+            EXISTS (SELECT 1 FROM runtime_event_wallets w WHERE w.closed = 0 AND
+              (w.wallet_id = command_receipts.command_id OR w.host_session_id = command_receipts.host_session_id)))
+            AND NOT EXISTS (SELECT 1 FROM session_process_obligations p
+              WHERE p.phase<>'released' AND p.run_id=command_receipts.run_id
+                AND p.assignment_id=command_receipts.assignment_id AND p.epoch=command_receipts.epoch
+                AND (p.command_id=command_receipts.command_id OR p.host_session_id=command_receipts.host_session_id))
+            AND NOT EXISTS (SELECT 1 FROM isolation_process_scopes s
+              LEFT JOIN session_process_obligations p ON p.command_id=s.session_process_command_id
+              WHERE s.phase<>'retired' AND s.run_id=command_receipts.run_id
+                AND s.assignment_id=command_receipts.assignment_id AND s.epoch=command_receipts.epoch
+                AND (s.command_id=command_receipts.command_id OR p.host_session_id=command_receipts.host_session_id))
+          ORDER BY received_at ASC, command_id ASC LIMIT 100`,
+          )
+          .all() as LostReceipt[];
+
+        if (rows.length === 0) break;
+        for (const row of rows) {
+          const wallet = lostWalletFor(row.command_id, row.host_session_id);
+
+          settleLostSessionReceipt(row, wallet);
+          recoveredCount += 1;
+        }
+      }
+      const wallets = db
+        .prepare(
+          `SELECT wallet_id, run_id, assignment_id, assignment_epoch, host_session_id
+        FROM runtime_event_wallets WHERE closed = 0 AND session_ended = 0`,
+        )
+        .all() as LostWallet[];
+
+      for (const wallet of wallets) {
+        if (isolation.hasCommandHold(wallet.wallet_id) ||
+          db
+            .prepare(
+              "SELECT 1 FROM session_process_obligations WHERE command_id=? AND phase<>'released'",
+            )
+            .get(wallet.wallet_id)
+        )
+          continue;
+        settleLostSessionWallet(wallet);
+      }
+
+      return recoveredCount;
+    },
+    retainedReceiptCount() {
+      const row = db
+        .prepare("SELECT COUNT(*) AS n FROM command_receipts")
+        .get() as { n: number };
+
+      return Number(row.n);
+    },
+    // D6: the host's half of retirement. Age is NOT an input — every branch
+    // below is evidence this host holds, so the two sides must agree before
+    // either compacts. The receipt is compacted, never deleted: the tombstone
+    // is what lets a stale replay still be recognised.
+    retireReceipt(commandId, request) {
+      return storage.write(() => {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const row = db
+            .prepare(
+              `SELECT command_id, phase, http_status, request_digest, request_version,
+              epoch, terminal_sequence, retired_at
+            FROM command_receipts WHERE command_id = ?`,
+            )
+            .get(commandId) as
+            | {
+                command_id: string;
+                phase: string;
+                http_status: number;
+                request_digest: string | null;
+                request_version: number;
+                epoch: number;
+                terminal_sequence: string | null;
+                retired_at: string | null;
+              }
+            | undefined;
+
+          const refuse = (outcome: ReceiptRetirementOutcome["outcome"]) => {
+            db.exec("COMMIT");
+
+            return { outcome } as ReceiptRetirementOutcome;
+          };
+
+          if (!row) return refuse("missing");
+          if (row.phase === "accepted") return refuse("not_terminal");
+          // A null digest is "not asserted", not "matches anything": the
+          // manager only records a request digest for owned prompts, and the
+          // command id, epoch and phase are compared either way. A digest the
+          // manager DOES hold must agree.
+          if (
+            row.phase !== request.expectedPhase ||
+            row.epoch !== request.assignmentEpoch ||
+            (request.expectedRequestSha256 !== null &&
+              request.expectedRequestSha256 !== row.request_digest)
+          ) {
+            return refuse("identity_mismatch");
+          }
+
+          const openProducer = db
+            .prepare(
+              "SELECT 1 FROM runtime_event_wallets WHERE wallet_id = ? AND closed = 0",
+            )
+            .get(commandId);
+
+          const pendingProcess = db
+            .prepare(
+              "SELECT 1 FROM session_process_obligations WHERE command_id=? AND phase<>'released'",
+            )
+            .get(commandId);
+
+          const workspaceWriter = db.prepare(
+            "SELECT 1 FROM workspace_execution_state WHERE operation_claim_id=?",
+          ).get(commandId);
+          if (openProducer || pendingProcess || workspaceWriter || isolation.hasCommandHold(commandId)) return refuse("producer_open");
+
+          if (row.request_version === 2) {
+            if (row.terminal_sequence === null)
+              return refuse("terminal_event_unacked");
+            const stream = ensureRuntimeEventStream(db, now);
+
+            if (
+              stream.acknowledged_through === null ||
+              BigInt(stream.acknowledged_through) <
+                BigInt(row.terminal_sequence)
+            ) {
+              return refuse("terminal_event_unacked");
+            }
+          }
+
+          const alreadyRetired = row.retired_at !== null;
+          const retiredAt = row.retired_at ?? now().toISOString();
+
+          if (!alreadyRetired) {
+            db.prepare(
+              "UPDATE command_receipts SET body_json = ?, retired_at = ? WHERE command_id = ?",
+            ).run(RETIRED_RECEIPT_BODY, retiredAt, commandId);
+          }
+          db.exec("COMMIT");
+
+          return {
+            outcome: alreadyRetired ? "already_retired" : "retired",
+            commandId: row.command_id,
+            requestSha256: row.request_digest ?? null,
+            phase: row.phase as "completed" | "rejected",
+            retiredAt,
+          } as ReceiptRetirementOutcome;
+        } catch (error) {
+          if (db.isTransaction) db.exec("ROLLBACK");
+          throw error;
+        }
+      });
+    },
+    findWorkspaceByRealPath(runId, realPath) {
+      const row = db
+        .prepare(
+          "SELECT * FROM workspaces WHERE run_id = ? AND real_path = ? AND released_at IS NULL",
+        )
+        .get(runId, realPath);
+
+      return row ? toWorkspaceRow(row) : null;
+    },
+    activeWorkspacePathOwner(realPath) {
+      const row = db.prepare(
+        "SELECT run_id AS runId FROM workspaces WHERE real_path = ? AND released_at IS NULL LIMIT 1",
+      ).get(realPath) as { runId: string } | undefined;
+
+      return row ?? null;
+    },
+    listActiveRunIdsForRealPath(realPath) {
+      const rows = db
+        .prepare(
+          "SELECT DISTINCT run_id AS runId FROM workspaces WHERE real_path = ? AND released_at IS NULL",
+        )
+        .all(realPath) as Array<{ runId: string }>;
+
+      return rows.map((row) => row.runId);
+    },
+    checkOperationalWorkspaceQuiescence(workspaceId, mode) {
+      const workspaceRow = db
+        .prepare("SELECT * FROM workspaces WHERE id = ?")
+        .get(workspaceId);
+      if (!workspaceRow) return { quiescent: false, reason: "workspace_missing" };
+      const workspace = toWorkspaceRow(workspaceRow);
+      if (workspace.releasedAt !== null)
+        return { quiescent: false, reason: "workspace_released" };
+
+      const claimActive = db
+        .prepare(
+          `SELECT 1
+           FROM workspaces physical
+           JOIN workspace_execution_state wes ON wes.workspace_id = physical.id
+           WHERE physical.real_path = ?
+             AND physical.released_at IS NULL
+             AND wes.operation_claim_id IS NOT NULL
+           LIMIT 1`,
+        )
+        .get(workspace.realPath);
+      if (claimActive)
+        return { quiescent: false, reason: "operation_claim_active" };
+
+      const physicalKey = createHash("sha256")
+        .update(workspace.realPath)
+        .digest("hex");
+      const isolationHold = db.prepare(`
+        SELECT 1 FROM isolation_process_scopes s
+        WHERE s.store_id=? AND s.physical_key=? AND s.phase<>'retired'
+          AND (?='strict' OR s.owner_kind<>'acp_session' OR s.phase<>'applied' OR s.run_id<>?)
+        LIMIT 1
+      `).get(storeId, physicalKey, mode, workspace.runId);
+      if (isolationHold)
+        return { quiescent: false, reason: "workspace_workload_active" };
+      const workloadActive = db
+        .prepare(
+          `SELECT 1
+           FROM command_receipts workload
+           WHERE workload.kind = 'workspace.run'
+             AND (
+               workload.phase = 'accepted'
+               OR (
+                 json_extract(workload.body_json, '$.workspaceProcess.physicalKey') = ?
+                 AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
+                 AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved'
+               )
+             )
+             AND (
+               json_extract(workload.body_json, '$.workspaceProcess.physicalKey') = ?
+               OR EXISTS (
+                 SELECT 1
+                 FROM workspaces physical
+                 WHERE physical.real_path = ?
+                   AND physical.released_at IS NULL
+                   AND (
+                     physical.id = json_extract(workload.body_json, '$.workspaceTarget.handle')
+                     OR physical.run_id = workload.run_id
+                   )
+               )
+             )
+           LIMIT 1`,
+        )
+        .get(physicalKey, physicalKey, workspace.realPath);
+      if (workloadActive)
+        return { quiescent: false, reason: "workspace_workload_active" };
+
+      if (mode === "strict") {
+        const processActive = db
+          .prepare(
+            `SELECT 1
+             FROM workspaces physical
+             JOIN session_process_obligations p ON p.run_id = physical.run_id
+             WHERE physical.real_path = ?
+               AND physical.released_at IS NULL
+               AND p.phase <> 'released'
+             LIMIT 1`,
+          )
+          .get(workspace.realPath);
+        if (processActive)
+          return { quiescent: false, reason: "session_process_active" };
+        return { quiescent: true };
+      }
+
+      // idle_session mode (pre_prompt): forbid any other run's process or any unproven process,
+      // tolerate at most 1 registered session obligation for this run, and forbid any accepted session.prompt.
+      const foreignOrUnprovenProcess = db
+        .prepare(
+          `SELECT 1
+           FROM workspaces physical
+           JOIN session_process_obligations p ON p.run_id = physical.run_id
+           WHERE physical.real_path = ?
+             AND physical.released_at IS NULL
+             AND p.phase <> 'released'
+             AND (physical.run_id <> ? OR p.phase <> 'registered')
+           LIMIT 1`,
+        )
+        .get(workspace.realPath, workspace.runId);
+      if (foreignOrUnprovenProcess)
+        return { quiescent: false, reason: "session_process_active" };
+
+      const ownActiveCount = db
+        .prepare(
+          `SELECT COUNT(*) AS count
+           FROM session_process_obligations
+           WHERE run_id = ? AND phase <> 'released'`,
+        )
+        .get(workspace.runId) as { count: number };
+      if (ownActiveCount.count > 1)
+        return { quiescent: false, reason: "session_process_active" };
+
+      const promptActive = db
+        .prepare(
+          `SELECT 1
+           FROM workspaces physical
+           JOIN command_receipts prompt ON prompt.run_id = physical.run_id
+           WHERE physical.real_path = ?
+             AND physical.released_at IS NULL
+             AND prompt.kind = 'session.prompt'
+             AND prompt.phase = 'accepted'
+           LIMIT 1`,
+        )
+        .get(workspace.realPath);
+      if (promptActive)
+        return { quiescent: false, reason: "session_prompt_active" };
+
+      return { quiescent: true };
+    },
+    getWorkspace(id) {
+      const row = db.prepare("SELECT * FROM workspaces WHERE id = ?").get(id);
+
+      return row ? toWorkspaceRow(row) : null;
+    },
+    getWorkspaceExecutionState(id) {
+      const row = db
+        .prepare(
+          `SELECT generation, input_digest AS inputDigest, preparation_mode AS preparationMode,
+          materialization_generation AS materializationGeneration,
+          materialization_digest AS materializationDigest,
+          operation_fence AS operationFence, operation_claim_id AS operationClaimId,
+          publication_fence AS publicationFence
+         FROM workspace_execution_state WHERE workspace_id = ?`,
+        )
+        .get(id) as WorkspaceExecutionState | undefined;
+
+      return row ?? null;
+    },
+    workspacePreparationBaseline(handle, generation) {
+      const row = db.prepare(`
+        SELECT min(json_extract(r.body_json,'$.result.workspace.observedCommit')) AS baseline
+        FROM command_receipts r JOIN workspaces w ON w.run_id=r.run_id
+        JOIN workspace_execution_state x ON x.workspace_id=w.id
+        WHERE w.id=? AND x.generation=? AND r.kind='workspace.prepare' AND r.phase='completed'
+          AND json_extract(r.body_json,'$.result.workspace.handle')=w.id
+          AND json_extract(r.body_json,'$.result.workspace.generation')=x.generation
+          AND json_extract(r.body_json,'$.result.workspace.mode')=x.preparation_mode
+          AND json_extract(r.body_json,'$.result.inputDigest')=x.input_digest
+        HAVING count(*)=1`).get(handle, generation);
+      return typeof row?.baseline === "string" ? row.baseline : null;
+    },
+    journalWorkspaceRemoval(commandId, dispositionId, proof) {
+      storage.write(() => {
+        const recorded = db.prepare(`
+          UPDATE command_receipts SET body_json=json_set(body_json, '$.removalProof', ?)
+          WHERE command_id=? AND kind='workspace.release' AND phase='accepted'
+            AND json_extract(body_json, '$.archiveDispositionId')=?
+            AND (json_extract(body_json, '$.removalProof') IS NULL OR json_extract(body_json, '$.removalProof')=?)
+            AND EXISTS (SELECT 1 FROM workspace_execution_state x
+              WHERE x.workspace_id=json_extract(command_receipts.body_json,'$.workspaceTarget.handle')
+                AND x.generation=json_extract(command_receipts.body_json,'$.workspaceTarget.generation')
+                AND x.operation_claim_id=?)
+        `).run(proof, commandId, dispositionId, proof, dispositionId);
+        if (recorded.changes !== 1)
+          throw new SupervisorError("FENCED", "Workspace removal has no accepted release and matching preservation");
+      });
+    },
+    recordWorkspaceInput(id, generation, digest, mode) {
+      storage.write(() => {
+        const changed = db.prepare(
+          `UPDATE workspace_execution_state SET input_digest = ?, preparation_mode = ?
+             WHERE workspace_id = ? AND generation = ?
+               AND (input_digest IS NULL OR input_digest = ?)
+               AND (preparation_mode IS NULL OR preparation_mode = ?)`,
+        ).run(digest, mode, id, generation, digest, mode);
+        if (changed.changes !== 1)
+          throw new HostRuntimeEventError(
+            "command_invariant_conflict",
+            "workspace input does not match its retained generation",
+          );
+      });
+    },
+    recordWorkspaceWorkloadProcess(commandId, group, physicalKey, ownerToken) {
+      return storage.write(() => {
+        const witness = workspaceProcessSchema(processContext).safeParse({
+          group, physicalKey, ...processContext,
+          ...(ownerToken !== undefined ? { processOwnerToken: ownerToken } : {}),
+        });
+        if (!witness.success)
+          throw new HostRuntimeEventError("command_invariant_conflict", "Workload process witness is invalid");
+        const updated = db.prepare(`
+          UPDATE command_receipts SET body_json=json_set(body_json, '$.workspaceProcess', json(?))
+          WHERE command_id=? AND kind='workspace.run' AND phase='accepted'
+            AND json_type(body_json, '$.workspaceProcess') IS NULL
+            AND EXISTS (SELECT 1 FROM run_fences
+              WHERE run_fences.run_id=command_receipts.run_id
+                AND run_fences.assignment_id=command_receipts.assignment_id
+                AND run_fences.epoch=command_receipts.epoch)
+            AND NOT EXISTS (
+              SELECT 1 FROM command_receipts active
+              WHERE active.command_id <> command_receipts.command_id AND active.kind='workspace.run'
+                AND json_extract(active.body_json, '$.workspaceProcess.physicalKey')=?
+                AND json_extract(active.body_json, '$.workspaceProcessRetired') IS NOT 1
+                AND json_extract(active.body_json, '$.result.quiescence') IS NOT 'proved'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM workspaces owned JOIN workspaces physical ON physical.real_path=owned.real_path
+              JOIN workspace_execution_state operation ON operation.workspace_id=physical.id
+              WHERE owned.id=json_extract(command_receipts.body_json, '$.workspaceTarget.handle')
+                AND operation.operation_claim_id IS NOT NULL
+            )
+        `).run(JSON.stringify(witness.data), commandId, physicalKey);
+
+        return updated.changes === 1;
+      });
+    },
+    recordWorkspacePreparationStop(commandId, requestDigest) {
+      storage.write(() => {
+        const updated = db.prepare(`
+          UPDATE command_receipts SET body_json=json_set(body_json, '$.preparationStopped', json('true'))
+          WHERE command_id=? AND request_digest=? AND phase='accepted'
+            AND kind IN ('workspace.prepare','workspace.materialize')
+            AND EXISTS (SELECT 1 FROM run_fences f WHERE f.run_id=command_receipts.run_id
+              AND f.assignment_id=command_receipts.assignment_id AND f.epoch=command_receipts.epoch)
+        `).run(commandId, requestDigest);
+        if (updated.changes !== 1)
+          throw new HostRuntimeEventError("command_invariant_conflict", "Preparation Stop lost its command owner");
+      });
+    },
+    recordWorkspaceWorkloadRetirement(commandId, group) {
+      storage.write(() => {
+        const updated = db.prepare(`
+          UPDATE command_receipts SET body_json=json_set(body_json, '$.workspaceProcessRetired', json('true'))
+          WHERE command_id=? AND kind='workspace.run' AND phase='accepted'
+            AND json_extract(body_json, '$.workspaceProcess.group')=?
+        `).run(commandId, group);
+
+        if (updated.changes !== 1)
+          throw new HostRuntimeEventError("command_invariant_conflict", "Workload retirement lost its recorded group");
+      });
+    },
+    pinCheckpointCommit(commandId, snapshot) {
+      // Persist the commit before publishing the ref so a restart cannot adopt an unrelated Git object.
+      return storage.write(() => db.prepare(`
+        UPDATE command_receipts SET body_json=json_set(body_json, '$.checkpointCommit', ?)
+        WHERE command_id=? AND kind IN ('workspace.checkpoint','workspace.restore') AND phase='accepted'
+          AND json_extract(body_json, '$.checkpointCommit') IS NULL
+          AND EXISTS (SELECT 1 FROM workspace_execution_state w
+            JOIN run_fences f ON f.run_id=command_receipts.run_id
+            WHERE w.operation_claim_id=command_receipts.command_id
+              AND w.workspace_id=json_extract(command_receipts.body_json, '$.workspaceTarget.handle')
+              AND w.generation=json_extract(command_receipts.body_json, '$.workspaceTarget.generation')
+              AND f.assignment_id=command_receipts.assignment_id AND f.epoch=command_receipts.epoch)
+      `).run(snapshot, commandId).changes === 1);
+    },
+    claimWorkspaceGitOperation(input) {
+      const isDiagnosticArchive = input.disposition === "diagnostic_archive";
+      const mode = input.disposition === "clean_verified" ? "readOnlyCheckout"
+        : input.disposition === "empty_verified" ? "emptyDirectory" : "ownWorktree";
+      return storage.write(() => db.prepare(`
+        UPDATE workspace_execution_state
+        SET operation_fence=operation_fence + (operation_claim_id IS NULL), operation_claim_id=?,
+            publication_fence=COALESCE(?, publication_fence)
+        WHERE workspace_id=? AND generation=?
+          AND ((?=1 AND preparation_mode IN ('ownWorktree','readOnlyCheckout','emptyDirectory'))
+               OR (?=0 AND preparation_mode=?))
+          AND ((?=0 AND ?='ownWorktree') OR EXISTS (
+            SELECT 1 FROM command_receipts r WHERE r.command_id=? AND r.kind='workspace.preserve'
+              AND r.phase IN ('accepted','completed') AND json_extract(r.body_json,'$.workspaceTarget.handle')=workspace_id
+          ))
+          AND (operation_claim_id IS NULL OR operation_claim_id=?)
+          AND (? IS NULL OR publication_fence<? OR (publication_fence=? AND operation_claim_id=?))
+          AND (?=0 OR NOT EXISTS (
+            SELECT 1 FROM workspaces owned JOIN workspaces physical ON physical.real_path=owned.real_path
+            WHERE owned.id=workspace_execution_state.workspace_id AND physical.id<>owned.id AND physical.released_at IS NULL
+          ))
+          AND EXISTS (
+            SELECT 1 FROM workspaces owned JOIN run_fences fence ON fence.run_id=owned.run_id
+            WHERE owned.id=workspace_execution_state.workspace_id AND owned.run_id=? AND owned.released_at IS NULL
+              AND fence.assignment_id=? AND fence.epoch=?
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM workspaces owned JOIN workspaces physical ON physical.real_path=owned.real_path
+            JOIN workspace_execution_state other ON other.workspace_id=physical.id
+            WHERE owned.id=workspace_execution_state.workspace_id AND other.operation_claim_id IS NOT NULL
+              AND other.operation_claim_id<>?
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM workspaces owned JOIN workspaces physical ON physical.real_path=owned.real_path
+            JOIN session_process_obligations process ON process.run_id=physical.run_id
+            WHERE owned.id=workspace_execution_state.workspace_id AND process.phase<>'released'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM command_receipts workload WHERE workload.kind='workspace.run'
+              AND json_extract(workload.body_json, '$.workspaceProcess.physicalKey')=?
+              AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
+              AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM isolation_process_scopes s WHERE s.store_id=? AND s.physical_key=? AND s.phase<>'retired'
+          )
+      `).run(input.commandId, input.retainedFence ?? null, input.handle, input.generation,
+        isDiagnosticArchive ? 1 : 0, isDiagnosticArchive ? 1 : 0, mode,
+        isDiagnosticArchive ? 1 : 0, mode, input.commandId, input.commandId,
+        input.retainedFence ?? null, input.retainedFence ?? null, input.retainedFence ?? null, input.commandId,
+        input.requireExclusiveHandle ? 1 : 0,
+        input.runId, input.assignmentId, input.assignmentEpoch, input.commandId, input.physicalKey, storeId, input.physicalKey).changes === 1);
+    },
+    isWorkspaceWorkloadCancelled(input) {
+      return db.prepare(`
+        SELECT 1 FROM workspace_workload_cancel_fences
+        WHERE target_command_id = ? AND run_id = ? AND assignment_id = ?
+          AND assignment_epoch = ? AND workspace_id = ? AND generation = ?
+      `).get(input.commandId, input.runId, input.assignmentId, input.assignmentEpoch,
+        input.handle, input.generation) !== undefined;
+    },
+    recordWorkspaceMaterialization(id, generation, digest) {
+      storage.write(() => {
+        const changed = db.prepare(
+          `UPDATE workspace_execution_state
+             SET materialization_generation = 1, materialization_digest = ?
+           WHERE workspace_id = ? AND generation = ? AND input_digest IS NOT NULL
+             AND (materialization_digest IS NULL OR materialization_digest = ?)`,
+        ).run(digest, id, generation, digest);
+        if (changed.changes !== 1)
+          throw new HostRuntimeEventError(
+            "command_invariant_conflict",
+            "workspace materialization does not match its retained generation",
+          );
+      });
+    },
+    getWorkspaceWait(waitId) {
+      return (
+        (db
+          .prepare(
+            `SELECT wait_id AS waitId, workspace_id AS workspaceId,
+        run_id AS runId, assignment_id AS assignmentId, generation, head_sha AS headSha
+        FROM workspace_wait_witnesses WHERE wait_id = ?`,
+          )
+          .get(waitId) as WorkspaceWaitWitness | undefined) ?? null
+      );
+    },
+    insertWorkspaceWait(witness) {
+      db.prepare(
+        `INSERT INTO workspace_wait_witnesses (wait_id, workspace_id, run_id, assignment_id,generation,head_sha)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(wait_id) DO NOTHING`,
+      ).run(
+        witness.waitId,
+        witness.workspaceId,
+        witness.runId,
+        witness.assignmentId,
+        witness.generation,
+        witness.headSha,
+      );
+    },
+    insertWorkspace(row) {
+      return storage.write(() => {
+        if (isolation.hasWorkspaceHold(workspaceIsolationKey(row.realPath)))
+          throw new SupervisorError("CONFLICT", "A protected process still owns this physical workspace", {
+            details: { reason: "workspace_writer_active" },
+          });
+        if (db.prepare(`SELECT 1 FROM workspaces physical
+          JOIN workspace_execution_state state ON state.workspace_id=physical.id
+          WHERE physical.real_path=? AND physical.released_at IS NULL AND state.operation_claim_id IS NOT NULL`
+        ).get(row.realPath))
+          throw new SupervisorError("CONFLICT", "A Git operation still owns this physical worktree", {
+            details: { reason: "workspace_writer_active" },
+          });
+        db.prepare(
+          `INSERT INTO workspaces
+           (id, run_id, project_slug, kind, path, real_path, repo_path, run_dir, context_mounts, adopted_at, released_at, company_id, file_roots)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          row.id,
+          row.runId,
+          row.projectSlug,
+          row.kind,
+          row.path,
+          row.realPath,
+          row.repoPath,
+          row.runDir,
+          row.contextMounts ? JSON.stringify(row.contextMounts) : null,
+          row.adoptedAt,
+          row.releasedAt,
+          row.companyId ?? null,
+          row.fileRoots ? JSON.stringify(row.fileRoots) : null,
+        );
+      });
+    },
+    releaseWorkspace(id, releasedAt) {
+      return storage.write(() => {
+        const workspace = state.getWorkspace(id);
+        if (workspace && isolation.hasWorkspaceHold(workspaceIsolationKey(workspace.realPath))) return false;
+        const result = db
+          .prepare(
+            `UPDATE workspaces SET released_at = ? WHERE id = ? AND released_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM workspace_execution_state WHERE workspace_id=workspaces.id
+                 AND (operation_claim_id IS NOT NULL OR preparation_mode IN ('ownWorktree','readOnlyCheckout','emptyDirectory')))
+               AND NOT EXISTS (SELECT 1 FROM session_process_obligations p
+                 JOIN workspace_execution_state x ON x.workspace_id=workspaces.id AND x.preparation_mode='sharedWorktree'
+                 WHERE p.run_id=workspaces.run_id AND p.phase<>'released')`,
+          )
+          .run(releasedAt, id);
+
+        return Number(result.changes) > 0;
+      });
+    },
+    getRuntimeObject(id) {
+      const row = db
+        .prepare("SELECT * FROM runtime_objects WHERE id = ?")
+        .get(id);
+
+      return row ? toHostRuntimeObjectRow(row) : null;
+    },
+    runtimeObjectsByState(state, afterId, limit) {
+      return (
+        db
+          .prepare(
+            "SELECT * FROM runtime_objects WHERE state = ? AND id > ? ORDER BY id LIMIT ?",
+          )
+          .all(state, afterId, limit) as Record<string, unknown>[]
+      ).map(toHostRuntimeObjectRow);
+    },
+    reserveRuntimeObject(row, capacityBytes, funding) {
+      return withRuntimeFileWrite(() => {
+        reserveRuntimeFile(
+          db,
+          limits,
+          {
+            fileId: `object:${row.id}`,
+            privatePath: row.privatePath,
+            temporaryPath:
+              row.producerPath ??
+              `${row.privatePath}.${row.generation}.partial`,
+            kind: "object",
+            walletId: funding.kind === "regular" ? null : funding.walletId,
+            capacityBytes,
+            writtenBytes: 0,
+            sealed: false,
+          },
+          funding,
+        );
+        insertRuntimeObjectRow(row);
+      });
+    },
+    insertRuntimeObject(row) {
+      return storage.write(() => {
+        insertRuntimeObjectRow(row);
+      });
+    },
+    sealCapturedRuntimeObject(row, fileId, writtenBytes) {
+      return withRuntimeFileWrite(() => {
+        insertRuntimeObjectRow(row);
+        sealRuntimeFile(db, limits, fileId, writtenBytes);
+      });
+    },
+    sealRuntimeObject(id, patch, fileId, writtenBytes) {
+      return withRuntimeFileWrite(() => {
+        const updated = applyRuntimeObjectUpdate(id, patch);
+
+        sealRuntimeFile(db, limits, fileId, writtenBytes);
+
+        return updated;
+      });
+    },
+    deleteRuntimeObject(id) {
+      return storage.write(() => {
+        const result = db
+          .prepare("DELETE FROM runtime_objects WHERE id = ?")
+          .run(id);
+
+        return Number(result.changes) > 0;
+      });
+    },
+    updateRuntimeObject(id, patch) {
+      return storage.write(() => applyRuntimeObjectUpdate(id, patch));
+    },
+    failRuntimeObject(id, nextState) {
+      try {
+        return storage.write(() => {
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            const object = state.getRuntimeObject(id);
+
+            if (!object)
+              throw new HostRuntimeEventError(
+                "stream_corrupt",
+                "runtime object failure has no intent",
+              );
+            if (object.state !== "available") {
+              db.exec("COMMIT");
+
+              return object;
+            }
+            const reason =
+              nextState === "missing"
+                ? "runtime_object_missing"
+                : "runtime_object_integrity_mismatch";
+            const updated = state.updateRuntimeObject(id, {
+              ...object,
+              state: nextState,
+              lastError: { reason },
+            });
+            const event = appendRuntimeEventInTransaction(db, {
+              limits,
+              hostKey,
+              bootId,
+              now,
+              input: {
+                terminal: true,
+                draft: {
+                  runId: object.runId,
+                  assignmentId: object.assignmentId,
+                  assignmentEpoch: object.assignmentEpoch,
+                  hostSessionId: null,
+                  eventType: "runtime_object.state",
+                  occurredAt: now().toISOString(),
+                  payload: {
+                    objectId: id,
+                    generation: object.generation,
+                    state: nextState,
+                    deletedAt: object.deletedAt,
+                  },
+                },
+              },
+            });
+
+            db.exec("COMMIT");
+            notifyCapacity();
+            notifyRuntimeEventListeners(event);
+            log?.warn(
+              { objectId: id, generation: object.generation, reason },
+              "runtime-object-read-failed",
+            );
+
+            return updated;
+          } catch (error) {
+            if (db.isTransaction) db.exec("ROLLBACK");
+            throw error;
+          }
+        });
+      } catch (error) {
+        const failure = new HostRuntimeEventError(
+          "runtime_storage_unavailable",
+          "runtime object failure evidence could not be persisted",
+          { cause: error },
+        );
+
+        storage.reportFailure(failure);
+        throw failure;
+      }
+    },
+    appendRuntimeEvent(input) {
+      return appendRuntimeEvents([input])[0]!;
+    },
+    appendRuntimeFrameEvents(inputs) {
+      return appendRuntimeEvents(inputs);
+    },
+    putReceiptWithRuntimeEvent(
+      receipt: CommandReceiptRow,
+      eventInput: OutboxEventInput,
+      admission?: ReceiptAdmission,
+      protectedApplication?: IsolationApplication,
+    ) {
+      return storage.write(() => {
+        try {
+          if (receipt.phase === "accepted" && admission?.kind !== "teardown")
+            assertPhysicalAdmission();
+        } catch (error) {
+          logAdmissionRefusal(receipt, admission, error);
+          throw error;
+        }
+        db.exec("BEGIN IMMEDIATE");
+
+        try {
+          admitRuntimeReceipt(receipt, admission);
+          const prior = (receipt.body as { priorWorkspaceReceipt?: CommandReceiptRow }).priorWorkspaceReceipt;
+          if (prior) {
+            const current = state.getReceipt(receipt.commandId);
+            if (!current || current.eventId !== prior.eventId || !prior.eventId ||
+              current.requestDigest !== receipt.requestDigest ||
+              !isUnconfirmedWorkspaceReceipt(current) ||
+              receipt.phase === "accepted")
+              throw new HostRuntimeEventError("command_invariant_conflict",
+                "Workspace reconciliation lost its original terminal receipt");
+          }
+          const protectedScope = isolation.getCommand(receipt.commandId);
+          if (protectedApplication && (receipt.phase !== "completed" ||
+            protectedScope?.execution_id !== protectedApplication.executionId))
+              throw new HostRuntimeEventError("command_invariant_conflict", "Isolation application requires its own completed receipt");
+          if (protectedScope && receipt.phase === "completed") {
+            const expectedDigest = protectedApplication?.appliedDigest ?? protectedScope.applied_digest;
+            if (expectedDigest === null)
+              throw new HostRuntimeEventError("command_invariant_conflict", "Protected completion requires its applied isolation evidence");
+            const evidence = appliedEvidenceForEvent(protectedScope, receipt, eventInput, expectedDigest);
+            if (protectedApplication) isolation.applyInTransaction(protectedApplication, evidence);
+          }
+          const event = appendRuntimeEventInTransaction(db, {
+            limits,
+            hostKey,
+            bootId,
+            now,
+            input: eventInput,
+          });
+
+          writeReceiptRow(db, {
+            ...receipt,
+            eventId: event.eventId,
+            ...(receipt.phase === "accepted"
+              ? { acceptedSequence: event.sequence }
+              : {
+                  terminalStreamId: event.streamId,
+                  terminalSequence: event.sequence,
+                }),
+          });
+          if (prior)
+            db.prepare(`UPDATE command_receipts SET terminal_stream_id=?, terminal_sequence=?
+              WHERE command_id=? AND event_id=?`).run(event.streamId, event.sequence, receipt.commandId, event.eventId);
+          settleReceiptBudget(db, receipt);
+          if (receipt.kind === "workspace.checkpoint" || receipt.kind === "workspace.restore" || receipt.kind === "workspace.publish" || receipt.kind === "workspace.sync" ||
+              (receipt.kind === "workspace.preserve" && receipt.phase === "rejected")) {
+            const body = receipt.body as { workspacePhase?: unknown; workspaceTarget?: unknown };
+            if ((body.workspacePhase === "completed" || body.workspacePhase === "rejected") && isWorkspaceGenerationTarget(body.workspaceTarget))
+              db.prepare(`UPDATE workspace_execution_state SET operation_claim_id=NULL
+                WHERE workspace_id=? AND generation=? AND operation_claim_id=?`)
+                .run(body.workspaceTarget.handle, body.workspaceTarget.generation, receipt.commandId);
+          }
+          if (receipt.kind === "workspace.release") {
+            const body = receipt.body as { workspacePhase?: unknown; workspaceTarget?: unknown; result?: { dispositionId?: string } };
+            if (body.workspacePhase === "completed" && isWorkspaceGenerationTarget(body.workspaceTarget)) {
+              const { handle, generation } = body.workspaceTarget;
+              const owner = db.prepare(`UPDATE workspace_execution_state SET operation_claim_id=NULL
+                WHERE workspace_id=? AND generation=? AND operation_claim_id=?`
+              ).run(handle, generation, body.result?.dispositionId ?? null);
+              const retained = state.getWorkspace(handle);
+              if (retained && isolation.hasWorkspaceHold(workspaceIsolationKey(retained.realPath)))
+                throw new SupervisorError("CONFLICT", "A protected process still owns the workspace release", {
+                  details: { reason: "workspace_writer_active" },
+                });
+              const workspace = db.prepare(`UPDATE workspaces SET released_at=? WHERE id=? AND released_at IS NULL AND run_id=?`
+              ).run(receipt.completedAt, handle, receipt.runId);
+              if (owner.changes !== 1 || workspace.changes !== 1)
+                throw new SupervisorError("FENCED", "The archive owner changed before settling release", {
+                  details: { reason: "stale_workspace_claim" },
+                });
+            }
+          }
+
+          db.exec("COMMIT");
+          notifyCapacity();
+          notifyRuntimeEventListeners(event);
+
+          return event;
+        } catch (error) {
+          if (db.isTransaction) db.exec("ROLLBACK");
+          logAdmissionRefusal(receipt, admission, error);
+          throw error;
+        }
+      });
+    },
+    nextRuntimeEventPosition() {
+      const stream = ensureRuntimeEventStream(db, now);
+
+      return { streamId: stream.stream_id, sequence: stream.next_sequence };
+    },
+    getRuntimeEventStreamId() {
+      return ensureRuntimeEventStream(db, now).stream_id;
+    },
+    runtimeEventsAfter(streamId, afterSequence, limit = 500) {
+      const stream = getRuntimeEventStream(db, streamId);
+      const afterSortKey = afterSequence
+        ? hostEventSequenceSortKey(parseHostEventSequence(afterSequence))
+        : null;
+
+      // An ABSENT cursor is not a lost cursor. The contract is explicit —
+      // "Omission starts at the replay floor" — and every row at or below the
+      // floor was deleted, so the retained page already IS the floor-forward
+      // replay. Refusing omission wedged a manager with no durable watermark
+      // against any host that had ever pruned, permanently and undiagnosably.
+      if (
+        stream.replay_floor_sequence !== null &&
+        afterSequence !== null &&
+        parseHostEventSequence(afterSequence) <
+          parseHostEventSequence(stream.replay_floor_sequence)
+      ) {
+        throw new HostRuntimeEventError(
+          "replay_floor_exceeded",
+          `runtime event replay cursor ${afterSequence} is below the retained floor ${stream.replay_floor_sequence} on stream ${stream.stream_id}`,
+        );
+      }
+
+      return runtimeEventPage(
+        db,
+        streamId,
+        afterSortKey,
+        validateRuntimeEventLimit(limit),
+      );
+    },
+    runtimeEventsInRange(streamId, after, through, limit = 500) {
+      const stream = ensureRuntimeEventStream(db, now);
+
+      if (stream.stream_id !== streamId)
+        return { state: "unavailable", reason: "stream_identity_changed" };
+      const lower = parseHostEventSequence(after);
+      const upper = parseHostEventSequence(through);
+
+      // The caller may name a terminal the host has not emitted; answering
+      // with whatever exists would read as a complete span.
+      if (upper >= parseHostEventSequence(stream.next_sequence))
+        return { state: "unavailable", reason: "beyond_emitted" };
+      if (
+        stream.replay_floor_sequence !== null &&
+        lower < parseHostEventSequence(stream.replay_floor_sequence)
+      )
+        return { state: "unavailable", reason: "replay_floor_lost" };
+      const events = runtimeEventPage(
+        db,
+        streamId,
+        hostEventSequenceSortKey(lower),
+        validateRuntimeEventLimit(limit),
+        hostEventSequenceSortKey(upper),
+      );
+      const last = events.at(-1)?.sequence;
+
+      // Rows above the floor and below the head are never deleted, so an empty
+      // page here means the outbox lost rows it still promises to retain.
+      if (last === undefined)
+        throw new HostRuntimeEventError(
+          "stream_corrupt",
+          `runtime event span (${after}, ${through}] has no retained rows on stream ${streamId}`,
+        );
+
+      return last === through
+        ? { state: "complete", nextAfter: null, events }
+        : { state: "partial", nextAfter: last, events };
+    },
+    pendingRuntimeEvents(streamId, limit = 500) {
+      const stream = getRuntimeEventStream(db, streamId);
+
+      return runtimeEventPage(
+        db,
+        streamId,
+        stream.acknowledged_sort_key,
+        validateRuntimeEventLimit(limit),
+      );
+    },
+    hasRuntimeEventsAfter(streamId, sequence) {
+      getRuntimeEventStream(db, streamId);
+
+      return (
+        db
+          .prepare(
+            "SELECT 1 FROM runtime_event_outbox WHERE stream_id = ? AND sequence_sort_key > ? LIMIT 1",
+          )
+          .get(
+            streamId,
+            hostEventSequenceSortKey(parseHostEventSequence(sequence)),
+          ) !== undefined
+      );
+    },
+    ackRuntimeEvents(streamId, throughSequence) {
+      return storage.write(() => {
+        const through = parseHostEventSequence(throughSequence);
+        const nowIso = now().toISOString();
+
+        db.exec("BEGIN IMMEDIATE");
+
+        try {
+          const stream = getRuntimeEventStream(db, streamId);
+
+          const next = parseHostEventSequence(stream.next_sequence);
+          const acknowledged = stream.acknowledged_through
+            ? parseHostEventSequence(stream.acknowledged_through)
+            : -1n;
+
+          if (through <= acknowledged) {
+            db.exec("COMMIT");
+
+            return acknowledged.toString();
+          }
+
+          if (through >= next) {
+            throw new HostRuntimeEventError(
+              "ack_beyond_emitted",
+              `runtime event acknowledgement ${through.toString()} is not a contiguous emitted prefix for ${streamId}`,
+            );
+          }
+
+          const rows = db
+            .prepare(
+              `SELECT sequence FROM runtime_event_outbox
+             WHERE stream_id = ? AND sequence_sort_key > ? AND sequence_sort_key <= ?
+             ORDER BY sequence_sort_key ASC`,
+            )
+            .iterate(
+              streamId,
+              hostEventSequenceSortKey(acknowledged),
+              hostEventSequenceSortKey(through),
+            ) as IterableIterator<{ sequence: string }>;
+
+          let expected = acknowledged + 1n;
+
+          for (const row of rows) {
+            if (parseHostEventSequence(row.sequence) !== expected) {
+              throw new HostRuntimeEventError(
+                "ack_not_contiguous",
+                `runtime event acknowledgement ${through.toString()} is not contiguous for ${streamId}`,
+              );
+            }
+            expected += 1n;
+          }
+
+          if (expected !== through + 1n) {
+            throw new HostRuntimeEventError(
+              "ack_not_contiguous",
+              `runtime event acknowledgement ${through.toString()} is not contiguous for ${streamId}`,
+            );
+          }
+
+          const throughText = through.toString();
+          const throughSortKey = hostEventSequenceSortKey(through);
+
+          const firstSortKey = hostEventSequenceSortKey(acknowledged + 1n);
+
+          db.prepare(
+            `UPDATE runtime_event_streams
+           SET acknowledged_through = ?, acknowledged_sort_key = ?, updated_at = ?
+           WHERE stream_id = ?`,
+          ).run(throughText, throughSortKey, nowIso, streamId);
+          recordRuntimeEventAck(db, {
+            streamId,
+            firstSortKey,
+            throughSortKey,
+            acknowledgedAt: nowIso,
+          });
+          // Mark private operational integrity snapshots acknowledged ONLY after Web
+          // has durably committed the corresponding outbox events and sent /runtime-events/ack.
+          db.prepare(
+            `UPDATE operational_integrity_snapshots
+             SET acked_at = COALESCE(acked_at, ?)
+             WHERE deleted_at IS NULL
+               AND acked_at IS NULL
+               AND (
+                 id IN (
+                   SELECT oic.snapshot_id
+                   FROM runtime_event_outbox e
+                   JOIN command_receipts r ON r.event_id = e.event_id
+                   JOIN operational_integrity_commands oic ON oic.command_id = r.command_id
+                   WHERE e.stream_id = ?
+                     AND e.sequence_sort_key >= ?
+                     AND e.sequence_sort_key <= ?
+                     AND oic.snapshot_id IS NOT NULL
+                 )
+                 OR EXISTS (
+                   SELECT 1
+                   FROM operational_integrity_snapshots primary_snap
+                   JOIN operational_integrity_commands oic ON oic.snapshot_id = primary_snap.id
+                   JOIN command_receipts r ON r.command_id = oic.command_id
+                   JOIN runtime_event_outbox e ON e.event_id = r.event_id
+                   WHERE e.stream_id = ?
+                     AND e.sequence_sort_key >= ?
+                     AND e.sequence_sort_key <= ?
+                     AND primary_snap.workspace_id = operational_integrity_snapshots.workspace_id
+                     AND primary_snap.workspace_generation = operational_integrity_snapshots.workspace_generation
+                     AND primary_snap.generation = operational_integrity_snapshots.generation
+                 )
+               )`,
+          ).run(
+            nowIso,
+            streamId,
+            firstSortKey,
+            throughSortKey,
+            streamId,
+            firstSortKey,
+            throughSortKey,
+          );
+          db.exec("COMMIT");
+
+          notifyCapacity();
+          void state.operationalIntegrity
+            .reclaimAllReleasedWorkspaceSnapshots()
+            .catch(() => {});
+
+          return throughText;
+        } catch (error) {
+          if (db.isTransaction) db.exec("ROLLBACK");
+          throw error;
+        }
+      });
+    },
+    runtimeEventOutboxStats() {
+      const stats = runtimeEventOutboxStats(
+        db,
+        ensureRuntimeEventStream(db, now).stream_id,
+      );
+
+      return {
+        ...stats,
+        budget: {
+          ...stats.budget,
+          pressured: constrained(
+            stats.budget,
+            runtimeFileBudgetSnapshot(db).pressured,
+          ),
+        },
+      };
+    },
+    maxReservableFrameCount() {
+      const budget = outboxBudgetSnapshot(db);
+
+      if (budget.pressured) return 1;
+      const remainingHard =
+        limits.eventHardRows -
+        budget.regular.retainedCount -
+        budget.reservedRegularRows;
+      const remainingSoft =
+        limits.eventSoftRows -
+        budget.regular.unacknowledgedCount -
+        budget.reservedRegularRows;
+      const availableRows = Math.min(remainingHard, remainingSoft);
+
+      return Math.max(1, Math.floor(availableRows / FRAME_EVENT_ROWS));
+    },
+    runtimeEventHealthSnapshot() {
+      const streamId = ensureRuntimeEventStream(db, now).stream_id;
+
+      return {
+        ...runtimeEventHealthSnapshot(db, streamId, now(), log),
+        // Recomputed on read, physical first as in admission: a cached answer
+        // could keep a healed host fenced forever, since a fenced manager
+        // sends nothing that would re-evaluate it.
+        newWorkRefusedBy: canAdmitPhysical()
+          ? outboxRefusesNewWork(db, limits)
+          : "physical",
+      };
+    },
+    pruneAcknowledgedRuntimeEvents(olderThan, options) {
+      const mode = options?.mode ?? "grace";
+
+      return storage.write(() => {
+        // Retained-pressure mode has no age cutoff: any confirmed-ACKed row is
+        // eligible (ADR-183 D3), inside an open prompt's span too — the manager
+        // reads a span's ACKed prefix from its own canonical events (ADR-184).
+        const cutoff =
+          mode === "retained_pressure"
+            ? null
+            : new Date(
+                Math.min(
+                  olderThan.getTime(),
+                  now().getTime() - limits.eventAckGraceMs,
+                ),
+              ).toISOString();
+
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const stream = ensureRuntimeEventStream(db, now);
+          const candidates = db
+            .prepare(
+              `SELECT e.sequence, e.sequence_sort_key, e.encoded_bytes,
+            ${RUNTIME_EVENT_ACK_TIMESTAMP_SQL} AS acknowledged_at
+          FROM runtime_event_outbox e WHERE e.stream_id = ? ORDER BY e.sequence_sort_key ASC LIMIT 100`,
+            )
+            .all(stream.stream_id) as Array<{
+            sequence: string;
+            sequence_sort_key: string;
+            encoded_bytes: number;
+            acknowledged_at: string | null;
+          }>;
+          let bytes = 0;
+          let count = 0;
+          let last: { sequence: string; sequence_sort_key: string } | undefined;
+
+          // The floor stays a contiguous prefix: the walk stops at the first
+          // row it may not delete, and the floor is the last row it did.
+          for (const row of candidates) {
+            if (
+              row.acknowledged_at === null ||
+              (cutoff !== null && row.acknowledged_at >= cutoff) ||
+              bytes + row.encoded_bytes > MAX_RUNTIME_EVENT_BYTES
+            )
+              break;
+            bytes += row.encoded_bytes;
+            count += 1;
+            last = row;
+          }
+          if (!last) {
+            db.exec("COMMIT");
+
+            return 0;
+          }
+          db.prepare(
+            `UPDATE runtime_event_streams SET replay_floor_sequence = ?, replay_floor_sort_key = ?, updated_at = ?
+          WHERE stream_id = ?`,
+          ).run(
+            last.sequence,
+            last.sequence_sort_key,
+            now().toISOString(),
+            stream.stream_id,
+          );
+          const result = db
+            .prepare(
+              "DELETE FROM runtime_event_outbox WHERE stream_id = ? AND sequence_sort_key <= ?",
+            )
+            .run(stream.stream_id, last.sequence_sort_key);
+
+          if (Number(result.changes) !== count)
+            throw new HostRuntimeEventError(
+              "stream_corrupt",
+              "pruned runtime event prefix did not match its bounded page",
+            );
+          db.prepare(
+            "DELETE FROM runtime_event_ack_ranges WHERE stream_id = ? AND through_sort_key <= ?",
+          ).run(stream.stream_id, last.sequence_sort_key);
+          db.exec("COMMIT");
+          notifyCapacity();
+
+          return count;
+        } catch (error) {
+          if (db.isTransaction) db.exec("ROLLBACK");
+          throw error;
+        }
+      });
+    },
+    runtimeEventPruneState() {
+      const stream = ensureRuntimeEventStream(db, now);
+      const regular = outboxBudgetSnapshot(db).regular;
+      const oldest = db
+        .prepare(
+          `SELECT created_at FROM runtime_event_outbox WHERE stream_id = ?
+          ORDER BY sequence_sort_key ASC LIMIT 1`,
+        )
+        .get(stream.stream_id) as { created_at: string } | undefined;
+
+      return {
+        retainedCount: regular.retainedCount,
+        retainedBytes: regular.retainedBytes,
+        unacknowledgedCount: regular.unacknowledgedCount,
+        acknowledgedThrough: stream.acknowledged_through,
+        oldestRetainedCreatedAt: oldest?.created_at ?? null,
+      };
+    },
+    subscribeRuntimeEvents(listener) {
+      runtimeEventListeners.add(listener);
+
+      return () => runtimeEventListeners.delete(listener);
+    },
     close() {
       db.close();
     },

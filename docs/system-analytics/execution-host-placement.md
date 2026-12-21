@@ -40,6 +40,8 @@ until an eligible supervisor is available.
 
 ## Process flows
 
+**Designed under [ADR-253](../decisions/adr-253.md).** For a required workload, reject candidates that cannot enforce the full [admitted policy](execution-isolation.md#policy-resolution-and-limits) before reserving a slot. Recheck the selected store and live capability at delivery. A retained session cannot move to a different host to recover readiness.
+
 An owner who [connects a personal computer](execution-host-browser-authorization.md) can start the existing project-offer flow. A Run still requires project consent, current applied source and runner readiness, and a valid selection through the normal admission path.
 
 Board, external API, MCP and scheduled admissions converge on the same request identity. The scheduler ranks feasible requests under the existing lock and rechecks assignment, eligibility, readiness and limits. It rotates equal-ranked Flow and Agent pools for the same last slot and wakes after a committed release or readiness change. The claim pins shared-worktree children and re-entry to the retained owner. Company and Librarian admission use their existing authorities.

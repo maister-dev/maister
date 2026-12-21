@@ -301,6 +301,8 @@ stateDiagram-v2
 
 ## Process flows
 
+**Designed under [ADR-253](../decisions/adr-253.md).** A runner's restriction narrows the [effective isolation policy](execution-isolation.md#policy-resolution-and-limits). A change or clear advances its revision and invalidates prior readiness. A protected smoke check requires an authorized owner and a qualified profile before starting the adapter.
+
 For enrolled supervisors, [Stage D readiness](execution-host-enrollment.md) ties a runner check to the named project, runner configuration, applied binding, negotiated workload profile and current observed build. The owner configures native credentials under the workload account. A live connection alone is insufficient for admission.
 
 ### Create (admin → POST)

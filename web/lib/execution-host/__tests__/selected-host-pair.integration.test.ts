@@ -43,6 +43,8 @@ import { assertExecutionHostReadOwner, validateExecutionHostReadResult } from "@
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { testPlatformRunnerRow, testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { evaluateOperationDemand, retainedOperationDemand } from "@/lib/execution-host/operation-demand";
+import { selectInteractiveProjectHost } from "@/lib/execution-host/project-placement";
+import { isolationPolicyDigest, parseEffectiveIsolationPolicy } from "../../../../runtime/isolation-access-policy";
 import { reserveWorkspaceGitOperation } from "@/lib/execution-host/workspace-checkpoint";
 import { projectCanonicalRuntimeObjects } from "@/lib/execution-host/events/runtime-object-projector";
 import { getCommand, listCommandsForRun } from "@/lib/execution-host/commands";
@@ -1514,6 +1516,26 @@ it("C-13/C-14 isolate transport and retain a slot through partition, restart and
     }, peer.id);
     expect(placement?.hostOptions.defaultExecutionHostId).toBe(registered.host.id);
     expect(placement?.selection.effectiveExecutionHostId).toBe(peer.id);
+    const policy = parseEffectiveIsolationPolicy({
+      version: 1, workspace: "worktree", network: "none",
+      destinationIds: [], serviceIds: [], toolIds: [], mcpIds: [], readOnlyRootIds: [], writableRootIds: [],
+      limits: { timeoutMs: 3600000, memoryBytes: 1073741824, processes: 128, cpuMillicores: 1000 },
+      hardLimits: [],
+    });
+    const protectedWorkspace = {
+      readOnlyCheckout: false as const,
+      isolation: { workspace: null, slots: [{
+        version: 1 as const, slot: "default", runnerId, required: true,
+        policy, policyDigest: isolationPolicyDigest(policy),
+        sourceRevisions: { platform: 1, project: null, runner: null, authorityDigest: "a".repeat(64) },
+      }] },
+    };
+    for (const hostPolicy of [{ kind: "pinned", executionHostId: peer.id }, { kind: "anyEligible" }] as const) {
+      await expect(selectInteractiveProjectHost(db, projectId, runnerId, hostPolicy, protectedWorkspace))
+        .rejects.toMatchObject({ code: "PRECONDITION", details: { reason: "isolation_unavailable" } });
+    }
+    expect(await db.select({ id: executionAssignments.id }).from(executionAssignments)
+      .where(eq(executionAssignments.executionHostId, peer.id))).toEqual([]);
     const commit = await git(repository, "rev-parse", "HEAD");
     const prepare = async (host: ExecutionHost, branch: string) => {
       const runId = await seedRun(database.db, { projectId, runKind: "flow", status: "Pending" });

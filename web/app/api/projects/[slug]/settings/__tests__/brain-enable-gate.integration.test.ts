@@ -133,7 +133,7 @@ function patchReq(slug: string, body: unknown): NextRequest {
   return new NextRequest(`http://localhost/api/projects/${slug}/settings`, {
     method: "PATCH",
     body: JSON.stringify(body),
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
   });
 }
 

@@ -28,6 +28,8 @@ import {
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { executionProfileDigest } from "./capability-evidence";
 import {
   companies,
   executionHostCompanyGrants,
@@ -403,6 +405,7 @@ export async function pendingCompanyRunnerReadiness(
       AND readiness.grant_revision = ag.revision
       AND readiness.runner_id = runner.id
     WHERE readiness.observed_at IS NULL
+      OR readiness.effective_profile_digest <> ${executionProfileDigest(lease)}
       OR runner.updated_at > readiness.observed_at
       OR (
         readiness.ready = true
@@ -441,9 +444,11 @@ export async function refreshCompanyRunnerReadiness(
     snapshot: { ...runnerRow, providerKind: runnerRow.provider.kind },
   });
   const profileDigest = runnerSmokeProfileDigest(launch);
+  const runnerRevision = projectRunnerRevision(runnerRow);
 
   if (!runnerRow.enabled) {
     await recordCompanyRunnerReadiness(db, {
+      lease, runnerRevision,
       hostId: lease.hostId,
       companyId: candidate.companyId,
       grantRevision: candidate.grantRevision,
@@ -473,6 +478,7 @@ export async function refreshCompanyRunnerReadiness(
       throw error;
     }
     await recordCompanyRunnerReadiness(db, {
+      lease, runnerRevision,
       hostId: lease.hostId,
       companyId: candidate.companyId,
       grantRevision: candidate.grantRevision,
@@ -509,6 +515,7 @@ export async function refreshCompanyRunnerReadiness(
     parsed.effectiveProfileDigest !== profileDigest
   ) {
     await recordCompanyRunnerReadiness(db, {
+      lease, runnerRevision,
       hostId: lease.hostId,
       companyId: candidate.companyId,
       grantRevision: candidate.grantRevision,
@@ -525,6 +532,7 @@ export async function refreshCompanyRunnerReadiness(
   }
 
   await recordCompanyRunnerReadiness(db, {
+    lease, runnerRevision,
     hostId: lease.hostId,
     companyId: candidate.companyId,
     grantRevision: candidate.grantRevision,
@@ -742,11 +750,23 @@ export async function recordCompanyRunnerReadiness(
     grantRevision: number;
     runnerId: string;
     response: CompanyRunnerCheckResponse;
+    lease: ActiveDeliveryLease;
+    runnerRevision: string;
   }>,
 ): Promise<void> {
   const recorded = await db.transaction(async (tx) => {
     await lockScheduler(tx);
     await declareStageDHostRegistryWriter(tx);
+    const lease = await readActiveDeliveryLease(tx, input.hostId);
+    if (!lease || lease.hostId !== input.lease.hostId || lease.sessionId !== input.lease.sessionId ||
+      lease.bootId !== input.lease.bootId || lease.storeId !== input.lease.storeId ||
+      lease.observationId !== input.lease.observationId ||
+      lease.credentialGeneration !== input.lease.credentialGeneration ||
+      executionProfileDigest(lease) !== executionProfileDigest(input.lease)) return false;
+    const [runner] = await tx.select().from(platformAcpRunners)
+      .where(eq(platformAcpRunners.id, input.runnerId)).for("share");
+    if (!runner || projectRunnerRevision(runner) !== input.runnerRevision) return false;
+    const profile = executionProfileDigest(lease);
     const observedAt = new Date(input.response.observedAt);
     const reason = input.response.ready
       ? null
@@ -762,7 +782,7 @@ export async function recordCompanyRunnerReadiness(
         runnerSmokeProfileDigest: input.response.ready
           ? input.response.effectiveProfileDigest
           : null,
-        effectiveProfileDigest: input.response.effectiveProfileDigest,
+        effectiveProfileDigest: profile,
         ready: input.response.ready,
         reason,
         observedAt,
@@ -778,7 +798,7 @@ export async function recordCompanyRunnerReadiness(
           runnerSmokeProfileDigest: input.response.ready
             ? input.response.effectiveProfileDigest
             : null,
-          effectiveProfileDigest: input.response.effectiveProfileDigest,
+          effectiveProfileDigest: profile,
           ready: input.response.ready,
           reason,
           observedAt,
@@ -804,7 +824,7 @@ export async function recordCompanyRunnerReadiness(
     },
     recorded
       ? "recorded company runner readiness"
-      : "ignored older company runner readiness",
+      : "ignored stale company runner readiness",
   );
 }
 

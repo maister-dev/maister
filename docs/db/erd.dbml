@@ -1760,6 +1760,7 @@ table execution_assignments {
   ended_at "timestamp with time zone"
 
   indexes {
+    (id, run_id, execution_host_id, epoch) [name: 'isolation_assignment_owner_uq', unique]
     (id, run_id, execution_host_id) [name: 'execution_assignments_workspace_owner_uq', unique]
     (run_id, epoch) [name: 'execution_assignments_run_epoch_uq', unique]
     run_id [name: 'execution_assignments_run_active_uq', unique]
@@ -1826,6 +1827,7 @@ table execution_commands {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+    (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch) [name: 'isolation_command_owner_uq', unique]
     (state, next_attempt_at) [name: 'execution_commands_open_idx']
     (run_id, created_at) [name: 'execution_commands_run_created_idx']
     (completed_at, id) [name: 'execution_commands_retirement_idx']
@@ -2500,6 +2502,74 @@ table execution_hosts {
 
 
   }
+}
+
+table execution_isolation_bindings {
+  id uuid [pk, not null]
+  owner_kind text [not null]
+  command_id text
+  run_id text
+  assignment_id text
+  assignment_epoch integer
+  operation_id uuid
+  execution_host_id text [not null]
+  host_key text [not null]
+  host_store_id text [not null]
+  host_boot_id text [not null]
+  capability_digest text [not null]
+  workspace_handle text
+  workspace_generation integer
+  slot_key text
+  session_name text
+  create_generation integer
+  policy_digest text [not null]
+  authority_digest text [not null]
+  request_digest text [not null]
+  isolation_intent jsonb
+  execution_id uuid
+  incarnation_id text
+  driver text
+  applied_digest text
+  applied_at "timestamp with time zone"
+  state text [not null]
+  hold_reason text
+  stop_requested_at "timestamp with time zone"
+  retirement_kind text
+  retirement_digest text
+  physical_retired_at "timestamp with time zone"
+  next_retry_at "timestamp with time zone"
+  retry_deadline_at "timestamp with time zone" [not null]
+  claim_token uuid
+  claim_expires_at "timestamp with time zone"
+  compacted_at "timestamp with time zone"
+
+  indexes {
+
+
+
+
+    command_id [name: 'isolation_binding_command_uq', unique]
+    operation_id [name: 'isolation_binding_operation_uq', unique]
+    incarnation_id [name: 'isolation_binding_incarnation_uq', unique]
+    (execution_host_id, host_store_id, execution_id) [name: 'isolation_binding_execution_uq', unique]
+    (execution_host_id, host_store_id, next_retry_at, id) [name: 'isolation_binding_due_idx']
+    (execution_host_id, host_store_id, workspace_handle, workspace_generation) [name: 'isolation_binding_workspace_idx']
+    (run_id, assignment_id, id) [name: 'isolation_binding_run_idx']
+
+
+
+
+  }
+}
+
+table execution_isolation_setting_edits {
+  id bigint [pk, not null]
+  scope text [not null]
+  owner_id text [not null]
+  revision bigint [not null]
+  actor_user_id text [not null]
+  cleared boolean [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
 }
 
 table execution_projection_backfills {
@@ -3928,6 +3998,8 @@ table package_sources {
 }
 
 table platform_acp_runners {
+  isolation_revision bigint [not null, default: `0`]
+  isolation_policy jsonb
   id text [pk, not null]
   adapter text [not null]
   capability_agent text [not null]
@@ -3942,6 +4014,7 @@ table platform_acp_runners {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+
     (adapter, enabled) [name: 'platform_acp_runners_adapter_enabled_idx']
   }
 }
@@ -3973,6 +4046,9 @@ table platform_mcp_servers {
 }
 
 table platform_runtime_settings {
+  isolation_revision bigint [not null, default: `0`]
+  isolation_policy jsonb
+  isolation_admission_state text [not null, default: 'prepare']
   id text [pk, not null, default: 'singleton']
   default_runner_id text
   webhooks_enabled boolean [not null, default: true]
@@ -4332,6 +4408,8 @@ table project_flow_runner_defaults {
 }
 
 table project_host_operations {
+  isolation_capture_version smallint
+  isolation_decision jsonb
   id uuid [pk, not null]
   project_id text
   registration_intent_id text
@@ -4366,6 +4444,8 @@ table project_host_operations {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 
   indexes {
+    (id, execution_host_id, host_store_id) [name: 'isolation_operation_owner_uq', unique]
+
     (project_id, purpose, scoped_key) [name: 'project_operation_once', unique]
     (registration_intent_id, purpose, scoped_key) [name: 'registration_operation_once', unique]
     (next_attempt_at, updated_at, id) [name: 'project_operation_due']
@@ -4592,6 +4672,8 @@ table project_transfer_windows {
 }
 
 table projects {
+  isolation_revision bigint [not null, default: `0`]
+  isolation_policy jsonb
   task_qualification_baseline text [not null, default: 'legacy']
   task_qualification_override text
   config_export_revision bigint [not null, default: `0`]
@@ -5090,6 +5172,7 @@ table run_session_incarnations {
   terminal_reason jsonb
 
   indexes {
+    (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch) [name: 'isolation_incarnation_owner_uq', unique]
     (run_id, id) [name: 'run_session_incarnations_run_incarnation_uq', unique]
     (execution_host_id, host_session_id) [name: 'run_session_incarnations_host_session_uq', unique]
     run_session_id [name: 'run_session_incarnations_active_run_session_uq', unique]
@@ -5259,6 +5342,8 @@ table run_waits {
 }
 
 table runs {
+  isolation_capture_version smallint
+  isolation_decisions jsonb
   memory_authoring_revision_id text
   memory_authoring_command_id text
   knowledge_language text
@@ -5351,6 +5436,7 @@ table runs {
   execution_assignment_id text
 
   indexes {
+
 
     run_kind [name: 'runs_company_pending_pool_idx']
     (company_id, source_agent_id, activity_sort_at, id) [name: 'runs_company_agent_history_idx']
@@ -7134,6 +7220,7 @@ table task_launch_host_reservations {
 }
 
 table task_launch_intents {
+  isolation_capture_version smallint
   id text [pk, not null]
   schema_version integer [not null, default: 1]
   project_id text [not null]
@@ -7181,6 +7268,7 @@ table task_launch_intents {
 
   indexes {
 
+
     (principal_kind, principal_id, project_id, operation, request_key) [name: 'task_launch_intents_request_key_uq', unique]
     (project_id, cancellation_receipt) [name: 'task_launch_intents_cancel_key_uq', unique]
     task_id [name: 'task_launch_intents_active_task_uq', unique]
@@ -7207,6 +7295,7 @@ table task_launch_request_backfill {
 }
 
 table task_launch_requests {
+  isolation_capture_version smallint
   id text [pk, not null]
   project_id text [not null]
   task_id text [not null]
@@ -7228,6 +7317,7 @@ table task_launch_requests {
   source_witness jsonb
 
   indexes {
+
     (principal_kind, principal_id, project_id, operation, request_key) [name: 'task_launch_requests_key_uq', unique]
     task_id [name: 'task_launch_requests_pending_ordinary_uq', unique]
     (source_deadline, id) [name: 'task_launch_requests_source_due_idx']
@@ -8732,6 +8822,14 @@ ref execution_host_session_offers_host_id_execution_host_enrollments_host_id_fk:
 ref execution_host_session_offers_credential_fk: execution_host_session_offers.(host_id, credential_generation) > execution_host_credentials.(host_id, generation) [delete: restrict, update: no action]
 
 ref execution_host_slot_reservations_assignment_id_execution_assignments_id_fk: execution_host_slot_reservations.assignment_id > execution_assignments.id [delete: cascade, update: no action]
+
+ref isolation_binding_command_fk: execution_isolation_bindings.(command_id, run_id, assignment_id, execution_host_id, assignment_epoch) > execution_commands.(id, run_id, execution_assignment_id, execution_host_id, assignment_epoch) [delete: cascade, update: no action]
+
+ref isolation_binding_assignment_fk: execution_isolation_bindings.(assignment_id, run_id, execution_host_id, assignment_epoch) > execution_assignments.(id, run_id, execution_host_id, epoch) [delete: no action, update: no action]
+
+ref isolation_binding_incarnation_fk: execution_isolation_bindings.(incarnation_id, run_id, assignment_id, execution_host_id, assignment_epoch) > run_session_incarnations.(id, run_id, execution_assignment_id, execution_host_id, assignment_epoch) [delete: no action, update: no action]
+
+ref isolation_binding_operation_fk: execution_isolation_bindings.(operation_id, execution_host_id, host_store_id) > project_host_operations.(id, execution_host_id, host_store_id) [delete: cascade, update: no action]
 
 ref execution_runtime_objects_run_id_runs_id_fk: execution_runtime_objects.run_id > runs.id [delete: cascade, update: no action]
 

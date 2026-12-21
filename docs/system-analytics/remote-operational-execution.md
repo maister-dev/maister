@@ -41,6 +41,8 @@ stateDiagram-v2
 
 ## Process flows
 
+**Designed under [ADR-253](../decisions/adr-253.md).** Recheck [isolation authority](execution-isolation.md#commands-and-independent-authorities) before any workload-controlled setup, initial prompt or resumed effect. Stop and receipt recovery remain with the original owner after revocation.
+
 This sequence shows remote operational admission, `Pending` baseline capture/advance, `pre_create` verification, and ACP session startup without holding SQL locks across host I/O.
 
 ```mermaid

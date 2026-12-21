@@ -211,6 +211,8 @@ there is no `gc_state` enum column.
 
 ## Process flows
 
+**Designed under [ADR-253](../decisions/adr-253.md).** For [protected commands](execution-isolation.md#lost-reply-checkpoint-and-re-entry), query the original receipt after a lost reply or an uncertain stop. Keep the durable obligation, workspace and capacity until the host proves no start, scope retirement or a verified OS boot change. A supervisor restart alone preserves the hold.
+
 ### Startup reconcile (Implemented)
 
 Runs once on Node boot from `web/instrumentation-node.ts`, AFTER the two

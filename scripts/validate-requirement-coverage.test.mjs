@@ -18,6 +18,40 @@ import {
   testIdsInSource,
 } from "./validate-requirement-coverage.mjs";
 
+test("execution isolation keeps 24 fixed requirements and 44 owners even if both sides lose an ID", () => {
+  const group = COVERAGE_GROUPS["execution-isolation"];
+  assert.ok(group, "execution-isolation must be registered");
+  const inventory = checkGroupCoverage(group);
+  const { ids, rows, tasks } = inventory;
+  assert.deepEqual(inventory.failures, []);
+  assert.equal(ids.length, 24);
+  assert.equal(rows.size, 24);
+  assert.equal(tasks.filter((id) => group.implementationPhases.test(id)).length, 44);
+  const failures = (change) => evaluateCoverage({ ...group, ...inventory, ...change }).join("\n");
+  const remaining = new Map(rows);
+  remaining.delete("EDGE-ISO-24");
+  assert.match(failures({ rows: remaining, ids: ids.slice(0, -1) }), /EDGE-ISO-24: missing declaration/);
+  for (const task of ["T02a", "T03a", "T12a", "T14a"]) {
+    const stripped = new Map([...rows].map(([id, row]) => [
+      id, { ...row, tasks: row.tasks.filter((owner) => owner !== task) },
+    ]));
+    assert.match(failures({ rows: stripped }), new RegExp(task + ": implementation task named by no requirement row"));
+    assert.match(failures({ rows: stripped, tasks: tasks.filter((id) => id !== task) }),
+      new RegExp(task + ": missing plan task"));
+  }
+  const changeFirst = (change) => new Map(rows).set("ISO-01", { ...rows.get("ISO-01"), ...change });
+  assert.match(failures({ rows: changeFirst({ tasks: ["T99"] }) }), /ISO-01: names task T99/);
+  assert.match(failures({ rows: changeFirst({ primaryTest: "IT-ISO-02" }) }), /ISO-01: wrong primary test/);
+  assert.match(failures({ rows: changeFirst({ status: "Implemented for Claude; Codex ineligible" }) }),
+    /ISO-01: unsupported status/);
+  const implemented = changeFirst({ status: "Implemented" });
+  const titles = new Set(inventory.suiteIds);
+  titles.delete("IT-ISO-01");
+  assert.match(failures({ rows: implemented, suiteIds: titles }), /ISO-01: primary test IT-ISO-01 resolves to no test/);
+  titles.add("IT-ISO-01");
+  assert.equal(failures({ rows: implemented, suiteIds: titles }), "");
+});
+
 test("remote operational agents coverage discovers all 56 requirements and all 41 implementation tasks", () => {
   const group = COVERAGE_GROUPS["remote-operational-agents"];
   assert.ok(group, "remote-operational-agents must be registered");

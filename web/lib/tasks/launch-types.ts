@@ -15,6 +15,8 @@ import type {
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
 import type { CompletionGrant } from "@/lib/auto-promotion/completion-policy";
+import type { TaskLaunchHostSelection } from "@/lib/execution-host/project-preference";
+import type { StoredIsolationDecision } from "@/lib/db/isolation-storage-types";
 
 export {
   TASK_LAUNCH_STATES,
@@ -176,6 +178,7 @@ type TaskLaunchSettingsBase = Readonly<{
       runnerSnapshot: Omit<RunnerSnapshot, "env" | "provider">;
       runnerConfigDigest: string;
       runnerResolutionTier?: RunnerResolutionTier;
+      isolationDecision?: StoredIsolationDecision;
     }>
   >;
   baseBranch: string;
@@ -219,6 +222,7 @@ export type TaskLaunchSettingsV2Snapshot = Omit<
   TaskLaunchTargetSettings &
   Readonly<{
     version: 2;
+    isolationWorkspaceDecision?: StoredIsolationDecision | null;
     acceptedTaskStatus?: "Backlog" | "InFlight" | "Done" | "Abandoned";
     relaunchSource?: TaskLaunchRelaunchSource | null;
     serverExecution?: TaskLaunchServerSourceSnapshot;

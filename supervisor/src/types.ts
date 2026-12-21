@@ -830,6 +830,7 @@ export const REASON_TOKENS = [
   "workspace_preparation_pending",
   "workspace_input_changed",
   "read_only_process_unavailable",
+  "isolation_unavailable",
   "workspace_diff_range_invalid",
   "workspace_diff_too_large",
   "restart_checkpoint_ignored_files",

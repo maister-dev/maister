@@ -98,14 +98,23 @@ const fakeDb = {
 vi.mock("@/lib/authz", () => ({
   requireGlobalRole: mocks.requireGlobalRole,
 }));
-vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
+vi.mock("@/lib/db/client", () => ({
+  getDb: () => ({
+    ...fakeDb,
+    transaction: (write: (tx: typeof fakeDb) => Promise<unknown>) =>
+      write(fakeDb),
+  }),
+}));
 vi.mock("@/lib/supervisor-client", () => ({
   checkSupervisorDiagnostics: mocks.checkSupervisorDiagnostics,
 }));
 
 function jsonRequest(body: unknown): NextRequest {
-  return new Request("http://x/api/admin/acp-runners", {
+  const origin = new URL(process.env.AUTH_URL || "http://x").origin;
+
+  return new Request(`${origin}/api/admin/acp-runners`, {
     method: "POST",
+    headers: { origin, "content-type": "application/json" },
     body: JSON.stringify(body),
   }) as NextRequest;
 }
@@ -124,6 +133,8 @@ describe("admin ACP runner API", () => {
         readinessStatus: "Ready",
         readinessReasons: [],
         enabled: true,
+        isolationRevision: 0n,
+        isolationPolicy: null,
       },
     ];
     state.settings = [{ id: "singleton", defaultRunnerId: "claude-code" }];
@@ -166,6 +177,10 @@ describe("admin ACP runner API", () => {
         ?.readinessStatus,
     ).toBe("NotReady");
     expect(body.runners.map((runner) => runner.id)).toEqual(["claude-code"]);
+    expect(body.runners[0]).toMatchObject({
+      isolation: { version: 1, revision: 0, value: null },
+    });
+    expect(res.headers.get("cache-control")).toContain("no-store");
   });
 
   it("rejects non-admin callers before exposing runner catalog", async () => {

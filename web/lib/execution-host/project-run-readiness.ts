@@ -10,6 +10,7 @@ import type {
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 import type { ParsedAgentDefinition } from "@/lib/agents/definition";
 import type { ExecutionHost } from "@/lib/db/schema";
+import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
 import type { SupervisorDiagnosticsStatus } from "@/lib/supervisor-client";
 
 import { randomUUID } from "node:crypto";
@@ -24,6 +25,7 @@ import {
 } from "../../../runtime/project-runner-probe";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { executionProfileDigest } from "./capability-evidence";
+import { evaluateIsolationDemand, requiresIsolation } from "./operation-demand";
 import { projectRunnerSmokeDigest, runnerTransportRefusal } from "./project-readiness-predicate";
 import { facadeHttpsProbeCapability } from "../../../runtime/execution-host-facade-probe";
 import { evaluateRunnerReadiness, projectRunnerRevision } from "@/lib/acp-runners/readiness";
@@ -65,6 +67,7 @@ type Read = (request: ExecutionHostRead) => Promise<ExecutionHostReadResult>;
 export { executionProfileDigest };
 
 export { noteInteractiveRunnerDemand } from "./project-admission";
+export { directRunnersAreReady } from "./direct-runner-readiness";
 
 export async function pendingProjectRunnerReadiness(
   db: Db,
@@ -497,12 +500,28 @@ export async function assertOperationalWorkloadReadiness(args: Readonly<{
   packageDigest: string;
   transport: ExecutionHostTransport;
   readDiagnostics: () => Promise<SupervisorDiagnosticsStatus>;
+  isolation?: StoredIsolationCapture | null;
 }>): Promise<{ transportClass: OperationalWorkloadTransportClass; cached: boolean }> {
   const requirement = deriveOperationalWorkloadRequirement({
     definition: args.definition,
     resolvedConfig: args.resolvedConfig,
     packageDigest: args.packageDigest,
   });
+
+  if (requiresIsolation(args.isolation)) {
+    const lease = args.host.kind === "outbound"
+      ? await readActiveDeliveryLease(args.db, args.host.id)
+      : null;
+    const decision = evaluateIsolationDemand(args.host, lease ?? null, {
+      runnerIds: [args.runnerId],
+      isolation: args.isolation,
+    });
+    // Provider and MCP probes need their own admitted protected operation.
+    if (decision.reason || requirement.transportClass !== "none")
+      throw new MaisterError("PRECONDITION", "Operational readiness requires current isolation for each effect", {
+        details: { reason: "isolation_unavailable", hostId: args.host.id },
+      });
+  }
 
   if (requirement.transportClass === "none") {
     return { transportClass: "none", cached: false };

@@ -130,7 +130,7 @@ describe("ACP runner usage references", () => {
     };
 
     const refs = await loadRunnerUsageReferences(
-      db as Parameters<typeof loadRunnerUsageReferences>[0],
+      db as unknown as Parameters<typeof loadRunnerUsageReferences>[0],
       "runner-a",
     );
 

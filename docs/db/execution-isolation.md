@@ -1,15 +1,17 @@
 # Execution isolation persistence
 
-**Designed.** The [execution isolation contract](../system-analytics/execution-isolation.md)
+**Partially implemented.** The [execution isolation contract](../system-analytics/execution-isolation.md)
 owns policy resolution and authorization. This article specifies storage,
 enforcement and recovery for that contract. The predecessor is MAIster
 `b0620f5e3` with main PostgreSQL migration `0544_output_repair_and_rework_session`
-and supervisor SQLite v31. T11 introduces the PostgreSQL successor and SQLite
-v32. The design below has no migration or runtime qualification result yet.
+and supervisor SQLite v31. PostgreSQL [0545](../../web/lib/db/migrations/0545_execution_isolation.sql)
+and supervisor [SQLite v32](../../supervisor/src/isolation-store.ts) add storage and
+writer guards. Admission starts in `prepare`. The release and recovery scenarios
+below still require qualification with the application writers.
 
 ## Ownership
 
-The diagram relates the proposed private PostgreSQL records to existing owners.
+The diagram relates the private PostgreSQL records to existing owners.
 The task intent supplies capture for its Run. The Run supplies its own capture
 for taskless admissions. Each protected execution takes one of the command
 and operation paths.
@@ -36,10 +38,10 @@ digest encoder for each typed value at its contract boundary. Application code
 checks the digest against canonical bytes. SQL checks the shape and compares
 the bound digests across records.
 
-| Existing owner | Proposed columns and constraints |
+| Existing owner | Columns and constraints |
 | --- | --- |
 | `platform_runtime_settings`, `platform_acp_runners`, `projects` | `isolation_revision bigint NOT NULL DEFAULT 0 CHECK (isolation_revision BETWEEN 0 AND 9007199254740991)`, `isolation_policy jsonb`. `CHECK (isolation_revision > 0 OR isolation_policy IS NULL)`. A non-null policy is the typed `ExecutionIsolationPolicyRestriction` from the [settings API](../api/web.openapi.yaml), with a 16384-byte canonical bound. `NULL` at revision zero denotes no edit, and `NULL` at a positive revision is an inherited-policy tombstone. Only the singleton platform row may carry the platform policy. Existing primary keys remain the scope owners. |
-| `platform_runtime_settings` singleton | `isolation_admission_state text NOT NULL DEFAULT 'prepare' CHECK (isolation_admission_state IN ('prepare','active','drain'))`. The migration ensures the singleton exists. Once enforced, the control can move between `active` and `drain` on its capable writer path. `drain` retains the writer floor and refuses new required admissions. |
+| `platform_runtime_settings` singleton | `isolation_admission_state text NOT NULL DEFAULT 'prepare' CHECK (isolation_admission_state IN ('prepare','active','drain'))`. An absent singleton means prepare, revision zero and no policy. A locking admission read uses `isolation_platform_settings()` to serialize first creation with the absent-row check. The first writer creates the row in prepare. Activation requires a separate capable update. A revised or activated row cannot be deleted. After activation the control can move between `active` and `drain`. Drain retains the writer floor and refuses new required admissions. |
 | `task_launch_requests` | `isolation_capture_version smallint`. A new protected-writer reservation stores version 1 and a private `request_witness.isolation` object with `version: 1`, `slots` in frozen settings slot order, and `workspace`, which is a workspace-command decision witness or JSON null. Each witness entry holds `slot`, `sourceRevisions` and `decisionDigest`. Require 1–64 unique session slots and a 65536-byte bound on the nested witness. The witness contributes to both metadata and settings tokens. Reuse the replay namespace, client payload digest and request uniqueness. Retain the witness on the original request through source discovery and settlement. |
 | `task_launch_intents` | `isolation_capture_version smallint`. Version 1 requires the matching reservation witness, a decision at each `settings_snapshot.sessions[*].isolationDecision`, and `settings_snapshot.isolationWorkspaceDecision` for applicable workspace commands or JSON null if the class is absent. Keep settings envelope v2 and cover additions in `settings_digest` and the 131072-byte total CHECK. Slot keys are the existing unique `sessionName` values, including logical consensus slots. Keep the existing 1–64 slot bound. Include repair-capable slots even if their process has yet to start. |
 | `runs` | `isolation_capture_version smallint`, `isolation_decisions jsonb`. A version-1 task Run uses its immutable `task_launch_intent_id` and leaves `isolation_decisions` SQL NULL. A version-1 taskless Run stores `{slots, workspace}` with the same decision shapes, unique by session slot key and limited to 131072 bytes. Enforce the Run's existing project or company authority and frozen runner/workspace choices when admitting it. |
@@ -96,6 +98,14 @@ arithmetic. On a zero-row result reauthorize the read of the current
 revision and return conflict for a still-visible owner. A losing edit
 produces no readiness or audit change. Prevent direct UPDATEs that alter
 the policy without the next revision, or reset the revision.
+
+Each successful settings mutation appends one private row to
+`execution_isolation_setting_edits` in the same transaction. Record only the
+scope (`platform`, `runner` or `project`), owner ID, resulting revision, actor
+user ID, clear flag and database time. A generated event ID distinguishes edits
+across deletion and recreation of a runner. Never serialize the policy or
+provider data into this audit trail. The API uses the owner's revision for
+readiness invalidation. A rolled-back aggregate change leaves no edit record.
 
 ### Worked capture
 
@@ -372,7 +382,7 @@ and
 
 | Stage | Required observation |
 | --- | --- |
-| Prepare | Deploy readers able to parse both old and new records before activation. Apply additive PostgreSQL changes with the earliest available successor (expected 0545) generated from the current migration head. Its snapshot follows `0544_snapshot.json` on the inspected base. Check the real journal, snapshot ID chain, increasing tags/indices/timestamps, canonical SQL and generated ERD. Use `upgradeMainTestDb` on the populated predecessor. Run clean install, a repeated no-op migration, and `db:check` on the isolated target. |
+| Prepare | Deploy readers able to parse both old and new records before activation. Apply PostgreSQL migration 0545. Its snapshot follows `0544_snapshot.json`. Check the journal, snapshot ID chain, increasing tags/indices/timestamps, canonical SQL and generated ERD. Use `upgradeMainTestDb` on the populated predecessor. Run clean install, a repeated no-op migration, and `db:check` on the isolated target. |
 | PostgreSQL contract | Declare current capability on each independent fixture connection using `declareCurrentTestDatabaseWriter`. Use a separate old writer to exercise direct missing-decision insert and downgrade attempts during active enforcement. Verify actual migration-session lock/statement timeouts and session settings after success, lock timeout and rollback. Test the settings/source-promotion race and binding/retirement CAS with two connections and controlled barriers. |
 | Supervisor upgrade | Validate the existing fingerprint and version before journal-mode changes or SQL writes. Extend the fingerprint with the v32 sidecar and required columns/indexes while keeping the [pilot-store refusal](../../supervisor/src/host-state.ts). Add the sidecar under `BEGIN IMMEDIATE`, check foreign keys and set `user_version=32` last in the transaction. Verify fresh v32, interrupted v31 → v32 rollback, successful retry, reopen and v31 binary refusal of v32. For a rejected pilot fixture compare original bytes and ensure no alternate store was created. |
 | Mixed deployment | Run both upgrade orders and interrupt between stores. Readers can inspect historical evidence. Enable protected admissions only when writer floor and the selected host's negotiated isolation support are present. An older Web worker cannot perform protected writes or claim new admissions once enforced. An older supervisor cannot open v32 and an old peer cannot negotiate protected work. Keep supported readers through drain. |

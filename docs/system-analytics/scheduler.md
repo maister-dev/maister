@@ -262,6 +262,8 @@ in between.
 
 ## Process flows
 
+**Designed under [ADR-253](../decisions/adr-253.md).** A protected launch requires the [frozen decision](execution-isolation.md#board-launch-and-refusal) and live authority for each effect, including pre-launch work. Unknown retirement holds the physical slot across terminal Run status and scheduler failover.
+
 ### Authorized tick
 
 ```mermaid

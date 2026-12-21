@@ -3,17 +3,20 @@ import "server-only";
 import type { Db } from "./db";
 import type { ActiveDeliveryLease } from "./enrollment/session-lease";
 import type { ExecutionHost } from "@/lib/db/schema";
+import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { declaredWorkloadArtifacts } from "@/lib/flows/addressed-workload-input";
 import {
+  EXECUTION_ISOLATION,
   WORKSPACE_ANSWER_FILES,
   WORKSPACE_INTEGRITY,
   WORKSPACE_PREPARE_BRANCH,
   workloadVariants,
 } from "../../../runtime/execution-host-profile";
+import { isolationPolicyDigest } from "../../../runtime/isolation-access-policy";
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 import { OperationalWorkspaceCapabilitySchema } from "../../../runtime/operational-workspace";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -22,6 +25,7 @@ import {
   projectNeedsDependencySetup,
 } from "./project-setup-demand";
 import { evaluateHostCapability } from "./capability-decision";
+import { readQualifiedIsolationCapability } from "./capability-evidence";
 import { flowFormConsumerKinds } from "@/lib/flows/graph/form-consumers";
 import { placementUploadCapabilityRefusal } from "./project-readiness-predicate";
 
@@ -39,7 +43,9 @@ import {
   projects,
   runs,
   runSessions,
+  taskLaunchIntents,
 } from "@/lib/db/schema";
+import type { TaskLaunchSettingsSnapshot } from "@/lib/tasks/launch-types";
 import { capabilityBearingSettings } from "@/lib/flows/enforcement";
 import {
   compileManifest,
@@ -75,6 +81,7 @@ export type PlacementDemand = Readonly<{
   requireWorkspaceFileRef?: boolean;
   runnerConfigs?: Readonly<Record<string, string>>;
   sessionRunners?: Readonly<Record<string, string>>;
+  isolation?: StoredIsolationCapture | null;
 }>;
 
 const baseOwnerOperations = [
@@ -87,6 +94,95 @@ const sessionOperations = [
   "createSession", "startPrompt", "checkpointSession", "cancelPrompt", "deleteSession",
   "listSessionsForRun", "deliverInput", "probeProjectFacade",
 ];
+
+export function requiresIsolation(capture: PlacementDemand["isolation"]): boolean {
+  return capture === null ||
+    Boolean(capture && (capture.workspace?.required || capture.slots.some(({ required }) => required)));
+}
+
+export function taskIsolationCapture(
+  version: number | null | undefined,
+  snapshot: TaskLaunchSettingsSnapshot,
+): PlacementDemand["isolation"] {
+  if (version == null) return undefined;
+  if (version !== 1 || snapshot.version !== 2 || snapshot.isolationWorkspaceDecision === undefined)
+    return null;
+  const slots = snapshot.sessions.flatMap(({ sessionName, runnerId, isolationDecision }) =>
+    isolationDecision?.slot === sessionName && isolationDecision.runnerId === runnerId ? [isolationDecision] : []);
+  return slots.length === snapshot.sessions.length && slots.length > 0
+    ? { slots, workspace: snapshot.isolationWorkspaceDecision }
+    : null;
+}
+
+async function retainedIsolationCapture(
+  db: Reader,
+  run: Pick<typeof runs.$inferSelect, "taskLaunchIntentId" | "isolationCaptureVersion" | "isolationDecisions">,
+): Promise<PlacementDemand["isolation"]> {
+  if (run.isolationCaptureVersion === null) return undefined;
+  if (!run.taskLaunchIntentId) return run.isolationDecisions;
+  const [intent] = await db.select({
+    version: taskLaunchIntents.isolationCaptureVersion,
+    snapshot: taskLaunchIntents.settingsSnapshot,
+  }).from(taskLaunchIntents).where(eq(taskLaunchIntents.id, run.taskLaunchIntentId));
+  if (!intent || intent.version !== run.isolationCaptureVersion) return null;
+  return taskIsolationCapture(intent.version, intent.snapshot);
+}
+
+export async function readRetainedIsolationDemand(
+  db: Reader,
+  runId: string,
+): Promise<Pick<PlacementDemand, "isolation" | "runnerIds">> {
+  const [run] = await db.select({
+    taskLaunchIntentId: runs.taskLaunchIntentId,
+    isolationCaptureVersion: runs.isolationCaptureVersion,
+    isolationDecisions: runs.isolationDecisions,
+  }).from(runs).where(eq(runs.id, runId));
+  const isolation = run ? await retainedIsolationCapture(db, run) : undefined;
+  return {
+    isolation,
+    runnerIds: isolation?.slots.flatMap(({ runnerId }) => runnerId ? [runnerId] : []) ?? [],
+  };
+}
+
+export function evaluateIsolationDemand(
+  host: ExecutionHost,
+  lease: ActiveDeliveryLease | null,
+  demand: Pick<PlacementDemand, "isolation" | "runnerIds" | "sessionRunners">,
+  operations?: readonly string[],
+): { reason: "isolation_unavailable" | null; digest?: string } {
+  const { isolation } = demand;
+  if (!requiresIsolation(isolation)) return { reason: null };
+  const refuse = { reason: "isolation_unavailable" } as const;
+  if (!isolation) return refuse;
+  const evidence = readQualifiedIsolationCapability(host, lease);
+  if (!evidence) return refuse;
+  const protectedSlots = isolation.slots.filter(({ required }) => required);
+  if (protectedSlots.some(({ runnerId, slot }) =>
+    !runnerId || !demand.runnerIds.includes(runnerId) ||
+    (demand.sessionRunners !== undefined && demand.sessionRunners[slot] !== runnerId)))
+    return refuse;
+  const protectedWorkspace = isolation.workspace?.required ? isolation.workspace : undefined;
+  if (protectedWorkspace && lease && !["sendWorkspaceWorkload", "cancelWorkspaceWorkload", "getWorkspaceCommandReceipt"]
+    .every((method) => lease.effectiveOperations.includes(method))) return refuse;
+  if (operations?.includes("sendWorkspaceWorkload") && !protectedWorkspace) return refuse;
+  const requirements = [
+    ...protectedSlots.map((decision) => ({ decision, workloadClass: "acp_session" as const })),
+    ...(protectedWorkspace ? [{ decision: protectedWorkspace, workloadClass: "workspace_command" as const }] : []),
+  ];
+  // Non-Run setup needs a separately admitted project operation and proof.
+  if (operations?.includes("runProjectSetup")) return refuse;
+  for (const { decision, workloadClass } of requirements) {
+    const policy = decision.policy;
+    if (isolationPolicyDigest(policy) !== decision.policyDigest ||
+      !evidence.capability.profiles.some((profile) =>
+        profile.workloadClass === workloadClass &&
+        profile.workspace === policy.workspace &&
+        profile.network === policy.network &&
+        policy.hardLimits.every((limit) => profile.hardLimits.includes(limit))))
+      return refuse;
+  }
+  return { reason: null, digest: evidence.digest };
+}
 
 async function needsDistribution(db: Reader, projectId: string, refs: readonly string[]): Promise<boolean> {
   if (!refs.length) return false;
@@ -331,6 +427,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
     }
   }
   if (protectedInputs) operations.add(PROTECTED_WORKSPACE_INPUTS);
+  if (requiresIsolation(input.isolation)) operations.add(EXECUTION_ISOLATION);
   const runnerIds = [...new Set(input.runnerIds)];
   // Only the implicit default of a single-runner graph has an unambiguous unnamed binding.
   const roles =
@@ -362,6 +459,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
       : {}),
     ...(contextRepositoryIds.length > 0 ? { contextRepositoryIds } : {}),
     ...(input.requireSessionResume ? { requireSessionResume: true } : {}),
+    ...(input.isolation === undefined ? {} : { isolation: input.isolation }),
   });
   return {
     operations: [...operations],
@@ -417,6 +515,10 @@ export async function evaluateOperationDemand(
       missing: undefined,
       contextRepositoryIds,
     };
+  }
+  const isolation = evaluateIsolationDemand(host, lease, demand, compiled?.operations);
+  if (isolation.reason) {
+    return { reason: isolation.reason, digest: compiled?.digest, missing: EXECUTION_ISOLATION, contextRepositoryIds };
   }
   const parsedOpCap = OperationalWorkspaceCapabilitySchema.safeParse(
     host.capabilities.operationalWorkspace,
@@ -576,7 +678,10 @@ export async function evaluateOperationDemand(
       "project operation demand evaluated",
     );
   }
-  return { reason, digest, missing: effectiveMissing, contextRepositoryIds };
+  return {
+    reason, digest, missing: effectiveMissing, contextRepositoryIds,
+    ...(isolation.digest ? { isolationCapabilityDigest: isolation.digest } : {}),
+  };
 }
 
 /** Retained work uses the immutable Run sessions, independent of the current project defaults. */
@@ -591,13 +696,19 @@ export async function retainedOperationDemand(
       agentId: runs.agentId,
       agentKind: runs.agentKind,
       workspace: runs.agentWorkspace,
+      taskLaunchIntentId: runs.taskLaunchIntentId,
+      isolationCaptureVersion: runs.isolationCaptureVersion,
+      isolationDecisions: runs.isolationDecisions,
     })
     .from(runs)
     .where(eq(runs.id, runId));
   if (!run?.projectId) return null;
+  const isolation = await retainedIsolationCapture(db, run);
   const sessions = await db.select({ name: runSessions.sessionName, runner: runSessions.runnerId, snapshot: runSessions.runnerSnapshot })
     .from(runSessions).where(eq(runSessions.runId, runId)).orderBy(runSessions.sessionName);
-  const entries = sessions.flatMap(({ name, runner }) => runner ? [[name, runner] as const] : []);
+  const entries = isolation
+    ? isolation.slots.flatMap(({ slot, runnerId }) => runnerId ? [[slot, runnerId] as const] : [])
+    : sessions.flatMap(({ name, runner }) => runner ? [[name, runner] as const] : []);
   const isOperational = run.agentKind === "operational";
   return {
     projectId: run.projectId, flowRevisionId: run.flowRevisionId ?? undefined,
@@ -612,6 +723,7 @@ export async function retainedOperationDemand(
     runnerConfigs: Object.fromEntries(sessions.flatMap(({ runner, snapshot }) =>
       runner && snapshot ? [[runner, workspaceEvidenceDigest(snapshot)]] : [])),
     runnerIds: entries.map(([, id]) => id), sessionRunners: Object.fromEntries(entries),
+    ...(isolation === undefined ? {} : { isolation }),
   };
 }
 
@@ -622,6 +734,7 @@ export type RetainedCompanyDemand = Readonly<{
   agentId?: string;
   runnerIds: readonly string[];
   operationalIntegrity: true;
+  isolation?: StoredIsolationCapture | null;
 }>;
 
 export async function retainedCompanyOperationDemand(
@@ -635,18 +748,23 @@ export async function retainedCompanyOperationDemand(
       runKind: runs.runKind,
       flowRevisionId: runs.flowRevisionId,
       agentId: runs.agentId,
+      taskLaunchIntentId: runs.taskLaunchIntentId,
+      isolationCaptureVersion: runs.isolationCaptureVersion,
+      isolationDecisions: runs.isolationDecisions,
     })
     .from(runs)
     .where(eq(runs.id, runId));
   if (!run || run.projectId !== null || !run.companyId) return null;
   if (run.runKind !== "flow" && run.runKind !== "agent") return null;
+  const isolation = await retainedIsolationCapture(db, run);
   const sessions = await db
     .select({ runner: runSessions.runnerId })
     .from(runSessions)
     .where(eq(runSessions.runId, runId))
     .orderBy(runSessions.sessionName);
   const runnerIds = [
-    ...new Set(sessions.flatMap(({ runner }) => (runner ? [runner] : []))),
+    ...new Set((isolation ? isolation.slots.map(({ runnerId }) => runnerId) : sessions.map(({ runner }) => runner))
+      .filter((runner): runner is string => runner !== null)),
   ];
   return {
     companyId: run.companyId,
@@ -655,5 +773,6 @@ export async function retainedCompanyOperationDemand(
     agentId: run.agentId ?? undefined,
     runnerIds,
     operationalIntegrity: true,
+    ...(isolation === undefined ? {} : { isolation }),
   };
 }

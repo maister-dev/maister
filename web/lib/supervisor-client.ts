@@ -68,6 +68,7 @@ import {
 } from "../../runtime/command-evidence";
 import {
   CAPABILITY_PROFILE_HEADER,
+  EXECUTION_ISOLATION_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
@@ -3047,6 +3048,7 @@ export async function getExecutionHostCapabilities(): Promise<ExecutionHostDataP
       path: "/capabilities",
       headers: {
         [CAPABILITY_PROFILE_HEADER]: "2",
+        ...(supervisorEndpoint() ? { [EXECUTION_ISOLATION_HEADER]: "1" } : {}),
         [WORKSPACE_GIT_RECOVERY_HEADER]: "1",
         [OPERATIONAL_WORKSPACE_HEADER]: "1",
         [WORKSPACE_OUTPUT_VERIFICATION_HEADER]: "1",

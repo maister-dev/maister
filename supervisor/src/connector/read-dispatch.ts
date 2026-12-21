@@ -23,6 +23,7 @@ import type {
 
 import {
   connectorCapabilities,
+  negotiatedExecutionIsolation,
   WORKSPACE_GIT_RECOVERY,
   WORKSPACE_INTEGRITY,
   workloadVariants,
@@ -34,6 +35,7 @@ import pino from "pino";
 
 import {
   CAPABILITY_PROFILE_HEADER,
+  EXECUTION_ISOLATION_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
@@ -303,6 +305,9 @@ export async function executeWorkloadControl(
             ...(request.operation === "capabilities" && effectiveOperations.includes(CAPABILITY_PROFILE_V2)
               ? {
                   [CAPABILITY_PROFILE_HEADER]: "2",
+                  ...(negotiatedExecutionIsolation(effectiveOperations)
+                    ? { [EXECUTION_ISOLATION_HEADER]: "1" }
+                    : {}),
                   ...(effectiveOperations.includes(WORKSPACE_GIT_RECOVERY)
                     ? { [WORKSPACE_GIT_RECOVERY_HEADER]: "1" }
                     : {}),

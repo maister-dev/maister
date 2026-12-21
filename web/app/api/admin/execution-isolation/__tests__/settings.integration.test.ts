@@ -1,0 +1,231 @@
+import { randomUUID } from "node:crypto";
+
+import { NextRequest } from "next/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { MaisterError } from "@/lib/errors";
+import { seedProjectRow } from "@/test-support/execution-host-seed";
+import {
+  declareCurrentTestDatabaseWriter,
+  startMainPostgresTestDb,
+  type StartedPostgresTestDb,
+} from "@/test-support/pg-container";
+
+const actor = vi.hoisted(() => ({ id: "isolation-admin", role: "admin" }));
+const requireAdmin = vi.hoisted(() => vi.fn(async () => actor));
+
+vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
+vi.mock("@/lib/authz", async (load) => ({
+  ...(await load<typeof import("@/lib/authz")>()),
+  requireGlobalRole: requireAdmin,
+  requireActiveSession: async () => actor,
+  requireProjectAction: async () => actor,
+}));
+
+let database: StartedPostgresTestDb;
+const origin = "http://localhost:3999";
+
+function edit(body: unknown, source = origin): NextRequest {
+  return new NextRequest(`${origin}/api/admin/execution-isolation`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", origin: source },
+    body: JSON.stringify(body),
+  });
+}
+
+beforeAll(async () => {
+  vi.stubEnv("AUTH_URL", origin);
+  database = await startMainPostgresTestDb({
+    databaseName: "isolation_settings",
+    poolMax: 4,
+  });
+  await declareCurrentTestDatabaseWriter(database);
+  await database.pool.query(
+    "INSERT INTO users (id,email,role,account_status) VALUES ($1, 'isolation@example.test', 'admin', 'active')",
+    [actor.id],
+  );
+}, 120_000);
+
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await database?.stop();
+});
+
+describe("IT-EDGE-ISO-14 isolation settings", () => {
+  it("authorizes before reading and refuses invalid or unqualified settings without changing the ceiling", async () => {
+    const { GET, PATCH } = await import("../route");
+    const foreign = edit({ bad: true }, "https://foreign.example");
+    const anonymous = edit({ bad: true });
+
+    requireAdmin.mockRejectedValueOnce(
+      new MaisterError("UNAUTHENTICATED", "Sign in required"),
+    );
+    expect((await PATCH(anonymous)).status).toBe(401);
+    expect(anonymous.bodyUsed).toBe(false);
+
+    expect((await PATCH(foreign)).status).toBe(403);
+    expect(foreign.bodyUsed).toBe(false);
+    for (const value of [
+      { network: "none", serviceIds: ["svc"] },
+      { rawRoot: "/private" },
+      { toolIds: ["x".repeat(33000)] },
+    ]) {
+      const result = await PATCH(edit({ expectedRevision: 0, value }));
+
+      expect(result.status).toBe(422);
+      expect(await result.json()).toMatchObject({
+        details: { reason: "isolation_settings_invalid" },
+      });
+    }
+    const denied = await PATCH(
+      edit({ expectedRevision: 0, value: { required: true } }),
+    );
+
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toMatchObject({
+      details: { reason: "isolation_settings_unavailable" },
+    });
+    const current = await GET();
+
+    expect(current.headers.get("cache-control")).toContain("no-store");
+    expect(await current.json()).toEqual({
+      version: 1,
+      revision: 0,
+      value: null,
+    });
+  });
+
+  it("serializes two independent edits and preserves the clear tombstone across an equal re-set", async () => {
+    const { GET, PATCH } = await import("../route");
+    const value = { network: "none", toolIds: [] };
+    // Hold the row both writers re-authorize against. Observe two actual
+    // PostgreSQL backends waiting before letting either edit proceed.
+    const blocker = await database.pool.connect();
+    const pending: Promise<Response>[] = [];
+
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [
+        actor.id,
+      ]);
+      for (const proposal of [value, { workspace: "none" }])
+        pending.push(PATCH(edit({ expectedRevision: 0, value: proposal })));
+      await expect
+        .poll(
+          async () => {
+            const { rows } = await database.pool.query(
+              `SELECT pid FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query ILIKE '%from "users"%for share%'`,
+            );
+
+            return rows.length;
+          },
+          { timeout: 5_000 },
+        )
+        .toBe(2);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await Promise.allSettled(pending);
+    }
+    const results = await Promise.all(pending);
+
+    expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
+    const winner = await (results[0].ok ? results[0] : results[1]).json();
+    const loser = await (results[0].ok ? results[1] : results[0]).json();
+
+    expect(loser).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "isolation_settings_revision_changed" },
+    });
+
+    expect(winner).toEqual({
+      version: 1,
+      revision: 1,
+      value: results[0].ok ? value : { workspace: "none" },
+    });
+    expect(await (await GET()).json()).toEqual(winner);
+    expect(
+      await (await PATCH(edit({ expectedRevision: 1, value: null }))).json(),
+    ).toEqual({ version: 1, revision: 2, value: null });
+    expect(
+      await (
+        await PATCH(edit({ expectedRevision: 2, value: winner.value }))
+      ).json(),
+    ).toEqual({ ...winner, revision: 3 });
+    expect(
+      (await PATCH(edit({ expectedRevision: 1, value: null }))).status,
+    ).toBe(409);
+    const { rows: edits } = await database.pool.query(
+      `SELECT revision::int, cleared FROM execution_isolation_setting_edits
+        WHERE scope='platform' AND owner_id='singleton' AND actor_user_id=$1 ORDER BY id`,
+      [actor.id],
+    );
+
+    expect(edits).toEqual([
+      { revision: 1, cleared: false },
+      { revision: 2, cleared: true },
+      { revision: 3, cleared: false },
+    ]);
+  });
+
+  it("rechecks the editor inside the write and rolls back unrelated project fields on stale or revoked edits", async () => {
+    const { PATCH } = await import("@/app/api/projects/[slug]/settings/route");
+    const { id, slug } = await seedProjectRow(database.db, {
+      id: randomUUID(),
+    });
+    const params = { params: Promise.resolve({ slug }) };
+    const isolation = { expectedRevision: 0, value: { mcpIds: [] } };
+    const saved = await PATCH(edit({ isolation }), params);
+
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({
+      isolation: { version: 1, revision: 1, value: isolation.value },
+    });
+    expect(
+      (await PATCH(edit({ isolation, syncStrategyDefault: "merge" }), params))
+        .status,
+    ).toBe(409);
+    const { getProjectBySlug } = await import("@/lib/queries/project");
+    const { isolationState } =
+      await import("@/lib/execution-isolation/settings");
+    const project = await getProjectBySlug(slug);
+
+    expect(project && isolationState(project)).toEqual({
+      version: 1,
+      revision: 1,
+      value: isolation.value,
+    });
+    await database.pool.query("UPDATE users SET role='viewer' WHERE id=$1", [
+      actor.id,
+    ]);
+    try {
+      const refused = await PATCH(
+        edit({
+          isolation: { expectedRevision: 1, value: null },
+          syncStrategyDefault: "merge",
+        }),
+        params,
+      );
+
+      expect(refused.status).toBe(403);
+    } finally {
+      await database.pool.query("UPDATE users SET role='admin' WHERE id=$1", [
+        actor.id,
+      ]);
+    }
+    const { rows } = await database.pool.query(
+      "SELECT isolation_revision, isolation_policy, sync_strategy_default FROM projects WHERE id=$1",
+      [id],
+    );
+
+    expect(rows).toEqual([
+      {
+        isolation_revision: "1",
+        isolation_policy: isolation.value,
+        sync_strategy_default: "rebase",
+      },
+    ]);
+  });
+});

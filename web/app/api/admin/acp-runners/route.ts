@@ -19,15 +19,20 @@ import {
 import { platformRunnerPresetRows } from "@/lib/acp-runners/presets";
 import { evaluateRunnerReadiness } from "@/lib/acp-runners/readiness";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { platformAcpRunners, platformRuntimeSettings } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   executionHosts,
   type SupervisorDiagnostics,
 } from "@/lib/execution-host";
-
-const { platformAcpRunners, platformRuntimeSettings } =
-  schemaModule as unknown as Record<string, any>;
+import {
+  assertIsolationMutationOrigin,
+  isolationSettingsErrorDetails,
+  isolationState,
+  parseIsolationPatch,
+  prepareRunnerIsolationWrite,
+  recordIsolationEdit,
+} from "@/lib/execution-isolation/settings";
 
 const log = pino({
   name: "api-admin-acp-runners",
@@ -121,6 +126,7 @@ const runnerBodySchema = z
     provider: providerSchema,
     permissionPolicy: z.enum(PERMISSION_POLICIES).default("default"),
     enabled: z.boolean().default(true),
+    isolation: z.unknown().optional(),
   })
   .strict();
 
@@ -153,7 +159,11 @@ function statusForCode(code: string): number {
 function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
-      { code: err.code, message: err.message },
+      {
+        code: err.code,
+        message: err.message,
+        ...isolationSettingsErrorDetails(err),
+      },
       { status: statusForCode(err.code) },
     );
   }
@@ -267,18 +277,28 @@ export async function GET(): Promise<NextResponse> {
   try {
     await requireGlobalRole("admin");
 
-    const db = getDb() as any;
+    const db = getDb();
     const [runners, settingsRows] = await Promise.all([
       db.select().from(platformAcpRunners),
-      db.select().from(platformRuntimeSettings),
+      db
+        .select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
+        .from(platformRuntimeSettings),
     ]);
 
-    return NextResponse.json({
-      adapters: getAdapterSupport(),
-      defaultRunnerId: settingsRows[0]?.defaultRunnerId ?? null,
-      presets: platformRunnerPresetRows(),
-      runners,
-    });
+    return NextResponse.json(
+      {
+        adapters: getAdapterSupport(),
+        defaultRunnerId: settingsRows[0]?.defaultRunnerId ?? null,
+        presets: platformRunnerPresetRows(),
+        runners: runners.map(
+          ({ isolationRevision, isolationPolicy, ...runner }) => ({
+            ...runner,
+            isolation: isolationState({ isolationRevision, isolationPolicy }),
+          }),
+        ),
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (err) {
     return errorResponse(err);
   }
@@ -286,7 +306,9 @@ export async function GET(): Promise<NextResponse> {
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   try {
-    await requireGlobalRole("admin");
+    const actor = await requireGlobalRole("admin");
+
+    assertIsolationMutationOrigin(req);
 
     const parsed = runnerBodySchema.safeParse(await parseJson(req));
 
@@ -302,7 +324,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       permissionPolicy: parsed.data.permissionPolicy,
     });
 
-    const db = getDb() as any;
+    const patch =
+      parsed.data.isolation === undefined
+        ? undefined
+        : parseIsolationPatch(parsed.data.isolation);
+    const db = getDb();
     const diagnostics = await loadDiagnosticsForReadiness();
     const readiness = evaluateRunnerReadiness({
       runner: {
@@ -319,29 +345,42 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // read-then-write SELECT (two concurrent POSTs both pass the SELECT and the
     // second would raise a raw 23505 -> 500). onConflictDoNothing + an empty
     // returning() yields the documented 409 without a unique-violation crash.
-    const inserted = await db
-      .insert(platformAcpRunners)
-      .values({
-        id: parsed.data.id,
-        adapter: parsed.data.adapter,
-        capabilityAgent: capabilityAgentForAdapter(parsed.data.adapter),
-        model: parsed.data.model,
-        env: parsed.data.env,
-        provider: parsed.data.provider,
-        permissionPolicy: parsed.data.permissionPolicy,
-        enabled: parsed.data.enabled,
-        readinessStatus: readiness.status,
-        readinessReasons: readiness.reasons,
-      })
-      .onConflictDoNothing()
-      .returning({ id: platformAcpRunners.id });
+    await db.transaction(async (tx) => {
+      const columns = patch
+        ? await prepareRunnerIsolationWrite(tx, actor.id, null, patch)
+        : undefined;
+      const [inserted] = await tx
+        .insert(platformAcpRunners)
+        .values({
+          id: parsed.data.id,
+          adapter: parsed.data.adapter,
+          capabilityAgent: capabilityAgentForAdapter(parsed.data.adapter),
+          model: parsed.data.model,
+          env: parsed.data.env,
+          provider: parsed.data.provider,
+          permissionPolicy: parsed.data.permissionPolicy,
+          enabled: parsed.data.enabled,
+          readinessStatus: readiness.status,
+          readinessReasons: readiness.reasons,
+          ...columns,
+        })
+        .onConflictDoNothing()
+        .returning({ id: platformAcpRunners.id });
 
-    if (inserted.length === 0) {
-      throw new MaisterError(
-        "CONFLICT",
-        `ACP runner already exists: ${parsed.data.id}`,
-      );
-    }
+      if (!inserted) {
+        throw new MaisterError(
+          "CONFLICT",
+          `ACP runner already exists: ${parsed.data.id}`,
+        );
+      }
+      if (columns) {
+        await recordIsolationEdit(
+          tx,
+          { scope: "runner", ownerId: inserted.id, actorUserId: actor.id },
+          columns,
+        );
+      }
+    });
 
     return NextResponse.json({ ok: true, id: parsed.data.id }, { status: 201 });
   } catch (err) {

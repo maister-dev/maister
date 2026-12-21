@@ -5,6 +5,7 @@ import type {
   CapabilityEvidenceEnvelope,
   OperationalWorkspaceCapability,
 } from "../../../runtime/structured-ask-capability";
+import type { IsolationCapability } from "../../../runtime/execution-isolation";
 
 import { randomUUID } from "node:crypto";
 
@@ -73,6 +74,7 @@ export type HostCapabilities = {
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
   operationalWorkspace?: OperationalWorkspaceCapability;
+  isolation?: IsolationCapability;
   workspaceOutputVerification?: 1;
   multiWindowUploadV2?: boolean;
   workspaceFileRefV1?: boolean;

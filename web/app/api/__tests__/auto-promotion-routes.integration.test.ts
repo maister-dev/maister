@@ -148,6 +148,7 @@ beforeEach(async () => {
 function patchReq(body: unknown): NextRequest {
   return new NextRequest("http://x/api/projects/x/settings", {
     method: "PATCH",
+    headers: { origin: new URL(process.env.AUTH_URL || "http://x").origin },
     body: JSON.stringify(body),
   });
 }

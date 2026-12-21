@@ -36,6 +36,7 @@ import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import type { OperationalIntegrityBaselineCore } from "../../../runtime/operational-integrity";
 import { HOST_STATE_FILE, HOST_STATE_SCHEMA_VERSION, openHostState, type HostState } from "../host-state";
 import { bootHost, waitFor } from "./_fixtures/boot-host";
+import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
 
 const roots: string[] = [];
 const states: HostState[] = [];
@@ -109,6 +110,7 @@ describe("supervisor SQLite v30 private operational integrity store", () => {
     initial.close();
 
     using raw = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
+    removeIsolationStoreSchema(raw);
     raw.exec(`
       DROP TABLE IF EXISTS operational_integrity_snapshots;
       DROP TABLE IF EXISTS operational_integrity_commands;
@@ -310,6 +312,7 @@ describe("supervisor SQLite v30 private operational integrity store", () => {
     const pilotBase = openHostState({ stateDir: pilotDir });
     pilotBase.close();
     using pilotDb = new DatabaseSync(join(pilotDir, HOST_STATE_FILE));
+    removeIsolationStoreSchema(pilotDb);
     pilotDb.exec(`
       CREATE TABLE session_isolation_scopes (id TEXT PRIMARY KEY);
       INSERT INTO session_isolation_scopes VALUES ('legacy-pilot');
@@ -352,6 +355,7 @@ describe("supervisor SQLite v30 private operational integrity store", () => {
     seeded.close();
 
     using raw = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
+    removeIsolationStoreSchema(raw);
     raw.exec(`
       DROP TABLE IF EXISTS host_company_bindings;
       PRAGMA user_version = 30;
@@ -907,6 +911,7 @@ describe("supervisor SQLite v30 private operational integrity store", () => {
     seed.close();
 
     using raw = new DatabaseSync(join(stateDir, HOST_STATE_FILE));
+    removeIsolationStoreSchema(raw);
     raw.exec(`
       DROP TABLE IF EXISTS host_company_bindings;
       DROP TABLE IF EXISTS operational_integrity_snapshots;
@@ -955,6 +960,7 @@ describe("supervisor SQLite v30 private operational integrity store", () => {
     const pilotSeed = openHostState({ stateDir: pilotStateDir });
     pilotSeed.close();
     using pilotRaw = new DatabaseSync(join(pilotStateDir, HOST_STATE_FILE));
+    removeIsolationStoreSchema(pilotRaw);
     pilotRaw.exec(`
       CREATE TABLE session_isolation_scopes (id TEXT PRIMARY KEY) STRICT;
       DROP TABLE IF EXISTS host_company_bindings;

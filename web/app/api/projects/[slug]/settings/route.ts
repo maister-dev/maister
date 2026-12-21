@@ -28,7 +28,11 @@ import { taskQueueSettingsSchema } from "@/lib/tasks/queue-settings";
 import { autoPromotionConfigSchema } from "@/lib/auto-promotion/config";
 import { projectCompletionPatchSchema } from "@/lib/auto-promotion/completion-policy";
 import { setProjectCompletion } from "@/lib/auto-promotion/completion-settings";
-import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
+import {
+  assertIsolationMutationOrigin,
+  parseIsolationPatch,
+  writeProjectIsolation,
+} from "@/lib/execution-isolation/settings";
 
 // FIXME(any): remove the schema-module bridge once Drizzle's generated table
 // types remain stable across route and integration-test boundaries.
@@ -44,6 +48,7 @@ const log = pino({
 
 const patchBodySchema = z
   .object({
+    isolation: z.unknown().optional(),
     taskQualificationPolicy: z
       .enum(["legacy", "required"])
       .nullable()
@@ -149,6 +154,7 @@ export async function PATCH(
     }
 
     await requireProjectAction(project.id, "editSettings");
+    assertIsolationMutationOrigin(req);
 
     let body: z.infer<typeof patchBodySchema>;
 
@@ -160,14 +166,10 @@ export async function PATCH(
         `invalid PATCH body: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    if (body.autonomousCompletion !== undefined) {
-      if (req.headers.has("authorization"))
-        throw new MaisterError(
-          "UNAUTHORIZED",
-          "Session authorization required",
-        );
-      assertInteractiveLaunchOrigin(req);
-    }
+    const isolationPatch =
+      body.isolation === undefined
+        ? undefined
+        : parseIsolationPatch(body.isolation);
 
     async function assertRunnerUsable(runnerId: string): Promise<void> {
       const runnerRows = await db
@@ -263,6 +265,7 @@ export async function PATCH(
 
     if (
       Object.keys(update).length === 0 &&
+      isolationPatch === undefined &&
       body.autonomousCompletion === undefined &&
       body.homeResolution === undefined &&
       body.brainIndexingProfile === undefined &&
@@ -272,55 +275,66 @@ export async function PATCH(
       throw new MaisterError("CONFIG", "PATCH body contains no settings");
     }
 
-    const completionSettings = await db.transaction(async (tx: any) => {
-      const completion =
-        body.autonomousCompletion === undefined
-          ? undefined
-          : await setProjectCompletion(
-              tx,
-              project.id,
-              actor.id,
-              body.autonomousCompletion,
-            );
+    const { completionSettings, isolation } = await db.transaction(
+      async (tx: any) => {
+        const isolation =
+          isolationPatch === undefined
+            ? undefined
+            : await writeProjectIsolation(
+                tx,
+                project.id,
+                actor.id,
+                isolationPatch,
+              );
+        const completion =
+          body.autonomousCompletion === undefined
+            ? undefined
+            : await setProjectCompletion(
+                tx,
+                project.id,
+                actor.id,
+                body.autonomousCompletion,
+              );
 
-      if (Object.keys(update).length > 0) {
-        await tx
-          .update(projects)
-          .set(update)
-          .where(eq(projects.id, project.id));
-      }
+        if (Object.keys(update).length > 0) {
+          await tx
+            .update(projects)
+            .set(update)
+            .where(eq(projects.id, project.id));
+        }
 
-      if (body.homeResolution !== undefined) {
-        await saveBrainHomeResolution(
-          tx,
-          project.id,
-          body.homeResolution as BrainHomeResolution,
-        );
-      }
+        if (body.homeResolution !== undefined) {
+          await saveBrainHomeResolution(
+            tx,
+            project.id,
+            body.homeResolution as BrainHomeResolution,
+          );
+        }
 
-      if (
-        body.projectionFlowId !== undefined ||
-        body.autonomyDefaults !== undefined
-      ) {
-        await saveBrainAutonomyConfig(tx, project.id, {
-          projectionFlowId: body.projectionFlowId,
-          autonomyDefaults: body.autonomyDefaults,
-        });
-      }
+        if (
+          body.projectionFlowId !== undefined ||
+          body.autonomyDefaults !== undefined
+        ) {
+          await saveBrainAutonomyConfig(tx, project.id, {
+            projectionFlowId: body.projectionFlowId,
+            autonomyDefaults: body.autonomyDefaults,
+          });
+        }
 
-      if (body.brainEnabled === true) {
-        await seedDefaultBrainSourcesForFirstSetup(tx, project.id);
-      }
+        if (body.brainEnabled === true) {
+          await seedDefaultBrainSourcesForFirstSetup(tx, project.id);
+        }
 
-      if (body.brainIndexingProfile !== undefined) {
-        await applyBrainIndexingProfile(tx, {
-          projectId: project.id,
-          profile: body.brainIndexingProfile,
-        });
-      }
+        if (body.brainIndexingProfile !== undefined) {
+          await applyBrainIndexingProfile(tx, {
+            projectId: project.id,
+            profile: body.brainIndexingProfile,
+          });
+        }
 
-      return completion;
-    });
+        return { completionSettings: completion, isolation };
+      },
+    );
 
     // ADR-122: a project re-enabled AFTER a generation switch has old-generation
     // embeddings only — reconcile-enqueue a reindex job so its vector leg
@@ -372,6 +386,9 @@ export async function PATCH(
     log.info(
       {
         projectId: project.id,
+        ...(isolation
+          ? { isolationRevision: isolation.revision, actorId: actor.id }
+          : {}),
         runnerId: body.runnerId,
         deliveryPolicyDefault: body.deliveryPolicyDefault,
         homeResolutionChanged: body.homeResolution !== undefined,
@@ -392,6 +409,7 @@ export async function PATCH(
     return NextResponse.json({
       ok: true,
       projectId: project.id,
+      ...(isolation ? { isolation } : {}),
       ...(completionSettings
         ? { autonomousCompletion: completionSettings }
         : {}),

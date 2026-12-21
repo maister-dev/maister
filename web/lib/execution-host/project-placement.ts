@@ -7,7 +7,7 @@ import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { evidenceMatchesActiveLease } from "./capability-evidence";
-import { evaluateOperationDemand, type PlacementDemand } from "./operation-demand";
+import { evaluateIsolationDemand, evaluateOperationDemand, requiresIsolation, taskIsolationCapture, type PlacementDemand } from "./operation-demand";
 import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-host-project-binding";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
@@ -22,7 +22,7 @@ import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { lockPlacementHost, readActiveDeliveryLease } from "./enrollment/session-lease";
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
 import { reservedHostOccupancy } from "./host-capacity-evidence";
-import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { directRunnersAreReady, readyDirectRunners } from "./direct-runner-readiness";
 import { z } from "zod";
 import { runnerTransportRefusal } from "./project-readiness-predicate";
 import {
@@ -41,7 +41,7 @@ import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-pre
 type Intent = typeof taskLaunchIntents.$inferSelect;
 type Request = typeof taskLaunchRequests.$inferSelect;
 type Reservation = typeof taskLaunchHostReservations.$inferSelect;
-type InteractiveWorkspace =
+type InteractiveWorkspace = Pick<PlacementDemand, "isolation"> & (
   | Readonly<{
       flowRevisionId: string;
       maxUploadBytes?: number;
@@ -67,7 +67,7 @@ type InteractiveWorkspace =
       operationalIntegrity?: boolean;
       maxUploadBytes?: number;
       requireWorkspaceFileRef?: boolean;
-    }>;
+    }>);
 type Candidate = Readonly<{
   hostId: string;
   occupied: number;
@@ -211,6 +211,9 @@ async function enrolledPlacementEvidence(
       observationId: lease.observationId,
       ...readiness,
       demandDigest: operationDemand.digest,
+      ...(operationDemand.isolationCapabilityDigest
+        ? { isolationCapabilityDigest: operationDemand.isolationCapabilityDigest }
+        : {}),
     },
   } as const;
 }
@@ -224,7 +227,8 @@ type FlowPlacement = Readonly<{
 export function flowPlacement(
   flowRevisionId: string,
   sessions: readonly { sessionName: string; runnerId: string | null }[],
-): FlowPlacement {
+  isolation?: PlacementDemand["isolation"],
+): FlowPlacement & Pick<PlacementDemand, "isolation"> {
   return {
     flowRevisionId,
     sessionRunners: Object.fromEntries(
@@ -232,6 +236,7 @@ export function flowPlacement(
         runnerId ? [[sessionName, runnerId] as const] : [],
       ),
     ),
+    ...(isolation === undefined ? {} : { isolation }),
   };
 }
 
@@ -240,7 +245,8 @@ export async function enrolledLaunchRunnerPreview(
   projectId: string,
   hostId: string,
   runnerIds: readonly string[],
-  flow?: FlowPlacement,
+  flow?: FlowPlacement & Pick<PlacementDemand, "isolation">,
+  isolation?: PlacementDemand["isolation"],
 ) {
   const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
   if (!host || host.retiredAt || host.kind !== "outbound") return null;
@@ -249,6 +255,7 @@ export async function enrolledLaunchRunnerPreview(
     projectId,
     runnerIds,
     ...flow,
+    ...(isolation === undefined ? {} : { isolation }),
   });
   const reason = runnerReadiness.safeParse(result.reason);
   const readiness =
@@ -258,36 +265,16 @@ export async function enrolledLaunchRunnerPreview(
         ? reason.data
         : result.reason === "project_binding_required"
           ? "binding_pending"
-          : result.reason === "structured_ask_version_unavailable"
+          : result.reason === "structured_ask_version_unavailable" || result.reason === "isolation_unavailable"
             ? "host_transport_operations_unavailable"
             : result.reason === "launch_execution_host_unavailable"
               ? "host_disconnected"
               : "probe_pending";
   return {
     id: hostId, displayName: host.displayName, readiness,
+    ...(result.reason === "isolation_unavailable" ? { isolationUnavailable: true as const } : {}),
     ...(result.runnerId ? { runnerId: result.runnerId } : {}),
   };
-}
-
-const directRunnerEvidence = z.strictObject({ checkedAt: z.iso.datetime(), revisions: z.record(z.string(), z.string()) });
-
-function readyDirectRunners(
-  host: ExecutionHost,
-  runners: readonly (typeof platformAcpRunners.$inferSelect)[],
-  requireEvidence: boolean,
-) {
-  if (!requireEvidence && host.capabilities.directProjectRunners === undefined)
-    return runners;
-  const evidence = directRunnerEvidence.safeParse(
-    host.capabilities.directProjectRunners,
-  );
-  if (!evidence.success) return [];
-  const ageMs = Date.now() - Date.parse(evidence.data.checkedAt);
-  if (!Number.isFinite(ageMs) || Math.abs(ageMs) > 60_000) return [];
-  return runners.filter(
-    (runner) =>
-      evidence.data.revisions[runner.id] === projectRunnerRevision(runner),
-  );
 }
 
 export async function readyInteractiveProjectRunnerIds(
@@ -296,6 +283,7 @@ export async function readyInteractiveProjectRunnerIds(
   hostIds: readonly string[],
   runnerIds: readonly string[],
   policy: TaskLaunchPlacementPolicy | null,
+  isolation?: PlacementDemand["isolation"],
 ): Promise<ReadonlySet<string>> {
   const ids = new Set<string>();
   if (!hostIds.length || !runnerIds.length) return ids;
@@ -328,7 +316,7 @@ export async function readyInteractiveProjectRunnerIds(
   for (const host of hosts) {
     if (host.retiredAt) continue;
     if (host.kind === "outbound") {
-      const demand = { projectId, runnerIds, readOnlyCheckout: false };
+      const demand = { projectId, runnerIds, readOnlyCheckout: false, isolation };
       const scope = await enrolledRunnerScope(db, host, demand);
       if (!scope.lease) continue;
       const evidence = await readRunnerEvidence(
@@ -350,52 +338,16 @@ export async function readyInteractiveProjectRunnerIds(
       )
         continue;
       if (policy && direct.maxConcurrentRuns === undefined) continue;
+      if (evaluateIsolationDemand(host, null, { runnerIds, isolation }).reason) continue;
       for (const runner of readyDirectRunners(
         host,
         enabled,
-        policy?.kind === "anyEligible",
+        policy?.kind === "anyEligible" || requiresIsolation(isolation),
       ))
         ids.add(runner.id);
     }
   }
   return ids;
-}
-
-async function directRunnersAreReady(
-  db: Db,
-  host: ExecutionHost,
-  runnerIds: readonly string[],
-  options: Readonly<{
-    requireEvidence: boolean;
-    expectedRevisions?: Readonly<Record<string, string>>;
-    lockRows?: boolean;
-  }> = { requireEvidence: true },
-): Promise<boolean> {
-  const uniqueIds = [...new Set(runnerIds)];
-  if (uniqueIds.length === 0) return true;
-  const query = db
-    .select()
-    .from(platformAcpRunners)
-    .where(
-      and(
-        inArray(platformAcpRunners.id, uniqueIds),
-        eq(platformAcpRunners.enabled, true),
-      ),
-    );
-  const runners = options.lockRows ? await query.for("share") : await query;
-  if (runners.length !== uniqueIds.length) return false;
-  if (options.expectedRevisions) {
-    for (const runner of runners) {
-      const expected = options.expectedRevisions[runner.id];
-      if (expected !== undefined && projectRunnerRevision(runner) !== expected) {
-        return false;
-      }
-    }
-  }
-  return (
-    readyDirectRunners(host, runners, options.requireEvidence).length ===
-    runners.length
-  );
 }
 
 /** Children queue behind the parent on its original host. Capacity is charged
@@ -426,7 +378,7 @@ export async function assertChildPlacement(
   if (
     decision.reason ||
     !(await directRunnersAreReady(db, host, demand.runnerIds, {
-      requireEvidence: false,
+      requireEvidence: requiresIsolation(demand.isolation),
       lockRows: true,
     }))
   )
@@ -456,6 +408,7 @@ function taskDemand(intent: Intent, policyKind?: PlacementDemand["policyKind"]):
     flowRevisionId: intent.settingsSnapshot.flowRevisionId ?? undefined,
     agentId: intent.settingsSnapshot.agentId ?? undefined,
     readOnlyCheckout: intent.settingsSnapshot.workspace === "repo_read",
+    isolation: taskIsolationCapture(intent.isolationCaptureVersion, intent.settingsSnapshot),
     policyKind,
   };
 }
@@ -525,7 +478,7 @@ async function eligibleCandidate(db: Db, demand: PlacementDemand, host: Executio
       if (decision.reason) return { reason: decision.reason };
       if (
         !(await directRunnersAreReady(db, host, demand.runnerIds, {
-          requireEvidence: demand.policyKind === "anyEligible",
+          requireEvidence: demand.policyKind === "anyEligible" || requiresIsolation(demand.isolation),
         }))
       )
         return { reason: "launch_runner_readiness_required" };
@@ -537,7 +490,12 @@ async function eligibleCandidate(db: Db, demand: PlacementDemand, host: Executio
           requiresRepositorySource: true,
         });
       }
-      offered = { total: direct.maxConcurrentRuns, witness: { kind: "local_direct", policyKind: demand.policyKind } };
+      offered = { total: direct.maxConcurrentRuns, witness: {
+        kind: "local_direct", policyKind: demand.policyKind,
+        ...(decision.isolationCapabilityDigest ? {
+          demandDigest: decision.digest, isolationCapabilityDigest: decision.isolationCapabilityDigest,
+        } : {}),
+      } };
     }
     const slots = await occupancy(db, hostId, demand.intentId, firstEffect);
     return slots.occupied >= offered.total
@@ -557,7 +515,9 @@ async function selectPlacement(
   for (const id of ids) {
     const selection = await readCandidate(db, demand, id);
     if (selection.candidate) choices.push(selection.candidate);
-    else if (reason !== "launch_execution_host_capacity") reason = selection.reason;
+    else if (reason !== "launch_execution_host_capacity" &&
+      (reason !== "isolation_unavailable" || selection.reason === "launch_execution_host_capacity"))
+      reason = selection.reason;
   }
   choices.sort((a, b) => a.occupied * b.total - b.occupied * a.total ||
     a.lastAssigned - b.lastAssigned || a.hostId.localeCompare(b.hostId));
@@ -584,6 +544,10 @@ export async function selectInteractiveProjectHost(
   const selection = await selectPlacement(db, { projectId, runnerIds, policyKind: policy.kind, ...workspace }, ids);
   if (!selection.candidate) {
     if (selection.reason === "host_ineligible") throw ineligibleHostError();
+    if (selection.reason === "isolation_unavailable")
+      throw new MaisterError("PRECONDITION", "No eligible supervisor has current isolation evidence for this Run", {
+        details: { reason: selection.reason },
+      });
     if (
       selection.reason === "workspace_context_duplicate_alias" ||
       selection.reason === "workspace_context_unavailable"
@@ -629,6 +593,9 @@ export async function assertInteractiveProjectPlacement(
     });
   }
   if (retained.candidate.witness.kind !== candidate.witness.kind ||
+    retained.candidate.witness.isolationCapabilityDigest !== candidate.witness.isolationCapabilityDigest ||
+    (requiresIsolation(workspace.isolation) &&
+      retained.candidate.witness.demandDigest !== candidate.witness.demandDigest) ||
     retained.candidate.witness.kind === "outbound" &&
     workspaceEvidenceDigest(retained.candidate.witness) !== workspaceEvidenceDigest(candidate.witness))
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The supervisor evidence changed before admission", {
@@ -725,7 +692,7 @@ export async function assertDirectHostScratchAdmission(
   }
 
   const runnersReady = await directRunnersAreReady(db, host, runnerIds, {
-    requireEvidence: false,
+    requireEvidence: requiresIsolation(workspace.isolation),
     expectedRevisions: expectedRunnerRevisions,
     lockRows: options.lockRows,
   });
@@ -794,9 +761,10 @@ function reservationPolicy({ witness }: Reservation): PlacementDemand["policyKin
 }
 
 function assertReservedDemand({ witness }: Reservation, candidate: Candidate): void {
-  // A fresh lease can requalify the same immutable demand. Never substitute another runner or source.
+  // A fresh lease can requalify an unchanged capability on the same boot.
   if (witness.demandDigest && (witness.demandDigest !== candidate.witness.demandDigest ||
-    witness.runnerDigest !== candidate.witness.runnerDigest))
+    witness.runnerDigest !== candidate.witness.runnerDigest ||
+    witness.isolationCapabilityDigest !== candidate.witness.isolationCapabilityDigest))
     throw new MaisterError("CONFLICT", "The reserved Run requirements changed before execution", {
       details: { reason: "launch_settings_changed" },
     });

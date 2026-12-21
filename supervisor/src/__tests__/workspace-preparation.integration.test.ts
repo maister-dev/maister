@@ -46,6 +46,7 @@ import {
   postJson,
   type BootedHost,
 } from "./_fixtures/boot-host";
+import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
 
 const roots: string[] = [];
 const hosts: BootedHost[] = [];
@@ -1424,6 +1425,7 @@ it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace prep
   hosts.pop();
   const priorStore = new DatabaseSync(join(host.stateDir, HOST_STATE_FILE));
   try {
+    removeIsolationStoreSchema(priorStore);
     priorStore.exec(`
       DROP TABLE workspace_workload_cancel_fences;
       ALTER TABLE workspace_execution_state DROP COLUMN publication_fence;

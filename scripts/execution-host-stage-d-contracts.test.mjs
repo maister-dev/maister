@@ -10,9 +10,111 @@ import { parseExecutionHostCapabilities } from "../runtime/structured-ask-capabi
 import { COMMAND_KINDS } from "../runtime/command-kinds.ts";
 import { canReconcileWorkspaceCommand } from "../runtime/workspace-prepare.ts";
 import { registrationRefusals } from "../web/lib/registration-refusal.ts";
-import { validateHostBrowserAuthContract } from "./validate-contracts.mjs";
+import { validateExecutionIsolationContract, validateHostBrowserAuthContract } from "./validate-contracts.mjs";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+
+test("isolation edits are accepted only on settings owners and runner creation requires revision zero", () => {
+  const web = YAML.parse(read("docs/api/web.openapi.yaml"));
+  const ajv = new Ajv({ strict: false, validateFormats: false });
+  ajv.addSchema({ components: web.components }, "web");
+  const settings = web.paths["/api/admin/execution-isolation"];
+  const runners = web.paths["/api/admin/acp-runners"];
+  const request = operation => operation.requestBody.content["application/json"].schema;
+  const response = operation => operation.responses[200].content["application/json"].schema;
+  const validate = schema => ajv.compile({ ...schema, components: web.components });
+  const { request: edit, responseAddition } = web["x-execution-isolation-v1"].examples.projectEdit;
+
+  assert.ok(settings?.patch && settings.get, "platform settings must be an active path");
+  assert.ok(validate(request(settings.patch))(edit.isolation));
+  assert.ok(validate(response(settings.get))(responseAddition.isolation));
+  assert.ok(validate(request(web.paths["/api/projects/{slug}/settings"].patch))(edit));
+  assert.ok(validate(request(web.paths["/api/admin/acp-runners/{runnerId}"].patch))(edit));
+  assert.equal(validate(request(runners.patch))(edit), false);
+  const create = validate(request(runners.post));
+  const runner = { id: "offline", model: "test", adapter: "codex", provider: { kind: "agent_native" } };
+  assert.ok(create({ ...runner, isolation: { ...edit.isolation, expectedRevision: 0 } }));
+  assert.equal(create({ ...runner, ...edit }), false);
+});
+
+test("designed isolation binds all 18 catalog methods and rejects missing or stale evidence", () => {
+  const profile = YAML.parse(read("docs/api/execution-isolation.schema.yaml"));
+  const supervisor = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
+  const catalog = JSON.parse(read("runtime/execution-host-operations.json"));
+  const validate = () => validateExecutionIsolationContract(profile, supervisor, catalog);
+  assert.equal(validate(), 18);
+  const variants = catalog.additionalWorkloadVariants;
+  const create = variants.isolationCreate;
+  delete variants.isolationCreate;
+  assert.throws(validate, /optional variants/);
+  variants.isolationCreate = { ...create, required: true };
+  assert.throws(validate, /optional variants/);
+  variants.isolationCreate = create;
+  const { legacyCreate, protectedCreate: pair, stopConfirmed, noStartConfirmed } = profile["x-examples"];
+  const body = pair.response.body;
+  const proof = body.isolationApplied;
+  legacyCreate.response.body.isolationApplied = proof;
+  assert.throws(validate, /unsolicited isolationApplied/);
+  delete legacyCreate.response.body.isolationApplied;
+  noStartConfirmed.isolationRetirement.executionId = proof.executionId;
+  assert.throws(validate, /IsolationRetirement/);
+  delete noStartConfirmed.isolationRetirement.executionId;
+  for (const [record, key, replacement, error] of [
+    [profile["x-operations"].createSession, "catalogMethod", "invented", /createSession.*catalog/],
+    [pair.capability, "driverVersion", "changed", /capabilityDigest/],
+    [pair.authorityDefinitions[0], "revision", 2, /authorityDigest/],
+    [pair.request.payload.isolationIntent.policy.limits, "processes", 127, /policyDigest/],
+    [pair.event.payload, "createdByCommandId", proof.executionId, /createdByCommandId/],
+    [pair.receipt, "commandId", proof.executionId, /receipt: inconsistent commandId/],
+    [stopConfirmed.isolationRetirement, "executionId", body.sessionId, /stop: inconsistent executionId/],
+  ]) {
+    const original = record[key];
+    record[key] = replacement;
+    assert.throws(validate, error);
+    record[key] = original;
+  }
+  // Strip every copy, including those sharing YAML anchors.
+  delete body.isolationApplied;
+  delete pair.event.payload.isolationApplied;
+  assert.throws(validate, /ProtectedCreateResponse/);
+});
+
+test("isolation wire mutations invalidate the intended evidence without changing the original receipt", () => {
+  const profile = YAML.parse(read("docs/api/execution-isolation.schema.yaml"));
+  const supervisor = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
+  const expected = {
+    missingAppliedProof: ["reconcile_original", /ProtectedCreateResponse/],
+    staleAssignment: ["retain_history_without_binding", /session.created: inconsistent assignmentEpoch/],
+    wrongPolicyDigest: ["reconcile_original", /isolationApplied: inconsistent policyDigest/],
+    wrongAuthorityDigest: ["reconcile_original", /isolationApplied: inconsistent authorityDigest/],
+    changedBoot: ["retain_history_without_binding", /session.created: inconsistent hostBootId/],
+    staleLeaseReply: ["reject_transport_reply", /reply: inconsistent generation/],
+    unsolicitedProtectedField: ["refuse_before_effect", /CreateSessionCommand/],
+    oversizedPolicyLimit: ["refuse_before_effect", /IsolationIntent/],
+    lostReply: ["reconcile_original_by_receipt", /ProtectedCreateResponse/],
+  };
+  const mutations = profile["x-mutations"];
+  assert.deepEqual(mutations.map(m => m.name).sort(), Object.keys(expected).sort());
+  for (const { name, base, patch, outcome } of mutations) {
+    const [action, error] = expected[name];
+    assert.equal(outcome, action, name);
+    // A JSON round trip separates YAML aliases, as on independent transport deliveries.
+    const variant = JSON.parse(JSON.stringify(profile));
+    const at = path => path.slice(1).split("/").reduce((obj, key) => {
+      assert.ok(Object.hasOwn(obj, key), name);
+      return obj[key];
+    }, variant);
+    const path = base + patch.path;
+    const target = at(path.slice(0, path.lastIndexOf("/")));
+    const field = path.split("/").at(-1);
+    assert.ok(["add", "remove", "replace"].includes(patch.op), name);
+    assert.equal(Object.hasOwn(target, field), patch.op !== "add", name);
+    if (patch.op === "remove") delete target[field];
+    else target[field] = patch.valueFrom ? at(patch.valueFrom) : patch.value;
+    assert.deepEqual(variant["x-examples"].protectedCreate.receipt, profile["x-examples"].protectedCreate.receipt, name);
+    assert.throws(() => validateExecutionIsolationContract(variant, supervisor), error, name);
+  }
+});
 
 test("remote project design keeps one closed profile separate from live Stage D operations", () => {
   const profile = "remote-project-execution.schema.yaml";

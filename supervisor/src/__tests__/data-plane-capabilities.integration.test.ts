@@ -1,9 +1,21 @@
+import { readFileSync } from "node:fs";
+
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parse } from "yaml";
 
+import type { IsolationCapability } from "../../../runtime/execution-isolation";
+import { EXECUTION_ISOLATION } from "../../../runtime/execution-host-profile";
+import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+import { parseExecutionHostCapabilities } from "../../../runtime/structured-ask-capability";
+import { describeHostProcessWorkload } from "../workload-profile";
 import {
   bootHost,
   cleanupRuntimeRoot,
+  createEnvelope,
+  fenceFor,
+  fixtureIsolationCapability,
+  postJson,
   type BootedHost,
 } from "./_fixtures/boot-host";
 
@@ -11,6 +23,7 @@ let host: BootedHost | undefined;
 
 const runners = "MAISTER_STRUCTURED_ASK_FILE_RUNNERS";
 const profileHeader = "x-maister-capability-profile";
+const isolationHeader = "x-maister-execution-isolation";
 
 async function profile(host: BootedHost) {
   const response = await fetch(`${host.url}/capabilities`, {
@@ -41,6 +54,94 @@ afterEach(async () => {
 });
 
 describe("Stage B capability discovery", () => {
+  it("refuses protected direct creation before recording a command on an unqualified host", async () => {
+    host = await bootHost();
+    const fixture = parse(readFileSync(
+      new URL("../../../docs/api/execution-isolation.schema.yaml", import.meta.url), "utf8",
+    ))["x-examples"].protectedCreate.request;
+    const intent = parseIsolationIntent(fixture.payload.isolationIntent);
+    const command = await createEnvelope(host, fenceFor(host, fixture.fence.runId, {
+      assignmentId: fixture.fence.assignmentId,
+      assignmentEpoch: fixture.fence.assignmentEpoch,
+    }), {}, fixture.command.id);
+    const isolationIntent = parseIsolationIntent({
+      ...intent,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      target: {
+        ...intent.target,
+        hostKey: host.hostState.hostKey,
+        storeId: host.hostState.storeId,
+        bootId: host.hostState.bootId,
+        workspace: { id: command.payload.executionWorkspaceId, generation: 1 },
+      },
+    });
+    const response = await postJson(`${host.url}/sessions`, {
+      ...command,
+      payload: { ...fixture.payload, executionWorkspaceId: command.payload.executionWorkspaceId, isolationIntent },
+    });
+
+    expect(response).toMatchObject({
+      status: 409,
+      body: { code: "PRECONDITION", details: { reason: "isolation_unavailable" } },
+    });
+    expect(host.hostState.getReceipt(command.command.id)).toBeNull();
+  });
+
+  it("varies by isolation opt-in and never claims a qualified driver on an unqualified host", async () => {
+    host = await bootHost();
+    const response = await fetch(`${host.url}/capabilities`, {
+      headers: {
+        [profileHeader]: "2",
+        [isolationHeader]: "1",
+        "x-maister-execution-host-key": host.hostState.hostKey,
+        "x-maister-workspace-output-verification": "1",
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("vary")?.toLowerCase().split(/,\s*/u)).toContain(isolationHeader);
+    const body = await response.json();
+    expect(body).toMatchObject({ workspaceOutputVerification: 1 });
+    expect(body).not.toHaveProperty("isolation");
+  });
+
+  it("shares only current fixture qualification with explicitly addressed profile-v2 callers", async () => {
+    let observation: IsolationCapability | null = null;
+    const verifiedIsolation = () => observation;
+    host = await bootHost({ verifiedIsolation });
+    const { hostKey, storeId, bootId } = host.hostState;
+    const identity = { hostKey, storeId, bootId };
+    const { url } = host;
+    const read = async (headers: Record<string, string>) => {
+      const response = await fetch(`${url}/capabilities`, { headers });
+      expect(response.status).toBe(200);
+      const parsed = parseExecutionHostCapabilities(await response.json());
+      if (!parsed.ok) throw new Error(parsed.reason);
+      return parsed.value.isolation;
+    };
+    const advertised = () => describeHostProcessWorkload(identity, null, {
+      streamId: bootId, nextSequence: "1", acknowledgedThrough: null,
+    }, verifiedIsolation).operations.includes(EXECUTION_ISOLATION);
+    const headers = { [profileHeader]: "2", [isolationHeader]: "1", "x-maister-execution-host-key": hostKey };
+    expect(advertised()).toBe(false);
+    observation = fixtureIsolationCapability(identity);
+    expect(advertised()).toBe(true);
+    expect(await read(headers)).toEqual(observation);
+    for (const key of [profileHeader, isolationHeader])
+      expect(await read({ ...headers, [key]: "wrong" })).toBeUndefined();
+    expect(await read({ [profileHeader]: "2", [isolationHeader]: "1" })).toBeUndefined();
+    const wrongHost = await fetch(`${url}/capabilities`, {
+      headers: { ...headers, "x-maister-execution-host-key": "wrong-host" },
+    });
+    expect(wrongHost.status).toBe(409);
+    expect(await wrongHost.json()).toMatchObject({ details: { reason: "host_identity_mismatch" } });
+    observation = { ...observation, bootId: "12345678-0000-4000-8000-000000000001" };
+    expect(advertised()).toBe(false);
+    expect(await read(headers)).toBeUndefined();
+    observation = null;
+    expect(advertised()).toBe(false);
+    expect(await read(headers)).toBeUndefined();
+  });
+
   it("keeps health v1 stable and advertises the durable event transport independently", async () => {
     host = await bootHost();
     const health = await fetch(`${host.url}/health`);

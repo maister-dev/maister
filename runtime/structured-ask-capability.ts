@@ -1,4 +1,5 @@
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address.ts";
+import { IsolationCapabilitySchema, type IsolationCapability } from "./execution-isolation.ts";
 import {
   OperationalWorkspaceCapabilitySchema,
   type OperationalWorkspaceCapability,
@@ -39,6 +40,7 @@ export type ExecutionHostCapabilitiesWire = {
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
   operationalWorkspace?: OperationalWorkspaceCapability;
+  isolation?: IsolationCapability;
   workspaceOutputVerification?: 1;
   multiWindowUploadV2?: boolean;
   workspaceFileRefV1?: boolean;
@@ -73,6 +75,7 @@ const ALLOWED_CAPABILITY_KEYS = new Set([
   "workspaceSyncResolver",
   "workspaceGitRecovery",
   "operationalWorkspace",
+  "isolation",
   "workspaceOutputVerification",
   "multiWindowUploadV2",
   "workspaceFileRefV1",
@@ -242,6 +245,7 @@ export function parseExecutionHostCapabilities(
     raw.workspaceFileRefV1 !== undefined ||
     raw.workspaceGitRecovery !== undefined ||
     raw.operationalWorkspace !== undefined ||
+    raw.isolation !== undefined ||
     raw.workspaceOutputVerification !== undefined ||
     raw.hostKey !== undefined ||
     raw.bootId !== undefined ||
@@ -270,6 +274,16 @@ export function parseExecutionHostCapabilities(
     (raw.workspaceGitRecovery !== 1 || !raw.workspaceProtocol)
   )
     return { ok: false, reason: "capabilities_workspace_git_recovery_invalid" };
+  let isolation: IsolationCapability | undefined;
+  if (raw.isolation !== undefined) {
+    const result = IsolationCapabilitySchema.safeParse(raw.isolation);
+    if (!result.success ||
+        result.data.hostKey !== raw.hostKey ||
+        result.data.storeId !== raw.storeId ||
+        result.data.bootId !== raw.bootId)
+      return { ok: false, reason: "capabilities_isolation_invalid" };
+    isolation = result.data;
+  }
   let operationalWorkspace: OperationalWorkspaceCapability | undefined;
   if (raw.operationalWorkspace !== undefined) {
     const parsedOp = OperationalWorkspaceCapabilitySchema.safeParse(
@@ -348,6 +362,7 @@ export function parseExecutionHostCapabilities(
       ? { workspaceGitRecovery: 1 as const }
       : {}),
     ...(operationalWorkspace ? { operationalWorkspace } : {}),
+    ...(isolation ? { isolation } : {}),
     ...(raw.workspaceSyncResolver !== undefined
       ? { workspaceSyncResolver: 1 as const }
       : {}),

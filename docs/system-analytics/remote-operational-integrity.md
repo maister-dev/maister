@@ -54,6 +54,8 @@ stateDiagram-v2
 
 ## Process flows
 
+**Designed under [ADR-253](../decisions/adr-253.md).** Apply [isolation retirement](execution-isolation.md#commands-and-independent-authorities) independently of V3 integrity and archive evidence. An intact workspace with unknown descendants stays held. A positive retirement with a dirty checkout still requires the existing quarantine or disposal decision.
+
 This sequence shows the retained cleanup and `diagnostic_archive` preservation protocol between the Web disposition worker, PostgreSQL, and the owning remote supervisor.
 
 ```mermaid
