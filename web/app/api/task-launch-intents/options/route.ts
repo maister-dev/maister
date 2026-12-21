@@ -47,6 +47,18 @@ export async function GET(request: Request): Promise<NextResponse> {
         return lifecycle ? activeVersionedTaskLaunch(tx, task.projectId, selection.taskId) : null;
       });
       if (lifecycle) {
+        const acceptsJson = request.headers.get("accept")?.split(",").some((media) => media.trim().toLowerCase() === "application/json");
+
+        if (acceptsJson && selection.agentId && selection.workspace !== undefined) {
+          const snapshot = await taskLaunchOptionsSnapshot(db, task.projectId, selection, {
+            ...placement,
+            activeLaunch: active,
+          });
+
+          return NextResponse.json(snapshot, {
+            headers: { "Cache-Control": "private, no-store", Vary: "Accept" },
+          });
+        }
         const preview = await taskLaunchV2Preview(db, selection.taskId, { ...selection, ...placement });
         return taskLaunchLifecycleResponse({ ...preview, activeLaunch: active?.receipt ?? null });
       }

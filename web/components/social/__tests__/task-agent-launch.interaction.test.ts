@@ -7,6 +7,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { TaskAgentActions } from "@/components/social/task-agent-actions";
+import {
+  TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE,
+  TASK_LAUNCH_V2_MEDIA_TYPE,
+} from "@/lib/tasks/launch-v2-receipt";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("next-intl", () => ({
@@ -195,3 +199,267 @@ it.each(["agent", "flow"] as const)(
     expect(container.textContent).toContain("launch.admission.manual");
   },
 );
+
+it("blocks an ineligible direct agent and uses the verified v2 placement when it becomes eligible", async () => {
+  const placement = { kind: "pinned", executionHostId: "host-1" };
+  let eligible = false;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/task-launch-intents/options?"))
+      return Response.json({
+        taskId: "task-1",
+        taskRevision: 8,
+        settingsToken: eligible
+          ? "verified-agent-settings"
+          : "blocked-agent-settings",
+        activeLaunch: null,
+        activeVersionedLaunch: null,
+        qualification: null,
+        placementV2: placement,
+        isolation: {
+          version: 1,
+          slots: [
+            {
+              slotKey: "default",
+              class: "isolated",
+              eligible,
+              reason: eligible ? null : "launch_isolation_unavailable",
+            },
+          ],
+        },
+        target: {
+          kind: "agent",
+          agentId: "core:helper",
+          workspace: "worktree",
+          sessions: [
+            { sessionName: "default", runnerId: "codex-sol", model: "offline" },
+          ],
+          runners: [
+            { id: "codex-sol", capabilityAgent: "codex", model: "offline" },
+          ],
+          deliveryPolicy: {
+            strategy: "pull_request",
+            push: "on_success",
+            trigger: "manual",
+            targetBranch: "main",
+          },
+          targetBranch: "main",
+        },
+      });
+    if (url === "/api/task-launch-intents")
+      return Response.json(
+        {
+          schemaVersion: 2,
+          requestId: "agent-request",
+          stateVersion: 1,
+          kind: "pendingSource",
+          requestedAt: "2026-11-03T09:00:00.000Z",
+          deadline: "2026-11-03T09:10:00.000Z",
+          requestedRef: "refs/heads/main",
+          reason: "waiting_for_source_verification",
+          placement,
+        },
+        { status: 202 },
+      );
+
+    throw new Error(`Unexpected agent request ${url} ${init?.method}`);
+  });
+
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () =>
+    root.render(
+      createElement(TaskAgentActions, {
+        slug: "demo",
+        taskId: "task-1",
+        taskNumber: 1,
+        showSendToTriage: false,
+        labels,
+        agents: [
+          {
+            id: "core:helper",
+            name: "Helper",
+            flowRef: null,
+            kind: "code_delivery",
+            workspace: "worktree",
+          },
+        ],
+      }),
+    ),
+  );
+  await click("Run agent");
+  const create = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === "launch.createRun",
+  );
+
+  if (!create) throw new Error("Missing agent Create control");
+  await act(async () => create.click());
+  expect(
+    fetcher.mock.calls.filter(([, init]) => init?.method === "POST"),
+  ).toHaveLength(0);
+  expect(create.disabled).toBe(true);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "launch.admission.reason.isolationUnavailable",
+  );
+  expect(
+    new Headers(fetcher.mock.calls[0][1]?.headers).get("accept"),
+  ).toContain(TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE);
+
+  await click("Run agent");
+  eligible = true;
+  await click("Run agent");
+  expect(container.textContent).not.toContain(
+    "launch.admission.reason.isolationUnavailable",
+  );
+  await click("launch.createRun");
+  const posts = fetcher.mock.calls.filter(
+    ([, init]) => init?.method === "POST",
+  );
+
+  expect(posts).toHaveLength(1);
+  expect(new Headers(posts[0][1]?.headers).get("content-type")).toBe(
+    TASK_LAUNCH_V2_MEDIA_TYPE,
+  );
+  expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
+    agentId: "core:helper",
+    workspace: "worktree",
+    expectedTaskRevision: 8,
+    expectedSettingsToken: "verified-agent-settings",
+    placement,
+  });
+  expect(container.textContent).toContain("launch.stageDStatus.pendingSource");
+});
+
+it("keeps a held v2 replacement versioned and starts a new request after its successor settles", async () => {
+  const placement = { kind: "pinned", executionHostId: "host-1" };
+  const held = {
+    schemaVersion: 2,
+    requestId: "held-agent-request",
+    stateVersion: 3,
+    kind: "held",
+    reason: "launch_settings_changed",
+  };
+  let placementAvailable = false;
+  let replaced = false;
+  let replacementAttempts = 0;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/task-launch-intents/options?"))
+      return Response.json({
+        taskId: "task-1",
+        taskRevision: 8,
+        settingsToken: "agent-settings",
+        qualification: null,
+        activeLaunch: null,
+        activeVersionedLaunch: replaced
+          ? null
+          : {
+              schemaVersion: 1,
+              receipt: held,
+              source: {
+                requestedRef: "refs/heads/main",
+                deadline: "2026-11-03T09:10:00.000Z",
+              },
+            },
+        ...(placementAvailable ? { placementV2: placement } : {}),
+        isolation: { version: 1, slots: [] },
+        target: {
+          kind: "agent",
+          agentId: "core:helper",
+          workspace: "worktree",
+          sessions: [
+            { sessionName: "default", runnerId: "codex-sol", model: "offline" },
+          ],
+          runners: [],
+          deliveryPolicy: {
+            strategy: "pull_request",
+            push: "on_success",
+            trigger: "manual",
+            targetBranch: "main",
+          },
+          targetBranch: "main",
+        },
+      });
+    if (url === "/api/task-launch-intents/held-agent-request/replace") {
+      if (++replacementAttempts === 1) throw new TypeError("Response lost");
+      replaced = true;
+
+      return Response.json(
+        { ...held, requestId: "successor", stateVersion: 1, kind: "failed" },
+        { status: 202 },
+      );
+    }
+    if (url === "/api/task-launch-intents")
+      return Response.json(
+        { ...held, requestId: "new-agent-request", stateVersion: 1 },
+        { status: 202 },
+      );
+
+    throw new Error(`Unexpected agent request ${url} ${init?.method}`);
+  });
+
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () =>
+    root.render(
+      createElement(TaskAgentActions, {
+        slug: "demo",
+        taskId: "task-1",
+        taskNumber: 1,
+        showSendToTriage: false,
+        labels,
+        agents: [
+          {
+            id: "core:helper",
+            name: "Helper",
+            flowRef: null,
+            kind: "code_delivery",
+            workspace: "worktree",
+          },
+        ],
+      }),
+    ),
+  );
+  await click("Run agent");
+  await click("launch.stageDReplace");
+  const create = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === "launch.createRun",
+  );
+
+  if (!create) throw new Error("Missing agent Create control");
+  await act(async () => create.click());
+  expect(create.disabled).toBe(true);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "launch.admission.reason.executionHostUnavailable",
+  );
+  expect(
+    fetcher.mock.calls.filter(([, init]) => init?.method === "POST"),
+  ).toHaveLength(0);
+
+  await click("Run agent");
+  placementAvailable = true;
+  await click("Run agent");
+  await click("launch.createRun");
+  await click("launch.admission.retryRequest");
+  await click("launch.stageDNewLaunch");
+  await click("launch.createRun");
+  const posts = fetcher.mock.calls.filter(
+    ([, init]) => init?.method === "POST",
+  );
+
+  expect(posts.map(([url]) => url)).toEqual([
+    "/api/task-launch-intents/held-agent-request/replace",
+    "/api/task-launch-intents/held-agent-request/replace",
+    "/api/task-launch-intents",
+  ]);
+  expect(
+    posts.map(([, init]) => new Headers(init?.headers).get("content-type")),
+  ).toEqual([
+    TASK_LAUNCH_V2_MEDIA_TYPE,
+    TASK_LAUNCH_V2_MEDIA_TYPE,
+    TASK_LAUNCH_V2_MEDIA_TYPE,
+  ]);
+  expect(posts[1][1]?.body).toBe(posts[0][1]?.body);
+  expect(new Headers(posts[1][1]?.headers).get("idempotency-key")).toBe(
+    new Headers(posts[0][1]?.headers).get("idempotency-key"),
+  );
+  expect(JSON.parse(String(posts[2][1]?.body))).not.toHaveProperty(
+    "expectedStateVersion",
+  );
+});

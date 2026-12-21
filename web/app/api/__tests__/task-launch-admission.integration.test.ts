@@ -50,6 +50,7 @@ import {
   claimScheduledLaunch, createScheduledLaunch, dispatchClaimedScheduledLaunch,
 } from "@/lib/scheduled-launches/service";
 import { acceptVersionedInteractiveTaskLaunch, findVersionedScheduledTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
+import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 import { loadScheduledTaskLaunchScope } from "@/lib/scheduled-launches/launch-authority";
 import { eq, sql } from "drizzle-orm";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
@@ -1904,7 +1905,7 @@ it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flig
   await pool.query("INSERT INTO agent_project_links(id,agent_id,project_id) VALUES($1,$2,$3)", [randomUUID(), agentId, projectId]);
   await db.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" }).where(eq(platformRuntimeSettings.id, "singleton"));
   await db.update(projects).set({
-    isolationRevision: sql`${projects.isolationRevision} + 1`, isolationPolicy: { network: "none" },
+    isolationRevision: sql`${projects.isolationRevision} + 1`, isolationPolicy: null,
   }).where(eq(projects.id, projectId));
   const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, fixtureHostId));
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
@@ -1921,12 +1922,41 @@ it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flig
   const reserve = async () => {
     const taskId = randomUUID();
     await db.insert(tasks).values({ id: taskId, projectId, number: ++seq, title: "Agent", prompt: "Edit offline" });
-    const target = { taskId, agentId, runnerId, workspace: "worktree", placement: { kind: "pinned", executionHostId: fixtureHostId } } as const;
-    const preview = await taskLaunchV2Preview(db, taskId, target);
-    const payload = { ...target, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken };
+    const target = { taskId, agentId, runnerId, workspace: "worktree" } as const;
+    const options = new URLSearchParams(target);
+    const response = await TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${options}`, {
+      headers: { Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json` },
+    }));
+
+    expect(response.status).toBe(200);
+    const preview = await response.json();
+
+    expect(preview).toMatchObject({
+      taskId,
+      placementV2: { kind: "pinned", executionHostId: fixtureHostId },
+      isolation: { slots: [expect.objectContaining({ class: "legacy", eligible: true })] },
+      target: { kind: "agent", agentId, workspace: "worktree", runnerIds: [runnerId] },
+    });
+    const payload = { ...target, placement: preview.placementV2, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken };
     const key = randomUUID();
-    const submit = () => acceptVersionedInteractiveTaskLaunch(db, actor, payload, key);
+    const submit = async () => {
+      const response = await POST(new Request("http://localhost/api/task-launch-intents", {
+        method: "POST",
+        headers: { Accept: TASK_LAUNCH_V2_MEDIA_TYPE, "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE, Origin: "http://localhost", "Idempotency-Key": key },
+        body: JSON.stringify(payload),
+      }));
+
+      expect(response.status).toBe(202);
+
+      return response.json();
+    };
     const receipt = await submit();
+    const tracked = await TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${options}`, {
+      headers: { Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json` },
+    }));
+
+    expect(tracked.status).toBe(200);
+    expect(await tracked.json()).toMatchObject({ activeVersionedLaunch: { receipt } });
     const read = async () => (await pool.query(
       `SELECT r.state, r.terminal_witness, r.isolation_capture_version AS reservation,
        r.request_witness->'isolation' AS witness, i.isolation_capture_version AS capture,
@@ -1987,6 +2017,55 @@ it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flig
     expect(await first.submit()).toEqual(first.receipt);
     expect(await stale.submit()).toEqual(stale.receipt);
     expect(await first.read()).toEqual(accepted);
+
+    const taskId = randomUUID();
+    const query = new URLSearchParams({ taskId, agentId, runnerId, workspace: "worktree" });
+    const agentOptions = () => TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
+      headers: { Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json` },
+    }));
+
+    await db.insert(tasks).values({ id: taskId, projectId, number: ++seq, title: "Protected agent", prompt: "Edit offline" });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", undefined);
+    try {
+      const unplaced = await agentOptions();
+
+      expect(unplaced.status).toBe(409);
+      expect(await unplaced.json()).toMatchObject({ details: { reason: "host_ineligible" } });
+    } finally {
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+    }
+    await db.update(projects).set({
+      isolationRevision: sql`${projects.isolationRevision} + 1`,
+      isolationPolicy: { required: true, network: "none" },
+    }).where(eq(projects.id, projectId));
+    const active = await agentOptions();
+
+    expect(active.status).toBe(200);
+    const activePreview = await active.json();
+
+    expect(activePreview).toMatchObject({ placementV2: selection.placement, target: { agentId, workspace: "worktree" } });
+    await db.update(platformRuntimeSettings).set({ isolationAdmissionState: "drain" }).where(eq(platformRuntimeSettings.id, "singleton"));
+    const drained = await agentOptions();
+
+    expect(drained.status).toBe(200);
+    const drainedPreview = await drained.json();
+
+    expect(drainedPreview).toMatchObject({ isolation: { slots: [expect.objectContaining({
+      class: "isolated", eligible: false, reason: "launch_isolation_unavailable",
+    })] } });
+    expect(drainedPreview.settingsToken).not.toBe(activePreview.settingsToken);
+    const denied = await POST(new Request("http://localhost/api/task-launch-intents", {
+      method: "POST",
+      headers: { Accept: TASK_LAUNCH_V2_MEDIA_TYPE, "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE, Origin: "http://localhost", "Idempotency-Key": randomUUID() },
+      body: JSON.stringify({
+        taskId, agentId, runnerId, workspace: "worktree", placement: activePreview.placementV2,
+        expectedTaskRevision: activePreview.taskRevision, expectedSettingsToken: activePreview.settingsToken,
+      }),
+    }));
+
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toMatchObject({ details: { reason: "launch_settings_changed" } });
+    expect((await pool.query("SELECT id FROM task_launch_requests WHERE task_id=$1", [taskId])).rowCount).toBe(0);
   } finally {
     setDefaultTransportForTests(fixtureTransport);
   }

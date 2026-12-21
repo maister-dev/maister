@@ -24239,6 +24239,9 @@ paths:
         expectedSettingsToken with the same Flow/package selection. Changes
         before acceptance return a conflict instead of selecting new input.
         The lifecycle media type includes the current ordinary source-pending, accepted, or held request under current project launch authority.
+        A direct agent form that accepts both the lifecycle media type and application/json receives JSON target metadata.
+        When the preview requires versioned placement, submit the returned placementV2 and settingsToken using the version 2 launch media type.
+        If present, activeVersionedLaunch carries the existing ordinary launch lifecycle.
       security:
         - sessionCookie: []
       parameters:
@@ -41304,6 +41307,12 @@ components:
       properties:
         executionHostSelection:
           $ref: "#/components/schemas/TaskLaunchHostSelection"
+        placementV2:
+          $ref: "#/components/schemas/TaskLaunchPlacementV2"
+        activeVersionedLaunch:
+          $ref: "#/components/schemas/TaskLaunchLifecycleV1"
+        isolation:
+          $ref: "#/components/schemas/ExecutionIsolationLaunchPreview"
         taskId: { type: string, minLength: 1, maxLength: 256 }
         taskRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
         settingsToken: { type: string, minLength: 1, maxLength: 256 }
