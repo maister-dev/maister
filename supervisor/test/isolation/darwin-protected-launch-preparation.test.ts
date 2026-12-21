@@ -4,9 +4,12 @@ import type {
   SpawnSessionOptions,
 } from "../../src/spawn";
 import type { StartSessionRequest } from "../../src/types";
+import type { DarwinOwnedSessionTransport } from "../../src/session-process-transport";
 
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { Socket } from "node:net";
 import {
   access,
   link,
@@ -20,13 +23,16 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import pino from "pino";
 
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
 import { packageSkillManifestDigest } from "../../../runtime/package-skill-tree";
+import { openHostState } from "../../src/host-state";
+import { workspaceIsolationKey } from "../../src/isolation-store";
+import { SESSION_EVENT_CHANNEL, SessionRegistry } from "../../src/registry";
 import {
   prepareProtectedCodexSessionLaunch,
   spawnSession,
@@ -316,3 +322,339 @@ test("refuses unapproved protected inputs before creating a home or opening a le
   await assert.rejects(access(join(root, commandId)), { code: "ENOENT" });
   await assert.rejects(access(opts.workspace.runDir), { code: "ENOENT" });
 });
+
+async function ownedSpawnFixture(t: TestContext) {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "maister-owned-spawn-")),
+  );
+  const { opts, context } = await fixture(root);
+  const state = openHostState({ inMemory: true });
+  const registry = new SessionRegistry(logger);
+  const sessionId = randomUUID();
+  const at = new Date().toISOString();
+  const intent = parseIsolationIntent({
+    ...context.intent,
+    target: {
+      ...context.intent.target,
+      hostKey: state.hostKey,
+      storeId: state.storeId,
+      bootId: state.bootId,
+    },
+  });
+  const proof = {
+    executionId: randomUUID(),
+    capabilityDigest: intent.target.capabilityDigest,
+    policyDigest: intent.policyDigest,
+    requestDigest: "c".repeat(64),
+  };
+  const reservation = {
+    ...proof,
+    owner: { kind: "acp_session", commandId, runId, assignmentId, epoch: 1 },
+    workspace: { handle, generation: 1 },
+    physical: { key: workspaceIsolationKey(opts.workspace.cwd), generation: 1 },
+    driver: "darwin_seatbelt",
+    authorityDigest: intent.authorityDigest,
+    nextRetryAt: at,
+  } as const;
+  const registration = {
+    ...proof,
+    witness: {
+      driver: "darwin_seatbelt",
+      scopeKey: "12345",
+      monitorPid: 2_147_483_646,
+    },
+  } as const;
+  const workerPid = 2_147_483_647;
+
+  t.after(async () => {
+    state.close();
+    await rm(root, { recursive: true });
+  });
+  state.setFence(runId, assignmentId, 1);
+  state.insertWorkspace({
+    id: handle,
+    runId,
+    projectSlug: "fixture",
+    kind: "directory",
+    path: opts.workspace.cwd,
+    realPath: opts.workspace.cwd,
+    repoPath: null,
+    runDir: opts.workspace.runDir,
+    adoptedAt: at,
+    releasedAt: null,
+    contextMounts: null,
+  });
+  state.putReceipt(
+    {
+      commandId,
+      runId,
+      assignmentId,
+      epoch: 1,
+      kind: "session.create",
+      hostKey: state.hostKey,
+      hostSessionId: null,
+      requestDigest: proof.requestDigest,
+      eventId: null,
+      phase: "accepted",
+      httpStatus: 202,
+      body: { commandId, state: "accepted" },
+      receivedAt: at,
+      completedAt: null,
+    },
+    { kind: "producer", outputBindingCount: 0 },
+    reservation,
+  );
+  const args = {
+    ...opts,
+    sessionId,
+    hostState: state,
+    registry,
+    killGraceMs: 50,
+    protectedLaunch: { ...context, intent },
+  };
+
+  return {
+    args,
+    state,
+    registry,
+    sessionId,
+    intent,
+    proof,
+    reservation,
+    registration,
+    workerPid,
+  };
+}
+
+test("publishes an already registered native session through the bounded producer", async (t) => {
+  const {
+    args,
+    state,
+    registry,
+    sessionId,
+    intent,
+    proof,
+    reservation,
+    registration,
+    workerPid,
+  } = await ownedSpawnFixture(t);
+  const io = new Socket();
+  const stderr = new Socket();
+  const retired = Promise.withResolvers<{ exitCode: 0; signal: null }>();
+
+  t.after(() => {
+    io.destroy();
+    stderr.destroy();
+  });
+  let starts = 0;
+  const launch = {
+    ...args,
+    async startProtected(
+      prepared: Awaited<ReturnType<typeof prepareProtectedCodexSessionLaunch>>,
+    ): Promise<DarwinOwnedSessionTransport> {
+      starts += 1;
+      assert.equal(prepared.childEnv.OFFLINE_PROVIDER, "approved");
+      assert.equal(state.producerWalletOpen(commandId), true);
+      assert.throws(
+        () => state.bindProducerSession(commandId, randomUUID()),
+        /reserved wallet/,
+      );
+      await access(join(args.workspace.runDir, `${sessionId}.log`));
+      assert.equal(registry.get(sessionId), undefined);
+      state.registerSessionProcess({
+        ...reservation.owner,
+        hostSessionId: sessionId,
+        processGroup: workerPid,
+        isolation: registration,
+      });
+      io.push(Buffer.from('{"jsonrpc":"2.0","id":1,"result":{}}\n'));
+      io.push(null);
+      stderr.push(Buffer.from("fixture-only stderr"));
+      stderr.push(null);
+
+      return {
+        registration: { reservation, registration, workerPid },
+        io,
+        stderr,
+        stop() {
+          assert.fail("positive owned launch was stopped");
+        },
+        waitForRetirement: () => retired.promise,
+        dispose: async () => {},
+      };
+    },
+  };
+  const result = await spawnSession(launch);
+  const frames: Buffer[] = [];
+
+  for await (const bytes of result.acpStdoutTap) frames.push(bytes);
+  await result.record.outputDrained;
+  assert.equal(starts, 1);
+  assert.equal(registry.get(sessionId)?.child, result.child);
+  assert.equal(result.record.workspaceGeneration, 1);
+  assert.equal(result.record.isolationExpiresAt, intent.expiresAt);
+  assert.equal(result.record.processGroup, undefined);
+  assert.equal(state.isolation.get(proof.executionId)?.phase, "registered");
+  assert.equal(
+    Buffer.concat(frames).toString(),
+    '{"jsonrpc":"2.0","id":1,"result":{}}\n',
+  );
+  assert.equal(
+    await readFile(result.logPath, "utf8"),
+    Buffer.concat(frames).toString(),
+  );
+  assert.equal(stderr.readableEnded, true);
+
+  state.isolation.retire({
+    ...proof,
+    kind: "scope_empty",
+    nativeScopeKey: registration.witness.scopeKey,
+    retirementDigest: "d".repeat(64),
+  });
+  const exited = once(result.emitter, SESSION_EVENT_CHANNEL);
+
+  retired.resolve({ exitCode: 0, signal: null });
+  await exited;
+  assert.equal(state.sessionProcessesForRun(runId)[0]?.phase, "released");
+});
+
+for (const precondition of ["wallet", "assignment"] as const) {
+  test(`does not enter the protected launcher after losing the ${precondition}`, async (t) => {
+    const { args, state, proof } = await ownedSpawnFixture(t);
+
+    if (precondition === "wallet") state.closeProducerWallet(commandId);
+    else state.setFence(runId, randomUUID(), 2);
+
+    await assert.rejects(
+      spawnSession({
+        ...args,
+        async startProtected() {
+          assert.fail("unsafe native invocation");
+        },
+      }),
+      (error: unknown) =>
+        error instanceof SupervisorError &&
+        error.details?.sessionCreateQuiescence?.process === "not_started",
+    );
+    assert.equal(state.isolation.get(proof.executionId)?.phase, "pending");
+    assert.equal(state.sessionProcessesForRun(runId).length, 0);
+  });
+}
+
+test("an existing native registration blocks another start without claiming no process", async (t) => {
+  const {
+    args,
+    state,
+    sessionId,
+    proof,
+    reservation,
+    registration,
+    workerPid,
+  } = await ownedSpawnFixture(t);
+
+  state.registerSessionProcess({
+    ...reservation.owner,
+    processGroup: workerPid,
+    hostSessionId: sessionId,
+    isolation: registration,
+  });
+  await assert.rejects(
+    spawnSession({
+      ...args,
+      async startProtected() {
+        assert.fail("duplicated native invocation");
+      },
+    }),
+    (error: unknown) =>
+      error instanceof SupervisorError &&
+      error.details?.reason === "session_create_exit_unconfirmed" &&
+      error.details?.sessionCreateQuiescence === undefined,
+  );
+  assert.equal(state.isolation.get(proof.executionId)?.phase, "registered");
+  assert.equal(state.sessionProcessesForRun(runId)[0]?.phase, "registered");
+});
+
+for (const outcome of [
+  "foreign transport",
+  "unknown startup outcome",
+  "superseded while starting",
+] as const) {
+  test(`holds the protected owner after ${outcome}`, async (t) => {
+    const {
+      args,
+      state,
+      registry,
+      sessionId,
+      proof,
+      reservation,
+      registration,
+      workerPid,
+    } = await ownedSpawnFixture(t);
+    const io = new Socket();
+    const stderr = new Socket();
+    let starts = 0;
+    let stops = 0;
+    let disposals = 0;
+
+    t.after(() => {
+      io.destroy();
+      stderr.destroy();
+    });
+    await assert.rejects(
+      spawnSession({
+        ...args,
+        async startProtected() {
+          starts += 1;
+          if (outcome === "unknown startup outcome")
+            throw new Error("lost native startup reply");
+          if (outcome === "superseded while starting") {
+            state.registerSessionProcess({
+              ...reservation.owner,
+              processGroup: workerPid,
+              hostSessionId: sessionId,
+              isolation: registration,
+            });
+            state.setFence(runId, randomUUID(), 2);
+          }
+          const nativeReservation =
+            outcome === "foreign transport"
+              ? {
+                  ...reservation,
+                  owner: { ...reservation.owner, commandId: randomUUID() },
+                }
+              : reservation;
+
+          return {
+            registration: {
+              reservation: nativeReservation,
+              registration,
+              workerPid,
+            },
+            io,
+            stderr,
+            stop() {
+              stops += 1;
+            },
+            async waitForRetirement() {
+              assert.fail("unowned streams must never enter the producer");
+            },
+            async dispose() {
+              disposals += 1;
+            },
+          };
+        },
+      }),
+      (error: unknown) =>
+        error instanceof SupervisorError &&
+        error.details?.reason === "session_create_exit_unconfirmed",
+    );
+    assert.equal(starts, 1);
+    assert.equal(stops, outcome === "superseded while starting" ? 1 : 0);
+    assert.equal(disposals, stops);
+    assert.equal(registry.get(sessionId), undefined);
+    assert.equal(state.producerWalletOpen(commandId), true);
+    assert.equal(state.isolation.get(proof.executionId)?.phase, "held");
+    if (outcome === "superseded while starting")
+      assert.equal(state.sessionProcessesForRun(runId)[0]?.phase, "registered");
+  });
+}

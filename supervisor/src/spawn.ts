@@ -5,6 +5,12 @@ import type { WorkspaceResolution } from "./workspace-registry";
 import type { Readable } from "node:stream";
 import type { SessionRegistry } from "./registry";
 import type { IsolationIntent } from "../../runtime/execution-isolation";
+import type { IsolationProcessScope } from "./isolation-store";
+import type {
+  OwnedDarwinSessionProcess,
+  SessionProcess,
+} from "./session-process";
+import type { DarwinOwnedSessionTransport } from "./session-process-transport";
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
@@ -64,6 +70,16 @@ import {
   startGatedSessionProcess,
 } from "./session-process-ownership";
 import { isSupervisorError } from "./types";
+import {
+  createOwnedDarwinSessionProcess,
+  isOwnedDarwinSessionProcess,
+} from "./session-process";
+import {
+  assertProtectedSpawnOwner,
+  assertProtectedSpawnRegistration,
+  ownsProtectedTransport,
+  rejectProtectedSpawn,
+} from "./protected-session-spawn";
 
 type RuntimeObjectEnvName =
   | "MAISTER_OUTPUT_FILE"
@@ -95,6 +111,9 @@ export type SpawnSessionOptions = (
   binaryOverride?: string;
   preArgs?: string[];
   protectedLaunch?: ProtectedCodexLaunchContext;
+  startProtected?: (
+    launch: ProtectedCodexSessionLaunch,
+  ) => Promise<DarwinOwnedSessionTransport>;
   runtimeObjectEnv?: {
     capabilityProfilePath?: string;
     capabilityInstructionsPath?: string;
@@ -103,14 +122,15 @@ export type SpawnSessionOptions = (
   };
 };
 
-export type SpawnSessionResult = {
-  child: ChildProcess;
-  emitter: EventEmitter;
-  record: SessionRecord;
-  logPath: string;
-  logStream: WriteStream;
-  acpStdoutTap: Readable;
-};
+export type SpawnSessionResult<Child extends SessionProcess = SessionProcess> =
+  {
+    child: Child;
+    emitter: EventEmitter;
+    record: SessionRecord;
+    logPath: string;
+    logStream: WriteStream;
+    acpStdoutTap: Readable;
+  };
 
 export type ProtectedCodexLaunchContext = Readonly<{
   intent: IsolationIntent;
@@ -404,112 +424,197 @@ export function buildChildEnv(
   };
 }
 
+async function prepareOrdinarySessionLaunch(
+  opts: SpawnSessionOptions,
+  request: StartSessionRequest,
+  adapterRuntime: ReturnType<typeof getAdapterRuntime>,
+  binaryResolution: ReturnType<typeof resolveAdapterBinary>,
+): Promise<{
+  nativeLaunch: Awaited<ReturnType<typeof protectWorkspaceProcess>>;
+  childEnv: NodeJS.ProcessEnv;
+}> {
+  const { workspace, logger, sessionId } = opts;
+  const binary = binaryResolution.binary;
+
+  const args: string[] = [
+    ...adapterRuntime.defaultArgs,
+    ...(opts.preArgs ?? []),
+  ];
+
+  if (request.adapterLaunch?.preArgs) {
+    args.push(...request.adapterLaunch.preArgs);
+  }
+
+  // Resume is performed at the ACP protocol level via session/resume (see
+  // createAcpConnection), NOT a CLI flag: both claude-agent-acp and codex-acp
+  // ignore `--resume` on argv. request.resumeSessionId still drives the cost
+  // `resumed` marker below and is forwarded to createAcpConnection.
+
+  if (request.adapterLaunch?.postArgs) {
+    args.push(...request.adapterLaunch.postArgs);
+  }
+
+  const childEnv = buildChildEnv(request, {
+    hostEnvironment:
+      workspace.ownershipKind === "host_owned"
+        ? workspaceAdapterEnvironment(adapterRuntime.id, process.env)
+        : undefined,
+    contextMounts: workspace.contextMounts,
+    capabilityProfilePath: opts.runtimeObjectEnv?.capabilityProfilePath,
+    capabilityInstructionsPath:
+      opts.runtimeObjectEnv?.capabilityInstructionsPath,
+    outputPaths: opts.runtimeObjectEnv?.outputPaths,
+  });
+
+  Object.assign(childEnv, await preparePackageSkillHome(request, workspace));
+  const nativeLaunch = await protectWorkspaceProcess(
+    workspace,
+    nativeAdapterLaunch(binary, args),
+  );
+
+  logger.info(
+    {
+      sessionId,
+      agent: request.executor.agent,
+      adapter: adapterRuntime.id,
+      addressedPackageSkillCount: request.addressedPackageSkills?.length,
+      binary,
+      binarySource: binaryResolution.source,
+      binaryOverrideEnv: binaryResolution.overrideEnv ?? null,
+      model: request.executor.model,
+      cwd: workspace.cwd,
+      executionWorkspaceId: workspace.executionWorkspaceId,
+      resume: Boolean(request.resumeSessionId),
+      runnerId: opts.request.runner?.runnerId ?? null,
+      runnerProvider: opts.request.runner?.provider.kind ?? null,
+      permissionPolicy: opts.request.runner?.permissionPolicy ?? null,
+      hasEnv: Boolean(
+        request.executor.env && Object.keys(request.executor.env).length > 0,
+      ),
+      envKeys: Object.keys(request.executor.env ?? {}).sort(),
+      hasAdapterEnv: Boolean(
+        request.adapterLaunch?.env &&
+        Object.keys(request.adapterLaunch.env).length > 0,
+      ),
+      adapterEnvKeys: Object.keys(request.adapterLaunch?.env ?? {}).sort(),
+      hasCapabilityProfile: Boolean(
+        opts.runtimeObjectEnv?.capabilityProfilePath,
+      ),
+      hasCapabilityInstructions: Boolean(
+        opts.runtimeObjectEnv?.capabilityInstructionsPath,
+      ),
+      runtimeOutputEnvNames: Object.keys(
+        opts.runtimeObjectEnv?.outputPaths ?? {},
+      ).sort(),
+    },
+    "spawn",
+  );
+
+  return { nativeLaunch, childEnv };
+}
+
+export function spawnSession(
+  opts: SpawnSessionOptions & {
+    protectedLaunch: ProtectedCodexLaunchContext;
+    startProtected: NonNullable<SpawnSessionOptions["startProtected"]>;
+    hostState: HostState;
+    registry: SessionRegistry;
+  },
+): Promise<SpawnSessionResult<OwnedDarwinSessionProcess>>;
+export function spawnSession(
+  opts: SpawnSessionOptions & { startProtected?: undefined },
+): Promise<SpawnSessionResult<ChildProcess>>;
+export function spawnSession(
+  opts: SpawnSessionOptions,
+): Promise<SpawnSessionResult>;
 export async function spawnSession(
   opts: SpawnSessionOptions,
 ): Promise<SpawnSessionResult> {
   let nativeChild: ChildProcess | undefined;
+  let nativeScope: IsolationProcessScope | undefined;
+  let ownedTransport: DarwinOwnedSessionTransport | undefined;
+  let abandonCapture: (() => void) | undefined;
 
   try {
-    if (opts.protectedLaunch !== undefined)
+    const { hostState, registry, protectedLaunch, startProtected } = opts;
+
+    if (
+      (protectedLaunch || startProtected) &&
+      (!protectedLaunch || !startProtected || !hostState || !registry)
+    )
       throw protectedLaunchUnavailable(
         "The protected native launcher is unavailable",
       );
     const { sessionId, logger } = opts;
     const workspace = opts.workspace;
-    const request = effectiveStartSessionRequest(opts.request, {
-      readOnlyCheckout: workspace.readOnlyCheckout,
-      hasContextMounts: Boolean(workspace.contextMounts?.length),
-    });
-    const adapterRuntime = getAdapterRuntime(request.executor.agent);
-    const binaryResolution = resolveAdapterBinary({
-      adapter: request.executor.agent,
-      testOverride: opts.binaryOverride,
-    });
-    const binary = binaryResolution.binary;
 
+    if (protectedLaunch && hostState) {
+      const retained = hostState.isolation.getCommand(opts.createdBy.commandId);
+
+      if (retained && retained.phase !== "pending") {
+        const entry = registry?.get(sessionId);
+        const retainedSession =
+          entry?.record.createdByCommandId === opts.createdBy.commandId
+            ? entry
+            : null;
+        const cause = protectedLaunchUnavailable(
+          "The original protected launch already has native lifecycle evidence",
+        );
+
+        if (retained.phase === "retired")
+          return rejectProtectedSpawn({
+            state: hostState,
+            scope: retained,
+            sessionId,
+            runId: workspace.runId,
+            killGraceMs: opts.killGraceMs,
+            transport: undefined,
+            retainedSession,
+            cause,
+          });
+        throw new UnsettledSessionCreateError({
+          runId: workspace.runId,
+          sessionId,
+          stage: "process_exit",
+          killGraceMs: opts.killGraceMs,
+          cause,
+          retainedSession,
+        });
+      }
+    }
+    const protectedPreparation = protectedLaunch
+      ? await prepareProtectedCodexSessionLaunch(opts, protectedLaunch)
+      : null;
+    const request =
+      protectedPreparation?.request ??
+      effectiveStartSessionRequest(opts.request, {
+        readOnlyCheckout: workspace.readOnlyCheckout,
+        hasContextMounts: Boolean(workspace.contextMounts?.length),
+      });
+    const adapterRuntime = getAdapterRuntime(request.executor.agent);
+    const binaryResolution = protectedPreparation
+      ? null
+      : resolveAdapterBinary({
+          adapter: request.executor.agent,
+          testOverride: opts.binaryOverride,
+        });
     // Each incarnation owns an exclusive raw log. Reusing a step's append file
     // would interleave producers and invalidate captured segment byte offsets.
     const logPath = join(dirname(workspace.logPath), `${sessionId}.log`);
 
     await mkdir(dirname(logPath), { recursive: true });
     const runFileRoot = await captureWorkspaceFileRoot(dirname(logPath));
+    const ordinary = binaryResolution
+      ? await prepareOrdinarySessionLaunch(
+          opts,
+          request,
+          adapterRuntime,
+          binaryResolution,
+        )
+      : null;
     const seedMonotonicId = 0;
     // M42 (ADR-114): a single-session run omits sessionName → "default".
     const sessionName = request.sessionName ?? "default";
-
-    const args: string[] = [
-      ...adapterRuntime.defaultArgs,
-      ...(opts.preArgs ?? []),
-    ];
-
-    if (request.adapterLaunch?.preArgs) {
-      args.push(...request.adapterLaunch.preArgs);
-    }
-
-    // Resume is performed at the ACP protocol level via session/resume (see
-    // createAcpConnection), NOT a CLI flag: both claude-agent-acp and codex-acp
-    // ignore `--resume` on argv. request.resumeSessionId still drives the cost
-    // `resumed` marker below and is forwarded to createAcpConnection.
-
-    if (request.adapterLaunch?.postArgs) {
-      args.push(...request.adapterLaunch.postArgs);
-    }
-
-    const childEnv = buildChildEnv(request, {
-      hostEnvironment:
-        workspace.ownershipKind === "host_owned"
-          ? workspaceAdapterEnvironment(adapterRuntime.id, process.env)
-          : undefined,
-      contextMounts: workspace.contextMounts,
-      capabilityProfilePath: opts.runtimeObjectEnv?.capabilityProfilePath,
-      capabilityInstructionsPath:
-        opts.runtimeObjectEnv?.capabilityInstructionsPath,
-      outputPaths: opts.runtimeObjectEnv?.outputPaths,
-    });
-
-    Object.assign(childEnv, await preparePackageSkillHome(request, workspace));
-    const nativeLaunch = await protectWorkspaceProcess(
-      workspace,
-      nativeAdapterLaunch(binary, args),
-    );
-
-    logger.info(
-      {
-        sessionId,
-        agent: request.executor.agent,
-        adapter: adapterRuntime.id,
-        addressedPackageSkillCount: request.addressedPackageSkills?.length,
-        binary,
-        binarySource: binaryResolution.source,
-        binaryOverrideEnv: binaryResolution.overrideEnv ?? null,
-        model: request.executor.model,
-        cwd: workspace.cwd,
-        executionWorkspaceId: workspace.executionWorkspaceId,
-        resume: Boolean(request.resumeSessionId),
-        runnerId: opts.request.runner?.runnerId ?? null,
-        runnerProvider: opts.request.runner?.provider.kind ?? null,
-        permissionPolicy: opts.request.runner?.permissionPolicy ?? null,
-        hasEnv: Boolean(
-          request.executor.env && Object.keys(request.executor.env).length > 0,
-        ),
-        envKeys: Object.keys(request.executor.env ?? {}).sort(),
-        hasAdapterEnv: Boolean(
-          request.adapterLaunch?.env &&
-          Object.keys(request.adapterLaunch.env).length > 0,
-        ),
-        adapterEnvKeys: Object.keys(request.adapterLaunch?.env ?? {}).sort(),
-        hasCapabilityProfile: Boolean(
-          opts.runtimeObjectEnv?.capabilityProfilePath,
-        ),
-        hasCapabilityInstructions: Boolean(
-          opts.runtimeObjectEnv?.capabilityInstructionsPath,
-        ),
-        runtimeOutputEnvNames: Object.keys(
-          opts.runtimeObjectEnv?.outputPaths ?? {},
-        ).sort(),
-      },
-      "spawn",
-    );
 
     const releaseOutputProducer = reserveOutputProducer();
     let logStream: WriteStream;
@@ -541,6 +646,14 @@ export async function spawnSession(
         },
       );
     }
+    abandonCapture = () => {
+      logStream.destroy();
+      try {
+        producerFiles?.finish();
+      } finally {
+        releaseOutputProducer();
+      }
+    };
     // Every asynchronous preparation precedes this durable fence read. Native
     // spawn and registry publication below share this uninterrupted call stack.
     const current = opts.hostState?.getFence(workspace.runId);
@@ -550,9 +663,6 @@ export async function spawnSession(
       (current?.epoch !== opts.createdBy.assignmentEpoch ||
         current.assignmentId !== opts.createdBy.assignmentId)
     ) {
-      logStream.end();
-      producerFiles?.abandonUnstarted();
-      releaseOutputProducer();
       throw new SupervisorError(
         "FENCED",
         "Session creation belongs to a superseded assignment",
@@ -566,13 +676,62 @@ export async function spawnSession(
         },
       );
     }
-    const processContext = opts.hostState
-      ? readHostProcessContext()
-      : undefined;
-    let child: ChildProcess;
+    const processContext =
+      opts.hostState && ordinary ? readHostProcessContext() : undefined;
+    let child: SessionProcess;
 
-    try {
-      child = opts.hostState
+    if (
+      protectedPreparation &&
+      protectedLaunch &&
+      startProtected &&
+      hostState &&
+      registry
+    ) {
+      if (registry.get(sessionId))
+        throw protectedLaunchUnavailable(
+          "The protected session is already registered",
+        );
+      hostState.bindProducerSession(opts.createdBy.commandId, sessionId);
+      const { intent } = protectedLaunch;
+      const address = {
+        state: hostState,
+        target: intent.target,
+        sessionId,
+        commandId: opts.createdBy.commandId,
+        runId: workspace.runId,
+        assignmentId: opts.createdBy.assignmentId,
+        epoch: opts.createdBy.assignmentEpoch,
+        cwd: workspace.cwd,
+        policyDigest: intent.policyDigest,
+        authorityDigest: intent.authorityDigest,
+        expiresAt: intent.expiresAt,
+      };
+
+      nativeScope = assertProtectedSpawnOwner(address, "pending");
+      let logFailure: Error | undefined;
+      const rememberLogFailure = (error: Error) => {
+        logFailure = error;
+      };
+
+      logStream.on("error", rememberLogFailure);
+      try {
+        const opened = await startProtected(protectedPreparation);
+
+        if (!ownsProtectedTransport(nativeScope, opened))
+          throw protectedLaunchUnavailable(
+            "The native launcher returned a different session owner",
+          );
+        ownedTransport = opened;
+        assertProtectedSpawnRegistration(address, opened);
+        if (logFailure) throw logFailure;
+        child = createOwnedDarwinSessionProcess(opened, sessionId, logger);
+      } finally {
+        logStream.off("error", rememberLogFailure);
+      }
+    } else if (ordinary) {
+      const { nativeLaunch, childEnv } = ordinary;
+
+      nativeChild = opts.hostState
         ? spawn(process.execPath, [SESSION_PROCESS_GATE_PATH], {
             cwd: workspace.cwd,
             env: sessionGateEnvironment(),
@@ -584,21 +743,19 @@ export async function spawnSession(
             env: childEnv,
             stdio: ["pipe", "pipe", "inherit"],
           });
-    } catch (error) {
-      logStream.end();
-      producerFiles?.abandonUnstarted();
-      releaseOutputProducer();
-      throw error;
+      child = nativeChild;
+    } else {
+      throw protectedLaunchUnavailable(
+        "The protected native launcher is unavailable",
+      );
     }
-    nativeChild = child;
 
-    if (child.pid === undefined)
+    if (nativeChild && nativeChild.pid === undefined) {
+      const starting = nativeChild;
+
       await new Promise<void>((resolveP, rejectP) => {
         const onError = (err: Error) => {
-          child.off("spawn", onSpawn);
-          logStream.end();
-          producerFiles?.abandonUnstarted();
-          releaseOutputProducer();
+          starting.off("spawn", onSpawn);
           logger.warn(
             {
               sessionId,
@@ -608,7 +765,7 @@ export async function spawnSession(
             "spawn-failed",
           );
           rejectP(
-            child.pid === undefined
+            starting.pid === undefined
               ? new UnstartedSessionProcessError(err)
               : new SupervisorError(
                   "SPAWN",
@@ -618,26 +775,33 @@ export async function spawnSession(
           );
         };
         const onSpawn = () => {
-          child.off("error", onError);
+          starting.off("error", onError);
           resolveP();
         };
 
-        child.once("error", onError);
-        child.once("spawn", onSpawn);
+        starting.once("error", onError);
+        starting.once("spawn", onSpawn);
       });
+    }
 
     const pid = child.pid;
 
     if (pid === undefined) {
-      logStream.end();
-      producerFiles?.abandonUnstarted();
-      releaseOutputProducer();
       throw new SupervisorError("SPAWN", "child has no pid after spawn");
     }
 
     const record: SessionRecord = {
       sessionId,
-      ...(opts.hostState ? { processGroup: pid, processContext } : {}),
+      ...(opts.hostState && ordinary
+        ? { processGroup: pid, processContext }
+        : {}),
+      ...(protectedLaunch
+        ? ({
+            workspaceGeneration: protectedLaunch.workspaceGeneration,
+            workspaceOwnershipKind: "host_owned",
+            isolationExpiresAt: protectedLaunch.intent.expiresAt,
+          } as const)
+        : {}),
       adapter: adapterRuntime.id,
       contextWindowAdvisory:
         claudeContextWindow({
@@ -706,21 +870,22 @@ export async function spawnSession(
     }
 
     try {
-      opts.hostState?.bindProducerSession(record.createdByCommandId, sessionId);
+      if (!protectedLaunch)
+        opts.hostState?.bindProducerSession(
+          record.createdByCommandId,
+          sessionId,
+        );
     } catch (error) {
       signalOwnedSessionProcess({ child, record }, "SIGKILL");
-      logStream.end();
-      releaseOutputProducer();
       throw error;
     }
     if (!child.stdout) {
-      releaseOutputProducer();
       signalOwnedSessionProcess({ child, record }, "SIGKILL");
       throw new SupervisorError("SPAWN", "child has no stdout for ACP");
     }
     let drained: () => void = () => {};
 
-    record.outputDrained = new Promise<void>((resolve) => {
+    const outputDrained = new Promise<void>((resolve) => {
       drained = resolve;
     });
     const pressure = opts.hostState
@@ -795,7 +960,12 @@ export async function spawnSession(
     });
 
     outputTap = acpStdoutTap;
+    record.outputDrained = outputDrained;
     record.drainSessionOutput = () => acpStdoutTap.resume();
+    abandonCapture = () => {
+      record.stopOutputForTeardown?.();
+      acpStdoutTap.resume();
+    };
     acpStdoutTap.on("error", (error: unknown) => {
       // The capture owner already records the structured output failure and
       // terminates its producer. A pre-handshake failure still needs an event
@@ -809,7 +979,27 @@ export async function spawnSession(
       );
     });
 
-    if (opts.hostState) {
+    if (isOwnedDarwinSessionProcess(child)) {
+      child.stderr.on("error", () => {
+        record.abortOutput?.(
+          new SupervisorError(
+            "SPAWN",
+            "The protected stderr stream was interrupted",
+            {
+              details: {
+                reason: "required_output_incomplete",
+                outputFailure: "producer_output_incomplete",
+              },
+            },
+          ),
+        );
+      });
+      child.stderr.resume();
+    }
+
+    if (opts.hostState && ordinary && !isOwnedDarwinSessionProcess(child)) {
+      const { nativeLaunch, childEnv } = ordinary;
+
       try {
         await startGatedSessionProcess({
           child,
@@ -884,7 +1074,38 @@ export async function spawnSession(
       acpStdoutTap,
     };
   } catch (error) {
-    if (nativeChild) throw error;
-    throw new UnstartedSessionProcessError(error);
+    let cause = error;
+
+    try {
+      abandonCapture?.();
+    } catch (cleanup) {
+      cause = new AggregateError(
+        [error, cleanup],
+        "Session preparation and output cleanup failed",
+      );
+    }
+    if (nativeScope && opts.hostState) {
+      const entry = opts.registry.get(opts.sessionId) ?? null;
+
+      if (entry && entry.record.createdByCommandId === opts.createdBy.commandId)
+        opts.registry.markIntentionalShutdown(opts.sessionId, "intentional");
+
+      return rejectProtectedSpawn({
+        state: opts.hostState,
+        scope: nativeScope,
+        sessionId: opts.sessionId,
+        runId: opts.workspace.runId,
+        killGraceMs: opts.killGraceMs,
+        transport: ownedTransport,
+        retainedSession:
+          entry?.record.createdByCommandId === opts.createdBy.commandId
+            ? entry
+            : null,
+        cause,
+      });
+    }
+    if (nativeChild || error instanceof UnsettledSessionCreateError)
+      throw cause;
+    throw new UnstartedSessionProcessError(cause);
   }
 }
