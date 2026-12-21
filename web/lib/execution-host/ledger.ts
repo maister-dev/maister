@@ -40,6 +40,11 @@ import { readPromptRequest, storePromptRequest } from "./command-request";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { acceptsPrivateRequest, isPrivateCommandKind } from "./private-command-request";
 import { redactPayload } from "./redact";
+import {
+  bindFollowUpPayload,
+  followUpRequestDigest,
+  isFollowUpKind,
+} from "./follow-up-isolation";
 
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 import {
@@ -138,6 +143,32 @@ export async function issueCommand<TPayload>(
 ): Promise<IssuedCommand<TPayload>> {
   const logger = input.logger ?? defaultLog;
   const commandId = input.id ?? randomUUID();
+  const issuedAt = input.now ?? new Date();
+  const targetSessionId = input.targetSessionId ?? null;
+  const payload = isFollowUpKind(input.kind)
+    ? await bindFollowUpPayload(
+        db,
+        {
+          runId: input.assignment.runId,
+          assignmentId: input.assignment.id,
+          assignmentEpoch: input.assignment.epoch,
+          hostId: input.host.id,
+          hostKey: input.host.hostKey,
+          sessionId: targetSessionId,
+        },
+        input.payload,
+      )
+    : input.payload;
+  const envelope = buildEnvelope({
+    commandId,
+    kind: input.kind,
+    hostKey: input.host.hostKey,
+    assignmentId: input.assignment.id,
+    assignmentEpoch: input.assignment.epoch,
+    runId: input.assignment.runId,
+    payload,
+    issuedAt,
+  });
   const request = {
     id: commandId,
     runId: input.assignment.runId,
@@ -145,12 +176,15 @@ export async function issueCommand<TPayload>(
     hostId: input.host.id,
     assignmentEpoch: input.assignment.epoch,
     kind: input.kind,
-    targetSessionId: input.targetSessionId ?? null,
-    payload: input.payload,
+    targetSessionId,
+    payload,
     createIntent: input.createIntent,
+    isolationRequestDigest: isFollowUpKind(input.kind)
+      ? followUpRequestDigest(envelope, targetSessionId)
+      : undefined,
     maxAttempts: input.maxAttempts,
     driverless: input.driverless ?? false,
-    now: input.now,
+    now: issuedAt,
   };
   const lease =
     input.host.kind === "outbound" && isPrivateCommandKind(input.kind)
@@ -215,7 +249,7 @@ export async function issueCommand<TPayload>(
       "command-issued-on-stale-assignment-snapshot",
     );
 
-  const admissible = await admitsCommandEffect(db, row, live, input.payload);
+  const admissible = await admitsCommandEffect(db, row, live, payload);
 
   if (!admissible) {
     const err = fencedLocallyError({
@@ -248,19 +282,7 @@ export async function issueCommand<TPayload>(
     throw err;
   }
 
-  return {
-    row,
-    envelope: buildEnvelope({
-      commandId,
-      kind: input.kind,
-      hostKey: input.host.hostKey,
-      assignmentId: input.assignment.id,
-      assignmentEpoch: input.assignment.epoch,
-      runId: input.assignment.runId,
-      payload: input.payload,
-      issuedAt: row.createdAt,
-    }),
-  };
+  return { row, envelope };
 }
 
 export type { AssignmentId };
@@ -404,6 +426,18 @@ export async function issueOwnedPrompt(
       .limit(1);
     const commandId = existing?.id ?? randomUUID();
     const issuedAt = existing?.createdAt ?? input.now ?? new Date();
+    const payload = await bindFollowUpPayload(
+      tx,
+      {
+        runId: ref.runId,
+        assignmentId: ref.assignmentId,
+        assignmentEpoch: ref.assignmentEpoch,
+        hostId: input.host.id,
+        hostKey: input.host.hostKey,
+        sessionId: input.targetSessionId,
+      },
+      input.payload,
+    );
     const envelope = buildEnvelope({
       commandId,
       kind: "session.prompt",
@@ -411,7 +445,7 @@ export async function issueOwnedPrompt(
       assignmentId: ref.assignmentId,
       assignmentEpoch: ref.assignmentEpoch,
       runId: ref.runId,
-      payload: input.payload,
+      payload,
       issuedAt,
     });
     const request = storePromptRequest({

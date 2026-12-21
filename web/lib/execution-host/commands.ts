@@ -45,6 +45,7 @@ export type InsertCommandInput = {
   targetSessionId?: string | null;
   payload: unknown;
   createIntent?: SessionCreateIntent;
+  isolationRequestDigest?: string;
   maxAttempts: number;
   driverless?: boolean;
   now?: Date;
@@ -85,7 +86,15 @@ export async function insertCommand(
   tx: Db,
   input: InsertCommandInput,
 ): Promise<ExecutionCommand> {
-  return insertCommandRow(tx, input, redactPayload(input.kind, input.payload));
+  const projection = redactPayload(input.kind, input.payload);
+
+  return insertCommandRow(
+    tx,
+    input,
+    input.isolationRequestDigest
+      ? { ...projection, isolationRequestDigest: input.isolationRequestDigest }
+      : projection,
+  );
 }
 
 async function insertCommandRow(

@@ -101,13 +101,13 @@ export function parseIsolationIntent(value: unknown): IsolationIntent {
   return intent.parse(value);
 }
 
-const binding = z.strictObject({
+export const IsolationBindingSchema = z.strictObject({
   version, createCommandId: z.uuid(), executionId: z.uuid(), policyDigest: digest,
 }).readonly();
-export type IsolationBinding = z.infer<typeof binding>;
+export type IsolationBinding = z.infer<typeof IsolationBindingSchema>;
 
 export function parseIsolationBinding(value: unknown): IsolationBinding {
-  return binding.parse(value);
+  return IsolationBindingSchema.parse(value);
 }
 
 const applied = z.strictObject({

@@ -42,6 +42,7 @@ import {
 import { reconcilePromptCommand } from "./prompt-reconciliation";
 import { commandSignals } from "./signals";
 import { staleSessionBinding } from "./session-binding";
+import { assertFollowUpIsolation } from "./follow-up-isolation";
 import { applyPromptOwner } from "./prompt-owner-application";
 import {
   depositPromptReceipt,
@@ -323,6 +324,11 @@ export async function deliverCommand<TResult>(
 
     try {
       await assertDeliveryAuthority(
+        opts.db,
+        claimed.row ?? opts.command,
+        opts.envelope,
+      );
+      await assertFollowUpIsolation(
         opts.db,
         claimed.row ?? opts.command,
         opts.envelope,
@@ -921,6 +927,7 @@ export async function startAsyncPrompt(
           });
         }
       }
+      await assertFollowUpIsolation(opts.db, claimed.row, envelope);
       const accepted = await opts.start(envelope);
 
       if (accepted.commandId !== commandId || accepted.state !== "accepted")

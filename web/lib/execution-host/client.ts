@@ -22,6 +22,11 @@ import { waitWorkspaceGeneration } from "./command-authority";
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
 import { assertUnownedCreateAllowed } from "./session-isolation";
 import {
+  assertFollowUpIsolation,
+  assertFollowUpRequestDigest,
+  bindFollowUpPayload,
+} from "./follow-up-isolation";
+import {
   ensureWorkspaceAdopted,
   isReadoptableWorkspaceError,
 } from "./adoption";
@@ -718,6 +723,8 @@ export function createExecutionHosts(
                   issued.row,
                   opts?.authorize,
                 );
+                if (issued.row.payload.isolationRequestDigest !== undefined)
+                  await assertFollowUpIsolation(db, issued.row, env);
 
                 return transport.steer(
                   sessionId,
@@ -744,6 +751,10 @@ export function createExecutionHosts(
           .from(executionCommands)
           .where(eq(executionCommands.id, commandId))
           .for("update");
+        const {
+          isolationRequestDigest: _isolationRequestDigest,
+          ...storedPayload
+        } = original?.payload ?? {};
 
         if (
           !original ||
@@ -753,7 +764,7 @@ export function createExecutionHosts(
           original.assignmentEpoch !== current.epoch ||
           original.executionHostId !== host.id ||
           original.targetSessionId !== sessionId ||
-          canonicalCommandJson(original.payload) !==
+          canonicalCommandJson(storedPayload) !==
             canonicalCommandJson(payload)
         )
           throw new MaisterError(
@@ -796,6 +807,30 @@ export function createExecutionHosts(
           );
         // A permission selection carries its complete persisted request. The
         // host deduplicates the same ID even if the lost delivery did arrive.
+        const boundPayload = await bindFollowUpPayload(
+          tx,
+          {
+            runId: current.runId,
+            assignmentId: current.id,
+            assignmentEpoch: current.epoch,
+            hostId: host.id,
+            hostKey: host.hostKey,
+            sessionId,
+          },
+          payload,
+        );
+        const envelope = buildEnvelope({
+          commandId,
+          kind: "session.input",
+          hostKey: host.hostKey,
+          assignmentId: current.id,
+          assignmentEpoch: current.epoch,
+          runId: current.runId,
+          payload: boundPayload,
+          issuedAt: original.createdAt,
+        });
+
+        assertFollowUpRequestDigest(original, envelope);
         const row =
           original.state === "delivering"
             ? (await requeueDelivering(tx, commandId, { logger })).row
@@ -808,16 +843,7 @@ export function createExecutionHosts(
           );
         const issued: IssuedCommand<InputPayload> = {
           row,
-          envelope: buildEnvelope({
-            commandId,
-            kind: "session.input",
-            hostKey: host.hostKey,
-            assignmentId: current.id,
-            assignmentEpoch: current.epoch,
-            runId: current.runId,
-            payload,
-            issuedAt: original.createdAt,
-          }),
+          envelope,
         };
 
         return {

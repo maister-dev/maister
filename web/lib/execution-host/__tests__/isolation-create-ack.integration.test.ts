@@ -35,6 +35,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { mintAssignment } from "@/lib/execution-host/assignments";
+import { seedNodePromptOwner } from "@/test-support/prompt-owner-fixture";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { applyCreateAck } from "@/lib/execution-host/create-ack";
 import {
@@ -134,7 +135,7 @@ it("IT-EDGE-ISO-15 refuses an unexpected native proof before binding a legacy cr
   expect(await incarnation(sessionId)).toBeUndefined();
 });
 
-it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late receipt", "new boot"])(
+it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late receipt", "new boot", "follow-up delivery"])(
   "IT-EDGE-ISO-15 only grants a current protected incarnation through %s",
   async (first) => {
     const runId = randomUUID();
@@ -615,7 +616,7 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
       expect(await incarnation(sessionId)).toBeUndefined();
       await expect(recover(result, evidenceV2)).resolves.toMatchObject({ folded: 1 });
     }
-    if (first === "retained receipt")
+    if (first === "retained receipt" || first === "follow-up delivery")
       await expect(recover(result)).resolves.toMatchObject({ folded: 1 });
     if (first === "direct ACK")
       await expect(
@@ -797,6 +798,156 @@ it.each(["event", "direct ACK", "retained receipt", "retirement replay", "late r
         await projectCanonicalSessionLifecycle({ db, runId });
         expect(await incarnation(sessionId)).toEqual(active);
         expect(await readBinding()).toEqual(compacted);
+      } finally {
+        resetResolverForTests();
+      }
+    }
+    if (first === "follow-up delivery") {
+      const [observedHost] = await db
+        .select()
+        .from(executionHosts)
+        .where(eq(executionHosts.id, host.id));
+      primeResolverForTests(observedHost);
+      const startPrompt = vi.fn<typeof fake.transport.startPrompt>(
+        async (_sessionId, request) => ({
+          commandId: request.command.id,
+          state: "accepted",
+        }),
+      );
+      const deliverInput = vi.fn<typeof fake.transport.deliverInput>(
+        async () => ({ ok: true, replayed: false }),
+      );
+      const steer = vi.fn<typeof fake.transport.steer>(
+        async (_sessionId, request) => ({
+          outcome: "injected",
+          parentCommandId: request.payload.parentCommandId,
+          latencyMs: 0,
+          replayed: false,
+        }),
+      );
+      const hosts = createExecutionHosts({
+        db,
+        transport: { ...fake.transport, startPrompt, deliverInput, steer },
+      });
+      const expectedBinding = {
+        version: 1,
+        createCommandId: commandId,
+        executionId: proof.executionId,
+        policyDigest,
+      };
+
+      try {
+        const client = await hosts.forAssignment(assignment);
+        const admitOwner = await seedNodePromptOwner(db, client, sessionId);
+        const prompt = { stepId: "s1", prompt: "protected follow-up" };
+        const promptHandle = await client.prompt(sessionId, prompt, { admitOwner });
+        const promptSent = startPrompt.mock.calls[0][1];
+
+        expect(promptSent.payload).toMatchObject({ isolationBinding: expectedBinding });
+        const readEffect = async (id: string) =>
+          (
+            await db.select().from(executionCommands)
+              .where(eq(executionCommands.id, id))
+          )[0];
+        const promptRow = await readEffect(promptHandle.commandId);
+
+        expect(promptRow.requestSha256).toBe(commandRequestDigest(promptSent, sessionId));
+        expect(promptRow.payload).not.toHaveProperty("isolationBinding");
+        await expect(client.prompt(sessionId, prompt, { admitOwner })).resolves.toEqual(promptHandle);
+        expect(startPrompt).toHaveBeenCalledTimes(1);
+
+        const preparedSteer = await db.transaction((tx) =>
+          client.prepareSteer(tx as unknown as Db, sessionId, {
+            parentCommandId: promptHandle.commandId,
+            contentBlocks: [{ type: "text", text: "steer the fixture" }],
+          }),
+        );
+
+        await preparedSteer.deliver();
+        expect(steer.mock.calls[0][1].payload).toMatchObject({
+          isolationBinding: expectedBinding,
+        });
+        expect((await readEffect(preparedSteer.commandId)).payload)
+          .not.toHaveProperty("isolationBinding");
+
+        const permission = {
+          kind: "permission", action: "select", requestId: "request", optionId: "option",
+        } as const;
+        const prepared = await db.transaction((tx) =>
+          client.prepareInput(tx as unknown as Db, sessionId, permission),
+        );
+        const reopened = await hosts.forAssignment(assignment);
+        const replay = await db.transaction((tx) =>
+          reopened.reattachPermissionInput(tx as unknown as Db, prepared.commandId, sessionId, permission),
+        );
+
+        await replay.deliver();
+        expect(deliverInput.mock.calls[0][1].payload).toMatchObject({
+          isolationBinding: expectedBinding,
+        });
+        const inputRow = await readEffect(prepared.commandId);
+
+        expect(inputRow.payload).not.toHaveProperty("isolationBinding");
+        expect(inputRow.payload.isolationRequestDigest).toBe(
+          commandRequestDigest(deliverInput.mock.calls[0][1], sessionId),
+        );
+
+        await expect(
+          reopened.deliverInput(randomUUID(), permission),
+        ).rejects.toMatchObject({
+          details: { reason: "isolation_unavailable", transport: "not_sent" },
+        });
+        const changed = await db.transaction((tx) =>
+          reopened.prepareInput(tx as unknown as Db, sessionId, permission),
+        );
+        const changedRow = await readEffect(changed.commandId);
+
+        await db.update(executionCommands).set({
+          payload: { ...changedRow.payload, isolationRequestDigest: "e".repeat(64) },
+        }).where(eq(executionCommands.id, changed.commandId));
+        await expect(
+          db.transaction((tx) =>
+            reopened.reattachPermissionInput(
+              tx as unknown as Db, changed.commandId, sessionId, permission,
+            ),
+          ),
+        ).rejects.toMatchObject({
+          details: { reason: "isolation_unavailable", transport: "not_sent" },
+        });
+        expect(await readEffect(changed.commandId)).toMatchObject({
+          state: "queued", attempts: 0,
+        });
+
+        const otherWorkspace = asExecutionWorkspaceId(
+          `ws_${randomUUID().replaceAll("-", "")}`,
+        );
+
+        await db.update(executionAssignments).set({ executionWorkspaceId: otherWorkspace })
+          .where(eq(executionAssignments.id, assignmentId));
+        try {
+          await expect(reopened.deliverInput(sessionId, permission)).rejects.toMatchObject({
+            details: { reason: "isolation_unavailable", transport: "not_sent" },
+          });
+        } finally {
+          await db.update(executionAssignments).set({ executionWorkspaceId: handle })
+            .where(eq(executionAssignments.id, assignmentId));
+        }
+
+        const waiting = await db.transaction((tx) =>
+          reopened.prepareInput(tx as unknown as Db, sessionId, permission),
+        );
+
+        await db.update(executionHosts).set({ lastBootId: randomUUID() })
+          .where(eq(executionHosts.id, host.id));
+        try {
+          await expect(waiting.deliver()).rejects.toMatchObject({
+            details: { reason: "isolation_unavailable", transport: "not_sent" },
+          });
+          expect(deliverInput).toHaveBeenCalledTimes(1);
+        } finally {
+          await db.update(executionHosts).set({ lastBootId: bootId })
+            .where(eq(executionHosts.id, host.id));
+        }
       } finally {
         resetResolverForTests();
       }
