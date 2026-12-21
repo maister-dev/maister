@@ -1,0 +1,165 @@
+import type { IsolationIntent } from "../../../runtime/execution-isolation";
+import type { DarwinOwnedScopeOwner } from "../../src/darwin-owned-scope";
+import type { DarwinOwnedSessionTransport } from "../../src/session-process-transport";
+import type { ProtectedCodexSessionLaunch } from "../../src/spawn";
+
+import { execFile } from "node:child_process";
+import { chmod, lstat, mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import {
+  captureDarwinExecutableIdentity,
+  startOwnedDarwinSessionProbe,
+  type DarwinExecutableIdentity,
+} from "../../scripts/isolation/darwin-launch";
+import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+
+const execute = promisify(execFile);
+
+export const offlineEdit = "Darwin offline ACP edit\n";
+export const offlineEditPath = "offline-edit.txt";
+
+export async function createDarwinOfflineWorktree(root: string): Promise<
+  Readonly<{
+    repo: string;
+    checkout: string;
+    diff: () => Promise<string>;
+  }>
+> {
+  const repo = join(root, "repo");
+  const checkout = join(root, "checkout");
+
+  async function git(...args: string[]): Promise<string> {
+    return (
+      await execute("/usr/bin/git", args, {
+        cwd: repo,
+        env: {
+          HOME: root,
+          PATH: "/usr/bin:/bin",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+        },
+      })
+    ).stdout;
+  }
+
+  await mkdir(repo, { mode: 0o700 });
+  await git("init", "-q");
+  await writeFile(join(repo, offlineEditPath), "original\n");
+  await git("add", offlineEditPath);
+  await git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-qm",
+    "fixture",
+  );
+  await git("worktree", "add", "--detach", checkout);
+  await chmod(checkout, 0o700);
+
+  return {
+    repo,
+    checkout,
+    diff: () => git("-C", checkout, "diff", "--", offlineEditPath),
+  };
+}
+
+type OfflineFixtureLaunch = Readonly<{
+  owner: DarwinOwnedScopeOwner;
+  intent: IsolationIntent;
+  launch: ProtectedCodexSessionLaunch;
+  signal: AbortSignal;
+  loopbackPort?: number;
+}>;
+
+type DarwinOfflineAcpFixture = Readonly<{
+  gatePath: string;
+  gateIdentity: DarwinExecutableIdentity;
+  executable: string;
+  executableIdentity: DarwinExecutableIdentity;
+  outsideFile: string;
+  start: (input: OfflineFixtureLaunch) => Promise<DarwinOwnedSessionTransport>;
+}>;
+
+/** Compile, identify and start the exact native offline ACP fixture under Seatbelt. */
+export async function createDarwinOfflineAcpFixture(
+  root: string,
+): Promise<DarwinOfflineAcpFixture> {
+  const gatePath = join(root, "gate");
+  const executable = join(root, "offline-acp");
+  const outsideFile = join(root, "neighbor");
+
+  async function compile(source: string, destination: string): Promise<void> {
+    await execute("/usr/bin/clang", [
+      "-std=c11",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-O2",
+      fileURLToPath(new URL(source, import.meta.url)),
+      "-o",
+      destination,
+    ]);
+  }
+
+  await Promise.all([
+    compile("../../native/maister-seatbelt-exec.c", gatePath),
+    compile("./darwin-offline-acp.c", executable),
+    writeFile(outsideFile, "parent only\n", { flag: "wx", mode: 0o600 }),
+  ]);
+  const [gateIdentity, executableIdentity] = await Promise.all([
+    captureDarwinExecutableIdentity(gatePath),
+    captureDarwinExecutableIdentity(executable),
+  ]);
+
+  return {
+    gatePath,
+    gateIdentity,
+    executable,
+    executableIdentity,
+    outsideFile,
+    async start({ owner, intent, launch, signal, loopbackPort }) {
+      const workingDirectory = owner.workspace.realPath;
+      const git = join(workingDirectory, ".git");
+      const metadata = await lstat(git).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return undefined;
+          throw error;
+        },
+      );
+      const { HOME, TMPDIR } = launch.childEnv;
+      const profile = await prepareSeatbeltProfile({
+        executables: [executable],
+        readFiles: [],
+        readOnlyRoots: [],
+        writableRoots: [workingDirectory, HOME, dirname(TMPDIR)],
+        protectedFiles: metadata?.isFile() ? [git] : [],
+        protectedRoots: metadata?.isDirectory() ? [git] : [],
+      });
+      const profilePath = join(root, `${owner.reservation.executionId}.sb`);
+
+      await writeFile(profilePath, profile.source, { flag: "wx", mode: 0o600 });
+
+      return startOwnedDarwinSessionProbe({
+        gatePath,
+        gateIdentity,
+        executable,
+        executableIdentity,
+        fixtureRoot: root,
+        workingDirectory,
+        profilePath,
+        profileSha256: profile.sha256,
+        args: [outsideFile, String(loopbackPort ?? 1)],
+        mode: { kind: "developer" },
+        timeoutMs: 15_000,
+        owner,
+        signal,
+        protectedEnvironment: { intent, launch },
+      });
+    },
+  };
+}

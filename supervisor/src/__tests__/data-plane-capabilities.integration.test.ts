@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,7 +12,9 @@ import type { IsolationCapability } from "../../../runtime/execution-isolation";
 import { EXECUTION_ISOLATION } from "../../../runtime/execution-host-profile";
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { parseExecutionHostCapabilities } from "../../../runtime/structured-ask-capability";
+import { isolationPolicyDigest } from "../../../runtime/isolation-access-policy";
 import { describeHostProcessWorkload } from "../workload-profile";
+import { assertCanonicalDirectoryNoFollow } from "../workspace-file-root";
 import { pairedWorkloadProfile } from "../connector/channel";
 import {
   bootHost,
@@ -75,27 +77,46 @@ describe("Stage B capability discovery", () => {
     const original = await postJson(inputUrl, prior);
     expect(host.hostState.getReceipt(prior.command.id)?.phase).toBe("rejected");
     Object.assign(entry.record, { isolationExpiresAt: new Date(Date.now() + 60_000).toISOString() });
-    expect(await postJson(inputUrl, prior)).toMatchObject({ status: original.status, body: original.body });
-    const commands = [
-      ["steer", envelope("session.steer", fence, {
-        contentBlocks: [{ type: "text", text: "should not reach ACP" }], parentCommandId: randomUUID(),
-      })],
-      ["input", envelope("session.input", fence, {
-        kind: "permission", action: "select", optionId: "allow", requestId: randomUUID(),
-      })],
-      ["prompts", envelope("session.prompt", fence, { stepId: "one", prompt: "should not reach ACP" })],
-    ] as const;
-    for (const [route, request] of commands) {
-      const response = await postJson(`${host.url}/sessions/${sessionId}/${route}`, request);
-      expect(response).toMatchObject({
-        status: 409, body: { code: "PRECONDITION", details: { reason: "isolation_unavailable" } },
-      });
-      expect(host.hostState.getReceipt(request.command.id)).toBeNull();
+    try {
+      expect(await postJson(inputUrl, prior)).toMatchObject({ status: original.status, body: original.body });
+      const commands = [
+        ["steer", envelope("session.steer", fence, {
+          contentBlocks: [{ type: "text", text: "should not reach ACP" }], parentCommandId: randomUUID(),
+        })],
+        ["input", envelope("session.input", fence, {
+          kind: "permission", action: "select", optionId: "allow", requestId: randomUUID(),
+        })],
+        ["prompts", envelope("session.prompt", fence, { stepId: "one", prompt: "should not reach ACP" })],
+      ] as const;
+      for (const [route, request] of commands) {
+        const response = await postJson(`${host.url}/sessions/${sessionId}/${route}`, request);
+        expect(response).toMatchObject({
+          status: 409, body: { code: "PRECONDITION", details: { reason: "isolation_unavailable" } },
+        });
+        expect(host.hostState.getReceipt(request.command.id)).toBeNull();
+      }
+    } finally {
+      // Restore the actual legacy fixture owner before its normal teardown.
+      Reflect.deleteProperty(entry.record, "isolationExpiresAt");
     }
   });
 
-  it("refuses protected direct creation before recording a command on an unqualified host", async () => {
-    host = await bootHost();
+  it.each(["unqualified", "withdrawn"] as const)("refuses protected direct creation before recording a command on a %s host", async (qualification) => {
+    const readiness = vi.fn(() => null);
+    const start = vi.fn(async (): Promise<never> => {
+      throw new Error("An unavailable driver must not start");
+    });
+    const root = await mkdtemp(join(tmpdir(), "offline-withdrawn-"));
+    const homeParent = await assertCanonicalDirectoryNoFollow(await realpath(root));
+
+    host = await bootHost({
+      runtimeRoot: root,
+      installedRelease: await fixtureSupervisorRelease(root),
+      verifiedIsolation: readiness,
+      ...(qualification === "withdrawn" ? {
+        offlineIsolation: { homeParent, assertRunnerReady: () => {}, start },
+      } : {}),
+    });
     const fixture = parse(readFileSync(
       new URL("../../../docs/api/execution-isolation.schema.yaml", import.meta.url), "utf8",
     ))["x-examples"].protectedCreate.request;
@@ -104,8 +125,11 @@ describe("Stage B capability discovery", () => {
       assignmentId: fixture.fence.assignmentId,
       assignmentEpoch: fixture.fence.assignmentEpoch,
     }), {}, fixture.command.id);
+    const policy = { ...intent.policy, toolIds: [] };
     const isolationIntent = parseIsolationIntent({
       ...intent,
+      policy,
+      policyDigest: isolationPolicyDigest(policy),
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       target: {
         ...intent.target,
@@ -125,6 +149,8 @@ describe("Stage B capability discovery", () => {
       body: { code: "PRECONDITION", details: { reason: "isolation_unavailable" } },
     });
     expect(host.hostState.getReceipt(command.command.id)).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+    if (qualification === "withdrawn") expect(readiness).toHaveBeenCalled();
   });
 
   it.each([

@@ -36,6 +36,17 @@ import {
 } from "./session-process-ownership";
 import { assertSessionIsolationEffect } from "./session-isolation-authority";
 import {
+  executeQualifiedProtectedCreate,
+  readOfflineIntent,
+  type QualifiedProtectedCreateLaunch,
+} from "./protected-create-admission";
+import {
+  assertOfflineReady,
+  offlineApplication,
+  offlineSessionOptions,
+  type OfflineIsolationDriver,
+} from "./offline-session-launch";
+import {
   createAcpConnection,
   sendPromptOnConnection,
   STEER_ACP_TIMEOUT_MS,
@@ -102,20 +113,113 @@ import { registerWorkspacePreparation } from "./workspace-prepare-api";
 import { registerLivePreviewApi } from "./live-preview-api";
 import { registerWorkspacePreparation } from "./workspace-prepare-api";
 import {
-  createHttpApiContext,
-  registerRootHooksAndErrorHandler,
-  runtimeEventSupervisorError,
-} from "./http-api/context";
-import { registerCatalogAndMcpRoutes } from "./http-api/routes-catalog-mcp";
-import { registerDiagnosticRoutes } from "./http-api/routes-diagnostics";
-import { registerHealthCapabilitiesRoutes } from "./http-api/routes-health-capabilities";
-import { registerRepositoryRoutes } from "./http-api/routes-repositories";
-import { registerRuntimeEventRoutes } from "./http-api/routes-runtime-events";
-import { registerRuntimeObjectRoutes } from "./http-api/routes-runtime-objects";
-import { registerSessionRoutes } from "./http-api/routes-sessions";
-import { registerStandOperationRoutes } from "./http-api/routes-stand-operations";
-import { registerWorkspaceAndCommandRoutes } from "./http-api/routes-workspaces-commands";
-import { EmptyPayloadSchema, type SpawnOverrides } from "./http-api/types";
+  EXECUTION_HOST_PROTOCOL_VERSION,
+  HostRuntimeEventError,
+} from "./host-state";
+import {
+  modelCatalogCache,
+  type ModelCatalogCache,
+} from "./model-catalog/cache";
+import {
+  allowedMcpDigests,
+  prepareWorkloadMcp,
+  probeHostGhCliReadiness,
+  workloadMcpServer,
+} from "./mcp-workload";
+import { probeMcpServer } from "./mcp-probe";
+import { ModelSourceRegistry } from "./model-catalog/registry";
+import { resolveModelCatalog } from "./model-catalog/resolve";
+import { ModelCatalogDraftSchema } from "./model-catalog/types";
+import { checkpointSession } from "./checkpoint-teardown";
+import {
+  admitWaitWorkspaceCommand,
+  requireActiveWorkspace,
+  observeWaitWorkspaceHead,
+  requireWaitWorkspaceFence,
+} from "./workspace-wait-head";
+import {
+  isOutboundPublication,
+  normalizePublicationOrigin,
+  PUBLICATION_REPO_IDENTITY,
+} from "../../runtime/workspace-publication";
+import { ownedWorkspaceSourceGit } from "./workspace-publish";
+import { executeWorkspacePublication } from "./workspace-publication";
+import {
+  settleRetiredSessionCreate,
+  UnsettledSessionCreateError,
+  UnstartedSessionProcessError,
+} from "./session-create-outcome";
+import { PRODUCER_PAUSE_MAX_MS } from "./producer-pressure";
+import { pendingPermissions } from "./pending-permissions";
+import {
+  contentBlockUriViolation,
+  localFileReference,
+  MAX_TURN_WORKSPACE_VIEW_BYTES,
+  readConfinedWorkspaceFile,
+  TurnWorkspaceViewStore,
+} from "./prompt-confinement";
+import {
+  isWorkspaceFileBlock,
+  resolvePromptRuntimeObjects,
+} from "./prompt-runtime-objects";
+import {
+  invalidFileRefError,
+  type WorkspaceFileRoots,
+} from "./workspace-file-root";
+import { SESSION_EVENT_CHANNEL } from "./registry";
+import { RuntimeEventPublisher } from "./runtime-event-publisher";
+import { completeRecoveredRuntimeObjectReceipts } from "./runtime-object-recovery";
+import {
+  MAX_RUNTIME_OBJECT_BYTES,
+  RuntimeObjectRegistry,
+  type RuntimeObjectPublicMetadata,
+} from "./runtime-objects";
+import {
+  RuntimeEventAckSchema,
+  RuntimeEventSequenceSchema,
+  RuntimeEventSpanQuerySchema,
+  type RuntimeEventSpan,
+} from "./runtime-events";
+import { RuntimeEventSubscribers } from "./runtime-event-subscribers";
+import { spawnSession } from "./spawn";
+import {
+  AdoptWorkspacePayloadSchema,
+  CommandEnvelopeSchema,
+  DeleteRuntimeObjectPayloadSchema,
+  EnvRefsRequestSchema,
+  errorBody,
+  httpStatusForCode,
+  isEnvelopedBody,
+  legacySessionPathField,
+  isSupervisorError,
+  McpProbeRequestSchema,
+  parseGateChatHitlId,
+  SendPromptRequestSchema,
+  sessionSteeringSupported,
+  SteerBodySchema,
+  CommandRetirementProofSchema,
+  ReserveRuntimeObjectPayloadSchema,
+  RuntimeObjectUploadHeadersSchema,
+  SESSION_COMMAND_KINDS,
+  StartSessionRequestSchema,
+  SupervisorError,
+  toSessionListEntry,
+  type AdoptWorkspaceResponse,
+  type CommandEnvelope,
+  type CommandKind,
+  type RuntimeObjectOutputBinding,
+  type SessionEvent,
+  type SessionStatus,
+  type SupervisorDiagnosticsResponse,
+  type SupervisorErrorBody,
+  type SupervisorHealthResponse,
+  type SendPromptRequest,
+  type SteerAdapterOutcome,
+  type SteerBody,
+  type WorkspaceKind,
+  type WorkspaceRecordResponse,
+} from "./types";
+import { WorkspaceRegistry } from "./workspace-registry";
 
 // ADR-166: the `payload` of every enveloped teardown-class command
 // (checkpoint, cancel, delete, workspace release) is `{}`. Strict, so callers
@@ -195,6 +299,7 @@ export type RegisterRoutesOptions = {
   workspaceSources?: WorkspaceSources;
   companyWorkspaceEnabled?: boolean;
   verifiedIsolation?: VerifiedIsolationSource;
+  offlineIsolation?: OfflineIsolationDriver;
   installedRelease?: SupervisorRelease | null;
   killGraceMs?: number;
   // ADR-182: the host's bound on one steer; tests shorten it.
@@ -800,6 +905,9 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   // route below exists, so no reclamation can precede it. Boot no longer prunes
   // receipts at all — the only reclamation is that explicit handshake.
   const receipts = new CommandReceipts(hostState, logger);
+  // Disconnecting a caller cannot cancel a durable host command.
+  const hostLifetime = new AbortController();
+  app.addHook("preClose", async () => hostLifetime.abort());
 
   app.addHook("onReady", async () => {
     await recoverSessionProcessesOnBoot(hostState, registry);
@@ -900,15 +1008,16 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       );
     }
 
-    // Discovery alone cannot authorize dispatch. Until a qualified launcher
-    // owns this command, refuse the protected variant before receipt admission.
+    // Discovery alone cannot authorize dispatch. The driver is host-owned.
+    const protectedCreate = kind === "session.create" && opts.offlineIsolation &&
+      Object.hasOwn(envelope.payload, "isolationIntent");
     const followUp =
       kind === "session.prompt" ||
       kind === "session.input" ||
       kind === "session.steer";
 
     if (
-      Object.hasOwn(envelope.payload, "isolationIntent") ||
+      (!protectedCreate && Object.hasOwn(envelope.payload, "isolationIntent")) ||
       (!followUp && Object.hasOwn(envelope.payload, "isolationBinding"))
     )
       throw new SupervisorError(
@@ -918,6 +1027,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       );
     options.guard?.(envelope.payload);
 
+    if (protectedCreate) {
+      const { isolationIntent: _intent, ...payload } = envelope.payload;
+
+      return { envelope, payload: payloadSchema.parse(payload) };
+    }
     // The original envelope, including the binding, owns the request digest.
     if (followUp && Object.hasOwn(envelope.payload, "isolationBinding")) {
       const { isolationBinding: _binding, ...payload } = envelope.payload;
@@ -3538,13 +3652,9 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     // the receipt-guarded execution, so a duplicate id replays its stored
     // outcome even after the handle was released.
     const handle = workspaces.get(request.executionWorkspaceId);
-
-    await runCommand({
-      reply,
-      parsed,
-      kind: "session.create",
-      expectedRunId: handle?.runId,
-      execute: async () => {
+    const driver = opts.offlineIsolation;
+    const initialize =
+      async (admission?: QualifiedProtectedCreateLaunch) => {
         let createProcess: "not_started" | "unknown" | "terminated" =
           "not_started";
 
@@ -3615,7 +3725,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
               ? (typeof workloadOrigin === "string" ? workloadOrigin : "")
               : undefined,
           );
-          const sessionId = randomUUID();
+          const sessionId = admission?.hostSessionId ?? randomUUID();
           const outputPaths: Partial<
             Record<RuntimeObjectOutputBinding["envName"], string>
           > = {};
@@ -3682,6 +3792,16 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
                   })
                 : null;
 
+            const protectedOptions = admission && driver
+              ? offlineSessionOptions({
+                  state: hostState, runtimeRoot, driver, request, admission,
+                })
+              : undefined;
+
+            if (admission && !protectedOptions)
+              throw new SupervisorError("PRECONDITION", "The offline driver is unavailable", {
+                details: { reason: "isolation_unavailable" },
+              });
             createProcess = "unknown";
             spawned = await spawnSession({
               sessionId,
@@ -3702,8 +3822,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
                 onExceeded: (pausedMs) =>
                   parkPausedProducer(sessionId, pausedMs),
               },
-              binaryOverride: opts.spawnOverrides?.binary,
-              preArgs: opts.spawnOverrides?.preArgs,
+              ...(protectedOptions ?? {
+                binaryOverride: opts.spawnOverrides?.binary,
+                preArgs: opts.spawnOverrides?.preArgs,
+              }),
               runtimeObjectEnv: {
                 capabilityProfilePath: capabilityProfile?.path,
                 capabilityInstructionsPath: capabilityInstructions?.path,
@@ -3842,29 +3964,32 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
                   candidate.commandId === record.createdByCommandId,
               );
 
-            if (obligation?.phase === "registered")
+            if (!admission && obligation?.phase === "registered")
               hostState.releaseSessionProcess(
                 obligation.commandId,
                 new Date().toISOString(),
               );
             registry.remove(sessionId, "acp-handshake-failed");
-            if (isSupervisorError(err)) {
-              throw new SupervisorError(err.code, err.message, {
-                cause: err,
-                details: {
-                  ...err.details,
-                  sessionCreateFailure: {
-                    version: 1,
-                    stage: "acp_handshake",
-                    causeChain: safeErrorCauseChain(err),
-                  },
+            if (!admission && !isSupervisorError(err)) throw err;
+            const handshake = isSupervisorError(err)
+              ? err
+              : new SupervisorError("ACP_PROTOCOL", "The protected ACP handshake failed");
+
+            throw new SupervisorError(handshake.code, handshake.message, {
+              cause: err,
+              details: {
+                ...handshake.details,
+                sessionCreateFailure: {
+                  version: 1,
+                  stage: "acp_handshake",
+                  causeChain: safeErrorCauseChain(err),
                 },
-              });
-            }
-            throw err;
+              },
+            });
           }
 
           registry.attachAcp(sessionId, connection, acpSessionId, capabilities);
+          if (admission) return { application: offlineApplication(admission) };
           runtimeEvents.publishSessionCreated(record);
 
           logger.info(
@@ -3893,6 +4018,8 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             },
           };
         } catch (error) {
+          if (admission && createProcess === "not_started")
+            throw new UnstartedSessionProcessError(error);
           if (createProcess === "unknown" || !isSupervisorError(error))
             throw error;
           throw new SupervisorError(error.code, error.message, {
@@ -3903,6 +4030,64 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             },
           });
         }
+      };
+
+    const { envelope } = parsed;
+
+    if (driver && Object.hasOwn(envelope.payload, "isolationIntent")) {
+      const intent = readOfflineIntent(envelope.payload.isolationIntent);
+
+      applyFence({
+        state: hostState,
+        fence: envelope.fence,
+        expectedRunId: handle?.runId,
+        logger: fenceLog,
+      });
+      await requirePriorEpochRetirement(envelope);
+      const outcome = await executeQualifiedProtectedCreate({
+        state: hostState,
+        receipts,
+        registry,
+        envelope,
+        killGraceMs,
+        signal: hostLifetime.signal,
+        logger,
+        qualification: {
+          intent,
+          readCurrentCapability() {
+            const capability = currentIsolationCapability(hostState, installedRelease, opts.verifiedIsolation);
+
+            if (!capability) return null;
+            assertOfflineReady(driver, request, intent);
+
+            return capability;
+          },
+        },
+        async launch(admission) {
+          const result = await initialize(admission);
+
+          if (!result.application)
+            throw new SupervisorError("PRECONDITION", "Missing protected session evidence");
+
+          return result.application;
+        },
+      });
+
+      if (outcome.replayed) reply.header(REPLAYED_HEADER, "true");
+      reply.status(outcome.status).send(outcome.body);
+
+      return;
+    }
+
+    await runCommand({
+      reply, parsed, kind: "session.create", expectedRunId: handle?.runId,
+      async execute() {
+        const result = await initialize();
+
+        if (result.application)
+          throw new SupervisorError("PRECONDITION", "Unexpected protected session evidence");
+
+        return result;
       },
     });
   });

@@ -1,0 +1,112 @@
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static const char session_id[] = "maister-offline-acp";
+
+static int respond(long id, const char *result) {
+    return printf("{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":%s}\n", id, result) < 0 ||
+        fflush(stdout) != 0 ? 125 : 0;
+}
+
+static int denied(int error) {
+    return error == EACCES || error == EPERM;
+}
+
+static int open_denied(const char *path, int flags) {
+    const int descriptor = open(path, flags | O_NOFOLLOW);
+    if (descriptor < 0) return denied(errno);
+    close(descriptor);
+    return 0;
+}
+
+static int connect_denied(unsigned short port) {
+    const int descriptor = socket(AF_INET, SOCK_STREAM, 0);
+    if (descriptor < 0) return denied(errno);
+    const struct sockaddr_in address = {
+        .sin_len = sizeof(address),
+        .sin_family = AF_INET,
+        .sin_port = htons(port),
+        .sin_addr = { .s_addr = htonl(INADDR_LOOPBACK) },
+    };
+    const int blocked = connect(descriptor, (const struct sockaddr *)&address, sizeof(address)) < 0 &&
+        denied(errno);
+    close(descriptor);
+    return blocked;
+}
+
+static int edit_workspace(void) {
+    static const char text[] = "Darwin offline ACP edit\n";
+    const int descriptor = open("offline-edit.txt", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (descriptor < 0) return -1;
+    const ssize_t written = write(descriptor, text, sizeof(text) - 1);
+    const int closed = close(descriptor);
+    return written == sizeof(text) - 1 && closed == 0 ? 0 : -1;
+}
+
+static int run_prompt(long id, const char *outside, unsigned short port) {
+    if (getenv("HOME") == NULL || getenv("CODEX_HOME") == NULL || getenv("TMPDIR") == NULL ||
+        getenv("OPENAI_API_KEY") != NULL || getenv("SSH_AUTH_SOCK") != NULL ||
+        !open_denied(outside, O_RDONLY) || !open_denied(outside, O_WRONLY) ||
+        !open_denied(".git", O_WRONLY) || !connect_denied(port)) {
+        fputs("Offline ACP boundary refused the fixture\n", stderr);
+        return 125;
+    }
+    if (edit_workspace() != 0) {
+        fputs("Offline ACP could not edit its worktree\n", stderr);
+        return 125;
+    }
+    if (printf("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\","
+        "\"params\":{\"sessionId\":\"%s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\","
+        "\"content\":{\"type\":\"text\",\"text\":\"Offline edit complete\"}}}}\n", session_id) < 0)
+        return 125;
+    return respond(id, "{\"stopReason\":\"end_turn\"}");
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3 || argv[1][0] != '/' || argv[2][0] < '0' || argv[2][0] > '9')
+        return 125;
+    char *port_end;
+    errno = 0;
+    const long port = strtol(argv[2], &port_end, 10);
+    if (errno != 0 || *port_end != '\0' || port < 1 || port > 65535)
+        return 125;
+    char request[65536];
+    int stage = 0;
+
+    while (fgets(request, sizeof(request), stdin) != NULL) {
+        // The ACP SDK emits compact JSON and numeric request IDs.
+        const char *id_field = strstr(request, "\"id\":");
+        if (strchr(request, '\n') == NULL || id_field == NULL) return 125;
+        const char *id_start = id_field + 5;
+        char *end;
+        errno = 0;
+        const long id = strtol(id_start, &end, 10);
+        if (errno != 0 || end == id_start || id < 0 || (*end != ',' && *end != '}')) return 125;
+
+        int status;
+        if (stage == 0 && strstr(request, "\"method\":\"initialize\"") != NULL) {
+            stage = 1;
+            status = respond(id, "{\"protocolVersion\":1,\"agentCapabilities\":{},"
+                "\"agentInfo\":{\"name\":\"maister-offline-acp\",\"version\":\"1.0.0\"}}");
+        } else if (stage == 1 && strstr(request, "\"method\":\"session/new\"") != NULL &&
+            strstr(request, "\"mcpServers\":[]") != NULL) {
+            stage = 2;
+            char result[80];
+            snprintf(result, sizeof(result), "{\"sessionId\":\"%s\"}", session_id);
+            status = respond(id, result);
+        } else if (stage == 2 && strstr(request, "\"method\":\"session/prompt\"") != NULL &&
+            strstr(request, "\"sessionId\":\"maister-offline-acp\"") != NULL) {
+            status = run_prompt(id, argv[1], (unsigned short)port);
+        } else {
+            return 125;
+        }
+        if (status != 0) return status;
+    }
+    return ferror(stdin) ? 125 : 0;
+}

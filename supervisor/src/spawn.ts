@@ -111,6 +111,7 @@ export type SpawnSessionOptions = (
   binaryOverride?: string;
   preArgs?: string[];
   protectedLaunch?: ProtectedCodexLaunchContext;
+  verifyProtectedLaunch?: (launch: ProtectedCodexSessionLaunch) => void;
   startProtected?: (
     launch: ProtectedCodexSessionLaunch,
   ) => Promise<DarwinOwnedSessionTransport>;
@@ -707,6 +708,9 @@ export async function spawnSession(
         expiresAt: intent.expiresAt,
       };
 
+      // Until the native owner is handed to the driver, a refusal is a proven
+      // no-start. Once the driver is entered, an uncertain outcome must hold.
+      opts.verifyProtectedLaunch?.(protectedPreparation);
       nativeScope = assertProtectedSpawnOwner(address, "pending");
       let logFailure: Error | undefined;
       const rememberLogFailure = (error: Error) => {

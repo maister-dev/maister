@@ -82,7 +82,7 @@ function unavailable(message: string, cause?: unknown): never {
   });
 }
 
-function readIntent(value: unknown): IsolationIntent {
+export function readOfflineIntent(value: unknown): IsolationIntent {
   try {
     return parseIsolationIntent(value);
   } catch (error) {
@@ -185,7 +185,7 @@ export async function executeQualifiedProtectedCreate(
 
   function beforeAdmission(): void {
     const { isolationIntent, ...createPayload } = envelope.payload;
-    const intent = readIntent(isolationIntent);
+    const intent = readOfflineIntent(isolationIntent);
     const request = StartSessionRequestSchema.safeParse(createPayload);
     const { owner, target, policy } = intent;
 

@@ -4,6 +4,7 @@ import type { RuntimeLimits } from "../../runtime-limits";
 import type { FastifyInstance } from "fastify";
 import type { HostState } from "../../host-state";
 import type { VerifiedIsolationSource } from "../../workload-profile";
+import type { OfflineIsolationDriver } from "../../offline-session-launch";
 import type { IsolationCapability } from "../../../../runtime/execution-isolation";
 import { registerProjectRunnerCheck } from "../../runner-smoke-engine";
 import { registerWorkloadProjectBindings } from "../../workload-project-bindings";
@@ -123,6 +124,7 @@ export type BootHostOptions = {
   hostState?: HostState;
   enrolledWorkload?: true;
   verifiedIsolation?: VerifiedIsolationSource;
+  offlineIsolation?: OfflineIsolationDriver;
   installedRelease?: SupervisorRelease | null;
   runtimeEventSubscribers?: RuntimeEventSubscribers;
   // Full override (a custom spawn function without a binary override); wins
@@ -191,6 +193,7 @@ export async function bootHost(
       : undefined,
     companyWorkspaceEnabled: Boolean(runnerChecks),
     verifiedIsolation: opts.verifiedIsolation,
+    offlineIsolation: opts.offlineIsolation,
     installedRelease: opts.installedRelease,
     workspaceRoots,
     runtimeEventSubscribers: opts.runtimeEventSubscribers,
