@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,6 +18,8 @@ import {
   bootHost,
   cleanupRuntimeRoot,
   createEnvelope,
+  createSession,
+  envelope,
   fenceFor,
   fixtureIsolationCapability,
   fixtureSupervisorRelease,
@@ -59,6 +62,38 @@ afterEach(async () => {
 });
 
 describe("Stage B capability discovery", () => {
+  it("refuses prompt, steer and input without proof while a protected session is awaiting application", async () => {
+    host = await bootHost();
+    const fence = fenceFor(host, randomUUID());
+    const { sessionId } = await createSession(host, fence);
+    const entry = host.registry.get(sessionId);
+    if (!entry) throw new Error("Expected a live registry owner");
+    const inputUrl = `${host.url}/sessions/${sessionId}/input`;
+    const prior = envelope("session.input", fence, {
+      kind: "permission", action: "select", optionId: "allow", requestId: randomUUID(),
+    });
+    const original = await postJson(inputUrl, prior);
+    expect(host.hostState.getReceipt(prior.command.id)?.phase).toBe("rejected");
+    Object.assign(entry.record, { isolationExpiresAt: new Date(Date.now() + 60_000).toISOString() });
+    expect(await postJson(inputUrl, prior)).toMatchObject({ status: original.status, body: original.body });
+    const commands = [
+      ["steer", envelope("session.steer", fence, {
+        contentBlocks: [{ type: "text", text: "should not reach ACP" }], parentCommandId: randomUUID(),
+      })],
+      ["input", envelope("session.input", fence, {
+        kind: "permission", action: "select", optionId: "allow", requestId: randomUUID(),
+      })],
+      ["prompts", envelope("session.prompt", fence, { stepId: "one", prompt: "should not reach ACP" })],
+    ] as const;
+    for (const [route, request] of commands) {
+      const response = await postJson(`${host.url}/sessions/${sessionId}/${route}`, request);
+      expect(response).toMatchObject({
+        status: 409, body: { code: "PRECONDITION", details: { reason: "isolation_unavailable" } },
+      });
+      expect(host.hostState.getReceipt(request.command.id)).toBeNull();
+    }
+  });
+
   it("refuses protected direct creation before recording a command on an unqualified host", async () => {
     host = await bootHost();
     const fixture = parse(readFileSync(

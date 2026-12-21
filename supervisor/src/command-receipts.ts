@@ -100,6 +100,17 @@ export class CommandReceipts {
     return this.inflight.has(commandId);
   }
 
+  /** A terminal reply can be replayed after the workload grant has ended. */
+  isTerminalReplay(envelope: CommandEnvelope, hostSessionId: string): boolean {
+    const existing = this.lookup(envelope.command.id);
+
+    if (!existing || existing.phase === "accepted") return false;
+    assertRequestTarget(envelope, hostSessionId);
+    assertReceiptInvariant(existing, envelope, hostSessionId);
+
+    return true;
+  }
+
   // ACP processes are intentionally not recovered across a supervisor restart.
   // Canonical receipts backed by producer wallets therefore become an
   // explicit terminal `turn_lost` pair before the host accepts new traffic.

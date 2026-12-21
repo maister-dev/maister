@@ -128,6 +128,8 @@ import {
   buildRuntimeEventEnvelope,
   deterministicRuntimeEventId,
   MAX_RUNTIME_EVENT_BYTES,
+  ProtectedSessionCreatedPayloadSchema,
+  ProtectedSessionCreateResultSchema,
   RuntimeEventWireEnvelopeSchema,
   type RuntimeEventDraft,
 } from "./runtime-events";
@@ -412,7 +414,7 @@ function appliedEvidenceForEvent(
   event: OutboxEventInput,
   expectedDigest: string,
 ): unknown {
-  const body = receipt.body as { isolationApplied?: unknown; result?: { isolationApplied?: unknown }; outcomeSha256?: string } | null;
+  const body = receipt.body as { result?: { isolationApplied?: unknown }; outcomeSha256?: string } | null;
   const draft = event.draft;
   if (draft.runId === receipt.runId && draft.assignmentId === receipt.assignmentId &&
     draft.assignmentEpoch === receipt.epoch) {
@@ -429,15 +431,24 @@ function appliedEvidenceForEvent(
         payload.outcomeSha256 === workspaceEvidenceDigest({ result: body?.result }) &&
         body?.result?.isolationApplied !== undefined &&
         workspaceEvidenceDigest(body.result.isolationApplied) === expectedDigest) return body.result.isolationApplied;
-    } else if (scope.owner_kind === "acp_session" && draft.eventType === "session.created" &&
-      receipt.hostSessionId !== null && draft.hostSessionId === receipt.hostSessionId) {
-      const receiptEvidence = body?.isolationApplied;
-      const eventEvidence = (draft.payload as { isolationApplied?: unknown } | null)?.isolationApplied;
-      if (typeof receiptEvidence === "object" && receiptEvidence !== null &&
-        "hostSessionId" in receiptEvidence && receiptEvidence.hostSessionId === receipt.hostSessionId &&
-        workspaceEvidenceDigest(receiptEvidence) === expectedDigest &&
-        eventEvidence !== undefined && workspaceEvidenceDigest(eventEvidence) === expectedDigest)
-        return receiptEvidence;
+    } else if (scope.owner_kind === "acp_session" && draft.eventType === "session.created") {
+      const result = ProtectedSessionCreateResultSchema.safeParse(receipt.body);
+      const created = ProtectedSessionCreatedPayloadSchema.safeParse(draft.payload);
+
+      if (
+        result.success && created.success &&
+        receipt.kind === "session.create" && receipt.httpStatus === 201 &&
+        receipt.requestDigest === scope.request_digest &&
+        receipt.hostKey === scope.host_key &&
+        receipt.hostSessionId === null &&
+        draft.hostSessionId === result.data.sessionId &&
+        created.data.createdByCommandId === receipt.commandId &&
+        created.data.acpSessionId === result.data.acpSessionId &&
+        created.data.steeringSupported === result.data.steeringSupported &&
+        workspaceEvidenceDigest(result.data.isolationApplied) === expectedDigest &&
+        workspaceEvidenceDigest(created.data.isolationApplied) === expectedDigest
+      )
+        return result.data.isolationApplied;
     }
   }
   throw new HostRuntimeEventError("command_invariant_conflict", "The runtime event must carry the exact applied isolation evidence");
@@ -2146,6 +2157,11 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           if (row.phase === "accepted" && admission?.kind !== "teardown")
             assertPhysicalAdmission();
           db.exec("BEGIN IMMEDIATE");
+          if (
+            row.kind === "session.create" && hasIsolationApplication(row.body) &&
+            (row.phase !== "completed" || !isolation.getCommand(row.commandId))
+          )
+            throw new HostRuntimeEventError("command_invariant_conflict", "Session receipt cannot carry unpaired isolation evidence");
           admitRuntimeReceipt(row, admission);
           const dispositionId = (row.body as { archiveDispositionId?: unknown }).archiveDispositionId;
           if (row.kind === "workspace.release" && row.phase === "accepted" && typeof dispositionId === "string" &&
@@ -3155,6 +3171,22 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
                 "Workspace reconciliation lost its original terminal receipt");
           }
           const protectedScope = isolation.getCommand(receipt.commandId);
+          const protectedCreation = protectedScope?.owner_kind === "acp_session" &&
+            receipt.phase === "completed";
+
+          if (
+            receipt.kind === "session.create" && hasIsolationApplication(receipt.body) && !protectedCreation
+          )
+            throw new HostRuntimeEventError(
+              "command_invariant_conflict", "Unprotected session receipt cannot carry isolation evidence",
+            );
+          if (
+            protectedCreation &&
+            (!protectedApplication || state.getReceipt(receipt.commandId)?.phase !== "accepted")
+          )
+            throw new HostRuntimeEventError(
+              "command_invariant_conflict", "Protected ACP creation requires the original accepted receipt and application",
+            );
           if (protectedApplication && (receipt.phase !== "completed" ||
             protectedScope?.execution_id !== protectedApplication.executionId))
               throw new HostRuntimeEventError("command_invariant_conflict", "Isolation application requires its own completed receipt");
@@ -3171,6 +3203,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             bootId,
             now,
             input: eventInput,
+            ...(protectedCreation ? { protectedCreateCommandId: receipt.commandId } : {}),
           });
 
           writeReceiptRow(db, {
@@ -3647,8 +3680,551 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
   }
 
   return state;
-  } catch (error) {
-    if (db.isOpen) db.close();
-    throw error;
+}
+
+type RuntimeEventStreamDbRow = {
+  stream_id: string;
+  next_sequence: string;
+  acknowledged_through: string | null;
+  acknowledged_sort_key: string | null;
+  replay_floor_sequence: string | null;
+  replay_floor_sort_key: string | null;
+};
+
+function getRuntimeEventStream(
+  db: DatabaseSync,
+  streamId: string,
+): RuntimeEventStreamDbRow {
+  const streams = db
+    .prepare(
+      `SELECT stream_id, next_sequence, acknowledged_through, acknowledged_sort_key,
+              replay_floor_sequence, replay_floor_sort_key
+       FROM runtime_event_streams ORDER BY created_at ASC`,
+    )
+    .all() as RuntimeEventStreamDbRow[];
+
+  if (streams.length !== 1 || streams[0]?.stream_id !== streamId) {
+    throw new HostRuntimeEventError(
+      "stream_identity_conflict",
+      `runtime event stream ${streamId} is not the current host stream`,
+    );
+  }
+
+  return streams[0];
+}
+
+function ensureRuntimeEventStream(
+  db: DatabaseSync,
+  now: () => Date,
+): RuntimeEventStreamDbRow {
+  const existing = db
+    .prepare(
+      `SELECT stream_id, next_sequence, acknowledged_through, acknowledged_sort_key,
+              replay_floor_sequence, replay_floor_sort_key
+       FROM runtime_event_streams ORDER BY created_at ASC`,
+    )
+    .all() as RuntimeEventStreamDbRow[];
+
+  if (existing.length > 1) {
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      "execution host has more than one runtime event stream",
+    );
+  }
+  if (existing[0]) return existing[0];
+
+  const streamId = randomUUID();
+  const createdAt = now().toISOString();
+
+  db.prepare(
+    `INSERT INTO runtime_event_streams
+       (stream_id, next_sequence, acknowledged_through, acknowledged_sort_key,
+        replay_floor_sequence, replay_floor_sort_key, created_at, updated_at)
+     VALUES (?, '0', NULL, NULL, NULL, NULL, ?, ?)`,
+  ).run(streamId, createdAt, createdAt);
+
+  return getRuntimeEventStream(db, streamId);
+}
+
+function runtimeEventOutboxStats(
+  db: DatabaseSync,
+  streamId: string,
+): RuntimeEventOutboxStats {
+  const stream = getRuntimeEventStream(db, streamId);
+  const budget = outboxBudgetSnapshot(db);
+  const partitions = [budget.regular, budget.control, budget.emergency];
+
+  return {
+    budget,
+    streamId,
+    acknowledgedThrough: stream.acknowledged_through,
+    replayFloor: stream.replay_floor_sequence,
+    unacknowledgedCount: partitions.reduce(
+      (sum, item) => sum + item.unacknowledgedCount,
+      0,
+    ),
+    unacknowledgedBytes: partitions.reduce(
+      (sum, item) => sum + item.unacknowledgedBytes,
+      0,
+    ),
+    retainedCount: partitions.reduce(
+      (sum, item) => sum + item.retainedCount,
+      0,
+    ),
+    retainedBytes: partitions.reduce(
+      (sum, item) => sum + item.retainedBytes,
+      0,
+    ),
+  };
+}
+
+function runtimeEventHealthSnapshot(
+  db: DatabaseSync,
+  streamId: string,
+  observedAt: Date,
+  log: Logger | undefined,
+): Omit<RuntimeEventHealthSnapshot, "newWorkRefusedBy"> {
+  getRuntimeEventStream(db, streamId);
+  const row = db.prepare(RUNTIME_EVENT_HEALTH_SNAPSHOT_SQL).get() as
+    RuntimeEventHealthSnapshotDbRow | undefined;
+
+  if (row === undefined || row.stream_id !== streamId) {
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      `runtime event health snapshot did not resolve current stream ${streamId}`,
+    );
+  }
+  if (
+    !Number.isSafeInteger(row.unacknowledged_count) ||
+    row.unacknowledged_count < 0 ||
+    !Number.isSafeInteger(row.retained_count) ||
+    row.retained_count < 0 ||
+    row.unacknowledged_count > row.retained_count ||
+    ![0, 1].includes(row.pressured)
+  ) {
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      `runtime event health counters are inconsistent for stream ${streamId}`,
+    );
+  }
+
+  const nextSequence = parseHostEventSequence(row.next_sequence);
+  const headSequence =
+    nextSequence === 0n ? null : (nextSequence - 1n).toString();
+  const oldestCreatedAt = row.oldest_unacknowledged_created_at;
+
+  if (
+    (row.unacknowledged_count === 0 && oldestCreatedAt !== null) ||
+    (row.unacknowledged_count > 0 && oldestCreatedAt === null)
+  ) {
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      `runtime event health age is inconsistent for stream ${streamId}`,
+    );
+  }
+
+  let oldestUnacknowledgedAgeMs: number | null = null;
+
+  if (oldestCreatedAt !== null) {
+    const createdAtMs = Date.parse(oldestCreatedAt);
+    const observedAtMs = observedAt.getTime();
+
+    if (!Number.isFinite(createdAtMs) || !Number.isFinite(observedAtMs)) {
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        `runtime event health timestamp is invalid for stream ${streamId}`,
+      );
+    }
+    const ageMs = observedAtMs - createdAtMs;
+
+    if (ageMs < 0) {
+      log?.warn(
+        { streamId, observedAt: observedAt.toISOString(), oldestCreatedAt },
+        "runtime-event-health-clock-regressed",
+      );
+    }
+    oldestUnacknowledgedAgeMs = Math.max(0, ageMs);
+  }
+
+  return {
+    streamId,
+    headSequence,
+    unacknowledgedCount: row.unacknowledged_count,
+    retainedCount: row.retained_count,
+    pressured: row.pressured === 1,
+    oldestUnacknowledgedAgeMs,
+    pressure: runtimeEventPressureEpisode(row, streamId),
+  };
+}
+
+function runtimeEventPressureEpisode(
+  row: RuntimeEventHealthSnapshotDbRow,
+  streamId: string,
+): RuntimeEventPressureEpisode | null {
+  if (row.pressured !== 1) return null;
+  if (
+    row.since_ms === null ||
+    row.unacknowledged_count_at_start === null ||
+    row.unacknowledged_bytes_at_start === null ||
+    !Number.isSafeInteger(row.since_ms)
+  ) {
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      `runtime event pressure episode is incomplete for stream ${streamId}`,
+    );
+  }
+
+  return {
+    since: new Date(row.since_ms).toISOString(),
+    unacknowledgedCountAtStart: row.unacknowledged_count_at_start,
+    unacknowledgedBytesAtStart: row.unacknowledged_bytes_at_start,
+    episodes: row.episodes,
+  };
+}
+
+function hasIsolationApplication(body: unknown): boolean {
+  return typeof body === "object" && body !== null && Object.hasOwn(body, "isolationApplied");
+}
+
+function appendRuntimeEventInTransaction(
+  db: DatabaseSync,
+  args: {
+    hostKey: string;
+    bootId: string;
+    now: () => Date;
+    input: OutboxEventInput;
+    limits: RuntimeLimits;
+    protectedCreateCommandId?: string;
+  },
+): HostRuntimeEventRow {
+  const { draft } = args.input;
+  if (draft.eventType === "session.created") {
+    const creator = "createdByCommandId" in draft.payload &&
+      typeof draft.payload.createdByCommandId === "string"
+      ? draft.payload.createdByCommandId
+      : null;
+
+    if (
+      creator !== args.protectedCreateCommandId && (
+        hasIsolationApplication(draft.payload) || db.prepare(`
+          SELECT 1 FROM isolation_process_scopes WHERE owner_kind='acp_session' AND command_id=?
+          UNION ALL
+          SELECT 1 FROM session_process_obligations p
+          JOIN isolation_process_scopes s ON s.session_process_command_id=p.command_id
+          WHERE p.host_session_id=? LIMIT 1
+        `).get(creator, draft.hostSessionId)
+      )
+    )
+      throw new HostRuntimeEventError(
+        "command_invariant_conflict", "Protected ACP creation requires its completed receipt",
+      );
+  }
+
+  const stream = ensureRuntimeEventStream(db, args.now);
+  const sequence = parseHostEventSequence(stream.next_sequence);
+
+  if (sequence > MAX_HOST_EVENT_SEQUENCE) {
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      `runtime event stream ${stream.stream_id} exhausted its sequence space`,
+    );
+  }
+
+  const sequenceText = sequence.toString();
+  const identity = {
+    hostKey: args.hostKey,
+    hostBootId: args.bootId,
+    streamId: stream.stream_id,
+    sequence: sequenceText,
+  };
+  const envelope = draft.eventType === "workspace.command.terminal"
+    ? {
+        ...identity,
+        envelopeVersion: 2,
+        eventId: deterministicRuntimeEventId(identity),
+        eventType: draft.eventType,
+        occurredAt: draft.occurredAt,
+        payloadSchema: "maister.workspace.command.terminal.v1",
+        payload: draft.payload,
+      }
+    : buildRuntimeEventEnvelope({ ...identity, draft });
+  const envelopeJson = JSON.stringify(envelope);
+  const encodedBytes = Buffer.byteLength(envelopeJson, "utf8");
+  const partition = spendEventCapacity(db, args.limits, {
+    funding: args.input.funding ?? { partition: "regular" },
+    encodedBytes,
+    runId: args.input.draft.runId,
+    assignmentId: args.input.draft.assignmentId,
+    assignmentEpoch: args.input.draft.assignmentEpoch,
+  });
+
+  const createdAt = args.now().toISOString();
+
+  db.prepare(
+    `INSERT INTO runtime_event_outbox
+       (stream_id, sequence, sequence_sort_key, event_id, envelope_json, encoded_bytes,
+        occurred_at, acknowledged_at, created_at, budget_partition)
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+  ).run(
+    stream.stream_id,
+    sequenceText,
+    hostEventSequenceSortKey(sequence),
+    envelope.eventId,
+    envelopeJson,
+    encodedBytes,
+    envelope.occurredAt,
+    createdAt,
+    partition,
+  );
+  db.prepare(
+    "UPDATE runtime_event_streams SET next_sequence = ?, updated_at = ? WHERE stream_id = ?",
+  ).run((sequence + 1n).toString(), createdAt, stream.stream_id);
+
+  if (
+    args.input.funding?.partition === "control" &&
+    args.input.draft.hostSessionId &&
+    ["session.exited", "session.crashed"].includes(args.input.draft.eventType)
+  ) {
+    markProducerEnded(
+      db,
+      args.input.funding.walletId,
+      args.input.draft.hostSessionId,
+    );
+  }
+
+  return {
+    streamId: stream.stream_id,
+    sequence: sequenceText,
+    eventId: envelope.eventId,
+    envelope,
+    encodedBytes,
+    occurredAt: envelope.occurredAt,
+    acknowledgedAt: null,
+    createdAt,
+  };
+}
+
+const RECEIPT_COLUMNS =
+  "command_id, run_id, kind, assignment_id, epoch, host_session_id, request_digest, request_schema, request_version, host_key, accepted_sequence, terminal_stream_id, terminal_sequence, event_id, phase, http_status, body_json, received_at, completed_at";
+
+type CommandReceiptDbRow = {
+  command_id: string;
+  run_id: string;
+  kind: string;
+  assignment_id: string | null;
+  epoch: number;
+  host_session_id: string | null;
+  request_digest: string | null;
+  request_schema: string | null;
+  request_version: 1 | 2;
+  host_key: string | null;
+  accepted_sequence: string | null;
+  terminal_stream_id: string | null;
+  terminal_sequence: string | null;
+  event_id: string | null;
+  phase: ReceiptPhase;
+  http_status: number;
+  body_json: string;
+  received_at: string;
+  completed_at: string | null;
+};
+
+function toCommandReceiptRow(row: CommandReceiptDbRow): CommandReceiptRow {
+  return {
+    commandId: row.command_id,
+    runId: row.run_id,
+    kind: row.kind,
+    assignmentId: row.assignment_id,
+    epoch: Number(row.epoch),
+    hostSessionId: row.host_session_id,
+    requestDigest: row.request_digest,
+    requestSchema: row.request_schema,
+    requestVersion: row.request_version,
+    hostKey: row.host_key,
+    acceptedSequence: row.accepted_sequence,
+    terminalStreamId: row.terminal_stream_id,
+    terminalSequence: row.terminal_sequence,
+    eventId: row.event_id,
+    phase: row.phase,
+    httpStatus: Number(row.http_status),
+    body: JSON.parse(row.body_json) as unknown,
+    receivedAt: row.received_at,
+    completedAt: row.completed_at,
+  };
+}
+
+function writeReceiptRow(db: DatabaseSync, row: CommandReceiptRow): void {
+  const bodyJson = JSON.stringify(row.body ?? {});
+
+  if (Buffer.byteLength(bodyJson, "utf8") > MAX_RECEIPT_BODY_BYTES)
+    throw new HostRuntimeEventError(
+      "command_invariant_conflict",
+      "command receipt exceeds the 2 MiB durable response bound",
+    );
+  db.prepare(
+    `INSERT INTO command_receipts
+       (command_id, run_id, kind, assignment_id, epoch, host_session_id, request_digest, request_schema, request_version, host_key, accepted_sequence, terminal_stream_id, terminal_sequence, event_id, phase, http_status, body_json, received_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (command_id) DO UPDATE SET
+       assignment_id = COALESCE(command_receipts.assignment_id, excluded.assignment_id),
+       host_session_id = COALESCE(command_receipts.host_session_id, excluded.host_session_id),
+       request_digest = COALESCE(command_receipts.request_digest, excluded.request_digest),
+       accepted_sequence = COALESCE(command_receipts.accepted_sequence, excluded.accepted_sequence),
+       terminal_stream_id = COALESCE(command_receipts.terminal_stream_id, excluded.terminal_stream_id),
+       terminal_sequence = COALESCE(command_receipts.terminal_sequence, excluded.terminal_sequence),
+       event_id = excluded.event_id,
+       phase = excluded.phase,
+       http_status = excluded.http_status,
+       body_json = excluded.body_json,
+       completed_at = excluded.completed_at`,
+  ).run(
+    row.commandId,
+    row.runId,
+    row.kind,
+    row.assignmentId,
+    row.epoch,
+    row.hostSessionId,
+    row.requestDigest,
+    row.requestSchema ?? null,
+    row.requestVersion ?? 1,
+    row.hostKey ?? null,
+    row.acceptedSequence ?? null,
+    row.terminalStreamId ?? null,
+    row.terminalSequence ?? null,
+    row.eventId,
+    row.phase,
+    row.httpStatus,
+    bodyJson,
+    row.receivedAt,
+    row.completedAt,
+  );
+  if (row.kind === "workspace.attachment-capture" && (row.phase === "completed" || row.phase === "rejected"))
+    db.prepare(`UPDATE workspace_execution_state SET operation_claim_id=NULL
+      WHERE operation_claim_id=? AND workspace_id IN (SELECT id FROM workspaces WHERE run_id=?)`)
+      .run(row.commandId, row.runId);
+}
+
+function auditRuntimeEventState(db: DatabaseSync): void {
+  for (const partition of ["regular", "control", "emergency"] as const) {
+    const actual = db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(encoded_bytes), 0) AS bytes,
+      COALESCE(SUM(e.sequence_sort_key > COALESCE(s.acknowledged_sort_key, '')), 0) AS pending_count,
+      COALESCE(SUM(CASE WHEN e.sequence_sort_key > COALESCE(s.acknowledged_sort_key, '') THEN encoded_bytes ELSE 0 END), 0) AS pending_bytes
+      FROM runtime_event_outbox e JOIN runtime_event_streams s ON s.stream_id = e.stream_id WHERE budget_partition = ?`,
+      )
+      .get(partition) as {
+      count: number;
+      bytes: number;
+      pending_count: number;
+      pending_bytes: number;
+    };
+    const stored = outboxBudgetSnapshot(db)[partition];
+
+    if (
+      actual.count !== stored.retainedCount ||
+      actual.bytes !== stored.retainedBytes ||
+      actual.pending_count !== stored.unacknowledgedCount ||
+      actual.pending_bytes !== stored.unacknowledgedBytes
+    ) {
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "runtime event budget does not match its retained rows",
+      );
+    }
+  }
+  const streams = db
+    .prepare(
+      `SELECT stream_id, next_sequence, acknowledged_through, acknowledged_sort_key,
+              replay_floor_sequence, replay_floor_sort_key
+       FROM runtime_event_streams ORDER BY created_at ASC`,
+    )
+    .all() as RuntimeEventStreamDbRow[];
+
+  if (streams.length > 1) {
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      "execution host has more than one runtime event stream",
+    );
+  }
+  const stream = streams[0];
+
+  if (!stream) return;
+
+  const next = parseHostEventSequence(stream.next_sequence);
+  const acknowledged = stream.acknowledged_through
+    ? parseHostEventSequence(stream.acknowledged_through)
+    : -1n;
+  const replayFloor = stream.replay_floor_sequence
+    ? parseHostEventSequence(stream.replay_floor_sequence)
+    : -1n;
+
+  if (replayFloor > acknowledged || acknowledged >= next) {
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      "runtime event stream watermark relation is invalid",
+    );
+  }
+
+  const invalid = db
+    .prepare(
+      `SELECT 1 FROM runtime_event_outbox
+    WHERE encoded_bytes > ? OR length(CAST(envelope_json AS BLOB)) <> encoded_bytes LIMIT 1`,
+    )
+    .get(MAX_RUNTIME_EVENT_BYTES);
+
+  if (invalid)
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      "runtime event encoded length is invalid",
+    );
+  const rows = db
+    .prepare(
+      `SELECT stream_id, sequence, event_id, envelope_json, encoded_bytes, occurred_at,
+              ${RUNTIME_EVENT_ACK_TIMESTAMP_SQL} AS acknowledged_at, created_at
+       FROM runtime_event_outbox e WHERE stream_id = ? ORDER BY sequence_sort_key ASC`,
+    )
+    .iterate(stream.stream_id) as IterableIterator<RuntimeEventOutboxDbRow>;
+  let expected = replayFloor + 1n;
+
+  for (const row of rows) {
+    const sequence = parseHostEventSequence(row.sequence);
+
+    if (sequence !== expected || sequence >= next) {
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "runtime event outbox sequences are not contiguous",
+      );
+    }
+    const envelope = RuntimeEventWireEnvelopeSchema.parse(
+      JSON.parse(row.envelope_json),
+    );
+
+    if (
+      envelope.streamId !== stream.stream_id ||
+      envelope.sequence !== row.sequence ||
+      envelope.eventId !== row.event_id ||
+      envelope.occurredAt !== row.occurred_at ||
+      Buffer.byteLength(row.envelope_json, "utf8") !== Number(row.encoded_bytes)
+    ) {
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "runtime event outbox envelope does not match its indexed fields",
+      );
+    }
+    if (sequence <= acknowledged !== (row.acknowledged_at !== null)) {
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "runtime event acknowledgement markers are inconsistent",
+      );
+    }
+    expected += 1n;
+  }
+
+  if (expected !== next) {
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      "runtime event stream next sequence has an unrecoverable gap",
+    );
   }
 }

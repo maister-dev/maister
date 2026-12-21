@@ -1567,6 +1567,8 @@ export type SessionRecord = {
   assignmentId: string;
   assignmentEpoch: number;
   createdByCommandId: string;
+  /** Deadline from the original accepted isolation intent, valid on this boot only. */
+  readonly isolationExpiresAt?: string;
   activePromptCommandId?: string;
   activePromptCommandIds?: Set<string>;
   injectedSteerViewIds?: Map<string, string>;

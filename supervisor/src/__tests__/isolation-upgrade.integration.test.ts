@@ -376,7 +376,7 @@ it("does not recreate a legacy process obligation after a protected create was d
   }
 });
 
-it("publishes ACP application only with the same registered owner, receipt, and event evidence", () => {
+it("IT-EDGE-ISO-15 publishes one v2 ACP creation for the registered scope, exact receipt and event", () => {
   const root = fixtureRoot();
   const state = openHostState({ stateDir: root });
 
@@ -441,11 +441,10 @@ it("publishes ACP application only with the same registered owner, receipt, and 
     } as const;
     const completed = {
       ...command,
-      hostSessionId,
       phase: "completed",
       httpStatus: 201,
       completedAt: stamp,
-      body: { isolationApplied: applied },
+      body: { sessionId: hostSessionId, acpSessionId: "fixture-acp", steeringSupported: false, isolationApplied: applied },
     } as const;
     const event = {
       draft: {
@@ -455,7 +454,10 @@ it("publishes ACP application only with the same registered owner, receipt, and 
         hostSessionId,
         occurredAt: stamp,
         eventType: "session.created",
-        payload: { isolationApplied: applied },
+        payload: {
+          createdByCommandId: commandId, adapter: "codex", sessionName: "default",
+          acpSessionId: "fixture-acp", steeringSupported: false, isolationApplied: applied,
+        },
       },
     } as const;
     const application = {
@@ -475,9 +477,18 @@ it("publishes ACP application only with the same registered owner, receipt, and 
     ).toThrow(/event must carry the exact applied isolation evidence/u);
     const otherHostSessionId = "62eb2cf1-2301-4d31-b286-374809bd8639";
     const eventPosition = state.nextRuntimeEventPosition();
+    const { isolationApplied: _proof, ...legacyPayload } = event.draft.payload;
+
+    expect(() => state.appendRuntimeEvent({ draft: { ...event.draft, payload: legacyPayload } })).toThrow(
+      /Protected ACP creation requires its completed receipt/u,
+    );
+    expect(() => state.putReceiptWithRuntimeEvent(
+      { ...completed, body: { ...completed.body, acpSessionId: "substituted-acp" } },
+      event, undefined, application,
+    )).toThrow(/event must carry the exact applied isolation evidence/u);
     expect(() =>
       state.putReceiptWithRuntimeEvent(
-        { ...completed, hostSessionId: otherHostSessionId },
+        { ...completed, body: { ...completed.body, sessionId: otherHostSessionId } },
         { draft: { ...event.draft, hostSessionId: otherHostSessionId } },
         undefined,
         application,
@@ -486,7 +497,12 @@ it("publishes ACP application only with the same registered owner, receipt, and 
     expect(state.nextRuntimeEventPosition()).toEqual(eventPosition);
     expect(state.isolation.get(executionId)?.phase).toBe("registered");
     expect(state.getReceipt(commandId)?.phase).toBe("accepted");
-    state.putReceiptWithRuntimeEvent(completed, event, undefined, application);
+    const published = state.putReceiptWithRuntimeEvent(completed, event, undefined, application);
+
+    expect(published.envelope).toMatchObject({
+      payloadSchema: "maister.session.created.v2", payload: event.draft.payload,
+    });
+    expect(state.runtimeEventsAfter(eventPosition.streamId, null)).toEqual([published]);
     expect(state.isolation.get(executionId)).toMatchObject({
       phase: "applied",
       applied_digest: application.appliedDigest,
@@ -499,7 +515,7 @@ it("publishes ACP application only with the same registered owner, receipt, and 
       }),
     ).toThrow(/applied isolation receipt is immutable/u);
     expect(() =>
-      state.putReceipt({ ...completed, phase: "rejected", httpStatus: 503 }),
+      state.putReceipt({ ...completed, phase: "rejected", httpStatus: 503, body: { code: "ACP_PROTOCOL" } }),
     ).toThrow(/applied isolation receipt is immutable/u);
     expect(() => state.releaseSessionProcess(commandId, stamp)).toThrow(
       /requires its native isolation proof/u,
