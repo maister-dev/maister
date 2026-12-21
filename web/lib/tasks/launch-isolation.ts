@@ -364,32 +364,26 @@ export async function previewTaskIsolation(
   return { version: 1, slots: results };
 }
 
+type IsolationHostDemand = Readonly<{
+  projectId: string;
+  slots: readonly StoredIsolationDecision[];
+  flowRevisionId?: string;
+  agentId?: string;
+  sessionRunners: Readonly<Record<string, string>>;
+}>;
+
 async function hasQualifiedIsolationHost(
   db: Db,
-  target: Readonly<{
-    projectId: string;
-    placement: TaskLaunchPlacementPolicy;
-    slots: readonly StoredIsolationDecision[];
-    flowRevisionId?: string;
-    agentId?: string;
-    sessionRunners: Readonly<Record<string, string>>;
-  }>,
+  target: IsolationHostDemand &
+    Readonly<{ placement: TaskLaunchPlacementPolicy }>,
 ): Promise<boolean> {
-  const {
-    projectId,
-    placement,
-    slots,
-    flowRevisionId,
-    agentId,
-    sessionRunners,
-  } = target;
+  const { projectId, placement, slots } = target;
   const requiresRepositorySource = slots.some(
     ({ policy }) => policy.workspace !== "none",
   );
   const candidates = await launchSourceHostIds(db, projectId, placement, {
     requiresRepositorySource,
   });
-  const runnerIds = [...new Set(Object.values(sessionRunners))];
 
   for (const hostId of candidates) {
     try {
@@ -404,38 +398,61 @@ async function hasQualifiedIsolationHost(
         continue;
       throw error;
     }
-    const [host] = await db
-      .select()
-      .from(executionHosts)
-      .where(eq(executionHosts.id, hostId));
-
-    if (
-      !host ||
-      host.kind !== "local_direct" ||
-      readQualifiedIsolationCapability(host, null)?.capability.driver !== "darwin_seatbelt"
-    ) continue;
-    const result = await evaluateOperationDemand(db, host, null, {
-      projectId,
-      runnerIds,
-      flowRevisionId,
-      agentId,
-      requiresRepositorySource,
-      sessionRunners,
-      isolation: { slots, workspace: null },
-    });
-
-    if (result.reason) continue;
-    try {
-      await requireProtectedRunnerReadiness(db, host, {
-        runnerIds,
-        isolation: { slots, workspace: null },
-      });
-
-      return true;
-    } catch (error) {
-      if (!isMaisterError(error) || error.details?.reason !== "isolation_unavailable") throw error;
-    }
+    if (await qualifiesTaskLaunchIsolationHost(db, hostId, target)) return true;
   }
 
   return false;
+}
+
+/** Check the exact source candidate using the same authority as the launch preview. */
+export async function qualifiesTaskLaunchIsolationHost(
+  db: Db,
+  hostId: string,
+  {
+    projectId,
+    slots,
+    flowRevisionId,
+    agentId,
+    sessionRunners,
+  }: IsolationHostDemand,
+): Promise<boolean> {
+  const [host] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, hostId));
+  if (
+    !host ||
+    host.kind !== "local_direct" ||
+    readQualifiedIsolationCapability(host, null)?.capability.driver !==
+      "darwin_seatbelt"
+  )
+    return false;
+
+  const runnerIds = [...new Set(Object.values(sessionRunners))];
+  const isolation = { slots, workspace: null };
+  const result = await evaluateOperationDemand(db, host, null, {
+    projectId,
+    runnerIds,
+    flowRevisionId,
+    agentId,
+    requiresRepositorySource: slots.some(
+      ({ policy }) => policy.workspace !== "none",
+    ),
+    sessionRunners,
+    isolation,
+  });
+  if (result.reason) return false;
+  try {
+    await requireProtectedRunnerReadiness(db, host, { runnerIds, isolation });
+
+    return true;
+  } catch (error) {
+    if (
+      !isMaisterError(error) ||
+      error.details?.reason !== "isolation_unavailable"
+    )
+      throw error;
+
+    return false;
+  }
 }

@@ -1,4 +1,5 @@
 import type { Db } from "@/lib/execution-host/db";
+import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -45,8 +46,9 @@ import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
 import { externalTaskLaunchErrorResponse } from "@/lib/tasks/launch-external";
 import { fakeExecutionHosts, type FakeTransport } from "@/test-support/fake-execution-host";
 import { readyExecutionHostCapabilities } from "@/test-support/supervisor-health-fixture";
-import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
+import * as transports from "@/lib/execution-host/default-transport";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
+import { launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
 import { claimTaskLaunchIntent, renewTaskLaunchClaim } from "@/lib/tasks/launch-dispatch-claim";
 import {
   claimScheduledLaunch, createScheduledLaunch, dispatchClaimedScheduledLaunch,
@@ -56,6 +58,7 @@ import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunch
 import { loadScheduledTaskLaunchScope } from "@/lib/scheduled-launches/launch-authority";
 import { eq, sql } from "drizzle-orm";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import {
   seedTaskLaunchFixture,
   bindPendingTaskLaunchFixture,
@@ -67,6 +70,7 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
+const { setDefaultTransportForTests } = transports;
 let database: StartedPostgresTestDb;
 let root: string;
 let fixture: TaskLaunchFixture;
@@ -2254,24 +2258,23 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
   });
   const base = "http://localhost/api/task-launch-intents";
   const placement = { kind: "pinned", executionHostId: fixtureHostId } as const;
-  const previewRequest = async (selectedFlow: string) => {
+  const previewRequest = async (
+    selectedFlow: string,
+    policy: TaskLaunchPlacementPolicy = placement,
+  ) => {
     const taskId = randomUUID();
-    await db
-      .insert(tasks)
-      .values({
-        id: taskId,
-        projectId,
-        number: ++seq,
-        title: "Protected Flow",
-        prompt: "Repair offline",
-        flowId: selectedFlow,
-        runnerId,
-      });
-    const query = new URLSearchParams({
-      taskId,
-      placement: placement.kind,
-      executionHostId: placement.executionHostId,
+    await db.insert(tasks).values({
+      id: taskId,
+      projectId,
+      number: ++seq,
+      title: "Protected Flow",
+      prompt: "Repair offline",
+      flowId: selectedFlow,
+      runnerId,
     });
+    const query = new URLSearchParams({ taskId, placement: policy.kind });
+    if (policy.kind === "pinned")
+      query.set("executionHostId", policy.executionHostId);
     const options = await TASK_OPTIONS(
       new Request(`${base}/options?${query}`, {
         headers: { Accept: TASK_LAUNCH_V2_MEDIA_TYPE },
@@ -2291,7 +2294,7 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
           },
           body: JSON.stringify({
             taskId,
-            placement,
+            placement: policy,
             expectedTaskRevision: preview.taskRevision,
             expectedSettingsToken: preview.settingsToken,
           }),
@@ -2299,6 +2302,15 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
       );
 
     return { taskId, preview, submit };
+  };
+  const pendingRequestId = async (post: Response): Promise<string> => {
+    const receiptBody: unknown = await post.json();
+    expect(post.status, JSON.stringify(receiptBody)).toBe(202);
+    const receipt = taskLaunchV2ReceiptSchema.parse(receiptBody);
+
+    if (receipt.kind !== "pendingSource")
+      throw new Error("Missing pending Flow launch receipt");
+    return receipt.requestId;
   };
   const reserve = async () => {
     const { taskId, preview, submit } = await previewRequest(flowId);
@@ -2320,20 +2332,13 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
       settingsToken: preview.settingsToken,
       isolation: preview.isolation,
     });
-    const post = await submit();
-    const receiptBody: unknown = await post.json();
-    expect(post.status, JSON.stringify(receiptBody)).toBe(202);
-    const receipt = taskLaunchV2ReceiptSchema.parse(receiptBody);
-
-    if (receipt.kind !== "pendingSource")
-      throw new Error("Missing pending Flow launch receipt");
-    return receipt.requestId;
+    return pendingRequestId(await submit());
   };
   const read = async (requestId: string) =>
     (
       await pool.query(
         `
-    SELECT r.state, r.isolation_capture_version AS reservation, r.terminal_witness,
+    SELECT r.state, r.isolation_capture_version AS reservation, r.terminal_witness, r.source_witness,
            r.request_witness->'isolation' AS witness, i.settings_snapshot AS settings,
            i.isolation_capture_version AS capture,
            public.isolation_json_digest(i.settings_snapshot->'sessions'->0->'isolationDecision') AS digest
@@ -2412,6 +2417,68 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
         decisionDigest: accepted.digest,
       },
     ]);
+
+    const automatic = { kind: "anyEligible" } as const;
+    await db
+      .update(projects)
+      .set({ repoUrl: "https://example.test/offline/fixture.git" })
+      .where(eq(projects.id, projectId));
+    const outbound = await seedReadyProjectSupervisor(db, {
+      projectId,
+      adminId: fixture.userId,
+      runnerId,
+      slots: 1,
+    });
+    expect(await launchSourceHostIds(db, projectId, automatic)).toEqual([
+      outbound.hostId,
+      fixtureHostId,
+    ]);
+    expect(
+      await readLaunchSourceHost(db, projectId, outbound.hostId),
+    ).toMatchObject({
+      hostId: outbound.hostId,
+      binding: { grantRevision: "1", generation: "1" },
+    });
+    const auto = await previewRequest(flowId, automatic);
+    expect(auto.preview).toMatchObject({
+      placement: automatic,
+      isolation: {
+        slots: [{ slotKey: "default", class: "isolated", eligible: true }],
+      },
+    });
+    const autoId = await pendingRequestId(await auto.submit());
+    const sourceTransport = vi.spyOn(transports, "transportForSelectedHostId");
+    try {
+      await reconcilePendingTaskLaunchSources(db);
+      expect(await read(autoId)).toMatchObject({
+        state: "accepted",
+        capture: 1,
+        source_witness: { hostId: fixtureHostId, binding: null },
+      });
+      expect(sourceTransport.mock.calls.map(([, id]) => id)).toEqual([
+        fixtureHostId,
+      ]);
+
+      const unqualified = await previewRequest(flowId, automatic);
+      const heldId = await pendingRequestId(await unqualified.submit());
+      await db
+        .update(executionHosts)
+        .set({
+          capabilities: sql`${executionHosts.capabilities} - 'isolation'`,
+        })
+        .where(eq(executionHosts.id, fixtureHostId));
+      sourceTransport.mockClear();
+      await reconcilePendingTaskLaunchSources(db);
+      expect(await read(heldId)).toMatchObject({
+        state: "held",
+        capture: null,
+        source_witness: null,
+        terminal_witness: { reason: "launch_isolation_unavailable" },
+      });
+      expect(sourceTransport).not.toHaveBeenCalled();
+    } finally {
+      sourceTransport.mockRestore();
+    }
   } finally {
     setDefaultTransportForTests(fixtureTransport);
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);

@@ -16,6 +16,7 @@ import { restoreScheduledTaskLaunchSource, scheduledTaskLaunchWitnessSchema } fr
 import { assertTaskLaunchUserAuthority } from "./launch-authority";
 import { promoteStoredTaskLaunch, schedulerTaskLaunchAuthority } from "./launch-intent";
 import { taskIsolationWitness, taskIsolationWitnessSchema } from "./launch-isolation-capture";
+import { qualifiesTaskLaunchIsolationHost } from "./launch-isolation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { lockTaskLaunchReservation } from "./launch-locks";
 import { taskLaunchPolicyNeutralPreview } from "./launch-resolution";
@@ -207,10 +208,33 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
     const policy = taskLaunchPlacementSchema.parse(row.policyKind === "pinned"
       ? { kind: "pinned", executionHostId: row.policyHostId }
       : { kind: row.policyKind });
+    const protectedFlowSlots =
+      policy.kind === "anyEligible" && preview.isolationFlowRevisionId
+        ? (preview.isolationCapture?.slots.filter(({ required }) => required) ?? [])
+        : [];
+    const protectedFlowDemand = protectedFlowSlots.length
+      ? {
+          projectId: row.projectId,
+          flowRevisionId: preview.isolationFlowRevisionId,
+          slots: protectedFlowSlots,
+          sessionRunners: Object.fromEntries(
+            preview.isolationSlots.flatMap(({ slotKey, runner }) =>
+              runner ? [[slotKey, runner.id] as const] : [],
+            ),
+          ),
+        }
+      : null;
     const reasons = new Set<WaitDetail>();
+    let qualifiedSource = false;
     for (const hostId of await launchSourceHostIds(db, row.projectId, policy)) {
       try {
         const sourceHost = await readLaunchSourceHost(db, row.projectId, hostId);
+        if (
+          protectedFlowDemand &&
+          !(await qualifiesTaskLaunchIsolationHost(db, hostId, protectedFlowDemand))
+        )
+          continue;
+        qualifiedSource = true;
         const accepted = await promoteStoredTaskLaunch(db, request, {
           requestId: row.id, stateVersion: row.stateVersion, payloadDigest: row.payloadDigest,
           sourceRevision: input.sourceRevision, metadataToken: input.metadataToken, sourceHost,
@@ -227,6 +251,10 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
         reasons.add(sourceWaitDetail(error));
         log.debug({ requestId: row.id, hostId, reason: error.details?.reason, code: error.code }, "source host skipped");
       }
+    }
+    if (protectedFlowDemand && !qualifiedSource) {
+      await finishPendingSource(db, row, "launch_isolation_unavailable");
+      return;
     }
     const [only] = reasons;
     await recordSourceWait(db, row, started, reasons.size === 1 ? only : "waiting_for_source_verification");
