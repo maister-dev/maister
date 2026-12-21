@@ -1,20 +1,22 @@
 # Execution isolation traceability
 
-**Planned (24 of 24 requirements).** This matrix connects the
+**Implemented 3 of 24 requirements.** This matrix connects the
 [execution isolation design](execution-isolation.md) to the
 [acceptance map](../../.ai-factory/plans/codex-multihost-agent-isolation.md#acceptance-map-for-the-specification),
 [owning tasks](../../.ai-factory/plans/codex-multihost-agent-isolation.md#tasks)
-and each planned primary test. Contract links lead to the requirement and its
+and each primary test. Contract links lead to the requirement and its
 worked example. Each test checks the observable effect at its authoritative
 boundary. Retained receipts correlate effects with their owner and epoch.
-Native qualification also requires independent observation.
+Native qualification also requires independent observation. An implemented
+Web contract does not enable a workload or qualify a host. Planned rows
+may have partial evidence in the implementation plan.
 
 | ID | Contract | Tasks | Primary test | Status |
 | --- | --- | --- | --- | --- |
 | ISO-01 | [Trusted control traffic](execution-isolation.md#expectations) · [example](execution-isolation.md#board-launch-and-refusal) | T01, T03, T13 | `IT-ISO-01` · Host. Positive trusted client and negative workload reachability for control sockets, state, inherited descriptors and other owners on each transport. | Planned |
 | ISO-02 | [Ceiling and edits](execution-isolation.md#expectations) · [example](execution-isolation.md#policy-resolution-and-limits) | T02, T10, T12a | `IT-ISO-02` · Web. Resolve inherited, empty and narrower values in a real preview and admission. Refusal records no reservation or dispatch. | Planned |
 | ISO-03 | [Populated upgrade](execution-isolation.md#expectations) | T03a, T09, T11, T38 | `IT-ISO-03` · Stores. Fresh PostgreSQL and SQLite plus populated upgrades and reopen. Compare identities, outstanding obligations and unverified legacy projection. | Planned |
-| ISO-04 | [Frozen request and slot](execution-isolation.md#expectations) · [example](execution-isolation.md#board-launch-and-refusal) | T15, T33 | `IT-ISO-04` · Web. Promote a source-pending request under racing settings, exercise duplicate keys and a standalone launch. Read the committed per-slot capture and count host effects. | Planned |
+| ISO-04 | [Frozen request and slot](execution-isolation.md#expectations) · [example](execution-isolation.md#board-launch-and-refusal) | T15, T33 | `IT-ISO-04` · Web. Promote a source-pending request under racing settings, exercise duplicate keys and a standalone launch. Read the committed per-slot capture and count host effects. | Implemented |
 | ISO-05 | [Native scope and file protection](execution-isolation.md#expectations) · [example](execution-isolation.md#native-application-and-public-evidence) | T05, T06, T14, T25, T26 | `IT-ISO-05` · Native Mac / Native Linux. Use a real process to edit the assigned checkout. Observe the installed identity, permitted tool, denied file and process access and surviving sibling independently. | Planned |
 | ISO-06 | [Checkout and Git attribution](execution-isolation.md#expectations) · [example](execution-isolation.md#board-launch-and-refusal) | T07, T31 | `IT-ISO-06` · Host. Read the diff from the assigned host. Compare protected metadata and both fixture refs before and after. | Planned |
 | ISO-07 | [Destination and route lifetime](execution-isolation.md#expectations) · [example](execution-isolation.md#policy-resolution-and-limits) | T17, T20, T27 | `IT-ISO-07` · Native Mac / Native Linux. Controlled allowed and denied endpoints record connections for offline and permitted modes, DNS and redirect changes and closure during a live stream. | Planned |
@@ -24,8 +26,8 @@ Native qualification also requires independent observation.
 | ISO-11 | [Authorized Run history and SSE](execution-isolation.md#expectations) · [example](execution-isolation.md#board-launch-and-refusal) | T21, T39 | `E2E-ISO-11` · UI. Use the authenticated board and Run inspector for requested, verified, refused, held and historical rows across reload, reconnect and role revocation. Check EN/RU, focus and bounded payload. | Planned |
 | ISO-12 | [Toolchain, cache and listener scope](execution-isolation.md#expectations) · [example](execution-isolation.md#native-application-and-public-evidence) | T32 | `IT-ISO-12` · Native Mac / Native Linux. Observe read-only tools, scoped cache and a permitted listener. Deny a sibling and an expired or revoked grant. Confirm teardown. | Planned |
 | EDGE-ISO-13 | [Retirement with surviving descendants](execution-isolation.md#edge-cases) · [example](execution-isolation.md#lost-reply-checkpoint-and-re-entry) | T08, T27, T37 | `IT-EDGE-ISO-13` · Host. Observe a detached descendant before outer teardown under lost monitor, cancel and restart. Verify the hold and later positive retirement independently. | Planned |
-| EDGE-ISO-14 | [Revision and stale preview races](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T10, T12a, T15 | `IT-EDGE-ISO-14` · Stores. Race two SQL writers with controlled barriers. Clear and re-set the same value. An older token refuses with no new admission effect. | Planned |
-| EDGE-ISO-15 | [Proof divergence and lost reply](execution-isolation.md#edge-cases) · [example](execution-isolation.md#lost-reply-checkpoint-and-re-entry) | T03, T15, T37 | `IT-EDGE-ISO-15` · Web. Use event-first, ACK-first and lost-201 delivery through the projector and receipt reader. Compare incarnation counts and observed prompt effects. | Planned |
+| EDGE-ISO-14 | [Revision and stale preview races](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T10, T12a, T15 | `IT-EDGE-ISO-14` · Stores. Race two SQL writers with controlled barriers. Clear and re-set the same value. An older token refuses with no new admission effect. | Implemented |
+| EDGE-ISO-15 | [Proof divergence and lost reply](execution-isolation.md#edge-cases) · [example](execution-isolation.md#lost-reply-checkpoint-and-re-entry) | T03, T15, T37 | `IT-EDGE-ISO-15` · Web. Use event-first, ACK-first and lost-201 delivery through the projector and receipt reader. Compare incarnation counts and observed prompt effects. | Implemented |
 | EDGE-ISO-16 | [Stale delivery or incompatible peer](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T12, T23 | `IT-EDGE-ISO-16` · Matrix. Use local direct, addressed direct, WSS and HTTPS poll controls. Vary boot, driver, method token and lease between selection and effect. Confirm refusal and a permitted legacy control. | Planned |
 | EDGE-ISO-17 | [Unqualified companion refusal](execution-isolation.md#edge-cases) · [example](execution-isolation.md#commands-and-independent-authorities) | T14a, T29, T30 | `IT-EDGE-ISO-17` · Web. Real script and adapter markers show zero effects across unqualified helpers, probes, setup and commands. A pre-provisioned control reaches the gate. | Planned |
 | EDGE-ISO-18 | [Physical roots and ref races](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T07, T14, T26, T31 | `IT-EDGE-ISO-18` · Host. Race real Git and filesystem effects against root substitution, a sibling object and a concurrent legitimate ref update. Confirm the peer path, object and OIDs survive. | Planned |
