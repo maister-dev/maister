@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { executionHostCommandIdPattern } from "./execution-host-reads.ts";
+import { isPublicWorkspaceFilePath } from "./repository-path.ts";
 import { isPublicChangePath } from "./workspace-change-preview.ts";
 import { WORKSPACE_MAX_ARTIFACTS } from "./workspace-prepare.ts";
 
@@ -210,6 +211,7 @@ export function readWorkspaceOutputVerificationRequest(
       rawFile.path.length < 1 ||
       rawFile.path.length > WORKSPACE_OUTPUT_VERIFICATION_MAX_PATH_CHARS ||
       !isPublicChangePath(rawFile.path) ||
+      !isPublicWorkspaceFilePath(rawFile.path) ||
       typeof rawFile.allowEmpty !== "boolean"
     ) {
       return null;
@@ -346,6 +348,23 @@ export function workspaceOutputVerificationRequestDigest(
     .digest("hex");
 }
 
+/** Deterministic RFC-4122-shaped UUIDv5 derived from a base output objectId and prompt commandId. */
+export function deterministicRevisionObjectId(
+  objectId: string,
+  commandId: string,
+): string {
+  const hash = createHash("sha256")
+    .update("maister.runtime-object-revision.v1\0")
+    .update(objectId)
+    .update("\0")
+    .update(commandId)
+    .digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 function normalizeHeading(raw: string): string {
   return raw
     .trim()
@@ -367,10 +386,23 @@ export function findMissingMarkdownSections(
   if (requiredSections.length === 0) return [];
   const headings = new Set<string>();
   const lines = markdown.replace(/\r\n?/gu, "\n").split("\n");
+  let startIndex = 0;
+
+  // Skip leading YAML frontmatter (`---` ... `---` / `...`) so its closing
+  // delimiter cannot turn the last metadata key into a false Setext H2 heading.
+  if (lines.length >= 2 && /^---[ \t]*$/u.test(lines[0])) {
+    for (let j = 1; j < lines.length; j++) {
+      if (/^(?:---|\.\.\.)[ \t]*$/u.test(lines[j])) {
+        startIndex = j + 1;
+        break;
+      }
+    }
+  }
+
   let fenceChar: string | null = null;
   let fenceLen = 0;
 
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = startIndex; i < lines.length; i++) {
     const line = lines[i];
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})/u.exec(line);
     if (fenceMatch) {
@@ -393,7 +425,7 @@ export function findMissingMarkdownSections(
       if (norm) headings.add(norm);
       continue;
     }
-    if (i > 0 && /^ {0,3}(?:=+|-+)[ \t]*$/u.test(line)) {
+    if (i > startIndex && /^ {0,3}(?:=+|-+)[ \t]*$/u.test(line)) {
       const prev = lines[i - 1].trim();
       if (prev.length > 0 && !/^ {0,3}(?:`{3,}|~{3,}|>|\s*$)/u.test(prev)) {
         const norm = normalizeHeading(prev);

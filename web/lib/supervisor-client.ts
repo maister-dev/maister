@@ -2407,7 +2407,7 @@ export async function verifyWorkspaceOutputs(
     body: input,
     ctx: "verifyWorkspaceOutputs",
     fallbackCode: "ACP_PROTOCOL",
-    timeoutMs: 15_000,
+    timeoutMs: 60_000,
   });
   const parsed = WorkspaceOutputVerificationResponseSchema.safeParse(result.body);
   if (

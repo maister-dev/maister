@@ -13,12 +13,13 @@ import type {
   WorkspaceOutputVerificationResponse,
 } from "../../../runtime/workspace-output-verification";
 import type { NodeDef } from "@/lib/config.schema";
-import type {
-  NodeAttemptOutputRepair,
-  NodeAttemptOutputRepairSnapshot,
-  OutputDeficiencyCode,
-  OutputRepairDeficiencyInput,
-  OutputRepairVerifiedArtifact,
+import {
+  isAiOutputNodeType,
+  type NodeAttemptOutputRepair,
+  type NodeAttemptOutputRepairSnapshot,
+  type OutputDeficiencyCode,
+  type OutputRepairDeficiencyInput,
+  type OutputRepairVerifiedArtifact,
 } from "@/lib/flows/graph/output-repair";
 import type { RepairPreservedOutput } from "@/lib/flows/graph/repair-feedback";
 
@@ -68,11 +69,7 @@ export interface DeclaredAiWorkspaceFile {
 export function declaredAiWorkspaceFiles(
   node: NodeDef,
 ): DeclaredAiWorkspaceFile[] {
-  const isAi =
-    node.type === "ai_coding" ||
-    node.type === "judge" ||
-    node.type === "orchestrator";
-  if (!isAi) return [];
+  if (!isAiOutputNodeType(node.type)) return [];
   const out: DeclaredAiWorkspaceFile[] = [];
   for (const item of node.output?.produces ?? []) {
     if (item.visual_evidence !== undefined || typeof item.path !== "string") {

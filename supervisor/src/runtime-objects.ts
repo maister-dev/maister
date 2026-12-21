@@ -48,28 +48,15 @@ import {
   RetryableUploadInterruptedError,
   isStreamAbortError,
 } from "./upload-failure-classification";
-import type { RuntimeObjectSealOutcome } from "../../runtime/workspace-output-verification";
+import {
+  deterministicRevisionObjectId,
+  type RuntimeObjectSealOutcome,
+} from "../../runtime/workspace-output-verification";
+export { deterministicRevisionObjectId };
 import { encodeSessionContent } from "./session-content-json";
 import { readStableRegularFile, type ConfinedReadFailureReason } from "./prompt-confinement";
 
 export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
-
-/** Deterministic RFC-4122-shaped UUIDv5 derived from base objectId and prompt commandId. */
-export function deterministicRevisionObjectId(
-  objectId: string,
-  commandId: string,
-): string {
-  const hash = createHash("sha256")
-    .update("maister.runtime-object-revision.v1\0")
-    .update(objectId)
-    .update("\0")
-    .update(commandId)
-    .digest();
-  hash[6] = (hash[6] & 0x0f) | 0x50;
-  hash[8] = (hash[8] & 0x3f) | 0x80;
-  const hex = hash.subarray(0, 16).toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
 
 export type RuntimeObjectPublicMetadata = {
   objectId: string;

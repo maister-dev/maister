@@ -8,6 +8,7 @@ import {
 } from "../../../../runtime/execution-host-profile";
 import {
   effectiveExecutionHostOperations,
+  executionHostControlTimeoutMs,
   permitsExecutionHostControl,
 } from "../../../../runtime/execution-host-control";
 import {
@@ -112,9 +113,10 @@ describe("UT-AOV-01 verifyWorkspaceOutputs catalog, negotiation, and demand", ()
       profile: "control",
       direction: "webToHost",
       authority: "workspaceOwner",
-      deadlineMs: 15000,
+      deadlineMs: 60000,
       outcome: "reconcileReceipt",
     });
+    expect(executionHostControlTimeoutMs("verifyWorkspaceOutputs")).toBe(60_000);
 
     const supported = ["verifyWorkspaceOutputs", "session.output-verification.v1"];
     expect(intersectOperations(supported, ["verifyWorkspaceOutputs"])).toEqual([]);

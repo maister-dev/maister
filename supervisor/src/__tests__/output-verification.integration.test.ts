@@ -491,4 +491,35 @@ describe("Phase 4 supervisor verifyWorkspaceOutputs", () => {
     expect(conflict.status).toBe(409);
     expect(conflict.body.details?.reason).toBe("command_digest_mismatch");
   });
+
+  it("prefixes reserved runtime-object basenames so sealed declared outputs keep run retention and avoid internal name collisions", async () => {
+    const ctx = await setupWorkspace();
+    await mkdir(join(ctx.dir, "artifacts"), { recursive: true });
+    await writeFile(join(ctx.dir, "artifacts/workspace-media-preview"), "preview-data", "utf8");
+    await writeFile(join(ctx.dir, "artifacts/structured-ask-upload"), "ask-data", "utf8");
+    await writeFile(join(ctx.dir, "artifacts/workspace-attachment"), "attach-data", "utf8");
+    await writeFile(join(ctx.dir, "artifacts/scratch-upload-notes.txt"), "scratch-data", "utf8");
+
+    const res = await postVerify(
+      ctx.host,
+      ctx.handle,
+      makeRequest(ctx, {
+        files: [
+          { id: "media", path: "artifacts/workspace-media-preview", allowEmpty: false },
+          { id: "ask", path: "artifacts/structured-ask-upload", allowEmpty: false },
+          { id: "attach", path: "artifacts/workspace-attachment", allowEmpty: false },
+          { id: "scratch", path: "artifacts/scratch-upload-notes.txt", allowEmpty: false },
+        ],
+      }),
+    );
+    expect(res.status).toBe(200);
+    for (const entry of res.body.entries) {
+      expect(entry.status).toBe("sealed");
+      expect(entry.objectId).toBeTruthy();
+      const obj = ctx.host.hostState.getRuntimeObject(entry.objectId!);
+      expect(obj).toBeTruthy();
+      expect(obj!.retentionClass).toBe("run");
+      expect(obj!.logicalName.startsWith("output-")).toBe(true);
+    }
+  });
 });

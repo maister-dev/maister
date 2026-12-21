@@ -48,6 +48,7 @@ import {
   type FlowGraph,
 } from "@/lib/flows/graph/compile";
 import {
+  isAiOutputNodeType,
   OUTPUT_REPAIR_HARD_MAX_TURNS,
   resolveEffectiveRepairPolicy,
   type OutputRepairPolicyLike,
@@ -137,14 +138,6 @@ async function needsDistribution(db: Reader, projectId: string, refs: readonly s
     )
     .limit(1);
   return Boolean(distribution);
-}
-
-function isAiOutputNodeType(nodeType: string): boolean {
-  return (
-    nodeType === "ai_coding" ||
-    nodeType === "judge" ||
-    nodeType === "orchestrator"
-  );
 }
 
 /**

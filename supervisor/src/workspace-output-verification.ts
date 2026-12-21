@@ -12,6 +12,11 @@ import type {
 
 import { posix } from "node:path";
 
+import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../runtime/object-integrity";
+import {
+  WORKSPACE_CAPTURE_OBJECT_NAME,
+  WORKSPACE_MEDIA_OBJECT_NAME,
+} from "../../runtime/workspace-change-preview";
 import {
   findMissingMarkdownSections,
   WORKSPACE_OUTPUT_VERIFICATION_SCHEMA,
@@ -115,9 +120,18 @@ function inferMimeType(logicalPath: string): string {
   return "application/octet-stream";
 }
 
+const RESERVED_LOGICAL_NAMES = new Set<string>([
+  WORKSPACE_MEDIA_OBJECT_NAME,
+  WORKSPACE_CAPTURE_OBJECT_NAME,
+  STRUCTURED_ASK_UPLOAD_OBJECT_NAME,
+]);
+
 function safeLogicalName(logicalPath: string): string {
   const base = posix.basename(logicalPath) || "output";
-  const prefixed = base.startsWith("scratch-upload-") ? `output-${base}` : base;
+  const prefixed =
+    base.startsWith("scratch-upload-") || RESERVED_LOGICAL_NAMES.has(base)
+      ? `output-${base}`
+      : base;
   return prefixed.slice(0, 128);
 }
 
@@ -402,6 +416,26 @@ export async function verifyWorkspaceOutputs(
   }
   if (existing?.phase === "completed") {
     const cached = existing.body as WorkspaceOutputVerificationResponse;
+    const statusCounts: Record<string, number> = {};
+    let sealedCount = 0;
+    for (const entry of cached.entries) {
+      statusCounts[entry.status] = (statusCounts[entry.status] ?? 0) + 1;
+      if (entry.status === "sealed") sealedCount += 1;
+    }
+    logger.info(
+      {
+        runId,
+        assignmentId,
+        assignmentEpoch,
+        mode: cached.mode,
+        fileCount: cached.entries.length,
+        sealedCount,
+        statusCounts,
+        durationMs: Date.now() - startedAt,
+        replayed: true,
+      },
+      "supervisor.output_verification.completed",
+    );
     return { ...cached, replayed: true };
   }
   if (existing?.phase === "rejected") {
