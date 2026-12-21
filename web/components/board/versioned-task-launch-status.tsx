@@ -130,7 +130,9 @@ export function VersionedTaskLaunchStatus({
       ) : null}
       {intent.uncertain ? (
         <p role="alert">{t("admission.uncertain")}</p>
-      ) : intent.errorReason ? (
+      ) : null}
+      {intent.errorReason &&
+      intent.errorReason !== "launch_response_unknown" ? (
         <p role="alert">{t(taskLaunchReasonKey(intent.errorReason))}</p>
       ) : null}
       {!complete ? (

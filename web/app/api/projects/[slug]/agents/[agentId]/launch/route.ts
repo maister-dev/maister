@@ -18,6 +18,7 @@ import {
   taskLaunchRequestKey,
   taskLaunchErrorResponse,
 } from "@/lib/tasks/launch-http";
+import { isIsolationLaunchReason } from "@/lib/tasks/launch-reason";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
 import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { privateJson } from "@/lib/api/private-json";
@@ -196,7 +197,8 @@ export async function POST(
     if (
       err instanceof MaisterError &&
       typeof err.details?.reason === "string" &&
-      String(err.details.reason).startsWith("launch_")
+      (err.details.reason.startsWith("launch_") ||
+        isIsolationLaunchReason(err.details.reason))
     )
       return taskLaunchErrorResponse(err);
 

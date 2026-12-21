@@ -24,6 +24,7 @@ import { and, eq, isNotNull } from "drizzle-orm";
 
 import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import { loadTaskQualificationInput } from "./qualification";
+import { taskIsolationRevisionFence } from "./launch-isolation";
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
 import { assertStoredTaskLaunchServerSource } from "./launch-server-source";
 
@@ -290,6 +291,7 @@ export async function agentTargetMetadataToken(
       trust: installed.install.trustStatus,
     },
     platformRunner: runtime?.defaultRunnerId ?? null,
+    ...(await taskIsolationRevisionFence(db, project.id, catalog.map(({ id }) => id))),
     runners: catalog
       .map((runner) => ({ id: runner.id, digest: retryDigest(runner) }))
       .sort((left, right) => left.id.localeCompare(right.id)),

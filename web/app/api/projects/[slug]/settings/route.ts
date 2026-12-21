@@ -29,8 +29,11 @@ import { autoPromotionConfigSchema } from "@/lib/auto-promotion/config";
 import { projectCompletionPatchSchema } from "@/lib/auto-promotion/completion-policy";
 import { setProjectCompletion } from "@/lib/auto-promotion/completion-settings";
 import {
+  type SettingsSubmission,
   assertIsolationMutationOrigin,
+  isolationSettingsError,
   parseIsolationPatch,
+  readSettingsBody,
   writeProjectIsolation,
 } from "@/lib/execution-isolation/settings";
 
@@ -105,22 +108,28 @@ function httpStatusForCode(code: string): number {
   }
 }
 
-function errorResponse(err: unknown, slug: string): NextResponse {
+function errorResponse(
+  err: unknown,
+  slug: string,
+  submitted: SettingsSubmission,
+): NextResponse {
   const failure = configMutationError(err);
 
   if (isMaisterError(failure)) {
     return NextResponse.json(
-      {
-        code: failure.code,
-        message: failure.message,
-        ...(failure.details ? { details: failure.details } : {}),
-      },
+      submitted === null || submitted.isolation !== undefined
+        ? isolationSettingsError(failure)
+        : {
+            code: failure.code,
+            message: failure.message,
+            ...(failure.details ? { details: failure.details } : {}),
+          },
       { status: httpStatusForCode(failure.code) },
     );
   }
 
   log.error(
-    { slug, err: failure instanceof Error ? failure.message : String(failure) },
+    { slug, errorType: failure instanceof Error ? failure.name : "unknown" },
     "project settings API error",
   );
 
@@ -135,6 +144,7 @@ export async function PATCH(
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { slug } = await params;
+  let submitted: SettingsSubmission = null;
 
   try {
     // Auth-first (Codex-4): authenticate + resolve + authorize BEFORE touching the
@@ -156,16 +166,9 @@ export async function PATCH(
     await requireProjectAction(project.id, "editSettings");
     assertIsolationMutationOrigin(req);
 
-    let body: z.infer<typeof patchBodySchema>;
+    const body = await readSettingsBody(req, patchBodySchema);
 
-    try {
-      body = patchBodySchema.parse(await req.json());
-    } catch (err) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid PATCH body: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+    submitted = body;
     const isolationPatch =
       body.isolation === undefined
         ? undefined
@@ -454,6 +457,6 @@ export async function PATCH(
       autonomyDefaults: body.autonomyDefaults,
     });
   } catch (err) {
-    return errorResponse(err, slug);
+    return errorResponse(err, slug, submitted);
   }
 }

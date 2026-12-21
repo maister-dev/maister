@@ -1,4 +1,3 @@
-import { readWorkspaceIntegrityLimit } from "@/lib/agents/operational-diagnostics";
 import "server-only";
 
 import { NextResponse } from "next/server";
@@ -6,7 +5,9 @@ import pino from "pino";
 import { z } from "zod";
 
 import { taskLaunchConflictReferenceSchema } from "./launch-conflict";
+import { taskLaunchPublicReason } from "./launch-reason";
 
+import { readWorkspaceIntegrityLimit } from "@/lib/agents/operational-diagnostics";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { httpStatusForCode } from "@/lib/api/project-route-helpers";
@@ -32,6 +33,13 @@ const PUBLIC_LAUNCH_MESSAGES: Readonly<Record<string, string>> = {
     "Wait for the parent workspace on its original supervisor, then retry.",
   launch_request_setup_required:
     "Complete the selected setup or use the source run's supported retry action, then refresh launch options.",
+  launch_settings_changed: "Launch settings have changed",
+  launch_isolation_unavailable:
+    "The selected executor cannot enforce the required isolation",
+  launch_isolation_access_exceeds_ceiling:
+    "The requested access exceeds the allowed isolation policy",
+  launch_isolation_executor_unavailable:
+    "The selected executor is temporarily unavailable",
   flow_runner_unresolved:
     "Assign an available runner to the indicated Flow slot, then refresh launch options.",
   flow_settings_enforcement_refused:
@@ -217,7 +225,7 @@ export function taskLaunchErrorResponse(error: unknown): NextResponse {
     const originalReason = manifest
       ? `flow_${manifest.kind}`
       : typeof error.details?.reason === "string"
-        ? error.details.reason
+        ? taskLaunchPublicReason(error.code, error.details.reason)
         : "launch_technical_precondition";
     const enforcement =
       originalReason === "flow_settings_enforcement_refused"

@@ -29,11 +29,13 @@ import {
   type SupervisorDiagnostics,
 } from "@/lib/execution-host";
 import {
+  type SettingsSubmission,
   assertIsolationMutationOrigin,
-  isolationSettingsErrorDetails,
   parseIsolationPatch,
   prepareRunnerIsolationWrite,
+  readSettingsBody,
   recordIsolationEdit,
+  runnerSettingsError,
 } from "@/lib/execution-isolation/settings";
 
 const log = pino({
@@ -154,20 +156,19 @@ function statusForCode(code: string): number {
   }
 }
 
-function errorResponse(err: unknown, runnerId: string): NextResponse {
+function errorResponse(
+  err: unknown,
+  runnerId: string,
+  submitted: SettingsSubmission = {},
+): NextResponse {
   if (isMaisterError(err)) {
-    return NextResponse.json(
-      {
-        code: err.code,
-        message: err.message,
-        ...isolationSettingsErrorDetails(err),
-      },
-      { status: statusForCode(err.code) },
-    );
+    return NextResponse.json(runnerSettingsError(err, submitted), {
+      status: statusForCode(err.code),
+    });
   }
 
   log.error(
-    { runnerId, err: err instanceof Error ? err.message : String(err) },
+    { runnerId, errorType: err instanceof Error ? err.name : "unknown" },
     "platform ACP runner mutation error",
   );
 
@@ -175,17 +176,6 @@ function errorResponse(err: unknown, runnerId: string): NextResponse {
     { code: "CRASH", message: "internal error" },
     { status: 500 },
   );
-}
-
-async function parseJson(req: NextRequest): Promise<unknown> {
-  try {
-    return await req.json();
-  } catch (err) {
-    throw new MaisterError(
-      "CONFIG",
-      `invalid JSON body: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
 }
 
 async function loadDiagnosticsForReadiness(): Promise<{
@@ -328,21 +318,17 @@ export async function PATCH(
 ): Promise<NextResponse> {
   const { runnerId } = await params;
 
+  let submitted: SettingsSubmission = null;
+
   try {
     const actor = await requireGlobalRole("admin");
 
     assertIsolationMutationOrigin(req);
 
-    const parsed = patchBodySchema.safeParse(await parseJson(req));
+    const body = await readSettingsBody(req, patchBodySchema);
 
-    if (!parsed.success) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid PATCH body: ${parsed.error.message}`,
-      );
-    }
-
-    const { isolation, ...changes } = parsed.data;
+    submitted = body;
+    const { isolation, ...changes } = body;
     const patch =
       isolation === undefined ? undefined : parseIsolationPatch(isolation);
     const diagnostics = await loadDiagnosticsForReadiness();
@@ -387,6 +373,6 @@ export async function PATCH(
 
     return NextResponse.json({ ok: true });
   } catch (err) {
-    return errorResponse(err, runnerId);
+    return errorResponse(err, runnerId, submitted);
   }
 }

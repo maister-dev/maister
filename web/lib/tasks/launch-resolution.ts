@@ -23,6 +23,7 @@ import { and, eq } from "drizzle-orm";
 import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
+import { flowIsolationPreviewSlots, taskIsolationRevisionFence, type TaskIsolationPreviewSlot } from "./launch-isolation";
 import { resolveTaskLaunchCapabilities } from "./launch-capabilities";
 import { selectedTaskLaunchRevision } from "./launch-package-selection";
 import { captureTaskLaunchFlowAssets } from "./launch-flow-assets";
@@ -55,7 +56,7 @@ import {
 import { assertFlowStaticEnforcement } from "@/lib/acp-runners/enforcement-preflight";
 import { runnerAdmissionError } from "@/lib/flows/runner-admission-error";
 import { resolveConsensusAgentSlots } from "@/lib/flows/graph/consensus/agent-slots";
-import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
+import { classifyStoredFlowManifest, parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { resolveFlowRef } from "@/lib/flows/resolve-flow-ref";
 import { assertFlowLaunchable } from "@/lib/flows/launchability-gate";
 import {
@@ -252,6 +253,7 @@ export async function taskLaunchSettingsMetadataToken(
       capabilities?.capabilityResolutionDigest ?? null,
     runtimeRunner: runtime?.defaultRunnerId ?? null,
     flowRunner: flowRunner?.defaultRunnerId ?? null,
+    ...(await taskIsolationRevisionFence(db, row.project.id, catalog.map(({ id }) => id))),
     bindings: [...bindings].sort((a, b) => a.slotKey.localeCompare(b.slotKey)),
     runners: catalog
       .map((runner) => ({ id: runner.id, digest: retryDigest(runner) }))
@@ -294,9 +296,9 @@ export async function taskLaunchSettingsPreview(
   taskId: string,
   selection: Partial<TaskLaunchRequest> = {},
 ) {
-  const { metadataToken, project } = await taskLaunchPolicyNeutralPreview(db, taskId, selection);
+  const { metadataToken, project, isolationSlots, isolationFlowRevisionId } = await taskLaunchPolicyNeutralPreview(db, taskId, selection);
   const placement = await resolveTaskLaunchPlacement(db, project, selection.executionHostId);
-  return { metadataToken, placement };
+  return { metadataToken, placement, projectId: project.id, isolationSlots, isolationFlowRevisionId };
 }
 
 export async function taskLaunchPolicyNeutralPreview(
@@ -304,12 +306,6 @@ export async function taskLaunchPolicyNeutralPreview(
   taskId: string,
   selection: Partial<TaskLaunchRequest> = {},
 ) {
-  const metadataToken = await taskLaunchSettingsMetadataToken(
-    db,
-    taskId,
-    selection,
-  );
-
   const [row] = await db
     .select({ task: tasks, project: projects })
     .from(tasks)
@@ -318,7 +314,17 @@ export async function taskLaunchPolicyNeutralPreview(
 
   if (!row) throw launchRefusal("launch_task_missing", "PRECONDITION");
   const { task, project } = row;
-  if (selection.agentId) return { metadataToken, rawMetadata: metadataToken, project, task };
+  if (selection.agentId) {
+    const settings = await resolveAgentTaskLaunchSettings(db, task, project, selection);
+    const isolationSlots = settings.sessions.map((session): TaskIsolationPreviewSlot => ({
+      slotKey: session.sessionName,
+      runner: session.runnerSnapshot,
+      workspace: settings.workspace,
+    }));
+
+    return { metadataToken: settings.resolutionToken, rawMetadata: settings.resolutionToken, project, task, isolationSlots, isolationFlowRevisionId: undefined };
+  }
+  const metadataToken = await taskLaunchSettingsMetadataToken(db, taskId, selection);
   const selector = selection.flowId ?? task.flowId;
   const flow = selector
     ? await resolveTaskLaunchFlow(db, task.projectId, selector)
@@ -331,13 +337,50 @@ export async function taskLaunchPolicyNeutralPreview(
         flowRevisionId: selected.revision.id,
       })
     : null;
+  const isolationSlots = await taskFlowIsolationPreviewSlots(db, task, project, selection, flow, selected?.revision);
 
   return {
     metadataToken: composeTaskLaunchSettingsToken(metadataToken, assets),
     rawMetadata: metadataToken,
     project,
     task,
+    isolationSlots,
+    isolationFlowRevisionId: selected?.revision?.id,
   };
+}
+
+async function taskFlowIsolationPreviewSlots(
+  db: Db,
+  task: typeof tasks.$inferSelect,
+  project: typeof projects.$inferSelect,
+  selection: Partial<TaskLaunchRequest>,
+  flow: typeof flows.$inferSelect | null,
+  revision: typeof flowRevisions.$inferSelect | null | undefined,
+): Promise<readonly TaskIsolationPreviewSlot[]> {
+  const [runtime] = await db.select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
+    .from(platformRuntimeSettings).where(eq(platformRuntimeSettings.id, "singleton"));
+  const catalog = await loadProjectRunnerCatalog(db, project, { executionHostId: selection.executionHostId });
+  const stored = revision ? classifyStoredFlowManifest(revision.manifest) : null;
+  if (flow && revision && stored?.compatible) {
+    const binding = await readFlowRunnerBinding(db, flow.id);
+    const inspection = inspectFlowRunners({
+      manifest: stored.manifest,
+      bindings: await loadFlowRunnerBindings(db, project.id, revision.id),
+      draft: selection.flowRunnerDraft,
+      taskRunnerId: task.runnerId,
+      launchOverrideRunnerId: selection.runnerId,
+      projectFlow: { defaultRunnerId: binding?.defaultRunnerId },
+      platformFlow: { defaultRunnerId: revision.defaultRunnerId },
+      project: { defaultRunnerId: project.defaultRunnerId },
+      platform: { defaultRunnerId: runtime?.defaultRunnerId ?? null },
+      runners: catalog,
+    });
+
+    return flowIsolationPreviewSlots(stored.manifest, inspection);
+  }
+  const runnerId = selection.runnerId ?? task.runnerId ?? project.defaultRunnerId ?? runtime?.defaultRunnerId;
+
+  return [{ slotKey: "default", runner: catalog.find(({ id }) => id === runnerId) ?? null, workspace: "worktree" }];
 }
 
 export async function taskLaunchSettingsToken(

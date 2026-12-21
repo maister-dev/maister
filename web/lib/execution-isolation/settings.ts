@@ -18,7 +18,11 @@ import {
   projects,
   users,
 } from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  isMaisterError,
+  MaisterError,
+  type MaisterErrorCode,
+} from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
@@ -73,10 +77,50 @@ export function assertIsolationMutationOrigin(request: Request): void {
   assertInteractiveLaunchOrigin(request);
 }
 
+const refusals = {
+  isolation_settings_invalid: [
+    "CONFIG",
+    "Invalid execution isolation settings",
+  ],
+  isolation_settings_revision_changed: [
+    "CONFLICT",
+    "Execution isolation settings have changed",
+  ],
+  isolation_settings_unavailable: [
+    "CONFLICT",
+    "Required isolation is unavailable",
+  ],
+} as const;
+
+function refusal(reason: keyof typeof refusals): MaisterError {
+  const [code, message] = refusals[reason];
+
+  return new MaisterError(code, message, { details: { reason } });
+}
+
 function invalidSettings(): MaisterError {
-  return new MaisterError("CONFIG", "Invalid execution isolation settings", {
-    details: { reason: "isolation_settings_invalid" },
-  });
+  return refusal("isolation_settings_invalid");
+}
+
+export async function readSettingsBody<T>(
+  request: Request,
+  schema: z.ZodType<T>,
+): Promise<T> {
+  let input: unknown;
+
+  try {
+    input = await request.json();
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof TypeError)
+      throw new MaisterError("CONFIG", "Invalid settings request");
+    throw error;
+  }
+  const parsed = schema.safeParse(input);
+
+  if (!parsed.success)
+    throw new MaisterError("CONFIG", "Invalid settings request");
+
+  return parsed.data;
 }
 
 export function parseIsolationPatch(input: unknown): IsolationPatch {
@@ -119,13 +163,7 @@ export function isolationState(row: Columns): IsolationState {
 }
 
 function revisionChanged(): MaisterError {
-  return new MaisterError(
-    "CONFLICT",
-    "Execution isolation settings have changed",
-    {
-      details: { reason: "isolation_settings_revision_changed" },
-    },
-  );
+  return refusal("isolation_settings_revision_changed");
 }
 
 function nextColumns(current: bigint, patch: IsolationPatch): Columns {
@@ -135,10 +173,7 @@ function nextColumns(current: bigint, patch: IsolationPatch): Columns {
   )
     throw revisionChanged();
   // Required admission stays disabled until the installed driver and dispatch qualify.
-  if (patch.value?.required)
-    throw new MaisterError("CONFLICT", "Required isolation is unavailable", {
-      details: { reason: "isolation_settings_unavailable" },
-    });
+  if (patch.value?.required) throw refusal("isolation_settings_unavailable");
 
   return { isolationRevision: current + 1n, isolationPolicy: patch.value };
 }
@@ -275,14 +310,42 @@ export async function writeProjectIsolation(
   return isolationState(saved);
 }
 
-export function isolationSettingsErrorDetails(error: MaisterError): {
+const messages: Partial<Record<MaisterErrorCode, string>> = {
+  UNAUTHENTICATED: "Sign in required",
+  UNAUTHORIZED: "Settings access denied",
+  ACCOUNT_INACTIVE: "Account inactive",
+  PASSWORD_CHANGE_REQUIRED: "Password change required",
+  CONFIG: "Invalid settings request",
+  PRECONDITION: "Settings precondition failed",
+  CONFLICT: "Settings conflict",
+  EXECUTOR_UNAVAILABLE: "Execution host unavailable",
+};
+
+export function isolationSettingsError(error: MaisterError): {
+  code: MaisterErrorCode;
+  message: string;
   details?: { reason: string };
 } {
-  const reason = error.details?.reason;
+  const { code, details } = error;
+  const reason = details?.reason;
 
-  return reason === "isolation_settings_invalid" ||
-    reason === "isolation_settings_revision_changed" ||
-    reason === "isolation_settings_unavailable"
-    ? { details: { reason } }
-    : {};
+  if (typeof reason === "string" && Object.hasOwn(refusals, reason)) {
+    const [expected, message] = refusals[reason as keyof typeof refusals];
+
+    if (code === expected) return { code, message, details: { reason } };
+  }
+
+  return { code, message: messages[code] ?? "internal error" };
+}
+
+/** Null until validated. Only a body without an isolation edit uses legacy errors. */
+export type SettingsSubmission = Readonly<{ isolation?: unknown }> | null;
+
+export function runnerSettingsError(
+  error: MaisterError,
+  submitted: SettingsSubmission,
+): ReturnType<typeof isolationSettingsError> {
+  return submitted === null || submitted.isolation !== undefined
+    ? isolationSettingsError(error)
+    : { code: error.code, message: error.message };
 }

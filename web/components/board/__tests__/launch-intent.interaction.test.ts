@@ -317,6 +317,109 @@ it("retries an uncertain response with the exact same request key and body acros
   expect(document.body.textContent).toContain("launch.admission.waiting");
 });
 
+it("shows the safe isolation preview refusal", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        ...options,
+        isolation: {
+          version: 1,
+          slots: [
+            {
+              slotKey: "worker",
+              class: "isolated",
+              eligible: false,
+              limitingLayer: "project",
+              reason: "launch_isolation_access_exceeds_ceiling",
+              action: "adjust_settings",
+              diagnostic: "private host path",
+            },
+          ],
+        },
+      }),
+    ),
+  );
+
+  await open();
+
+  expect(document.body.textContent).toContain(
+    "launch.admission.reason.isolationAccessExceedsCeiling",
+  );
+  expect(document.body.textContent).not.toContain("private host path");
+});
+
+it("localizes an isolation refusal from the preview endpoint", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json(
+        {
+          code: "PRECONDITION",
+          message: "private supervisor diagnostics",
+          details: { reason: "launch_isolation_unavailable" },
+        },
+        { status: 409 },
+      ),
+    ),
+  );
+
+  await open();
+
+  expect(document.body.textContent).toContain(
+    "launch.admission.reason.isolationUnavailable",
+  );
+  expect(document.body.textContent).not.toContain(
+    "private supervisor diagnostics",
+  );
+});
+
+it("shows the safe executor refusal while retrying the same launch request", async () => {
+  let attempts = 0;
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url.startsWith("/api/runs/launch-options?"))
+      return Response.json(options);
+    if (url === "/api/task-launch-intents") {
+      if (++attempts === 1)
+        return Response.json(
+          {
+            code: "EXECUTOR_UNAVAILABLE",
+            message: "private executor diagnostics",
+            details: { reason: "launch_isolation_executor_unavailable" },
+          },
+          { status: 503 },
+        );
+
+      return Response.json(receipt, { status: 202 });
+    }
+
+    throw new Error(`Unexpected request ${url}`);
+  });
+
+  vi.stubGlobal("fetch", fetcher);
+  await open();
+  await click("launch.createRun");
+  expect(document.body.textContent).toContain("launch.admission.uncertain");
+  expect(document.body.textContent).toContain(
+    "launch.admission.reason.isolationExecutorUnavailable",
+  );
+  expect(document.body.textContent).not.toContain(
+    "private executor diagnostics",
+  );
+  await click("launch.admission.retryRequest");
+
+  const posts = fetcher.mock.calls.filter(
+    ([url]) => url === "/api/task-launch-intents",
+  );
+
+  expect(posts).toHaveLength(2);
+  expect(posts[1][1]?.body).toBe(posts[0][1]?.body);
+  expect(new Headers(posts[1][1]?.headers).get("Idempotency-Key")).toBe(
+    new Headers(posts[0][1]?.headers).get("Idempotency-Key"),
+  );
+  expect(document.body.textContent).toContain("launch.admission.waiting");
+});
+
 it("refreshes an accepted request on an attention tick and shows a changed queued request as held", async () => {
   const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url.startsWith("/api/runs/launch-options?"))

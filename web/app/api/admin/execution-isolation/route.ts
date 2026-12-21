@@ -9,6 +9,7 @@ import { getDb } from "@/lib/db/client";
 import { platformRuntimeSettings } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
+  isolationSettingsError,
   isolationState,
   readIsolationPatch,
   writePlatformIsolation,
@@ -31,10 +32,10 @@ const statuses: Readonly<Record<string, number>> = {
 
 function refusal(error: unknown): NextResponse {
   if (isMaisterError(error) && statuses[error.code])
-    return NextResponse.json(
-      { code: error.code, message: error.message, details: error.details },
-      { status: statuses[error.code], headers },
-    );
+    return NextResponse.json(isolationSettingsError(error), {
+      status: statuses[error.code],
+      headers,
+    });
   log.error(
     { errorType: error instanceof Error ? error.name : "unknown" },
     "execution isolation settings failed",

@@ -7,6 +7,9 @@ const REASON_KEYS: Readonly<Record<string, string>> = {
   launch_flow_assets_changed: "assetsChanged",
   launch_capabilities_changed: "assetsChanged",
   launch_settings_changed: "settingsChanged",
+  launch_isolation_unavailable: "isolationUnavailable",
+  launch_isolation_access_exceeds_ceiling: "isolationAccessExceedsCeiling",
+  launch_isolation_executor_unavailable: "isolationExecutorUnavailable",
   launch_workspace_changed: "workspaceChanged",
   launch_source_deadline_expired: "sourceDeadline",
   launch_source_host_unavailable: "executionHostUnavailable",
@@ -37,9 +40,54 @@ const REASON_KEYS: Readonly<Record<string, string>> = {
   launch_request_invalid: "requestInvalid",
 };
 
+type IsolationLaunchCode = "PRECONDITION" | "EXECUTOR_UNAVAILABLE";
+const ISOLATION_LAUNCH_REASONS: Readonly<
+  Record<string, Readonly<Partial<Record<IsolationLaunchCode, string>>>>
+> = {
+  isolation_unavailable: {
+    PRECONDITION: "launch_isolation_unavailable",
+    EXECUTOR_UNAVAILABLE: "launch_isolation_executor_unavailable",
+  },
+  launch_isolation_unavailable: {
+    PRECONDITION: "launch_isolation_unavailable",
+  },
+  access_exceeds_ceiling: {
+    PRECONDITION: "launch_isolation_access_exceeds_ceiling",
+  },
+  launch_isolation_access_exceeds_ceiling: {
+    PRECONDITION: "launch_isolation_access_exceeds_ceiling",
+  },
+  launch_isolation_executor_unavailable: {
+    EXECUTOR_UNAVAILABLE: "launch_isolation_executor_unavailable",
+  },
+};
+
+/** Include internal aliases when choosing the sanitized launch presenter. */
+export function isIsolationLaunchReason(reason: unknown): boolean {
+  return (
+    typeof reason === "string" &&
+    Object.hasOwn(ISOLATION_LAUNCH_REASONS, reason)
+  );
+}
+
+/** Map isolation refusals to the public reason appropriate to the error code. */
+export function taskLaunchPublicReason(
+  code: string | undefined,
+  reason: string,
+): string {
+  if (!isIsolationLaunchReason(reason)) return reason;
+
+  const publicReason =
+    code === "PRECONDITION" || code === "EXECUTOR_UNAVAILABLE"
+      ? ISOLATION_LAUNCH_REASONS[reason]?.[code]
+      : undefined;
+
+  return publicReason ?? "launch_technical_precondition";
+}
+
 /** Public reasons are translated by category; backend messages and enum codes stay in diagnostics. */
 export function taskLaunchReasonKey(reason: string): string {
-  return `admission.reason.${REASON_KEYS[reason] ?? "technical"}`;
+  return `admission.reason.${Object.hasOwn(REASON_KEYS, reason) ? REASON_KEYS[reason] : "technical"}`;
 }
 
 /** Public schedule history carries only known admission codes. */

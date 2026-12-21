@@ -16,8 +16,9 @@ import { GET as PREVIEW } from "@/app/api/runs/launch-options/route";
 import { GET } from "@/app/api/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/task-launch-intents/[intentId]/cancel/route";
 import { POST as REPLACE } from "@/app/api/task-launch-intents/[intentId]/replace/route";
-import { executionHosts, platformAcpRunners, projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
+import { executionHosts, platformAcpRunners, platformRuntimeSettings, projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { ISOLATION_WRITER_CAPABILITY, ISOLATION_WRITER_SETTING } from "@/lib/db/writer-capability";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { git } from "@/test-support/git-fixture";
@@ -33,6 +34,7 @@ import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation
 import { seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
 import { MaisterError } from "@/lib/errors";
 import { taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
+import { previewTaskIsolation } from "@/lib/tasks/launch-isolation";
 import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
 import { takeSchedulerLock } from "@/lib/scheduler";
 import { holdQueuedTaskLaunchIntent, prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
@@ -1763,4 +1765,113 @@ it("unsafe enforcement identities and extra error fields never cross the public 
     });
     expect(JSON.stringify(externalRefusal)).not.toContain(privateMarker);
   }
+});
+
+async function editIsolationForTest(update: (tx: Pick<Db, "update">) => Promise<unknown>): Promise<void> {
+  await database.db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config(${ISOLATION_WRITER_SETTING}, ${ISOLATION_WRITER_CAPABILITY}, true)`);
+    await update(tx);
+  });
+}
+
+it("refuses a V2 reservation after an isolation policy edit or clear changes the preview", async () => {
+  const input = await body();
+  const media = "application/vnd.maister.task-launch.v2+json";
+  const query = `taskId=${input.taskId}&placement=anyEligible`;
+  const preview = async () => {
+    const response = await TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
+      headers: { accept: media },
+    }));
+    expect(response.status).toBe(200);
+    return (await response.json()).settingsToken as string;
+  };
+  const original = await preview();
+
+  await editIsolationForTest((tx) => tx.update(projects).set({ isolationRevision: 1n, isolationPolicy: { network: "none" } })
+    .where(eq(projects.id, fixture.projectId)));
+  const edited = await preview();
+  expect(edited).not.toBe(original);
+  await editIsolationForTest((tx) => tx.update(projects).set({ isolationRevision: 2n, isolationPolicy: null })
+    .where(eq(projects.id, fixture.projectId)));
+  const cleared = await preview();
+  expect(cleared).not.toBe(original);
+  expect(cleared).not.toBe(edited);
+
+  await editIsolationForTest((tx) => tx.update(platformAcpRunners).set({ isolationRevision: 1n, isolationPolicy: { toolIds: [] } })
+    .where(eq(platformAcpRunners.id, fixture.runnerId)));
+  const runnerEdited = await preview();
+  expect(runnerEdited).not.toBe(cleared);
+  await editIsolationForTest((tx) => tx.update(platformAcpRunners).set({ isolationRevision: 2n, isolationPolicy: null })
+    .where(eq(platformAcpRunners.id, fixture.runnerId)));
+  const runnerCleared = await preview();
+  expect(runnerCleared).not.toBe(cleared);
+  expect(runnerCleared).not.toBe(runnerEdited);
+
+  await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({ isolationRevision: 1n, isolationPolicy: { network: "none" } })
+    .where(eq(platformRuntimeSettings.id, "singleton")));
+  const platformEdited = await preview();
+  expect(platformEdited).not.toBe(runnerCleared);
+  await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({ isolationRevision: 2n, isolationPolicy: null })
+    .where(eq(platformRuntimeSettings.id, "singleton")));
+  expect(await preview()).not.toBe(runnerCleared);
+
+  const refused = await POST(new Request("http://localhost/api/task-launch-intents", {
+    method: "POST",
+    headers: { "Content-Type": media, Accept: media, Origin: "http://localhost", "Idempotency-Key": randomUUID() },
+    body: JSON.stringify({ ...input, expectedSettingsToken: original, placement: { kind: "anyEligible" } }),
+  }));
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ details: { reason: "launch_settings_changed" } });
+  const legacyRefused = await POST(request(input));
+
+  expect(legacyRefused.status).toBe(409);
+  expect(await legacyRefused.json()).toMatchObject({ details: { reason: "launch_settings_changed" } });
+  const { rows } = await database.pool.query("SELECT id FROM task_launch_requests WHERE task_id = $1", [input.taskId]);
+  expect(rows).toEqual([]);
+});
+
+it("projects required isolation as unavailable during drain on the board and V2 previews", async () => {
+  const input = await body();
+  await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" })
+    .where(eq(platformRuntimeSettings.id, "singleton")));
+  await editIsolationForTest((tx) => tx.update(projects).set({
+    isolationRevision: sql`${projects.isolationRevision} + 1`, isolationPolicy: { required: true, network: "none" },
+  }).where(eq(projects.id, fixture.projectId)));
+  await expect(previewTaskIsolation(database.db, {
+    projectId: fixture.projectId,
+    placement: null,
+    slots: Array.from({ length: 65 }, (_, index) => ({ slotKey: `session${index}`, runner: null, workspace: "worktree" as const })),
+  })).rejects.toMatchObject({ code: "CONFIG", details: { reason: "launch_request_invalid" } });
+  const query = `taskId=${input.taskId}&placement=anyEligible`;
+  const media = "application/vnd.maister.task-launch.v2+json";
+  const options = () => TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
+    headers: { accept: media },
+  }));
+  const withoutAuthority = await options();
+
+  expect(withoutAuthority.status).toBe(200);
+  expect(await withoutAuthority.json()).toMatchObject({ isolation: { slots: [{ class: "isolated", eligible: false }] } });
+  await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "drain" })
+    .where(eq(platformRuntimeSettings.id, "singleton")));
+  const board = await PREVIEW(new NextRequest(`http://localhost/api/runs/launch-options?${query}`));
+  const api = await options();
+
+  expect(board.status).toBe(200);
+  expect(api.status).toBe(200);
+  const boardPreview = await board.json();
+  const apiPreview = await api.json();
+  expect(boardPreview.settingsToken).toBe(apiPreview.settingsToken);
+  expect(boardPreview.isolation).toEqual(apiPreview.isolation);
+  expect(apiPreview.isolation).toEqual({ version: 1, slots: [{
+    slotKey: "default", class: "isolated", eligible: false, limitingLayer: "project",
+    reason: "launch_isolation_unavailable", action: null,
+  }] });
+  const denied = await POST(new Request("http://localhost/api/task-launch-intents", {
+    method: "POST",
+    headers: { "Content-Type": media, Accept: media, Origin: "http://localhost", "Idempotency-Key": randomUUID() },
+    body: JSON.stringify({ ...input, expectedSettingsToken: apiPreview.settingsToken, placement: { kind: "anyEligible" } }),
+  }));
+
+  expect(denied.status).toBe(409);
+  expect(await denied.json()).toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
 });

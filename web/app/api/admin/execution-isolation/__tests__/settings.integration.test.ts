@@ -58,10 +58,28 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
     const anonymous = edit({ bad: true });
 
     requireAdmin.mockRejectedValueOnce(
-      new MaisterError("UNAUTHENTICATED", "Sign in required"),
+      new MaisterError("UNAUTHENTICATED", "private session context", {
+        details: { reason: "private_reason", raw: "private data" },
+      }),
     );
-    expect((await PATCH(anonymous)).status).toBe(401);
+    const refused = await PATCH(anonymous);
+
+    expect(refused.status).toBe(401);
     expect(anonymous.bodyUsed).toBe(false);
+    expect(await refused.json()).toEqual({
+      code: "UNAUTHENTICATED",
+      message: "Sign in required",
+    });
+    requireAdmin.mockRejectedValueOnce(
+      new MaisterError("CONFIG", "private error", {
+        details: { reason: "isolation_settings_invalid", raw: "private data" },
+      }),
+    );
+    expect(await (await GET()).json()).toEqual({
+      code: "CONFIG",
+      message: "Invalid execution isolation settings",
+      details: { reason: "isolation_settings_invalid" },
+    });
 
     expect((await PATCH(foreign)).status).toBe(403);
     expect(foreign.bodyUsed).toBe(false);
@@ -93,6 +111,52 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
       revision: 0,
       value: null,
     });
+  });
+
+  it("keeps malformed JSON and unknown fields out of every settings response", async () => {
+    const platform = await import("../route");
+    const runners = await import("@/app/api/admin/acp-runners/route");
+    const runner = await import("@/app/api/admin/acp-runners/[runnerId]/route");
+    const project = await import("@/app/api/projects/[slug]/settings/route");
+    const { slug } = await seedProjectRow(database.db, { id: randomUUID() });
+    const routes = [
+      ["PATCH", platform.PATCH],
+      ["POST", runners.POST],
+      [
+        "PATCH",
+        (req: NextRequest) =>
+          runner.PATCH(req, {
+            params: Promise.resolve({ runnerId: "fixture" }),
+          }),
+      ],
+      [
+        "PATCH",
+        (req: NextRequest) =>
+          project.PATCH(req, { params: Promise.resolve({ slug }) }),
+      ],
+    ] as const;
+
+    for (const body of ["PRIVATE", '{"isolation":{},"PRIVATE":true}']) {
+      for (const [method, dispatch] of routes) {
+        const req = new NextRequest(origin, {
+          method,
+          headers: { "content-type": "application/json", origin },
+          body,
+        });
+        const result = await dispatch(req);
+
+        expect(result.status).toBe(422);
+        expect(await result.json()).toEqual(
+          dispatch === platform.PATCH
+            ? {
+                code: "CONFIG",
+                message: "Invalid execution isolation settings",
+                details: { reason: "isolation_settings_invalid" },
+              }
+            : { code: "CONFIG", message: "Invalid settings request" },
+        );
+      }
+    }
   });
 
   it("serializes two independent edits and preserves the clear tombstone across an equal re-set", async () => {
@@ -177,6 +241,16 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
     });
     const params = { params: Promise.resolve({ slug }) };
     const isolation = { expectedRevision: 0, value: { mcpIds: [] } };
+    const invalid = await PATCH(
+      edit({ isolation, runnerId: "PRIVATE" }),
+      params,
+    );
+
+    expect(invalid.status).toBe(409);
+    expect(await invalid.json()).toEqual({
+      code: "PRECONDITION",
+      message: "Settings precondition failed",
+    });
     const saved = await PATCH(edit({ isolation }), params);
 
     expect(saved.status).toBe(200);

@@ -1,5 +1,7 @@
 import "server-only";
 
+import { previewTaskIsolation, type TaskIsolationPreview } from "./launch-isolation";
+
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchOptionsRequest } from "./launch-schema";
 import type { TaskLaunchReceipt } from "./launch-types";
@@ -110,6 +112,7 @@ export type TaskLaunchOptionsSnapshot = Readonly<{
   activeLaunch: TaskLaunchReceipt | null;
   target: TaskLaunchOptionsTarget | null;
   executionHostSelection?: TaskLaunchHostSelection;
+  isolation: TaskIsolationPreview;
 }>;
 
 /** Authorization belongs to the adapter; reads never create an intent or resolve repository HEAD. */
@@ -201,6 +204,17 @@ export async function taskLaunchOptionsSnapshot(
     taskRevision: row.task.revision,
     settingsToken,
     ...(placement ? { executionHostSelection: placement.selection } : {}),
+    isolation: await previewTaskIsolation(db, {
+      projectId,
+      flowRevisionId: settings.flowRevisionId ?? undefined,
+      agentId: selection.agentId,
+      slots: settings.sessions.map((slot) => ({
+        slotKey: slot.sessionName,
+        runner: slot.runnerSnapshot,
+        workspace: settings.workspace,
+      })),
+      placement: placement ? { kind: "pinned", executionHostId: placement.selection.effectiveExecutionHostId } : null,
+    }),
     ...state,
     target: {
       kind: settings.kind,

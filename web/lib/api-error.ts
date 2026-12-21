@@ -4,6 +4,10 @@ import { adminUserErrorKey } from "@/lib/admin-user-error";
 import { operationalReasonApiErrorKey } from "@/lib/agents/operational-reason-presenter";
 import { projectMemberErrorKey } from "@/lib/project-member-error";
 import { schedulerJobErrorKey } from "@/lib/scheduler/job-error";
+import {
+  isIsolationLaunchReason,
+  taskLaunchPublicReason,
+} from "@/lib/tasks/launch-reason";
 
 // Client-safe (no server-only): error-body reader for fetch calls against
 // the web API. Translates known codes through the `apiErrors` message
@@ -38,6 +42,15 @@ const SCRATCH_VISIBILITY_ERROR_CODES: Readonly<
   invalid_media: "PRECONDITION",
   workspace_protocol_unsupported: "PRECONDITION",
   payload_too_large: "CONFIG",
+};
+
+const ISOLATION_ERROR_CODES: Readonly<
+  Partial<Record<string, MaisterErrorCode>>
+> = {
+  launch_settings_changed: "CONFLICT",
+  isolation_settings_invalid: "CONFIG",
+  isolation_settings_revision_changed: "CONFLICT",
+  isolation_settings_unavailable: "CONFLICT",
 };
 
 const SCRATCH_REASON_API_ERROR_KEYS: Readonly<Record<string, string>> = {
@@ -114,7 +127,20 @@ export function apiErrorText(body: ApiErrorBody, t: Translate): string {
   if (code === "CONFLICT" && body?.details?.reason === "operation_busy")
     return t("configPublicationBusy");
 
-  const reason = body?.details?.reason ?? body?.reason;
+  const rawReason = body?.details?.reason ?? body?.reason;
+  const reason =
+    typeof rawReason === "string"
+      ? taskLaunchPublicReason(code, rawReason)
+      : undefined;
+
+  if (
+    reason &&
+    (isIsolationLaunchReason(reason) ||
+      (Object.hasOwn(ISOLATION_ERROR_CODES, reason) &&
+        ISOLATION_ERROR_CODES[reason] === code))
+  ) {
+    return t(reason);
+  }
 
   if (
     code === "CONFIG" &&
@@ -134,6 +160,7 @@ export function apiErrorText(body: ApiErrorBody, t: Translate): string {
   }
 
   const operationalKey = operationalReasonApiErrorKey(reason);
+
   if (operationalKey) return t(operationalKey);
 
   if (reason && Object.hasOwn(SCRATCH_REASON_API_ERROR_KEYS, reason)) {

@@ -33,8 +33,12 @@ import {
   assertTaskLaunchTokenAuthentication, assertTaskLaunchTokenAuthority, assertTaskLaunchTokenReadAuthority,
 } from "./launch-token";
 import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchReservation } from "./launch-locks";
-import { launchRefusal } from "@/lib/tasks/launch-refusal";
-import { taskLaunchPolicyNeutralPreview, taskLaunchSettingsMetadataToken } from "./launch-resolution";
+import { lockTaskLaunchIsolationSettings, previewTaskIsolation } from "./launch-isolation";
+import {
+  launchRefusal,
+  taskLaunchPolicyNeutralPreview,
+  taskLaunchSettingsMetadataToken,
+} from "./launch-resolution";
 import { interactiveTaskLaunchV2BodySchema, taskLaunchPlacementSchema } from "./launch-schema";
 import {
   assertStoredTaskLaunchServerSource,
@@ -180,7 +184,7 @@ async function prepareTaskLaunchV2Preview(
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
 ) {
-  const { project, metadataToken, rawMetadata, task } = await taskLaunchPolicyNeutralPreview(db, taskId, input);
+  const { project, metadataToken, rawMetadata, task, isolationSlots, isolationFlowRevisionId } = await taskLaunchPolicyNeutralPreview(db, taskId, input);
   const policy = await resolvePolicy(db, project, input);
   await assertPinnedPolicyScope(db, project, policy);
   return {
@@ -190,6 +194,9 @@ async function prepareTaskLaunchV2Preview(
     placement: policy,
     metadataToken,
     rawMetadata,
+    projectId: project.id,
+    isolationSlots,
+    isolationFlowRevisionId,
   };
 }
 
@@ -198,9 +205,17 @@ export async function taskLaunchV2Preview(
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
 ) {
-  const { metadataToken: _metadataToken, rawMetadata: _rawMetadata, ...snapshot } =
+  const { metadataToken: _metadataToken, rawMetadata, projectId, isolationSlots, isolationFlowRevisionId, ...snapshot } =
     await prepareTaskLaunchV2Preview(db, taskId, input);
-  return snapshot;
+  const isolation = await previewTaskIsolation(db, {
+    projectId, slots: isolationSlots, placement: snapshot.placement,
+    flowRevisionId: isolationFlowRevisionId, agentId: input.agentId,
+  });
+  if (isolation.slots.some(({ class: isolationClass }) => isolationClass === "isolated") &&
+      await taskLaunchSettingsMetadataToken(db, taskId, input) !== rawMetadata)
+    throw launchRefusal("launch_settings_changed");
+
+  return { ...snapshot, isolation };
 }
 
 /** Project-authorized labels for a launch picker. No credential or connection facts are exposed. */
@@ -628,6 +643,15 @@ async function acceptVersionedTaskLaunch(
   const prepared = await prepareTaskLaunchV2Preview(db, request.taskId, request);
   if (prepared.settingsToken !== request.expectedSettingsToken)
     throw launchRefusal("launch_settings_changed");
+  const isolation = await previewTaskIsolation(db, {
+    projectId: scope.projectId,
+    slots: prepared.isolationSlots,
+    placement: prepared.placement,
+    flowRevisionId: prepared.isolationFlowRevisionId,
+    agentId: request.agentId,
+  });
+  const isolationRefusal = isolation.slots.find(({ eligible }) => !eligible);
+  if (isolationRefusal?.reason) throw launchRefusal(isolationRefusal.reason, "PRECONDITION");
   const receipt = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     await lockTaskLaunchReservation(tx, request.taskId);
@@ -652,6 +676,7 @@ async function acceptVersionedTaskLaunch(
     ));
     if (!project) throw launchRefusal("launch_not_found", "PRECONDITION");
     const policy = await resolvePolicy(tx, project, request);
+    await lockTaskLaunchIsolationSettings(tx, project.id);
     if (
       placementToken(prepared.metadataToken, project, policy) !== request.expectedSettingsToken ||
       (await taskLaunchSettingsMetadataToken(tx, task.id, request)) !== prepared.rawMetadata

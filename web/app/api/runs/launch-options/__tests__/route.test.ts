@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { getTableName } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MaisterError } from "@/lib/errors";
 import { LEGACY_STEPS_REFUSAL_MESSAGE } from "@/lib/flows/manifest-shape";
 
 const mocks = vi.hoisted(() => ({
@@ -166,6 +167,24 @@ async function invoke(query: Record<string, string> = {}): Promise<Response> {
 
   return GET(request(query));
 }
+
+it("projects an isolation preview refusal through the safe launch contract", async () => {
+  seedBase();
+  mocks.getLatestFlowRun.mockRejectedValueOnce(
+    new MaisterError("EXECUTOR_UNAVAILABLE", "private executor state", {
+      details: { reason: "isolation_unavailable", path: "private host path" },
+    }),
+  );
+
+  const res = await invoke();
+
+  expect(res.status).toBe(503);
+  expect(await res.json()).toEqual({
+    code: "EXECUTOR_UNAVAILABLE",
+    message: "The selected executor is temporarily unavailable",
+    details: { reason: "launch_isolation_executor_unavailable" },
+  });
+});
 
 it("disables a sibling Flow when its declared runner is unavailable in the launch chooser", async () => {
   seedBase();

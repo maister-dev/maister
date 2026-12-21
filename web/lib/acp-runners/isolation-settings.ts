@@ -28,25 +28,38 @@ export type LoadedRunnerIsolationSettings = Readonly<{
 }>;
 
 type Reader = Pick<Db, "select">;
-type Selection = Readonly<{ projectId: string | null; runnerIds: readonly string[] }>;
-type SettingsRow = Readonly<{ revision: bigint; policy: IsolationPolicyRestriction | null }>;
+type Selection = Readonly<{
+  projectId: string | null;
+  runnerIds: readonly string[];
+}>;
+type SettingsRow = Readonly<{
+  revision: bigint;
+  policy: IsolationPolicyRestriction | null;
+}>;
 type ScopedRow = SettingsRow & Readonly<{ id: string }>;
-type PlatformRow = SettingsRow & Readonly<{ admissionState: LoadedRunnerIsolationSettings["admissionState"] }>;
+type PlatformRow = SettingsRow &
+  Readonly<{ admissionState: LoadedRunnerIsolationSettings["admissionState"] }>;
 
 function projectQuery(db: Reader, projectId: string) {
-  return db.select({
-    id: projects.id,
-    revision: projects.isolationRevision,
-    policy: projects.isolationPolicy,
-  }).from(projects).where(eq(projects.id, projectId));
+  return db
+    .select({
+      id: projects.id,
+      revision: projects.isolationRevision,
+      policy: projects.isolationPolicy,
+    })
+    .from(projects)
+    .where(eq(projects.id, projectId));
 }
 
 function runnerQuery(db: Reader, runnerIds: readonly string[]) {
-  return db.select({
-    id: platformAcpRunners.id,
-    revision: platformAcpRunners.isolationRevision,
-    policy: platformAcpRunners.isolationPolicy,
-  }).from(platformAcpRunners).where(inArray(platformAcpRunners.id, runnerIds))
+  return db
+    .select({
+      id: platformAcpRunners.id,
+      revision: platformAcpRunners.isolationRevision,
+      policy: platformAcpRunners.isolationPolicy,
+    })
+    .from(platformAcpRunners)
+    .where(inArray(platformAcpRunners.id, runnerIds))
     .orderBy(asc(platformAcpRunners.id));
 }
 
@@ -93,7 +106,10 @@ export async function loadRunnerIsolationSettings(
     input.projectId === null
       ? []
       : await projectQuery(db, input.projectId).for("share");
-  const runners = input.runnerIds.length === 0 ? [] : await runnerQuery(db, input.runnerIds).for("share");
+  const runners =
+    input.runnerIds.length === 0
+      ? []
+      : await runnerQuery(db, input.runnerIds).for("share");
 
   return settingsView(input, platform, project, runners);
 }
@@ -103,13 +119,18 @@ export async function readRunnerIsolationSettings(
   input: Selection,
   db: Reader = getDb(),
 ): Promise<LoadedRunnerIsolationSettings> {
-  const [platform] = await db.select({
+  const [platform] = await db
+    .select({
       revision: platformRuntimeSettings.isolationRevision,
       policy: platformRuntimeSettings.isolationPolicy,
       admissionState: platformRuntimeSettings.isolationAdmissionState,
-    }).from(platformRuntimeSettings).where(eq(platformRuntimeSettings.id, "singleton"));
-  const [project] = input.projectId === null ? [] : await projectQuery(db, input.projectId);
-  const runners = input.runnerIds.length === 0 ? [] : await runnerQuery(db, input.runnerIds);
+    })
+    .from(platformRuntimeSettings)
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+  const [project] =
+    input.projectId === null ? [] : await projectQuery(db, input.projectId);
+  const runners =
+    input.runnerIds.length === 0 ? [] : await runnerQuery(db, input.runnerIds);
 
   return settingsView(input, platform, project, runners);
 }

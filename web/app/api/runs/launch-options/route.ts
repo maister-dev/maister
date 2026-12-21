@@ -94,6 +94,8 @@ import { enrolledLaunchRunnerPreview, flowPlacement } from "@/lib/execution-host
 import { activeVersionedTaskLaunch, projectEnrolledLaunchChoices, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
+import { flowIsolationPreviewSlots, previewTaskIsolation } from "@/lib/tasks/launch-isolation";
+import { isIsolationLaunchReason } from "@/lib/tasks/launch-reason";
 import { selectedTaskLaunchRevision } from "@/lib/tasks/launch-package-selection";
 import { captureTaskLaunchFlowAssetsFromRevision } from "@/lib/tasks/launch-flow-assets";
 import {
@@ -350,9 +352,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   } catch (err) {
     if (
       isMaisterError(err) &&
-      ["flow_settings_enforcement_refused", "host_ineligible"].includes(
-        String(err.details?.reason),
-      )
+      (isIsolationLaunchReason(err.details?.reason) ||
+        ["flow_settings_enforcement_refused", "host_ineligible"].includes(
+          String(err.details?.reason),
+        ))
     )
       return taskLaunchErrorResponse(err);
 
@@ -826,8 +829,17 @@ async function readLaunchOptions(
   const launchPreview = previewFence || versioned
     ? await taskLaunchPreviewState(client, task.id)
     : await taskLaunchPreview(db, task.id, selection);
+  const isolation = previewFence && !versioned ? await previewTaskIsolation(client, {
+    projectId: project.id,
+    flowRevisionId: revision?.id,
+    slots: compatibleManifest && runnerInspection
+      ? flowIsolationPreviewSlots(compatibleManifest, runnerInspection)
+      : [{ slotKey: "default", runner: runnerCatalog.find(({ id }) => id === defaultResolution.runnerId) ?? null, workspace: "worktree" }],
+    placement: placement ? { kind: "pinned", executionHostId: placement.selection.effectiveExecutionHostId } : null,
+  }) : undefined;
   const options = {
     ...launchPreview,
+    ...(isolation ? { isolation } : {}),
     ...(enrolledChoicesCursor ? { enrolledChoicesCursor } : {}),
     enforcementRefusal,
     runnerSlots,
@@ -1029,6 +1041,7 @@ async function finalizeLaunchOptions(
         : {}),
       ...(versionedPreview ? {
         settingsToken: versionedPreview.settingsToken, placementV2: versionedPreview.placement,
+        isolation: versionedPreview.isolation,
       } : {}),
       ...(versioned || enrolledChoices.length ? { enrolledChoices, selectedHostRunner } : {}),
       ...branchPage,

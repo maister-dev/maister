@@ -157,6 +157,10 @@ it("previews none without a repository and accepts only the subsequent explicit 
       taskRevision: 0,
       settingsToken: expect.any(String),
       activeLaunch: null,
+      isolation: { version: 1, slots: [{
+        slotKey: "default", class: "legacy", eligible: true,
+        limitingLayer: null, reason: null, action: null,
+      }] },
       target: {
         kind: "agent",
         agentId: selection.agentId,

@@ -1,0 +1,404 @@
+import "server-only";
+
+import type { LoadedRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
+import type { RunnerIsolationContext } from "@/lib/acp-runners/isolation-policy";
+import type { FlowRunnerInspection } from "@/lib/acp-runners/flow-preflight";
+import type { FlowYamlV1 } from "@/lib/config.schema";
+import type { StoredIsolationDecision } from "@/lib/db/isolation-storage-types";
+import type { Db } from "@/lib/execution-host/db";
+import type { TaskLaunchPlacementPolicy } from "./launch-schema";
+import type {
+  IsolationPolicyLayer,
+  IsolationWorkspace,
+} from "../../../runtime/isolation-access-policy";
+
+import { eq } from "drizzle-orm";
+
+import {
+  launchSourceHostIds,
+  readLaunchSourceHost,
+} from "./launch-source-authority";
+
+import {
+  loadRunnerIsolationSettings,
+  readRunnerIsolationSettings,
+} from "@/lib/acp-runners/isolation-settings";
+import { projectRunnerIsolation } from "@/lib/acp-runners/isolation-policy";
+import { executionHosts, platformAcpRunners } from "@/lib/db/schema";
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import { evaluateOperationDemand } from "@/lib/execution-host/operation-demand";
+import { flowCompanionRefusal, type ProtectedCompanionInventory } from "@/lib/execution-isolation/preflight";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import { compileManifest } from "@/lib/flows/graph/compile";
+
+export async function taskIsolationRevisionFence(
+  db: Db,
+  projectId: string,
+  runnerIds: readonly string[],
+) {
+  const settings = await readRunnerIsolationSettings(
+    { projectId, runnerIds },
+    db,
+  );
+
+  return isolationRevisionFence(settings);
+}
+
+function isolationRevisionFence(settings: LoadedRunnerIsolationSettings) {
+  const { admissionState, platform, project, runners } = settings;
+  const editedRunners = [...runners.values()]
+    .filter(({ revision }) => revision > 0)
+    .map(({ id, revision }) => ({ id, revision }));
+  const projectRevision = project?.revision ?? 0;
+
+  if (
+    admissionState === "prepare" &&
+    platform.revision === 0 &&
+    projectRevision === 0 &&
+    editedRunners.length === 0
+  ) {
+    return {};
+  }
+
+  return {
+    isolation: {
+      version: 1,
+      admissionState,
+      platformRevision: platform.revision,
+      projectRevision,
+      runners: editedRunners,
+    },
+  };
+}
+
+/** Called under the reservation owner before recomputing the metadata fence. */
+export async function lockTaskLaunchIsolationSettings(
+  db: Db,
+  projectId: string,
+): Promise<void> {
+  const runners = await db
+    .select({ id: platformAcpRunners.id })
+    .from(platformAcpRunners);
+
+  await loadRunnerIsolationSettings(
+    { projectId, runnerIds: runners.map(({ id }) => id) },
+    db,
+  );
+}
+
+type FlowWorkspaceAccess = "none" | "read" | "write";
+const WORKSPACE_MODE = {
+  none: "none",
+  read: "repo_read",
+  write: "worktree",
+} as const;
+const ACCESS_BY_SCOPE = ["none", "read", "write"] as const;
+const LIMITING_LAYERS: readonly IsolationPolicyLayer[] = [
+  "platform",
+  "runner",
+  "project",
+  "company",
+  "personal",
+  "workload",
+  "workspace",
+];
+const PREVIEW_SLOT_KEY = /^[^\u0000-\u001f\u007f]{1,256}$/u;
+
+export type TaskIsolationPreviewSlot = Readonly<{
+  slotKey: string;
+  runner: Readonly<{ id: string; capabilityAgent: string }> | null;
+  workspace: IsolationWorkspace;
+  flowWorkspaceAccess?: FlowWorkspaceAccess;
+  unqualifiedCompanion?: keyof ProtectedCompanionInventory;
+  authorization?: Readonly<{
+    authority: RunnerIsolationContext["authority"];
+    workload: RunnerIsolationContext["workload"];
+  }>;
+}>;
+
+type PreviewReason =
+  | "launch_isolation_unavailable"
+  | "launch_isolation_access_exceeds_ceiling"
+  | "launch_isolation_executor_unavailable";
+type PreviewSlot = Readonly<{
+  slotKey: string;
+  class: "isolated" | "legacy";
+  eligible: boolean;
+  limitingLayer: IsolationPolicyLayer | "host" | null;
+  reason: PreviewReason | null;
+  action: "adjust_settings" | "choose_host" | "wait_for_host" | null;
+}>;
+export type TaskIsolationPreview = Readonly<{
+  version: 1;
+  slots: readonly PreviewSlot[];
+}>;
+
+/** Read workload demand from the compiled launcher slots, including the Flow's workspace ceilings. */
+export function flowIsolationPreviewSlots(
+  manifest: FlowYamlV1,
+  inspection: FlowRunnerInspection,
+): readonly TaskIsolationPreviewSlot[] {
+  const modes = new Map<string, FlowWorkspaceAccess[]>();
+  const unqualifiedCompanion = flowCompanionRefusal(manifest, false) ?? undefined;
+
+  for (const node of compileManifest(manifest).nodes.values()) {
+    if (!node.session) continue;
+    const settings = node.settings;
+    const access =
+      settings && typeof settings === "object" && "workspaceAccess" in settings
+        ? settings.workspaceAccess
+        : undefined;
+    const mode = access === "read" || access === "none" ? access : "write";
+
+    modes.set(node.session, [...(modes.get(node.session) ?? []), mode]);
+  }
+
+  return [
+    ...inspection.sessions.map((slot): TaskIsolationPreviewSlot => {
+      const declared = modes.get(slot.sessionName) ?? ["write"];
+      const bounds = declared.map((access) => ACCESS_BY_SCOPE.indexOf(access));
+
+      return {
+        slotKey: slot.sessionName,
+        runner:
+          slot.status === "resolved" ? slot.resolution.runnerSnapshot : null,
+        workspace: WORKSPACE_MODE[ACCESS_BY_SCOPE[Math.max(...bounds)]],
+        flowWorkspaceAccess: ACCESS_BY_SCOPE[Math.min(...bounds)],
+        unqualifiedCompanion,
+      };
+    }),
+    ...inspection.consensus.map((slot): TaskIsolationPreviewSlot => ({
+      slotKey: slot.slotKey,
+      runner:
+        slot.status === "resolved" ? slot.resolution.runnerSnapshot : null,
+      workspace: "worktree",
+      unqualifiedCompanion,
+    })),
+  ];
+}
+
+/** Advisory read only. The command owner must independently authorize and capture actual grants. */
+export async function previewTaskIsolation(
+  db: Db,
+  input: Readonly<{
+    projectId: string;
+    slots: readonly TaskIsolationPreviewSlot[];
+    placement: TaskLaunchPlacementPolicy | null;
+    flowRevisionId?: string;
+    agentId?: string;
+  }>,
+): Promise<TaskIsolationPreview> {
+  const { projectId, placement } = input;
+  const { slots } = input;
+
+  if (
+    slots.length > 64 ||
+    slots.some(({ slotKey }) => !PREVIEW_SLOT_KEY.test(slotKey)) ||
+    new Set(slots.map(({ slotKey }) => slotKey)).size !== slots.length
+  ) {
+    throw new MaisterError(
+      "CONFIG",
+      "Execution isolation preview has malformed or too many slots",
+      {
+        details: { reason: "launch_request_invalid" },
+      },
+    );
+  }
+  const settings = await readRunnerIsolationSettings(
+    {
+      projectId,
+      runnerIds: slots.flatMap(({ runner }) => (runner ? [runner.id] : [])),
+    },
+    db,
+  );
+  const protectedDecisions: StoredIsolationDecision[] = [];
+  const results = slots.map((slot): PreviewSlot => {
+    const runnerPolicy = slot.runner
+      ? settings.runners.get(slot.runner.id)?.policy
+      : null;
+    const workload = slot.authorization?.workload;
+    const requiredBy =
+      workload?.demand.required || workload?.restriction?.required
+        ? "workload"
+        : settings.project?.policy?.required
+          ? "project"
+          : runnerPolicy?.required
+            ? "runner"
+            : settings.platform.policy?.required
+              ? "platform"
+              : null;
+
+    if (requiredBy === null) {
+      return {
+        slotKey: slot.slotKey,
+        class: "legacy",
+        eligible: true,
+        limitingLayer: null,
+        reason: null,
+        action: null,
+      };
+    }
+    const unavailable = {
+      slotKey: slot.slotKey,
+      class: "isolated",
+      eligible: false,
+      limitingLayer: requiredBy,
+      reason: "launch_isolation_unavailable",
+      action: null,
+    } as const;
+
+    if (
+      settings.admissionState !== "active" ||
+      !slot.runner ||
+      !slot.authorization ||
+      slot.unqualifiedCompanion !== undefined
+    )
+      return unavailable;
+    const { authority, workload: authorizedWorkload } = slot.authorization;
+    const workspaceCeilings = [
+      authorizedWorkload.flowWorkspaceAccess,
+      slot.flowWorkspaceAccess,
+    ].flatMap((access) =>
+      access === undefined ? [] : [ACCESS_BY_SCOPE.indexOf(access)],
+    );
+    const flowWorkspaceAccess =
+      workspaceCeilings.length === 0
+        ? undefined
+        : ACCESS_BY_SCOPE[Math.min(...workspaceCeilings)];
+
+    try {
+      const { isolationDecision } = projectRunnerIsolation(
+        slot.runner,
+        slot.slotKey,
+        {
+          settings,
+          authority,
+          workload: { ...authorizedWorkload, flowWorkspaceAccess },
+        },
+        slot.workspace,
+      );
+
+      if (isolationDecision?.required !== true) return unavailable;
+      protectedDecisions.push(isolationDecision);
+
+      return { ...unavailable, limitingLayer: "host", action: "choose_host" };
+    } catch (error) {
+      if (!isMaisterError(error)) throw error;
+      if (error.details?.reason === "launch_isolation_access_exceeds_ceiling") {
+        return {
+          ...unavailable,
+          limitingLayer:
+            LIMITING_LAYERS.find(
+              (layer) => layer === error.details?.limitingLayer,
+            ) ?? requiredBy,
+          reason: "launch_isolation_access_exceeds_ceiling",
+          action: "adjust_settings",
+        };
+      }
+      if (error.details?.reason !== "launch_isolation_unavailable") throw error;
+
+      return unavailable;
+    }
+  });
+
+  if (
+    placement &&
+    slots.every(({ runner }) => runner !== null) &&
+    protectedDecisions.length &&
+    (await hasQualifiedIsolationHost(db, {
+      projectId,
+      placement,
+      flowRevisionId: input.flowRevisionId,
+      agentId: input.agentId,
+      slots: protectedDecisions,
+      sessionRunners: Object.fromEntries(
+        slots.flatMap(({ slotKey, runner }) =>
+          runner ? [[slotKey, runner.id] as const] : [],
+        ),
+      ),
+    }))
+  ) {
+    return {
+      version: 1,
+      slots: results.map((slot) =>
+        slot.limitingLayer === "host"
+          ? {
+              ...slot,
+              eligible: true,
+              limitingLayer: null,
+              reason: null,
+              action: null,
+            }
+          : slot,
+      ),
+    };
+  }
+
+  return { version: 1, slots: results };
+}
+
+async function hasQualifiedIsolationHost(
+  db: Db,
+  target: Readonly<{
+    projectId: string;
+    placement: TaskLaunchPlacementPolicy;
+    slots: readonly StoredIsolationDecision[];
+    flowRevisionId?: string;
+    agentId?: string;
+    sessionRunners: Readonly<Record<string, string>>;
+  }>,
+): Promise<boolean> {
+  const {
+    projectId,
+    placement,
+    slots,
+    flowRevisionId,
+    agentId,
+    sessionRunners,
+  } = target;
+  const requiresRepositorySource = slots.some(
+    ({ policy }) => policy.workspace !== "none",
+  );
+  const candidates = await launchSourceHostIds(db, projectId, placement, {
+    requiresRepositorySource,
+  });
+  const runnerIds = [...new Set(Object.values(sessionRunners))];
+
+  for (const hostId of candidates) {
+    try {
+      await readLaunchSourceHost(db, projectId, hostId, {
+        requiresRepositorySource,
+      });
+    } catch (error) {
+      if (
+        isMaisterError(error) &&
+        error.details?.reason === "launch_source_host_unavailable"
+      )
+        continue;
+      throw error;
+    }
+    const [host] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, hostId));
+
+    if (!host || host.retiredAt) continue;
+    const lease =
+      host.kind === "outbound"
+        ? await readActiveDeliveryLease(db, host.id)
+        : null;
+    const result = await evaluateOperationDemand(db, host, lease ?? null, {
+      projectId,
+      runnerIds,
+      flowRevisionId,
+      agentId,
+      requiresRepositorySource,
+      sessionRunners,
+      isolation: { slots, workspace: null },
+    });
+
+    if (!result.reason) return true;
+  }
+
+  return false;
+}

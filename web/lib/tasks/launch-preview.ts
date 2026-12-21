@@ -11,6 +11,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { readTaskLaunchReceipt } from "./launch-receipt";
 import { taskLaunchSettingsPreview } from "./launch-resolution";
 import { getTaskQualificationSummaries } from "./qualification-queries";
+import { previewTaskIsolation, type TaskIsolationPreview } from "./launch-isolation";
 
 import { taskLaunchIntents, taskLaunchRequests } from "@/lib/db/schema";
 import { bindTaskLaunchPlacementToken } from "@/lib/execution-host/project-preference";
@@ -25,8 +26,9 @@ export async function taskLaunchPreview(
   qualification: TaskQualificationSummary | null;
   activeLaunch: TaskLaunchReceipt | null;
   executionHostSelection?: TaskLaunchHostSelection;
+  isolation: TaskIsolationPreview;
 }> {
-  const [{ metadataToken, placement }, state] = await Promise.all([
+  const [{ metadataToken, placement, projectId, isolationSlots, isolationFlowRevisionId }, state] = await Promise.all([
     taskLaunchSettingsPreview(db, taskId, selection),
     taskLaunchPreviewState(db, taskId),
   ]);
@@ -34,6 +36,11 @@ export async function taskLaunchPreview(
   return {
     settingsToken: bindTaskLaunchPlacementToken(metadataToken, placement),
     ...(placement ? { executionHostSelection: placement.selection } : {}),
+    isolation: await previewTaskIsolation(db, {
+      projectId, slots: isolationSlots,
+      flowRevisionId: isolationFlowRevisionId, agentId: selection.agentId,
+      placement: placement ? { kind: "pinned", executionHostId: placement.selection.effectiveExecutionHostId } : null,
+    }),
     ...state,
   };
 }
