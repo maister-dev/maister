@@ -59,6 +59,7 @@ import { foldProtectedCreateReceipt } from "./protected-create-receipt";
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
 import {
   assertCurrentSessionIsolation,
+  assertOfflineCreateOwner,
   assertSameProtectedCreate,
   buildOfflineSessionIntent,
   isolationCreateUnavailable,
@@ -486,8 +487,10 @@ async function createOwnedSessionFromIntent(
     if (!original || replacement) {
       await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
       const offline = await readOfflineAdmission(db, client.assignment);
-      if (offline && (owner.variant !== "agent" || input.options?.bindCredentials || replacement))
-        isolationCreateUnavailable();
+      if (offline) {
+        assertOfflineCreateOwner(offline.source, owner);
+        if (input.options?.bindCredentials || replacement) isolationCreateUnavailable();
+      }
       const prepared = replacement ?? await input.preparePayload();
       if ("isolationIntent" in prepared || "isolationBinding" in prepared)
         isolationCreateUnavailable();
@@ -503,7 +506,7 @@ async function createOwnedSessionFromIntent(
       const commandId = randomUUID();
       const issuedAt = new Date();
       const protection = offline
-        ? buildOfflineSessionIntent({ ...offline, commandId, issuedAt, request: normalized })
+        ? buildOfflineSessionIntent({ ...offline, owner, commandId, issuedAt, request: normalized })
         : null;
       if (!protection) await ensureSessionOutputIntents(db, client, normalized);
       const predecessor = original;

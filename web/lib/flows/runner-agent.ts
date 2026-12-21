@@ -890,7 +890,7 @@ function executorToSupervisorInput(
   return {
     agent: exec.agent,
     model: exec.model,
-    env: exec.env,
+    ...(exec.env === undefined ? {} : { env: exec.env }),
   };
 }
 

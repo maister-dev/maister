@@ -45,6 +45,8 @@ describe("protected session.create private journal", () => {
     } as const;
     const { isolationIntent: _protection, ...request } = payload;
     const input = {
+      source: { kind: "agent" } as const,
+      owner: { variant: "agent", turnId: "turn-1", promptOrdinal: 0 } as const,
       runner: { ...testRunnerSnapshot(slot.runnerId, "codex"), model: payload.runner!.model },
       slot, target: frozen.target, authorityDigest: frozen.authorityDigest,
       issuedAt: new Date(command.issuedAt), commandId: command.id, fence, request,
@@ -52,7 +54,31 @@ describe("protected session.create private journal", () => {
     expect(buildOfflineSessionIntent(input)).toEqual({
       ...frozen, policy, policyDigest: slot.policyDigest,
     });
+    const nodeAttemptId = "1c4df80d-67ac-4cd2-9eed-fe62e07bf297";
+    const flow = {
+      ...input,
+      source: { kind: "flow", stepId: request.stepId } as const,
+      owner: { variant: "node", nodeAttemptId, promptOrdinal: 1 } as const,
+      request: {
+        ...request, nodeAttemptId,
+        capabilityProfileObjectId: "84283665-675a-505d-a492-3dd3a4085b02",
+        capabilityInstructionsObjectId: "9deabca8-91a5-5067-8798-bbf37ae43338",
+      },
+    };
+    expect(buildOfflineSessionIntent(flow)).toEqual({
+      ...frozen, policy, policyDigest: slot.policyDigest,
+    });
+    expect(buildOfflineSessionIntent({ ...flow, request: { ...request, nodeAttemptId } })).toEqual({
+      ...frozen, policy, policyDigest: slot.policyDigest,
+    });
     for (const stale of [
+      { ...flow, source: input.source },
+      { ...flow, owner: input.owner },
+      { ...flow, request: { ...flow.request, stepId: "another" } },
+      { ...flow, request: { ...flow.request, nodeAttemptId: command.id } },
+      { ...flow, request: { ...flow.request, capabilityInstructionsObjectId: undefined } },
+      { ...flow, request: { ...flow.request, capabilityProfileObjectId: flow.request.capabilityInstructionsObjectId } },
+      { ...input, request: flow.request },
       { ...input, request: { ...request, runner: { ...payload.runner!, model: "other" },
         executor: { ...request.executor, model: "other" } } },
       { ...input, authorityDigest: "f".repeat(64) },

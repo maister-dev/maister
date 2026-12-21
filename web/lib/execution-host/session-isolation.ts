@@ -4,6 +4,7 @@ import type { ExecutionAssignment, ExecutionCommand } from "@/lib/db/schema";
 import type { StoredIsolationDecision } from "@/lib/db/isolation-storage-types";
 import type { IsolationIntent, IsolationTarget } from "../../../runtime/execution-isolation";
 import type { CreateSessionPayload } from "./contracts";
+import type { SessionCreateOwner } from "./create-owner-contract";
 import type { CommandEnvelope, CommandFence } from "./types";
 import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
 import type { Db } from "./db";
@@ -20,10 +21,11 @@ import { readRetainedIsolationDemand, requiresIsolation } from "./operation-dema
 import { readQualifiedIsolationCapability } from "./capability-evidence";
 import { asAssignmentId } from "./types";
 
-import { executionHosts, executionIsolationBindings, workspaces } from "@/lib/db/schema";
+import { executionHosts, executionIsolationBindings, runs, workspaces } from "@/lib/db/schema";
 import { runnerExecutorInput, runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import { MaisterError } from "@/lib/errors";
 import { rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/agent-authority";
+import { rereadTaskFlowIsolationAuthority } from "@/lib/execution-isolation/flow-authority";
 import { requireProtectedRunnerReadiness } from "@/lib/execution-isolation/preflight";
 
 export function isolationCreateUnavailable(): never {
@@ -46,6 +48,7 @@ export async function assertUnownedCreateAllowed(
 }
 
 type OfflineAdmission = Readonly<{
+  source: { kind: "agent" } | { kind: "flow"; stepId: string };
   slot: StoredIsolationDecision;
   runner: RunnerSnapshot;
   target: IsolationTarget;
@@ -53,8 +56,17 @@ type OfflineAdmission = Readonly<{
   fence: CommandFence;
 }>;
 
+export function assertOfflineCreateOwner(
+  source: OfflineAdmission["source"],
+  owner: SessionCreateOwner,
+): void {
+  if (owner.variant !== (source.kind === "agent" ? "agent" : "node"))
+    isolationCreateUnavailable();
+}
+
 export function buildOfflineSessionIntent(
   input: OfflineAdmission & Readonly<{
+    owner: SessionCreateOwner;
     commandId: string;
     issuedAt: Date;
     request: CreateSessionPayload;
@@ -63,6 +75,17 @@ export function buildOfflineSessionIntent(
   const { request, slot, issuedAt, authorityDigest, target, fence } = input;
   const { policy, policyDigest } = slot;
   const { runner, executor, adapterLaunch } = request;
+  const { capabilityProfileObjectId: profile, capabilityInstructionsObjectId: instructions } = request;
+  assertOfflineCreateOwner(input.source, input.owner);
+  if (input.source.kind === "flow") {
+    const supplied = profile !== undefined || instructions !== undefined;
+    if (input.owner.variant !== "node" || request.nodeAttemptId !== input.owner.nodeAttemptId ||
+        request.stepId !== input.source.stepId ||
+        (supplied && (!profile || !instructions || profile === instructions)))
+      isolationCreateUnavailable();
+  } else if (request.nodeAttemptId !== undefined || profile !== undefined || instructions !== undefined) {
+    isolationCreateUnavailable();
+  }
   if (
     !slot.required || slot.slot !== "default" || slot.slot !== request.sessionName ||
     !runner || runner.runnerId !== slot.runnerId || runner.adapter !== "codex" ||
@@ -75,7 +98,6 @@ export function buildOfflineSessionIntent(
     adapterLaunch?.preArgs?.length || adapterLaunch?.postArgs?.length ||
     request.autoApprovePermissions || request.readOnlySession || request.mcpServers?.length ||
     request.hooksConfig || request.enforcementProfile || request.outputObjects?.length ||
-    request.capabilityProfileObjectId || request.capabilityInstructionsObjectId ||
     request.packageSkillView || request.addressedPackageSkills?.length ||
     target.hostKey !== fence.hostKey || target.workspace?.id !== request.executionWorkspaceId ||
     authorityDigest !== slot.sourceRevisions.authorityDigest ||
@@ -104,7 +126,20 @@ export async function readOfflineAdmission(
   if (!demand.isolation || demand.isolation.slots.length !== 1 || demand.isolation.workspace)
     isolationCreateUnavailable();
   const [slot] = demand.isolation.slots;
-  const authority = await rereadTaskAgentIsolationAuthority(db, { kind: "run", id: assignment.runId });
+  const [run] = await db.select({
+    kind: runs.runKind, stepId: runs.currentStepId, projectId: runs.projectId,
+  }).from(runs).where(and(
+    eq(runs.id, assignment.runId), eq(runs.executionAssignmentId, assignment.id),
+  ));
+  if (!run || !run.projectId || run.projectId !== slot.sourceRevisions.project?.id)
+    isolationCreateUnavailable();
+  const source = run.kind === "agent" ? { kind: "agent" } as const
+    : run.kind === "flow" && run.stepId ? { kind: "flow", stepId: run.stepId } as const
+      : isolationCreateUnavailable();
+  const owner = { kind: "run", id: assignment.runId } as const;
+  const authority = source.kind === "agent"
+    ? await rereadTaskAgentIsolationAuthority(db, owner)
+    : await rereadTaskFlowIsolationAuthority(db, owner);
   if (!authority || authority.authority.authorityDigest !== slot.sourceRevisions.authorityDigest ||
       authority.authority.ownerId !== slot.sourceRevisions.project?.id) isolationCreateUnavailable();
   const [host] = await db.select().from(executionHosts)
@@ -124,7 +159,7 @@ export async function readOfflineAdmission(
   if (!workspace?.id || !workspace.generation || workspace.id !== assignment.executionWorkspaceId)
     isolationCreateUnavailable();
   return {
-    slot, runner: authority.runner, authorityDigest: authority.authority.authorityDigest,
+    source, slot, runner: authority.runner, authorityDigest: authority.authority.authorityDigest,
     fence: {
       assignmentId: asAssignmentId(assignment.id), assignmentEpoch: assignment.epoch,
       runId: assignment.runId, hostKey: host.hostKey,
@@ -169,8 +204,9 @@ export async function assertCurrentSessionIsolation(
   const protection = request.isolationIntent;
   if (!admission && !protection) return;
   if (!admission || !protection || Date.parse(protection.expiresAt) <= Date.now()) isolationCreateUnavailable();
+  const { intent } = readCreateIntent(command, admission.fence.hostKey);
   const expected = buildOfflineSessionIntent({
-    ...admission, commandId: command.id, issuedAt: command.createdAt, request,
+    ...admission, owner: intent.owner, commandId: command.id, issuedAt: command.createdAt, request,
   });
   const [binding] = await db.select({ requestDigest: executionIsolationBindings.requestDigest })
     .from(executionIsolationBindings).where(and(

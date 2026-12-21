@@ -58,7 +58,10 @@ it("IT-ISO-04 serializes concurrent protected creates and refuses changed input 
 
     expect(await readOfflineAdmission(db, assignment)).toMatchObject({
       slot: { required: true },
+      source: { kind: "agent" },
     });
+    await expect(readOfflineAdmission(db, { ...assignment, id: host.id }))
+      .rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
     await writeFile(
       fixture.source,
       fixture.definition.replace("platform_mcp: false\n", ""),

@@ -31,7 +31,8 @@ and delivery. A stale or missing source refuses the operation. The agent and
 Flow authorities cannot substitute for each other.
 
 This fixture uses no network, provider reference, custom environment, setup,
-commands, hooks, package skills or MCP. A Flow supplies both immutable
+commands, hooks, package skills or MCP. A Flow without a capability bundle
+receives no companion files. A supplied bundle must contain both immutable
 capability files for its own node attempt. The child may read those two files
 only. No parent listing, sibling access or write is granted. The
 [producer test](../../supervisor/test/isolation/darwin-output-producers.test.ts)
