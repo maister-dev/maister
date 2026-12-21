@@ -42,6 +42,13 @@ function retirementRetryAt(now: Date) {
     ELSE NULL END`;
 }
 
+/** Keep a claimed retirement from waiting indefinitely on a contended owner. */
+export async function boundClaimedIsolationRetirementLocks(
+  tx: Pick<Db, "execute">,
+): Promise<void> {
+  await tx.execute(sql`SET LOCAL lock_timeout = '1s'`);
+}
+
 /** Settle a failed lookup under its claim without asserting physical retirement. */
 export async function holdClaimedIsolationRetirement(
   db: Db,
@@ -52,23 +59,26 @@ export async function holdClaimedIsolationRetirement(
     now: Date;
   }>,
 ): Promise<void> {
-  await db
-    .update(executionIsolationBindings)
-    .set({
-      state: "held",
-      holdReason: input.holdReason,
-      nextRetryAt: retirementRetryAt(input.now),
-      claimToken: null,
-      claimExpiresAt: null,
-    })
-    .where(
-      and(
-        eq(executionIsolationBindings.id, input.bindingId),
-        eq(executionIsolationBindings.claimToken, input.claimToken),
-        gt(executionIsolationBindings.claimExpiresAt, sql`clock_timestamp()`),
-        ne(executionIsolationBindings.state, "retired"),
-      ),
-    );
+  await db.transaction(async (tx) => {
+    await boundClaimedIsolationRetirementLocks(tx);
+    await tx
+      .update(executionIsolationBindings)
+      .set({
+        state: "held",
+        holdReason: input.holdReason,
+        nextRetryAt: retirementRetryAt(input.now),
+        claimToken: null,
+        claimExpiresAt: null,
+      })
+      .where(
+        and(
+          eq(executionIsolationBindings.id, input.bindingId),
+          eq(executionIsolationBindings.claimToken, input.claimToken),
+          gt(executionIsolationBindings.claimExpiresAt, sql`clock_timestamp()`),
+          ne(executionIsolationBindings.state, "retired"),
+        ),
+      );
+  });
 }
 
 export async function readIsolationReceiptStore(

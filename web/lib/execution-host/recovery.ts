@@ -73,6 +73,7 @@ import {
 import { parseRuntimeObjectWireMetadata } from "@/lib/supervisor-client";
 import { executionAssignments, executionCommands, executionHosts, executionIsolationBindings, runs, runSessionIncarnations } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
+import { pgErrorOf } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
 
 const defaultLog = pino({
@@ -1298,10 +1299,19 @@ export async function recoverExecutionCommands(
   ): Promise<void> => {
     const { command, claimToken, bindingId } = claim;
     let holdReason: "receipt_unavailable" | "owner_conflict" | null = "receipt_unavailable";
-    const reportFailure = (error: unknown): void => {
-      const reason = error instanceof MaisterError ? error.code : "unexpected_error";
+    const reportFailure = (
+      error: unknown,
+      phase: "retirement_recovery" | "claim_release",
+    ): string => {
+      const reason = pgErrorOf(error)?.code === "55P03"
+        ? "lock_timeout"
+        : error instanceof MaisterError ? error.code : "unexpected_error";
       summary.errors.push(`session isolation retirement ${command.id}: ${reason}`);
-      logger.warn({ commandId: command.id, reason }, "session-isolation-retirement-recovery-failed");
+      logger.warn(
+        { commandId: command.id, phase, reason },
+        "session-isolation-retirement-recovery-failed",
+      );
+      return reason;
     };
 
     try {
@@ -1323,7 +1333,8 @@ export async function recoverExecutionCommands(
       holdReason = result === "retired" || result === "held" ? null : "owner_conflict";
       if (result === "retired") summary.folded += 1;
     } catch (error) {
-      reportFailure(error);
+      if (reportFailure(error, "retirement_recovery") === "lock_timeout")
+        holdReason = "owner_conflict";
     } finally {
       if (holdReason) {
         try {
@@ -1331,7 +1342,7 @@ export async function recoverExecutionCommands(
             bindingId, claimToken, holdReason, now: now(),
           });
         } catch (error) {
-          reportFailure(error);
+          reportFailure(error, "claim_release");
         }
       }
     }

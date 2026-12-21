@@ -1,5 +1,9 @@
 import type { Db } from "@/lib/execution-host/db";
-import type { CommandReceipt, CommandRetirementAck } from "@/lib/execution-host/contracts";
+import type {
+  CommandReceipt,
+  CommandRetirementAck,
+  ExecutionHostTransport,
+} from "@/lib/execution-host/contracts";
 
 import { randomUUID } from "node:crypto";
 
@@ -152,6 +156,7 @@ it.each([
   "rejected receipt first",
   "retirement replay",
   "terminal retirement claims",
+  "terminal retirement SQL locks",
   "late receipt",
   "new boot",
 ])(
@@ -878,7 +883,11 @@ it.each([
       expect(await incarnation(sessionId)).toBeUndefined();
       await expect(recover(result, evidenceV2)).resolves.toMatchObject({ folded: 1 });
     }
-    if (first === "retained receipt" || first === "terminal retirement claims")
+    if (
+      first === "retained receipt" ||
+      first === "terminal retirement claims" ||
+      first === "terminal retirement SQL locks"
+    )
       await expect(recover(result)).resolves.toMatchObject({ folded: 1 });
     if (first === "direct ACK")
       await expect(
@@ -929,6 +938,94 @@ it.each([
     });
     expect((await incarnation(sessionId)).id).toBe(active.id);
     expect(await incarnation(wrongSessionId)).toBeUndefined();
+    if (first === "terminal retirement SQL locks") {
+      const readBinding = async () =>
+        (await db.select().from(executionIsolationBindings)
+          .where(eq(executionIsolationBindings.id, bindingId)))[0];
+      const at = new Date(createdAt.getTime() + 1_000);
+      const sweep = (
+        when: Date,
+        getCommandReceipt: ExecutionHostTransport["getCommandReceipt"],
+      ) => recoverExecutionCommands({
+        db, now: () => when, graceMs: 0,
+        transport: { ...fake.transport, getCommandReceipt },
+      });
+      const finish = async (
+        recovery: ReturnType<typeof sweep>,
+        unlock: () => void,
+        locker: Promise<void>,
+      ) => {
+        const timeout = Promise.withResolvers<never>();
+        const timer = setTimeout(
+          () => timeout.reject(new Error("Retirement recovery waited on a locked SQL row")),
+          4_000,
+        );
+        try {
+          return await Promise.race([recovery, timeout.promise]);
+        } finally {
+          clearTimeout(timer);
+          unlock();
+          await locker;
+          await recovery;
+        }
+      };
+
+      await db.update(runs).set({ status: "Done" }).where(eq(runs.id, runId));
+      await db.update(executionIsolationBindings).set({ nextRetryAt: at })
+        .where(eq(executionIsolationBindings.id, bindingId));
+      const lockedRun = Promise.withResolvers<void>();
+      const unlockRun = Promise.withResolvers<void>();
+      const runLocker = db.transaction(async (tx) => {
+        await tx.select({ id: runs.id }).from(runs)
+          .where(eq(runs.id, runId)).for("update");
+        lockedRun.resolve();
+        await unlockRun.promise;
+      });
+      await lockedRun.promise;
+      const contender = sweep(at, async () => null);
+      const blockedRun = await finish(contender, unlockRun.resolve, runLocker);
+      expect(blockedRun.errors).toContain(
+        `session isolation retirement ${commandId}: lock_timeout`,
+      );
+      const held = await readBinding();
+      expect(held).toMatchObject({
+        state: "held",
+        holdReason: "owner_conflict",
+        claimToken: null,
+        claimExpiresAt: null,
+        nextRetryAt: expect.any(Date),
+        physicalRetiredAt: null,
+        retryDeadlineAt: expiresAt,
+      });
+
+      const lookupStarted = Promise.withResolvers<void>();
+      const finishLookup = Promise.withResolvers<CommandReceipt | null>();
+      const retry = sweep(held.nextRetryAt!, async (id) => {
+        if (id !== commandId) return null;
+        lookupStarted.resolve();
+        return finishLookup.promise;
+      });
+      await lookupStarted.promise;
+      const lockedBinding = Promise.withResolvers<void>();
+      const unlockBinding = Promise.withResolvers<void>();
+      const bindingLocker = db.transaction(async (tx) => {
+        await tx.select({ id: executionIsolationBindings.id })
+          .from(executionIsolationBindings).where(eq(executionIsolationBindings.id, bindingId))
+          .for("update");
+        lockedBinding.resolve();
+        await unlockBinding.promise;
+      });
+      await lockedBinding.promise;
+      const outstanding = await readBinding();
+
+      finishLookup.resolve(null);
+      const blockedBinding = await finish(retry, unlockBinding.resolve, bindingLocker);
+      expect(blockedBinding.errors).toContain(
+        `session isolation retirement ${commandId}: lock_timeout`,
+      );
+      expect(outstanding.claimToken).toEqual(expect.any(String));
+      expect(await readBinding()).toEqual(outstanding);
+    }
     if (first === "terminal retirement claims") {
       const readBinding = async () =>
         (await db.select().from(executionIsolationBindings)

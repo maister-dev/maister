@@ -13,6 +13,7 @@ import { settleOwnedCreateReceipt } from "./create-ack";
 import { matchesCreateRejectionReceipt } from "./events/create-rejection";
 import { getHostById } from "./hosts";
 import {
+  boundClaimedIsolationRetirementLocks,
   foldSessionIsolationRetirement,
   readIsolationReceiptStore,
 } from "./isolation-retirement";
@@ -43,6 +44,7 @@ export async function foldProtectedCreateReceipt(
   if (!storeId) return "superseded";
 
   return db.transaction(async (tx) => {
+    if (options.claimToken) await boundClaimedIsolationRetirementLocks(tx);
     await tx
       .select({ id: runs.id })
       .from(runs)
