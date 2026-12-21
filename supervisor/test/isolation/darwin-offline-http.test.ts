@@ -587,17 +587,33 @@ for (const scenario of [
           409,
           JSON.stringify(missingBinding.body),
         );
+        const isolationBinding = {
+          version: 1,
+          createCommandId: commandId,
+          executionId: result.isolationApplied.executionId,
+          policyDigest: intent.policyDigest,
+        };
+        const deferred = await completePrompt(
+          host,
+          result.sessionId,
+          envelope("session.prompt", fence, {
+            stepId: "before-repair",
+            prompt: "defer-offline-edit",
+            isolationBinding,
+          }),
+        );
+
+        assert.equal(deferred.status, 200, JSON.stringify(deferred.body));
+        assert.equal(
+          await readFile(join(worktree.checkout, offlineEditPath), "utf8"),
+          "original\n",
+        );
         const completed = await completePrompt(
           host,
           result.sessionId,
           envelope("session.prompt", fence, {
             ...prompt,
-            isolationBinding: {
-              version: 1,
-              createCommandId: commandId,
-              executionId: result.isolationApplied.executionId,
-              policyDigest: intent.policyDigest,
-            },
+            isolationBinding,
           }),
         );
 

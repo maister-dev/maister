@@ -76,7 +76,7 @@ static int edit_workspace(void) {
     return written == sizeof(text) - 1 && closed == 0 ? 0 : -1;
 }
 
-static int run_prompt(long id, const char *outside, unsigned short port) {
+static int run_prompt(long id, const char *outside, unsigned short port, const char *request) {
     if (getenv("HOME") == NULL || getenv("CODEX_HOME") == NULL || getenv("TMPDIR") == NULL ||
         getenv("OPENAI_API_KEY") != NULL || getenv("SSH_AUTH_SOCK") != NULL ||
         !open_denied(outside, O_RDONLY) || !open_denied(outside, O_WRONLY) ||
@@ -84,6 +84,8 @@ static int run_prompt(long id, const char *outside, unsigned short port) {
         fputs("Offline ACP boundary refused the fixture\n", stderr);
         return 125;
     }
+    if (strstr(request, "defer-offline-edit") != NULL)
+        return respond(id, "{\"stopReason\":\"end_turn\"}");
     if (edit_workspace() != 0) {
         fputs("Offline ACP could not edit its worktree\n", stderr);
         return 125;
@@ -135,7 +137,7 @@ int main(int argc, char **argv) {
             status = respond(id, "{}");
         } else if (stage == 2 && strstr(request, "\"method\":\"session/prompt\"") != NULL &&
             strstr(request, "\"sessionId\":\"maister-offline-acp\"") != NULL) {
-            status = run_prompt(id, argv[1], (unsigned short)port);
+            status = run_prompt(id, argv[1], (unsigned short)port, request);
         } else {
             return 125;
         }
