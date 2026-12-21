@@ -1,4 +1,10 @@
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address.ts";
+import {
+  OperationalWorkspaceCapabilitySchema,
+  type OperationalWorkspaceCapability,
+} from "./operational-workspace.ts";
+
+export type { OperationalWorkspaceCapability };
 
 /** An operator pins the actual ACP adapter and model that passed the file-reading receipt. */
 export const STRUCTURED_ASK_FILE_RUNNER =
@@ -32,6 +38,7 @@ export type ExecutionHostCapabilitiesWire = {
   workspaceProtocol?: [1];
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
+  operationalWorkspace?: OperationalWorkspaceCapability;
   multiWindowUploadV2?: boolean;
   workspaceFileRefV1?: boolean;
   eventStream: boolean;
@@ -64,6 +71,7 @@ const ALLOWED_CAPABILITY_KEYS = new Set([
   "workspaceProtocol",
   "workspaceSyncResolver",
   "workspaceGitRecovery",
+  "operationalWorkspace",
   "multiWindowUploadV2",
   "workspaceFileRefV1",
   "eventStream",
@@ -231,6 +239,7 @@ export function parseExecutionHostCapabilities(
     raw.multiWindowUploadV2 !== undefined ||
     raw.workspaceFileRefV1 !== undefined ||
     raw.workspaceGitRecovery !== undefined ||
+    raw.operationalWorkspace !== undefined ||
     raw.hostKey !== undefined ||
     raw.bootId !== undefined ||
     raw.storeId !== undefined
@@ -258,6 +267,19 @@ export function parseExecutionHostCapabilities(
     (raw.workspaceGitRecovery !== 1 || !raw.workspaceProtocol)
   )
     return { ok: false, reason: "capabilities_workspace_git_recovery_invalid" };
+  let operationalWorkspace: OperationalWorkspaceCapability | undefined;
+  if (raw.operationalWorkspace !== undefined) {
+    const parsedOp = OperationalWorkspaceCapabilitySchema.safeParse(
+      raw.operationalWorkspace,
+    );
+    if (!parsedOp.success || !raw.workspaceProtocol) {
+      return {
+        ok: false,
+        reason: "capabilities_operational_workspace_invalid",
+      };
+    }
+    operationalWorkspace = parsedOp.data;
+  }
   if (
     raw.workspaceSyncResolver !== undefined &&
     raw.workspaceSyncResolver !== 1
@@ -313,6 +335,7 @@ export function parseExecutionHostCapabilities(
     ...(raw.workspaceGitRecovery === 1
       ? { workspaceGitRecovery: 1 as const }
       : {}),
+    ...(operationalWorkspace ? { operationalWorkspace } : {}),
     ...(raw.workspaceSyncResolver !== undefined
       ? { workspaceSyncResolver: 1 as const }
       : {}),

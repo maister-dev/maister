@@ -78,7 +78,8 @@ function resolveNativeFacade(
       )) ||
     (nativeAskOwner !== undefined && !(
       (nativeAskOwner === "task" && toolset === "project-run") ||
-      (nativeAskOwner === "specialist" && (toolset === "project-run" || toolset === "flow-node"))
+      (nativeAskOwner === "specialist" &&
+        (toolset === "project-run" || toolset === "flow-node" || toolset === "company"))
     )) ||
     (mediaPublisher !== undefined && (mediaPublisher !== "1" || !["product-flow", "product-artifact"].includes(toolset ?? "")))
   )

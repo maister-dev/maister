@@ -37,6 +37,7 @@ import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
   CAPABILITY_PROFILE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
+  OPERATIONAL_WORKSPACE_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../runtime/execution-host-address";
@@ -123,7 +124,12 @@ import {
   modelCatalogCache,
   type ModelCatalogCache,
 } from "./model-catalog/cache";
-import { prepareWorkloadMcp, workloadMcpServer } from "./mcp-workload";
+import {
+  allowedMcpDigests,
+  prepareWorkloadMcp,
+  probeHostGhCliReadiness,
+  workloadMcpServer,
+} from "./mcp-workload";
 import { probeMcpServer } from "./mcp-probe";
 import { ModelSourceRegistry } from "./model-catalog/registry";
 import { resolveModelCatalog } from "./model-catalog/resolve";
@@ -294,6 +300,7 @@ export type RegisterRoutesOptions = {
   runtimeRoot: string;
   softwareRelease?: string;
   workspaceSources?: WorkspaceSources;
+  companyWorkspaceEnabled?: boolean;
   killGraceMs?: number;
   // ADR-182: the host's bound on one steer; tests shorten it.
   steerTimeoutMs?: number;
@@ -424,6 +431,8 @@ function receiptAdmission(
     case "workspace.adopt":
     case "workspace.prepare":
     case "workspace.materialize":
+    case "workspace.integrity.capture":
+    case "workspace.integrity.advance":
     case "workspace.run":
     case "workspace.checkpoint":
     case "workspace.restore":
@@ -439,6 +448,7 @@ function receiptAdmission(
     case "session.input":
     case "session.steer":
     case "workspace.observe_head":
+    case "workspace.integrity.verify":
       return { kind: "resolve" };
     case "session.cancel":
     case "session.checkpoint":
@@ -800,6 +810,10 @@ async function computeSupervisorDiagnostics(
       ),
     ),
     envRefs: diagnosticEnvRefs(),
+    workloadReadiness: {
+      ghCli: await probeHostGhCliReadiness(),
+      allowedMcpDigests: allowedMcpDigests(),
+    },
   };
 }
 
@@ -2448,11 +2462,17 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     );
     reply.header(
       "Vary",
-      `${CAPABILITY_PROFILE_HEADER}, ${WORKSPACE_GIT_RECOVERY_HEADER}, ${EXECUTION_HOST_KEY_HEADER}`,
+      `${CAPABILITY_PROFILE_HEADER}, ${WORKSPACE_GIT_RECOVERY_HEADER}, ${OPERATIONAL_WORKSPACE_HEADER}, ${EXECUTION_HOST_KEY_HEADER}`,
     );
+    const companyWorkspaceEnabled =
+      Boolean(opts.companyWorkspaceEnabled) ||
+      process.env.MAISTER_COMPANY_WORKSPACE_ENABLED === "1" ||
+      hostState.countActiveCompanyBindings() > 0;
     const canPrepare =
       req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey &&
-      (workspaceSources.size > 0 || process.env.MAISTER_WORKSPACE_DIRECTORIES);
+      (workspaceSources.size > 0 ||
+        Boolean(process.env.MAISTER_WORKSPACE_DIRECTORIES) ||
+        companyWorkspaceEnabled);
 
     reply.status(200).send({
       ...capabilities,
@@ -2462,6 +2482,16 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             workspaceSyncResolver: 1,
             ...(profileV2 && req.headers[WORKSPACE_GIT_RECOVERY_HEADER] === "1"
               ? { workspaceGitRecovery: 1 }
+              : {}),
+            ...(profileV2 && req.headers[OPERATIONAL_WORKSPACE_HEADER] === "1"
+              ? {
+                  operationalWorkspace: {
+                    version: 1,
+                    diagnosticArchive: true,
+                    worktreeBranch: true,
+                    companyWorkspace: companyWorkspaceEnabled,
+                  },
+                }
               : {}),
           }
         : {}),
@@ -2474,6 +2504,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     app,
     state: hostState,
     registry: workspaces,
+    sessions: registry,
     objects: runtimeObjects,
     events: runtimeEvents,
     runtimeRoot,
@@ -3393,6 +3424,23 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
                 { details: { reason: "source_ref_unapproved" } },
               );
           };
+          if (
+            hostState.operationalIntegrity.getWorktreeBranch(handle.id) !== null ||
+            hostState.operationalIntegrity.listSnapshotsForWorkspace(handle.id).length > 0
+          ) {
+            logger.error(
+              {
+                workspaceHandle: handle.id,
+                reason: "operational_delivery_forbidden",
+              },
+              "refused legacy workspace publication on operational workspace",
+            );
+            throw new SupervisorError(
+              "PRECONDITION",
+              "Operational workspaces cannot be published, synced, or promoted",
+              { details: { reason: "operational_delivery_forbidden" } },
+            );
+          }
           if (opts.workspaceSources) await verify();
           const body = await executeWorkspacePublication(
             source ? { ...handle, approved: { source, verify } } : handle,
@@ -4631,7 +4679,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   });
 
   app.post("/mcp-probe", async (req, reply) => {
-    const probe = McpProbeRequestSchema.parse(req.body);
+    const { requiredTools, ...probe } = McpProbeRequestSchema.parse(req.body);
     const target = probe.distribution
       ? await workloadMcpServer(
           { ...probe, name: "probe" },
@@ -4639,7 +4687,9 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           () => {},
         )
       : probe;
-    const result = await probeMcpServer(target);
+    const result = await probeMcpServer(target, {
+      ...(requiredTools ? { requiredTools } : {}),
+    });
 
     logger.info(
       {

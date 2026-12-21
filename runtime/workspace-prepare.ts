@@ -7,13 +7,34 @@ import { createHash } from "node:crypto";
 import { canonicalCommandJson } from "./command-json.ts";
 import { EXECUTION_HOST_KEY_PATTERN } from "./execution-host-address.ts";
 import { branchNameViolation } from "./git-branch.ts";
+import {
+  WORKSPACE_INTEGRITY_ADVANCE_OPERATION,
+  WORKSPACE_INTEGRITY_CAPTURE_OPERATION,
+  WORKSPACE_INTEGRITY_VERIFY_OPERATION,
+  isWorkspaceRetainedIntegrityOwner,
+  type WorkspaceIntegrityRequest,
+  type WorkspaceIntegrityResult,
+  type WorkspaceRetainedIntegrityOwner,
+} from "./operational-workspace.ts";
 import { GIT_OBJECT_ID } from "./wait-head.ts";
 
 export const WORKSPACE_COMMAND_SCHEMA = "maister.workspace.command.request.v1";
 
+export type WorkspaceOperationalBranch = Readonly<{
+  ref: string;
+  exclusive: true;
+}>;
+
 export type WorkspacePrepareInput =
   | Readonly<{
-      mode: "ownWorktree" | "readOnlyCheckout";
+      mode: "ownWorktree";
+      repositoryId: string;
+      commit: string;
+      inputDigest: string;
+      branch?: WorkspaceOperationalBranch;
+    }>
+  | Readonly<{
+      mode: "readOnlyCheckout";
       repositoryId: string;
       commit: string;
       inputDigest: string;
@@ -29,7 +50,7 @@ export type WorkspacePrepareInput =
       directoryProfileId: string;
       inputDigest: string;
     }>
-  | Readonly<{ mode: "emptyDirectory"; inputDigest: string }>;
+  | Readonly<{ mode: "emptyDirectory"; inputDigest: string; companyId?: string }>;
 
 export type WorkspaceAssignmentOwner = Readonly<{
   kind: "assignment";
@@ -381,7 +402,10 @@ export type WorkspacePullRequestStatus = WorkspacePullRequestQuery &
     mergeCommitSha?: string | null;
   }>;
 export type WorkspaceDisposition =
-  "archive" | "clean_verified" | "empty_verified";
+  | "archive"
+  | "clean_verified"
+  | "empty_verified"
+  | "diagnostic_archive";
 export type WorkspacePreserveRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.preserve"; issuedAt: string }>;
@@ -408,7 +432,15 @@ export type DispositionWitness = Readonly<{
 export type PreservationEvidence =
   | Readonly<{ disposition: "archive"; retainedCommit: string; retainedRef: string }>
   | Readonly<{ disposition: "clean_verified"; baseline: string }>
-  | Readonly<{ disposition: "empty_verified"; empty: true }>;
+  | Readonly<{ disposition: "empty_verified"; empty: true }>
+  | Readonly<{
+      disposition: "diagnostic_archive";
+      diagnosticManifestId: string;
+      evidenceObjectIds: readonly string[];
+      evidenceDigest: string;
+      retainedCommit?: string;
+      retainedRef?: string;
+    }>;
 export type WorkspacePreserveResult = DispositionWitness & PreservationEvidence & Readonly<{ proof: string }>;
 export type WorkspaceReleaseResult = DispositionWitness & Readonly<{
   disposition: WorkspaceDisposition;
@@ -418,7 +450,12 @@ export type WorkspaceReleaseResult = DispositionWitness & Readonly<{
 }>;
 
 export function isWorkspaceDisposition(value: unknown): value is WorkspaceDisposition {
-  return value === "archive" || value === "clean_verified" || value === "empty_verified";
+  return (
+    value === "archive" ||
+    value === "clean_verified" ||
+    value === "empty_verified" ||
+    value === "diagnostic_archive"
+  );
 }
 
 export type WorkspaceRecord = Readonly<{
@@ -450,6 +487,11 @@ export const WORKSPACE_PUBLISH_OPERATION = "stageCPublish";
 export const WORKSPACE_SYNC_OPERATION = "stageCSync";
 export const WORKSPACE_PRESERVE_OPERATION = "stageCPreserve";
 export const WORKSPACE_RELEASE_OPERATION = "stageCRelease";
+export {
+  WORKSPACE_INTEGRITY_CAPTURE_OPERATION,
+  WORKSPACE_INTEGRITY_ADVANCE_OPERATION,
+  WORKSPACE_INTEGRITY_VERIFY_OPERATION,
+};
 export const WORKSPACE_TERMINAL_EVENT = "workspace.command.terminal";
 export const WORKSPACE_TERMINAL_SCHEMA =
   "maister.workspace.command.terminal.v1";
@@ -458,7 +500,8 @@ export function canReconcileWorkspaceCommand(kind: string): boolean {
   return kind === "workspace.run" || kind === "workspace.cancel" || kind === "workspace.checkpoint" ||
     kind === "workspace.restore" || kind === "workspace.publish" ||
     kind === "workspace.sync" || kind === "workspace.preserve" ||
-    kind === "workspace.release";
+    kind === "workspace.release" || kind === "workspace.integrity.capture" ||
+    kind === "workspace.integrity.advance" || kind === "workspace.integrity.verify";
 }
 
 export type WorkspaceGenerationTarget = Readonly<{
@@ -497,6 +540,32 @@ export type WorkspaceCommandBinding =
   | Readonly<{
       operationId: typeof WORKSPACE_RESTORE_OPERATION;
       target: WorkspaceGenerationTarget;
+    }>
+  | Readonly<{
+      operationId: typeof WORKSPACE_INTEGRITY_CAPTURE_OPERATION;
+      target: WorkspaceGenerationTarget;
+    }>
+  | Readonly<{
+      operationId: typeof WORKSPACE_INTEGRITY_ADVANCE_OPERATION;
+      target: WorkspaceGenerationTarget;
+    }>
+  | Readonly<{
+      operationId: typeof WORKSPACE_INTEGRITY_VERIFY_OPERATION;
+      target: WorkspaceGenerationTarget;
+    }>;
+
+export type WorkspaceIntegrityBinding =
+  | Readonly<{
+      operationId: typeof WORKSPACE_INTEGRITY_CAPTURE_OPERATION;
+      target: WorkspaceGenerationTarget;
+    }>
+  | Readonly<{
+      operationId: typeof WORKSPACE_INTEGRITY_ADVANCE_OPERATION;
+      target: WorkspaceGenerationTarget;
+    }>
+  | Readonly<{
+      operationId: typeof WORKSPACE_INTEGRITY_VERIFY_OPERATION;
+      target: WorkspaceGenerationTarget;
     }>;
 
 export type WorkspacePublishBinding = Readonly<{
@@ -516,6 +585,10 @@ export type WorkspaceRetainedRequest = WorkspaceSyncRequest | WorkspacePublishRe
 export type WorkspaceTerminalPayload = (
   | (WorkspaceCommandBinding & { owner: WorkspaceAssignmentOwner })
   | (WorkspaceRetainedBinding & { owner: WorkspaceOperationOwner })
+  | (Readonly<{
+      operationId: typeof WORKSPACE_INTEGRITY_VERIFY_OPERATION;
+      target: WorkspaceGenerationTarget;
+    }> & { owner: WorkspaceRetainedIntegrityOwner })
 ) &
   Readonly<{
     commandId: string;
@@ -602,6 +675,11 @@ export type WorkspaceCancelWorkloadReceipt = WorkspaceReceipt<
   >,
   WorkspaceCancelWorkloadResult
 >;
+export type WorkspaceIntegrityReceipt = WorkspaceReceipt<
+  WorkspaceIntegrityBinding,
+  WorkspaceIntegrityResult,
+  WorkspaceAssignmentOwner | WorkspaceRetainedIntegrityOwner
+>;
 export type WorkspaceCommandReceipt =
   | WorkspacePrepareReceipt
   | WorkspaceMaterializeReceipt
@@ -612,7 +690,8 @@ export type WorkspaceCommandReceipt =
   | WorkspacePublishReceipt
   | WorkspaceSyncReceipt
   | WorkspacePreserveReceipt
-  | WorkspaceReleaseReceipt;
+  | WorkspaceReleaseReceipt
+  | WorkspaceIntegrityReceipt;
 export type WorkspacePublishReceipt = WorkspaceReceipt<
   WorkspacePublishBinding,
   WorkspacePublishResult,
@@ -818,16 +897,24 @@ export function isWorkspaceTerminalPayload(
         isWorkspaceGenerationTarget(value.target) &&
         value.owner.workspaceHandle === value.target.handle &&
         value.owner.workspaceGeneration === value.target.generation
-      : isWorkspaceAssignmentOwner(value.owner) &&
-        (value.operationId === WORKSPACE_PREPARE_OPERATION
-      ? exactRecord(value.target, ["kind"]) && value.target.kind === "prepare"
-      : value.operationId === WORKSPACE_CANCEL_OPERATION
-        ? isWorkspaceCancelTarget(value.target)
-        : (value.operationId === WORKSPACE_MATERIALIZE_OPERATION ||
-            value.operationId === WORKSPACE_RUN_OPERATION ||
-            value.operationId === WORKSPACE_CHECKPOINT_OPERATION ||
-            value.operationId === WORKSPACE_RESTORE_OPERATION) &&
-          isWorkspaceGenerationTarget(value.target))) &&
+      : value.operationId === WORKSPACE_INTEGRITY_VERIFY_OPERATION &&
+          isWorkspaceRetainedIntegrityOwner(value.owner)
+        ? isWorkspaceGenerationTarget(value.target) &&
+          value.owner.workspaceHandle === value.target.handle &&
+          value.owner.workspaceGeneration === value.target.generation
+        : isWorkspaceAssignmentOwner(value.owner) &&
+          (value.operationId === WORKSPACE_PREPARE_OPERATION
+            ? exactRecord(value.target, ["kind"]) && value.target.kind === "prepare"
+            : value.operationId === WORKSPACE_CANCEL_OPERATION
+              ? isWorkspaceCancelTarget(value.target)
+              : (value.operationId === WORKSPACE_MATERIALIZE_OPERATION ||
+                  value.operationId === WORKSPACE_RUN_OPERATION ||
+                  value.operationId === WORKSPACE_CHECKPOINT_OPERATION ||
+                  value.operationId === WORKSPACE_RESTORE_OPERATION ||
+                  value.operationId === WORKSPACE_INTEGRITY_CAPTURE_OPERATION ||
+                  value.operationId === WORKSPACE_INTEGRITY_ADVANCE_OPERATION ||
+                  value.operationId === WORKSPACE_INTEGRITY_VERIFY_OPERATION) &&
+                isWorkspaceGenerationTarget(value.target))) &&
     (value.phase === "completed" ||
       value.phase === "rejected" ||
       value.phase === "indeterminate") &&
@@ -920,7 +1007,10 @@ export function workspacePrepareRequestDigest(
 }
 
 export function workspaceCommandRequestDigest(
-  request: WorkspaceCommandRequest | WorkspaceRetainedRequest,
+  request:
+    | WorkspaceCommandRequest
+    | WorkspaceRetainedRequest
+    | WorkspaceIntegrityRequest,
   binding: WorkspaceCommandBinding | WorkspaceRetainedBinding,
 ): string {
   return workspaceEvidenceDigest({

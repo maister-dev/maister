@@ -689,7 +689,10 @@ export type ProjectMcpProbe = ProjectLookup &
     serverId: string;
     transport: "stdio" | "sse" | "http";
     projection: ProjectObject;
+    requiredTools?: readonly string[];
   }>;
+
+const MCP_REQUIRED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
 
 export function projectMcpProbeDigest(
   input: Omit<ProjectMcpProbe, "requestDigest"> & { requestDigest?: string },
@@ -702,7 +705,7 @@ export function projectMcpProbeDigest(
   ]);
 }
 export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
-  const r = exactRecord(value, [
+  const baseKeys = [
     ...lookupFields,
     "authorityDigest",
     "deadline",
@@ -716,7 +719,16 @@ export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
     "serverId",
     "transport",
     "projection",
-  ]);
+  ] as const;
+  const hasTools =
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.hasOwn(value, "requiredTools");
+  const r = exactRecord(
+    value,
+    hasTools ? [...baseKeys, "requiredTools"] : baseKeys,
+  );
   if (
     !r ||
     !matches(r.authorityDigest, digest) ||
@@ -737,6 +749,20 @@ export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
     new Date(r.deadline).toISOString() !== r.deadline
   )
     throw new Error("Invalid project MCP probe");
+  let requiredTools: readonly string[] | undefined;
+  if (hasTools) {
+    if (
+      !Array.isArray(r.requiredTools) ||
+      r.requiredTools.length === 0 ||
+      r.requiredTools.length > 32 ||
+      !r.requiredTools.every(
+        (name): name is string =>
+          typeof name === "string" && MCP_REQUIRED_TOOL_NAME.test(name),
+      )
+    )
+      throw new Error("Invalid project MCP probe");
+    requiredTools = r.requiredTools;
+  }
   const command: ProjectMcpProbe = {
     ...lookupFromFields(r),
     authorityDigest: r.authorityDigest,
@@ -751,6 +777,7 @@ export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
     serverId: r.serverId,
     transport: r.transport,
     projection: readProjectObject(r.projection),
+    ...(requiredTools ? { requiredTools } : {}),
   };
   if (
     command.projection.objectId !== command.operationId ||

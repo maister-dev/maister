@@ -7,6 +7,16 @@ export const WORKSPACE_GIT_RECOVERY =
   catalog.additionalWorkloadVariants.gitRecovery.token;
 export const WORKSPACE_ANSWER_FILES =
   catalog.additionalWorkloadVariants.answerFiles.token;
+export const WORKSPACE_INTEGRITY =
+  catalog.workloadVariants.sendWorkspaceIntegrityCommand.token;
+export const WORKSPACE_RETAINED_DIAGNOSTIC =
+  catalog.additionalWorkloadVariants.retainedDiagnostic.token;
+export const WORKSPACE_PREPARE_BRANCH =
+  catalog.additionalWorkloadVariants.prepareBranch.token;
+export const WORKSPACE_PREPARE_COMPANY =
+  catalog.additionalWorkloadVariants.prepareCompany.token;
+export const COMPANY_EXECUTION =
+  catalog.workloadVariants.applyCompanyBinding.token;
 const variants = [
   ...Object.entries(workloadVariants),
   ["capabilities", { token: CAPABILITY_PROFILE_V2, required: false }] as const,

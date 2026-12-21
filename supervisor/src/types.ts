@@ -359,7 +359,14 @@ export const McpServerInputSchema = z
 // ADR-129 (W-F) + ADR-179: the probe body is the same field set minus `name`.
 // Derived from one object so the two schemas cannot drift again (C5).
 export const McpProbeRequestSchema = z
-  .object(mcpServerFields)
+  .object({
+    ...mcpServerFields,
+    requiredTools: z
+      .array(z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u))
+      .min(1)
+      .max(32)
+      .optional(),
+  })
   .strict()
   .superRefine(refineMcpServerFields);
 
@@ -910,6 +917,23 @@ export const REASON_TOKENS = [
   "context_exhausted",
   "max_output_tokens",
   "runtime_object_upload_interrupted",
+  "operational_preparation_path_unsafe",
+  "operation_busy",
+  "operational_integrity_limits_expired",
+  "operational_execution_not_quiescent",
+  "operational_integrity_probe_failed",
+  "operational_integrity_limit",
+  "operational_evidence_limit",
+  "operational_evidence_race",
+  "operational_source_changed",
+  "operational_history_changed",
+  "operational_index_changed",
+  "operational_owned_refs_changed",
+  "operational_context_integrity_refused",
+  "operational_materialization_conflict",
+  "operational_integrity_refused",
+  "operational_delivery_forbidden",
+  "company_binding_required",
 ] as const;
 
 export type ReasonToken = (typeof REASON_TOKENS)[number];
@@ -1470,6 +1494,24 @@ export const SupervisorDiagnosticsResponseSchema = z
         })
         .strict(),
     ),
+    workloadReadiness: z
+      .object({
+        ghCli: z
+          .object({
+            available: z.boolean(),
+            authenticated: z.boolean(),
+            reason: z
+              .enum(["gh_cli_missing", "gh_auth_missing", "gh_probe_timeout"])
+              .nullable(),
+            checkedAt: z.string().datetime(),
+          })
+          .strict(),
+        allowedMcpDigests: z
+          .array(z.string().regex(/^[a-f0-9]{64}$/u))
+          .max(256),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

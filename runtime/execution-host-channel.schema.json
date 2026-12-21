@@ -94,6 +94,7 @@
               "sendWorkspaceMaterialization",
               "sendWorkspaceWorkload",
               "sendRetainedWorkspaceCommand",
+              "sendWorkspaceIntegrityCommand",
               "sendWorkspaceGitCommand",
               "cancelWorkspaceWorkload",
               "reserveRuntimeObject",
@@ -102,7 +103,10 @@
               "retireCommand",
               "acknowledgeRuntimeEvents",
               "openRuntimeObjectContent",
-              "applyProjectBinding"
+              "applyProjectBinding",
+              "applyCompanyBinding",
+              "probeCompanyFacade",
+              "checkCompanyRunner"
             ]
           },
           "arguments": {
@@ -209,6 +213,7 @@
               "sendWorkspaceMaterialization",
               "sendWorkspaceWorkload",
               "sendRetainedWorkspaceCommand",
+              "sendWorkspaceIntegrityCommand",
               "sendWorkspaceGitCommand",
               "cancelWorkspaceWorkload",
               "reserveRuntimeObject",
@@ -217,7 +222,10 @@
               "retireCommand",
               "acknowledgeRuntimeEvents",
               "openRuntimeObjectContent",
-              "applyProjectBinding"
+              "applyProjectBinding",
+              "applyCompanyBinding",
+              "probeCompanyFacade",
+              "checkCompanyRunner"
             ]
           },
           "result": {

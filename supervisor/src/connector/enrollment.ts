@@ -27,7 +27,7 @@ import {
 } from "./state";
 
 const log = pino({ name: "connector-enrollment" }, pino.destination(2));
-const replyLimit = 4096;
+const replyLimit = 16384;
 export const challengeShape = z.strictObject({
   instanceId: z.uuid(),
   challengeId: z.uuid(),

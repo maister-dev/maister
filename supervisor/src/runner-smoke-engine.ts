@@ -11,10 +11,15 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { readProjectRunnerCheckWorkloadInput } from "../../runtime/execution-host-runner-check";
+import type {
+  CompanyRunnerCheckRequest,
+  CompanyRunnerCheckResponse,
+} from "../../runtime/execution-host-company-binding";
 import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
 
 import { runNamedRunnerSmoke, SmokeRetirementError } from "./adapter-smoke";
-import { adapterSmokeCachePath } from "./adapter-smoke-cache";
+import { adapterSmokeCachePath, readAdapterSmokeCache } from "./adapter-smoke-cache";
+import { listAdapterRuntimes } from "./adapter-registry";
 import { RunnerLaunchSchema } from "./types";
 import { RUNNER_EPOCH_HEADER, RUNNER_EPOCH_PATH } from "./workload-profile";
 
@@ -37,15 +42,29 @@ const PersistedApprovedRunnersSchema = z.strictObject({
   ),
 });
 
+export type RunnerCheckController = {
+  busy: () => boolean;
+  fenceIdleChecks: () => boolean;
+  approved: ApprovedRunner;
+  runCompanyRunnerCheck: (
+    request: CompanyRunnerCheckRequest,
+    epochHeader: string | string[] | undefined,
+    log: FastifyInstance["log"],
+  ) => Promise<
+    | { status: 200; body: CompanyRunnerCheckResponse }
+    | { status: 400 | 409; body: { reason: string } }
+  >;
+};
+
 export function registerProjectRunnerCheck(
   app: FastifyInstance,
   host: HostState,
   runtimeRoot: string,
-): {
-  busy: () => boolean;
-  fenceIdleChecks: () => boolean;
-  approved: ApprovedRunner;
-} {
+  options?: Readonly<{
+    registerProjectRoutes?: boolean;
+    requireCompanyEpoch?: boolean;
+  }>,
+): RunnerCheckController {
   const profiles = new Map<
     string,
     { candidate: Candidate; digest: string; expires: number }
@@ -121,12 +140,17 @@ export function registerProjectRunnerCheck(
     await Promise.allSettled(inflight);
   });
   let epoch = randomUUID();
-  app.get(RUNNER_EPOCH_PATH, async () => ({ epoch }));
+  const registerProjectRoutes = options?.registerProjectRoutes ?? true;
+  const requireCompanyEpoch = options?.requireCompanyEpoch ?? false;
+  if (registerProjectRoutes) {
+    app.get(RUNNER_EPOCH_PATH, async () => ({ epoch }));
+  }
   let active = 0;
   let uncertain = false;
 
-  app.post(
-    "/_workload/runner-checks",
+  if (registerProjectRoutes) {
+    app.post(
+      "/_workload/runner-checks",
     { bodyLimit: 32 * 1024 },
     async (request, reply) => {
       const parsed = readProjectRunnerCheckWorkloadInput(request.body);
@@ -213,6 +237,7 @@ export function registerProjectRunnerCheck(
       });
     },
   );
+  }
 
   const busy = () => uncertain || active > 0;
   return {
@@ -222,6 +247,112 @@ export function registerProjectRunnerCheck(
       if (busy()) return false;
       epoch = randomUUID();
       return true;
+    },
+    async runCompanyRunnerCheck(request, epochHeader, log) {
+      const binding = host.getActiveCompanyBinding(request.companyId);
+      if (!binding || binding.revision !== request.grantRevision) {
+        return { status: 409, body: { reason: "company_binding_required" } };
+      }
+      if (
+        shutdown.signal.aborted ||
+        (requireCompanyEpoch
+          ? epochHeader !== epoch
+          : epochHeader !== undefined && epochHeader !== epoch)
+      ) {
+        log.info(
+          { companyId: request.companyId, runnerId: request.runnerId },
+          "refused drained company runner check",
+        );
+        return { status: 409, body: { reason: "runner_check_drained" } };
+      }
+
+      if (request.runner !== undefined) {
+        const runner = RunnerLaunchSchema.safeParse(request.runner);
+        if (
+          !runner.success ||
+          runner.data.runnerId !== request.runnerId ||
+          runner.data.permissionPolicy !== "default" ||
+          runnerSmokeProfileDigest(runner.data) !== request.profileDigest
+        ) {
+          return { status: 400, body: { reason: "invalid_runner_check_profile" } };
+        }
+        active++;
+        const check = runNamedRunnerSmoke(
+          runner.data,
+          adapterSmokeCachePath(runtimeRoot),
+          shutdown.signal,
+        );
+        inflight.add(check);
+        const status = await check
+          .then((result) => result.status)
+          .catch((error: unknown) => {
+            if (error instanceof SmokeRetirementError) uncertain = true;
+            log.warn(
+              {
+                companyId: request.companyId,
+                runnerId: runner.data.runnerId,
+                errorType: error instanceof Error ? error.name : "unknown",
+              },
+              "named company runner check did not complete",
+            );
+            return "error" as const;
+          })
+          .finally(() => {
+            inflight.delete(check);
+            active--;
+          });
+        const afterBinding = host.getActiveCompanyBinding(request.companyId);
+        if (!afterBinding || afterBinding.revision !== request.grantRevision) {
+          return { status: 409, body: { reason: "company_binding_required" } };
+        }
+        const reason =
+          status === "ok"
+            ? null
+            : status === "skipped"
+              ? "runner_adapter_unavailable"
+              : "runner_configuration_unavailable";
+        return {
+          status: 200,
+          body: {
+            ready: status === "ok",
+            runnerId: runner.data.runnerId,
+            effectiveProfileDigest: request.profileDigest,
+            reason,
+            observedAt: new Date().toISOString(),
+          },
+        };
+      }
+
+      // Schema-only probe without explicit runner payload: inspect host smoke cache
+      const cache = await readAdapterSmokeCache(
+        adapterSmokeCachePath(runtimeRoot),
+      ).catch(() => null);
+      const afterBinding = host.getActiveCompanyBinding(request.companyId);
+      if (!afterBinding || afterBinding.revision !== request.grantRevision) {
+        return { status: 409, body: { reason: "company_binding_required" } };
+      }
+      const runtimeMatch = listAdapterRuntimes().find(
+        (rt) => rt.id === request.runnerId,
+      );
+      const entry = runtimeMatch ? cache?.entries[runtimeMatch.id] : undefined;
+      const attestedProfile = entry?.attestedRunnerProfiles?.some(
+        (profile) => profile.profileDigest === request.profileDigest,
+      );
+      const ready = entry?.status === "ok" && Boolean(attestedProfile);
+      return {
+        status: 200,
+        body: {
+          ready,
+          runnerId: request.runnerId,
+          effectiveProfileDigest: request.profileDigest,
+          reason: ready
+            ? null
+            : runtimeMatch
+              ? "runner_smoke_required"
+              : "runner_configuration_unavailable",
+          observedAt: new Date().toISOString(),
+        },
+      };
     },
   };
 }

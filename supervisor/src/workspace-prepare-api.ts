@@ -2,6 +2,7 @@ import type { WorkspaceSources } from "./workspace-source";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Logger } from "pino";
 import type { HostState, CommandReceiptRow, SettledReceiptRow } from "./host-state";
+import type { SessionRegistry } from "./registry";
 import type { CommandFence } from "./types";
 import type { WorkspaceRegistry } from "./workspace-registry";
 import type {
@@ -10,6 +11,7 @@ import type {
   WorkspaceAssignmentOwner,
   WorkspaceCommandBinding,
   WorkspaceCommandRequest,
+  WorkspaceIntegrityBinding,
   WorkspacePrepareRequest,
   WorkspaceWorkloadResult,
   WorkspaceCancelWorkloadResult,
@@ -23,6 +25,11 @@ import type {
   WorkspacePreserveResult,
   WorkspaceReleaseResult,
 } from "../../runtime/workspace-prepare";
+import type {
+  WorkspaceIntegrityRequest,
+  WorkspaceIntegrityResult,
+  WorkspaceRetainedIntegrityOwner,
+} from "../../runtime/operational-workspace";
 import type { RuntimeObjectRegistry } from "./runtime-objects";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 
@@ -59,6 +66,9 @@ import {
   WORKSPACE_SYNC_OPERATION,
   WORKSPACE_PRESERVE_OPERATION,
   WORKSPACE_RELEASE_OPERATION,
+  WORKSPACE_INTEGRITY_CAPTURE_OPERATION,
+  WORKSPACE_INTEGRITY_ADVANCE_OPERATION,
+  WORKSPACE_INTEGRITY_VERIFY_OPERATION,
   WORKSPACE_WORKLOAD_KINDS,
   WORKSPACE_ANSWER_ALIAS,
   WORKSPACE_MAX_ANSWER_FILES,
@@ -68,7 +78,19 @@ import {
 } from "../../runtime/workspace-prepare";
 
 
+import {
+  isWorkspaceRetainedIntegrityOwner,
+  WorkspaceIntegrityAdvanceRequestSchema,
+  WorkspaceIntegrityCaptureRequestSchema,
+  WorkspaceIntegrityVerifyRequestSchema,
+} from "../../runtime/operational-workspace";
 import { isLiteralRepositoryPath } from "../../runtime/workspace-change-preview";
+import {
+  advanceOperationalWorkspaceIntegrity,
+  assertIntegrityLimitsNotExpired,
+  captureOperationalWorkspaceIntegrity,
+  verifyOperationalWorkspaceIntegrity,
+} from "./operational-integrity";
 import {
   readOwnedWorkspaceChangePreview,
   readOwnedWorkspaceFileBytes,
@@ -111,6 +133,15 @@ const ownerSchema = z
     assignmentEpoch: z.number().int().min(1).max(2_147_483_647),
   })
   .strict();
+const operationalBranchSchema = z
+  .object({
+    ref: z
+      .string()
+      .regex(/^refs\/heads\/maister-op\/[A-Za-z0-9._-]{1,128}$/u),
+    exclusive: z.literal(true),
+  })
+  .strict();
+
 const requestSchema = z
   .object({
     workspaceProtocol: z.literal(1),
@@ -125,7 +156,16 @@ const requestSchema = z
     payload: z.union([
       z
         .object({
-          mode: z.enum(["ownWorktree", "readOnlyCheckout"]),
+          mode: z.literal("ownWorktree"),
+          repositoryId: opaqueId,
+          commit: z.string().regex(GIT_OBJECT_ID),
+          inputDigest: sha256,
+          branch: operationalBranchSchema.optional(),
+        })
+        .strict(),
+      z
+        .object({
+          mode: z.literal("readOnlyCheckout"),
           repositoryId: opaqueId,
           commit: z.string().regex(GIT_OBJECT_ID),
           inputDigest: sha256,
@@ -147,7 +187,11 @@ const requestSchema = z
         })
         .strict(),
       z
-        .object({ mode: z.literal("emptyDirectory"), inputDigest: sha256 })
+        .object({
+          mode: z.literal("emptyDirectory"),
+          inputDigest: sha256,
+          companyId: opaqueId.optional(),
+        })
         .strict(),
     ]),
   })
@@ -300,6 +344,7 @@ const releaseSchema = retainedRequestSchema("workspace.release");
 type WorkspaceEffect = (
   | { request: WorkspaceCommandRequest; binding: WorkspaceCommandBinding }
   | { request: WorkspaceRetainedRequest; binding: WorkspaceRetainedBinding }
+  | { request: WorkspaceIntegrityRequest; binding: WorkspaceIntegrityBinding }
 ) & Readonly<{
   sourceDigest: string | null;
   preparationStop?: true;
@@ -316,6 +361,7 @@ type WorkspaceEffect = (
     | WorkspaceSyncResult
     | WorkspacePreserveResult
     | WorkspaceReleaseResult
+    | WorkspaceIntegrityResult
     | null
   >;
 }>;
@@ -363,11 +409,28 @@ function receiptBinding(row: CommandReceiptRow): WorkspaceCommandBinding | Works
     return { operationId: WORKSPACE_PRESERVE_OPERATION, target: stored.workspaceTarget };
   if (row.kind === "workspace.release" && isWorkspaceGenerationTarget(stored.workspaceTarget))
     return { operationId: WORKSPACE_RELEASE_OPERATION, target: stored.workspaceTarget };
+  if (row.kind === "workspace.integrity.capture" && isWorkspaceGenerationTarget(stored.workspaceTarget))
+    return { operationId: WORKSPACE_INTEGRITY_CAPTURE_OPERATION, target: stored.workspaceTarget };
+  if (row.kind === "workspace.integrity.advance" && isWorkspaceGenerationTarget(stored.workspaceTarget))
+    return { operationId: WORKSPACE_INTEGRITY_ADVANCE_OPERATION, target: stored.workspaceTarget };
+  if (row.kind === "workspace.integrity.verify" && isWorkspaceGenerationTarget(stored.workspaceTarget))
+    return { operationId: WORKSPACE_INTEGRITY_VERIFY_OPERATION, target: stored.workspaceTarget };
 
   throw new SupervisorError(
     "ACP_PROTOCOL",
     "Stored workspace command target is invalid",
   );
+}
+
+function storedRetainedIntegrityOwner(
+  row: CommandReceiptRow,
+): WorkspaceRetainedIntegrityOwner | null {
+  const { integrityRetainedOwner } = row.body as {
+    integrityRetainedOwner?: unknown;
+  };
+  return isWorkspaceRetainedIntegrityOwner(integrityRetainedOwner)
+    ? integrityRetainedOwner
+    : null;
 }
 
 function storedPublicationOwner(row: CommandReceiptRow): WorkspaceOperationOwner {
@@ -431,6 +494,7 @@ export function registerWorkspacePreparation(args: {
   app: FastifyInstance;
   state: HostState;
   registry: WorkspaceRegistry;
+  sessions?: SessionRegistry;
   objects: RuntimeObjectRegistry;
   events: RuntimeEventPublisher;
   runtimeRoot: string;
@@ -446,6 +510,7 @@ export function registerWorkspacePreparation(args: {
     app,
     state,
     registry,
+    sessions,
     objects,
     events,
     runtimeRoot,
@@ -487,6 +552,18 @@ export function registerWorkspacePreparation(args: {
       return false;
     if (row.kind === "workspace.run")
       return "workspaceProcess" in (row.body as Record<string, unknown>);
+    if (
+      row.kind === "workspace.integrity.capture" ||
+      row.kind === "workspace.integrity.advance" ||
+      row.kind === "workspace.integrity.verify"
+    ) {
+      const ws = state.getWorkspace(effect.binding.target.handle);
+      const stateRow = state.getWorkspaceExecutionState(effect.binding.target.handle);
+      return (
+        ws?.releasedAt === null &&
+        stateRow?.generation === effect.binding.target.generation
+      );
+    }
     const dispositionId = "dispositionId" in effect.request.payload
       ? effect.request.payload.dispositionId : row.commandId;
     const stateRow = state.getWorkspaceExecutionState(effect.binding.target.handle);
@@ -627,7 +704,12 @@ export function registerWorkspacePreparation(args: {
       binding.operationId === WORKSPACE_SYNC_OPERATION ||
       binding.operationId === WORKSPACE_PRESERVE_OPERATION ||
       binding.operationId === WORKSPACE_RELEASE_OPERATION;
-    if (retained && request.owner.kind === "workspaceOperation") {
+    if (
+      binding.operationId === WORKSPACE_INTEGRITY_VERIFY_OPERATION &&
+      request.owner.kind === "retained"
+    ) {
+      payload = { ...identity, ...binding, owner: request.owner };
+    } else if (retained && request.owner.kind === "workspaceOperation") {
       payload = { ...identity, ...binding, owner: request.owner };
     } else if (!retained && request.owner.kind === "assignment") {
       payload = { ...identity, ...binding, owner: request.owner };
@@ -674,6 +756,7 @@ export function registerWorkspacePreparation(args: {
           outcomeSha256,
           workspaceTarget: binding.target,
           ...(request.owner.kind === "workspaceOperation" ? { workspaceOwner: request.owner } : {}),
+          ...(request.owner.kind === "retained" ? { integrityRetainedOwner: request.owner } : {}),
           ...("quiescenceId" in request.payload ? { archiveQuiescenceId: request.payload.quiescenceId } : {}),
           ...("dispositionId" in request.payload ? { archiveDispositionId: request.payload.dispositionId } : {}),
           ...(processEvidence
@@ -687,6 +770,24 @@ export function registerWorkspacePreparation(args: {
       payload,
       completedAt,
     );
+    if (
+      request.command.kind === "workspace.release" &&
+      phase === "completed" &&
+      request.owner.kind === "workspaceOperation"
+    ) {
+      const releasedHandle = request.owner.workspaceHandle;
+      void state.operationalIntegrity
+        .reclaimReleasedWorkspaceSnapshots(releasedHandle)
+        .catch((error) => {
+          logger.warn(
+            {
+              workspaceHandle: releasedHandle,
+              err: error instanceof Error ? error.message : String(error),
+            },
+            "failed to reclaim operational integrity snapshots after workspace release",
+          );
+        });
+    }
     if (request.owner.kind === "workspaceOperation")
       logger.info({
         commandId: row.commandId,
@@ -769,10 +870,58 @@ export function registerWorkspacePreparation(args: {
           ),
         );
     let provenance: { runId: string; assignmentId: string; assignmentEpoch: number };
-    if ("runId" in owner) {
+    if (owner.kind === "assignment") {
       const { hostKey, runId, assignmentId, assignmentEpoch }: CommandFence = owner;
       applyFence({ state, fence: { hostKey, runId, assignmentId, assignmentEpoch }, logger });
       provenance = owner;
+    } else if (owner.kind === "retained") {
+      const workspace = state.getWorkspace(owner.workspaceHandle);
+      const fence = workspace && state.getFence(workspace.runId);
+      if (!workspace || !fence || workspace.runId !== owner.runId)
+        return reply
+          .status(409)
+          .send(
+            refusal(
+              "FENCED",
+              "stale_workspace_generation",
+              "Retained integrity ownership is unavailable",
+            ),
+          );
+      if (owner.releasedEpoch < fence.epoch)
+        return reply
+          .status(409)
+          .send(
+            refusal(
+              "FENCED",
+              "assignment_fenced",
+              "Retained integrity epoch is below the host high-water epoch",
+            ),
+          );
+      const execution = state.getWorkspaceExecutionState(owner.workspaceHandle);
+      if (
+        owner.releasedEpoch !== fence.epoch ||
+        owner.releasedAssignmentId !== fence.assignmentId ||
+        !execution ||
+        owner.fence < execution.publicationFence ||
+        (existing &&
+          (existing.runId !== workspace.runId ||
+            existing.assignmentId !== fence.assignmentId ||
+            existing.epoch !== fence.epoch))
+      )
+        return reply
+          .status(409)
+          .send(
+            refusal(
+              "FENCED",
+              "stale_workspace_generation",
+              "Retained integrity assignment provenance disagrees with host state",
+            ),
+          );
+      provenance = {
+        runId: workspace.runId,
+        assignmentId: fence.assignmentId,
+        assignmentEpoch: fence.epoch,
+      };
     } else {
       const workspace = state.getWorkspace(owner.workspaceHandle);
       const fence = workspace && state.getFence(workspace.runId);
@@ -802,6 +951,7 @@ export function registerWorkspacePreparation(args: {
         ...(command.kind === "workspace.materialize" && { inputStagingId: randomUUID() }),
         workspaceTarget: binding.target,
         ...(owner.kind === "workspaceOperation" ? { workspaceOwner: owner } : {}),
+        ...(owner.kind === "retained" ? { integrityRetainedOwner: owner } : {}),
         ...("dispositionId" in request.payload ? { archiveDispositionId: request.payload.dispositionId } : {}),
       },
       receivedAt: new Date().toISOString(),
@@ -809,7 +959,14 @@ export function registerWorkspacePreparation(args: {
     };
     if (!existing)
       state.putReceipt(row, {
-        kind: effect.preparationStop || command.kind === "workspace.cancel" || command.kind === "workspace.release" ? "teardown" : "new_work",
+        kind:
+          effect.preparationStop ||
+          command.kind === "workspace.cancel" ||
+          command.kind === "workspace.release"
+            ? "teardown"
+            : command.kind === "workspace.integrity.verify"
+              ? "resolve"
+              : "new_work",
       });
 
     const execution = finish(
@@ -1231,6 +1388,7 @@ export function registerWorkspacePreparation(args: {
           registry,
           runtimeRoot,
           assertOwner,
+          logger,
         }),
     });
   });
@@ -1588,7 +1746,11 @@ export function registerWorkspacePreparation(args: {
     return admit(reply, {
       request, sourceDigest: null,
       binding: { operationId: WORKSPACE_PRESERVE_OPERATION, target: { kind: "workspace", handle, generation } },
-      run: (assertOwner) => preserveOwnedWorkspace({ state, runtimeRoot, assertOwner }, request),
+      run: (assertOwner) =>
+        preserveOwnedWorkspace(
+          { state, runtimeRoot, assertOwner, objects, events, logger },
+          request,
+        ),
     });
   });
 
@@ -1605,12 +1767,251 @@ export function registerWorkspacePreparation(args: {
       binding: { operationId: WORKSPACE_RELEASE_OPERATION, target: { kind: "workspace", handle, generation } },
       run: async (assertOwner) => {
         const runId = state.getWorkspace(request.owner.workspaceHandle)?.runId;
-        const result = await releaseArchivedWorkspace({ state, runtimeRoot, assertOwner }, request);
+        const result = await releaseArchivedWorkspace(
+          { state, runtimeRoot, assertOwner, objects, events, logger },
+          request,
+        );
         if (runId) await args.onWorkspaceReleased?.({ runId, workspaceId: handle, generation });
         return result;
       },
     });
   });
+
+  app.post<{ Params: { id: string } }>(
+    "/v1/workspaces/:id/integrity/capture",
+    async (req, reply) => {
+      if (
+        req.body &&
+        typeof req.body === "object" &&
+        "workspaceProtocol" in req.body &&
+        req.body.workspaceProtocol !== 1
+      )
+        return reply
+          .status(503)
+          .send(
+            refusal(
+              "EXECUTOR_UNAVAILABLE",
+              "workspace_protocol_unsupported",
+              "Workspace protocol 1 is required",
+            ),
+          );
+      const handle = workspaceHandle.safeParse(req.params.id);
+      const parsed = WorkspaceIntegrityCaptureRequestSchema.safeParse(req.body);
+      if (!handle.success || !parsed.success)
+        return reply
+          .status(400)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "invalid_request",
+              "Invalid workspace integrity capture request",
+            ),
+          );
+      const request = parsed.data;
+      if (!state.getReceipt(request.command.id)) {
+        try {
+          assertIntegrityLimitsNotExpired(request.payload.limits, Date.now());
+        } catch (error) {
+          if (isSupervisorError(error)) {
+            return reply
+              .status(409)
+              .send(
+                refusal(
+                  error.code,
+                  String(error.details?.reason ?? "operational_integrity_limits_expired"),
+                  error.message,
+                ),
+              );
+          }
+          throw error;
+        }
+      }
+      const binding: WorkspaceIntegrityBinding = {
+        operationId: WORKSPACE_INTEGRITY_CAPTURE_OPERATION,
+        target: {
+          kind: "workspace",
+          handle: handle.data,
+          generation: request.payload.workspaceGeneration,
+        },
+      };
+      const requestSha256 = workspaceCommandRequestDigest(request, binding);
+      return admit(reply, {
+        request,
+        binding,
+        sourceDigest: null,
+        run: (assertOwner) =>
+          captureOperationalWorkspaceIntegrity({
+            state,
+            sessions,
+            runtimeRoot,
+            handle: handle.data,
+            request,
+            requestSha256,
+            assertOwner,
+            logger,
+          }),
+      });
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/v1/workspaces/:id/integrity/advance",
+    async (req, reply) => {
+      if (
+        req.body &&
+        typeof req.body === "object" &&
+        "workspaceProtocol" in req.body &&
+        req.body.workspaceProtocol !== 1
+      )
+        return reply
+          .status(503)
+          .send(
+            refusal(
+              "EXECUTOR_UNAVAILABLE",
+              "workspace_protocol_unsupported",
+              "Workspace protocol 1 is required",
+            ),
+          );
+      const handle = workspaceHandle.safeParse(req.params.id);
+      const parsed = WorkspaceIntegrityAdvanceRequestSchema.safeParse(req.body);
+      if (!handle.success || !parsed.success)
+        return reply
+          .status(400)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "invalid_request",
+              "Invalid workspace integrity advance request",
+            ),
+          );
+      const request = parsed.data;
+      if (!state.getReceipt(request.command.id)) {
+        try {
+          assertIntegrityLimitsNotExpired(request.payload.limits, Date.now());
+        } catch (error) {
+          if (isSupervisorError(error)) {
+            return reply
+              .status(409)
+              .send(
+                refusal(
+                  error.code,
+                  String(error.details?.reason ?? "operational_integrity_limits_expired"),
+                  error.message,
+                ),
+              );
+          }
+          throw error;
+        }
+      }
+      const binding: WorkspaceIntegrityBinding = {
+        operationId: WORKSPACE_INTEGRITY_ADVANCE_OPERATION,
+        target: {
+          kind: "workspace",
+          handle: handle.data,
+          generation: request.payload.workspaceGeneration,
+        },
+      };
+      const requestSha256 = workspaceCommandRequestDigest(request, binding);
+      return admit(reply, {
+        request,
+        binding,
+        sourceDigest: null,
+        run: (assertOwner) =>
+          advanceOperationalWorkspaceIntegrity({
+            state,
+            sessions,
+            runtimeRoot,
+            handle: handle.data,
+            request,
+            requestSha256,
+            assertOwner,
+            logger,
+          }),
+      });
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/v1/workspaces/:id/integrity/verify",
+    async (req, reply) => {
+      if (
+        req.body &&
+        typeof req.body === "object" &&
+        "workspaceProtocol" in req.body &&
+        req.body.workspaceProtocol !== 1
+      )
+        return reply
+          .status(503)
+          .send(
+            refusal(
+              "EXECUTOR_UNAVAILABLE",
+              "workspace_protocol_unsupported",
+              "Workspace protocol 1 is required",
+            ),
+          );
+      const handle = workspaceHandle.safeParse(req.params.id);
+      const parsed = WorkspaceIntegrityVerifyRequestSchema.safeParse(req.body);
+      if (
+        !handle.success ||
+        !parsed.success ||
+        (parsed.data.owner.kind === "retained" &&
+          parsed.data.owner.workspaceHandle !== handle.data)
+      )
+        return reply
+          .status(400)
+          .send(
+            refusal(
+              "PRECONDITION",
+              "invalid_request",
+              "Invalid workspace integrity verify request",
+            ),
+          );
+      const request = parsed.data;
+      if (!state.getReceipt(request.command.id)) {
+        try {
+          assertIntegrityLimitsNotExpired(request.payload.limits, Date.now());
+        } catch (error) {
+          if (isSupervisorError(error)) {
+            return reply
+              .status(409)
+              .send(
+                refusal(
+                  error.code,
+                  String(error.details?.reason ?? "operational_integrity_limits_expired"),
+                  error.message,
+                ),
+              );
+          }
+          throw error;
+        }
+      }
+      const binding: WorkspaceIntegrityBinding = {
+        operationId: WORKSPACE_INTEGRITY_VERIFY_OPERATION,
+        target: {
+          kind: "workspace",
+          handle: handle.data,
+          generation: request.payload.workspaceGeneration,
+        },
+      };
+      const requestSha256 = workspaceCommandRequestDigest(request, binding);
+      return admit(reply, {
+        request,
+        binding,
+        sourceDigest: null,
+        run: (assertOwner) =>
+          verifyOperationalWorkspaceIntegrity({
+            state,
+            sessions,
+            runtimeRoot,
+            handle: handle.data,
+            request,
+            requestSha256,
+            assertOwner,
+            logger,
+          }),
+      });
+    },
+  );
 
   app.get<{ Params: { commandId: string }; Querystring: { eventId?: string } }>(
     "/v1/commands/:commandId",
@@ -1638,17 +2039,23 @@ export function registerWorkspacePreparation(args: {
             ),
           );
       const binding = receiptBinding(row);
+      const retainedIntegrityOwner =
+        binding.operationId === WORKSPACE_INTEGRITY_VERIFY_OPERATION
+          ? storedRetainedIntegrityOwner(row)
+          : null;
       const record = {
         commandId: row.commandId,
         requestSha256: row.requestDigest,
         ...binding,
-        owner: isWorkspaceRetainedOperation(binding.operationId) ? storedPublicationOwner(row) : {
-          kind: "assignment",
-          hostKey: row.hostKey,
-          runId: row.runId,
-          assignmentId: row.assignmentId,
-          assignmentEpoch: row.epoch,
-        },
+        owner: isWorkspaceRetainedOperation(binding.operationId)
+          ? storedPublicationOwner(row)
+          : (retainedIntegrityOwner ?? {
+              kind: "assignment",
+              hostKey: row.hostKey,
+              runId: row.runId,
+              assignmentId: row.assignmentId,
+              assignmentEpoch: row.epoch,
+            }),
       };
       if (row.phase === "accepted")
         return reply.status(200).send({
@@ -1669,6 +2076,7 @@ export function registerWorkspacePreparation(args: {
         sourceDigest: _sourceDigest,
         priorWorkspaceReceipt: _priorWorkspaceReceipt,
         workspaceOwner: _workspaceOwner,
+        integrityRetainedOwner: _integrityRetainedOwner,
         archiveDispositionId: _archiveDispositionId,
         archiveQuiescenceId: _archiveQuiescenceId,
         ...outcome

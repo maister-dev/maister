@@ -2,6 +2,7 @@ import type { HostState } from "./host-state";
 import type { RegisterRoutesOptions } from "./http-api";
 import { hasNativeConfinedReader } from "./prompt-confinement";
 import { registerWorkloadProjectBindings } from "./workload-project-bindings";
+import { registerWorkloadCompanyBindings } from "./workload-company-bindings";
 
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
@@ -101,6 +102,7 @@ export function buildRegisterRoutesOptions(deps: {
   killGraceMs: number;
   softwareRelease?: string;
   workspaceSources?: RegisterRoutesOptions["workspaceSources"];
+  companyWorkspaceEnabled?: boolean;
   // ADR-166: the execution-host state store + the realpath'd adoption roots,
   // both derived once here — registerRoutes has no fallback for either.
   hostState: HostState;
@@ -120,6 +122,7 @@ export function buildRegisterRoutesOptions(deps: {
     killGraceMs: deps.killGraceMs,
     softwareRelease: deps.softwareRelease,
     workspaceSources: deps.workspaceSources,
+    companyWorkspaceEnabled: deps.companyWorkspaceEnabled,
     ...(deps.producerPauseMaxMs === undefined
       ? {}
       : { producerPauseMaxMs: deps.producerPauseMaxMs }),
@@ -273,11 +276,17 @@ export async function start(
   }
   const app = Fastify({ logger: loggerConfig });
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
+  const companyBindingsOnTcp =
+    listener.kind !== "workload" &&
+    process.env.MAISTER_COMPANY_WORKSPACE_ENABLED === "1";
   const runnerChecks =
-    listener.kind === "workload"
-      ? registerProjectRunnerCheck(app, hostState, root)
+    listener.kind === "workload" || companyBindingsOnTcp
+      ? registerProjectRunnerCheck(app, hostState, root, {
+          registerProjectRoutes: listener.kind === "workload",
+          requireCompanyEpoch: listener.kind === "workload",
+        })
       : undefined;
-  if (runnerChecks) {
+  if (runnerChecks && listener.kind === "workload") {
     const executionEnvironment = await observeProcessEnvironment();
     const identity = {
       hostKey: hostState.hostKey,
@@ -346,6 +355,9 @@ export async function start(
     ? loadStandTransport(standTargetsFile, logger)
     : undefined;
 
+  if (runnerChecks) {
+    registerWorkloadCompanyBindings(app, hostState, runnerChecks, logger);
+  }
   registerRoutes(
     buildRegisterRoutesOptions({
       app,
@@ -357,14 +369,16 @@ export async function start(
       workspaceRoots,
       producerPauseMaxMs: testProducerPauseMaxMs(),
       softwareRelease: release?.release,
-      workspaceSources: runnerChecks
-        ? registerWorkloadProjectBindings(
-            app,
-            hostState,
-            runnerChecks.approved,
-            root,
-          )
-        : undefined,
+      workspaceSources:
+        runnerChecks && listener.kind === "workload"
+          ? registerWorkloadProjectBindings(
+              app,
+              hostState,
+              runnerChecks.approved,
+              root,
+            )
+          : undefined,
+      companyWorkspaceEnabled: Boolean(runnerChecks),
       dispatchStandRestart: standTransport?.dispatch,
       readStandReceipt: standTransport?.readReceipt,
       observeStandOperation: standTransport?.observe,
