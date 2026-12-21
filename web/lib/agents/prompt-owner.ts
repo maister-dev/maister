@@ -25,7 +25,7 @@ import type {
   PromptOwnerOutcome,
   PromptOwnerRegistry,
   PromptOwnerFailurePreparation,
-} from "@/lib/execution-host/prompt-owners";
+} from "@/lib/execution-host/prompt-owner-adapter";
 
 import { and, desc, eq, inArray } from "drizzle-orm";
 import pino from "pino";
@@ -79,9 +79,11 @@ import {
 import {
   createPromptOwnerRegistry,
   definePromptOwnerAdapter,
+} from "@/lib/execution-host/prompt-owner-adapter";
+import {
   PromptOwnerInvariantError,
   PromptOwnerDeferred,
-} from "@/lib/execution-host/prompt-owners";
+} from "@/lib/execution-host/prompt-owner-errors";
 import {
   appendAssistantSentinelOutput,
   emptySentinelOutput,

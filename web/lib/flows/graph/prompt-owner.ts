@@ -50,8 +50,8 @@ import {
 import {
   createPromptOwnerRegistry,
   definePromptOwnerAdapter,
-  PromptOwnerInvariantError,
-} from "@/lib/execution-host/prompt-owners";
+} from "@/lib/execution-host/prompt-owner-adapter";
+import { PromptOwnerInvariantError } from "@/lib/execution-host/prompt-owner-errors";
 
 export { gatePromptOperationKey, type GatePromptOwner };
 
