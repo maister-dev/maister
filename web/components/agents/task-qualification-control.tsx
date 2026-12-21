@@ -17,16 +17,25 @@ import { Button } from "@/components/ui/button";
 import { HumanAssessmentForm } from "@/components/agents/human-assessment-form";
 import { TaskQualificationSourceFailureNotice } from "@/components/agents/task-qualification-source-failure-notice";
 
+export type TaskQualificationExecutionContext = Readonly<{
+  hostDisplayName: string | null;
+  observedTarget: string | null;
+  observedSha: string | null;
+  driftDetected: boolean;
+}>;
+
 export function TaskQualificationControl({
   summary,
   taskId,
   slug,
   canAct,
+  executionContext,
 }: {
   summary: TaskQualificationSummary;
   taskId: string;
   slug: string;
   canAct: boolean;
+  executionContext?: TaskQualificationExecutionContext | null;
 }): ReactElement {
   const t = useTranslations("taskQualification");
   const launchT = useTranslations("launch");
@@ -38,6 +47,8 @@ export function TaskQualificationControl({
   const [busy, setBusy] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const historyInFlight = useRef(false);
+  const viewEvidenceRef = useRef<HTMLButtonElement | null>(null);
+  const humanAssessmentRef = useRef<HTMLButtonElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const endpoint = `/api/projects/${slug}/tasks/${taskId}`;
@@ -54,6 +65,7 @@ export function TaskQualificationControl({
 
       if (!response.ok) {
         setError(t(response.status === 403 ? "permission" : "loadError"));
+        requestAnimationFrame(() => viewEvidenceRef.current?.focus());
 
         return;
       }
@@ -62,6 +74,7 @@ export function TaskQualificationControl({
       );
     } catch {
       setError(t("loadError"));
+      requestAnimationFrame(() => viewEvidenceRef.current?.focus());
     } finally {
       historyInFlight.current = false;
       setLoadingOlder(false);
@@ -81,6 +94,7 @@ export function TaskQualificationControl({
 
       if (!response.ok) {
         setError(t(response.status === 403 ? "permission" : "loadError"));
+        requestAnimationFrame(() => humanAssessmentRef.current?.focus());
 
         return;
       }
@@ -88,6 +102,7 @@ export function TaskQualificationControl({
       setAssessmentOpen(true);
     } catch {
       setError(t("loadError"));
+      requestAnimationFrame(() => humanAssessmentRef.current?.focus());
     } finally {
       setBusy(false);
     }
@@ -111,9 +126,36 @@ export function TaskQualificationControl({
         })}
       </p>
       {summary.candidate ? (
-        <p className="text-sm">
+        <p className="text-sm" data-testid="task-qualification-candidate">
           {t(`publication.${summary.candidate.publicationState}`)}
         </p>
+      ) : null}
+      {executionContext &&
+      (executionContext.hostDisplayName ||
+        executionContext.observedTarget ||
+        executionContext.observedSha ||
+        executionContext.driftDetected) ? (
+        <div
+          className="space-y-1 text-xs text-mute"
+          data-testid="task-qualification-execution-context"
+        >
+          {executionContext.hostDisplayName ? (
+            <p>
+              {t("executionHost")}: {executionContext.hostDisplayName}
+            </p>
+          ) : null}
+          {executionContext.observedTarget || executionContext.observedSha ? (
+            <p className="break-all font-mono">
+              {t("observedPin")}: {executionContext.observedTarget ?? "—"} @{" "}
+              {executionContext.observedSha ?? t("shaUnavailable")}
+            </p>
+          ) : null}
+          {executionContext.driftDetected ? (
+            <p className="text-attention" role="status">
+              {t("driftDetected")}
+            </p>
+          ) : null}
+        </div>
       ) : null}
       {summary.sourceFailure ? (
         <div className="space-y-2">
@@ -132,7 +174,7 @@ export function TaskQualificationControl({
       ) : null}
       <p className="text-xs text-mute">{t("freshnessHint")}</p>
       {error ? (
-        <p className="text-sm text-red-700" role="alert">
+        <p className="text-sm text-danger" role="alert">
           {error}
         </p>
       ) : null}
@@ -140,6 +182,7 @@ export function TaskQualificationControl({
       {canAct ? (
         <>
           <Button
+            ref={viewEvidenceRef}
             disabled={busy}
             size="sm"
             type="button"
@@ -234,6 +277,7 @@ export function TaskQualificationControl({
             </>
           ) : null}
           <Button
+            ref={humanAssessmentRef}
             disabled={busy}
             size="sm"
             type="button"

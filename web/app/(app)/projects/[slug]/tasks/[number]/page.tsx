@@ -23,7 +23,10 @@ import { listTaskSpaceInitiatives } from "@/lib/spaces/initiatives";
 import { readProductTaskMaterials } from "@/lib/product-workspace/task-material";
 import { TaskBacklogAdmission } from "@/components/agents/task-backlog-admission";
 import { TaskQualificationControl } from "@/components/agents/task-qualification-control";
-import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
+import {
+  getTaskQualificationSummaries,
+  readTaskQualificationExecutionContext,
+} from "@/lib/tasks/qualification-queries";
 import { LaunchPopover } from "@/components/board/launch-popover";
 import { TaskLaunchHoldControl } from "@/components/board/task-launch-hold-control";
 import { isManualTriageHold } from "@/lib/tasks/manual-launch-hold";
@@ -284,6 +287,15 @@ export default async function TaskDetailPage({
   const qualification = (
     await getTaskQualificationSummaries(getDb(), [detail.task.id])
   ).get(detail.task.id);
+  const qualificationExecutionContext =
+    qualification && canAct
+      ? await readTaskQualificationExecutionContext(
+          getDb(),
+          detail.project.id,
+          detail.task.id,
+          qualification,
+        )
+      : null;
   const launchDisabledReason =
     platformStatus.kind !== "ready" && !detail.project.usesProjectHostPlacement
       ? t("launchSupervisorUnavailable")
@@ -1025,6 +1037,7 @@ export default async function TaskDetailPage({
           <div className="mt-2">
             <TaskQualificationControl
               canAct={canAct}
+              executionContext={qualificationExecutionContext}
               slug={slug}
               summary={qualification}
               taskId={detail.task.id}

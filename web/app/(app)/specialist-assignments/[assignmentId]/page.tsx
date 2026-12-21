@@ -15,6 +15,12 @@ import { AssignmentWork } from "@/components/specialist-assignments/assignment-w
 import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
 import { AssignmentKnowledge } from "@/components/specialist-assignments/assignment-knowledge";
 import { AssignmentLifecycle } from "@/components/specialist-assignments/assignment-lifecycle";
+import {
+  AssignmentExecutionSummaryCard,
+  resolveAssignmentExecutionSummary,
+} from "@/components/specialist-assignments/assignment-execution-summary";
+import { operationalSafeReasonMessageKey } from "@/lib/agents/operational-reason-presenter";
+import { sql } from "drizzle-orm";
 import { AssignmentLiveRefresh } from "@/components/specialist-assignments/assignment-live-refresh";
 import { StandOperationControls } from "@/components/specialist-assignments/operation-controls";
 import { PageHeader } from "@/components/ui/page-header";
@@ -68,6 +74,7 @@ export default async function SpecialistAssignmentPage({
   const { assignmentId } = await params;
   const workCursor = parseBrowserPageCursor((await searchParams).workCursor);
   const t = await getTranslations("specialistAssignments");
+  const tOperational = await getTranslations("operationalAgents");
   const format = await getFormatter();
 
   const {
@@ -90,7 +97,12 @@ export default async function SpecialistAssignmentPage({
     canReplay,
     actorNames,
     successorChoices,
+    executionSummaryRaw,
   } = await readAssignmentPage(user.id, assignmentId, workCursor);
+  const executionSummary = resolveAssignmentExecutionSummary(
+    executionSummaryRaw,
+    (key) => tOperational(key),
+  );
   const authority = input.snapshot.authoritySnapshot;
   const inputAttachments = await listSpecialistInputAttachmentSummaries(
     getDb(),
@@ -441,6 +453,16 @@ export default async function SpecialistAssignmentPage({
           {t("terminalRecovery")}
         </p>
       ) : null}
+      <AssignmentExecutionSummaryCard
+        labels={{
+          executionHost: t("executionHost"),
+          workspaceProfile: t("workspaceProfile"),
+          companyGrantStatus: t("companyGrantStatus"),
+          placementRefusal: t("placementRefusal"),
+          companyGrantStateLabel: (status) => t(`companyGrantState.${status}`),
+        }}
+        summary={executionSummary}
+      />
       {canChange && !assignment.cancellationPending ? (
         <AssignmentLifecycle
           assignmentId={assignmentId}
@@ -582,6 +604,146 @@ async function readAssignmentPage(
       if (delivery) break;
     }
 
+    let executionSummaryRaw: {
+      hostDisplayName: string | null;
+      workspaceProfile: "none" | "repo_read" | "worktree" | null;
+      placementRefusalCodes: string[];
+      companyGrantStatus: "active" | "missing" | "revoked" | null;
+    } | null = null;
+    const latestRun = runs.at(0);
+    if (latestRun) {
+      const ownerCompanyId =
+        assignment.owner.kind === "company" ? assignment.owner.companyId : null;
+      const ownerProjectId =
+        assignment.owner.kind === "project" ? assignment.owner.projectId : null;
+      const [execRow] = (
+        await db.execute<{
+          host_display_name: string | null;
+          agent_workspace: string | null;
+          reason_codes: unknown;
+          company_grant_status: "active" | "missing" | "revoked" | null;
+        }>(sql`
+          SELECT
+            CASE
+              WHEN h.id IS NULL OR h.retired_at IS NOT NULL THEN NULL
+              WHEN h.kind = 'local_direct' THEN h.display_name
+              WHEN ${ownerCompanyId}::text IS NOT NULL
+                AND e.credential_revoked_at IS NULL
+                AND EXISTS (
+                  SELECT 1 FROM execution_host_company_grants cg
+                  WHERE cg.host_id = h.id
+                    AND cg.company_id = ${ownerCompanyId}
+                    AND cg.revoked_at IS NULL
+                    AND (
+                      e.owner_user_id IS NULL
+                      OR (
+                        u.account_status = 'active'
+                        AND cg.offer_revision IS NOT NULL
+                        AND EXISTS (
+                          SELECT 1 FROM execution_host_company_offers co
+                          WHERE co.host_id = h.id
+                            AND co.company_id = ${ownerCompanyId}
+                            AND co.revision = cg.offer_revision
+                            AND co.withdrawn_at IS NULL
+                        )
+                      )
+                    )
+                ) THEN h.display_name
+              WHEN ${ownerProjectId}::text IS NOT NULL
+                AND e.credential_revoked_at IS NULL
+                AND EXISTS (
+                  SELECT 1 FROM execution_host_project_grants pg
+                  WHERE pg.host_id = h.id
+                    AND pg.project_id = ${ownerProjectId}
+                    AND pg.revoked_at IS NULL
+                    AND (
+                      e.owner_user_id IS NULL
+                      OR (
+                        u.account_status = 'active'
+                        AND pg.offer_revision IS NOT NULL
+                        AND EXISTS (
+                          SELECT 1 FROM execution_host_project_offers po
+                          WHERE po.host_id = h.id
+                            AND po.project_id = ${ownerProjectId}
+                            AND po.revision = pg.offer_revision
+                            AND po.withdrawn_at IS NULL
+                        )
+                      )
+                    )
+                ) THEN h.display_name
+              ELSE NULL
+            END AS host_display_name,
+            r.agent_workspace,
+            r.operational_terminal->'reasonCodes' AS reason_codes,
+            CASE
+              WHEN ${ownerCompanyId}::text IS NULL OR h.id IS NULL OR h.kind = 'local_direct' THEN NULL
+              WHEN h.retired_at IS NULL
+                AND e.credential_revoked_at IS NULL
+                AND EXISTS (
+                  SELECT 1 FROM execution_host_company_grants cg
+                  WHERE cg.host_id = h.id
+                    AND cg.company_id = ${ownerCompanyId}
+                    AND cg.revoked_at IS NULL
+                    AND (
+                      e.owner_user_id IS NULL
+                      OR (
+                        u.account_status = 'active'
+                        AND cg.offer_revision IS NOT NULL
+                        AND EXISTS (
+                          SELECT 1 FROM execution_host_company_offers co
+                          WHERE co.host_id = h.id
+                            AND co.company_id = ${ownerCompanyId}
+                            AND co.revision = cg.offer_revision
+                            AND co.withdrawn_at IS NULL
+                        )
+                      )
+                    )
+                ) THEN 'active'
+              WHEN EXISTS (
+                SELECT 1 FROM execution_host_company_grants cg
+                WHERE cg.host_id = h.id AND cg.company_id = ${ownerCompanyId}
+              ) THEN 'revoked'
+              ELSE 'missing'
+            END AS company_grant_status
+          FROM runs r
+          LEFT JOIN execution_assignments ea ON ea.id = r.execution_assignment_id
+          LEFT JOIN execution_hosts h ON h.id = ea.execution_host_id
+          LEFT JOIN execution_host_enrollments e ON e.host_id = h.id
+          LEFT JOIN users u ON u.id = e.owner_user_id
+          WHERE r.id = ${latestRun.id}
+        `)
+      ).rows;
+      if (execRow) {
+        const ws =
+          execRow.agent_workspace === "none" ||
+          execRow.agent_workspace === "repo_read" ||
+          execRow.agent_workspace === "worktree"
+            ? execRow.agent_workspace
+            : null;
+        const reasonCodes = Array.isArray(execRow.reason_codes)
+          ? execRow.reason_codes.filter(
+              (code): code is string => typeof code === "string",
+            )
+          : [];
+        const hasSafeRefusal = reasonCodes.some(
+          (code) => operationalSafeReasonMessageKey(code) !== null,
+        );
+        if (
+          execRow.host_display_name ||
+          ws ||
+          hasSafeRefusal ||
+          execRow.company_grant_status
+        ) {
+          executionSummaryRaw = {
+            hostDisplayName: execRow.host_display_name,
+            workspaceProfile: ws,
+            placementRefusalCodes: reasonCodes,
+            companyGrantStatus: execRow.company_grant_status,
+          };
+        }
+      }
+    }
+
     return {
       assignment,
       recovery,
@@ -602,6 +764,7 @@ async function readAssignmentPage(
       canReplay,
       actorNames,
       successorChoices,
+      executionSummaryRaw,
     };
   } catch (error) {
     if (

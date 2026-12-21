@@ -12,6 +12,7 @@ import { ListFilterControls } from "@/components/filters/list-filter-controls";
 import { buttonRecipe } from "@/components/ui/primitives";
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { ScheduledRequestEvidence } from "@/components/agents/scheduled-request-evidence";
+import { operationalSafeReasonMessageKey } from "@/lib/agents/operational-reason-presenter";
 import { taskLaunchReasonKey } from "@/lib/tasks/launch-reason";
 import { RUN_STATUS_VALUES } from "@/lib/runs/run-status-values";
 import { AgentRetryControl } from "@/components/agents/agent-retry-control";
@@ -289,6 +290,7 @@ export async function AgentAttemptHistory({
 }): Promise<ReactElement> {
   const t = await getTranslations("agentActivity");
   const launch = await getTranslations("launch");
+  const tOperational = await getTranslations("operationalAgents");
   const common = await getTranslations("common");
   const locale = await getLocale();
   const date = new Intl.DateTimeFormat(locale, {
@@ -335,6 +337,21 @@ export async function AgentAttemptHistory({
                       </span>
                     ) : null}
                   </span>
+                ) : item.reasonCode ? (
+                  (() => {
+                    const safeKey = operationalSafeReasonMessageKey(
+                      item.reasonCode,
+                    );
+                    if (!safeKey) return null;
+                    return (
+                      <span
+                        className="block text-xs text-mute"
+                        data-testid="agent-attempt-reason"
+                      >
+                        {tOperational(safeKey)}
+                      </span>
+                    );
+                  })()
                 ) : null}
                 {item.provenance === "legacy_latest" ? (
                   <span className="block text-xs text-mute">

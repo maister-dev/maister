@@ -10,6 +10,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { PanelSection } from "@/components/settings/panel-section";
+import { readApiError } from "@/lib/api-error";
 
 // ADR-089 rework: rows are a projection of installed flow packages — there
 // is no create/edit surface here; definitions change through their package.
@@ -63,6 +64,7 @@ async function sendJson(
 export function AgentsPanel({ agents, projects }: Props): ReactElement {
   const knowledge = useTranslations("knowledge");
   const t = useTranslations("agents");
+  const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
   const [, startTransition] = useTransition();
   const [pending, setPending] = useState<string | null>(null);
@@ -99,17 +101,15 @@ export function AgentsPanel({ agents, projects }: Props): ReactElement {
           body: JSON.stringify({}),
         },
       );
+      if (!response.ok) {
+        const localized = await readApiError(response, tApiErrors);
+        throw new Error(localized);
+      }
       const payload = (await response.json().catch(() => null)) as {
         runId?: string;
         status?: string;
         message?: string;
       } | null;
-
-      if (!response.ok) {
-        throw new Error(
-          payload?.message ?? `request failed: ${response.status}`,
-        );
-      }
 
       setLaunchNote(`${t("launched")} ${payload?.runId ?? ""}`.trim());
       setLaunchingId(null);

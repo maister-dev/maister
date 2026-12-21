@@ -328,7 +328,7 @@ async function buildAddressedReviewPanelData(
       workspace,
       signal: AbortSignal.timeout(8_000),
     }),
-    deliveryPolicy.strategy === "publish_branch"
+    deliveryPolicy.strategy === "publish_branch" || !workspace.projectId
       ? null
       : readAddressedWorkspacePublicationTarget(db, workspace, {
           remoteId: workspace.projectId,
@@ -719,13 +719,25 @@ export default async function RunDetailLayout({
   const isOperational =
     detail.agentKind === "operational" ||
     publicResult?.operationalOutcome != null;
-  const operational = isOperational
+  const rawOperational = isOperational
     ? (publicResult?.operationalOutcome ??
-      (await loadOperationalOutcome(getDb(), runId, {
-        kind: "user",
-        userId: user.id,
-      })))
+      (await loadOperationalOutcome(
+        getDb(),
+        runId,
+        {
+          kind: "user",
+          userId: user.id,
+        },
+        { includeEvidence: canReadRepoFiles },
+      )))
     : null;
+  const operational =
+    rawOperational && !canReadRepoFiles && rawOperational.cleanup
+      ? {
+          ...rawOperational,
+          cleanup: { ...rawOperational.cleanup, evidenceIds: [] },
+        }
+      : rawOperational;
   const tOperational = await getTranslations("operationalAgents");
   const admissionLimit =
     detail.status === "Pending" && detail.taskNumber !== null
@@ -2096,6 +2108,7 @@ export default async function RunDetailLayout({
                 {operational && hasOperationalResult ? (
                   <OperationalRunResult
                     canAct={canAct}
+                    canReadEvidence={canReadRepoFiles}
                     isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
                     outcome={operational}
                     runId={detail.runId}
@@ -2466,6 +2479,7 @@ export default async function RunDetailLayout({
               reconnect: t("streamReconnect"),
               reconnecting: t("headerUpdatesConnecting"),
             }}
+            preparationStage={operational?.preparationStage ?? null}
             runId={detail.runId}
             runStatus={detail.status}
           />
