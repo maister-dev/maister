@@ -9,12 +9,20 @@ import { fileURLToPath } from "node:url";
 import { verifySupervisorArchive } from "../runtime/supervisor-release-verification.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
-const revision = process.argv[2];
-const expected = process.argv[3];
+const packageOnly = process.argv[2] === "--package-isolation";
+const [revision, expected, qualificationMode, ...unexpected] = process.argv.slice(packageOnly ? 3 : 2);
+const installedIsolation = qualificationMode === "--isolation";
+const isolation = packageOnly || installedIsolation;
 const target = `${process.platform}-${arch()}`;
 assert.match(revision ?? "", /^[a-f0-9]{40}$/u);
 assert.equal(target, expected);
-assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable GitHub-hosted native runner");
+assert.ok(unexpected.length === 0 && (qualificationMode === undefined || (!packageOnly && installedIsolation)), "Unexpected qualification arguments");
+if (!packageOnly)
+  assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable GitHub-hosted native runner");
+if (isolation)
+  assert.equal(target, "darwin-arm64", "This qualification lane requires Darwin ARM64");
+if (installedIsolation)
+  assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted", "Installed isolation requires a disposable GitHub-hosted runner");
 const manager = process.env.npm_execpath;
 assert.ok(manager, "Run the qualification through the root pnpm script");
 const scratch = mkdtempSync(join(tmpdir(), "maister-native-candidate-"));
@@ -44,14 +52,21 @@ function run(command, args, { cwd = repo, admin = false, expectError, timeout = 
 
 let managedServices = false;
 const cli = windows ? "maister-supervisor.exe" : "maister-supervisor";
-try {
+async function qualifyCandidate() {
   assert.equal(run("git", ["rev-parse", "HEAD"]), revision, "Build the checkout named by the receipt");
+  const checkoutState = isolation ? run("git", ["status", "--porcelain", "--untracked-files=normal"]) : undefined;
+  if (installedIsolation)
+    assert.equal(checkoutState, "", "Installed isolation requires a clean checkout at the candidate revision");
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const privateKeyPath = join(scratch, "signing.pem");
   writeFileSync(privateKeyPath, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
   writeFileSync(publicKeyPath, publicKey.export({ type: "spki", format: "pem" }), { mode: 0o644 });
+  const releaseName = isolation
+    ? `0.0.1-qualification.darwin-isolation.${randomUUID()}`
+    : `0.0.1-native.${randomUUID()}`;
   run(process.execPath, [manager, "--filter", "@maister/supervisor", "package:release", "--revision", revision,
-    "--release", `0.0.1-native.${randomUUID()}`, "--output-dir", candidates, "--signing-key-file", privateKeyPath],
+    "--release", releaseName, "--output-dir", candidates, "--signing-key-file", privateKeyPath,
+    ...(isolation ? ["--qualification-profile", "darwin-isolation"] : [])],
     { timeout: 25 * 60_000 });
 
   const [buildId] = readdirSync(candidates);
@@ -81,6 +96,23 @@ try {
   assert.equal(manifest.connectorStateReader, 2);
   assert.equal(manifest.revision, revision);
   assert.equal(manifest.buildId, buildId);
+  const qualificationArgs = ["--revision", revision, "--build-id", buildId, "--archive", archive,
+    "--verification-key", publicKeyPath];
+  let developerIsolation;
+  let installedQualification;
+  if (isolation) {
+    const gate = join(installDirectory, "runtime", "maister-seatbelt-exec");
+    const probe = join(installDirectory, "supervisor", "dist", "qualify-darwin-isolation.mjs");
+    accessSync(gate, constants.X_OK);
+    developerIsolation = JSON.parse(run(process.execPath, [probe, "--mode", "developer", ...qualificationArgs]));
+    assert.equal(developerIsolation.installed, false);
+    assert.equal(developerIsolation.archiveDigest, digest);
+    assert.equal(developerIsolation.buildId, buildId);
+  }
+  if (packageOnly) {
+    console.log(JSON.stringify({ ...developerIsolation, checkoutClean: checkoutState === "", enrolled: false }));
+    return;
+  }
   accessSync(join(installDirectory, "runtime", "supervisor-browser-handoff.mjs"), constants.R_OK);
   accessSync(join(installDirectory, "deploy", "supervisor-browser-parent.mjs"), constants.R_OK);
   if (windows) accessSync(join(installDirectory, "runtime", "maister-supervisor-native.exe"), constants.R_OK);
@@ -163,12 +195,30 @@ try {
     const connectorDir = mac ? "/var/db/maister-supervisor-connector" : "/var/lib/maister-supervisor-connector";
     run("sudo", ["-u", mac ? "_maisterworkload" : "maister-workload", "test", "!", "-r", connectorDir]);
   }
+  if (installedIsolation) {
+    const installedProbe = "/opt/maister-supervisor/current/supervisor/dist/qualify-darwin-isolation.mjs";
+    const installedNode = readFileSync("/opt/maister-supervisor/current/node.path", "utf8").trim();
+    installedQualification = JSON.parse(run(installedNode, [
+      installedProbe, "--mode", "installed", "--disposable", ...qualificationArgs,
+    ], { admin: true }));
+    assert.equal(installedQualification.installed, true);
+    assert.equal(installedQualification.archiveDigest, digest);
+    assert.equal(installedQualification.buildId, buildId);
+    assert.equal(installedQualification.driverSha256, developerIsolation.driverSha256);
+    assert.notEqual(installedQualification.workloadUid, developerIsolation.workloadUid);
+  }
   assert.equal(JSON.parse(run(cli, ["pause"], { cwd: scratch })).paused, true);
   assert.equal(JSON.parse(run(cli, ["resume"], { cwd: scratch })).paused, false);
   run(cli, ["service", "stop"], { cwd: scratch });
   managedServices = false;
   console.log(JSON.stringify({ revision, target, osRelease: release(), node: process.version, buildId, digest,
-    installed: true, privateWorkloadBootstrap: true, invitationReadReached: true, enrolled: false }));
+    installed: true, privateWorkloadBootstrap: true, invitationReadReached: true, enrolled: false,
+    ...(installedQualification ? { developerIsolation, installedQualification } : {}),
+  }));
+}
+
+try {
+  await qualifyCandidate();
 } finally {
   try {
     if (managedServices) run(cli, ["service", "stop"], { cwd: scratch });

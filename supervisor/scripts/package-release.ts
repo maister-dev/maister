@@ -35,9 +35,12 @@ const { values } = parseArgs({
 const output = values["output-dir"];
 const signingKeyFile = values["signing-key-file"];
 const qualificationProfile = values["qualification-profile"];
+const darwinIsolation = qualificationProfile === "darwin-isolation";
 if (qualificationProfile !== undefined &&
-  (values.tag !== undefined || !["without-checkpoint", "unsupported-wire"].includes(qualificationProfile)))
+  (values.tag !== undefined || !["without-checkpoint", "unsupported-wire", "darwin-isolation"].includes(qualificationProfile)))
   throw new Error("Qualification profiles are available only for explicit qualification release and revision builds");
+if (darwinIsolation && process.platform !== "darwin")
+  throw new Error("The Darwin isolation qualification release must be built on Darwin");
 if (!output || !signingKeyFile) {
   throw new Error("Pass --output-dir and --signing-key-file");
 }
@@ -116,7 +119,7 @@ try {
     const externals = Object.keys(sourceManifest.dependencies).map(
       (name) => `--external:${name}`,
     );
-    const profile = packageName === "supervisor" && qualificationProfile
+    const profile = packageName === "supervisor" && qualificationProfile && !darwinIsolation
       ? [`--define:__MAISTER_QUALIFICATION_PROFILE__=${JSON.stringify(qualificationProfile)}`] : [];
     pnpm(
       "--filter",
@@ -132,7 +135,11 @@ try {
       `--outfile=${join(deployedDir, "dist/main.js")}`,
     );
     if (packageName === "supervisor") {
-      for (const script of ["smoke-acp-adapter", "smoke-capability-server"])
+      for (const script of [
+        "smoke-acp-adapter",
+        "smoke-capability-server",
+        ...(darwinIsolation ? ["qualify-darwin-isolation"] : []),
+      ])
         pnpm("--filter", "@maister/mcp", "exec", "esbuild", join(repo, "supervisor", "scripts", `${script}.ts`),
           "--bundle", "--platform=node", "--format=esm", ...externals,
           `--outfile=${join(deployedDir, "dist", `${script}.mjs`)}`);
@@ -150,6 +157,19 @@ try {
     `--outfile=${join(supervisorDir, "dist/session-process-gate.mjs")}`,
   );
   await mkdir(join(root, "runtime"));
+  if (darwinIsolation) {
+    for (const [source, name] of [
+      ["supervisor/native/maister-seatbelt-exec.c", "maister-seatbelt-exec"],
+      ["supervisor/test/isolation/darwin-package-probe.c", "maister-darwin-package-probe"],
+    ]) {
+      const binary = join(root, "runtime", name);
+      execFileSync("/usr/bin/clang", [
+        "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+        join(repo, source), "-o", binary,
+      ], { stdio: "inherit" });
+      await chmod(binary, 0o755);
+    }
+  }
   if (process.platform === "win32") {
     if (process.arch !== "x64" && process.arch !== "arm64")
       throw new Error("Native Windows Supervisor supports x64 and arm64");
