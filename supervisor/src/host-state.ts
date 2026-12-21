@@ -430,11 +430,14 @@ function appliedEvidenceForEvent(
         body?.result?.isolationApplied !== undefined &&
         workspaceEvidenceDigest(body.result.isolationApplied) === expectedDigest) return body.result.isolationApplied;
     } else if (scope.owner_kind === "acp_session" && draft.eventType === "session.created" &&
-      draft.hostSessionId === receipt.hostSessionId) {
+      receipt.hostSessionId !== null && draft.hostSessionId === receipt.hostSessionId) {
+      const receiptEvidence = body?.isolationApplied;
       const eventEvidence = (draft.payload as { isolationApplied?: unknown } | null)?.isolationApplied;
-      if (eventEvidence !== undefined && workspaceEvidenceDigest(eventEvidence) === expectedDigest &&
-        body?.isolationApplied !== undefined && workspaceEvidenceDigest(body.isolationApplied) === expectedDigest)
-        return body.isolationApplied;
+      if (typeof receiptEvidence === "object" && receiptEvidence !== null &&
+        "hostSessionId" in receiptEvidence && receiptEvidence.hostSessionId === receipt.hostSessionId &&
+        workspaceEvidenceDigest(receiptEvidence) === expectedDigest &&
+        eventEvidence !== undefined && workspaceEvidenceDigest(eventEvidence) === expectedDigest)
+        return receiptEvidence;
     }
   }
   throw new HostRuntimeEventError("command_invariant_conflict", "The runtime event must carry the exact applied isolation evidence");

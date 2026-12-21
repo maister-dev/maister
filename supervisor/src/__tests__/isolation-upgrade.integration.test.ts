@@ -473,6 +473,17 @@ it("publishes ACP application only with the same registered owner, receipt, and 
         application,
       ),
     ).toThrow(/event must carry the exact applied isolation evidence/u);
+    const otherHostSessionId = "62eb2cf1-2301-4d31-b286-374809bd8639";
+    const eventPosition = state.nextRuntimeEventPosition();
+    expect(() =>
+      state.putReceiptWithRuntimeEvent(
+        { ...completed, hostSessionId: otherHostSessionId },
+        { draft: { ...event.draft, hostSessionId: otherHostSessionId } },
+        undefined,
+        application,
+      ),
+    ).toThrow(/event must carry the exact applied isolation evidence/u);
+    expect(state.nextRuntimeEventPosition()).toEqual(eventPosition);
     expect(state.isolation.get(executionId)?.phase).toBe("registered");
     expect(state.getReceipt(commandId)?.phase).toBe("accepted");
     state.putReceiptWithRuntimeEvent(completed, event, undefined, application);
