@@ -17,6 +17,8 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
+import { verifyNativeRetirement } from "./retirement.mts";
+
 import { bootNativeHost } from "#darwin-host";
 import { GET as options } from "@/app/api/task-launch-intents/options/route";
 import { POST as launch } from "@/app/api/task-launch-intents/route";
@@ -25,7 +27,6 @@ import { closeDb } from "@/lib/db/client";
 import {
   executionCommands,
   executionHosts,
-  executionIsolationBindings,
   platformAcpRunners,
   platformRuntimeSettings,
   projects,
@@ -279,7 +280,7 @@ it("T16 sends a board task to the selected Darwin host and reviews its isolated 
     });
     const runId = await runUntilReview(db, requestId);
 
-    expect(supervisor.processPhases(runId)).toEqual(["released"]);
+    await verifyNativeRetirement(db, supervisor, runId);
     const [workspace] = await db
       .select()
       .from(workspaces)
@@ -311,11 +312,6 @@ it("T16 sends a board task to the selected Darwin host and reviews its isolated 
       "original\n",
     );
     expect(await readFile(host.outsideFile, "utf8")).toBe("parent only\n");
-    expect(host.launches()).toBe(1);
-    const [binding] = await db.select().from(executionIsolationBindings);
-
-    if (!binding.executionId) throw new Error("Missing execution identity");
-    expect(supervisor.retirementKind(binding.executionId)).toBe("scope_empty");
     const [observed] = await db
       .select()
       .from(executionHosts)

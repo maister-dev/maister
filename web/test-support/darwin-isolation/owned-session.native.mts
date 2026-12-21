@@ -18,6 +18,8 @@ import { expect, it, vi } from "vitest";
 
 import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
 
+import { verifyNativeRetirement } from "./retirement.mts";
+
 import { bootNativeHost } from "#darwin-host";
 import { admitInitialAgentPrompt } from "@/lib/agents/prompt-owner";
 import {
@@ -245,9 +247,12 @@ it("T16 Web recovers a lost protected HTTP create reply and reviews the assigned
       "parent only\n",
     );
     await client.deleteSession(created.hostSessionId);
-    expect(supervisor.phase(applied.executionId)).toBe("retired");
-    expect(supervisor.retirementKind(applied.executionId)).toBe("scope_empty");
-    expect(supervisor.processPhases(assignment.runId)).toEqual(["released"]);
+    await verifyNativeRetirement(db, supervisor, assignment.runId);
+    await expect(
+      client.createOwnedSession(owner, async () => {
+        throw new Error("A retired create cannot prepare a replacement");
+      }),
+    ).rejects.toMatchObject({ details: { reason: "assignment_fenced" } });
     expect(supervisor.launches()).toBe(1);
     await expect
       .poll(
