@@ -57,7 +57,7 @@ const gateFailureSchema = z
   .strict();
 
 /** Trusted bootstrap cannot execute adapter-supplied Node preload hooks before registration. */
-export function sessionGateEnvironment(): NodeJS.ProcessEnv {
+export function sessionGateEnvironment(): Record<string, string> {
   return Object.fromEntries(
     [
       "PATH",
