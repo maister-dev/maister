@@ -408,6 +408,11 @@ components:
             kind: { const: session.create }
             phase: { const: rejected }
             terminal: { $ref: '#/components/schemas/CommandTerminalEvidenceV2' }
+          not:
+            anyOf:
+              - required: [sourceMonotonicId]
+              - required: [sessionName]
+              - required: [nodeAttemptId]
       properties:
         commandId: { type: string, format: uuid }
         kind: { type: string, enum: [session.prompt, session.create] }
