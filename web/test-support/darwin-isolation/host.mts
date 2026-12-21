@@ -6,6 +6,7 @@ import { release } from "node:os";
 import { join } from "node:path";
 
 import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
+import { WORKSPACE_OUTPUT_VERIFICATION_SCHEMA } from "../../../runtime/workspace-output-verification";
 import {
   bootHost,
   fixtureIsolationCapability,
@@ -71,6 +72,14 @@ export const bootNativeHost: typeof NativeEntry = async (root, runnerId) => {
       offlineEditPath,
       outsideFile: acp.outsideFile,
       launches: () => launches,
+      outputVerification(commandId) {
+        const receipt = state.getReceipt(commandId);
+
+        assert.equal(receipt?.requestSchema, WORKSPACE_OUTPUT_VERIFICATION_SCHEMA);
+        assert.equal(receipt.phase, "completed");
+
+        return receipt.body;
+      },
       checkoutPath(handle) {
         const workspace = state.getWorkspace(handle);
 

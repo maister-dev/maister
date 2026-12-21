@@ -10,6 +10,7 @@ export type NativeHost = Readonly<{
   outsideFile: string;
   launches: () => number;
   checkoutPath: (handle: string) => string;
+  outputVerification: (commandId: string) => unknown;
   registerCheckout: (
     input: Readonly<{
       owner: WorkspaceAssignmentOwner;
