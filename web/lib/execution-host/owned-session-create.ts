@@ -20,6 +20,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quiescence";
 
 import { assertAgentResumeCreateRequest } from "./agent-permission-handoff";
+import { assertCommandReceipt } from "./command-receipt";
 import {
   createIntentError,
   createOperationKey,
@@ -54,6 +55,14 @@ import { lockLogicalRunSession, staleSessionBinding } from "./session-binding";
 import { asHostSessionId } from "./types";
 import { projectPrivateCreateFailure } from "./private-create-failure";
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
+import {
+  assertCurrentSessionIsolation,
+  assertSameProtectedCreate,
+  buildOfflineSessionIntent,
+  isolationCreateUnavailable,
+  persistSessionIsolation,
+  readOfflineAdmission,
+} from "./session-isolation";
 
 import { executionCommands, gateResults, nodeAttempts } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -169,7 +178,7 @@ type OwnedSessionCreateInput = {
   transport: ExecutionHostTransport;
   owner: SessionCreateOwner;
   preparePayload: () => Promise<
-    Omit<CreateSessionPayload, "executionWorkspaceId">
+    Omit<CreateSessionPayload, "executionWorkspaceId" | "isolationIntent">
   >;
   options?: OwnedSessionOptions;
   logger: Logger;
@@ -317,13 +326,7 @@ async function createOwnedSessionFromIntent(
 
       return;
     }
-    if (
-      receipt.commandId !== command.id ||
-      receipt.runId !== command.runId ||
-      receipt.kind !== "session.create" ||
-      receipt.assignmentEpoch !== command.assignmentEpoch
-    )
-      throw createIntentError("create_receipt_identity");
+    assertCommandReceipt(command, client.host.hostKey, receipt);
     if (
       receipt.phase !== "rejected" ||
       receipt.inflight ||
@@ -476,8 +479,14 @@ async function createOwnedSessionFromIntent(
     }
     if (!original || replacement) {
       await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
+      const offline = await readOfflineAdmission(db, client.assignment);
+      if (offline && (owner.variant !== "agent" || input.options?.bindCredentials || replacement))
+        isolationCreateUnavailable();
+      const prepared = replacement ?? await input.preparePayload();
+      if ("isolationIntent" in prepared || "isolationBinding" in prepared)
+        isolationCreateUnavailable();
       const payload = replacement ?? {
-        ...(await input.preparePayload()),
+        ...prepared,
         executionWorkspaceId: await client.ensureWorkspace(),
       };
       const normalized = {
@@ -485,14 +494,17 @@ async function createOwnedSessionFromIntent(
         sessionName: payload.sessionName ?? "default",
       };
 
-      await ensureSessionOutputIntents(db, client, normalized);
+      const commandId = randomUUID();
+      const issuedAt = new Date();
+      const protection = offline
+        ? buildOfflineSessionIntent({ ...offline, commandId, issuedAt, request: normalized })
+        : null;
+      if (!protection) await ensureSessionOutputIntents(db, client, normalized);
       const predecessor = original;
       const continuation = predecessor
         ? readCreateIntent(predecessor, client.host.hostKey).intent.continuation
         : await input.options?.prepareContinuation?.();
 
-      const commandId = randomUUID();
-      const issuedAt = new Date();
       const admission: { returnedCandidate: ExecutionCommand | null } = {
         returnedCandidate: null,
       };
@@ -506,6 +518,12 @@ async function createOwnedSessionFromIntent(
           const existing = await latestOwnedCreate(tx, authority);
 
           if (existing && existing.id !== predecessor?.id) {
+            if (protection || existing.createIntent?.isolationIntent) {
+              const { envelope } = readCreateIntent(existing, client.host.hostKey);
+              assertSameProtectedCreate(envelope, {
+                ...normalized, isolationIntent: protection ?? undefined,
+              }, issuedAt);
+            }
             admission.returnedCandidate = existing;
 
             return existing;
@@ -542,8 +560,9 @@ async function createOwnedSessionFromIntent(
               tx,
               createContinuationObjectIds(continuation),
             );
-          const admittedPayload =
-            !predecessor && input.options?.bindCredentials
+          const admittedPayload = protection
+            ? { ...normalized, isolationIntent: protection }
+            : !predecessor && input.options?.bindCredentials
               ? {
                   ...normalized,
                   mcpServers: [
@@ -591,6 +610,7 @@ async function createOwnedSessionFromIntent(
             logger,
           });
 
+          await persistSessionIsolation(tx, issued.row);
           await input.options?.assertCommit?.(tx);
           if (!predecessor) {
             await input.options?.afterIssueCommand?.(tx, issued.row);
@@ -670,13 +690,7 @@ async function createOwnedSessionFromIntent(
         throw new SessionCreatePending(current.id, error);
       }
       if (receipt) {
-        if (
-          receipt.commandId !== current.id ||
-          receipt.runId !== current.runId ||
-          receipt.kind !== "session.create" ||
-          receipt.assignmentEpoch !== current.assignmentEpoch
-        )
-          throw createIntentError("create_receipt_identity");
+        assertCommandReceipt(current, client.host.hostKey, receipt);
         if (receipt.phase === "accepted") {
           // Neither V1 liveness nor an empty new registry proves the old OS
           // process retired. Keep the same create until terminal host proof.
@@ -764,9 +778,11 @@ async function createOwnedSessionFromIntent(
         envelope,
         logger,
         send: async () => {
-          await assertReadOnlySessionCreateEvidence(envelope.payload, () =>
-            transport.diagnostics({ refresh: true }),
-          );
+          await assertCurrentSessionIsolation(db, client.assignment, current, envelope.payload);
+          if (!envelope.payload.isolationIntent)
+            await assertReadOnlySessionCreateEvidence(envelope.payload, () =>
+              transport.diagnostics({ refresh: true }),
+            );
 
           return transport.createSession(envelope, {
             timeoutMs: COMMAND_POLICY["session.create"].timeoutMs,

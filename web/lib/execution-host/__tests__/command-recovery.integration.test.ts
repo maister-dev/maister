@@ -431,6 +431,18 @@ describe("execution-command recovery (real supervisor)", () => {
     expect((await hosts.local().listSessions()).filter((session) => session.runId === runId)).toHaveLength(1);
   });
 
+  it("refuses caller-supplied isolation before an unowned create can adopt or dispatch", async () => {
+    const runId = await seedFlowRun("unowned-isolation");
+    const assignment = await mint(runId);
+    const client = await createExecutionHosts({ db }).forAssignment(assignment);
+    const prepared = { ...CREATE_PAYLOAD, isolationIntent: null };
+    await expect(client.createSession(prepared)).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "isolation_unavailable" },
+    });
+    expect(await listCommandsForRun(db, runId)).toEqual([]);
+  });
+
   it("V1 (W2): a create whose ack write died is folded from the receipt — no second session; the fold stamps the attempt's driver generation", async () => {
     const runId = await seedFlowRun("v1");
     const assignment = await mint(runId);
@@ -1564,6 +1576,37 @@ describe("owned create after a host restart on an accepted receipt (D2c)", () =>
       .set({ nextAttemptAt: null })
       .where(eq(schema.executionCommands.id, admitted.id));
 
+    const contradictory = await createExecutionHosts({
+      db,
+      transport: {
+        ...base,
+        getCommandReceipt: async (commandId) => ({
+          commandId, runId, kind: "session.create",
+          assignmentEpoch: admitted.assignmentEpoch,
+          phase: "rejected", httpStatus: 409, body: {},
+          receivedAt: admitted.createdAt.toISOString(),
+          completedAt: new Date().toISOString(), eventId: null, inflight: false,
+          evidenceV2: {
+            receiptVersion: 2, commandId, kind: "session.create",
+            hostKey: stranding.host.hostKey, runId, assignmentId: randomUUID(),
+            assignmentEpoch: admitted.assignmentEpoch, hostSessionId: null,
+            requestSchema: "maister.command.request.v2", requestSha256: "a".repeat(64),
+            phase: "rejected", httpStatus: 409, receivedAt: admitted.createdAt.toISOString(),
+            terminal: null,
+          },
+        }),
+      },
+    }).forAssignment(assignment);
+    await expect(
+      contradictory.createOwnedSession(owner, async () => {
+        throw new Error("A foreign rejection must not start a replacement");
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "session_create_pending", commandId: admitted.id },
+    });
+    expect(await creates()).toMatchObject([
+      { id: admitted.id, state: "queued", receiptEvidence: null },
+    ]);
     const reentered = await createExecutionHosts({
       db,
       transport: {

@@ -1,4 +1,5 @@
 import type { EnvironmentProbe, ModelProbe } from "../../../runtime/project-runner-probe";
+import type { IsolationIntent } from "../../../runtime/execution-isolation";
 import type { RepositoryRead } from "../../../runtime/repository-read";
 import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
 import type { ProjectRunnerCheckRelay } from "../../../runtime/execution-host-runner-check";
@@ -160,6 +161,7 @@ export type DeleteSessionOutcome = "terminated" | "gone";
 // adopted handle (server state), never carried on the wire.
 export type CreateSessionPayload = CreateSessionInput & {
   executionWorkspaceId: ExecutionWorkspaceId;
+  isolationIntent?: IsolationIntent;
 };
 
 export type InputPayload = {

@@ -1,0 +1,224 @@
+import "server-only";
+
+import type { ExecutionAssignment, ExecutionCommand } from "@/lib/db/schema";
+import type { StoredIsolationDecision } from "@/lib/db/isolation-storage-types";
+import type { IsolationIntent, IsolationTarget } from "../../../runtime/execution-isolation";
+import type { CreateSessionPayload } from "./contracts";
+import type { CommandEnvelope, CommandFence } from "./types";
+import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
+import type { Db } from "./db";
+
+import { randomUUID } from "node:crypto";
+
+import { and, eq, isNull } from "drizzle-orm";
+
+import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+import { canonicalCommandJson } from "../../../runtime/command-json";
+
+import { createIntentError, readCreateIntent } from "./create-intent";
+import { readRetainedIsolationDemand, requiresIsolation } from "./operation-demand";
+import { readQualifiedIsolationCapability } from "./capability-evidence";
+import { asAssignmentId } from "./types";
+
+import { executionHosts, executionIsolationBindings, workspaces } from "@/lib/db/schema";
+import { runnerExecutorInput, runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
+import { MaisterError } from "@/lib/errors";
+import { rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/agent-authority";
+import { requireProtectedRunnerReadiness } from "@/lib/execution-isolation/preflight";
+
+export function isolationCreateUnavailable(): never {
+  throw new MaisterError(
+    "PRECONDITION",
+    "This session requires a verified isolation owner",
+    { details: { reason: "isolation_unavailable" } },
+  );
+}
+
+/** The immediate (unowned) path cannot retain a protected request for recovery. */
+export async function assertUnownedCreateAllowed(
+  db: Db,
+  runId: string,
+  payload: object,
+): Promise<void> {
+  if ("isolationIntent" in payload || "isolationBinding" in payload) isolationCreateUnavailable();
+  const { isolation } = await readRetainedIsolationDemand(db, runId);
+  if (requiresIsolation(isolation)) isolationCreateUnavailable();
+}
+
+type OfflineAdmission = Readonly<{
+  slot: StoredIsolationDecision;
+  runner: RunnerSnapshot;
+  target: IsolationTarget;
+  authorityDigest: string;
+  fence: CommandFence;
+}>;
+
+export function buildOfflineSessionIntent(
+  input: OfflineAdmission & Readonly<{
+    commandId: string;
+    issuedAt: Date;
+    request: CreateSessionPayload;
+  }>,
+): IsolationIntent {
+  const { request, slot, issuedAt, authorityDigest, target, fence } = input;
+  const { policy, policyDigest } = slot;
+  const { runner, executor, adapterLaunch } = request;
+  if (
+    !slot.required || slot.slot !== "default" || slot.slot !== request.sessionName ||
+    !runner || runner.runnerId !== slot.runnerId || runner.adapter !== "codex" ||
+    canonicalCommandJson(runner) !== canonicalCommandJson(runnerSupervisorInput({ snapshot: input.runner })) ||
+    canonicalCommandJson(executor) !== canonicalCommandJson(runnerExecutorInput(input.runner)) ||
+    runner.capabilityAgent !== "codex" || runner.provider.kind !== "openai" ||
+    Object.keys(runner.provider).length !== 1 || runner.permissionPolicy !== "default" ||
+    executor.agent !== "codex" || executor.model !== runner.model ||
+    [runner.env, executor.env, adapterLaunch?.env].some((env) => Object.keys(env ?? {}).length > 0) ||
+    adapterLaunch?.preArgs?.length || adapterLaunch?.postArgs?.length ||
+    request.autoApprovePermissions || request.readOnlySession || request.mcpServers?.length ||
+    request.hooksConfig || request.enforcementProfile || request.outputObjects?.length ||
+    request.capabilityProfileObjectId || request.capabilityInstructionsObjectId ||
+    request.packageSkillView || request.addressedPackageSkills?.length ||
+    target.hostKey !== fence.hostKey || target.workspace?.id !== request.executionWorkspaceId ||
+    authorityDigest !== slot.sourceRevisions.authorityDigest ||
+    policy.workspace !== "worktree" || policy.network !== "none" ||
+    [policy.toolIds, policy.mcpIds, policy.readOnlyRootIds, policy.writableRootIds,
+      policy.destinationIds, policy.serviceIds, policy.hardLimits].some((items) => items.length)
+  ) isolationCreateUnavailable();
+
+  return parseIsolationIntent({
+    version: 1, policy, policyDigest, authorityDigest, target,
+    owner: {
+      kind: "acp_session", commandId: input.commandId, slot: slot.slot,
+      runId: fence.runId, assignmentId: fence.assignmentId, assignmentEpoch: fence.assignmentEpoch,
+    },
+    expiresAt: new Date(issuedAt.getTime() + policy.limits.timeoutMs).toISOString(),
+  });
+}
+
+/** Read package bytes outside SQL transactions, both before preparation and at the send boundary. */
+export async function readOfflineAdmission(
+  db: Db,
+  assignment: ExecutionAssignment,
+): Promise<OfflineAdmission | null> {
+  const demand = await readRetainedIsolationDemand(db, assignment.runId);
+  if (!requiresIsolation(demand.isolation)) return null;
+  if (!demand.isolation || demand.isolation.slots.length !== 1 || demand.isolation.workspace)
+    isolationCreateUnavailable();
+  const [slot] = demand.isolation.slots;
+  const authority = await rereadTaskAgentIsolationAuthority(db, { kind: "run", id: assignment.runId });
+  if (!authority || authority.authority.authorityDigest !== slot.sourceRevisions.authorityDigest ||
+      authority.authority.ownerId !== slot.sourceRevisions.project?.id) isolationCreateUnavailable();
+  const [host] = await db.select().from(executionHosts)
+    .where(eq(executionHosts.id, assignment.executionHostId));
+  if (!host || host.kind !== "local_direct") isolationCreateUnavailable();
+  await requireProtectedRunnerReadiness(db, host, demand);
+  const evidence = readQualifiedIsolationCapability(host, null);
+  if (!evidence || evidence.capability.driver !== "darwin_seatbelt") isolationCreateUnavailable();
+  const [workspace] = await db.select({
+    id: workspaces.executionWorkspaceId,
+    generation: workspaces.workspaceGeneration,
+  }).from(workspaces).where(and(
+    eq(workspaces.runId, assignment.runId), eq(workspaces.executionHostId, host.id),
+    eq(workspaces.preparationAssignmentId, assignment.id),
+    eq(workspaces.ownershipKind, "host_owned"), isNull(workspaces.removedAt),
+  ));
+  if (!workspace?.id || !workspace.generation || workspace.id !== assignment.executionWorkspaceId)
+    isolationCreateUnavailable();
+  return {
+    slot, runner: authority.runner, authorityDigest: authority.authority.authorityDigest,
+    fence: {
+      assignmentId: asAssignmentId(assignment.id), assignmentEpoch: assignment.epoch,
+      runId: assignment.runId, hostKey: host.hostKey,
+    },
+    target: {
+      hostKey: host.hostKey, storeId: evidence.capability.storeId, bootId: evidence.capability.bootId,
+      capabilityDigest: evidence.digest, workspace: { id: workspace.id, generation: workspace.generation },
+    },
+  };
+}
+
+/** Two first admissions may independently mint command IDs. Only the elected
+ * ID and issue time may vary. Never extend the winner's original deadline. */
+export function assertSameProtectedCreate(
+  winner: CommandEnvelope<CreateSessionPayload>,
+  candidate: CreateSessionPayload,
+  issuedAt: Date,
+): void {
+  const proposed = candidate.isolationIntent;
+  if (!proposed || !winner.payload.isolationIntent || proposed.owner.kind !== "acp_session")
+    throw createIntentError("create_isolation_conflict");
+  const normalized = {
+    ...candidate,
+    isolationIntent: {
+      ...proposed,
+      owner: { ...proposed.owner, commandId: winner.command.id },
+      expiresAt: new Date(Date.parse(winner.command.issuedAt) +
+        (Date.parse(proposed.expiresAt) - issuedAt.getTime())).toISOString(),
+    },
+  };
+  if (canonicalCommandJson(JSON.parse(JSON.stringify(normalized))) !== canonicalCommandJson(winner.payload))
+    throw createIntentError("create_isolation_conflict");
+}
+
+export async function assertCurrentSessionIsolation(
+  db: Db,
+  assignment: ExecutionAssignment,
+  command: ExecutionCommand,
+  request: CreateSessionPayload,
+): Promise<void> {
+  const admission = await readOfflineAdmission(db, assignment);
+  const protection = request.isolationIntent;
+  if (!admission && !protection) return;
+  if (!admission || !protection || Date.parse(protection.expiresAt) <= Date.now()) isolationCreateUnavailable();
+  const expected = buildOfflineSessionIntent({
+    ...admission, commandId: command.id, issuedAt: command.createdAt, request,
+  });
+  const [binding] = await db.select({ requestDigest: executionIsolationBindings.requestDigest })
+    .from(executionIsolationBindings).where(and(
+      eq(executionIsolationBindings.commandId, command.id),
+      eq(executionIsolationBindings.state, "pending"),
+      isNull(executionIsolationBindings.stopRequestedAt),
+    ));
+  if (!binding || binding.requestDigest !== command.createIntent?.requestSha256 ||
+      canonicalCommandJson(expected) !== canonicalCommandJson(protection)) isolationCreateUnavailable();
+}
+
+/** Persist inside the issuing transaction. A binding is never inferred on replay. */
+export async function persistSessionIsolation(
+  tx: Db,
+  command: ExecutionCommand,
+): Promise<string | null> {
+  const protection = command.createIntent?.isolationIntent;
+  if (!protection) return null;
+  const { target, owner } = protection;
+  const { envelope, intent } = readCreateIntent(command, target.hostKey);
+  const { workspace } = target;
+  const sessionName = envelope.payload.sessionName;
+  if (!workspace || !sessionName) throw createIntentError("create_isolation_binding");
+
+  const id = randomUUID();
+  await tx.insert(executionIsolationBindings).values({
+    id,
+    ownerKind: owner.kind,
+    commandId: command.id,
+    runId: command.runId,
+    assignmentId: command.executionAssignmentId,
+    assignmentEpoch: command.assignmentEpoch,
+    executionHostId: command.executionHostId,
+    hostKey: target.hostKey,
+    hostStoreId: target.storeId,
+    hostBootId: target.bootId,
+    capabilityDigest: target.capabilityDigest,
+    workspaceHandle: workspace.id,
+    workspaceGeneration: workspace.generation,
+    slotKey: owner.slot,
+    sessionName,
+    createGeneration: intent.generation,
+    policyDigest: protection.policyDigest,
+    authorityDigest: protection.authorityDigest,
+    requestDigest: intent.requestSha256,
+    isolationIntent: protection,
+    state: "pending",
+    retryDeadlineAt: new Date(protection.expiresAt),
+  });
+  return id;
+}

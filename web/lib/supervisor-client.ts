@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { NoProgressDiagnostics } from "@/lib/runs/no-progress-diagnostics";
+import type { IsolationApplied } from "../../runtime/execution-isolation";
 import type { WorkspaceFileValidation } from "../../runtime/repository-path";
 import type { ClaudeNativePermissions } from "../../runtime/claude-native-permissions";
 import type { SharedMediaReceipt, SharedMediaWrite } from "../../runtime/s3-media-store";
@@ -252,12 +253,12 @@ export type CreateSessionInput = {
 
 export type CreateSessionResult = {
   sessionId: string;
-  pid: number;
   acpSessionId: string;
-  // ADR-182: the connection's `initialize` steering advertisement. Optional —
-  // absent from a host older than the steering contract (read as unknown).
-  steeringSupported?: boolean;
-};
+} & (
+  // Older hosts predate the steering advertisement (ADR-182).
+  | { pid: number; steeringSupported?: boolean; isolationApplied?: never }
+  | { pid?: never; steeringSupported: boolean; isolationApplied: IsolationApplied }
+);
 
 export type PromptStopReason =
   | "end_turn"

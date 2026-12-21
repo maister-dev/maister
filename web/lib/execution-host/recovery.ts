@@ -22,7 +22,7 @@ import {
   type OpenCommandsCursor,
   type TransitionResult,
 } from "./commands";
-import { applyCreateAck, settleOwnedCreateReceipt } from "./create-ack";
+import { applyCreateAck, IsolationCreateAckError, settleOwnedCreateReceipt } from "./create-ack";
 import { deliverCommand, startAsyncPrompt } from "./deliverer";
 import {
   COMMAND_REQUEST_SCHEMA,
@@ -396,6 +396,7 @@ async function foldReceipt(
   if (receipt.phase === "completed") {
     const folded = await db.transaction(async (tx) => {
       const txDb = tx as unknown as Db;
+      let createResult: typeof receipt.body = receipt.body;
 
       if (row.kind === "session.create" || row.kind === "session.steer")
         await tx
@@ -404,11 +405,26 @@ async function foldReceipt(
           .where(eq(runs.id, row.runId))
           .for("update");
       if (row.createIntent) {
-        const completed = await settleOwnedCreateReceipt(txDb, row, receipt, { logger, now });
+        const completed = await settleOwnedCreateReceipt(txDb, row, receipt, {
+          logger,
+          now,
+        });
 
         if (!completed) return false;
+        createResult = completed;
       } else {
-        const succeeded = await markSucceeded(txDb, row.id, null, receipt.body, { logger, now });
+        if (
+          row.kind === "session.create" &&
+          receipt.body.isolationApplied !== undefined
+        )
+          throw new IsolationCreateAckError("isolation_ack_unexpected");
+        const succeeded = await markSucceeded(
+          txDb,
+          row.id,
+          null,
+          receipt.body,
+          { logger, now },
+        );
 
         // Live deliverer ACK effects (`onAck`) commit in the same transaction as `markSucceeded`.
         if (!succeeded.changed) return false;
@@ -429,11 +445,7 @@ async function foldReceipt(
           sessionName?: unknown;
           nodeAttemptId?: unknown;
         };
-        const body = receipt.body as {
-          sessionId?: unknown;
-          acpSessionId?: unknown;
-          steeringSupported?: unknown;
-        };
+        const body = createResult;
 
         if (typeof body.sessionId === "string") {
           const bindingDisposition = await applyCreateAck(txDb, {
@@ -458,6 +470,7 @@ async function foldReceipt(
                 typeof body.steeringSupported === "boolean"
                   ? body.steeringSupported
                   : null,
+              isolationApplied: body.isolationApplied,
             },
           });
 

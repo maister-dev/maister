@@ -13,6 +13,8 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
+import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+import { IsolationPolicyError } from "../../../runtime/isolation-access-policy";
 
 import { OwnedCreateContinuationSchema } from "./create-continuation";
 import { SessionCreateOwnerSchema } from "./create-owner-contract";
@@ -61,6 +63,17 @@ export type {
 
 const id = z.string().min(1).max(128);
 
+const sessionIsolation = z.unknown().transform((value, context) => {
+  try {
+    const intent = parseIsolationIntent(value);
+    if (intent.owner.kind === "acp_session") return { ...intent, owner: intent.owner };
+  } catch (error) {
+    if (!(error instanceof z.ZodError || error instanceof IsolationPolicyError)) throw error;
+  }
+  context.addIssue({ code: "custom", message: "Invalid session isolation intent" });
+  return z.NEVER;
+});
+
 const CreateIntentSchema = z
   .object({
     version: z.literal(1),
@@ -72,6 +85,7 @@ const CreateIntentSchema = z
     requestCanonicalJson: z.string().min(1),
     requestSha256: z.string().regex(/^[a-f0-9]{64}$/),
     continuation: OwnedCreateContinuationSchema.optional(),
+    isolationIntent: sessionIsolation.optional(),
   })
   .strict()
   .superRefine((intent, ctx) => {
@@ -95,6 +109,26 @@ const CreateIntentSchema = z
   });
 
 export type SessionCreateIntent = z.infer<typeof CreateIntentSchema>;
+
+function assertIsolationRequest(
+  intent: SessionCreateIntent,
+  envelope: CommandEnvelope<CreateSessionPayload>,
+): void {
+  const protection = intent.isolationIntent;
+  const wire = envelope.payload?.isolationIntent;
+  if (!protection && wire === undefined) return;
+  if (
+    !protection || !wire ||
+    canonicalCommandJson(protection) !== canonicalCommandJson(wire) ||
+    protection.owner.commandId !== envelope.command.id ||
+    protection.owner.runId !== envelope.fence.runId ||
+    protection.owner.assignmentId !== envelope.fence.assignmentId ||
+    protection.owner.assignmentEpoch !== envelope.fence.assignmentEpoch ||
+    protection.target.hostKey !== envelope.fence.hostKey ||
+    protection.target.workspace?.id !== envelope.payload.executionWorkspaceId ||
+    protection.owner.slot !== envelope.payload.sessionName
+  ) throw createIntentError("create_isolation_binding");
+}
 
 export function createIntentError(invariant: string): MaisterError {
   return new MaisterError(
@@ -155,15 +189,20 @@ export function storeCreateIntent(input: {
       .update(requestCanonicalJson)
       .digest("hex"),
     ...(input.continuation ? { continuation: input.continuation } : {}),
+    ...(input.envelope.payload.isolationIntent !== undefined
+      ? { isolationIntent: input.envelope.payload.isolationIntent } : {}),
   });
 
   if (!parsed.success) throw createIntentError("create_intent_shape");
+  assertIsolationRequest(parsed.data, input.envelope);
 
   return parsed.data;
 }
 
 export function readCreateIntent(
-  row: ExecutionCommand,
+  row: Pick<ExecutionCommand,
+    "id" | "kind" | "createdAt" | "runId" | "executionAssignmentId" |
+    "assignmentEpoch" | "payload" | "createIntent">,
   hostKey: string,
 ): {
   intent: SessionCreateIntent;
@@ -208,6 +247,7 @@ export function readCreateIntent(
   )
     throw createIntentError("create_request_binding");
 
+  assertIsolationRequest(intent, envelope);
   return { intent, envelope };
 }
 
