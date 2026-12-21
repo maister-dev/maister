@@ -317,37 +317,83 @@ it("retries an uncertain response with the exact same request key and body acros
   expect(document.body.textContent).toContain("launch.admission.waiting");
 });
 
-it("shows the safe isolation preview refusal", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () =>
-      Response.json({
-        ...options,
-        isolation: {
-          version: 1,
-          slots: [
-            {
-              slotKey: "worker",
-              class: "isolated",
-              eligible: false,
-              limitingLayer: "project",
-              reason: "launch_isolation_access_exceeds_ceiling",
-              action: "adjust_settings",
-              diagnostic: "private host path",
-            },
-          ],
-        },
-      }),
-    ),
-  );
+it.each([
+  ["launch_isolation_unavailable", null, "isolationUnavailable"],
+  [
+    "launch_isolation_access_exceeds_ceiling",
+    "adjust_settings",
+    "isolationAccessExceedsCeiling",
+  ],
+] as const)(
+  "blocks creation for %s until a fresh preview is eligible",
+  async (reason, action, message) => {
+    let eligible = false;
+    const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.startsWith("/api/runs/launch-options?"))
+        return Response.json({
+          ...options,
+          settingsToken: eligible ? "settings-token-2" : options.settingsToken,
+          isolation: {
+            version: 1,
+            slots: [
+              {
+                slotKey: "worker",
+                class: "isolated",
+                eligible,
+                limitingLayer: eligible ? null : "project",
+                reason: eligible ? null : reason,
+                action: eligible ? null : action,
+                ...(!eligible ? { diagnostic: "private host path" } : {}),
+              },
+            ],
+          },
+        });
+      if (url === "/api/task-launch-intents")
+        return Response.json(receipt, { status: 202 });
 
-  await open();
+      throw new Error(`Unexpected request ${url}`);
+    });
 
-  expect(document.body.textContent).toContain(
-    "launch.admission.reason.isolationAccessExceedsCeiling",
-  );
-  expect(document.body.textContent).not.toContain("private host path");
-});
+    vi.stubGlobal("fetch", fetcher);
+    await open();
+    expect(document.body.textContent).toContain(
+      `launch.admission.reason.${message}`,
+    );
+    expect(document.body.textContent).not.toContain("private host path");
+
+    const create = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent?.trim() === "launch.createRun",
+    );
+
+    if (!create) throw new Error("Create button is missing");
+    await act(async () => create.click());
+    expect(
+      fetcher.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(0);
+    expect(create.disabled).toBe(true);
+
+    const closeButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="launch.close"]',
+    );
+
+    if (!closeButton) throw new Error("Close button is missing");
+    await act(async () => closeButton.click());
+    eligible = true;
+    await click("Launch");
+    expect(document.body.textContent).not.toContain(
+      `launch.admission.reason.${message}`,
+    );
+    await click("launch.createRun");
+    const posts = fetcher.mock.calls.filter(
+      ([url]) => url === "/api/task-launch-intents",
+    );
+
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
+      expectedSettingsToken: "settings-token-2",
+    });
+  },
+);
 
 it("localizes an isolation refusal from the preview endpoint", async () => {
   vi.stubGlobal(

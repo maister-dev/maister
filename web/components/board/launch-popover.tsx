@@ -1259,6 +1259,10 @@ function LaunchPopoverContent({
       packageVersions: packagePreview,
       draftKey,
     });
+  const blockedIsolationSlot =
+    !previewPending && !optionsError
+      ? options?.isolation?.slots.find((slot) => !slot.eligible)
+      : undefined;
   const runnerTargetPending =
     previewSelection?.flowId !== flowId ||
     (previewSelection?.packageVersions ?? "") !== packagePreview;
@@ -1492,6 +1496,7 @@ function LaunchPopoverContent({
       !options ||
       !effectiveLaunchVerdict(options, forceRelaunch).launchable ||
       previewPending ||
+      blockedIsolationSlot ||
       (options.flowPublicationRequired && !allowFlowPublication) ||
       (execCompletion && !options.autonomousCompletionAvailable) ||
       savingBinding !== null ||
@@ -1548,6 +1553,7 @@ function LaunchPopoverContent({
     if (
       !effectiveLaunchVerdict(options, forceRelaunch).launchable ||
       previewPending ||
+      blockedIsolationSlot ||
       savingBinding !== null ||
       optionsError
     ) {
@@ -1844,6 +1850,7 @@ function LaunchPopoverContent({
     (options?.flowPublicationRequired && !allowFlowPublication) ||
     (execCompletion && !options?.autonomousCompletionAvailable) ||
     previewPending ||
+    Boolean(blockedIsolationSlot) ||
     savingBinding !== null ||
     !flowId ||
     !baseBranch ||
@@ -1872,12 +1879,7 @@ function LaunchPopoverContent({
     launchVerdict && !launchVerdict.launchable
       ? launchVerdictReasonMessage(launchVerdict, (key) => t(key))
       : "";
-  const isolationRefusal =
-    !previewPending && !optionsError
-      ? options?.isolation?.slots.find(
-          (slot) => !slot.eligible && slot.reason !== null,
-        )?.reason
-      : null;
+  const isolationRefusal = blockedIsolationSlot?.reason;
 
   function onBudgetChange(
     scope: BudgetScope,

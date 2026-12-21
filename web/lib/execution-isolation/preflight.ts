@@ -6,13 +6,18 @@ import type { Db } from "@/lib/execution-host/db";
 import type { PlacementDemand } from "@/lib/execution-host/operation-demand";
 import type { WorkspacePrepareInput } from "../../../runtime/workspace-prepare";
 
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { normalizeNodeMcps } from "@/lib/config.schema";
-import { flowRevisions } from "@/lib/db/schema";
+import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
+import { capabilityRecords, flowRevisions } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { evaluateIsolationDemand, readRetainedIsolationDemand, requiresIsolation } from "@/lib/execution-host/operation-demand";
+import {
+  evaluateIsolationDemand,
+  readRetainedIsolationDemand,
+  requiresIsolation,
+} from "@/lib/execution-host/operation-demand";
 import { directRunnersAreReady } from "@/lib/execution-host/project-run-readiness";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { capabilityBearingSettings } from "@/lib/flows/enforcement";
@@ -45,7 +50,9 @@ export type ProtectedAgentCompanions = Readonly<{
   packageCode: boolean;
 }>;
 
-export function refuseUnqualifiedCompanion(companion: keyof ProtectedCompanionInventory | "inventory"): never {
+export function refuseUnqualifiedCompanion(
+  companion: keyof ProtectedCompanionInventory | "inventory",
+): never {
   throw new MaisterError(
     "PRECONDITION",
     "The selected isolation profile does not support all workload requirements",
@@ -72,14 +79,24 @@ export function assertProtectedCompanionPreflight(
       ? field
       : "inventory";
 
-  refuseUnqualifiedCompanion(companion as keyof ProtectedCompanionInventory | "inventory");
+  refuseUnqualifiedCompanion(
+    companion as keyof ProtectedCompanionInventory | "inventory",
+  );
 }
 
 /** Check the complete offline preparation inventory before reserving a host effect. */
 export async function assertProtectedWorkspacePreflight(
   db: Pick<Db, "select">,
   input: Readonly<{
-    run: Pick<Run, "id" | "runKind" | "projectId" | "flowRevisionId" | "resultContract" | "knowledgeAccess">;
+    run: Pick<
+      Run,
+      | "id"
+      | "runKind"
+      | "projectId"
+      | "flowRevisionId"
+      | "resultContract"
+      | "knowledgeAccess"
+    >;
     host: ExecutionHost;
     mode: WorkspacePrepareInput["mode"];
     flowSetupRevisionId?: string;
@@ -90,24 +107,50 @@ export async function assertProtectedWorkspacePreflight(
 ): Promise<void> {
   const { run, host } = input;
   const demand = await readRetainedIsolationDemand(db, run.id);
+
   if (!requiresIsolation(demand.isolation)) return;
   if (!demand.isolation) refuseUnqualifiedCompanion("inventory");
-  if (run.projectId !== null && await projectNeedsDependencySetup(db, run.projectId)) {
+  if (
+    run.projectId !== null &&
+    (await projectNeedsDependencySetup(db, run.projectId))
+  ) {
     // A local completed setup or an unrelated store's receipt is insufficient.
     // This offline slice admits only projects whose dependencies need no script.
     refuseUnqualifiedCompanion("dependency_setup");
   }
   if (input.flowSetupRevisionId) refuseUnqualifiedCompanion("flow_setup");
-  if ((input.requirementProbeCount ?? 0) > 0) refuseUnqualifiedCompanion("requirement_probe");
-  if (input.mode === "sharedWorktree") refuseUnqualifiedCompanion("git_preparation");
+  if ((input.requirementProbeCount ?? 0) > 0)
+    refuseUnqualifiedCompanion("requirement_probe");
+  if (input.mode === "sharedWorktree")
+    refuseUnqualifiedCompanion("git_preparation");
   if (input.executableAssets) refuseUnqualifiedCompanion("package_code");
 
   if (run.runKind === "flow") {
     await assertOfflineFlowCompanions(db, run);
   } else {
-    if (!input.agentCompanions || input.agentCompanions.platformMcp) refuseUnqualifiedCompanion("platform_mcp");
-    if (input.agentCompanions.selectedMcp) refuseUnqualifiedCompanion("selected_mcp");
-    if (input.agentCompanions.packageCode) refuseUnqualifiedCompanion("package_code");
+    if (!input.agentCompanions || input.agentCompanions.platformMcp)
+      refuseUnqualifiedCompanion("platform_mcp");
+    if (input.agentCompanions.selectedMcp)
+      refuseUnqualifiedCompanion("selected_mcp");
+    if (input.agentCompanions.packageCode)
+      refuseUnqualifiedCompanion("package_code");
+  }
+  if (run.projectId !== null) {
+    const [defaultMcp] = await db
+      .select({ id: capabilityRecords.id })
+      .from(capabilityRecords)
+      .where(
+        and(
+          eq(capabilityRecords.projectId, run.projectId),
+          eq(capabilityRecords.kind, "mcp"),
+          eq(capabilityRecords.selectedByDefault, true),
+          eq(capabilityRecords.selectable, true),
+          isNull(capabilityRecords.disabledAt),
+        ),
+      )
+      .limit(1);
+
+    if (defaultMcp) refuseUnqualifiedCompanion("selected_mcp");
   }
 
   await requireProtectedRunnerReadiness(db, host, demand);
@@ -115,7 +158,10 @@ export async function assertProtectedWorkspacePreflight(
   assertProtectedCompanionPreflight({
     dependency_setup: "not_required",
     runner_smoke: "current_trusted_evidence",
-    git_preparation: input.mode === "emptyDirectory" ? "not_required" : "trusted_without_project_code",
+    git_preparation:
+      input.mode === "emptyDirectory"
+        ? "not_required"
+        : "trusted_without_project_code",
     flow_setup: "not_required",
     requirement_probe: "not_required",
     flow_command: "not_required",
@@ -131,10 +177,36 @@ export async function requireProtectedRunnerReadiness(
   host: ExecutionHost,
   demand: Pick<PlacementDemand, "isolation" | "runnerIds">,
 ): Promise<void> {
-  if (!demand.isolation || host.kind !== "local_direct" || demand.runnerIds.length === 0 ||
-      evaluateIsolationDemand(host, null, demand).reason ||
-      !await directRunnersAreReady(db, host, demand.runnerIds, { requireEvidence: true })) {
+  if (
+    !demand.isolation ||
+    host.kind !== "local_direct" ||
+    demand.runnerIds.length === 0 ||
+    evaluateIsolationDemand(host, null, demand).reason ||
+    !(await directRunnersAreReady(db, host, demand.runnerIds, {
+      requireEvidence: true,
+    }))
+  ) {
     refuseUnqualifiedCompanion("runner_smoke");
+  }
+}
+
+/** A new launch with a required class needs an admission capture before it can probe. */
+export async function requireLegacyLaunchToPermitProbes(
+  db: Pick<Db, "select">,
+  projectId: string,
+  runnerIds: readonly string[],
+): Promise<void> {
+  const settings = await readRunnerIsolationSettings(
+    { projectId, runnerIds },
+    db,
+  );
+
+  if (
+    settings.platform.policy?.required ||
+    settings.project?.policy?.required ||
+    [...settings.runners.values()].some(({ policy }) => policy?.required)
+  ) {
+    refuseUnqualifiedCompanion("inventory");
   }
 }
 
@@ -143,13 +215,22 @@ async function assertOfflineFlowCompanions(
   run: Pick<Run, "flowRevisionId" | "resultContract" | "knowledgeAccess">,
 ): Promise<void> {
   if (!run.flowRevisionId) refuseUnqualifiedCompanion("inventory");
-  const [flow] = await db.select({ manifest: flowRevisions.manifest }).from(flowRevisions)
+  const [flow] = await db
+    .select({ manifest: flowRevisions.manifest })
+    .from(flowRevisions)
     .where(eq(flowRevisions.id, run.flowRevisionId));
+
   if (!flow) refuseUnqualifiedCompanion("inventory");
   const manifest = parseExecutableStoredFlowManifest(flow.manifest, {
-    code: "CONFIG", surface: "launch-service", manifestLabel: "protected Flow revision",
+    code: "CONFIG",
+    surface: "launch-service",
+    manifestLabel: "protected Flow revision",
   });
-  const companion = flowCompanionRefusal(manifest, usesStructuredKnowledgeContext(run));
+  const companion = flowCompanionRefusal(
+    manifest,
+    usesStructuredKnowledgeContext(run),
+  );
+
   if (companion) refuseUnqualifiedCompanion(companion);
 }
 
@@ -163,20 +244,45 @@ export function flowCompanionRefusal(
 
   const graph = compileManifest(manifest);
   const nodes = [...graph.nodes.values()];
-  if (flowTraversalRequirements(graph).cliActions || nodes.some(({ nodeType }) => nodeType === "wait")) {
+
+  if (
+    flowTraversalRequirements(graph).cliActions ||
+    nodes.some(({ nodeType }) => nodeType === "wait")
+  ) {
     return "flow_command";
   }
-  if (structuredKnowledge || nodes.some(({ nodeType, settings }) =>
-    nodeType === "orchestrator" || (settings && typeof settings === "object" && "productArtifacts" in settings && settings.productArtifacts === true),
-  )) return "platform_mcp";
-  if (manifest.mcps?.length || Object.values(manifest.runner_profiles ?? {}).some((profile) => profile.capabilities?.mcps?.length)) {
+  if (
+    structuredKnowledge ||
+    nodes.some(
+      ({ nodeType, settings }) =>
+        nodeType === "orchestrator" ||
+        (settings &&
+          typeof settings === "object" &&
+          "productArtifacts" in settings &&
+          settings.productArtifacts === true),
+    )
+  )
+    return "platform_mcp";
+  if (
+    manifest.mcps?.length ||
+    Object.values(manifest.runner_profiles ?? {}).some(
+      (profile) => profile.capabilities?.mcps?.length,
+    )
+  ) {
     return "selected_mcp";
   }
   for (const node of nodes) {
     const settings = capabilityBearingSettings(node.nodeType, node.settings);
     const selection = normalizeNodeMcps(settings?.mcps);
-    if (selection.required.length || selection.additional.length) return "selected_mcp";
-    if (node.settings && typeof node.settings === "object" && "hooks" in node.settings && node.settings.hooks) {
+
+    if (selection.required.length || selection.additional.length)
+      return "selected_mcp";
+    if (
+      node.settings &&
+      typeof node.settings === "object" &&
+      "hooks" in node.settings &&
+      node.settings.hooks
+    ) {
       return "package_code";
     }
   }
@@ -191,5 +297,6 @@ export async function assertNoUnqualifiedCompanionEffect(
   companion: "dependency_setup" | "flow_command",
 ): Promise<void> {
   const { isolation } = await readRetainedIsolationDemand(db, runId);
+
   if (requiresIsolation(isolation)) refuseUnqualifiedCompanion(companion);
 }

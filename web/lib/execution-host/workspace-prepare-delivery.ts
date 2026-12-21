@@ -1,5 +1,7 @@
 import "server-only";
 
+import { assertNoUnqualifiedCompanionEffect } from "@/lib/execution-isolation/preflight";
+
 import type {
   WorkspaceAssignmentOwner,
   WorkspaceCommandBinding,
@@ -688,6 +690,8 @@ export async function recoverWorkspacePreparation(
         "CONFLICT",
         "Workspace command no longer owns its prepared target",
       );
+    if (command.kind === "workspace.run")
+      await assertNoUnqualifiedCompanionEffect(db, command.runId, "flow_command");
     if (isAddressedRetainedWorkspaceCommand(command) && transport.sendRetainedWorkspaceCommand)
       return transport.sendRetainedWorkspaceCommand(retainedWorkspaceOperationRequest(command, host.hostKey));
     if (

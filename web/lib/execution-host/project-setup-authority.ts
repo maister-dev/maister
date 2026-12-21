@@ -1,5 +1,7 @@
 import "server-only";
 
+import { assertNoUnqualifiedCompanionEffect } from "@/lib/execution-isolation/preflight";
+
 import type { Db } from "./db";
 import type { ProjectSetup } from "../../../runtime/execution-host-project-operation";
 import { createHash, randomUUID } from "node:crypto";
@@ -196,6 +198,7 @@ export async function reserveDependencySetups(
     .where(and(eq(runs.id, runId), requiresDependencySetup()))
     .orderBy(asc(capabilityImports.capabilityRefId));
   const keys: string[] = [];
+  if (members.length > 0) await assertNoUnqualifiedCompanionEffect(db, runId, "dependency_setup");
   for (const { id } of members) {
     const now = await databaseNow(db);
     const deadline = new Date(now.getTime() + 300000);
@@ -381,6 +384,8 @@ export async function activeSetup(
       asc(workspaces.id),
     );
   if (!owners.length) unavailable();
+  for (const owner of owners)
+    await assertNoUnqualifiedCompanionEffect(db, owner.runId, "dependency_setup");
   let lastError: unknown;
   for (const owner of owners) {
     try {
