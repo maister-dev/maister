@@ -1,4 +1,5 @@
 import type { ExecutorAgent } from "./types";
+import type { ProtectedCapabilityCompanions } from "./protected-capability-companions";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
 
 import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
@@ -339,11 +340,26 @@ export async function reopenProtectedCodexEnvironment(
   return prepared;
 }
 
-/** Run after all runner, adapter and package-skill environment layers. */
-export async function validateProtectedCodexEnvironment(
+export function protectedCodexChildEnvironment(
+  prepared: PreparedProtectedCodexEnvironment,
+  companions: ProtectedCapabilityCompanions | undefined,
+): Readonly<Record<string, string>> {
+  if (!companions) return prepared.environment;
+
+  return Object.freeze({
+    ...prepared.environment,
+    MAISTER_CAPABILITY_PROFILE_PATH: companions.profile.path,
+    MAISTER_CAPABILITY_INSTRUCTIONS_PATH: companions.instructions.path,
+  });
+}
+
+export function assertProtectedCodexEnvironmentVariables(
   prepared: PreparedProtectedCodexEnvironment,
   assembled: NodeJS.ProcessEnv,
-): Promise<void> {
+  companions?: ProtectedCapabilityCompanions,
+): void {
+  const expected = protectedCodexChildEnvironment(prepared, companions);
+
   for (const name in assembled) {
     if (!Object.hasOwn(assembled, name))
       throw protectedEnvironmentError(
@@ -352,19 +368,28 @@ export async function validateProtectedCodexEnvironment(
       );
   }
   for (const name of new Set([
-    ...Object.keys(prepared.environment),
+    ...Object.keys(expected),
     ...Object.keys(assembled),
   ])) {
     if (
-      !Object.hasOwn(prepared.environment, name) ||
+      !Object.hasOwn(expected, name) ||
       !Object.hasOwn(assembled, name) ||
-      assembled[name] !== prepared.environment[name]
+      assembled[name] !== expected[name]
     )
       throw protectedEnvironmentError(
         "Protected environment was changed after preparation",
         { field: name },
       );
   }
+}
+
+/** Run after all runner, adapter and package-skill environment layers. */
+export async function validateProtectedCodexEnvironment(
+  prepared: PreparedProtectedCodexEnvironment,
+  assembled: NodeJS.ProcessEnv,
+  companions?: ProtectedCapabilityCompanions,
+): Promise<void> {
+  assertProtectedCodexEnvironmentVariables(prepared, assembled, companions);
 
   await verifyWorkspaceFileRoot(prepared.owner.parent);
   await privateDirectoryEvidence(prepared.owner.parent.realPath);

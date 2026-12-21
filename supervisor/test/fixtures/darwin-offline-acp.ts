@@ -76,6 +76,12 @@ type OfflineFixtureLaunch = Readonly<{
   loopbackPort?: number;
 }>;
 
+type CompanionProbe = Readonly<{
+  profile: string;
+  instructions: string;
+  siblingPath: string;
+}>;
+
 type DarwinOfflineAcpFixture = Readonly<{
   gatePath: string;
   gateIdentity: DarwinExecutableIdentity;
@@ -88,6 +94,7 @@ type DarwinOfflineAcpFixture = Readonly<{
 /** Compile, identify and start the exact native offline ACP fixture under Seatbelt. */
 export async function createDarwinOfflineAcpFixture(
   root: string,
+  companionProbe?: CompanionProbe,
 ): Promise<DarwinOfflineAcpFixture> {
   const gatePath = join(root, "gate");
   const executable = join(root, "offline-acp");
@@ -132,9 +139,12 @@ export async function createDarwinOfflineAcpFixture(
         },
       );
       const { HOME, TMPDIR } = launch.childEnv;
+      const { companions } = launch;
       const profile = await prepareSeatbeltProfile({
         executables: [executable],
-        readFiles: [],
+        readFiles: companions
+          ? [companions.profile.path, companions.instructions.path]
+          : [],
         readOnlyRoots: [],
         writableRoots: [workingDirectory, HOME, dirname(TMPDIR)],
         protectedFiles: metadata?.isFile() ? [git] : [],
@@ -153,7 +163,17 @@ export async function createDarwinOfflineAcpFixture(
         workingDirectory,
         profilePath,
         profileSha256: profile.sha256,
-        args: [outsideFile, String(loopbackPort ?? 1)],
+        args: [
+          outsideFile,
+          String(loopbackPort ?? 1),
+          ...(companionProbe
+            ? [
+                companionProbe.profile,
+                companionProbe.instructions,
+                companionProbe.siblingPath,
+              ]
+            : []),
+        ],
         mode: { kind: "developer" },
         timeoutMs: 15_000,
         owner,

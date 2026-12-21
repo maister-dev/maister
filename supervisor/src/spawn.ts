@@ -6,6 +6,7 @@ import type { Readable } from "node:stream";
 import type { SessionRegistry } from "./registry";
 import type { IsolationIntent } from "../../runtime/execution-isolation";
 import type { ProtectedSessionHome } from "./protected-session-home";
+import type { ProtectedCapabilityCompanions } from "./protected-capability-companions";
 import type { IsolationProcessScope } from "./isolation-store";
 import type {
   OwnedDarwinSessionProcess,
@@ -28,10 +29,12 @@ import { protectWorkspaceProcess } from "./workspace-read-only-process";
 import {
   nativeEnvironment,
   prepareProtectedCodexEnvironment,
+  protectedCodexChildEnvironment,
   validateProtectedCodexEnvironment,
   workspaceAdapterEnvironment,
   type PreparedProtectedCodexEnvironment,
 } from "./workspace-adapter-environment";
+import { assertProtectedCapabilityCompanions } from "./protected-capability-companions";
 import { nativeAdapterLaunch } from "./native-adapter-launch";
 import { workloadAnthropicCredential } from "./workload-provider-credential";
 import { captureWorkspaceFileRoot } from "./workspace-file-root";
@@ -138,12 +141,14 @@ export type ProtectedCodexLaunchContext = Readonly<{
   workspaceGeneration: number;
   approvedAdapterEnvironment: Readonly<Record<string, string>>;
   home: ProtectedSessionHome;
+  companions?: ProtectedCapabilityCompanions;
 }>;
 
 export type ProtectedCodexSessionLaunch = Readonly<{
   request: StartSessionRequest;
   childEnv: Readonly<Record<string, string>>;
   home: PreparedProtectedCodexEnvironment;
+  companions?: ProtectedCapabilityCompanions;
 }>;
 
 type ProtectedPreparationOptions = Pick<
@@ -219,8 +224,6 @@ function assertProtectedCodexTarget(
     opts.request.packageSkillView !== undefined ||
     workspace.contextMounts?.length ||
     opts.request.autoApprovePermissions === true ||
-    opts.request.capabilityInstructionsObjectId ||
-    opts.request.capabilityProfileObjectId ||
     opts.request.outputObjects?.length ||
     opts.runtimeObjectEnv?.capabilityInstructionsPath ||
     opts.runtimeObjectEnv?.capabilityProfilePath ||
@@ -298,8 +301,10 @@ export async function prepareProtectedCodexSessionLaunch(
 ): Promise<ProtectedCodexSessionLaunch> {
   const intent = approvedSessionIntent(context.intent);
   const approved = Object.freeze({ ...context.approvedAdapterEnvironment });
+  const { companions } = context;
 
   assertProtectedCodexTarget(opts, context, intent);
+  assertProtectedCapabilityCompanions(opts.request, companions);
   const request = provisionProtectedCodexRequest(opts.request, approved);
   const home = await protectedCodexHome(
     { ...context, approvedAdapterEnvironment: approved },
@@ -320,9 +325,11 @@ export async function prepareProtectedCodexSessionLaunch(
   await prepareProtectedCodexSkills(request, opts.workspace, configRoot);
   const assembled = buildChildEnv(request, {
     hostEnvironment: home.environment,
+    capabilityProfilePath: companions?.profile.path,
+    capabilityInstructionsPath: companions?.instructions.path,
   });
 
-  await validateProtectedCodexEnvironment(home, assembled);
+  await validateProtectedCodexEnvironment(home, assembled, companions);
   opts.logger.debug(
     {
       commandId: opts.createdBy.commandId,
@@ -332,7 +339,12 @@ export async function prepareProtectedCodexSessionLaunch(
     "protected-codex-environment-prepared",
   );
 
-  return Object.freeze({ request, childEnv: home.environment, home });
+  return Object.freeze({
+    request,
+    childEnv: protectedCodexChildEnvironment(home, companions),
+    home,
+    companions,
+  });
 }
 
 // The request fields the child environment is layered from. The model-catalog

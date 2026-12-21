@@ -382,11 +382,13 @@ async function verifyProtectedEnvironmentProfile(
   const { launch, intent } = environment;
   const env = launch.childEnv;
 
-  await validateProtectedCodexEnvironment(launch.home, env);
+  await validateProtectedCodexEnvironment(launch.home, env, launch.companions);
   const readOnlyRoots =
     intent.policy.workspace === "repo_read" ? [workingDirectory] : [];
   const writableRoots = [env.HOME, dirname(env.TMPDIR)];
-  const readFiles: string[] = [];
+  const readFiles = launch.companions
+    ? [launch.companions.profile.path, launch.companions.instructions.path]
+    : [];
   const protectedFiles: string[] = [];
   const protectedRoots: string[] = [];
 

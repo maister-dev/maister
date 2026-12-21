@@ -149,7 +149,11 @@ export async function retainProtectedSessionHome(
     return protectedHomeUnavailable(
       "The prepared HOME differs from its approved session owner",
     );
-  await validateProtectedCodexEnvironment(launch.home, launch.childEnv);
+  await validateProtectedCodexEnvironment(
+    launch.home,
+    launch.childEnv,
+    launch.companions,
+  );
   state.protectedSessionHomes.retain(request, {
     originCommandId,
     acpSessionId,

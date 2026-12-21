@@ -14,7 +14,11 @@ import { once } from "node:events";
 import { parseIsolationIntent } from "../../runtime/execution-isolation";
 
 import { workspaceIsolationKey } from "./isolation-store";
-import { validateProtectedCodexEnvironment } from "./workspace-adapter-environment";
+import { assertProtectedCapabilityCompanions } from "./protected-capability-companions";
+import {
+  assertProtectedCodexEnvironmentVariables,
+  validateProtectedCodexEnvironment,
+} from "./workspace-adapter-environment";
 import { verifyWorkspaceFileRoot } from "./workspace-file-root";
 
 export type { DarwinOwnedScopeRegistration } from "./session-process-transport";
@@ -140,13 +144,19 @@ export function assertDarwinOwnedProtectedEnvironment(
         launch.home.owner.originCommandId === admitted.commandId
       : launch.request.resumeSessionId !== undefined ||
         launch.home.owner.originCommandId !== admitted.commandId) ||
-    launch.childEnv !== launch.home.environment ||
+    (!launch.companions && launch.childEnv !== launch.home.environment) ||
     !Object.isFrozen(launch.childEnv)
   )
     throw new Error(
       "Protected Darwin environment does not match its accepted session",
     );
 
+  assertProtectedCapabilityCompanions(launch.request, launch.companions);
+  assertProtectedCodexEnvironmentVariables(
+    launch.home,
+    launch.childEnv,
+    launch.companions,
+  );
   encodeAuthorization(value);
 }
 
@@ -337,6 +347,7 @@ export async function authorizeDarwinOwnedScope(
         validateProtectedCodexEnvironment(
           environment.launch.home,
           environment.launch.childEnv,
+          environment.launch.companions,
         ),
         cancelled,
       ]);

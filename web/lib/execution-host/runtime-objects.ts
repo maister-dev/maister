@@ -22,6 +22,7 @@ import {
   parseObjectContentRange,
 } from "../../../runtime/object-integrity";
 import { SCRATCH_UPLOAD_PREFIX } from "../../../runtime/passive-media-profile";
+import { deterministicRuntimeObjectId } from "../../../runtime/runtime-object-identity";
 
 import { transportForExecutionHost } from "./default-transport";
 import { retryBusyRuntimeObjectRead } from "./runtime-object-content";
@@ -50,10 +51,7 @@ import { applicationLifecycle } from "@/lib/server-lifecycle";
 
 export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
 
-const RUNTIME_OBJECT_UUID_NAMESPACE = Buffer.from(
-  "6ba7b8119dad11d180b400c04fd430c8",
-  "hex",
-);
+export { deterministicRuntimeObjectId } from "../../../runtime/runtime-object-identity";
 
 export type RuntimeObjectWithRun = {
   object: ExecutionRuntimeObject;
@@ -145,34 +143,6 @@ function clampRangeToCatalogue(
   if (range.start === 0) return undefined;
 
   return range.start >= total ? range : { start: range.start, end: total - 1 };
-}
-
-// A retried manager operation must address the same host object. The ID binds
-// that operation to the exact bytes without leaking a manager-selected path.
-export function deterministicRuntimeObjectId(input: {
-  runId: string;
-  sourceKey: string;
-  sha256: string;
-}): string {
-  const name = [
-    "urn:maister:runtime-object",
-    `run:${encodeURIComponent(input.runId)}`,
-    `source:${encodeURIComponent(input.sourceKey)}`,
-    `sha256:${input.sha256}`,
-  ].join(":");
-  const bytes = Buffer.from(
-    createHash("sha1")
-      .update(RUNTIME_OBJECT_UUID_NAMESPACE.toString("hex"), "hex")
-      .update(name, "utf8")
-      .digest()
-      .subarray(0, 16),
-  );
-
-  bytes[6] = (bytes[6] & 0x0f) | 0x50;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export function deterministicRuntimeOutputObjectId(input: {

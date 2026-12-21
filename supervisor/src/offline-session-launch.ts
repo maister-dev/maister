@@ -5,6 +5,7 @@ import type {
 import type { DarwinOwnedScopeOwner } from "./darwin-owned-scope";
 import type { HostState } from "./host-state";
 import type { QualifiedProtectedCreateLaunch } from "./protected-create-admission";
+import type { RuntimeObjectRegistry } from "./runtime-objects";
 import type { DarwinOwnedSessionTransport } from "./session-process-transport";
 import type {
   ProtectedCodexLaunchContext,
@@ -15,6 +16,10 @@ import type { WorkspaceFileRoot } from "./workspace-file-root";
 
 import { assertDarwinOwnedProtectedEnvironment } from "./darwin-owned-scope";
 import { createDurableDarwinScopeOwner } from "./isolation-darwin-bridge";
+import {
+  recheckProtectedCapabilityCompanions,
+  resolveProtectedCapabilityCompanions,
+} from "./protected-capability-companions";
 import {
   resolveProtectedSessionHome,
   retainProtectedSessionHome,
@@ -70,8 +75,8 @@ export function assertOfflineReady(
     request.readOnlySession ||
     request.packageSkillView ||
     request.addressedPackageSkills?.length ||
-    request.capabilityInstructionsObjectId ||
-    request.capabilityProfileObjectId ||
+    ((request.capabilityInstructionsObjectId !== undefined) !==
+      (request.capabilityProfileObjectId !== undefined)) ||
     request.outputObjects?.length ||
     request.mcpServers?.length ||
     request.claudePermissions
@@ -84,6 +89,7 @@ export async function offlineSessionOptions(
   input: Readonly<{
     state: HostState;
     runtimeRoot: string;
+    objects: RuntimeObjectRegistry;
     driver: OfflineIsolationDriver;
     request: StartSessionRequest;
     admission: QualifiedProtectedCreateLaunch;
@@ -99,7 +105,7 @@ export async function offlineSessionOptions(
     ) => Promise<DarwinOwnedSessionTransport>;
   }>
 > {
-  const { state, runtimeRoot, driver, request, admission } = input;
+  const { state, runtimeRoot, objects, driver, request, admission } = input;
   const { intent, reservation, hostSessionId, signal, assertCurrent } =
     admission;
   const address = intent.target.workspace;
@@ -113,6 +119,7 @@ export async function offlineSessionOptions(
     root.realPath !== workspace.realPath ||
     workspace.path !== root.realPath ||
     workspace.kind !== "git_worktree" ||
+    intent.owner.kind !== "acp_session" ||
     reservation.owner.kind !== "acp_session" ||
     !("commandId" in reservation.owner)
   )
@@ -121,6 +128,10 @@ export async function offlineSessionOptions(
 
   if (!retained?.inputDigest || !retained.materializationDigest)
     return unavailable();
+  assertCurrent();
+  const companionInput = { state, objects, owner: intent.owner, request };
+  const companions = await resolveProtectedCapabilityCompanions(companionInput);
+
   assertCurrent();
   const approvedAdapterEnvironment = Object.freeze({});
   const home = await resolveProtectedSessionHome(state, {
@@ -153,6 +164,8 @@ export async function offlineSessionOptions(
         current.inputDigest !== retained.inputDigest
       )
         unavailable();
+      if (companions)
+        await recheckProtectedCapabilityCompanions(companionInput, companions);
       assertCurrent();
     },
   });
@@ -165,6 +178,7 @@ export async function offlineSessionOptions(
       approvedAdapterEnvironment,
       workspaceGeneration: address.generation,
       home,
+      companions,
     },
     async verifyProtectedLaunch(launch) {
       assertDarwinOwnedProtectedEnvironment(owner, { intent, launch });

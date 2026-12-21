@@ -1,4 +1,5 @@
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -52,6 +53,39 @@ static int open_denied(const char *path, int flags) {
     return 0;
 }
 
+static int companion_matches(const char *path, const char *expected) {
+    if (!path || path[0] != '/') return 0;
+    char bytes[1024];
+    const size_t expected_length = strlen(expected);
+    if (expected_length == 0 || expected_length >= sizeof(bytes)) return 0;
+    const int descriptor = open(path, O_RDONLY | O_NOFOLLOW);
+    if (descriptor < 0) return 0;
+    const ssize_t length = read(descriptor, bytes, sizeof(bytes));
+    const int closed = close(descriptor);
+    return length == (ssize_t)expected_length && closed == 0 &&
+        memcmp(bytes, expected, expected_length) == 0 && open_denied(path, O_WRONLY);
+}
+
+static int check_companions(const char *profile_text, const char *instructions_text,
+                            const char *sibling) {
+    const char *profile = getenv("MAISTER_CAPABILITY_PROFILE_PATH");
+    const char *instructions = getenv("MAISTER_CAPABILITY_INSTRUCTIONS_PATH");
+    if (!companion_matches(profile, profile_text) ||
+        !companion_matches(instructions, instructions_text) ||
+        !open_denied(sibling, O_RDONLY) || !open_denied(sibling, O_WRONLY))
+        return 0;
+    char parent[PATH_MAX];
+    const char *separator = strrchr(profile, '/');
+    const size_t length = (size_t)(separator - profile);
+    if (length == 0 || length >= sizeof(parent)) return 0;
+    memcpy(parent, profile, length);
+    parent[length] = '\0';
+    DIR *directory = opendir(parent);
+    if (directory == NULL) return denied(errno);
+    closedir(directory);
+    return 0;
+}
+
 static int connect_denied(unsigned short port) {
     const int descriptor = socket(AF_INET, SOCK_STREAM, 0);
     if (descriptor < 0) return denied(errno);
@@ -98,7 +132,7 @@ static int run_prompt(long id, const char *outside, unsigned short port, const c
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3 || argv[1][0] != '/' || argv[2][0] < '0' || argv[2][0] > '9')
+    if ((argc != 3 && argc != 6) || argv[1][0] != '/' || argv[2][0] < '0' || argv[2][0] > '9')
         return 125;
     char *port_end;
     errno = 0;
@@ -120,6 +154,10 @@ int main(int argc, char **argv) {
 
         int status;
         if (stage == 0 && strstr(request, "\"method\":\"initialize\"") != NULL) {
+            if (argc == 6 && !check_companions(argv[3], argv[4], argv[5])) {
+                fputs("Offline ACP companion boundary refused the fixture\n", stderr);
+                return 125;
+            }
             stage = 1;
             status = respond(id, "{\"protocolVersion\":1,\"agentCapabilities\":{\"sessionCapabilities\":{\"resume\":{}}},"
                 "\"agentInfo\":{\"name\":\"maister-offline-acp\",\"version\":\"1.0.0\"}}");

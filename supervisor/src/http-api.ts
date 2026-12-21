@@ -3779,7 +3779,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
 
               outputPaths[binding.envName] = allocated.path;
             }
-            const capabilityProfile = request.capabilityProfileObjectId
+            const capabilityProfile = !admission && request.capabilityProfileObjectId
               ? await runtimeObjects.resolvePromptReference({
                   objectId: request.capabilityProfileObjectId,
                   runId: parsed.envelope.fence.runId,
@@ -3789,7 +3789,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
                 })
               : null;
             const capabilityInstructions =
-              request.capabilityInstructionsObjectId
+              !admission && request.capabilityInstructionsObjectId
                 ? await runtimeObjects.resolvePromptReference({
                     objectId: request.capabilityInstructionsObjectId,
                     runId: parsed.envelope.fence.runId,
@@ -3801,7 +3801,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
 
             const protectedOptions = admission && driver
               ? await offlineSessionOptions({
-                  state: hostState, runtimeRoot, driver, request, admission,
+                  state: hostState, runtimeRoot, objects: runtimeObjects, driver, request, admission,
                 })
               : undefined;
 
