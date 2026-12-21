@@ -24,6 +24,10 @@ import {
   type IsolationReservation,
 } from "../../src/isolation-store";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import {
+  resolveProtectedSessionHome,
+  retainProtectedSessionHome,
+} from "../../src/protected-session-home";
 import { connectAcpClient } from "../../src/acp-connection";
 import { clientCapabilitiesForAdapter } from "../../src/adapter-registry";
 import { prepareProtectedCodexSessionLaunch } from "../../src/spawn";
@@ -50,6 +54,7 @@ const owner = {
   runId: randomUUID(),
   assignmentId: randomUUID(),
   epoch: 1,
+  slot: "default",
 } as const;
 const handle = "ws_" + "a".repeat(32);
 const stamp = new Date().toISOString();
@@ -132,6 +137,9 @@ if (git) {
   await mkdir(parentPath, { mode: 0o700 });
   const parent = await assertCanonicalDirectoryNoFollow(parentPath);
   const fixture = await createDarwinOfflineAcpFixture(root);
+
+  state.recordWorkspaceInput(handle, 1, "e".repeat(64), "ownWorktree");
+  state.recordWorkspaceMaterialization(handle, 1, "f".repeat(64));
   const intent = parseIsolationIntent({
     version: 1,
     owner: {
@@ -154,12 +162,31 @@ if (git) {
     policy: resolved.policy,
     expiresAt: new Date(Date.now() + 30_000).toISOString(),
   });
+  const request = {
+    executionWorkspaceId: handle,
+    stepId: "fixture",
+    executor: { agent: "codex", model: "fixture" },
+    runner: {
+      version: 1,
+      runnerId: "fixture",
+      adapter: "codex",
+      capabilityAgent: "codex",
+      model: "fixture",
+      provider: { kind: "openai" },
+      permissionPolicy: "default",
+    },
+  } as const;
+  const selection = await resolveProtectedSessionHome(state, {
+    intent,
+    request,
+    homeParent: parent,
+    approvedAdapterEnvironment: {},
+  });
+
+  assert.equal(selection.kind, "fresh");
   const launch = await prepareProtectedCodexSessionLaunch(
     {
-      request: {
-        executionWorkspaceId: handle,
-        executor: { agent: "codex", model: "fixture" },
-      },
+      request,
       workspace: {
         executionWorkspaceId: handle,
         runId: owner.runId,
@@ -181,12 +208,11 @@ if (git) {
       intent,
       workspaceGeneration: 1,
       approvedAdapterEnvironment: {},
-      home: {
-        kind: "fresh",
-        owner: { originCommandId: owner.commandId, parent },
-      },
+      home: selection,
     },
   );
+
+  await retainProtectedSessionHome(state, { intent, launch, selection });
   const transport = await fixture.start({
     owner: durable,
     intent,

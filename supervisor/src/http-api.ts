@@ -73,6 +73,7 @@ import {
   receiptToResponse,
   type CommandOutcome,
 } from "./command-receipts";
+import { readCommandIsolationRetirement } from "./command-isolation-retirement";
 import { takeContextMountPreamble } from "./context-mounts";
 import { addressedClaudeSettings } from "./claude-tool-arbitration";
 import {
@@ -3624,7 +3625,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     reply
       .status(200)
       .send(
-        receiptToResponse(receipt, receipts.hasInflight(req.params.commandId)),
+        receiptToResponse(
+          receipt,
+          receipts.hasInflight(req.params.commandId),
+          readCommandIsolationRetirement(hostState, receipt),
+        ),
       );
   });
 

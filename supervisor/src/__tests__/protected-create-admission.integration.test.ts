@@ -17,7 +17,11 @@ import { expect, it } from "vitest";
 
 import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
 import { isolationPolicyDigest } from "../../../runtime/isolation-access-policy";
-import { CommandReceipts, commandRequestDigest } from "../command-receipts";
+import {
+  CommandReceipts,
+  commandRequestDigest,
+  receiptToResponse,
+} from "../command-receipts";
 import { HOST_STATE_FILE, openHostState } from "../host-state";
 import { workspaceIsolationKey } from "../isolation-store";
 import { executeQualifiedProtectedCreate } from "../protected-create-admission";
@@ -206,6 +210,7 @@ function protectedFixture() {
   const controller = new AbortController();
   let available = true;
   let observations = 0;
+  let closed = false;
   const qualification = {
     intent,
     readCurrentCapability() {
@@ -255,8 +260,14 @@ function protectedFixture() {
     expire: () => {
       timestamp += 61_000;
     },
-    close() {
+    reopen() {
+      closed = true;
       state.close();
+
+      return openHostState({ stateDir: root, now });
+    },
+    close() {
+      if (!closed) state.close();
       rmSync(root, { recursive: true, force: true });
     },
   };
@@ -281,6 +292,7 @@ it("IT-EDGE-ISO-15 joins identical qualified requests and replays a proved no-st
       phase: "pending",
     });
     expect(state.producerWalletOpen(commandId)).toBe(true);
+    state.bindProducerSession(commandId, owner.hostSessionId);
     await proceed;
     expect(owner.assertCurrent).toThrow(/lost its current capability/u);
     throw new UnstartedSessionProcessError(
@@ -321,6 +333,36 @@ it("IT-EDGE-ISO-15 joins identical qualified requests and replays a proved no-st
     expect(second).toEqual({ ...first, replayed: true });
     expect(effects).toBe(1);
     expect(state.getReceipt(commandId)?.phase).toBe("rejected");
+    const retained = state.getReceipt(commandId);
+
+    if (!retained)
+      throw new Error(
+        "The rejected protected create requires its retained receipt",
+      );
+    const evidence = receiptToResponse(retained, false);
+
+    expect(evidence).toMatchObject({
+      receiptVersion: 2,
+      requestSha256: commandRequestDigest(envelope, null),
+      hostSessionId: null,
+      terminal: { error: first.body },
+    });
+    const outbox = state.runtimeEventsAfter(
+      state.nextRuntimeEventPosition().streamId,
+      null,
+    );
+
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]?.envelope).toMatchObject({
+      eventId: retained.eventId,
+      hostSessionId: null,
+      payloadSchema: "maister.session.command.v2",
+      payload: {
+        kind: "session.create",
+        phase: "rejected",
+        requestSha256: retained.requestDigest,
+      },
+    });
     expect(state.isolation.getCommand(commandId)).toMatchObject({
       phase: "retired",
       retirement_kind: "no_start",
@@ -365,7 +407,8 @@ it("IT-EDGE-ISO-15 retains the accepted receipt and workspace hold after unprove
 
     expect(retained).toMatchObject({
       phase: "accepted",
-      httpStatus: 503,
+      httpStatus: 202,
+      requestVersion: 2,
       eventId: null,
     });
     expect(state.isolation.getCommand(commandId)).toMatchObject({
@@ -386,6 +429,69 @@ it("IT-EDGE-ISO-15 retains the accepted receipt and workspace hold after unprove
     expect(fixture.observations()).toBe(observations);
     expect(effects).toBe(1);
   } finally {
+    fixture.close();
+  }
+});
+
+it("settles an interrupted v2 protected create after positive retirement during restart", async () => {
+  const fixture = protectedFixture();
+  const { state, commandId, base, envelope, controller } = fixture;
+  let restarted: ReturnType<typeof openHostState> | undefined;
+
+  try {
+    await expect(
+      executeQualifiedProtectedCreate({
+        ...base,
+        async launch({ signal }) {
+          controller.abort();
+          signal.throwIfAborted();
+          throw new Error("Fixture never starts a native scope");
+        },
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "session_create_exit_unconfirmed" },
+    });
+    const scope = state.isolation.getCommand(commandId);
+
+    if (!scope)
+      throw new Error(
+        "The interrupted create requires its durable reservation",
+      );
+    state.isolation.retire({
+      kind: "no_start",
+      executionId: scope.execution_id,
+      capabilityDigest: scope.capability_digest,
+      policyDigest: scope.policy_digest,
+      requestDigest: scope.request_digest,
+      retirementDigest: "f".repeat(64),
+    });
+    restarted = fixture.reopen();
+    const receipts = new CommandReceipts(restarted, pino({ level: "silent" }));
+
+    expect(receipts.recoverAcceptedPrompts()).toBe(1);
+    expect(receipts.recoverAcceptedPrompts()).toBe(0);
+    const terminal = restarted.getReceipt(commandId);
+
+    if (!terminal)
+      throw new Error("Restart must retain the exact original create");
+    expect(receiptToResponse(terminal, false)).toMatchObject({
+      receiptVersion: 2,
+      requestSha256: commandRequestDigest(envelope, null),
+      hostSessionId: null,
+      phase: "rejected",
+      terminal: {
+        eventId: terminal.eventId,
+        error: { details: { reason: "turn_lost" } },
+      },
+    });
+    expect(
+      restarted.runtimeEventsAfter(
+        restarted.nextRuntimeEventPosition().streamId,
+        null,
+      ),
+    ).toHaveLength(1);
+  } finally {
+    restarted?.close();
     fixture.close();
   }
 });

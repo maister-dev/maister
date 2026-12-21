@@ -16,6 +16,7 @@ import { release } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { parseCommandReceiptV2 } from "../../../runtime/command-evidence";
 import {
   isolationCapabilityDigest,
   parseIsolationIntent,
@@ -42,6 +43,64 @@ import {
   offlineEdit,
   offlineEditPath,
 } from "../fixtures/darwin-offline-acp";
+
+async function verifyRetiredCreate(
+  host: BootedHost,
+  commandId: string,
+  reason: "no_start" | "scope_empty",
+): Promise<void> {
+  const path = `/commands/${commandId}`;
+  const readReceipt = async () => {
+    const response = await host.app.inject({ url: path });
+
+    assert.equal(response.statusCode, 200, response.body);
+
+    return parseCommandReceiptV2(response.json());
+  };
+  const original = await readReceipt();
+  const proof = original.isolationRetirement;
+
+  assert.ok(proof);
+  assert.equal(proof.reason, reason);
+  assert.equal(proof.owner.kind, "acp_session");
+  assert.equal(proof.owner.commandId, commandId);
+  assert.equal(proof.owner.slot, "default");
+  assert.ok(original.terminal);
+  const { streamId, sequence, eventId } = original.terminal;
+  const retire = () =>
+    host.app.inject({
+      url: `${path}/retirement`,
+      method: "POST",
+      payload: {
+        expectedRequestSha256: original.requestSha256,
+        expectedPhase: original.phase,
+        assignmentEpoch: original.assignmentEpoch,
+      },
+    });
+  const early = await retire();
+
+  assert.equal(early.statusCode, 409, early.body);
+  assert.match(early.body, /terminal_event_unacked/u);
+  host.hostState.ackRuntimeEvents(streamId, sequence);
+  const compacted = await retire();
+
+  assert.equal(compacted.statusCode, 200, compacted.body);
+  const after = await readReceipt();
+
+  assert.equal(after.phase, original.phase);
+  assert.equal(after.requestSha256, original.requestSha256);
+  assert.equal(after.terminal?.status, original.terminal.status);
+  assert.equal(after.terminal?.eventId, eventId);
+  assert.deepEqual(after.isolationRetirement, proof);
+  if (after.phase === "completed") {
+    assert.deepEqual(after.terminal?.result, { retired: true });
+  } else {
+    assert.deepEqual(after.terminal?.error, {
+      code: original.terminal.error?.code,
+      message: "The protected session rejection has been retired",
+    });
+  }
+}
 
 for (const scenario of [
   "apply and replay",
@@ -319,6 +378,7 @@ for (const scenario of [
           assert.throws(() => process.kill(obligation.processGroup!, 0), {
             code: "ESRCH",
           });
+          await verifyRetiredCreate(host, commandId, "scope_empty");
           assert.equal(
             state
               .runtimeEventsAfter(state.getRuntimeEventStreamId(), null)
@@ -352,6 +412,8 @@ for (const scenario of [
             scenario === "before native start" ? "no_start" : "scope_empty",
           );
           assert.equal(retired.applied_digest, null);
+          if (scenario === "before native start")
+            await verifyRetiredCreate(host, commandId, "no_start");
           assert.equal(
             await readFile(join(worktree.checkout, offlineEditPath), "utf8"),
             "original\n",
@@ -387,6 +449,7 @@ for (const scenario of [
           );
 
           assert.equal(checkpoint.status, 200, JSON.stringify(checkpoint.body));
+          await verifyRetiredCreate(host, commandId, "scope_empty");
           assert.equal(
             state.isolation.getCommand(commandId)?.retirement_kind,
             "scope_empty",

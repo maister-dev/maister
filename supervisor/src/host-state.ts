@@ -40,6 +40,7 @@ import {
   type HostProcessContext,
 } from "./session-process-context";
 import { commandReceiptPayloadV2 } from "./command-event";
+import { persistProtectedCreateRejection } from "./protected-create-rejection";
 import {
   DEFAULT_RUNTIME_LIMITS,
   MAX_RECEIPT_BODY_BYTES,
@@ -1907,7 +1908,495 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
   // An old process cannot still own a parser reservation on this single host.
   db.exec("DELETE FROM runtime_frame_file_credits");
   db.exec("DELETE FROM runtime_event_frames");
-  ctx.observeCapacity();
+  const capacityListeners = new Set<(snapshot: OutboxBudgetSnapshot) => void>();
+  // A flip can commit inside any admission transaction (or roll back with a
+  // refused one), so the change is logged from the durable row after each
+  // commit rather than at the write.
+  let observedPressure = outboxPressureEpisode(db);
+  let observedFilePressure = runtimeFileBudgetSnapshot(db).pressured;
+  // Refreshes and logs the pressure state after a commit; wakes nobody.
+  const observeCapacity = (): OutboxBudgetSnapshot => {
+    const logical = refreshOutboxBudget(db, limits, now().getTime());
+    const fileBudget = refreshRuntimeFileBudget(db, limits);
+
+    if (observedFilePressure !== fileBudget.pressured)
+      log?.info(fileBudget, "runtime-file-pressure-changed");
+    observedFilePressure = fileBudget.pressured;
+    const snapshot = {
+      ...logical,
+      pressured: constrained(logical, fileBudget.pressured),
+    };
+    const episode = outboxPressureEpisode(db);
+
+    if (
+      episode.pressured !== observedPressure.pressured ||
+      episode.episodes !== observedPressure.episodes
+    ) {
+      const partitions = [logical.regular, logical.control, logical.emergency];
+
+      log?.info(
+        {
+          pressured: episode.pressured,
+          unacknowledgedCount: partitions.reduce(
+            (sum, item) => sum + item.unacknowledgedCount,
+            0,
+          ),
+          unacknowledgedBytes: partitions.reduce(
+            (sum, item) => sum + item.unacknowledgedBytes,
+            0,
+          ),
+          retainedCount: partitions.reduce(
+            (sum, item) => sum + item.retainedCount,
+            0,
+          ),
+          episodes: episode.episodes,
+        },
+        "outbox-pressure-changed",
+      );
+    }
+    observedPressure = episode;
+
+    return snapshot;
+  };
+
+  // The boot recompute goes through the same observer as every commit, so a
+  // flip at open (lowered budgets, or a death between a commit and its
+  // observe) is logged too (ADR-183 D2).
+  observeCapacity();
+  const notifyCapacity = (): void => {
+    const snapshot = observeCapacity();
+
+    for (const listener of capacityListeners) {
+      try {
+        listener(snapshot);
+      } catch (error) {
+        log?.warn({ err: error }, "runtime-event-capacity-listener-failed");
+      }
+    }
+  };
+  const runtimeEventListeners = new Set<(event: HostRuntimeEventRow) => void>();
+
+  const notifyRuntimeEventListeners = (event: HostRuntimeEventRow): void => {
+    for (const listener of runtimeEventListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        log?.warn(
+          { eventId: event.eventId, sequence: event.sequence, err: error },
+          "runtime-event-listener-failed",
+        );
+      }
+    }
+  };
+
+  const estimatePayloadBytes = (value: unknown, depth = 0): number => {
+    if (depth > 16 || value === null || value === undefined) return 8;
+    if (typeof value === "string") return value.length * 2 + 2;
+    if (typeof value === "number" || typeof value === "boolean") return 16;
+    if (Array.isArray(value)) {
+      let total = 2;
+
+      for (let i = 0; i < value.length && i < 256; i += 1) {
+        total += estimatePayloadBytes(value[i], depth + 1) + 1;
+      }
+
+      return total;
+    }
+    if (typeof value === "object") {
+      let total = 2;
+      let count = 0;
+
+      for (const [k, v] of Object.entries(value)) {
+        if (count >= 256) break;
+        count += 1;
+        total += k.length + 4 + estimatePayloadBytes(v, depth + 1);
+      }
+
+      return total;
+    }
+
+    return 16;
+  };
+
+  const estimateRuntimeEventBytes = (
+    inputs: readonly AppendRuntimeEventInput[],
+  ): number => {
+    let total = 0;
+
+    for (const item of inputs) {
+      total += 512 + estimatePayloadBytes(item.draft.payload);
+    }
+
+    return total;
+  };
+
+  const appendRuntimeEvents = (
+    inputs: readonly AppendRuntimeEventInput[],
+  ): HostRuntimeEventRow[] =>
+    storage.write(() => {
+      if (inputs.length < 1 || inputs.length > 32)
+        throw new HostRuntimeEventError(
+          "stream_corrupt",
+          "runtime event transaction must contain between 1 and 32 frame events",
+        );
+      if (
+        inputs.some(
+          (input) =>
+            !input.funding ||
+            (input.funding.partition === "regular" &&
+              !input.funding.reservationId),
+        )
+      )
+        assertPhysicalAdmission();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const events = inputs.map((input) =>
+          appendRuntimeEventInTransaction(db, {
+            limits,
+            hostKey,
+            bootId,
+            now,
+            input,
+          }),
+        );
+
+        db.exec("COMMIT");
+        notifyCapacity();
+        for (const event of events) notifyRuntimeEventListeners(event);
+
+        return events;
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
+    }, estimateRuntimeEventBytes(inputs));
+
+  const insertRuntimeObjectRow = (row: HostRuntimeObjectRow): void => {
+    db.prepare(
+      `INSERT INTO runtime_objects
+       (id, run_id, assignment_id, assignment_epoch, host_session_id, kind,
+        logical_name, mime_type, size_bytes, sha256, generation,
+        retention_class, state, private_path, created_at, sealed_at,
+        expires_at, deleted_at, last_error_json, producer_path, sealed_device, sealed_inode)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      row.id,
+      row.runId,
+      row.assignmentId,
+      row.assignmentEpoch,
+      row.hostSessionId,
+      row.kind,
+      row.logicalName,
+      row.mimeType,
+      row.sizeBytes,
+      row.sha256,
+      row.generation,
+      row.retentionClass,
+      row.state,
+      row.privatePath,
+      row.createdAt,
+      row.sealedAt,
+      row.expiresAt,
+      row.deletedAt,
+      row.lastError ? JSON.stringify(row.lastError) : null,
+      row.producerPath,
+      row.sealedDevice,
+      row.sealedInode,
+    );
+  };
+
+  const applyRuntimeObjectUpdate = (
+    id: string,
+    patch: Pick<
+      HostRuntimeObjectRow,
+      "state" | "sizeBytes" | "sha256" | "sealedAt" | "deletedAt" | "lastError"
+    > &
+      Partial<Pick<HostRuntimeObjectRow, "sealedDevice" | "sealedInode">>,
+  ): HostRuntimeObjectRow => {
+    const existing = db
+      .prepare("SELECT * FROM runtime_objects WHERE id = ?")
+      .get(id);
+
+    if (!existing)
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "runtime object update has no intent",
+      );
+    db.prepare(
+      `UPDATE runtime_objects
+       SET state = ?, size_bytes = ?, sha256 = ?, sealed_at = ?,
+           deleted_at = ?, last_error_json = ?, sealed_device = ?, sealed_inode = ?
+       WHERE id = ?`,
+    ).run(
+      patch.state,
+      patch.sizeBytes,
+      patch.sha256,
+      patch.sealedAt,
+      patch.deletedAt,
+      patch.lastError ? JSON.stringify(patch.lastError) : null,
+      patch.sealedDevice === undefined
+        ? existing.sealed_device
+        : patch.sealedDevice,
+      patch.sealedInode === undefined
+        ? existing.sealed_inode
+        : patch.sealedInode,
+      id,
+    );
+    const updated = db
+      .prepare("SELECT * FROM runtime_objects WHERE id = ?")
+      .get(id);
+
+    if (!updated)
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "runtime object vanished during update",
+      );
+
+    return toHostRuntimeObjectRow(updated);
+  };
+
+  const withRuntimeFileWrite = <T>(operation: () => T): T =>
+    storage.write(() => {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = operation();
+
+        db.exec("COMMIT");
+        notifyCapacity();
+
+        return result;
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
+    });
+
+  const admitRuntimeReceipt = (
+    row: CommandReceiptRow,
+    admission: ReceiptAdmission | undefined,
+  ): void => {
+    if (row.phase !== "accepted") return;
+    if (!admission)
+      throw new HostRuntimeEventError(
+        "command_invariant_conflict",
+        "an accepted receipt must name its admission",
+      );
+    if (
+      row.kind.startsWith("session.") &&
+      admission.kind !== "teardown" &&
+      refreshRuntimeFileBudget(db, limits).pressured
+    )
+      throw new HostRuntimeEventError(
+        "runtime_storage_pressure",
+        "runtime file capacity is reserved until usage drops below the low watermark",
+      );
+    admitReceipt(db, limits, row, admission, now().getTime());
+    if (admission.kind === "producer")
+      reserveProducerFileWallet(
+        db,
+        limits,
+        row.commandId,
+        admission.outputBindingCount,
+        storage.snapshot().filesystemFreeBytes,
+      );
+  };
+
+  // ADR-183: one line per refused admission, whichever gate refused it.
+  const logAdmissionRefusal = (
+    row: CommandReceiptRow,
+    admission: ReceiptAdmission | undefined,
+    error: unknown,
+  ): void => {
+    if (
+      !admission ||
+      row.phase !== "accepted" ||
+      !(error instanceof HostRuntimeEventError) ||
+      !error.reason.startsWith("event_outbox_")
+    )
+      return;
+    const budget = outboxBudgetSnapshot(db);
+    const partitions = [budget.regular, budget.control, budget.emergency];
+
+    log?.warn(
+      {
+        commandId: row.commandId,
+        kind: row.kind,
+        admission: admission.kind,
+        reason: error.reason,
+        outboxLimit: outboxLimitOf(error.reason),
+        unacknowledgedCount: partitions.reduce(
+          (sum, item) => sum + item.unacknowledgedCount,
+          0,
+        ),
+        retainedCount: partitions.reduce(
+          (sum, item) => sum + item.retainedCount,
+          0,
+        ),
+      },
+      "outbox-admission-refused",
+    );
+  };
+
+  type LostReceipt = {
+    command_id: string;
+    run_id: string;
+    kind: string;
+    assignment_id: string;
+    epoch: number;
+    host_session_id: string | null;
+    request_digest: string | null;
+    request_schema: string | null;
+    request_version: 1 | 2;
+    host_key: string | null;
+    accepted_sequence: string | null;
+    received_at: string;
+  };
+  type LostWallet = {
+    wallet_id: string;
+    run_id: string;
+    assignment_id: string;
+    assignment_epoch: number;
+    host_session_id: string | null;
+  };
+  function lostWalletFor(
+    commandId: string,
+    hostSessionId: string | null,
+  ): LostWallet | undefined {
+    return db
+      .prepare(
+        `SELECT wallet_id,run_id,assignment_id,assignment_epoch,host_session_id
+      FROM runtime_event_wallets WHERE closed=0 AND (wallet_id=? OR host_session_id=?)`,
+      )
+      .get(commandId, hostSessionId) as LostWallet | undefined;
+  }
+
+  function settleLostSessionReceipt(
+    row: LostReceipt,
+    wallet: LostWallet | undefined,
+  ): void {
+    if (
+      wallet &&
+      ["session.prompt", "session.create"].includes(row.kind) &&
+      (wallet.run_id !== row.run_id ||
+        wallet.assignment_id !== row.assignment_id ||
+        wallet.assignment_epoch !== row.epoch)
+    ) {
+      throw new HostRuntimeEventError(
+        "stream_corrupt",
+        "accepted producer receipt does not match its durable wallet fence",
+      );
+    }
+    const process = db
+      .prepare(
+        `SELECT ${SESSION_PROCESS_COLUMNS} FROM session_process_obligations
+      WHERE command_id=? AND run_id=? AND assignment_id=? AND epoch=? AND phase='released'`,
+      )
+      .get(row.command_id, row.run_id, row.assignment_id, row.epoch) as
+      SessionProcessObligation | undefined;
+    const previous = state.getReceipt(row.command_id)?.body as
+      { details?: { sessionCreateFailure?: unknown } } | undefined;
+    const protectedCreateV2 = row.kind === "session.create" && row.request_version === 2;
+    const scope = protectedCreateV2 ? isolation.getCommand(row.command_id) : null;
+    const quiescence = scope?.retirement_kind === "no_start" ? "not_started" :
+      (process && row.kind === "session.create" ? "terminated" : null);
+    const body = {
+      code: "PRECONDITION",
+      message: "the turn for this command id was lost in a host restart",
+      details: {
+        reason: "turn_lost",
+        runId: row.run_id,
+        ...(quiescence
+          ? {
+              sessionCreateQuiescence: {
+                version: 1,
+                process: quiescence,
+              },
+              ...(previous?.details?.sessionCreateFailure
+                ? {
+                    sessionCreateFailure: previous.details.sessionCreateFailure,
+                  }
+                : {}),
+            }
+          : {}),
+      },
+    };
+    const receipt: SettledReceiptRow = {
+      commandId: row.command_id,
+      runId: row.run_id,
+      kind: row.kind,
+      assignmentId: row.assignment_id,
+      epoch: row.epoch,
+      hostSessionId: protectedCreateV2 ? row.host_session_id : row.host_session_id ?? wallet?.host_session_id ?? null,
+      requestDigest: row.request_digest,
+      requestSchema: row.request_schema,
+      requestVersion: row.request_version,
+      hostKey: row.host_key,
+      acceptedSequence: row.accepted_sequence,
+      eventId: null,
+      phase: "rejected",
+      httpStatus: 409,
+      body,
+      receivedAt: row.received_at,
+      completedAt: now().toISOString(),
+    };
+
+    if (protectedCreateV2) {
+      persistProtectedCreateRejection(state, receipt);
+      return;
+    }
+
+    state.putReceiptWithRuntimeEvent(receipt, {
+      terminal: true,
+      ...(wallet
+        ? {
+            funding: {
+              partition: "control" as const,
+              walletId: wallet.wallet_id,
+              commandId: row.command_id,
+            },
+          }
+        : {}),
+      draft: {
+        runId: row.run_id,
+        assignmentId: wallet?.assignment_id ?? row.assignment_id,
+        assignmentEpoch: wallet?.assignment_epoch ?? row.epoch,
+        hostSessionId: receipt.hostSessionId,
+        eventType: "session.command",
+        occurredAt: now().toISOString(),
+        payload:
+          row.request_version === 2
+            ? commandReceiptPayloadV2(receipt, state)
+            : {
+                commandId: row.command_id,
+                kind: row.kind,
+                phase: "completed",
+                status: "failed",
+                error: body,
+              },
+      },
+    });
+  }
+
+  function settleLostSessionWallet(wallet: LostWallet): void {
+    if (wallet.host_session_id === null) {
+      state.closeProducerWallet(wallet.wallet_id);
+
+      return;
+    }
+    state.appendRuntimeEvent({
+      terminal: true,
+      funding: { partition: "control", walletId: wallet.wallet_id },
+      draft: {
+        runId: wallet.run_id,
+        assignmentId: wallet.assignment_id,
+        assignmentEpoch: wallet.assignment_epoch,
+        hostSessionId: wallet.host_session_id,
+        eventType: "session.crashed",
+        occurredAt: now().toISOString(),
+        payload: { exitCode: null, signal: null, reason: "host_restart" },
+      },
+    });
+  }
 
   const operationalIntegrity = createOperationalIntegrityStore({
     db,
@@ -2193,6 +2682,16 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             (row.phase !== "completed" || !isolation.getCommand(row.commandId))
           )
             throw new HostRuntimeEventError("command_invariant_conflict", "Session receipt cannot carry unpaired isolation evidence");
+          if (
+            row.kind === "session.create" &&
+            row.requestVersion === 2 &&
+            row.phase === "rejected" &&
+            isolation.getCommand(row.commandId)?.owner_kind === "acp_session"
+          )
+            throw new HostRuntimeEventError(
+              "command_invariant_conflict",
+              "Protected v2 create rejection requires its canonical event",
+            );
           admitRuntimeReceipt(row, admission);
           const dispositionId = (row.body as { archiveDispositionId?: unknown }).archiveDispositionId;
           if (row.kind === "workspace.release" && row.phase === "accepted" && typeof dispositionId === "string" &&
@@ -2413,10 +2912,10 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         storage.write(() =>
           db
             .prepare(
-              `UPDATE command_receipts SET http_status=503,body_json=?
+              `UPDATE command_receipts SET http_status=?,body_json=?
           WHERE command_id=? AND phase='accepted'`,
             )
-            .run(JSON.stringify(body), process.commandId),
+            .run(receipt.requestVersion === 2 ? 202 : 503, JSON.stringify(body), process.commandId),
         );
       }
 
@@ -2429,6 +2928,10 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             host_session_id, request_digest, request_schema, request_version, host_key, accepted_sequence, received_at FROM command_receipts
           WHERE phase = 'accepted' AND assignment_id IS NOT NULL AND (
             (kind = 'session.prompt' AND host_session_id IS NOT NULL) OR
+            (kind='session.create' AND request_version=2 AND EXISTS (
+              SELECT 1 FROM isolation_process_scopes s
+              WHERE s.command_id=command_receipts.command_id AND s.owner_kind='acp_session'
+                AND s.phase='retired')) OR
             EXISTS (SELECT 1 FROM runtime_event_wallets w WHERE w.closed = 0 AND
               (w.wallet_id = command_receipts.command_id OR w.host_session_id = command_receipts.host_session_id)))
             AND NOT EXISTS (SELECT 1 FROM session_process_obligations p
@@ -2490,13 +2993,14 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         try {
           const row = db
             .prepare(
-              `SELECT command_id, phase, http_status, request_digest, request_version,
+              `SELECT command_id, kind, phase, http_status, request_digest, request_version,
               epoch, terminal_sequence, retired_at
             FROM command_receipts WHERE command_id = ?`,
             )
             .get(commandId) as
             | {
                 command_id: string;
+                kind: string;
                 phase: string;
                 http_status: number;
                 request_digest: string | null;
@@ -2563,9 +3067,24 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           const retiredAt = row.retired_at ?? now().toISOString();
 
           if (!alreadyRetired) {
+            // Keep the original rejection classification after removing the private failure details.
+            const protectedRejection =
+              row.request_version === 2 && row.phase === "rejected" &&
+              row.kind === "session.create" && isolation.getCommand(commandId) !== null;
+            let tombstone = RETIRED_RECEIPT_BODY;
+
+            if (protectedRejection) {
+              const code = db.prepare(
+                "SELECT json_extract(body_json, '$.code') AS code FROM command_receipts WHERE command_id = ?",
+              ).get(commandId)?.code;
+
+              if (typeof code !== "string" || !code || code.length > 128)
+                return refuse("identity_mismatch");
+              tombstone = JSON.stringify({ code, message: "The protected session rejection has been retired" });
+            }
             db.prepare(
               "UPDATE command_receipts SET body_json = ?, retired_at = ? WHERE command_id = ?",
-            ).run(RETIRED_RECEIPT_BODY, retiredAt, commandId);
+            ).run(tombstone, retiredAt, commandId);
           }
           db.exec("COMMIT");
 
@@ -3204,6 +3723,25 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           const protectedScope = isolation.getCommand(receipt.commandId);
           const protectedCreation = protectedScope?.owner_kind === "acp_session" &&
             receipt.phase === "completed";
+          const protectedRejection = protectedScope?.owner_kind === "acp_session" &&
+            receipt.kind === "session.create" && receipt.requestVersion === 2 &&
+            receipt.phase === "rejected";
+
+          if (protectedRejection && (
+            protectedScope.phase !== "retired" ||
+            state.getReceipt(receipt.commandId)?.phase !== "accepted" ||
+            eventInput.draft.eventType !== "session.command" ||
+            eventInput.draft.hostSessionId !== null ||
+            eventInput.draft.runId !== receipt.runId ||
+            eventInput.draft.assignmentId !== receipt.assignmentId ||
+            eventInput.draft.assignmentEpoch !== receipt.epoch ||
+            workspaceEvidenceDigest(eventInput.draft.payload) !==
+              workspaceEvidenceDigest(commandReceiptPayloadV2(receipt, state))
+          ))
+            throw new HostRuntimeEventError(
+              "command_invariant_conflict",
+              "Protected create rejection requires original retirement and canonical event evidence",
+            );
 
           if (
             receipt.kind === "session.create" && hasIsolationApplication(receipt.body) && !protectedCreation
@@ -3250,6 +3788,20 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           if (prior)
             db.prepare(`UPDATE command_receipts SET terminal_stream_id=?, terminal_sequence=?
               WHERE command_id=? AND event_id=?`).run(event.streamId, event.sequence, receipt.commandId, event.eventId);
+          if (protectedRejection) {
+            const quiescence = (receipt.body as {
+              details?: { sessionCreateQuiescence?: { version?: number; process?: string } };
+            } | null)?.details?.sessionCreateQuiescence;
+
+            if (protectedScope.retirement_kind === "no_start" ||
+                (quiescence?.version === 1 && quiescence.process === "terminated")) {
+              // A prospective host session can bind credits before startup.
+              // Verified no-start or drained teardown ends its exact producer.
+              db.prepare(`UPDATE runtime_event_wallets SET session_ended=1
+                WHERE wallet_id=? AND run_id=? AND assignment_id=? AND assignment_epoch=?`)
+                .run(receipt.commandId, receipt.runId, receipt.assignmentId, receipt.epoch);
+            }
+          }
           settleReceiptBudget(db, receipt);
           if (receipt.kind === "workspace.checkpoint" || receipt.kind === "workspace.restore" || receipt.kind === "workspace.publish" || receipt.kind === "workspace.sync" ||
               (receipt.kind === "workspace.preserve" && receipt.phase === "rejected")) {

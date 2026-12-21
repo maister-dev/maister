@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import type { IsolationRetirement } from "../../runtime/execution-isolation";
 import type { ReceiptAdmission } from "./outbox-budget";
 import type {
   CommandReceiptRow,
@@ -24,6 +25,7 @@ import {
 import { WORKSPACE_COMMAND_SCHEMA } from "../../runtime/workspace-prepare";
 
 import { HostRuntimeEventError } from "./host-runtime-errors";
+import { redactRuntimeEventPayload } from "./runtime-events";
 import {
   isUnsettledSessionCreateReceipt,
   observeUnsettledSessionCreate,
@@ -60,6 +62,7 @@ export type ReceiptTransition = {
 
 type ExecuteCommandArgs = {
   envelope: CommandEnvelope;
+  receiptVersion?: 2;
   hostSessionId?: string;
   beforeAdmission?: () => void;
   onAccepted?: () => void;
@@ -152,10 +155,30 @@ export class CommandReceipts {
     const commandId = envelope.command.id;
 
     assertRequestTarget(envelope, args.hostSessionId);
+    if (
+      args.receiptVersion === 2 &&
+      (envelope.command.kind !== "session.create" ||
+        envelope.target !== undefined ||
+        args.hostSessionId !== undefined ||
+        !Object.hasOwn(envelope.payload, "isolationIntent"))
+    )
+      throw new SupervisorError(
+        "PRECONDITION",
+        "An internal create receipt requires the qualified targetless request",
+        { details: { reason: "command_invariant_conflict" } },
+      );
     const existing = this.state.getReceipt(commandId);
 
     if (existing) {
-      assertReceiptInvariant(existing, envelope, args.hostSessionId);
+      const scopedLegacyCreate =
+        args.receiptVersion === 2 &&
+        existing.requestVersion !== 2 &&
+        this.state.isolation.getCommand(commandId)?.owner_kind === "acp_session";
+
+      assertReceiptInvariant(
+        existing, envelope, args.hostSessionId,
+        scopedLegacyCreate ? 1 : args.receiptVersion,
+      );
     }
 
     if (existing && existing.phase !== "accepted") {
@@ -194,10 +217,12 @@ export class CommandReceipts {
     }
 
     if (existing) {
-      if (isUnsettledSessionCreateReceipt(existing) ||
+      const unsettled = isUnsettledSessionCreateReceipt(existing);
+
+      if (unsettled ||
         (existing.kind === "session.create" && this.state.isolation.hasCommandHold(commandId))) {
         return {
-          status: existing.httpStatus,
+          status: unsettled && existing.requestVersion === 2 ? 503 : existing.httpStatus,
           body: existing.body,
           replayed: true,
         };
@@ -414,6 +439,14 @@ export class CommandReceipts {
     receivedAt: string,
   ): Promise<CommandOutcome> {
     const { envelope } = args;
+    const rejection = (error: SupervisorError): CommandOutcome => {
+      const body = errorBody(error);
+
+      return {
+        status: httpStatusForCode(error.code),
+        body: args.receiptVersion === 2 ? redactRuntimeEventPayload(body) : body,
+      };
+    };
 
     args.beforeAdmission?.();
     this.writeReceipt(
@@ -441,10 +474,7 @@ export class CommandReceipts {
       }
     } catch (err) {
       if (err instanceof UnstartedSessionProcessError) {
-        const rejected = {
-          status: httpStatusForCode(err.code),
-          body: errorBody(err),
-        };
+        const rejected = rejection(err);
 
         // Persist the positive no-child fact before an artifact-storage fault
         // closes further writes. This remains the normal fenced receipt path.
@@ -459,10 +489,7 @@ export class CommandReceipts {
           this.writeReceipt(
             envelope,
             "accepted",
-            {
-              status: httpStatusForCode(err.code),
-              body: errorBody(err),
-            },
+            rejection(err),
             receivedAt,
             args,
           );
@@ -495,7 +522,7 @@ export class CommandReceipts {
       }
       if (!isSupervisorError(err)) throw err;
 
-      outcome = { status: httpStatusForCode(err.code), body: errorBody(err) };
+      outcome = rejection(err);
       this.writeReceipt(envelope, "rejected", outcome, receivedAt, args);
 
       return outcome;
@@ -513,6 +540,7 @@ export class CommandReceipts {
     receivedAt: string,
     callbacks: {
       envelope: CommandEnvelope;
+      receiptVersion?: 2;
       hostSessionId?: string;
       admission: ReceiptAdmission;
       onAccepted?: () => void;
@@ -522,6 +550,7 @@ export class CommandReceipts {
     },
   ): void {
     const prior = this.state.getReceipt(envelope.command.id);
+    const requestVersion = prior?.requestVersion ?? callbacks.receiptVersion ?? envelope.requestVersion ?? 1;
     const row: CommandReceiptRow = {
       commandId: envelope.command.id,
       runId: envelope.fence.runId,
@@ -529,7 +558,7 @@ export class CommandReceipts {
       assignmentId: envelope.fence.assignmentId,
       epoch: envelope.fence.assignmentEpoch,
       hostSessionId: callbacks.hostSessionId ?? null,
-      requestVersion: prior?.requestVersion ?? envelope.requestVersion ?? 1,
+      requestVersion,
       requestSchema: prior
         ? (prior.requestSchema ?? null)
         : "maister.command.request.v2",
@@ -539,7 +568,7 @@ export class CommandReceipts {
         : commandRequestDigest(envelope, callbacks.hostSessionId ?? null),
       eventId: null,
       phase,
-      httpStatus: outcome.status,
+      httpStatus: phase === "accepted" && callbacks.receiptVersion === 2 && requestVersion === 2 ? 202 : outcome.status,
       body: outcome.body ?? {},
       receivedAt,
       completedAt: phase === "accepted" ? null : this.now().toISOString(),
@@ -610,6 +639,7 @@ type LegacyCommandReceipt = {
 export function receiptToResponse(
   row: CommandReceiptRow,
   inflight: boolean,
+  isolationRetirement?: IsolationRetirement,
 ): LegacyCommandReceipt | CommandReceiptV2 {
   if (row.requestVersion === 2) {
     const failed = row.phase === "rejected";
@@ -645,6 +675,7 @@ export function receiptToResponse(
               result: failed ? null : row.body,
               error,
             },
+      ...(isolationRetirement ? { isolationRetirement } : {}),
     });
   }
 
@@ -722,6 +753,7 @@ function assertReceiptInvariant(
   existing: CommandReceiptRow,
   envelope: CommandEnvelope,
   hostSessionId: string | undefined,
+  receiptVersion = envelope.requestVersion ?? 1,
 ): void {
   const digest =
     existing.requestSchema === "maister.command.request.v2"
@@ -733,7 +765,7 @@ function assertReceiptInvariant(
         });
   const mismatch =
     existing.requestSchema === WORKSPACE_COMMAND_SCHEMA ||
-    (existing.requestVersion ?? 1) !== (envelope.requestVersion ?? 1) ||
+    (existing.requestVersion ?? 1) !== receiptVersion ||
     existing.runId !== envelope.fence.runId ||
     existing.kind !== envelope.command.kind ||
     existing.epoch !== envelope.fence.assignmentEpoch ||

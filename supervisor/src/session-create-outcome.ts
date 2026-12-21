@@ -7,6 +7,7 @@ import type { SupervisorErrorDetails } from "./types";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 
 import { ownedSessionProcessGroupRetired } from "./execution-fence";
+import { persistProtectedCreateRejection } from "./protected-create-rejection";
 import { isOwnedDarwinSessionProcess } from "./session-process";
 import { retireExitedSessionProcess } from "./session-process-ownership";
 import { errorBody, isSupervisorError, SupervisorError } from "./types";
@@ -156,7 +157,7 @@ export async function settleRetiredSessionCreate(
         new Date().toISOString(),
       );
   }
-  state.putReceipt({
+  const rejection = {
     ...receipt,
     phase: "rejected",
     httpStatus: 503,
@@ -177,7 +178,11 @@ export async function settleRetiredSessionCreate(
         },
       ),
     ),
-  });
+  } as const;
+
+  if (scope && receipt.requestVersion === 2)
+    persistProtectedCreateRejection(state, rejection);
+  else state.putReceipt(rejection);
   logger.info(
     {
       commandId: receipt.commandId,

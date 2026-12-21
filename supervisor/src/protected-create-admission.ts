@@ -34,6 +34,7 @@ import { terminateSessionProcess } from "./execution-fence";
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { workspaceIsolationKey } from "./isolation-store";
 import { sessionHomeRequest } from "./protected-session-home";
+import { persistProtectedCreateRejection } from "./protected-create-rejection";
 import {
   persistProtectedSessionCreated,
   prepareProtectedSessionCreated,
@@ -525,12 +526,7 @@ export async function executeQualifiedProtectedCreate(
       return;
     }
     if (row.phase === "rejected") {
-      if (state.isolation.getCommand(command.id)?.phase !== "retired")
-        throw new HostRuntimeEventError(
-          "command_invariant_conflict",
-          "Protected create requires positive retirement before rejection",
-        );
-      state.putReceipt({ ...row, phase: "rejected" });
+      persistProtectedCreateRejection(state, row);
 
       return;
     }
@@ -547,6 +543,7 @@ export async function executeQualifiedProtectedCreate(
 
   const execution = receipts.execute({
     envelope,
+    receiptVersion: 2,
     admission,
     beforeAdmission,
     persistReceipt,

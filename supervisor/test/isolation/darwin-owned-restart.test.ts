@@ -21,6 +21,10 @@ import { z } from "zod";
 
 import { parseCommandReceiptV2 } from "../../../runtime/command-evidence";
 import {
+  parseIsolationRetirement,
+  type IsolationRetirement,
+} from "../../../runtime/execution-isolation";
+import {
   captureDarwinExecutableIdentity,
   recoverOwnedDeveloperDarwinRetirement,
 } from "../../scripts/isolation/darwin-launch";
@@ -148,6 +152,8 @@ for (const phase of ["accepted", "completed"] as const) {
         assert.ok(receipt && processOwner?.hostSessionId);
         assert.equal(receipt.phase, phase);
         assert.equal(processOwner.hostSessionId, witness.hostSessionId);
+        let originalWireReceipt: Record<string, unknown> | undefined;
+
         if (phase === "completed") {
           assert.equal(receipt.httpStatus, 201);
           assert.equal(
@@ -266,6 +272,7 @@ for (const phase of ["accepted", "completed"] as const) {
             });
 
             assert.equal(late.statusCode, 200);
+            originalWireReceipt = late.json<Record<string, unknown>>();
             const ack = parseCommandReceiptV2(late.json());
 
             assert.equal(ack.httpStatus, 201);
@@ -284,6 +291,65 @@ for (const phase of ["accepted", "completed"] as const) {
 
         assert.equal(retired?.phase, "retired");
         assert.deepEqual(state.getReceipt(receipt.commandId), receipt);
+        let expectedRetirement: IsolationRetirement | undefined;
+
+        if (phase === "completed") {
+          const reopened = await bootHost({
+            hostState: state,
+            runtimeRoot: root,
+            spawnOverrides: {},
+          });
+
+          try {
+            const late = await reopened.app.inject({
+              url: `/commands/${receipt.commandId}`,
+            });
+
+            assert.equal(late.statusCode, 200);
+            const { isolationRetirement, ...frozen } =
+              late.json<Record<string, unknown>>();
+            const proof = parseIsolationRetirement(isolationRetirement);
+            const original = ProtectedSessionCreateResultSchema.parse(
+              receipt.body,
+            ).isolationApplied;
+
+            assert.equal(
+              JSON.stringify(frozen),
+              JSON.stringify(originalWireReceipt),
+            );
+            assert.equal(proof.reason, "scope_empty");
+            assert.equal(proof.executionId, original.executionId);
+            assert.equal(proof.policyDigest, original.policyDigest);
+            assert.equal(proof.evidenceDigest, retired.retirement_digest);
+            assert.deepEqual(proof.owner, original.owner);
+            assert.deepEqual(proof.target, original.target);
+            expectedRetirement = proof;
+            const sqlite = new DatabaseSync(join(root, "db", HOST_STATE_FILE));
+
+            try {
+              const rebound = sqlite.prepare(
+                "UPDATE session_process_obligations SET host_session_id=? WHERE command_id=?",
+              );
+
+              rebound.run(witness.executionId, receipt.commandId);
+              const stale = await reopened.app.inject({
+                url: `/commands/${receipt.commandId}`,
+              });
+
+              assert.equal(stale.statusCode, 200);
+              assert.deepEqual(stale.json(), originalWireReceipt);
+            } finally {
+              sqlite
+                .prepare(
+                  "UPDATE session_process_obligations SET host_session_id=? WHERE command_id=?",
+                )
+                .run(witness.hostSessionId, receipt.commandId);
+              sqlite.close();
+            }
+          } finally {
+            await reopened.stop();
+          }
+        }
         assert.equal(
           state.sessionProcessesForRun(witness.runId)[0]?.phase,
           "released",
@@ -293,6 +359,80 @@ for (const phase of ["accepted", "completed"] as const) {
         assert.deepEqual(state.isolation.get(witness.executionId), retired);
         await dispose();
         disposed = true;
+        if (expectedRetirement) {
+          assert.ok(receipt.terminalStreamId && receipt.terminalSequence);
+          state.recoverReleasedSessionProcess(receipt.commandId);
+          state.ackRuntimeEvents(
+            receipt.terminalStreamId,
+            receipt.terminalSequence,
+          );
+          const reopened = await bootHost({
+            hostState: state,
+            runtimeRoot: root,
+            spawnOverrides: {},
+          });
+
+          try {
+            const retired = await reopened.app.inject({
+              method: "POST",
+              url: `/commands/${receipt.commandId}/retirement`,
+              payload: {
+                expectedRequestSha256: receipt.requestDigest,
+                expectedPhase: "completed",
+                assignmentEpoch: receipt.epoch,
+              },
+            });
+
+            assert.equal(retired.statusCode, 200, retired.body);
+            assert.equal(
+              retired.json<{ compacted: boolean }>().compacted,
+              true,
+            );
+            assert.equal(
+              state.isolation.get(witness.executionId)?.native_witness_json,
+              null,
+            );
+            const compacted = await reopened.app.inject({
+              url: `/commands/${receipt.commandId}`,
+            });
+
+            assert.equal(compacted.statusCode, 200, compacted.body);
+            const read = parseCommandReceiptV2(compacted.json());
+
+            assert.deepEqual(read.terminal?.result, { retired: true });
+            assert.deepEqual(read.isolationRetirement, expectedRetirement);
+            assert.equal(read.terminal?.eventId, receipt.eventId);
+            assert.equal(read.requestSha256, receipt.requestDigest);
+            const sqlite = new DatabaseSync(join(root, "db", HOST_STATE_FILE));
+
+            try {
+              const rebound = sqlite.prepare(
+                "UPDATE session_process_obligations SET host_session_id=? WHERE command_id=?",
+              );
+
+              rebound.run(witness.executionId, receipt.commandId);
+              try {
+                const foreign = await reopened.app.inject({
+                  url: `/commands/${receipt.commandId}`,
+                });
+
+                assert.equal(foreign.statusCode, 200, foreign.body);
+                const { isolationRetirement, terminal } = parseCommandReceiptV2(
+                  foreign.json(),
+                );
+
+                assert.equal(isolationRetirement, undefined);
+                assert.deepEqual(terminal, read.terminal);
+              } finally {
+                rebound.run(witness.hostSessionId, receipt.commandId);
+              }
+            } finally {
+              sqlite.close();
+            }
+          } finally {
+            await reopened.stop();
+          }
+        }
       } finally {
         try {
           if (!disposed) {
