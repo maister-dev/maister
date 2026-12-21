@@ -298,12 +298,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   try {
     const actor = await requireGlobalRole("admin");
-
-    assertIsolationMutationOrigin(req);
-
     const body = await readSettingsBody(req, runnerBodySchema);
 
     submitted = body;
+    if (body.isolation !== undefined) assertIsolationMutationOrigin(req);
     assertProviderSupported({
       adapter: body.adapter,
       providerKind: body.provider.kind,

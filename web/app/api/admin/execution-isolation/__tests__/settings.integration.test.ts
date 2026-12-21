@@ -25,10 +25,13 @@ vi.mock("@/lib/authz", async (load) => ({
 let database: StartedPostgresTestDb;
 const origin = "http://localhost:3999";
 
-function edit(body: unknown, source = origin): NextRequest {
+function edit(body: unknown, source: string | null = origin): NextRequest {
   return new NextRequest(`${origin}/api/admin/execution-isolation`, {
     method: "PATCH",
-    headers: { "content-type": "application/json", origin: source },
+    headers: {
+      "content-type": "application/json",
+      ...(source === null ? {} : { origin: source }),
+    },
     body: JSON.stringify(body),
   });
 }
@@ -301,5 +304,54 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
         sync_strategy_default: "rebase",
       },
     ]);
+  });
+
+  it("accepts aggregate auto-promotion without Origin and verifies origin for isolation set and clear", async () => {
+    const { PATCH } = await import("@/app/api/projects/[slug]/settings/route");
+    const { id, slug } = await seedProjectRow(database.db, {
+      id: randomUUID(),
+    });
+    const params = { params: Promise.resolve({ slug }) };
+    const autoPromotion = {
+      enabled: true,
+      lanes: [
+        { class: "docs", enabled: true, mode: "pull_request", delayMinutes: 0 },
+      ],
+    };
+    const response = await PATCH(edit({ autoPromotion }, null), params);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, autoPromotion });
+    const value = { network: "none" };
+    const isolation = { expectedRevision: 0, value };
+
+    expect((await PATCH(edit({ isolation }, null), params)).status).toBe(403);
+    expect((await PATCH(edit({ isolation }), params)).status).toBe(200);
+    const clear = {
+      isolation: { expectedRevision: 1, value: null },
+      syncStrategyDefault: "merge",
+    };
+
+    for (const source of [null, "https://foreign.example"]) {
+      expect((await PATCH(edit(clear, source), params)).status).toBe(403);
+    }
+    const { rows } = await database.pool.query(
+      "SELECT isolation_revision, isolation_policy, sync_strategy_default FROM projects WHERE id=$1",
+      [id],
+    );
+
+    expect(rows).toEqual([
+      {
+        isolation_revision: "1",
+        isolation_policy: value,
+        sync_strategy_default: "rebase",
+      },
+    ]);
+    const cleared = await PATCH(edit(clear), params);
+
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).toMatchObject({
+      isolation: { version: 1, revision: 2, value: null },
+    });
   });
 });

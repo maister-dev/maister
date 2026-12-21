@@ -322,13 +322,12 @@ export async function PATCH(
 
   try {
     const actor = await requireGlobalRole("admin");
-
-    assertIsolationMutationOrigin(req);
-
     const body = await readSettingsBody(req, patchBodySchema);
 
     submitted = body;
     const { isolation, ...changes } = body;
+
+    if (isolation !== undefined) assertIsolationMutationOrigin(req);
     const patch =
       isolation === undefined ? undefined : parseIsolationPatch(isolation);
     const diagnostics = await loadDiagnosticsForReadiness();

@@ -164,11 +164,10 @@ export async function PATCH(
     }
 
     await requireProjectAction(project.id, "editSettings");
-    assertIsolationMutationOrigin(req);
-
     const body = await readSettingsBody(req, patchBodySchema);
 
     submitted = body;
+    if (body.isolation !== undefined) assertIsolationMutationOrigin(req);
     const isolationPatch =
       body.isolation === undefined
         ? undefined

@@ -71,13 +71,16 @@ afterAll(async () => {
 function mutation(
   body: unknown,
   runnerId?: string,
-  source = origin,
+  source: string | null = origin,
 ): NextRequest {
   return new Request(
     `${origin}/api/admin/acp-runners${runnerId ? "/" + runnerId : ""}`,
     {
       method: runnerId ? "PATCH" : "POST",
-      headers: { origin: source, "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...(source === null ? {} : { origin: source }),
+      },
       body: JSON.stringify(body),
     },
   ) as unknown as NextRequest;
@@ -93,8 +96,8 @@ describe("POST /api/admin/acp-runners — concurrency (real postgres)", () => {
     };
 
     const [r1, r2] = await Promise.all([
-      routes.POST(mutation(body)),
-      routes.POST(mutation(body)),
+      routes.POST(mutation(body, undefined, null)),
+      routes.POST(mutation(body, undefined, null)),
     ]);
 
     const statuses = [r1.status, r2.status].sort();
@@ -118,7 +121,8 @@ describe("POST /api/admin/acp-runners — concurrency (real postgres)", () => {
   it("runner isolation revisions serialize concurrent edits and protect unrelated runner fields", async () => {
     const id = `isolation-${randomUUID()}`;
     const params = { params: Promise.resolve({ runnerId: id }) };
-    const patch = (body: unknown) => runner.PATCH(mutation(body, id), params);
+    const patch = (body: unknown, source: string | null = origin) =>
+      runner.PATCH(mutation(body, id, source), params);
     const read = async () => {
       const response = await routes.GET();
 
@@ -141,6 +145,10 @@ describe("POST /api/admin/acp-runners — concurrency (real postgres)", () => {
       provider: { kind: "anthropic" },
     };
     const proposal = { ...body, isolation: { expectedRevision: 0, value } };
+
+    expect(
+      (await routes.POST(mutation(proposal, undefined, null))).status,
+    ).toBe(403);
     const created = await routes.POST(mutation(proposal));
 
     expect(created.status).toBe(201);
@@ -148,7 +156,20 @@ describe("POST /api/admin/acp-runners — concurrency (real postgres)", () => {
     expect(await read()).toMatchObject({
       isolation: { version: 1, revision: 1, value },
     });
-    expect((await patch({ model: "legacy" })).status).toBe(200);
+    expect((await patch({ model: "legacy" }, null)).status).toBe(200);
+    for (const source of [null, "https://foreign.example"]) {
+      expect(
+        (
+          await patch(
+            {
+              model: "refused",
+              isolation: { expectedRevision: 1, value: null },
+            },
+            source,
+          )
+        ).status,
+      ).toBe(403);
+    }
     expect(await read()).toMatchObject({
       model: "legacy",
       isolation: { revision: 1, value },
@@ -206,13 +227,16 @@ describe("POST /api/admin/acp-runners — concurrency (real postgres)", () => {
     ]);
   });
 
-  it("checks origin before parsing and rechecks admin authority before a runner write", async () => {
+  it("checks origin before validating isolation and rechecks admin authority before a runner write", async () => {
     const id = `revoked-${randomUUID()}`;
     const params = { params: Promise.resolve({ runnerId: id }) };
-    const foreign = mutation({ bad: true }, id, "https://foreign.example");
+    const foreign = mutation(
+      { isolation: { invalid: true } },
+      id,
+      "https://foreign.example",
+    );
 
     expect((await runner.PATCH(foreign, params)).status).toBe(403);
-    expect(foreign.bodyUsed).toBe(false);
     const body = {
       id,
       adapter: "claude",

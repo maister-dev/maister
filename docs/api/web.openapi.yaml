@@ -12,7 +12,11 @@ x-execution-isolation-v1:
     description: |
       The settings routes store restrictions while protected execution is disabled.
       A request to require protection returns 409 isolation_settings_unavailable.
-      Session authentication and mutation origin checks precede body parsing.
+      Session authentication precedes body parsing. The dedicated isolation
+      route also verifies the mutation origin before parsing. Aggregate project
+      and runner routes decode the outer object first. An isolation member,
+      including a clear, requires same-origin validation before processing
+      that member or applying any part of the edit.
       Runner settings require the platform admin role. Project policy requires
       editSettings. Readers receive only the local value and revision for the
       authorized owner. Client-supplied authority, local paths and arbitrary
