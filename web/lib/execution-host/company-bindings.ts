@@ -25,6 +25,7 @@ import {
   readCompanyFacadeProbeResponse,
   readCompanyRunnerCheckResponse,
 } from "../../../runtime/execution-host-company-binding";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import {
@@ -39,9 +40,22 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { companyBindingDigest } from "./company-grants";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { databaseNow } from "./enrollment/invitations";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
+
+export function companyBindingDigest(args: Readonly<{
+  hostId: string;
+  companyId: string;
+  offerRevision: string | null;
+}>): string {
+  return workspaceEvidenceDigest({
+    kind: "company_binding.v1",
+    hostId: args.hostId,
+    companyId: args.companyId,
+    offerRevision: args.offerRevision,
+  });
+}
 
 const log = pino({
   name: "company.bindings",
@@ -148,7 +162,6 @@ export async function companyBindingControl(
 }
 
 async function lockScheduler(tx: Db): Promise<void> {
-  const { takeSchedulerLock } = await import("@/lib/scheduler");
   await takeSchedulerLock(tx);
 }
 

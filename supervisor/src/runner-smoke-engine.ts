@@ -50,6 +50,7 @@ export type RunnerCheckController = {
     request: CompanyRunnerCheckRequest,
     epochHeader: string | string[] | undefined,
     log: FastifyInstance["log"],
+    signal?: AbortSignal,
   ) => Promise<
     | { status: 200; body: CompanyRunnerCheckResponse }
     | { status: 400 | 409; body: { reason: string } }
@@ -248,7 +249,7 @@ export function registerProjectRunnerCheck(
       epoch = randomUUID();
       return true;
     },
-    async runCompanyRunnerCheck(request, epochHeader, log) {
+    async runCompanyRunnerCheck(request, epochHeader, log, signal) {
       const binding = host.getActiveCompanyBinding(request.companyId);
       if (!binding || binding.revision !== request.grantRevision) {
         return { status: 409, body: { reason: "company_binding_required" } };
@@ -277,10 +278,13 @@ export function registerProjectRunnerCheck(
           return { status: 400, body: { reason: "invalid_runner_check_profile" } };
         }
         active++;
+        const effectiveSignal = signal
+          ? AbortSignal.any([shutdown.signal, signal])
+          : shutdown.signal;
         const check = runNamedRunnerSmoke(
           runner.data,
           adapterSmokeCachePath(runtimeRoot),
-          shutdown.signal,
+          effectiveSignal,
         );
         inflight.add(check);
         const status = await check

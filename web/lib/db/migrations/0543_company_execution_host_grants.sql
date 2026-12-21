@@ -1,3 +1,4 @@
+SET CONSTRAINTS ALL IMMEDIATE;--> statement-breakpoint
 CREATE TABLE "execution_host_company_grants" (
 	"host_id" text NOT NULL,
 	"company_id" text NOT NULL,

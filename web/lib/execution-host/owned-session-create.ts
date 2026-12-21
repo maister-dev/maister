@@ -43,6 +43,10 @@ import {
   requeueDelivering,
   type CommandTransportState,
 } from "./commands";
+import {
+  holdOutboundCommandForReceipt,
+  wasProvenUnsent,
+} from "./outbound-command-continuity";
 import { ensureSessionOutputIntents } from "./session-output-intents";
 import { isReadoptableWorkspaceError } from "./adoption";
 import {
@@ -713,11 +717,35 @@ async function createOwnedSessionFromIntent(
       }
     }
     if (current.state === "delivering") {
-      await db.transaction(async (tx) => {
+      if (client.host.kind === "outbound" && !wasProvenUnsent(current)) {
+        const startedAt = current.deliveringSince ?? current.updatedAt;
+
+        if (
+          Date.now() - startedAt.getTime() <
+          COMMAND_POLICY["session.create"].timeoutMs
+        )
+          throw new SessionCreatePending(current.id);
+        await holdOutboundCommandForReceipt(db, current, new Date());
+        throw new SessionCreatePending(current.id);
+      }
+      const requeued = await db.transaction(async (tx) => {
         await lockConsensusDraftCommandAdmission(tx, current.runId);
         await assertOwner(tx);
-        await requeueDelivering(tx, current.id, { logger });
+
+        return requeueDelivering(tx, current.id, {
+          logger,
+          where: eq(executionCommands.attempts, current.attempts),
+        });
       });
+
+      if (!requeued.changed) throw new SessionCreatePending(current.id);
+    } else if (
+      current.attempts > 0 &&
+      client.host.kind === "outbound" &&
+      !wasProvenUnsent(current)
+    ) {
+      await holdOutboundCommandForReceipt(db, current, new Date());
+      throw new SessionCreatePending(current.id);
     }
     try {
       await assertAddressedWorkspaceSessionAuthority(db, authority.runId);

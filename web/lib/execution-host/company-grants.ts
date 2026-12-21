@@ -6,7 +6,6 @@ import type { SqlTransaction } from "@/lib/db/sql-types";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
-import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { authorizeCompanyAdministrator } from "@/lib/company/grants";
 import {
@@ -19,7 +18,11 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
+import { companyBindingDigest } from "./company-bindings";
 import { databaseNow } from "./enrollment/invitations";
+
+export { companyBindingDigest } from "./company-bindings";
 
 const log = pino({
   name: "company.host-grants",
@@ -44,19 +47,6 @@ export type CompanyHostGrantDto = Readonly<{
   appliedAt: string | null;
   revokedAt: string | null;
 }>;
-
-export function companyBindingDigest(args: Readonly<{
-  hostId: string;
-  companyId: string;
-  offerRevision: string | null;
-}>): string {
-  return workspaceEvidenceDigest({
-    kind: "company_binding.v1",
-    hostId: args.hostId,
-    companyId: args.companyId,
-    offerRevision: args.offerRevision,
-  });
-}
 
 function grantRevisionConflict(currentRevision?: bigint): MaisterError {
   return new MaisterError(
@@ -99,7 +89,6 @@ export async function upsertCompanyHostGrant(
 ): Promise<CompanyHostGrantDto> {
   const { hostId, companyId, actorId, expectedRevision } = input;
   const result = await db.transaction(async (tx) => {
-    const { takeSchedulerLock } = await import("@/lib/scheduler");
     await takeSchedulerLock(tx);
     await assertDualCompanyHostAdminAuthority(
       tx as unknown as SqlTransaction,
@@ -286,7 +275,6 @@ export async function revokeCompanyHostGrant(
 ): Promise<CompanyHostGrantDto> {
   const { hostId, companyId, actorId, expectedRevision } = input;
   const result = await db.transaction(async (tx) => {
-    const { takeSchedulerLock } = await import("@/lib/scheduler");
     await takeSchedulerLock(tx);
     await assertDualCompanyHostAdminAuthority(
       tx as unknown as SqlTransaction,

@@ -220,47 +220,47 @@ async function assertUnrewrittenSourceAddress(
   repositoryPath: string,
   logger: Logger,
 ): Promise<void> {
-  const policy = repositoryGitPolicy(source);
+  const policy = repositoryGitPolicy();
   const cacheKey = workspaceEvidenceDigest(source);
+  // Check the saved repository-local cache binding and reject repo-local
+  // insteadOf/pushInsteadOf/pushurl/[include] tampering while allowing
+  // operator-configured host-account HOME/.gitconfig URL rewrites.
+  const localOnly = { ignoreGlobalConfig: true } as const;
 
   const [localOrigin, fetchUrls, pushUrls, lsRemoteUrl] = await Promise.all([
-    executeWorkspaceGit([
-      ...policy,
-      "-C",
-      repositoryPath,
-      "config",
-      "--local",
-      "--get-all",
-      "remote.origin.url",
-    ]),
-    executeWorkspaceGit([
-      ...policy,
-      "-C",
-      repositoryPath,
-      "remote",
-      "get-url",
-      "--all",
-      "origin",
-    ]),
-    executeWorkspaceGit([
-      ...policy,
-      "-C",
-      repositoryPath,
-      "remote",
-      "get-url",
-      "--push",
-      "--all",
-      "origin",
-    ]),
-    executeWorkspaceGit([
-      ...policy,
-      "-C",
-      repositoryPath,
-      "ls-remote",
-      "--get-url",
-      "--",
-      source,
-    ]),
+    executeWorkspaceGit(
+      [
+        ...policy,
+        "-C",
+        repositoryPath,
+        "config",
+        "--local",
+        "--get-all",
+        "remote.origin.url",
+      ],
+      localOnly,
+    ),
+    executeWorkspaceGit(
+      [...policy, "-C", repositoryPath, "remote", "get-url", "--all", "origin"],
+      localOnly,
+    ),
+    executeWorkspaceGit(
+      [
+        ...policy,
+        "-C",
+        repositoryPath,
+        "remote",
+        "get-url",
+        "--push",
+        "--all",
+        "origin",
+      ],
+      localOnly,
+    ),
+    executeWorkspaceGit(
+      [...policy, "-C", repositoryPath, "ls-remote", "--get-url", "--", source],
+      localOnly,
+    ),
   ]);
 
   if (
@@ -297,7 +297,7 @@ async function ensureRepositoryCacheLocked(
   logger: Logger = defaultFenceLogger,
 ): Promise<string> {
   assertOwner?.();
-  const policy = repositoryGitPolicy(source);
+  const policy = repositoryGitPolicy();
   let createdCache = false;
   try {
     if (!(await realDirectory(repositoryPath))) {
@@ -347,7 +347,7 @@ async function fetchWorkspaceCommit(
   source: string,
   commit: string,
 ): Promise<void> {
-  const policy = repositoryGitPolicy(source);
+  const policy = repositoryGitPolicy();
   try {
     await executeWorkspaceGit([
       ...policy,
@@ -384,7 +384,7 @@ export async function verifyWorkspaceSourcePin(
     await realpath(runtimeRoot),
     "managed-workspaces",
   );
-  const policy = repositoryGitPolicy(source);
+  const policy = repositoryGitPolicy();
 
   return withRepositoryCache(source, managedRoot, async (repositoryPath) => {
     await fetchWorkspaceCommit(repositoryPath, source, commit);
@@ -431,7 +431,7 @@ async function rollbackCreatedWorktree(args: {
 }): Promise<void> {
   const { repositoryPath, source, workspacePath, branchRef, branchSha, logger } =
     args;
-  const policy = repositoryGitPolicy(source);
+  const policy = repositoryGitPolicy();
   logger.warn(
     {
       hasBranch: Boolean(branchRef),
@@ -488,7 +488,7 @@ async function prepareGitWorktreeLocked(args: {
   const { source, repositoryPath, workspacePath, commit, branchName, assertOwner } =
     args;
   const logger = args.logger ?? defaultFenceLogger;
-  const policy = repositoryGitPolicy(source);
+  const policy = repositoryGitPolicy();
 
   await ensureRepositoryCacheLocked(source, repositoryPath, assertOwner, logger);
   assertOwner();

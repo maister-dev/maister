@@ -14,6 +14,13 @@ import addFormats from "ajv-formats";
 
 import { validateOperationManifest } from "../mcp/src/operation-manifest.ts";
 import { canonicalCommandJson } from "../runtime/command-json.ts";
+import { workspaceIntegrityLimitSchema } from "../runtime/operational-integrity-types.ts";
+import {
+  OperationalWorkspaceCapabilitySchema,
+  computeIntegrityReceiptDigest,
+  parseWorkspaceIntegrityRequest,
+  parseWorkspaceIntegrityResult,
+} from "../runtime/operational-workspace.ts";
 import { normalizeOpenApiBounds } from "./openapi-schema.mjs";
 
 const OPENAPI_FILES = [
@@ -1258,6 +1265,151 @@ export function validateHostBrowserAuthContract(machine, web, events, taxonomy) 
   }
 }
 
+function validateRemoteOperationalContracts() {
+  const file = "docs/api/remote-operational-execution.schema.yaml";
+  const spec = readYaml(file);
+  const webDoc = readYaml("docs/api/web.openapi.yaml");
+  const supervisorDoc = readYaml("docs/api/supervisor.openapi.yaml");
+  const ajv = new Ajv({ strict: false });
+  addFormats(ajv);
+  ajv.addSchema(spec);
+
+  const examples = spec["x-examples"] ?? {};
+  for (const [name, value] of Object.entries(examples)) {
+    const ok = ajv.validate(`${spec.$id}#/definitions/${name}`, value);
+    if (!ok) {
+      throw new Error(`${file}: x-examples.${name} failed schema validation: ${ajv.errorsText()}`);
+    }
+  }
+
+  // Runtime Zod parity for wire envelopes, integrity limits, & receipts (prevents schema/code drift)
+  parseWorkspaceIntegrityRequest(examples.IntegrityCaptureRequest);
+  parseWorkspaceIntegrityRequest(examples.IntegrityAdvanceRequest);
+  parseWorkspaceIntegrityRequest(examples.IntegrityVerifyRequest);
+  parseWorkspaceIntegrityRequest(examples.IntegrityVerifyCleanupRequest);
+  parseWorkspaceIntegrityResult(examples.IntegrityReceipt);
+  workspaceIntegrityLimitSchema.parse(examples.WorkspaceIntegrityLimit);
+  const receiptWithLimitBase = {
+    ...examples.IntegrityReceipt,
+    verdict: "indeterminate",
+    reasonCodes: ["operational_integrity_limit"],
+    changedPaths: ["src/foo..bar.ts"],
+    integrityLimit: examples.WorkspaceIntegrityLimit,
+  };
+  delete receiptWithLimitBase.receiptDigest;
+  const receiptWithLimit = {
+    ...receiptWithLimitBase,
+    receiptDigest: computeIntegrityReceiptDigest(receiptWithLimitBase),
+  };
+  if (!ajv.validate(`${spec.$id}#/definitions/IntegrityReceipt`, receiptWithLimit)) {
+    throw new Error(`${file}: indeterminate IntegrityReceipt with WorkspaceIntegrityLimit failed schema: ${ajv.errorsText()}`);
+  }
+  parseWorkspaceIntegrityResult(receiptWithLimit);
+  if (
+    !ajv.validate(`${spec.$id}#/definitions/SafeRelPath`, "src/foo..bar.ts") ||
+    ajv.validate(`${spec.$id}#/definitions/SafeRelPath`, "../secret") ||
+    ajv.validate(`${spec.$id}#/definitions/SafeRelPath`, "a\\b")
+  ) {
+    throw new Error(`${file}: SafeRelPath pattern must accept '..' inside filenames while rejecting traversal and backslashes`);
+  }
+  OperationalWorkspaceCapabilitySchema.parse(
+    examples.OperationalCapabilitiesOptIn.operationalWorkspace,
+  );
+
+  // OperationalOutcome & agent launch schema parity across web + external OpenAPI surfaces
+  const externalDoc = readYaml("docs/api/external/operations.openapi.yaml");
+  if (
+    !isDeepStrictEqual(
+      webDoc.components?.schemas?.OperationalOutcome,
+      externalDoc.components?.schemas?.OperationalOutcome,
+    )
+  ) {
+    throw new Error("OperationalOutcome: web/external OpenAPI schema parity failed");
+  }
+  const openApiAjv = new Ajv({ strict: false, allErrors: true, validateFormats: false });
+  openApiAjv.addSchema(
+    JSON.parse(JSON.stringify(webDoc, (_key, value) => normalizeOpenApiBounds(value))),
+    "web",
+  );
+  openApiAjv.addSchema(
+    JSON.parse(JSON.stringify(externalDoc, (_key, value) => normalizeOpenApiBounds(value))),
+    "external",
+  );
+  const sampleOutcome = {
+    version: 1,
+    state: "terminal",
+    workspaceProfile: "repo_read",
+    preparationStage: "ready",
+    selectedHost: { id: "host_01", displayName: "Remote Host B", kind: "outbound" },
+    quarantined: false,
+    reportedOutcome: null,
+    effectiveOutcome: "failed",
+    successful: false,
+    validation: "unchecked",
+    integrity: "indeterminate",
+    integrityLimit: examples.WorkspaceIntegrityLimit,
+    resultRevision: null,
+    reportedResult: null,
+    referenceLinks: [],
+    reasonCodes: ["operational_integrity_limit"],
+    cleanup: null,
+  };
+  for (const surface of ["web", "external"]) {
+    const checkOutcome = openApiAjv.getSchema(`${surface}#/components/schemas/OperationalOutcome`);
+    if (!checkOutcome?.(sampleOutcome)) {
+      throw new Error(
+        `${surface}.openapi.yaml: OperationalOutcome rejected live payload: ${openApiAjv.errorsText(checkOutcome?.errors)}`,
+      );
+    }
+  }
+  const checkLaunchBody = openApiAjv.getSchema(
+    "web#/paths/~1api~1projects~1{slug}~1agents~1{agentId}~1launch/post/requestBody/content/application~1json/schema",
+  );
+  const directLaunchSample = {
+    taskId: "11111111-2222-4333-8444-555555555501",
+    runnerId: "runner_claude_01",
+    expectedTaskRevision: 3,
+    expectedSettingsToken: "tok_abc",
+    workspace: "repo_read",
+    placement: { kind: "pinned", executionHostId: "host_01" },
+  };
+  const manualAssignmentSample = {
+    schemaVersion: 1,
+    idempotencyKey: "req-op-launch-01",
+    assignment: {
+      objective: "Investigate incident",
+      expectedOutcome: "Structured diagnosis",
+      input: "",
+      targetIds: [],
+      inputRefs: [],
+      constraints: [],
+      verification: [],
+    },
+  };
+  if (
+    !checkLaunchBody?.(directLaunchSample) ||
+    !checkLaunchBody?.(manualAssignmentSample) ||
+    checkLaunchBody?.({ placement: { kind: "inherit" } })
+  ) {
+    throw new Error(
+      `web.openapi.yaml: POST /api/projects/{slug}/agents/{agentId}/launch requestBody oneOf parity failed: ${openApiAjv.errorsText(checkLaunchBody?.errors)}`,
+    );
+  }
+
+  // Every declared operation must exist in the corresponding OpenAPI paths table
+  const ops = spec["x-operations"] ?? {};
+  for (const [opName, op] of Object.entries(ops)) {
+    const doc = op.scope === "web" ? webDoc : supervisorDoc;
+    const methodKey = String(op.method).toLowerCase();
+    if (!doc.paths?.[op.path]?.[methodKey]) {
+      throw new Error(
+        `${file}: ${op.scope}.openapi.yaml missing ${op.method} ${op.path} (${opName})`,
+      );
+    }
+  }
+  return Object.keys(ops).length;
+}
+
 export async function validateContracts({ log = true } = {}) {
   for (const file of OPENAPI_FILES) await validateOpenApi(file, { log });
   for (const file of ASYNCAPI_FILES) await validateAsyncApi(file, { log });
@@ -1273,6 +1425,8 @@ export async function validateContracts({ log = true } = {}) {
   if (log) console.log(`validate-contracts: ${workspaceCount} Knowledge workspace examples ok`);
   const stageCCount = validateStageCWorkspaceExamples();
   if (log) console.log(`validate-contracts: ${stageCCount} Stage C designed operations and examples ok`);
+  const remoteOpCount = validateRemoteOperationalContracts();
+  if (log) console.log(`validate-contracts: ${remoteOpCount} Remote operational operations, OpenAPI paths, and Zod parity ok`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

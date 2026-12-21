@@ -31,6 +31,19 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "remote-operational-agents": {
+    label: "Remote operational agents",
+    planPath: ".ai-factory/plans/codex-remote-operational-agents-rpe.md",
+    documents: [
+      "remote-operational-integrity.md",
+      "remote-operational-execution.md",
+      "remote-operational-company.md",
+    ],
+    prefixes: ["ROI", "ROE", "ROC"],
+    matrixPath: "docs/system-analytics/remote-operational-agents-traceability.md",
+    implementationPhases: /^T(?:0[5-9]|[1-3]\d|4[0-5])$/,
+    testRoots: ["runtime", "web", "supervisor", "mcp", "scripts", "stand-connector/test"],
+  },
   "remote-project-execution": {
     label: "Remote project execution",
     planPath: ".ai-factory/plans/feature-remote-project-execution.md",
@@ -455,6 +468,36 @@ export function evaluateCoverage({
 }
 
 // The generic forward/backward check cannot see an ID removed from both sources.
+export function evaluateRemoteOperationalCoverage(ids, rows) {
+  const expectedCounts = [
+    ["ROI", 12, 8],
+    ["ROE", 12, 8],
+    ["ROC", 10, 6],
+  ];
+  const expected = new Set();
+  const failures = [];
+  for (const [prefix, reqCount, edgeCount] of expectedCounts) {
+    for (const [kind, count] of [["", reqCount], ["EDGE-", edgeCount]]) {
+      for (let n = 1; n <= count; n++) {
+        const id = kind + prefix + "-" + String(n).padStart(2, "0");
+        expected.add(id);
+        if (!ids.includes(id)) failures.push(id + ": missing declaration");
+      }
+    }
+  }
+  for (const id of ids) {
+    if (!expected.has(id)) failures.push(id + ": unexpected declaration");
+    const row = rows.get(id);
+    if (!row) continue;
+    for (const title of row.primaryTest.split(/[,\s]+/).filter(Boolean)) {
+      if (!new RegExp("^(UT|IT|CT|E2E|QL)-" + id + "$").test(title)) {
+        failures.push(id + ": wrong primary test " + title);
+      }
+    }
+  }
+  return failures;
+}
+
 export function evaluateRemoteProjectCoverage(ids, rows) {
   const expected = new Set();
   const failures = [];
@@ -647,6 +690,9 @@ export function checkGroupCoverage(group) {
   const suiteIds = suiteTestIds(group.testRoots, group.prefixes);
   if (group === COVERAGE_GROUPS["remote-project-execution"]) {
     failures.push(...evaluateRemoteProjectCoverage(ids, rows));
+  }
+  if (group === COVERAGE_GROUPS["remote-operational-agents"]) {
+    failures.push(...evaluateRemoteOperationalCoverage(ids, rows));
   }
 
   failures.push(

@@ -26,6 +26,7 @@ const { values } = parseArgs({
     "narrow-release-dir": { type: "string" }, "incompatible-release-dir": { type: "string" },
     "candidate-sha": { type: "string" }, attempt: { type: "string" },
     "remote-project-probe": { type: "boolean" },
+    "remote-operational": { type: "boolean" },
   },
 });
 const releaseInput = values["release-dir"] ?? process.env.MAISTER_STAGE_D_CURRENT_RELEASE;
@@ -82,7 +83,14 @@ assert.equal(builds.size, 4, "Qualification requires four distinguishable signed
 const transcripts: { name: string; sha256: string }[] = [];
 const scenarios: { id: string; mode: string; sha256: string }[] = [];
 
-async function run(name: string, args: readonly string[], cases: readonly string[] = []): Promise<void> {
+async function run(
+  name: string,
+  args: readonly string[],
+  cases: readonly string[] = [],
+  evidenceKind:
+    | "stage-d-production-web-two-replicas"
+    | "installed-remote-operational" = "stage-d-production-web-two-replicas",
+): Promise<void> {
   const transcript = `${name}.log`;
   const path = join(evidenceDir, transcript);
   const log = await open(path, "wx", 0o600);
@@ -102,9 +110,10 @@ async function run(name: string, args: readonly string[], cases: readonly string
     await log.close();
   }
   const bytes = await readFile(path);
+  const prefix = `{"evidence":"${evidenceKind}"`;
   const receipts = bytes.toString("utf8").split("\n").filter((line) =>
-    line.startsWith('{"evidence":"stage-d-production-web-two-replicas"'));
-  assert.equal(receipts.length, 1, `${name} needs one completed fixture`);
+    line.startsWith(prefix));
+  assert.equal(receipts.length, 1, `${name} needs one completed fixture (${evidenceKind})`);
   const report: Transcript = JSON.parse(receipts[0]);
   assert.equal(report.artifactBuild, candidate.buildId);
   assert.equal(report.webBuildId, webBuildId);
@@ -174,6 +183,21 @@ await run("https-controls", ["--control-samples", "50", "--control-mode", "https
 await verifyBrowserAuthorization();
 if (values["remote-project-probe"])
   await run("remote-project-probe", ["--rpe-registration", "--rpe-rewind", "--lose-https-acceptance"]);
+if (values["remote-operational"]) {
+  const remoteOpPredecessor =
+    process.env.MAISTER_REMOTE_OPERATIONAL_PREVIOUS_RELEASE ??
+    process.env.MAISTER_BROWSER_AUTH_PREVIOUS_RELEASE;
+  assert(
+    remoteOpPredecessor,
+    "Remote operational qualification requires MAISTER_REMOTE_OPERATIONAL_PREVIOUS_RELEASE (or MAISTER_BROWSER_AUTH_PREVIOUS_RELEASE) pointing to a pre-integrity predecessor build",
+  );
+  await run(
+    "remote-operational",
+    ["--remote-operational", "--previous-release-dir", resolve(remoteOpPredecessor)],
+    [],
+    "installed-remote-operational",
+  );
+}
 
 const source = process.env.GITHUB_ACTIONS === "true" ? { kind: "hosted", repository, runId } : { kind: "local" };
 const archives = [...builds.values()].map(({ name, sha256, buildId }) => ({ name, sha256, buildId }));
@@ -185,6 +209,7 @@ const evidencePath = join(evidenceDir, "evidence.json");
 await writeFile(evidencePath, JSON.stringify(evidence, null, 2) + "\n", { flag: "wx", mode: 0o600 });
 const summary = await validateStageDQualification(evidencePath, revision, attempt, {
   topology: "productionProxy", verificationKey, requireRemoteProjectProbe: values["remote-project-probe"],
+  requireRemoteOperational: values["remote-operational"],
   ...(source.kind === "hosted" ? { repository, runId } : {}),
 });
 await writeFile(join(evidenceDir, "production-proxy-summary.json"), JSON.stringify(summary, null, 2) + "\n", { flag: "wx", mode: 0o600 });

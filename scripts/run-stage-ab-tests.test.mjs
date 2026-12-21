@@ -14,7 +14,7 @@ test("project registration, Scratch and review keep their integration and authen
   assert.deepEqual(job.strategy.matrix.suite, ["ProjectUI", "ReviewUI"]);
   for (const [suite, expected] of Object.entries({
     ProjectUI: ["project-registration","project-onboarding","product-workspace","admin-execution-host","task-launch-gating","project-automations","package-management","mcps","scratch-launch","scratch-detail"],
-    ReviewUI: ["execution-host-contract","gate-chat","review-diff-scopes","m11b-takeover","flow-waits","workbench-git","consensus-resolution","platform-agents-launch"]
+    ReviewUI: ["execution-host-contract","gate-chat","review-diff-scopes","m11b-takeover","flow-waits","workbench-git","consensus-resolution","platform-agents-launch","platform-agents-remote-operational"]
   })) {
     const steps = job.steps.filter(step => step.if === `matrix.suite == '${suite}'`);
     assert.equal(steps.length, 1);
@@ -154,10 +154,26 @@ test("every lane still declares its owning suites and package", () => {
     "lib/scratch-runs/__tests__/permission-terminal.integration.test.ts",
     "lib/scheduler/__tests__/system-sweep-admission.integration.test.ts",
   ]) assert.ok(laneSuites.web.includes(file), `R9 owning suite is mandatory: ${file}`);
-  for (const name of ["wss-workload-control", "workspace-preparation"])
+  for (const name of ["wss-workload-control", "workspace-preparation", "operational-integrity", "operational-integrity-upgrade"])
     assert.ok(laneSuites.supervisor.includes(`src/__tests__/${name}.integration.test.ts`), name);
   for (const name of ["workspace-policy", "retry-policy", "gates-exec"])
     assert.ok(laneSuites.web.includes(`lib/flows/graph/__tests__/${name}.integration.test.ts`), name);
+  for (const file of [
+    "lib/agents/__tests__/remote-operational.integration.test.ts",
+    "lib/agents/__tests__/remote-triager.integration.test.ts",
+    "lib/agents/__tests__/remote-intake.integration.test.ts",
+    "lib/specialist-assignments/__tests__/remote-company.integration.test.ts",
+    "lib/execution-host/__tests__/operational-profiles.integration.test.ts",
+    "lib/db/__tests__/remote-operational-upgrade.integration.test.ts",
+  ]) {
+    assert.ok(laneSuites.web.includes(file), `ADR-251 remote operational suite is mandatory: ${file}`);
+  }
+  assert.equal(laneSuites.web.length, 84);
+  assert.equal(laneSuites.supervisor.length, 21);
+  assert.deepEqual(
+    [1, 2, 3].map((i) => webShardFiles(laneSuites.web, i, 3).length),
+    [28, 28, 28],
+  );
   const restartControl = "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts";
   assert.ok(laneSuites.isolation.includes(restartControl));
   assert.ok(!laneSuites.web.includes(restartControl), "production restarts own the serial host");

@@ -16,10 +16,8 @@ import {
 import { gitPolicy } from "./managed-remote";
 import { SupervisorError } from "./types";
 
-export function repositoryGitPolicy(source: string): readonly string[] {
-  return isAbsolute(source)
-    ? [...gitPolicy, "-c", "protocol.file.allow=always"]
-    : gitPolicy;
+export function repositoryGitPolicy(): readonly string[] {
+  return [...gitPolicy, "-c", "protocol.file.allow=always"];
 }
 
 const exec = promisify(execFile);
@@ -73,9 +71,19 @@ export function nativeGitPath(path: string): string {
 
 export async function executeWorkspaceGit(
   args: readonly string[],
-  timeout = WORKSPACE_GIT_TIMEOUT_MS,
+  timeoutOrOptions:
+    | number
+    | Readonly<{
+        timeout?: number;
+        ignoreGlobalConfig?: boolean;
+      }> = WORKSPACE_GIT_TIMEOUT_MS,
 ): Promise<string> {
-  return (await executeWorkspaceGitBytes(args, { timeout }))
+  const options =
+    typeof timeoutOrOptions === "number"
+      ? { timeout: timeoutOrOptions }
+      : timeoutOrOptions;
+
+  return (await executeWorkspaceGitBytes(args, options))
     .toString("utf8")
     .trim();
 }
@@ -85,6 +93,7 @@ function buildWorkspaceGitEnv(
     indexFile?: string;
     commitDate?: string;
     previewObjects?: GitPreviewObjectEnvironment;
+    ignoreGlobalConfig?: boolean;
   }> = {},
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
@@ -101,6 +110,10 @@ function buildWorkspaceGitEnv(
     const value = process.env[name];
 
     if (value !== undefined) env[name] = value;
+  }
+  if (options.ignoreGlobalConfig) {
+    env.GIT_CONFIG_GLOBAL = "";
+    env.GIT_CONFIG_NOSYSTEM = "1";
   }
 
   return env;
@@ -130,6 +143,7 @@ export async function executeWorkspaceGitBytes(
     commitDate?: string;
     maxBuffer?: number;
     previewObjects?: GitPreviewObjectEnvironment;
+    ignoreGlobalConfig?: boolean;
   }> = {},
 ): Promise<Buffer> {
   const result = await exec("git", buildWorkspaceGitArgs(args), {

@@ -346,3 +346,124 @@ it.each([
     }
   },
 );
+
+it.each([
+  {
+    locale: "en" as const,
+    messages: en,
+    hostLabel: "Execution host",
+    profileLabel: "Repository-free directory",
+    stageLabel: "Capturing initial integrity baseline",
+    indeterminateNote: "Agent was not quarantined",
+    quarantinedNote: "Agent quarantined after unexpected workspace changes",
+    reasonCopy: "supervisor does not support operational integrity",
+  },
+  {
+    locale: "ru" as const,
+    messages: ru,
+    hostLabel: "Хост выполнения",
+    profileLabel: "Директория без репозитория",
+    stageLabel: "Снятие исходного снимка целостности",
+    indeterminateNote: "Агент не помещён в карантин",
+    quarantinedNote: "Агент помещён в карантин из-за неожиданных изменений",
+    reasonCopy: "не поддерживает проверку операционной целостности",
+  },
+])(
+  "renders remote operational profile, host, prep stage, quarantine vs indeterminate, localized safe reasons, and gates diagnostic evidence by permission in $locale",
+  ({
+    locale,
+    messages,
+    hostLabel,
+    profileLabel,
+    stageLabel,
+    indeterminateNote,
+    quarantinedNote,
+    reasonCopy,
+  }) => {
+    const renderHtml = (
+      outcome: OperationalOutcome,
+      opts: { canAct?: boolean; canReadEvidence?: boolean } = {},
+    ): string =>
+      renderToStaticMarkup(
+        createElement(NextIntlClientProvider, {
+          locale,
+          messages,
+          timeZone: "UTC",
+          // eslint-disable-next-line react-jsx/no-children-prop -- Non-JSX render.
+          children: createElement(OperationalRunResult, {
+            runId: "remote-op-run",
+            canAct: opts.canAct ?? true,
+            canReadEvidence: opts.canReadEvidence,
+            outcome,
+          }),
+        }),
+      );
+
+    // 1. Pending remote operational run: selected host, profile, and preparation stage
+    const pendingHtml = renderHtml({
+      ...invalid,
+      state: "pending",
+      effectiveOutcome: null,
+      validation: "pending",
+      integrity: "pending",
+      resultRevision: null,
+      reasonCodes: [],
+      workspaceProfile: "none",
+      preparationStage: "capture",
+      selectedHost: {
+        id: "host-b",
+        displayName: "Remote Host B",
+        kind: "outbound",
+      },
+    });
+    expect(pendingHtml).toContain(hostLabel);
+    expect(pendingHtml).toContain("Remote Host B");
+    expect(pendingHtml).toContain(profileLabel);
+    expect(pendingHtml).toContain(stageLabel);
+
+    // 2. Indeterminate vs Changed+Quarantined & localized safe reasons
+    const indeterminateHtml = renderHtml({
+      ...invalid,
+      integrity: "indeterminate",
+      quarantined: false,
+      reasonCodes: ["operational_integrity_unsupported"],
+    });
+    expect(indeterminateHtml).toContain(indeterminateNote);
+    expect(indeterminateHtml).not.toContain(quarantinedNote);
+    expect(indeterminateHtml.toLowerCase()).toContain(reasonCopy.toLowerCase());
+
+    const changedHtml = renderHtml({
+      ...invalid,
+      integrity: "changed",
+      quarantined: true,
+      reasonCodes: ["operational_source_changed"],
+    });
+    expect(changedHtml).toContain(quarantinedNote);
+    expect(changedHtml).not.toContain(indeterminateNote);
+
+    // 3. Diagnostic evidence links gated strictly by canReadEvidence
+    const evidenceId = "11111111-2222-4333-8444-555555555555";
+    const withEvidence: OperationalOutcome = {
+      ...invalid,
+      cleanup: {
+        state: "exhausted",
+        revision: 2,
+        attempts: 5,
+        dueAt: null,
+        errorCode: "operational_evidence_race",
+        evidenceIds: [evidenceId],
+      },
+    };
+    const authorizedHtml = renderHtml(withEvidence, {
+      canAct: true,
+      canReadEvidence: true,
+    });
+    const unauthorizedHtml = renderHtml(withEvidence, {
+      canAct: false,
+      canReadEvidence: false,
+    });
+    expect(authorizedHtml).toContain(evidenceId);
+    expect(unauthorizedHtml).not.toContain(evidenceId);
+    expect(unauthorizedHtml).not.toContain("/runtime-objects/");
+  },
+);

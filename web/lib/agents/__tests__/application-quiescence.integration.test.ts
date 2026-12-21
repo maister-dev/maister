@@ -23,6 +23,7 @@ import {
 } from "vitest";
 
 import { POST as stopRunRoute } from "@/app/api/runs/[runId]/stop/route";
+import { readLocalOperationalBaselineCwd } from "@/lib/agents/operational-baseline";
 import { POST as abandonRunRoute } from "@/app/api/runs/[runId]/abandon/route";
 import { POST as recheckContinuationRoute } from "@/app/api/runs/[runId]/operational/continuation/retry/route";
 import { loadOperationalOutcome } from "@/lib/run-results/operational-projection";
@@ -780,11 +781,13 @@ describe("agent application quiescence", () => {
     const { runId, resumed } =
       await seedUndispatchedOperationalResume("repo_read");
     const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-    const owner = run.operationalIntegrityBaseline?.owner;
+    const ownerCwd = readLocalOperationalBaselineCwd(
+      run.operationalIntegrityBaseline,
+    );
     expect(run.operationalIntegrityBaseline?.version).toBe(2);
-    if (!owner) throw new Error("expected frozen checkout owner");
+    if (!ownerCwd) throw new Error("expected frozen checkout owner");
     await writeFile(
-      join(owner.cwd, "new-source.ts"),
+      join(ownerCwd, "new-source.ts"),
       "A foreign source mutation",
     );
     await startAgentSession(runId, { db, executionHosts: hosts });
@@ -801,9 +804,8 @@ describe("agent application quiescence", () => {
       state: "settlement",
       failure: { reason: "operational_integrity_refused" },
     });
-    if ("kind" in owner) throw new Error("expected project checkout owner");
     await expect(
-      withRepositoryMutationFence(owner.repoPath, async () => "released"),
+      withRepositoryMutationFence(ownerCwd, async () => "released"),
     ).resolves.toBe("released");
 
     await startAgentSession(runId, { db, executionHosts: hosts });
@@ -1053,7 +1055,9 @@ describe("agent application quiescence", () => {
       const { runId, command, resumed } =
         await seedUndispatchedOperationalResume("repo_read");
       const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-      const checkout = run.operationalIntegrityBaseline?.owner?.cwd;
+      const checkout = readLocalOperationalBaselineCwd(
+      run.operationalIntegrityBaseline,
+    );
       if (!checkout) throw new Error("expected frozen checkout");
       await writeFile(join(checkout, "foreign"), "Changed retained source");
       const occupied = await countLiveRuns(db as never, "agent");
@@ -1138,7 +1142,9 @@ describe("agent application quiescence", () => {
     const { runId, resumed } =
       await seedUndispatchedOperationalResume("repo_read");
     const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-    const checkout = run.operationalIntegrityBaseline?.owner?.cwd;
+    const checkout = readLocalOperationalBaselineCwd(
+      run.operationalIntegrityBaseline,
+    );
     if (!checkout) throw new Error("expected frozen checkout");
     await writeFile(join(checkout, "foreign"), "Changed source before resume");
     await startAgentSession(runId, { db, executionHosts: hosts });
@@ -1210,7 +1216,9 @@ describe("agent application quiescence", () => {
 
     const due = await seedUndispatchedOperationalResume("repo_read");
     const [run] = await db.select().from(runs).where(eq(runs.id, due.runId));
-    const checkout = run.operationalIntegrityBaseline?.owner?.cwd;
+    const checkout = readLocalOperationalBaselineCwd(
+      run.operationalIntegrityBaseline,
+    );
     if (!checkout) throw new Error("expected frozen checkout");
     await writeFile(join(checkout, "foreign"), "Changed due source");
 
@@ -1255,7 +1263,9 @@ describe("agent application quiescence", () => {
       true,
     );
     const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-    const checkout = run.operationalIntegrityBaseline?.owner?.cwd;
+    const checkout = readLocalOperationalBaselineCwd(
+      run.operationalIntegrityBaseline,
+    );
     if (!checkout) throw new Error("expected frozen checkout");
     await writeFile(join(checkout, "foreign"), "Changed retained source");
     await startAgentSession(runId, { db, executionHosts: hosts });
@@ -1523,7 +1533,9 @@ it("settles source refusal after create without admitting a prompt or preparing 
   const { runId, resumed } =
     await seedUndispatchedOperationalResume("repo_read");
   const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-  const cwd = run.operationalIntegrityBaseline?.owner?.cwd;
+  const cwd = readLocalOperationalBaselineCwd(
+    run.operationalIntegrityBaseline,
+  );
   if (!cwd) throw new Error("no checkout");
   const remove = fake.onCall("createSession", () =>
     writeFile(join(cwd, "late-change"), "changed"),
@@ -1670,7 +1682,9 @@ it("a stale settlement cannot issue teardown to a successor assignment", async (
   const { runId, resumed, command } =
     await seedUndispatchedOperationalResume("repo_read");
   const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-  const cwd = run.operationalIntegrityBaseline?.owner?.cwd;
+  const cwd = readLocalOperationalBaselineCwd(
+    run.operationalIntegrityBaseline,
+  );
   if (!cwd) throw new Error("no checkout");
   await writeFile(join(cwd, "changed"), "changed");
   await startAgentSession(runId, { db, executionHosts: hosts });
@@ -1742,7 +1756,9 @@ it("an authorized recheck retries only settlement after host inventory recovers"
   const { runId, resumed } =
     await seedUndispatchedOperationalResume("repo_read");
   const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-  const cwd = run.operationalIntegrityBaseline?.owner?.cwd;
+  const cwd = readLocalOperationalBaselineCwd(
+    run.operationalIntegrityBaseline,
+  );
   if (!cwd) throw new Error("expected checkout");
   const source = join(cwd, "large-source");
 

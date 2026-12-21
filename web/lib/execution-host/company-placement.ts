@@ -29,7 +29,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { companyBindingDigest } from "./company-grants";
+import { companyBindingDigest } from "./company-bindings";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { reservedHostOccupancy } from "./host-capacity-evidence";
 import { HOST_PRESSURED_REASON } from "./host-pressure";

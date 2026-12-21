@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import type { HostState } from "../../host-state";
 import { registerProjectRunnerCheck } from "../../runner-smoke-engine";
 import { registerWorkloadProjectBindings } from "../../workload-project-bindings";
+import { registerWorkloadCompanyBindings } from "../../workload-company-bindings";
 import type { CommandEnvelope, CommandKind } from "../../types";
 import type { RuntimeEventSubscribers } from "../../runtime-event-subscribers";
 import type { DispatchStandRestart } from "../../stand-operations/contracts";
@@ -136,6 +137,12 @@ export async function bootHost(
   // permission cap.
   bootedRegistries.add(registry);
   installPermissionCapTeardownOnce(logger, killGraceMs);
+  const runnerChecks = opts.enrolledWorkload
+    ? registerProjectRunnerCheck(app, hostState, runtimeRoot)
+    : undefined;
+  if (runnerChecks) {
+    registerWorkloadCompanyBindings(app, hostState, runnerChecks, logger);
+  }
   registerRoutes({
     app,
     registry,
@@ -146,14 +153,15 @@ export async function bootHost(
     producerPauseMaxMs: opts.producerPauseMaxMs,
     spawnOverrides,
     hostState,
-    workspaceSources: opts.enrolledWorkload
+    workspaceSources: runnerChecks
       ? registerWorkloadProjectBindings(
           app,
           hostState,
-          registerProjectRunnerCheck(app, hostState, runtimeRoot).approved,
+          runnerChecks.approved,
           runtimeRoot,
         )
       : undefined,
+    companyWorkspaceEnabled: Boolean(runnerChecks),
     workspaceRoots,
     runtimeEventSubscribers: opts.runtimeEventSubscribers,
     dispatchStandRestart: opts.dispatchStandRestart,

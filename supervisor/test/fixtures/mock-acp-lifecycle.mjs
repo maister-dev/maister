@@ -242,10 +242,10 @@ function never() {
 }
 
 async function fixtureOutputLine(params) {
-  const text = params.prompt.find((block) => block.type === "text")?.text;
-  const line = text
-    ?.split("\n")
-    .find((line) => line.startsWith("fixture-output:"));
+  const line = params.prompt
+    .filter((block) => block?.type === "text" && typeof block.text === "string")
+    .flatMap((block) => block.text.split("\n"))
+    .find((entry) => entry.startsWith("fixture-output:"));
 
   if (!sessionStateDir) return line;
   // A resumed ACP conversation retains its scenario even when the continuation
@@ -853,6 +853,14 @@ class LifecycleAgent {
       }
       if (spec.writeWorkspaceMarker === true)
         await writeFile("acp-marker", "written by addressed ACP\n", { flag: "wx" });
+      if (Array.isArray(spec.writeWorkspaceFiles)) {
+        for (const name of spec.writeWorkspaceFiles) {
+          if (typeof name !== "string" || !/^[a-zA-Z0-9._-]{1,64}$/u.test(name)) {
+            throw new Error("writeWorkspaceFiles requires safe single-segment filenames");
+          }
+          await writeFile(name, `written by addressed ACP: ${name}\n`, { flag: "wx" });
+        }
+      }
       let responseText = spec.text ?? "";
       if (spec.textFile) {
         const responseBytes = await readFile(spec.textFile);

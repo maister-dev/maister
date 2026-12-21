@@ -45,4 +45,28 @@ describe("shouldRefreshRunView", () => {
       shouldRefreshRunView(seen, { runStatus: "Pending", currentStepId: null }),
     ).toBe(false);
   });
+
+  it("refreshes when Pending operational preparationStage advances (prepare -> capture -> materialize -> advance -> ready)", () => {
+    const seen = runViewKey({
+      runStatus: "Pending",
+      currentStepId: null,
+      preparationStage: "prepare",
+    });
+
+    expect(
+      shouldRefreshRunView(seen, {
+        runStatus: "Pending",
+        currentStepId: null,
+        preparationStage: "prepare",
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldRefreshRunView(seen, {
+        runStatus: "Pending",
+        currentStepId: null,
+        preparationStage: "capture",
+      }),
+    ).toBe(true);
+  });
 });

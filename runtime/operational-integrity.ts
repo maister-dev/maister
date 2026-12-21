@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { lstat, open, readdir, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { canonicalCommandJson } from "./command-json.ts";
 import { MaisterError, isMaisterError } from "./maister-error.ts";
@@ -190,6 +190,19 @@ function assertAbsolutePath(absolutePath: string): URL {
     );
   }
   return pathToFileURL(absolutePath);
+}
+
+/** Join runtime-owned workspace segments without invoking path.join static asset tracing. */
+function joinRuntimePath(directory: string, ...parts: string[]): string {
+  assertAbsolutePath(directory);
+  const base =
+    directory.endsWith(path.sep) && directory.length > path.sep.length
+      ? directory.slice(0, -path.sep.length)
+      : directory === path.sep
+        ? ""
+        : directory;
+
+  return fileURLToPath(pathToFileURL([base, ...parts].join(path.sep)));
 }
 
 export function createNodeOperationalIntegrityFs(): OperationalIntegrityFsAdapter {
@@ -470,7 +483,7 @@ async function captureTreeCore(
     check();
     if (source.length >= maxEntries)
       throw limitError("entries", source.length + 1, maxEntries);
-    const absolute = path.join(root, ...relative.split("/"));
+    const absolute = joinRuntimePath(root, ...relative.split("/"));
     const info = await probeOperation("lstat", () => fs.lstat(absolute));
     const mode = info.mode & 0o777;
 
@@ -669,7 +682,9 @@ async function captureTreeCore(
 
   try {
     const handle = await probeOperation("open", () =>
-      fs.openReadOnlyNoFollow(path.join(gitDirectory.trim(), "config.worktree")),
+      fs.openReadOnlyNoFollow(
+        joinRuntimePath(gitDirectory.trim(), "config.worktree"),
+      ),
     );
 
     await withProbeFile(

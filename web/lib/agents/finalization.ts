@@ -25,7 +25,7 @@ import type {
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 
-import { and, eq, inArray, is, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, is, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { NodePgTransaction } from "drizzle-orm/node-postgres";
 import pino from "pino";
 
@@ -70,6 +70,7 @@ import { terminalCauseReason } from "@/lib/domain-events/taxonomy";
 import { closedAnswerResponse } from "@/lib/hitl-closed-answer";
 import { getDb } from "@/lib/db/client";
 import { staleSessionBinding } from "@/lib/execution-host/session-binding";
+import { commandSignals } from "@/lib/execution-host/signals";
 import {
   executionAssignments,
   executionCommands,
@@ -327,7 +328,12 @@ function shouldReleaseAgentMaterialization(
 
 export type AgentFinalizationApplication =
   | Readonly<{ finalized: false }>
-  | Readonly<{ finalized: true; status: AgentFinalStatus; endedAt: Date }>;
+  | Readonly<{
+      finalized: true;
+      status: AgentFinalStatus;
+      endedAt: Date;
+      wokenPromptCommandIds?: readonly string[];
+    }>;
 
 export type PreparedAgentFinalization = Readonly<{
   /** DB-only; the caller may commit its command marker in the same transaction. */
@@ -1606,13 +1612,46 @@ async function prepareAgentFinalization(
       }
     }
 
-    return { finalized: true, status: terminalStatus, endedAt };
+    let wokenPromptCommandIds: string[] = [];
+
+    if (!opts.applicationCommandId) {
+      const woken = await tx
+        .update(executionCommands)
+        .set({
+          applicationNextRetryAt: null,
+          updatedAt: sql`clock_timestamp()`,
+        })
+        .where(
+          and(
+            eq(executionCommands.runId, runId),
+            eq(executionCommands.kind, "session.prompt"),
+            inArray(executionCommands.state, ["succeeded", "failed", "fenced"]),
+            eq(executionCommands.applicationState, "pending"),
+            isNotNull(executionCommands.applicationNextRetryAt),
+          ),
+        )
+        .returning({ id: executionCommands.id });
+
+      wokenPromptCommandIds = woken.map((row) => row.id);
+    }
+
+    return {
+      finalized: true,
+      status: terminalStatus,
+      endedAt,
+      ...(wokenPromptCommandIds.length > 0 ? { wokenPromptCommandIds } : {}),
+    };
   };
 
   const afterCommit = async (
     result: AgentFinalizationApplication,
   ): Promise<void> => {
     if (!result.finalized) return;
+    if (result.wokenPromptCommandIds) {
+      for (const commandId of result.wokenPromptCommandIds) {
+        commandSignals.wake(commandId);
+      }
+    }
     const [committed] = await _db
       .select({
         status: runs.status,

@@ -70,7 +70,7 @@ import {
   bindWorkloadControl,
 } from "../connector/read-dispatch";
 import { bootHost, cleanupRuntimeRoot } from "./_fixtures/boot-host";
-import { HOST_STATE_FILE, openHostState } from "../host-state";
+import { HOST_STATE_FILE, HOST_STATE_SCHEMA_VERSION, openHostState } from "../host-state";
 import { readProjectInput, stageProjectInput } from "../managed-project-input";
 import { applyProjectSetup } from "../project-dependency-setup";
 import { acquireManagedCheckout } from "../managed-project-checkout";
@@ -150,7 +150,7 @@ it.each([
       ).toEqual({ file_roots: null });
       expect(current.getWorkspace("ws-pre-upgrade")?.fileRoots).toBeUndefined();
       expect(db.prepare("PRAGMA user_version").get()).toMatchObject({
-        user_version: 29,
+        user_version: HOST_STATE_SCHEMA_VERSION,
       });
     } finally {
       current.close();

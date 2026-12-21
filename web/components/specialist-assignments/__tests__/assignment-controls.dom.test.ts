@@ -17,6 +17,10 @@ vi.mock("@/components/feedback/feedback-provider", () => ({
   useFeedback: () => feedback,
 }));
 
+import {
+  AssignmentExecutionSummaryCard,
+  resolveAssignmentExecutionSummary,
+} from "@/components/specialist-assignments/assignment-execution-summary";
 import { AssignmentLifecycle } from "@/components/specialist-assignments/assignment-lifecycle";
 import { AssignmentWork } from "@/components/specialist-assignments/assignment-work";
 
@@ -79,6 +83,65 @@ afterEach(async () => {
   feedback.error.mockReset();
   for (const root of roots.splice(0)) await act(async () => root.unmount());
   document.body.innerHTML = "";
+});
+
+describe("AssignmentExecutionSummaryCard", () => {
+  const labels = {
+    executionHost: "Execution host",
+    workspaceProfile: "Workspace profile",
+    companyGrantStatus: "Company host grant",
+    placementRefusal: "Placement refusal",
+    companyGrantStateLabel: (status: "active" | "missing" | "revoked") =>
+      `grant:${status}`,
+  };
+
+  it("renders read-only execution summary and maps allowlisted refusal reasons while ignoring unallowlisted raw codes", () => {
+    const summary = resolveAssignmentExecutionSummary(
+      {
+        hostDisplayName: "Remote Host B",
+        workspaceProfile: "none",
+        placementRefusalCodes: [
+          "schema_mismatch",
+          "company_host_grant_required",
+        ],
+        companyGrantStatus: "revoked",
+      },
+      (key) => `i18n:${key}`,
+    );
+    const view = mount(
+      createElement(AssignmentExecutionSummaryCard, { summary, labels }),
+    );
+    const dl = view.querySelector('[data-testid="assignment-execution-summary"]');
+
+    expect(dl).not.toBeNull();
+    expect(dl?.textContent).toContain("Remote Host B");
+    expect(dl?.textContent).toContain("i18n:profile.none");
+    expect(dl?.textContent).toContain("grant:revoked");
+    expect(dl?.textContent).toContain(
+      "i18n:safeReasons.company_host_grant_required",
+    );
+    expect(dl?.textContent).not.toContain("schema_mismatch");
+  });
+
+  it("suppresses raw backend codes and omits the card when all fields are redacted", () => {
+    const summary = resolveAssignmentExecutionSummary(
+      {
+        hostDisplayName: null,
+        workspaceProfile: null,
+        placementRefusalCodes: ["schema_mismatch", "internal_unknown_code"],
+        companyGrantStatus: null,
+      },
+      (key) => `i18n:${key}`,
+    );
+    const view = mount(
+      createElement(AssignmentExecutionSummaryCard, { summary, labels }),
+    );
+
+    expect(
+      view.querySelector('[data-testid="assignment-execution-summary"]'),
+    ).toBeNull();
+    expect(view.textContent).not.toContain("schema_mismatch");
+  });
 });
 
 describe("AssignmentLifecycle", () => {

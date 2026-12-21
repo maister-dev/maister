@@ -575,10 +575,24 @@ ${adapterScript}EOF
     'import fs from "node:fs"; try { fs.readFileSync("/s53/host/state/state.sqlite"); throw new Error("read allowed") } catch (err) { if(err.code !== "EACCES") throw err; console.log(err.code) }',
   ]);
   assert.equal(denied, "EACCES");
+  const integrityMeta = await inContainer("0", [
+    "sh",
+    "-ec",
+    "test -d /s53/host/state/operational-integrity && stat -c '%u:%a' /s53/host/state/operational-integrity",
+  ]);
+  assert.equal(integrityMeta.trim(), "1002:700");
+  const integrityDenied = await inContainer("1001:1001", [
+    "node",
+    "--input-type=module",
+    "-e",
+    'import fs from "node:fs"; try { fs.readdirSync("/s53/host/state/operational-integrity"); throw new Error("read allowed") } catch (err) { if(err.code !== "EACCES") throw err; console.log(err.code) }',
+  ]);
+  assert.equal(integrityDenied, "EACCES");
   note("separate-users", {
     linuxUid: [1001, 1002],
     node: uid.split("\n").at(-1),
     sqlite: "EACCES",
+    operationalIntegrityStore: "EACCES",
   });
   browser = await chromium.launch(useChrome ? { channel: "chrome" } : {});
   const context = await browser.newContext({

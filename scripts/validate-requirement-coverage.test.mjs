@@ -9,6 +9,7 @@ import {
   checkGroupCoverage,
   declaredIds,
   evaluateCoverage,
+  evaluateRemoteOperationalCoverage,
   evaluateRemoteProjectCoverage,
   evaluateUiComplianceCoverage,
   matrixRows,
@@ -16,6 +17,26 @@ import {
   repoRoot,
   testIdsInSource,
 } from "./validate-requirement-coverage.mjs";
+
+test("remote operational agents coverage discovers all 56 requirements and all 41 implementation tasks", () => {
+  const group = COVERAGE_GROUPS["remote-operational-agents"];
+  assert.ok(group, "remote-operational-agents must be registered");
+  const { ids, rows, tasks, failures } = checkGroupCoverage(group);
+  assert.deepEqual(failures, []);
+  assert.equal(ids.length, 56);
+  assert.equal(rows.size, 56);
+  assert.equal(tasks.filter((id) => group.implementationPhases.test(id)).length, 41);
+  assert.equal(group.implementationPhases.test("T04"), false);
+  assert.equal(group.implementationPhases.test("T05"), true);
+  assert.equal(group.implementationPhases.test("T45"), true);
+  const changed = new Map(rows);
+  changed.delete("EDGE-ROC-06");
+  changed.set("ROI-01", { ...rows.get("ROI-01"), primaryTest: "UT-ROI-01 UT-ROI-02" });
+  assert.deepEqual(
+    evaluateRemoteOperationalCoverage(ids.filter((id) => id !== "EDGE-ROC-06"), changed),
+    ["EDGE-ROC-06: missing declaration", "ROI-01: wrong primary test UT-ROI-02"],
+  );
+});
 
 test("remote project coverage requires every ID and its own test even before promotion", () => {
   const group = COVERAGE_GROUPS["remote-project-execution"];

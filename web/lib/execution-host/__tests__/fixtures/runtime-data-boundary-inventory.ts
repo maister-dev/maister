@@ -705,9 +705,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "repository-worktree",
       "Retry intent cleanup preserves and verifies owned repository resources before lease release",
       [
-        ["disposeClaim", "node:fs/promises.mkdir", "write"],
-        ["disposeClaim", "node:fs/promises.lstat", "stat"],
-        ["disposeClaim", "node:fs/promises.realpath", "stat"],
+        ["disposeLegacyLocalRetryResource", "node:fs/promises.mkdir", "write"],
+        ["disposeLegacyLocalRetryResource", "node:fs/promises.lstat", "stat"],
+        ["disposeLegacyLocalRetryResource", "node:fs/promises.realpath", "stat"],
       ],
     ),
     ...classified(
@@ -789,21 +789,42 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/agents/operational-integrity.ts",
+      "../runtime/operational-integrity.ts",
       "repository-worktree",
-      "Bounded integrity hashes over server-resolved repository/worktree material; no host runtime paths",
+      "Shared DB-free integrity scanner over server-resolved repository/worktree material; no host runtime paths",
       [
-        ["captureTree", "node:fs/promises.realpath", "stat"],
-        ["captureTree", "node:fs/promises.lstat", "stat"],
-        ["captureTree", "node:fs/promises.open", "open"],
-        ["captureTree", "node:fs.constants", "unresolved"],
-        ["visit", "node:fs/promises.lstat", "stat"],
-        ["visit", "node:fs/promises.readlink", "read"],
-        ["visit", "node:fs/promises.realpath", "stat"],
-        ["visit", "node:fs/promises.readdir", "list"],
-        ["visit", "node:fs.constants", "unresolved"],
-        ["visit", "node:fs/promises.open", "open"],
-        ["captureTree", "node:fs/promises.readdir", "list"],
+        ["createNodeOperationalIntegrityFs", "node:fs.constants", "unresolved"],
+        [
+          "createNodeOperationalIntegrityFs.lstat",
+          "node:fs/promises.lstat",
+          "stat",
+        ],
+        [
+          "createNodeOperationalIntegrityFs.realpath",
+          "node:fs/promises.realpath",
+          "stat",
+        ],
+        [
+          "createNodeOperationalIntegrityFs.readdir",
+          "node:fs/promises.readdir",
+          "list",
+        ],
+        [
+          "createNodeOperationalIntegrityFs.readlink",
+          "node:fs/promises.readlink",
+          "read",
+        ],
+        [
+          "createNodeOperationalIntegrityFs.openReadOnlyNoFollow",
+          "node:fs/promises.open",
+          "open",
+        ],
+        [
+          "createNodeOperationalIntegrityGit.exec",
+          "node:child_process.execFile",
+          "spawn",
+          "git",
+        ],
       ],
     ),
     ...classified(
@@ -3526,7 +3547,9 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["runInstalledQuestion", "scripts/stage-d-run-proof.ts#observeInstalledCheckpoint", "wrapper"],
         ["runInstalledQuestion", "scripts/stage-d-run-proof.ts#observeInstalledRun", "wrapper"],
         ["connectScratchHost", "node:fs/promises.writeFile", "write"],
+        ["connectOpHost", "node:child_process.execFile", "spawn", "process.execPath"],
         ["qualifyBetweenReplicas", "scripts/stage-d-scratch.ts#qualifyInstalledScratch", "wrapper"],
+        ["qualifyBetweenReplicas", "scripts/stage-d-remote-operational.ts#seedInstalledRemoteOperationalFixtures", "wrapper"],
       ],
     ),
     ...classified(
@@ -3600,6 +3623,18 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
+      "scripts/stage-d-remote-operational.ts",
+      "build-tooling",
+      "Seed disposable remote operational packages and verify installed supervisor receipts in Stage D qualification fixtures.",
+      [
+        ["seedInstalledRemoteOperationalFixtures", "node:fs/promises.mkdir", "write"],
+        ["seedInstalledRemoteOperationalFixtures", "node:fs/promises.writeFile", "write"],
+        ["seedInstalledRemoteOperationalFixtures", "lib/packages/attach.ts#attachPackage", "wrapper"],
+        ["qualifyInstalledRemoteOperational", "scripts/stage-d-run-proof.ts#countPredecessorExecutedWorkloads", "wrapper"],
+        ["qualifyInstalledRemoteOperational", "scripts/stage-d-run-proof.ts#observeInstalledOperationalRun", "wrapper"],
+      ],
+    ),
+    ...classified(
       "scripts/smoke-production-image.ts",
       "build-tooling",
       "build/CI tooling over the checkout (.next artifacts, generated docs, image smoke); never runs inside the web process",
@@ -3665,11 +3700,16 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["seedInstalledSkill", true],
   ]),
   ...wrappers("scripts/stage-d-run-proof.ts", "build-tooling", [
+    ["countPredecessorExecutedWorkloads", true],
     ["observeInstalledCheckpoint", true],
+    ["observeInstalledOperationalRun", true],
     ["observeInstalledRun", true],
   ]),
   ...wrappers("scripts/stage-d-scratch.ts", "build-tooling", [
     ["qualifyInstalledScratch", true],
+  ]),
+  ...wrappers("scripts/stage-d-remote-operational.ts", "build-tooling", [
+    ["seedInstalledRemoteOperationalFixtures", true],
   ]),
   ...wrappers("lib/media-review/pdf-page.ts", "manager-response-spool", [
     ["renderPdfPage", false],
@@ -3790,11 +3830,6 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ]),
   ...wrappers("lib/gc/operational-evidence.ts", "repository-worktree", [
     ["preserveOperationalEvidence", false],
-  ]),
-  ...wrappers("lib/agents/operational-integrity.ts", "repository-worktree", [
-    ["captureOperationalBaseline", false],
-    ["captureOperationalGeneration", false],
-    ["verifyOperationalIntegrity", false],
   ]),
   ...wrappers("lib/agents/company-flow-workspace.ts", "repository-worktree", [
     ["prepareCompanyFlowWorkspace", false],
@@ -3955,6 +3990,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ]),
   ...wrappers("lib/agents/finalization.ts", "repository-worktree", [
     ["finalizeAgentRun", false],
+    ["finalizeRevokedIdleAgentRun", false],
     ["prepareAgentRunFinalization", false],
     ["prepareCheckpointedAgentFailure", false],
     ["prepareUndispatchedAgentFailure", false],
@@ -4435,6 +4471,15 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["restoreWorktreeToCommit", false],
     ["syncOperationInProgress", false],
     ["writeRescueRef", false],
+  ]),
+  ...wrappers("../runtime/operational-integrity.ts", "repository-worktree", [
+    ["captureOperationalBaselineCore", false],
+    ["captureOperationalBaselineWithMetrics", false],
+    ["captureOperationalGenerationCore", false],
+    ["captureOperationalGenerationWithMetrics", false],
+    ["createNodeOperationalIntegrityFs", false],
+    ["verifyOperationalIntegrityCore", false],
+    ["verifyOperationalIntegrityWithMetrics", false],
   ]),
   ...wrappers("../runtime/git-preview-objects.ts", "repository-worktree", [
     ["isolatedGitPreviewObjects", true],

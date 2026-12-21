@@ -134,6 +134,15 @@ const HOST_BROWSER_AUTHORIZATION = {
   traceabilityFile: "execution-host-browser-authorization-traceability.md",
   documents: [["execution-host-browser-authorization.md", "HBA-01", "EDGE-HBA-01"]],
 };
+const REMOTE_OPERATIONAL = {
+  label: "Remote operational agents",
+  traceabilityFile: "remote-operational-agents-traceability.md",
+  documents: [
+    ["remote-operational-integrity.md", "ROI-01", "EDGE-ROI-01"],
+    ["remote-operational-execution.md", "ROE-01", "EDGE-ROE-01"],
+    ["remote-operational-company.md", "ROC-01", "EDGE-ROC-01"],
+  ],
+};
 const REMOTE_PROJECT = {
   label: "Remote project execution",
   traceabilityFile: "remote-project-execution-traceability.md",
@@ -161,7 +170,7 @@ const EXTERNAL_API = {
     ["external-personal-workspaces.md", "EXPW-01", "EDGE-EXPW-01"],
   ],
 };
-const GROUPS = [REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
+const GROUPS = [REMOTE_OPERATIONAL, REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;
@@ -449,6 +458,21 @@ test("rejects an unindexed analytics document", async () => {
     await writeFile(readme, current.replace("| Fixture | [execution-event-plane.md](execution-event-plane.md) | fixture |\n", ""));
     const failures = validateDocsIndexes(root).failures.join("\n");
     assert.match(failures, /execution-event-plane.md is not linked/);
+  });
+});
+
+test("rejects a 13th indented bullet inside remote operational Expectations under R5a", async () => {
+  await withFixture(async (root) => {
+    const analytics = join(root, "system-analytics");
+    const doc = join(analytics, "remote-operational-integrity.md");
+    const current = await readFile(doc, "utf8");
+    const twelveWithNested = [
+      ...Array.from({ length: 12 }, (_, i) => `- **ROI-${String(i + 1).padStart(2, "0")}:** Contract.`),
+      "  - Nested 13th bullet that violates R5a.",
+    ].join("\n");
+    await writeFile(doc, current.replace("- **ROI-01:** Contract.", twelveWithNested));
+    const failures = validateDocsIndexes(root).failures.join("\n");
+    assert.match(failures, /remote-operational-integrity\.md: Expectations has 13 bullets; maximum is 12/);
   });
 });
 

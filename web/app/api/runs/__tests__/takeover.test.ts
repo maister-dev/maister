@@ -148,6 +148,7 @@ const readAddressedWorkspaceStatusSpy = vi.fn(async () => ({
   workspace: { observedCommit: "a".repeat(40) },
 }));
 const lockHandoffWorkspaceSpy = vi.fn(async () => undefined);
+const reserveRunHostCapacitySpy = vi.fn(async (): Promise<string | null> => null);
 const readAddressedTakeoverReturnSpy = vi.fn(async () => ({
   baseRef: "a".repeat(40),
   headRef: "b".repeat(40),
@@ -263,6 +264,11 @@ vi.mock("@/lib/execution-host/resolver", () => ({
   resolveRunPlacementHost: async () => placementHost,
 }));
 
+vi.mock("@/lib/execution-host/host-capacity", () => ({
+  reserveRunHostCapacity: (...a: unknown[]) =>
+    reserveRunHostCapacitySpy(...(a as [])),
+}));
+
 vi.mock("@/lib/flows/graph/runner-core", () => ({
   loadRunProjectId: async () =>
     loadedRef.value ? ((loadedRef.value.run as Row).projectId as string) : null,
@@ -374,6 +380,8 @@ beforeEach(() => {
   });
   resolveBaseRefSpy.mockReset();
   resolveBaseRefSpy.mockResolvedValue("basesha");
+  reserveRunHostCapacitySpy.mockReset();
+  reserveRunHostCapacitySpy.mockResolvedValue(null);
   resolveRefShaSpy.mockReset();
   resolveRefShaSpy.mockResolvedValue("headsha");
   logRangeSpy.mockReset();
@@ -695,5 +703,18 @@ describe("POST /api/runs/{runId}/takeover/return — contract", () => {
     expect(readAddressedTakeoverReturnSpy).toHaveBeenCalledOnce();
     expect(lockHandoffWorkspaceSpy).toHaveBeenCalled();
     expect(runFlowSpy).toHaveBeenCalledOnce();
+  });
+
+  it("host-capacity-wait-503: 503 EXECUTOR_UNAVAILABLE when assigned host lacks capacity", async () => {
+    reserveRunHostCapacitySpy.mockResolvedValueOnce(
+      "launch_execution_host_capacity",
+    );
+    runFlowSpy.mockClear();
+
+    const res = await invokeReturn();
+
+    expect(res.status).toBe(503);
+    expect((await res.json()).code).toBe("EXECUTOR_UNAVAILABLE");
+    expect(runFlowSpy).not.toHaveBeenCalled();
   });
 });

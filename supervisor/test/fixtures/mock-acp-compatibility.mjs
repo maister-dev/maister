@@ -321,11 +321,33 @@ class CompatibilityAgent {
       await appendFile(path.join(session.cwd, "stage-d-proof.txt"), `${answer}\n`);
       return { stopReason: "end_turn" };
     }
-    if (process.argv.includes("--named-runner-access")) {
+    if (process.argv.includes("--named-runner-access") && !text.includes("permission-kind:")) {
+      const replyText = process.argv.includes("--reject-model-access")
+        ? "Sign in to continue"
+        : text.includes("operational_v1") || text.includes("maister:output")
+          ? "```json maister:output\n" +
+            JSON.stringify({
+              schemaVersion: 1,
+              outcome: "success",
+              summary: "Stage D remote operational execution succeeded.",
+              coverage: { state: "complete", remainingKnown: 0 },
+              counts: {
+                scanned: 1,
+                attempted: 1,
+                completed: 1,
+                failed: 0,
+                skipped: 0,
+                created: 0,
+              },
+              references: [],
+              diagnostics: [],
+            }) +
+            "\n```"
+          : "MAISTER_RUNNER_READY";
       await this.connection.sessionUpdate({
         sessionId: params.sessionId,
         update: { sessionUpdate: "agent_message_chunk", content: {
-          type: "text", text: process.argv.includes("--reject-model-access") ? "Sign in to continue" : "MAISTER_RUNNER_READY",
+          type: "text", text: replyText,
         } },
       });
       return { stopReason: "end_turn" };

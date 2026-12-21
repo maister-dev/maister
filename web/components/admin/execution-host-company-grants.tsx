@@ -18,6 +18,16 @@ import { SelectField } from "@/components/ui/select-field";
 import { StatusChip } from "@/components/ui/status-chip";
 
 const DEFAULT_HOST_NONE = "__none__";
+let fallbackMutationCounter = 0;
+
+function nextMutationId(prefix: string): string {
+  const suffix =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : String(++fallbackMutationCounter);
+
+  return `${prefix}:${suffix}`;
+}
 
 export function ExecutionHostCompanyGrants({
   snapshot,
@@ -75,16 +85,14 @@ export function ExecutionHostCompanyGrants({
     selectedCompany?.preferences.executionHostAutoPlacement ?? false;
   const serverPrefRevision =
     selectedCompany?.preferences.executionHostPreferenceRevision ?? 1;
+  const serverPrefsKey = `${selectedCompany?.companyId ?? ""}:${serverPrefRevision}:${serverDefaultHost}:${serverAutoPlacement}`;
+  const [syncedPrefsKey, setSyncedPrefsKey] = useState(serverPrefsKey);
 
-  useEffect(() => {
+  if (syncedPrefsKey !== serverPrefsKey) {
+    setSyncedPrefsKey(serverPrefsKey);
     setDefaultHostValue(serverDefaultHost);
     setAutoPlacement(serverAutoPlacement);
-  }, [
-    selectedCompany?.companyId,
-    serverDefaultHost,
-    serverAutoPlacement,
-    serverPrefRevision,
-  ]);
+  }
 
   useEffect(() => {
     if (isLocked) return;
@@ -126,7 +134,9 @@ export function ExecutionHostCompanyGrants({
     setBusyHostId(hostId);
     setStatusMessage(null);
     setErrorMessage(null);
-    const mutationId = `company-host-grant:${selectedCompany.companyId}:${hostId}:${action}:${expectedRevision}:${Date.now()}`;
+    const mutationId = nextMutationId(
+      `company-host-grant:${selectedCompany.companyId}:${hostId}:${action}:${expectedRevision}`,
+    );
     try {
       const url = `/api/admin/execution-hosts/${encodeURIComponent(hostId)}/company-grants/${encodeURIComponent(selectedCompany.companyId)}`;
       const response =
@@ -195,7 +205,9 @@ export function ExecutionHostCompanyGrants({
     setPrefsBusy(true);
     setPrefsStatus(null);
     setPrefsError(null);
-    const mutationId = `company-host-prefs:${selectedCompany.companyId}:${serverPrefRevision}:${Date.now()}`;
+    const mutationId = nextMutationId(
+      `company-host-prefs:${selectedCompany.companyId}:${serverPrefRevision}`,
+    );
     try {
       const response = await fetch(
         `/api/companies/${encodeURIComponent(selectedCompany.companyId)}/execution-host-preferences`,

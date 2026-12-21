@@ -773,13 +773,15 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
       .where(eq(schema.projects.id, launchProjectId));
 
     if (!project) throw new Error("Missing Scratch project");
+    if (!workspace.branch) throw new Error("Missing Scratch workspace branch");
+    const scratchBranch = workspace.branch;
     const taskBase = () =>
       resolveTaskLaunchBase(
         db,
         project,
         {
           workspace: "worktree",
-          baseBranch: workspace.branch,
+          baseBranch: scratchBranch,
           targetBranch: "main",
         },
         {},
@@ -789,13 +791,13 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
         projectId: launchProjectId,
         repoPath: launchRepoPath,
         agentId: "fixture",
-        workspaceRef: workspace.branch,
+        workspaceRef: scratchBranch,
         trigger: { source: "manual" },
       });
 
-    expect(workspace.branch).toBe(`maister/private-scratch/${runId}`);
+    expect(scratchBranch).toBe(`maister/private-scratch/${runId}`);
     expect(await listVisibleProjectBranches(reader)).not.toContain(
-      workspace.branch,
+      scratchBranch,
     );
     await expect(taskBase()).rejects.toMatchObject({
       details: { reason: "launch_target_unavailable" },
@@ -816,7 +818,7 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
     sessionState.userId = memberId;
     await expect(
       runStagedLaunch(
-        baseLaunchInput({ baseBranch: workspace.branch }),
+        baseLaunchInput({ baseBranch: scratchBranch }),
         memberId,
       ),
     ).rejects.toMatchObject({
@@ -826,7 +828,7 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
     await expect(
       resolveVisibleProjectBase(
         { ...source, viewerUserId: authorId },
-        workspace.branch,
+        scratchBranch,
       ),
     ).resolves.toBe(commit);
 
@@ -837,7 +839,7 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
     try {
       const archive = await preserveWorktree({
         runId,
-        branch: workspace.branch,
+        branch: scratchBranch,
         worktreePath: workspace.path,
         parentRepoPath: launchRepoPath,
         baseRef: "main",
@@ -857,12 +859,12 @@ describe("Task 1.3: launch default, linkedTaskId enforcement, launchDigest repla
       visibility: "project",
     });
     expect(await listVisibleProjectBranches(reader)).toContain(
-      workspace.branch,
+      scratchBranch,
     );
     await expect(taskBase()).resolves.toMatchObject({ baseCommit: commit });
     await expect(agentBase()).resolves.toBe(commit);
     await expect(
-      resolveVisibleProjectBase(reader, workspace.branch),
+      resolveVisibleProjectBase(reader, scratchBranch),
     ).resolves.toBe(commit);
 
     const sourceId = await insertScratchFixture({

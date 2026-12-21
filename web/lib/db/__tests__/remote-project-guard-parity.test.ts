@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -26,17 +26,32 @@ const snapshot0525 = JSON.parse(
 
 describe("0525 remote project guard parity", () => {
   it("keeps every function redefined in 0525 byte-for-byte in sync with web/lib/db/canonical", () => {
-    const matches = [
-      ...migration0525.matchAll(
-        /CREATE OR REPLACE FUNCTION public\.([a-z0-9_]+)\([^)]*\)[\s\S]*?\$function\$;/g,
-      ),
-    ];
+    const fnPattern =
+      /CREATE OR REPLACE FUNCTION public\.([a-z0-9_]+)\([^)]*\)[\s\S]*?\$function\$;/g;
+    const matches = [...migration0525.matchAll(fnPattern)];
+    const latestByName = new Map<string, string>();
+    const migrationFiles = readdirSync(MIGRATIONS_DIR)
+      .filter((file) => file.endsWith(".sql") && file >= "0525_")
+      .sort();
+
+    for (const file of migrationFiles) {
+      const sqlText = readFileSync(join(MIGRATIONS_DIR, file), "utf8");
+
+      for (const candidate of sqlText.matchAll(fnPattern)) {
+        latestByName.set(candidate[1], candidate[0]);
+      }
+    }
 
     expect(matches.length).toBe(16);
     for (const match of matches) {
       const name = match[1];
-      const canonical = readFileSync(join(CANONICAL_DIR, `${name}.sql`), "utf8");
-      expect(canonical, `${name}.sql`).toBe(`${match[0]}\n`);
+      const canonical = readFileSync(
+        join(CANONICAL_DIR, `${name}.sql`),
+        "utf8",
+      );
+      const latest = latestByName.get(name) ?? match[0];
+
+      expect(canonical, `${name}.sql`).toBe(`${latest}\n`);
     }
   });
 

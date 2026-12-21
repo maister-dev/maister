@@ -91,6 +91,10 @@ const scratchInputDeliveryGroup = COVERAGE_GROUPS["scratch-input-delivery"];
 
 const ANALYTICS_GROUPS = [
   {
+    ...COVERAGE_GROUPS["remote-operational-agents"],
+    traceabilityFile: basename(COVERAGE_GROUPS["remote-operational-agents"].matrixPath),
+  },
+  {
     ...COVERAGE_GROUPS["remote-project-execution"],
     traceabilityFile: basename(COVERAGE_GROUPS["remote-project-execution"].matrixPath),
   },

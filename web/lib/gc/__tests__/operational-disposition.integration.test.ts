@@ -1,3 +1,4 @@
+import { asLocalOperationalBaseline } from "@/lib/agents/operational-baseline";
 import { updateIntegritySettings } from "@/lib/workspace-integrity/settings";
 import { seedWorkspaceIntegritySettings } from "@/test-support/workspace-integrity-settings";
 import type { ContextMountSnapshot } from "@/lib/context-mounts/types";
@@ -668,7 +669,7 @@ describe("operational disposition through existing lifecycle owners", () => {
     const seeded = await seed("worktree", undefined, 1);
     const current = await row(seeded.runId);
     const { contextMounts: _witnesses, ...legacyBaseline } =
-      current.operationalIntegrityBaseline!;
+      asLocalOperationalBaseline(current.operationalIntegrityBaseline)!;
 
     expect(
       await inspectOperationalRun(db, {

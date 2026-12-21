@@ -74,7 +74,7 @@ import {
   operationalLaunchLog,
   settlePendingOperationalFailureInTx,
 } from "@/lib/agents/operational-remote-launch";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
 const PRE_PREPARE_OPERATIONAL_SETTLEMENT_REASONS = new Set([
   "launch_execution_host_draining",

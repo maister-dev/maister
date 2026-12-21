@@ -66,6 +66,7 @@ import { MaisterError } from "@/lib/errors";
 import { createExecutionHosts, mintPlacement } from "@/lib/execution-host";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { assertCompanyStandTargetsRoutable } from "@/lib/stand-operations/target-registry";
 import {
@@ -130,6 +131,7 @@ export async function reserveCompanyFlowRun(
         preflight,
       ),
     );
+    runEventWakeBus.wakeProjection();
 
     log.info(
       {

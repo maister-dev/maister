@@ -184,6 +184,7 @@ import {
   withAgentComparisonScopes,
 } from "@/lib/agents/activity-snapshot";
 import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import {
   assertOperationalDispatchIntegrity,
   operationalWorkspace,
@@ -2170,7 +2171,7 @@ async function launchAgentRunWithAdmission(
 
   if (ctx.project.sourceKind === "remote" && !selectedHostId)
     throw new MaisterError(
-      "EXECUTOR_UNAVAILABLE",
+      "PRECONDITION",
       "The project has no selected supervisor",
       {
         details: { reason: "project_binding_required" },
@@ -3652,8 +3653,13 @@ async function launchAgentRunWithAdmission(
     };
   }
 
-  if (acceptedExecution || hostPreparesWorkspace)
+  if (acceptedExecution || hostPreparesWorkspace) {
+    if (hostPreparesWorkspace && !acceptedExecution) {
+      runEventWakeBus.wakeProjection();
+    }
+
     return { runId, status: "Pending" };
+  }
 
   let startResult: Awaited<ReturnType<typeof startAllocatedRun>>;
 
@@ -7332,10 +7338,11 @@ async function driveAgentSession(
         run.agentKind === "operational" &&
         getAdapterSupportById(snapshot.adapter as AdapterId)?.materialization
           ?.mode === "home-redirect";
-      const capabilityRoot = redirectsHome
-        ? (companyWorkspace?.runtimePath ??
-          operationalAgentRuntimePath(project.slug, runId))
-        : cwd;
+      const capabilityRoot =
+        cwd && redirectsHome
+          ? (companyWorkspace?.runtimePath ??
+            (project ? operationalAgentRuntimePath(project.slug, runId) : null))
+          : cwd;
 
       if (capabilityRoot && packageSkillRoots.length > 0 && redirectsHome)
         await mkdir(capabilityRoot, { recursive: true });

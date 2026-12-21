@@ -54,6 +54,9 @@ const executionCommandReconcilePassMock = vi.hoisted(() => vi.fn());
 const recoverAddressedFlowStopMock = vi.hoisted(() =>
   vi.fn<typeof import("@/lib/runs/stop").recoverAddressedFlowStop>(),
 );
+const recoverAddressedAgentStopMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/lib/runs/stop").recoverAddressedAgentStop>(),
+);
 const recoverAddressedScratchStopMock = vi.hoisted(() =>
   vi.fn<typeof import("@/lib/runs/stop").recoverAddressedScratchStop>(),
 );
@@ -192,6 +195,7 @@ vi.mock("@/lib/execution-host", () => ({
 vi.mock(import("@/lib/runs/stop"), async (importOriginal) => ({
   ...(await importOriginal()),
   recoverAddressedFlowStop: recoverAddressedFlowStopMock,
+  recoverAddressedAgentStop: recoverAddressedAgentStopMock,
   recoverAddressedScratchStop: recoverAddressedScratchStopMock,
 }));
 vi.mock("@/lib/db/client", () => ({ getDb: () => ({}) }));
@@ -450,6 +454,7 @@ describe("scheduler system sweeps", () => {
       legacy: { candidates: 0, runIds: [] },
     });
     recoverAddressedFlowStopMock.mockReset().mockResolvedValue(undefined);
+    recoverAddressedAgentStopMock.mockReset().mockResolvedValue(undefined);
     recoverAddressedScratchStopMock.mockReset().mockResolvedValue(undefined);
   });
 

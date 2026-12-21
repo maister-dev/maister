@@ -225,12 +225,22 @@ export function registerWorkloadCompanyBindings(
           message: "The company runner check payload is invalid",
         });
       }
-      const outcome = await runnerChecks.runCompanyRunnerCheck(
-        parsed,
-        request.headers[RUNNER_EPOCH_HEADER],
-        request.log,
-      );
-      return reply.code(outcome.status).send(outcome.body);
+      const requestAbort = new AbortController();
+      const onClose = () => {
+        if (!reply.raw.writableEnded) requestAbort.abort();
+      };
+      request.raw.once("close", onClose);
+      try {
+        const outcome = await runnerChecks.runCompanyRunnerCheck(
+          parsed,
+          request.headers[RUNNER_EPOCH_HEADER],
+          request.log,
+          requestAbort.signal,
+        );
+        return reply.code(outcome.status).send(outcome.body);
+      } finally {
+        request.raw.off("close", onClose);
+      }
     },
   );
 }

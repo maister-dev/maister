@@ -1,3 +1,4 @@
+SET CONSTRAINTS ALL IMMEDIATE;--> statement-breakpoint
 ALTER TABLE "workspaces" DROP CONSTRAINT "workspaces_preservation_outcome_check";--> statement-breakpoint
 CREATE INDEX "execution_runtime_objects_diagnostic_available_idx" ON "execution_runtime_objects" USING btree ("run_id") WHERE "execution_runtime_objects"."kind" = 'diagnostic' AND "execution_runtime_objects"."state" = 'available';--> statement-breakpoint
 ALTER TABLE "workspaces" ADD CONSTRAINT "workspaces_preservation_outcome_check" CHECK ("workspaces"."preservation_outcome" IS NULL OR "workspaces"."preservation_outcome" IN ('not_needed', 'ref_created', 'snapshot_created', 'diagnostic_archived', 'legacy_unknown'));

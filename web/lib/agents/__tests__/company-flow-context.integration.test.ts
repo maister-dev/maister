@@ -6461,8 +6461,9 @@ it("resolves the actual company Flow driving persona from its reviewed provider 
       ...materialization,
       checkDiagnostics: diagnostics,
     });
+    expect(materialized.capabilityProfilePath).toBeTruthy();
     const onDisk: unknown = JSON.parse(
-      await readFile(materialized.capabilityProfilePath, "utf8"),
+      await readFile(materialized.capabilityProfilePath!, "utf8"),
     );
 
     expect(onDisk).toMatchObject({

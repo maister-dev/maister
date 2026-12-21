@@ -57,6 +57,7 @@ CREATE TABLE "operational_workspace_resources" (
 	CONSTRAINT "operational_workspace_resources_shape_check" CHECK ((length("operational_workspace_resources"."host_store_id") BETWEEN 1 AND 128 AND ("operational_workspace_resources"."execution_workspace_id" IS NULL OR "operational_workspace_resources"."execution_workspace_id" ~ '^ws_[0-9a-f]{32}$') AND "operational_workspace_resources"."workspace_generation" >= 1 AND "operational_workspace_resources"."resource_kind" IN ('worktree', 'ephemeral_checkout', 'plain_directory') AND ("operational_workspace_resources"."owned_branch_ref" IS NULL OR "operational_workspace_resources"."owned_branch_ref" ~ '^refs/heads/maister-op/[A-Za-z0-9._-]{1,128}$') AND ("operational_workspace_resources"."pinned_commit" IS NULL OR "operational_workspace_resources"."pinned_commit" ~ '^([0-9a-f]{40}|[0-9a-f]{64})$') AND ("operational_workspace_resources"."context_vector_digest" IS NULL OR "operational_workspace_resources"."context_vector_digest" ~ '^[0-9a-f]{64}$')) IS TRUE)
 );
 --> statement-breakpoint
+SET CONSTRAINTS ALL IMMEDIATE;--> statement-breakpoint
 ALTER TABLE "execution_commands" DROP CONSTRAINT "execution_commands_kind_check";--> statement-breakpoint
 ALTER TABLE "runs" DROP CONSTRAINT "runs_operational_baseline_check";--> statement-breakpoint
 ALTER TABLE "operational_integrity_observations" ADD CONSTRAINT "operational_integrity_observations_run_id_runs_id_fk" FOREIGN KEY ("run_id") REFERENCES "public"."runs"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
