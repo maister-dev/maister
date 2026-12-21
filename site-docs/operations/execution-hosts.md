@@ -97,6 +97,17 @@ The installer provisions the workload and connector as separate Windows services
 
 ## Workload
 
+Host assignment selects the machine that runs an agent. By default, coding
+agents run with the workload account's access to processes, files and the
+network. A successful runner check only confirms readiness for that runner.
+
+An instance administrator can read the platform policy with
+`GET /api/admin/execution-isolation` in a signed-in browser session.
+The installed supervisor cannot enforce required isolation for coding Runs.
+An attempt to save `required: true` at the current revision returns HTTP 409
+with `isolation_settings_unavailable` and leaves the policy unchanged.
+If your project requires this protection, keep its Runs paused.
+
 The package includes the Claude and Codex ACP adapters. On macOS and Linux, the workload searches the verified Node directory and the packaged adapter directory first. On Windows, it runs the bundled adapters with the installed Node executable.
 
 Provide Git access for the installed workload account. For an SSH remote, use a dedicated repository key and a trusted `known_hosts` entry. Put them under `.ssh` in the workload home. Use the default key filename for your key type, such as `id_ed25519`, or specify `IdentityFile` in that account's SSH configuration. Give the key only the repository access the project needs. Add write access if the Flow needs to publish changes.
