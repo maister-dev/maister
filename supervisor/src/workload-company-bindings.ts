@@ -229,7 +229,15 @@ export function registerWorkloadCompanyBindings(
       const onClose = () => {
         if (!reply.raw.writableEnded) requestAbort.abort();
       };
-      request.raw.once("close", onClose);
+      // Listen on reply.raw rather than request.raw: Node's IncomingMessage
+      // emits "close" as soon as the POST body stream finishes reading, while
+      // the response socket is still open waiting for runCompanyRunnerCheck.
+      if (reply.raw.destroyed && !reply.raw.writableEnded) {
+        requestAbort.abort();
+      } else {
+        reply.raw.once("close", onClose);
+      }
+
       try {
         const outcome = await runnerChecks.runCompanyRunnerCheck(
           parsed,
@@ -237,9 +245,10 @@ export function registerWorkloadCompanyBindings(
           request.log,
           requestAbort.signal,
         );
+
         return reply.code(outcome.status).send(outcome.body);
       } finally {
-        request.raw.off("close", onClose);
+        reply.raw.off("close", onClose);
       }
     },
   );
