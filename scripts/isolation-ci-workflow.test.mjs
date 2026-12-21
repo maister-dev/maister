@@ -57,7 +57,7 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
   const coreCapture = job.steps.find((step) => step.run?.includes("kernel.core_pattern=postgres.core.%p"));
   const symbolize = job.steps.find((step) => step.run?.includes("capture-postgres-backtrace.sh"));
 
-  assert.equal(coreCapture.if, "matrix.part == 2 || matrix.part == 3 || matrix.part == 4 || matrix.part == 5");
+  assert.equal(coreCapture.if, undefined);
   assert.equal(coreCapture.id, "postgres_crash_capture");
   assert.equal(symbolize.if, "failure() && steps.postgres_crash_capture.outcome == 'success'");
   assert(job.steps.indexOf(coreCapture) < job.steps.indexOf(production));
@@ -354,10 +354,16 @@ if (args.includes("start")) {
   const longestSocket = join(realpathSync(process.env.LIMA_HOME), "colima-maister-s52", "ssh.sock.1234567890123456");
   if (Buffer.byteLength(longestSocket) >= 104) throw new Error("Pinned Lima rejects an overlong SSH socket: " + longestSocket);
   const scenario = process.env.STARTUP;
-  if (scenario === "image-reset" || scenario === "image-invalid") {
+  if (scenario === "image-reset" || scenario === "image-timeout" || scenario === "image-invalid") {
     if (scenario === "image-invalid" || !existsSync(process.env.STOPPED)) {
       writeFileSync(process.env.STOPPED, "");
-      console.error("error during image download: " + (scenario === "image-reset" ? "connection reset by peer" : "checksum mismatch"));
+      const detail =
+        scenario === "image-reset"
+          ? "connection reset by peer"
+          : scenario === "image-timeout"
+            ? "connection timed out"
+            : "checksum mismatch";
+      console.error("error during image download: " + detail);
       process.exit(1);
     }
   } else if (scenario !== "ready" && !existsSync(process.env.STOPPED)) {
@@ -385,7 +391,11 @@ if (args.includes("start")) {
 } else if (args.includes("status")) {
   process.stdout.write(JSON.stringify({ docker_socket: "unix://" + readFileSync(process.env.STATUS_SOCKET, "utf8") }));
 } else if (args.includes("ssh")) {
-  process.stdout.write(args.at(-1) === "/etc/resolv.conf" ? "nameserver 192.168.5.1\n" : "server=1.1.1.1\n");
+  const command = args.at(-1);
+  if (command === "/etc/resolv.conf") process.stdout.write("nameserver 192.168.5.1\n");
+  else if (command === "/etc/dnsmasq.d/01-colima.conf") process.stdout.write("server=1.1.1.1\n");
+  else if (args.includes("uname")) process.stdout.write("Linux colima 6.8.0-generic x86_64 GNU/Linux\n");
+  else throw new Error("Unexpected Colima ssh command: " + JSON.stringify(args));
 } else if (!args.includes("version")) {
   throw new Error("Unexpected Colima command: " + JSON.stringify(args));
 }
@@ -416,7 +426,7 @@ appendFileSync(process.env.EVENTS_PATH, JSON.stringify({ command: "docker", args
     mkdirSync(archives);
     writeFileSync(join(archives, "colima-Darwin-x86_64"), readFileSync(colimaFixture));
     for (const [asset, member] of [
-      ["lima-2.2.0-Darwin-x86_64.tar.gz", "bin/limactl"],
+      ["lima-2.3.1-Darwin-x86_64.tar.gz", "bin/limactl"],
       ["docker-cli_29.10.1.tgz", "bin/docker"],
       ["sha256:8b7880f72dbbcebbeb2205dcd89c1b080c37348f4b88c0bae97ba27d7cd8ff9f", "coreutils/9.11/bin/gtimeout"],
     ]) {
@@ -496,7 +506,7 @@ test("isolation setup creates its job home before Colima and declares the guest 
     "--mount-type",
     "virtiofs",
     "--cpu",
-    "3",
+    "1",
     "--memory",
     "6",
     "--disk",
@@ -509,6 +519,7 @@ test("isolation setup creates its job home before Colima and declares the guest 
       .filter((event) => event.args.includes("ssh"))
       .map((event) => event.args),
     [
+      ["--profile", "maister-s52", "ssh", "--", "uname", "-a"],
       ["--profile", "maister-s52", "ssh", "--", "cat", "/etc/resolv.conf"],
       [
         "--profile",
@@ -520,6 +531,7 @@ test("isolation setup creates its job home before Colima and declares the guest 
       ],
     ],
   );
+  assert.match(result.stdout, /Linux colima 6\.8\.0-generic x86_64/u);
   assert.match(result.stdout, /nameserver 192\.168\.5\.1/u);
   assert.match(result.stdout, /server=1\.1\.1\.1/u);
   assert(
@@ -569,11 +581,13 @@ test("isolation setup preserves later timeouts and failed recovery without publi
 });
 
 test("retries an interrupted Colima image transfer once and preserves a checksum failure", async () => {
-  const reset = await runSetup("owned", 103, { startup: "image-reset" });
-  assert.equal(reset.status, 0, reset.stderr);
-  assert.deepEqual(reset.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
-    ["480s", "300s"]);
-  assert.match(reset.githubEnv, /DOCKER_HOST=/u);
+  for (const startup of ["image-reset", "image-timeout"]) {
+    const recovered = await runSetup("owned", 103, { startup });
+    assert.equal(recovered.status, 0, `${startup}: ${recovered.stderr}`);
+    assert.deepEqual(recovered.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
+      ["480s", "300s"], startup);
+    assert.match(recovered.githubEnv, /DOCKER_HOST=/u, startup);
+  }
 
   const invalid = await runSetup("owned", 103, { startup: "image-invalid" });
   assert.equal(invalid.status, 1, invalid.stderr);
@@ -621,7 +635,7 @@ test("isolation setup rejects Lima's 104-byte socket path before downloading or 
   assert.notEqual(result.status, 0);
   assert.match(
     result.stderr,
-    /Lima 2\.2\.0 SSH socket path must be shorter than 104 bytes: received 104 bytes/u,
+    /Lima 2\.3\.1 SSH socket path must be shorter than 104 bytes: received 104 bytes/u,
   );
   assert.deepEqual(result.events, []);
   assert.equal(result.githubEnv, "");

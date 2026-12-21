@@ -604,7 +604,6 @@ jobs:
           echo "preflight_complete_seconds=$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"
       - name: Enable PostgreSQL crash capture for production worker and fault suites
         id: postgres_crash_capture
-        if: matrix.part == 2 || matrix.part == 3 || matrix.part == 4 || matrix.part == 5
         shell: bash
         run: |
           core_dir="$RUNNER_TEMP/maister-postgres-cores"

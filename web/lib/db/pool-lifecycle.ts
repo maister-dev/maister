@@ -8,11 +8,18 @@ type TrackedPostgresPool = Pool & {
   readonly [CONNECTIONS_CLOSED]: () => Promise<void>;
 };
 
+const ignoreCheckedOutClientError = (): void => {};
+
 export function createPostgresPool(options: PoolConfig): TrackedPostgresPool {
   const pool = new Pool(options);
   const connections = new Set<Promise<void>>();
 
   pool.on("connect", (client) => {
+    // pg-pool removes its idle error listener while a client is checked out.
+    // Keep a passive listener so a backend disconnect rejects active queries
+    // and notifies caller error listeners without throwing out of pg's socket
+    // close handler before client "end" fires (which deadlocks pool closure).
+    client.on("error", ignoreCheckedOutClientError);
     const closed = new Promise<void>((resolve) => client.once("end", resolve));
 
     connections.add(closed);

@@ -102,13 +102,21 @@ function postgresLogTail(bytes: Buffer): {
   };
 }
 
+export function postgresCrashPid(logTail: string): string | undefined {
+  return [
+    ...logTail.matchAll(
+      /server process \(PID (\d+)\) was terminated by signal (?:4|6|7|11)\b/gu,
+    ),
+  ].at(-1)?.[1];
+}
+
 async function preservePostgresCrashCore(
   containerId: string,
   imageId: string,
   logTail: string,
 ): Promise<void> {
   const directory = process.env.MAISTER_TEST_POSTGRES_CORES_DIR;
-  const pid = [...logTail.matchAll(/server process \(PID (\d+)\) was terminated by signal 11\b/gu)].at(-1)?.[1];
+  const pid = postgresCrashPid(logTail);
 
   if (!directory || !pid) return;
   const destination = path.join(directory, `${containerId}-${pid}`);

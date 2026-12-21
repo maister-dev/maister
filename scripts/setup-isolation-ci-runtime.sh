@@ -19,7 +19,7 @@ export LIMA_HOME="$runtime_dir/lima"
 # Colima 0.10.3 honors COLIMA_HOME only when it already exists, and honors an
 # ambient LIMA_HOME independently. Own both locations before its first call.
 mkdir -p "$COLIMA_HOME" "$LIMA_HOME"
-# Lima 2.2.0 checks the resolved home plus its longest SSH socket name and
+# Lima 2.3.1 checks the resolved home plus its longest SSH socket name and
 # rejects paths of 104 bytes or more on Darwin. Check before any downloads.
 node -e '
   const { realpathSync } = require("node:fs");
@@ -27,7 +27,7 @@ node -e '
   const socket = join(realpathSync(process.argv[1]), "colima-maister-s52", "ssh.sock.1234567890123456");
   const bytes = Buffer.byteLength(socket);
   if (bytes >= 104) {
-    process.stderr.write(`Lima 2.2.0 SSH socket path must be shorter than 104 bytes: received ${bytes} bytes at ${socket}\n`);
+    process.stderr.write(`Lima 2.3.1 SSH socket path must be shorter than 104 bytes: received ${bytes} bytes at ${socket}\n`);
     process.exitCode = 1;
   } else {
     process.stdout.write(`colima_profile=maister-s52 lima_longest_socket=${socket} socket_path_bytes=${bytes} maximum_exclusive_bytes=104\n`);
@@ -46,10 +46,10 @@ printf '%s  %s\n' \
   "$runtime_dir/bin/colima" | shasum -a 256 --check
 chmod +x "$runtime_dir/bin/colima"
 curl --fail --location --retry 3 \
-  https://github.com/lima-vm/lima/releases/download/v2.2.0/lima-2.2.0-Darwin-x86_64.tar.gz \
+  https://github.com/lima-vm/lima/releases/download/v2.3.1/lima-2.3.1-Darwin-x86_64.tar.gz \
   --output "$runtime_dir/lima.tar.gz"
 printf '%s  %s\n' \
-  0d6f99c19f6e4bc3c92730c4c29d929e6927f0cb0a0ba1a84383367135a8ff31 \
+  56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf \
   "$runtime_dir/lima.tar.gz" | shasum -a 256 --check
 tar -xzf "$runtime_dir/lima.tar.gz" -C "$runtime_dir"
 # Intel runners can trigger lengthy source builds when Homebrew drops a bottle.
@@ -76,9 +76,11 @@ limactl --version
 docker --version
 gtimeout --version
 printf 'profile=maister-s52\n' > "$runtime_dir/maister-s52.start-attempted"
+# Keep the nested Intel VZ guest single-vCPU to avoid cross-vCPU SMP state
+# drift and leave host CPUs available for the serial Next.js/Vitest lane.
 start=(colima --profile maister-s52 start
   --runtime docker --vm-type vz --mount-type virtiofs
-  --cpu 3 --memory 6 --disk 20 --dns 1.1.1.1)
+  --cpu 1 --memory 6 --disk 20 --dns 1.1.1.1)
 
 # Retry only a DHCP stall or a transient image download failure before READY.
 boot_log="$runtime_dir/colima-start.log"
@@ -93,7 +95,7 @@ if ! gtimeout --signal=TERM --kill-after=10s 480s "${start[@]}" 2>&1 | tee "$boo
     printf '::warning::Lima timed out waiting for guest DHCP and SSH. Restarting the job-owned Colima profile once.\n' >&2
     gtimeout --signal=TERM --kill-after=10s 45s colima --profile maister-s52 stop --force
   elif test "${statuses[0]}" -eq 1 && awk '
-    /error during image download/ && /connection reset by peer|i\/o timeout|TLS handshake timeout/ { interrupted = 1 }
+    /error during image download/ && /connection reset by peer|connection timed out|i\/o timeout|TLS handshake timeout/ { interrupted = 1 }
     /READY\. Run/ { ready = 1 }
     END { exit !(interrupted && !ready) }
   ' "$boot_log"; then
@@ -128,6 +130,8 @@ if ! test -S "$socket_path"; then
   printf 'Colima profile maister-s52 is ready but its reported Docker socket is missing: %s\n' "$socket_path" >&2
   exit 1
 fi
+printf 'colima_profile=maister-s52 guest_kernel=\n'
+colima --profile maister-s52 ssh -- uname -a
 printf 'colima_profile=maister-s52 guest_dns_file=/etc/resolv.conf\n'
 colima --profile maister-s52 ssh -- cat /etc/resolv.conf
 printf 'colima_profile=maister-s52 guest_dns_file=/etc/dnsmasq.d/01-colima.conf\n'

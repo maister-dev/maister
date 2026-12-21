@@ -697,7 +697,9 @@ deadline. Pipe server stdout into the job log so a preparation timeout retains
 its last observed phase. All 13 browser cases remain mandatory.
 
 Each macOS Intel isolation job verifies SHA256 pins for Colima 0.10.3,
-Lima 2.2.0, Docker CLI 29.10.1 and GNU timeout from coreutils 9.11.
+Lima 2.3.1, Docker CLI 29.10.1 and GNU timeout from coreutils 9.11.
+The job starts its Colima `vz` guest with one vCPU (`--cpu 1`) to avoid
+nested Intel SMP state drift and keep host CPUs free for the serial lane.
 The provisioning script installs the Darwin x86_64 Docker binary and extracts
 `gtimeout` from the Sonoma Intel bottle into the job's bin directory.
 The job runs `runtime:check` before provisioning.
@@ -718,9 +720,11 @@ Linux driver environment retain their existing configuration. These semantics
 follow the [pinned Node module-cache contract](https://nodejs.org/download/release/v24.19.0/docs/api/module.html#module-compile-cache).
 
 Within the 15-minute setup step, the first `colima start` has 480 seconds.
-Recovery requires a startup timeout and a Lima guest SSH warning about a
-DHCP lease deadline with no subsequent `READY`. Only then does the job
-stop its own profile (45 seconds) and start it once more (300 seconds).
+Recovery is allowed once before `READY` for either a startup timeout with a
+Lima guest SSH warning about a DHCP lease deadline (stopping the profile with
+a 45-second bound first) or a transient image-download transport failure
+(`connection reset by peer`, `connection timed out`, `i/o timeout`, or
+`TLS handshake timeout`), followed by one bounded 300-second restart.
 Each command allows 10 seconds for forced termination. A different failure,
 failed stop or failed second boot fails setup. Preflight and test execution
 are never retried.
@@ -736,8 +740,8 @@ full pinned socket path to contain fewer than 104 UTF-8 bytes before downloads
 or VM startup; an overlong path fails explicitly. The reported socket
 must resolve to `COLIMA_HOME/maister-s52/docker.sock`; a foreign socket
 refuses before Docker contact or environment publication. The VM declares
-`1.1.1.1` as its sole upstream resolver and records the guest resolver and
-dnsmasq configuration. This replaces the implicit gateway resolver, without
+`1.1.1.1` as its sole upstream resolver and records the guest kernel, resolver
+and dnsmasq configuration. This replaces the implicit gateway resolver, without
 changing host or production DNS. Hosted reachability remains an executed gate;
 a daemon `info` response does not prove registry access. The separate preflight
 retains the real Ryuk pull and PostgreSQL operation. A missing URI/socket or failed `docker version`/`info`
@@ -1504,8 +1508,9 @@ AT-17. Browser half stays open under S5.3.
 
 The mandatory workflow runs once per pull-request update and on master pushes, using the runtime matrix and disjoint A/B partitions specified above. Superseded runs are cancelled. Missing files, empty discovery, failed or skipped cases fail each leg. The same runner owns the serial `isolation` slice (AT-16 core, above) and the AT-12 browser lane is `pnpm --filter maister-web test:e2e:execution-ab` (`playwright.execution-ab.config.ts`: a REAL supervisor started by `e2e/execution-ab-global-setup.ts` behind the production server from `e2e/web-server.ts`; `e2e/execution-ab-content.spec.ts`). The real-supervisor fixture refuses to start without a process invocation, so the lane's wrapper `web/e2e/run.ts` mints one the way the A/B runner does and replaces any caller-supplied `MAISTER_TEST_WORKTREE_INVOCATION_ID`; the Playwright process, the web server, the supervisor and its adapters all carry the tag and are released through the same `releaseInvocation` as the A/B lanes when the lane ends. Browser and production-fixture lanes run sequentially on a host, with fixed sources for the duration of each run, because they share build artifacts and the configured resource budget. The [hosted isolation matrix](#s52-hosted-ci-repair-contract-implemented-hosted-qualification-pending) requires all reports from the same source SHA. The browser lane stays with S5.3. A separate mandatory image job builds the pinned Dockerfile, exercises real binary HTTP and runs `web/scripts/smoke-production-image.ts` through the default image ENTRYPOINT/CMD with a migrated PostgreSQL container. It verifies HTTP readiness, SIGTERM completion and no remaining web PostgreSQL sessions. The browser runtime/image matrix remains part of S5.3.
 
-Intel parts 2 through 4 enable bounded PostgreSQL core dumps inside their disposable
-Colima guests. For a reported backend `SIGSEGV`, the test fixtures preserve the matching
+All six Intel isolation parts enable bounded PostgreSQL core dumps inside their
+disposable Colima guests. For a reported backend fatal crash signal (`SIGILL`,
+`SIGABRT`, `SIGBUS`, or `SIGSEGV`), the test fixtures preserve the matching
 core in a private runner directory before dropping the database. It compresses
 the dump inside the guest to limit transfer time. The workflow
 uses the recorded image and matching PGDG build ID to symbolize it before runtime
