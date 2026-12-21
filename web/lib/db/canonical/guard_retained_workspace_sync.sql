@@ -20,6 +20,12 @@ BEGIN
     RETURN NEW;
   END IF;
   IF NEW.kind NOT IN ('workspace.sync', 'workspace.publish', 'workspace.preserve') THEN RETURN NEW; END IF;
+  IF NEW.kind = 'workspace.sync' AND EXISTS (
+    SELECT 1 FROM runs r WHERE r.id = NEW.run_id AND r.agent_kind = 'operational'
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = '23514', CONSTRAINT = 'operational_delivery_forbidden',
+      MESSAGE = 'Operational runs cannot sync retained workspaces';
+  END IF;
   IF NEW.kind = 'workspace.sync' AND NOT EXISTS (
     SELECT 1 FROM workspaces w
     JOIN runs r ON r.id=w.run_id

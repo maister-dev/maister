@@ -79,9 +79,12 @@ BEGIN
         AND NOT EXISTS(SELECT 1 FROM run_sessions bound WHERE bound.run_id=source.id AND bound.acp_session_id IS NOT NULL)
         AND NOT EXISTS(SELECT 1 FROM run_session_incarnations incarnation WHERE incarnation.run_id=source.id AND incarnation.state IN ('created','active'))
         AND NOT EXISTS(SELECT 1 FROM execution_commands command WHERE command.run_id=source.id
-          AND (command.kind IN ('session.prompt','session.steer') OR (command.kind='session.create'
-            AND (command.state='failed' AND command.receipt_evidence->>'phase'='rejected'
-              AND command.receipt_evidence->>'inflight'='false') IS NOT TRUE)))
+          AND (command.kind IN ('session.prompt','session.steer')
+            OR (command.kind='session.create'
+              AND (command.state='failed' AND command.receipt_evidence->>'phase'='rejected'
+                AND command.receipt_evidence->>'inflight'='false') IS NOT TRUE)
+            OR (command.kind IN ('workspace.prepare','workspace.materialize','workspace.integrity.capture','workspace.integrity.advance','workspace.integrity.verify')
+              AND command.state NOT IN ('succeeded','failed','fenced','cancelled'))))
     ) THEN
       RAISE EXCEPTION 'Project replacement retry requires the exact settled source and native assignment'
         USING ERRCODE='23514', CONSTRAINT='project_specialist_replacement_reference';

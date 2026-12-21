@@ -6,6 +6,7 @@ DECLARE stop_requested boolean;
 DECLARE ancestor_stopped boolean;
 BEGIN
   IF NEW.kind NOT IN ('workspace.prepare', 'workspace.materialize', 'workspace.run',
+    'workspace.integrity.capture', 'workspace.integrity.advance',
     'session.create', 'session.prompt', 'session.input', 'session.steer',
     'workspace.checkpoint', 'workspace.restore', 'workspace.publication', 'workspace.observe_head',
     'mcp.prepare', 'runtime_object.reserve', 'runtime_object.upload') THEN

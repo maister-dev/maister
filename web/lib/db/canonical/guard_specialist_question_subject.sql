@@ -119,7 +119,7 @@ BEGIN
   IF (source_execution.id IS NULL OR assignment.id IS NULL OR original.assignment_id IS NULL
     OR NOT ((source_execution.run_kind='agent' AND source_execution.agent_kind='operational' AND NEW.schema ? 'agentPrompt') OR (source_execution.run_kind='flow' AND NEW.schema ? 'flowQuestion')) OR source_execution.status<>'Running'
     OR ROW(source_execution.project_id,source_execution.company_id) IS DISTINCT FROM ROW(assignment.project_id,assignment.company_id)
-    OR (NEW.schema->'structuredAsk'->'version' IS NOT DISTINCT FROM '2'::jsonb AND assignment.project_id IS NULL)
+    OR (NEW.schema->'structuredAsk'->'version' IS NOT DISTINCT FROM '2'::jsonb AND assignment.project_id IS NULL AND assignment.company_id IS NULL)
     OR assignment.status<>'active' OR assignment.input_revision<>NEW.specialist_input_revision
     OR subject->>'inputSha256' IS DISTINCT FROM original.digest
     OR subject->'contextRevision' IS DISTINCT FROM to_jsonb(assignment.context_revision)
