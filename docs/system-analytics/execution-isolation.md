@@ -16,7 +16,13 @@ exercises admission, Stop during startup and checkpoint recovery across
 supervisor boots. The [Web recovery test](../../web/test-support/darwin-isolation/owned-session.native.mts)
 starts with an assigned Run, loses the create response and checks the
 review diff through the selected host. The [board test](../../web/test-support/darwin-isolation/board.native.mts)
-starts at the authenticated launch options and task routes. Both Web tests
+starts at the authenticated launch options and task routes. Archiving after
+Review preserves the reviewed Git tree with the selected base as its parent.
+The preservation receipt authorizes release of that checkout and its Git
+registration. A replay must leave the archive, source refs and dirty sibling
+worktree unchanged. A checkpoint that requires an active Run is refused in
+Review. Local-only promotion is unavailable for this addressed workspace.
+Both Web tests
 require the original command receipt after the terminal event acknowledgement
 to confirm retirement independently of the Run result. The installed service, other
 transports and external network access need independent qualification.
@@ -213,11 +219,41 @@ An expired or revoked owner cannot finish a pending dial or keep using
 an existing connection. Count by destination kind and opaque ID without
 recording content, headers or resolved addresses.
 
+The [host lease](../../supervisor/src/host-egress-lease.ts) owns the dial
+and both stream directions after a trusted caller admits a client socket.
+The caller supplies an existing execution, command, assignment epoch, host,
+store and boot. Recheck the owner before dialing, after connecting and
+before each write, including queued writes. Stop at the earlier of the
+absolute expiry and the allowed elapsed time. Retire idle connections too.
+The [socket checks](../../supervisor/src/__tests__/host-egress-lease.integration.test.ts)
+exercise a delayed lookup, owner loss, a time jump and a live stream.
+
 The [local compatibility test](../../supervisor/test/isolation/darwin-codex.test.ts)
-uses one HTTPS origin and a CONNECT listener. This checks transport support
-in the pinned client. The product continues to refuse networked protected
-work until the host can also bind the listener and every connection to
-one live execution, command, assignment epoch, host, store and boot.
+uses a test-only CONNECT listener and one HTTPS origin. It supplies the
+owner directly. Product use requires independent evidence that the process
+opening the connection belongs to the live native scope. A listener port,
+shared service account or claimed execution ID is insufficient. Prove that
+a sibling with the same configuration receives no route before DNS or
+dialing. Refuse ambiguous ownership and a connection to a retired listener
+even when the port is reused. Protected network access remains unavailable.
+
+### Internal MCP ownership
+
+The [ACP client](../../supervisor/src/acp-client.ts) passes stdio server
+descriptors to the adapter. Its children inherit the adapter's restrictions.
+Protected admission currently rejects MCP companions. To admit the existing
+MAIster façade, the supervisor must own a distinct process with the existing
+Web authority and an IPC endpoint bound to one verified scope. The adapter
+can receive a scoped stdio bridge. It cannot select a Web origin, impersonate
+the trusted façade through environment values or open a general Web route.
+
+Allow initialization and tool discovery during setup. Require the exact
+applied session, current project or company grant and matching Run or node
+attempt for each tool call. Preserve the [façade's tool checks](../../mcp/src/main.ts),
+Ask origin and version, media owner and attachment publisher. On Stop,
+expiry, assignment change or either owner disappearing, refuse new work,
+close the channel and verify retirement of both scopes before release.
+An independently declared HTTP MCP server needs its own approved destination.
 
 ### Policy resolution and limits
 
