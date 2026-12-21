@@ -1513,7 +1513,15 @@ async function dispatchAgentStep(
   if (usesStructuredKnowledgeContext(ctx))
     await assertNativeRunKnowledgeInputs(ctx.db ?? getDb(), ctx.runId);
   if ("owner" in ctx.context.run && ctx.context.run.owner.kind === "company")
-    await assertOperationalDispatchIntegrity(ctx.db ?? getDb(), ctx.runId);
+    await assertOperationalDispatchIntegrity(ctx.db ?? getDb(), ctx.runId, {
+      verifyPhase: "pre_prompt",
+      assignmentId:
+        execution?.client.assignment.id ??
+        (ctx.flowDriverClaim?.scope === "assignment"
+          ? ctx.flowDriverClaim.assignmentId
+          : undefined),
+      signal: ctx.signal,
+    });
   // Existing immutable requests do not depend on today's template or context.
   // A consensus cell re-enters through its own logical operation key instead.
   if (ctx.promptOwner) {

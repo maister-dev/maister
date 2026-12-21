@@ -236,7 +236,7 @@ export async function readWorkspaceBranchComparison<T>(
   signal: AbortSignal,
   read: (source: WorkspaceChangeSource) => Promise<T>,
 ): Promise<T> {
-  if (!hasRetainedLegacyWorktree(workspace)) evidenceUnavailable("resource_unavailable");
+  if (!hasRetainedLegacyWorktree(workspace) || !workspace.branch) evidenceUnavailable("resource_unavailable");
 
   return readLocalCommittedWorkspace({
     ...localWorktreeSnapshot(workspace, base, signal),

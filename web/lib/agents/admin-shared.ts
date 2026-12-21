@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import pino from "pino";
 
 import { isMaisterError } from "@/lib/errors";
+import { isAllowlistedOperationalReason } from "@/lib/agents/operational-reason-presenter";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { agentDefinitionArtifactPath } from "@/lib/agents/definition";
 
@@ -34,8 +35,27 @@ function statusForCode(code: string): number {
 
 export function agentsErrorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
+    const rawReason = err.details?.reason;
+    const safeReason =
+      isAllowlistedOperationalReason(rawReason) ||
+      (typeof rawReason === "string" &&
+        (rawReason === "host_ineligible" ||
+          rawReason === "host_unavailable" ||
+          rawReason === "invalid_placement" ||
+          rawReason === "capacity_exhausted" ||
+          rawReason === "runner_unqualified" ||
+          rawReason === "evidence_stale_or_missing" ||
+          rawReason === "outbound_lease_inactive" ||
+          rawReason === "launch_authority_revoked"))
+        ? rawReason
+        : undefined;
+
     return NextResponse.json(
-      { code: err.code, message: err.message },
+      {
+        code: err.code,
+        message: err.message,
+        ...(safeReason ? { details: { reason: safeReason } } : {}),
+      },
       { status: statusForCode(err.code) },
     );
   }

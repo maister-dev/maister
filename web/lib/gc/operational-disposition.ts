@@ -3,6 +3,7 @@ import "server-only";
 import { readWorkspaceIntegrityLimit } from "@/lib/agents/operational-diagnostics";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
+import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type { OperationalCleanup } from "@/lib/run-results/operational-types";
 import type { WorkspaceIntegrityLimit } from "@/lib/agents/operational-diagnostics";
 import type { OperationalIntegrityResult } from "@/lib/agents/operational-integrity";
@@ -59,6 +60,10 @@ import { assertTerminalAgentCleanupExecutionQuiescent } from "@/lib/agents/execu
 import { getLatestAssignment } from "@/lib/execution-host/assignments";
 import { TERMINAL_COMMAND_STATES } from "@/lib/execution-host/types";
 import { preserveOperationalEvidence } from "@/lib/gc/operational-evidence";
+import {
+  executeRemoteOperationalDisposition,
+  findResumableOperationalPreserveClaim,
+} from "@/lib/gc/operational-remote-disposition";
 import { removeOwnedPlainAgentDirectory } from "@/lib/gc/plain-agent-directory-gc";
 import { preserveWorktree } from "@/lib/gc/preserve";
 import {
@@ -81,6 +86,7 @@ const LEASE_MS = 300_000;
 export type OperationalDispositionOptions = {
   db?: Db;
   hosts?: ExecutionHosts;
+  transport?: ExecutionHostTransport;
   now?: Date;
   preserve?: (args: PreserveWorktreeArgs) => Promise<PreserveResult>;
 };
@@ -326,6 +332,10 @@ export async function disposeOperationalRun(
 
   try {
     if (workspace) {
+      const resumable =
+        workspace.ownershipKind === "host_owned"
+          ? await findResumableOperationalPreserveClaim(db, workspace)
+          : null;
       attemptId = (
         await claimLifecycleOperation({
           database: db,
@@ -333,6 +343,37 @@ export async function disposeOperationalRun(
           runId,
           operation: "retention_gc",
           expectedRunStatus: run.status,
+          ...(resumable
+            ? {
+                replay: {
+                  attemptId: resumable.attemptId,
+                  assertOwner: async (tx) => {
+                    const [lockedWs] = await tx
+                      .select({
+                        state: workspaces.lifecycleOperationState,
+                        leaseExpiresAt:
+                          workspaces.lifecycleOperationLeaseExpiresAt,
+                        generation: workspaces.workspaceGeneration,
+                      })
+                      .from(workspaces)
+                      .where(eq(workspaces.id, workspace.id));
+                    if (
+                      !lockedWs ||
+                      lockedWs.generation !== resumable.generation ||
+                      (lockedWs.state === "claiming" &&
+                        lockedWs.leaseExpiresAt !== null &&
+                        lockedWs.leaseExpiresAt.getTime() > Date.now())
+                    ) {
+                      throw new MaisterError(
+                        "CONFLICT",
+                        "Retained operational preservation claim is no longer reclaimable",
+                        { details: { reason: "busy" } },
+                      );
+                    }
+                  },
+                },
+              }
+            : {}),
         })
       ).attemptId;
       const [fresh] = await db
@@ -377,6 +418,33 @@ export async function disposeOperationalRun(
       integrityLimit: undefined,
     });
     frozenOperationalDefinition(run);
+    if (workspace?.ownershipKind === "host_owned") {
+      await executeRemoteOperationalDisposition({
+        db,
+        run,
+        workspace,
+        attemptId: attemptId!,
+        cleanup: () => cleanup,
+        persist,
+        renew,
+        withCleanupLease,
+        recordIntegrityLimit: (limit) => {
+          firstIntegrityLimit ??= limit;
+        },
+        hosts,
+        transport: options.transport,
+      });
+      log.info(
+        {
+          runId,
+          revision: cleanup.revision,
+          evidenceCount: cleanup.evidenceIds.length,
+        },
+        "operational-workspace-released",
+      );
+
+      return "released";
+    }
     const [active] = await db
       .select({ id: executionAssignments.id })
       .from(executionAssignments)
@@ -518,7 +586,7 @@ export async function disposeOperationalRun(
           await renew();
           await restoreAgentMaterialization(context.cwd, runId);
           if (workspace) {
-            if (context.ownerKind !== "project")
+            if (context.ownerKind !== "project" || !workspace.branch)
               throw cleanupError("company_workspace_unexpected_repository");
             const preserved = await (options.preserve ?? preserveWorktree)({
               runId,

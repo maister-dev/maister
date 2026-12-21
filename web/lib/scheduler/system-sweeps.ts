@@ -734,8 +734,11 @@ export async function runSystemSweep(
   try {
     executionHost = await executionCommandReconcilePass();
     errors.push(...executionHost.commands.errors);
-    const { recoverAddressedFlowStop, recoverAddressedScratchStop } =
-      await import("@/lib/runs/stop");
+    const {
+      recoverAddressedAgentStop,
+      recoverAddressedFlowStop,
+      recoverAddressedScratchStop,
+    } = await import("@/lib/runs/stop");
 
     try {
       await recoverAddressedFlowStop(getDb());
@@ -745,6 +748,16 @@ export async function runSystemSweep(
       log.error(
         { code: isMaisterError(err) ? err.code : "service_failure" },
         "system_sweep addressed flow stop recovery threw",
+      );
+    }
+    try {
+      await recoverAddressedAgentStop(getDb());
+    } catch (err) {
+      errors.push("addressed agent stop recovery failed");
+      bundleErrors.push("addressed agent stop recovery failed");
+      log.error(
+        { code: isMaisterError(err) ? err.code : "service_failure" },
+        "system_sweep addressed agent stop recovery threw",
       );
     }
     try {

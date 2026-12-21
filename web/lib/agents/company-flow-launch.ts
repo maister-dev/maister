@@ -1,5 +1,15 @@
 import "server-only";
 
+import type { CompanyPlacementPolicy } from "@/lib/execution-host/company-placement";
+import {
+  loadCompanyHostRunnerCatalog,
+  lookupAssignmentCompanyId,
+  reserveAddressedCompanyWorkspace,
+  resolveCompanyBindingPlacementDemand,
+  resolveCompanyExecutionHost,
+  resolveCompanyFlowPlacementDemand,
+  type CompanyLaunchPreflight,
+} from "./company-remote-workspace";
 import type { CompanyTriggerReservation } from "./company-trigger-reservation";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHost } from "@/lib/db/schema";
@@ -38,7 +48,6 @@ import {
   buildAgentActivitySnapshot,
   withAgentComparisonScopes,
 } from "./activity-snapshot";
-import { runnerCatalogEntry } from "./runner-catalog";
 import { assertReadOnlySessionEvidence } from "./runner-readonly-evidence";
 import { retryRefusal } from "./retry-guards";
 
@@ -48,7 +57,6 @@ import { capabilityAgentSchema } from "@/lib/config.schema";
 import { resolveLaunchBrainContext } from "@/lib/brain/ambient-config";
 import { canonicalKnowledgeRestrictions } from "@/lib/brain/knowledge-disclosure";
 import {
-  platformAcpRunners,
   platformRuntimeSettings,
   runs,
   runSessions,
@@ -57,9 +65,9 @@ import { queryErrorDiagnostics, redactQueryError } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
 import { createExecutionHosts, mintPlacement } from "@/lib/execution-host";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
-import { localHost } from "@/lib/execution-host/resolver";
 import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
+import { assertCompanyStandTargetsRoutable } from "@/lib/stand-operations/target-registry";
 import {
   activateInitialSpecialistAssignmentRunInTransaction,
   linkSpecialistAssignmentRunInTransaction,
@@ -77,6 +85,7 @@ export async function reserveCompanyFlowRun(
   userId: string,
   input: CompanyFlowContextInput,
   hosts: ExecutionHosts = createExecutionHosts({ db }),
+  placement?: CompanyPlacementPolicy,
 ): Promise<CompanyRunReservation> {
   const parsed = companyFlowContextInputSchema.safeParse(input);
 
@@ -92,12 +101,34 @@ export async function reserveCompanyFlowRun(
 
   try {
     assertUpgradeMaintenanceAllows("run_admission");
-    await db.transaction((tx) =>
+    const preview = await db.transaction((tx) =>
       prepareCompanyFlowContext(tx, userId, request),
     );
-    const host = await localHost({ db, transport: hosts.transport });
+    const demand = await resolveCompanyFlowPlacementDemand(db, {
+      bindingRunnerId: preview.binding.snapshot.runnerId,
+      agentRunnerId: preview.effective.parsed.runner,
+      flowDefaultRunnerId: preview.flowDefaultRunnerId,
+      manifest: preview.coordinator.snapshot.manifest,
+      hasInstallationGrant: Boolean(preview.binding.snapshot.installationGrant),
+    });
+    const { host, preflight } = await resolveCompanyExecutionHost(db, {
+      companyId: request.companyId,
+      placement,
+      runnerIds: demand.runnerIds,
+      hasInstallationGrant: demand.hasInstallationGrant,
+      requireSessionResume: demand.requireSessionResume,
+      transport: hosts.transport,
+    });
     const receipt = await db.transaction((tx) =>
-      reserveCompanyFlowRunInTransaction(tx, userId, request, hosts, host),
+      reserveCompanyFlowRunInTransaction(
+        tx,
+        userId,
+        request,
+        hosts,
+        host,
+        undefined,
+        preflight,
+      ),
     );
 
     log.info(
@@ -133,6 +164,7 @@ export async function reserveCompanyFlowRunInTransaction(
   hosts: ExecutionHosts,
   host: ExecutionHost,
   invocation?: CompanyTriggerReservation,
+  preflight?: CompanyLaunchPreflight,
 ): Promise<CompanyRunReservation> {
   assertCompanyTriggerAppointment(input.triggerSource, invocation);
   assertUpgradeMaintenanceAllows("run_admission");
@@ -155,6 +187,7 @@ export async function reserveCompanyFlowRunInTransaction(
     triggerSource: request.triggerSource,
     triggerReservation,
     scheduledRequest: context.input.snapshot.scheduledRequest,
+    preflight,
   });
   const assignmentRevision =
     await activateInitialSpecialistAssignmentRunInTransaction(
@@ -189,6 +222,7 @@ export async function reserveCompanyFlowReplacement(
   }>,
   hosts: ExecutionHosts,
   host: ExecutionHost,
+  preflight?: CompanyLaunchPreflight,
 ): Promise<void> {
   assertUpgradeMaintenanceAllows("run_admission");
   const context = await prepareCompanyFlowReplacementContext(
@@ -212,6 +246,7 @@ export async function reserveCompanyFlowReplacement(
     triggerReservation,
     scheduledRequest: context.input.snapshot.scheduledRequest,
     retryOfRunId: reservation.sourceRunId,
+    preflight,
   });
   const [sessions] = (
     await tx.execute(
@@ -240,9 +275,32 @@ export async function reserveCompanyDelegatedFlowRun(
   db: Db,
   request: DelegatedWorkRequest,
   hosts: ExecutionHosts = createExecutionHosts({ db }),
+  placement?: CompanyPlacementPolicy,
 ): Promise<{ childRunId: string; status: string }> {
   assertUpgradeMaintenanceAllows("run_admission");
-  const host = await localHost({ db, transport: hosts.transport });
+  const target = request.prepared.target;
+  const companyId =
+    target.kind === "company_flow"
+      ? target.companyId
+      : await lookupAssignmentCompanyId(db, request.selector.assignmentId);
+  const demand =
+    companyId && target.kind === "company_flow"
+      ? await resolveCompanyBindingPlacementDemand(db, {
+          companyId,
+          bindingId: target.specialistBinding.id,
+          bindingRevision: target.specialistBinding.revision,
+        })
+      : null;
+  const resolved = companyId
+    ? await resolveCompanyExecutionHost(db, {
+        companyId,
+        placement,
+        runnerIds: demand?.runnerIds,
+        hasInstallationGrant: demand?.hasInstallationGrant,
+        requireSessionResume: demand?.requireSessionResume,
+        transport: hosts.transport,
+      })
+    : null;
 
   return db
     .transaction(async (tx) => {
@@ -251,6 +309,12 @@ export async function reserveCompanyDelegatedFlowRun(
       if (prepared.target.kind !== "company_flow")
         throw new MaisterError("CONFIG", "Select a reviewed company Flow");
       if (prepared.kind === "bound") return prepared.receipt;
+      if (!resolved)
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "No eligible execution host available for delegated company Flow",
+          { details: { reason: "company_host_grant_required" } },
+        );
       const { context, target, work } = prepared;
       const coordinator = await loadReviewedCompanyCoordinator(tx, {
         companyId: target.companyId,
@@ -288,13 +352,14 @@ export async function reserveCompanyDelegatedFlowRun(
         );
       const runId = work.reservedRunId;
 
-      await insertCompanyFlowRun(tx, { ...context, ...flow }, hosts, host, {
+      await insertCompanyFlowRun(tx, { ...context, ...flow }, hosts, resolved.host, {
         runId,
         triggerSource: "manual",
         scheduledRequest: null,
         parentRunId: work.definition.parent.runId,
         rootRunId: work.definition.parent.rootRunId,
         inheritedSources: work.sourceRestrictions,
+        preflight: resolved.preflight,
       });
       await bindDelegatedWorkRunInTransaction(tx, work);
 
@@ -328,17 +393,26 @@ async function insertCompanyFlowRun(
     rootRunId?: string;
     retryOfRunId?: string;
     inheritedSources?: readonly KnowledgeAccessRestriction[];
+    preflight?: CompanyLaunchPreflight;
   }>,
 ): Promise<void> {
   const { runId } = execution;
+  await assertCompanyStandTargetsRoutable(
+    tx,
+    context.owner.companyId,
+    context.input.snapshot.objectiveInput.targetIds,
+  );
   const executionDataPlaneMode = executionDataPlaneModeForHost(host);
   const [runtime] = await tx
     .select()
     .from(platformRuntimeSettings)
     .where(eq(platformRuntimeSettings.id, "singleton"))
     .for("share");
-  const runners = await tx.select().from(platformAcpRunners).for("share");
-  const catalog = runners.map(runnerCatalogEntry);
+  const catalog = await loadCompanyHostRunnerCatalog(
+    tx,
+    host,
+    context.owner.companyId,
+  );
   const overrideRunnerId =
     context.binding.snapshot.runnerId ?? context.effective.parsed.runner;
   const inspection = inspectFlowRunners({
@@ -386,15 +460,19 @@ async function insertCompanyFlowRun(
       platform: { defaultRunnerId: null },
       runners: catalog,
     });
-    await assertReadOnlySessionEvidence({
-      checkDiagnostics: () =>
-        transportForExecutionHost(host, hosts.transport).diagnostics({
-          refresh: true,
-        }),
-      adapterId: session.runnerSnapshot.adapter,
-      runnerId: session.runnerId,
-      workspace: "none",
-    });
+    if (host.kind !== "outbound") {
+      await assertReadOnlySessionEvidence({
+        checkDiagnostics: () =>
+          execution.preflight?.diagnostics
+            ? Promise.resolve(execution.preflight.diagnostics)
+            : transportForExecutionHost(host, hosts.transport).diagnostics({
+                refresh: true,
+              }),
+        adapterId: session.runnerSnapshot.adapter,
+        runnerId: session.runnerId,
+        workspace: "none",
+      });
+    }
   }
   const definition = context.effective.parsed;
   const resolvedBrainContext = await resolveLaunchBrainContext(tx, {
@@ -471,10 +549,16 @@ async function insertCompanyFlowRun(
       resolutionWarning: session.resolutionWarning ?? null,
     })),
   );
-  await mintPlacement(tx, {
+  const placement = await mintPlacement(tx, {
     runId,
     reason: "launch",
     host,
+  });
+  await reserveAddressedCompanyWorkspace(tx, {
+    runId,
+    companyId: context.owner.companyId,
+    host,
+    assignment: placement,
   });
   log.debug(
     {

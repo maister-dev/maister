@@ -135,6 +135,46 @@ export type OperationalIntegrityBaseline = {
       };
 };
 
+export type OperationalHostBaselineV3Owner = {
+  kind: "execution_host";
+  executionHostId: string;
+  hostStoreId: string;
+  scopeKind: "project" | "company";
+  scopeId: string;
+  resourceId: string;
+  workspaceId: string;
+  workspaceHandle: string;
+  workspaceGeneration: number;
+};
+
+/** Compact V3 host-owned baseline stored on `runs.operational_integrity_baseline`. Zero raw host paths. */
+export type OperationalHostBaselineV3 = {
+  version: 3;
+  generation: number;
+  resourceKind: Exclude<OperationalResourceKind, "shared_repository">;
+  capturedAt: string;
+  head: string | null;
+  branch: string | null;
+  observationId: string;
+  baselineDigest: string;
+  sourceDigest: string;
+  sourceEntryCount: number;
+  materializationDigest: string | null;
+  contextVectorDigest: string | null;
+  owner: OperationalHostBaselineV3Owner;
+  gitIdentity: string | null;
+  indexDigest: string | null;
+  indexContentDigest: string | null;
+  historyDigest: string | null;
+  gitConfigDigest: string | null;
+  worktreeConfigDigest: string | null;
+  refs: Record<string, string>;
+};
+
+export type OperationalRunIntegrityBaseline =
+  | OperationalIntegrityBaseline
+  | OperationalHostBaselineV3;
+
 export type OperationalTerminal = {
   version: 1;
   status: Exclude<AgentFinalStatus, "Review">;
@@ -182,9 +222,26 @@ export type OperationalCleanup = {
 export type OperationalAttentionReason =
   "operation_failure" | "cleanup_failure";
 
+export type OperationalPreparationStage =
+  | "prepare"
+  | "capture"
+  | "materialize"
+  | "advance"
+  | "ready";
+
+export type OperationalSelectedHost = {
+  id: string;
+  displayName: string;
+  kind: "local_direct" | "outbound";
+};
+
 export type OperationalOutcome = {
   version: 1;
   state: "pending" | "terminal";
+  workspaceProfile?: AgentWorkspace | null;
+  preparationStage?: OperationalPreparationStage | null;
+  selectedHost?: OperationalSelectedHost | null;
+  quarantined?: boolean;
   reportedOutcome: OperationalResultV1["outcome"] | null;
   effectiveOutcome: OperationalTerminal["effectiveOutcome"] | null;
   successful: boolean;

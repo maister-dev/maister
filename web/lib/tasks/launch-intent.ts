@@ -687,9 +687,10 @@ export async function prepareTaskLaunchRequest(
     request.executionHostId,
     resolved.kind === "agent" ? resolved.agentSnapshot?.sharedRoot?.address?.hostId : undefined,
   );
-  const verifiedSettingsToken = verifiedSource && authority.serverSource?.snapshot.kind === "scheduled_task"
-    ? (await taskLaunchPolicyNeutralPreview(db, request.taskId, request)).metadataToken
-    : resolved.resolutionToken;
+  const verifiedSettingsToken =
+    verifiedSource && authority.serverSource
+      ? (await taskLaunchPolicyNeutralPreview(db, request.taskId, request)).metadataToken
+      : resolved.resolutionToken;
   if (
     verifiedSource
       ? verifiedSource.metadataToken !== verifiedSettingsToken ||
@@ -1430,7 +1431,7 @@ export async function promoteStoredTaskLaunch(
   db: Db,
   request: TaskLaunchRequest,
   witness: VerifiedTaskLaunchSource,
-  scheduledSource?: TaskLaunchServerSource,
+  serverSource?: TaskLaunchServerSource,
 ): Promise<TaskLaunchReceipt | null> {
   const [row] = await db.select().from(taskLaunchRequests).where(and(
     eq(taskLaunchRequests.id, witness.requestId),
@@ -1445,11 +1446,22 @@ export async function promoteStoredTaskLaunch(
   ));
   if (!row) return null;
   let decision: LaunchAcceptanceAuthority;
-  if (row.principalKind === "session_user") decision = sessionTaskLaunchAuthority(row.principalId);
-  else if (row.principalKind === "system" && row.principalId === "scheduler") decision = schedulerTaskLaunchAuthority();
-  else if (row.principalKind === "system" && scheduledSource && row.principalId === `scheduled_task:${scheduledSource.snapshot.id}`)
-    decision = serverTaskLaunchAuthority(scheduledSource, request);
-  else decision = tokenTaskLaunchAuthority(await storedTaskLaunchTokenPrincipal(db, row.id));
+  if (row.principalKind === "session_user") {
+    decision =
+      serverSource && serverSource.snapshot.kind === "agent_trigger"
+        ? { ...sessionTaskLaunchAuthority(row.principalId), serverSource }
+        : sessionTaskLaunchAuthority(row.principalId);
+  } else if (row.principalKind === "system" && row.principalId === "scheduler") {
+    decision = schedulerTaskLaunchAuthority();
+  } else if (
+    row.principalKind === "system" &&
+    serverSource &&
+    row.principalId === `${serverSource.snapshot.kind}:${serverSource.snapshot.id}`
+  ) {
+    decision = serverTaskLaunchAuthority(serverSource, request);
+  } else {
+    decision = tokenTaskLaunchAuthority(await storedTaskLaunchTokenPrincipal(db, row.id));
+  }
   const authority = { ...decision, operation: row.operation, reservationLane: row.reservationLane };
   const verifiedWitness: VerifiedTaskLaunchSource = witness.placement
     ? witness

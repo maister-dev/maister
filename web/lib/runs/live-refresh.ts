@@ -4,10 +4,11 @@
 export interface RunViewSnapshot {
   runStatus?: string | null;
   currentStepId?: string | null;
+  preparationStage?: string | null;
 }
 
 export function runViewKey(snap: RunViewSnapshot): string {
-  return `${snap.runStatus ?? ""}::${snap.currentStepId ?? ""}`;
+  return `${snap.runStatus ?? ""}::${snap.currentStepId ?? ""}::${snap.preparationStage ?? ""}`;
 }
 
 export function shouldRefreshRunView(

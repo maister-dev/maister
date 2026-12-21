@@ -4,6 +4,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHost } from "@/lib/db/schema";
 import type { ExecutionHosts } from "@/lib/execution-host";
 import type { CompanyAgentContextInput } from "@/lib/agents/company-agent-context";
+import type { CompanyLaunchPreflight } from "@/lib/agents/company-remote-workspace";
 import type { CompanyRunReservation } from "@/lib/agents/company-execution-types";
 import type { CompanyTriggerReservation } from "@/lib/agents/company-trigger-reservation";
 import type { SpecialistIntakePrincipal } from "@/lib/agents/installation-appointment";
@@ -27,6 +28,7 @@ export async function reserveCompanyAssignmentRunInTransaction(
   hosts: ExecutionHosts,
   host: ExecutionHost,
   invocation?: CompanyTriggerReservation,
+  preflight?: CompanyLaunchPreflight,
 ): Promise<CompanyRunReservation> {
   const owner = receipt.assignment.owner;
 
@@ -75,6 +77,7 @@ export async function reserveCompanyAssignmentRunInTransaction(
       hosts,
       host,
       invocation,
+      preflight,
     );
   } else
     reservation = await reserveCompanyAgentRunInTransaction(
@@ -84,6 +87,7 @@ export async function reserveCompanyAssignmentRunInTransaction(
       hosts,
       host,
       invocation,
+      preflight,
     );
 
   return reservation;

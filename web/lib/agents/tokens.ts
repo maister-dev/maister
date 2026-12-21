@@ -24,6 +24,7 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
+import { stampCompanyRunHostGrant } from "@/lib/execution-host/company-run-credentials";
 import { stampRunHostGrant } from "@/lib/execution-host/project-run-credentials";
 import { generateToken } from "@/lib/tokens/secret";
 import { readDataPlaneMediaCapability } from "@/lib/services/structured-ask-media";
@@ -251,6 +252,11 @@ async function retainCompanyRunCredential(
   );
   await tx.execute(sql`INSERT INTO project_tokens(id,company_id,company_run_id,name,token_kind,owner_user_id,agent_id,knowledge_node_attempt_id,prefix,token_hash,scopes,expires_at)
     VALUES(${tokenId},${owner.companyId},${owner.runId},${name},'agent',${owner.userId},${owner.agentId},${nodeAttemptId},${prefix},${hash},${JSON.stringify(scopes)}::jsonb,${new Date(Date.now() + AGENT_TOKEN_TTL_HOURS * 3600000)})`);
+  await stampCompanyRunHostGrant(tx as never, {
+    runId: owner.runId,
+    companyId: owner.companyId,
+    tokenId,
+  });
   log.info(
     {
       runId: owner.runId,
@@ -390,6 +396,21 @@ export async function retainCompanyAgentSessionCredential(
   const installation = await requireInstallationRunAuthority(tx, runId);
 
   if (installation) {
+    const { rows: hostRows } = await tx.execute(sql`
+      SELECT h.kind
+      FROM runs r
+      JOIN execution_assignments a ON a.id = r.execution_assignment_id AND a.run_id = r.id
+      JOIN execution_hosts h ON h.id = a.execution_host_id
+      WHERE r.id = ${runId}
+      LIMIT 1
+    `);
+    if ((hostRows[0] as { kind?: string } | undefined)?.kind === "outbound") {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Installation-scoped company credentials cannot be issued for remote execution hosts",
+        { details: { reason: "installation_toolset_remote_unsupported", runId } },
+      );
+    }
     const { secret, prefix, hash } = generateToken();
     const tokenId = randomUUID();
     const ownerUserId =
@@ -464,6 +485,11 @@ export async function issueJudgeAttemptToken(args: {
       token_hash: hash,
       scopes: [...EVALUATION_JUDGE_TOKEN_SCOPES],
       expires_at: new Date(Date.now() + AGENT_TOKEN_TTL_HOURS * 3_600_000),
+    });
+    await stampRunHostGrant(tx, {
+      projectId: args.projectId,
+      runId: args.runId,
+      tokenId,
     });
   });
 

@@ -16,8 +16,8 @@ import {
   standTargets,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { redactQueryError } from "@/lib/db/pg-error";
+import { resolveStandTargetTransport } from "./target-registry";
 
 const observationSchema = z
   .object({
@@ -39,11 +39,21 @@ type Observation = typeof standOperationObservations.$inferSelect;
 type Operation = typeof standOperations.$inferSelect;
 
 async function fetchObservation(
+  db: Db,
   operation: Operation,
   ownerEpoch: number,
+  options?: { allowDisabled?: boolean },
 ): Promise<z.infer<typeof observationSchema>> {
   const operationId = operation.id;
-  const raw = await defaultTransport().observeStandOperation({
+  const { transport } = await resolveStandTargetTransport(
+    db,
+    operation.targetId,
+    {
+      operationId,
+      allowDisabled: options?.allowDisabled,
+    },
+  );
+  const raw = await transport.observeStandOperation({
     operationId,
     targetIncarnation: operation.targetIncarnation,
     requestDigest: operation.requestDigest,
@@ -177,7 +187,7 @@ export async function observeBeforeStandRestart(
     db,
     operation,
     ownerEpoch,
-    await fetchObservation(operation, ownerEpoch),
+    await fetchObservation(db, operation, ownerEpoch),
     typeof principal === "string" ? undefined : principal.tokenId,
   );
 }
@@ -211,6 +221,6 @@ export async function inspectStandRecovery(
     db,
     operation,
     ownerEpoch,
-    await fetchObservation(operation, ownerEpoch),
+    await fetchObservation(db, operation, ownerEpoch, { allowDisabled: true }),
   );
 }

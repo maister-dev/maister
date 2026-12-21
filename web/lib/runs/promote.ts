@@ -2496,7 +2496,7 @@ async function branchDeliveryTarget(
   db: Db,
   claim: FlowClaim,
 ): Promise<PublishedTarget> {
-  const workspace = requireLegacyWorkspacePaths<Workspace>(claim.workspace);
+  const workspace = requireLegacyWorkspacePaths(claim.workspace);
   const pinned = workspace.branchDelivery?.target;
 
   const project = await loadProject(db, claim.run.projectId);
@@ -2538,7 +2538,7 @@ async function publishWorkspaceDelivery(args: {
   claim: FlowClaim;
 }): Promise<WorkspaceDelivery> {
   const { db, claim, runId } = args;
-  const workspace = requireLegacyWorkspacePaths<Workspace>(claim.workspace);
+  const workspace = requireLegacyWorkspacePaths(claim.workspace);
   let target = workspace.branchDelivery?.target ?? null;
 
   try {

@@ -14,7 +14,7 @@ import type { LoadedAgentContext } from "@/lib/agents/launch";
 import type { AgentTriggerSource } from "@/lib/agents/launch";
 
 import { z } from "zod";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -27,7 +27,13 @@ import { prepareProjectSpecialistReplacement } from "./project-specialist-retry"
 import { buildOperationalContract } from "./launch-contract";
 import { retainedProjectAgentProfile } from "./project-instance-profile";
 
-import { runs, runSessions, platformAcpRunners, tasks } from "@/lib/db/schema";
+import {
+  executionHostProjectGrants,
+  runs,
+  runSessions,
+  platformAcpRunners,
+  tasks,
+} from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
   assertRetryAuthority,
@@ -58,6 +64,8 @@ import { resolveAgentConfig } from "@/lib/agents/config";
 import { parseScheduledRequestSnapshot } from "@/lib/agents/scheduled-request";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
+import { qualificationSource } from "@/lib/tasks/qualification-source";
+import { operationalWorkspaceRequiresRepositorySource } from "@/lib/agents/operational-remote-launch";
 import {
   authorizeProjectScratchRun,
   isRunUnavailableError,
@@ -213,7 +221,10 @@ export async function prepareAgentRetry(
     reason = "retry_context_changed";
 
   if (context.effective.parsed.flow) reason = "retry_source_unsupported";
-  const evidence = reason ? {} : await deliveryRetryEvidence(db, source);
+  const evidence =
+    reason || replacement || strategy === "fresh_qualification"
+      ? {}
+      : await deliveryRetryEvidence(db, source);
   if (evidence.reason) reason = evidence.reason;
   const delivery = evidence.preparation
     ? { deliveryPreparation: evidence.preparation }
@@ -248,10 +259,16 @@ export async function prepareAgentRetry(
       task.id,
     );
 
-    qualificationSha = await resolveBaseCommit({
-      projectRepoPath: requireLocalProjectPath(context.project.repoPath, "agents/retry-preparation"),
-      baseRef: qualificationInput.target,
-    });
+    const proof = await qualificationSource(
+      db,
+      {
+        projectId: source.projectId,
+        repoPath: context.project.repoPath,
+        branch: qualificationInput.target,
+      },
+      userId,
+    );
+    qualificationSha = proof.commit;
     const qualificationReason = await qualificationTaskRetryReason(db, {
       projectId: source.projectId,
       taskId: task.id,
@@ -284,21 +301,50 @@ export async function prepareAgentRetry(
     Boolean(context.project.executionHostAutoPlacement) &&
     (Boolean(source.taskId) || source.triggerSource === "manual");
   const placement =
-    source.agentKind === "code_delivery"
+    source.agentKind === "code_delivery" || source.agentKind === "operational"
       ? await interactiveProjectPlacementPolicy(db, {
           ...context.project,
           executionHostAutoPlacement: allowAutoPlacement,
         })
       : null;
+  let candidateHostIds: readonly string[] = [];
+  if (placement) {
+    if (
+      source.agentKind === "operational" &&
+      !operationalWorkspaceRequiresRepositorySource(previewWorkspace)
+    ) {
+      if (placement.kind === "pinned") {
+        candidateHostIds = [placement.executionHostId];
+      } else {
+        const grantRows = await db
+          .select({ hostId: executionHostProjectGrants.hostId })
+          .from(executionHostProjectGrants)
+          .where(
+            and(
+              eq(executionHostProjectGrants.projectId, source.projectId),
+              isNull(executionHostProjectGrants.revokedAt),
+            ),
+          );
+        candidateHostIds = grantRows.map((row) => row.hostId);
+      }
+    } else {
+      candidateHostIds = await launchSourceHostIds(
+        db,
+        source.projectId,
+        placement,
+      );
+    }
+  }
   const ready = placement
     ? await readyInteractiveProjectRunnerIds(
         db,
         source.projectId,
-        await launchSourceHostIds(db, source.projectId, placement),
+        candidateHostIds,
         catalog.map((runner) => runner.id),
         placement,
       )
-    : source.agentKind === "code_delivery" &&
+    : (source.agentKind === "code_delivery" ||
+        source.agentKind === "operational") &&
         context.project.sourceKind === "remote"
       ? new Set<string>()
       : null;
@@ -406,15 +452,32 @@ export async function prepareAgentRetry(
         retryDigest(resolveAgentContextExecutionPolicy(context)))
   )
     reason = "retry_context_changed";
-  // Specialist replacements are operational. Their local preparation cannot
-  // adopt an addressed checkout, even for projects with a local mirror.
-  if (replacement?.witness.readOnly?.preparation || replacement?.witness.worktree?.preparation)
-    reason = "retry_source_unsupported";
-  if (replacement?.witness.readOnly && !reason) {
+  const replacementPreparation =
+    replacement?.witness.readOnly?.preparation ??
+    replacement?.witness.worktree?.preparation;
+  if (replacementPreparation && !reason) {
+    const expectedSourceDigest =
+      context.project.sourceLocatorDigest ??
+      (context.project.repoPath ? retryDigest(context.project.repoPath) : null);
+    if (
+      replacementPreparation.projectId !== source.projectId ||
+      replacementPreparation.sourceRevision !==
+        context.project.executionHostSourceRevision.toString() ||
+      replacementPreparation.sourceDigest !== expectedSourceDigest
+    ) {
+      reason = "retry_context_changed";
+    }
+  }
+  if (
+    replacement?.witness.readOnly &&
+    !replacement.witness.readOnly.preparation &&
+    !reason
+  ) {
     const { repoPath } = context.project;
     const { commit, repositorySha256 } = replacement.witness.readOnly;
 
     if (
+      !repoPath ||
       retryDigest(repoPath) !== repositorySha256 ||
       (context.effective.parsed.workspaceRef === null &&
         ((await resolveBaseCommit({
@@ -544,9 +607,12 @@ export async function retryRecipeFor(
   const allowAutoPlacement =
     !source.parentRunId &&
     Boolean(context.project.executionHostAutoPlacement) &&
-    (Boolean(source.taskId) || source.triggerSource === "manual");
+    (source.agentKind === "operational" ||
+      Boolean(source.taskId) ||
+      source.triggerSource === "manual");
   const addressed =
-    source.agentKind === "code_delivery" &&
+    (source.agentKind === "code_delivery" ||
+      source.agentKind === "operational") &&
     (await interactiveProjectPlacementPolicy(db, {
       ...context.project,
       executionHostAutoPlacement: allowAutoPlacement,

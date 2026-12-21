@@ -2,6 +2,7 @@ import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type { Run } from "@/lib/db/schema";
 import type {
   OperationalRefEvidence,
@@ -20,6 +21,10 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { companyExecutionSnapshotSchema } from "@/lib/agents/company-execution-types";
 import { frozenOperationalDefinition } from "@/lib/agents/launch-contract";
+import {
+  asLocalOperationalBaseline,
+  isOperationalHostBaselineV3,
+} from "@/lib/agents/operational-baseline";
 import {
   captureOperationalBaseline,
   captureOperationalGeneration,
@@ -76,6 +81,7 @@ export async function operationalReferenceEvidence(
       and(
         eq(workspaces.projectId, run.projectId),
         eq(runs.agentKind, "operational"),
+        eq(runs.agentWorkspace, "worktree"),
         ne(runs.id, run.id),
       ),
     );
@@ -336,7 +342,7 @@ export async function inspectOperationalWorkspace(
   const result = await verifyOperationalIntegrity(
     db,
     context.cwd,
-    run.operationalIntegrityBaseline,
+    asLocalOperationalBaseline(run.operationalIntegrityBaseline),
     await operationalReferenceEvidence(db, run),
     { stage },
   );
@@ -405,10 +411,11 @@ type OperationalContextRun = Pick<
 export function operationalContextMountSnapshots(
   run: OperationalContextRun,
 ): ContextMountSnapshot[] {
+  const localBaseline = asLocalOperationalBaseline(
+    run.operationalIntegrityBaseline,
+  );
   return (
-    run.operationalIntegrityBaseline?.contextMounts?.map(
-      ({ mount }) => mount,
-    ) ??
+    localBaseline?.contextMounts?.map(({ mount }) => mount) ??
     run.contextMounts ??
     []
   );
@@ -434,7 +441,10 @@ export async function inspectOperationalContextMount(
   mount: ContextMountSnapshot,
   stage: "dispatch" | "final_verification" | "cleanup" = "final_verification",
 ): Promise<OperationalIntegrityResult> {
-  const witness = run.operationalIntegrityBaseline?.contextMounts?.find(
+  const localBaseline = asLocalOperationalBaseline(
+    run.operationalIntegrityBaseline,
+  );
+  const witness = localBaseline?.contextMounts?.find(
     (entry) =>
       canonicalCommandJson(entry.mount) === canonicalCommandJson(mount),
   );
@@ -529,7 +539,68 @@ export async function inspectOperationalRun(
   run: Parameters<typeof inspectOperationalWorkspace>[1] &
     Pick<Run, "contextMounts">,
   stage: "dispatch" | "final_verification" = "final_verification",
+  options?: Readonly<{
+    verifyPhase?: "pre_create" | "pre_prompt" | "pre_resume" | "terminal";
+    assignmentId?: string;
+    dispatchKey?: string;
+    yieldWhenPending?: boolean;
+    transport?: ExecutionHostTransport;
+    signal?: AbortSignal;
+    hasHostOwnedWorkspace?: boolean;
+  }>,
 ): Promise<OperationalIntegrityResult> {
+  if (isOperationalHostBaselineV3(run.operationalIntegrityBaseline)) {
+    const { runRemoteOperationalVerify } = await import(
+      "@/lib/execution-host/operational-integrity"
+    );
+    const verifyPhase =
+      options?.verifyPhase ??
+      (stage === "dispatch" ? "pre_prompt" : "terminal");
+    const remote = await runRemoteOperationalVerify(db, {
+      runId: run.id,
+      verifyPhase,
+      assignmentId: options?.assignmentId,
+      dispatchKey: options?.dispatchKey,
+      yieldWhenPending: options?.yieldWhenPending,
+      transport: options?.transport,
+      signal: options?.signal,
+    });
+    return {
+      verdict: remote.verdict,
+      reasonCodes: remote.reasonCodes,
+      changedPaths: [],
+      ...(remote.integrityLimit
+        ? { integrityLimit: remote.integrityLimit }
+        : {}),
+    };
+  }
+
+  let hasHostOwned = options?.hasHostOwnedWorkspace;
+  if (hasHostOwned === undefined) {
+    const [hostWs] = await db
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.runId, run.id),
+          eq(workspaces.ownershipKind, "host_owned"),
+        ),
+      )
+      .limit(1);
+    hasHostOwned = Boolean(hostWs);
+  }
+  if (hasHostOwned) {
+    log.warn(
+      { runId: run.id, stage },
+      "host-owned operational run missing V3 integrity baseline; returning indeterminate without touching local paths",
+    );
+    return {
+      verdict: "indeterminate",
+      reasonCodes: ["operational_integrity_baseline_missing"],
+      changedPaths: [],
+    };
+  }
+
   return combineIntegrityResults([
     await inspectOperationalWorkspace(db, run, stage),
     await inspectOperationalContexts(db, run, stage),
@@ -539,12 +610,38 @@ export async function inspectOperationalRun(
 export async function assertOperationalDispatchIntegrity(
   db: Db,
   runId: string,
+  options?: Readonly<{
+    verifyPhase?: "pre_create" | "pre_prompt" | "pre_resume";
+    assignmentId?: string;
+    dispatchKey?: string;
+    yieldWhenPending?: boolean;
+    transport?: ExecutionHostTransport;
+    signal?: AbortSignal;
+  }>,
 ): Promise<void> {
   const [run] = await db.select().from(runs).where(eq(runs.id, runId));
 
   if (!run || (run.agentKind !== "operational" && !isCompanyFlowResource(run)))
     return;
-  const result = await inspectOperationalRun(db, run, "dispatch");
+
+  if (isOperationalHostBaselineV3(run.operationalIntegrityBaseline)) {
+    const baseline = run.operationalIntegrityBaseline;
+    if (run.projectId || run.companyId) {
+      const [{ assertWorkspaceRunAuthority }, { assertRetainedProjectDemand }] =
+        await Promise.all([
+          import("@/lib/execution-host/workspace-input-authority"),
+          import("@/lib/execution-host/project-admission"),
+        ]);
+      await assertWorkspaceRunAuthority(db, run.id);
+      await assertRetainedProjectDemand(
+        db,
+        run.id,
+        baseline.owner.executionHostId,
+      );
+    }
+  }
+
+  const result = await inspectOperationalRun(db, run, "dispatch", options);
 
   if (result.verdict !== "clean")
     throw new MaisterError(

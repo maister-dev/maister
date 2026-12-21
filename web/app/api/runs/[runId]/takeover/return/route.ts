@@ -16,6 +16,7 @@ import { getDb } from "@/lib/db/client";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { transitionNodeId } from "@/lib/flows/graph/transition-target";
@@ -253,15 +254,22 @@ export async function POST(
           claimHeadSha: intent.claimHeadSha,
           signal: req.signal,
         })
-      : await readLocalTakeoverReturn({
-          db,
-          runId,
-          nodeId,
-          projectId,
-          branch: workspace.branch,
-          worktreePath: requireFlowWorktree(workspace.worktreePath),
-          claimHeadSha: intent.claimHeadSha,
-        });
+      : await (async () => {
+          if (!workspace.branch)
+            throw new MaisterError(
+              "PRECONDITION",
+              "Takeover return requires a workspace branch",
+            );
+          return readLocalTakeoverReturn({
+            db,
+            runId,
+            nodeId,
+            projectId,
+            branch: workspace.branch,
+            worktreePath: requireFlowWorktree(workspace.worktreePath),
+            claimHeadSha: intent.claimHeadSha,
+          });
+        })();
 
     if (addressed) {
       await requireProjectAction(projectId, "answerHitl");
@@ -460,6 +468,15 @@ export async function POST(
           );
         }
 
+        const capacityWait = await reserveRunHostCapacity(tx, runId);
+        if (capacityWait) {
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "The assigned execution host currently lacks capacity to resume this run",
+            { details: { reason: capacityWait, hostId: placementHost.id } },
+          );
+        }
+
         await tx
           .update(runs)
           .set({ currentStepId: reentryNode })
@@ -496,11 +513,16 @@ export async function POST(
       });
     } catch (err) {
       if (isMaisterError(err)) throw err;
+      log.error(
+        {
+          runId,
+          errorType: err instanceof Error ? err.name : typeof err,
+        },
+        "takeover return ledger write failed",
+      );
       throw new MaisterError(
         "EXECUTOR_UNAVAILABLE",
-        `takeover return ledger write failed for run ${runId}: ${
-          (err as Error).message
-        }`,
+        "Takeover return ledger write failed; retry shortly",
         { cause: err as Error },
       );
     }

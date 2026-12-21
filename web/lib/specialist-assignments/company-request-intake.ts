@@ -17,10 +17,16 @@ import { getSpecialistAssignmentInTransaction } from "./store";
 import { prepareCompanySpecialistAssignment } from "./company-intake";
 import { reserveCompanyAssignmentRunInTransaction } from "./company-reservation";
 
+import type { CompanyPlacementPolicy } from "@/lib/execution-host/company-placement";
+import {
+  resolveCompanyBindingPlacementDemand,
+  resolveCompanyExecutionHost,
+} from "@/lib/agents/company-remote-workspace";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { redactQueryError } from "@/lib/db/pg-error";
+import { contentDigest } from "@/lib/evaluations/digest";
 import { MaisterError } from "@/lib/errors";
-import { createExecutionHosts, localHost } from "@/lib/execution-host";
+import { createExecutionHosts } from "@/lib/execution-host";
 
 const log = pino({
   name: "company-request-intake",
@@ -36,12 +42,19 @@ export async function reserveCompanyUserRequest(
   triggerSource: "manual" | "webhook",
   hosts: ExecutionHosts = createExecutionHosts({ db }),
   attachmentOptions?: SpecialistIntakeAttachmentOptions,
+  placement?: CompanyPlacementPolicy,
 ): Promise<SpecialistIntakeReceipt> {
   if (origin.kind !== triggerSource)
     throw new MaisterError(
       "CONFIG",
       "Company user request origin must match its actual invocation trigger",
     );
+  const intakeOptions = placement
+    ? {
+        ...attachmentOptions,
+        placementDigest: contentDigest(placement),
+      }
+    : attachmentOptions;
   try {
     const replay = await db.transaction(async (tx) => {
       for (const action of ["assignments:read", "assignments:submit"] as const)
@@ -57,12 +70,23 @@ export async function reserveCompanyUserRequest(
         userId,
         origin,
         originalRequest,
-        attachmentOptions,
+        intakeOptions,
       );
     });
 
     if (replay) return replay;
-    const host = await localHost({ db, transport: hosts.transport });
+    const demand = await resolveCompanyBindingPlacementDemand(db, {
+      companyId: originalRequest.owner.companyId,
+      bindingId: originalRequest.specialistBindingId,
+    });
+    const { host, preflight } = await resolveCompanyExecutionHost(db, {
+      companyId: originalRequest.owner.companyId,
+      placement,
+      runnerIds: demand.runnerIds,
+      hasInstallationGrant: demand.hasInstallationGrant,
+      requireSessionResume: demand.requireSessionResume,
+      transport: hosts.transport,
+    });
 
     return await db.transaction(async (tx) => {
       const receipt = await intakeSpecialistAssignmentInTransaction(
@@ -81,7 +105,7 @@ export async function reserveCompanyUserRequest(
               scheduledRequest: null,
             },
           ),
-        attachmentOptions,
+        intakeOptions,
       );
 
       if (receipt.duplicate) return receipt;
@@ -92,6 +116,8 @@ export async function reserveCompanyUserRequest(
         triggerSource,
         hosts,
         host,
+        undefined,
+        preflight,
       );
       const assignment = await getSpecialistAssignmentInTransaction(
         tx,

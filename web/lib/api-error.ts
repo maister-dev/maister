@@ -1,6 +1,7 @@
 import type { MaisterErrorCode } from "@/lib/errors-core";
 
 import { adminUserErrorKey } from "@/lib/admin-user-error";
+import { operationalReasonApiErrorKey } from "@/lib/agents/operational-reason-presenter";
 import { projectMemberErrorKey } from "@/lib/project-member-error";
 import { schedulerJobErrorKey } from "@/lib/scheduler/job-error";
 
@@ -131,6 +132,9 @@ export function apiErrorText(body: ApiErrorBody, t: Translate): string {
   ) {
     return t(reason);
   }
+
+  const operationalKey = operationalReasonApiErrorKey(reason);
+  if (operationalKey) return t(operationalKey);
 
   if (reason && Object.hasOwn(SCRATCH_REASON_API_ERROR_KEYS, reason)) {
     return t(SCRATCH_REASON_API_ERROR_KEYS[reason]!);

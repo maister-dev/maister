@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { Db } from "@/lib/execution-host/db";
 import type {
   BudgetAxis,
@@ -101,6 +102,10 @@ import {
   OPERATOR_INTERRUPT_DECISION,
 } from "@/lib/flows/graph/ledger";
 import { maxOperatorRestarts } from "@/lib/instance-config";
+import {
+  readHostCapacityWaitReason,
+  reserveRunHostCapacity,
+} from "@/lib/execution-host/host-capacity";
 import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import {
@@ -439,18 +444,52 @@ export type AgentResumeClaim =
   | { outcome: "noop" };
 
 export async function claimAgentResumeSlot(
-  db: any,
+  dbInput: Db | NodePgDatabase<Record<string, never>>,
   runId: string,
   executionHosts?: ExecutionHosts,
 ): Promise<AgentResumeClaim> {
+  const db = dbInput as Db;
   const hosts = executionHosts ?? createExecutionHosts({ db });
-  const placementHost = await resolveRunPlacementHost(db, runId, {
-    transport: hosts.transport,
-  });
   const [current] = await db
     .select({ status: runs.status })
     .from(runs)
     .where(eq(runs.id, runId));
+
+  let placementHost: Awaited<ReturnType<typeof resolveRunPlacementHost>>;
+  try {
+    placementHost = await resolveRunPlacementHost(db, runId, {
+      transport: hosts.transport,
+    });
+  } catch (err) {
+    const reason = isMaisterError(err) ? err.details?.reason : undefined;
+    if (
+      isMaisterError(err) &&
+      err.code === "EXECUTOR_UNAVAILABLE" &&
+      (reason === "host_channel_unavailable" || reason === "host_unavailable") &&
+      (current?.status === "NeedsInputIdle" || current?.status === "NeedsInput")
+    ) {
+      await db.transaction(async (tx) => {
+        await takeSchedulerLock(tx);
+        await tx
+          .update(runs)
+          .set({
+            resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
+          })
+          .where(
+            and(
+              eq(runs.id, runId),
+              inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
+            ),
+          );
+      });
+      log.debug(
+        { runId, waitReason: reason },
+        "agent resume deferred while assigned execution host channel is unavailable",
+      );
+      return { outcome: "queued" };
+    }
+    throw err;
+  }
 
   if (current?.status === "NeedsInputIdle" || current?.status === "NeedsInput")
     await reconcileAgentPermissionResume(db, runId, hosts.transport);
@@ -492,9 +531,43 @@ export async function claimAgentResumeSlot(
           .set({ status: "NeedsInputIdle", checkpointAt: new Date() })
           .where(eq(runs.id, runId));
         await releaseAssignmentForRun(tx, runId, "checkpointed");
+        const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);
+        if (hostWait) {
+          await tx
+            .update(runs)
+            .set({
+              resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
+            })
+            .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+          log.debug(
+            { runId, hostId: placementHost.id, waitReason: hostWait },
+            "agent resume deferred by host capacity or availability",
+          );
+          return { outcome: "queued" };
+        }
+        await tx.execute(sql`SAVEPOINT agent_resume_claim`);
         const claim = await claimAgentIdleResumeInTransaction(tx, runId, {
           placement: { host: placementHost },
         });
+        if (claim.ok) {
+          const capacityWait = await reserveRunHostCapacity(tx, runId);
+          if (capacityWait) {
+            await tx.execute(sql`ROLLBACK TO SAVEPOINT agent_resume_claim`);
+            await tx.execute(sql`RELEASE SAVEPOINT agent_resume_claim`);
+            await tx
+              .update(runs)
+              .set({
+                resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
+              })
+              .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+            log.warn(
+              { runId, hostId: placementHost.id, waitReason: capacityWait },
+              "agent resume deferred after host capacity reservation refusal",
+            );
+            return { outcome: "queued" };
+          }
+        }
+        await tx.execute(sql`RELEASE SAVEPOINT agent_resume_claim`);
 
         return claim.ok
           ? { outcome: "claimed", assignmentId: claim.assignment?.id ?? null }
@@ -511,11 +584,13 @@ export async function claimAgentResumeSlot(
         : { outcome: "noop" };
     }
 
-    // NeedsInputIdle freed the slot — cap-gate the reclaim (INV-1).
+    // NeedsInputIdle freed the slot — cap-gate the reclaim (INV-1 + host slot cap).
     if (cur.status === "NeedsInputIdle") {
+      const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);
       if (
+        hostWait ||
         (await countLiveRuns(tx, "agent")) >=
-        (await effectivePoolCap(tx, "agent")).cap
+          (await effectivePoolCap(tx, "agent")).cap
       ) {
         await tx
           .update(runs)
@@ -523,15 +598,42 @@ export async function claimAgentResumeSlot(
             resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
           })
           .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+        if (hostWait) {
+          log.debug(
+            { runId, hostId: placementHost.id, waitReason: hostWait },
+            "agent idle resume deferred by host capacity or availability",
+          );
+        }
 
         return { outcome: "queued" };
       }
 
       // ADR-166 D3: the idle wake is a new driver generation, minted inside
-      // this claim.
+      // this claim. Guard capacity reservation with a SAVEPOINT so refusal
+      // never leaks a mutated checkpointAt, burned epoch, or bound handoff.
+      await tx.execute(sql`SAVEPOINT agent_idle_resume_claim`);
       const claim = await claimAgentIdleResumeInTransaction(tx, runId, {
         placement: { host: placementHost },
       });
+      if (claim.ok) {
+        const capacityWait = await reserveRunHostCapacity(tx, runId);
+        if (capacityWait) {
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT agent_idle_resume_claim`);
+          await tx.execute(sql`RELEASE SAVEPOINT agent_idle_resume_claim`);
+          await tx
+            .update(runs)
+            .set({
+              resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
+            })
+            .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+          log.warn(
+            { runId, hostId: placementHost.id, waitReason: capacityWait },
+            "agent idle resume deferred after host capacity reservation refusal",
+          );
+          return { outcome: "queued" };
+        }
+      }
+      await tx.execute(sql`RELEASE SAVEPOINT agent_idle_resume_claim`);
 
       return claim.ok
         ? { outcome: "claimed", assignmentId: claim.assignment?.id ?? null }

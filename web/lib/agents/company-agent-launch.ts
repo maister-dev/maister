@@ -31,7 +31,6 @@ import {
   buildAgentActivitySnapshot,
   withAgentComparisonScopes,
 } from "./activity-snapshot";
-import { runnerCatalogEntry } from "./runner-catalog";
 import { assertReadOnlySessionEvidence } from "./runner-readonly-evidence";
 import { buildOperationalContract } from "./launch-contract";
 import { prepareCompanyDelegatedReservation } from "./company-delegated-reservation";
@@ -46,6 +45,17 @@ import {
   installationRunProjects,
   installationRunSourceCapture,
 } from "./installation-source-capture";
+import type { CompanyPlacementPolicy } from "@/lib/execution-host/company-placement";
+import {
+  assertCompanyToolsetAllowedOnHost,
+  loadCompanyHostRunnerCatalog,
+  lookupAssignmentCompanyId,
+  reserveAddressedCompanyWorkspace,
+  resolveCompanyAgentPlacementDemand,
+  resolveCompanyBindingPlacementDemand,
+  resolveCompanyExecutionHost,
+  type CompanyLaunchPreflight,
+} from "./company-remote-workspace";
 import { retryDigest, retryRefusal } from "./retry-guards";
 
 import { capabilityAgentSchema } from "@/lib/config.schema";
@@ -57,7 +67,6 @@ import { resolveLaunchBrainContext } from "@/lib/brain/ambient-config";
 import { inspectKnowledgeEvidenceReference } from "@/lib/brain/knowledge-reference";
 import { assertNativeRunKnowledgeInputsInTransaction } from "@/lib/brain/knowledge-execution-access";
 import {
-  platformAcpRunners,
   platformRuntimeSettings,
   runs,
   runSessions,
@@ -66,9 +75,9 @@ import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
 import { createExecutionHosts, mintPlacement } from "@/lib/execution-host";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
-import { localHost } from "@/lib/execution-host/resolver";
 import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
+import { assertCompanyStandTargetsRoutable } from "@/lib/stand-operations/target-registry";
 import { bindDelegatedWorkRunInTransaction } from "@/lib/specialist-assignments/delegated-intake";
 import {
   activateInitialSpecialistAssignmentRunInTransaction,
@@ -86,14 +95,38 @@ export async function reserveCompanyAgentRun(
   userId: string,
   input: CompanyAgentContextInput,
   hosts: ExecutionHosts = createExecutionHosts({ db }),
+  placement?: CompanyPlacementPolicy,
 ): Promise<CompanyRunReservation> {
   try {
     assertUpgradeMaintenanceAllows("run_admission");
-    await db.transaction((tx) => prepareCompanyAgentContext(tx, userId, input));
-    const host = await localHost({ db, transport: hosts.transport });
+    const preview = await db.transaction((tx) =>
+      prepareCompanyAgentContext(tx, userId, input),
+    );
+    const demand = await resolveCompanyAgentPlacementDemand(db, {
+      bindingRunnerId: preview.binding.snapshot.runnerId,
+      agentRunnerId: preview.effective.parsed.runner,
+      definition: preview.effective.parsed,
+      hasInstallationGrant: Boolean(preview.binding.snapshot.installationGrant),
+    });
+    const { host, preflight } = await resolveCompanyExecutionHost(db, {
+      companyId: input.companyId,
+      placement,
+      runnerIds: demand.runnerIds,
+      hasInstallationGrant: demand.hasInstallationGrant,
+      requireSessionResume: demand.requireSessionResume,
+      transport: hosts.transport,
+    });
 
     const receipt = await db.transaction((tx) =>
-      reserveCompanyAgentRunInTransaction(tx, userId, input, hosts, host),
+      reserveCompanyAgentRunInTransaction(
+        tx,
+        userId,
+        input,
+        hosts,
+        host,
+        undefined,
+        preflight,
+      ),
     );
 
     log.info(
@@ -128,6 +161,7 @@ export async function reserveCompanyAgentRunInTransaction(
   hosts: ExecutionHosts,
   host: ExecutionHost,
   invocation?: CompanyTriggerReservation,
+  preflight?: CompanyLaunchPreflight,
 ): Promise<CompanyRunReservation> {
   assertCompanyTriggerAppointment(input.triggerSource, invocation);
   assertUpgradeMaintenanceAllows("run_admission");
@@ -172,6 +206,7 @@ export async function reserveCompanyAgentRunInTransaction(
     ...(typeof principal !== "string" && {
       installationAppointment: principal,
     }),
+    preflight,
   });
   const assignmentRevision =
     await activateInitialSpecialistAssignmentRunInTransaction(
@@ -214,6 +249,7 @@ export async function reserveCompanyAgentReplacement(
   }>,
   hosts: ExecutionHosts,
   host: ExecutionHost,
+  preflight?: CompanyLaunchPreflight,
 ): Promise<void> {
   assertUpgradeMaintenanceAllows("run_admission");
   const context = await prepareCompanyAgentReplacementContext(
@@ -239,6 +275,7 @@ export async function reserveCompanyAgentReplacement(
     scheduledRequest: context.input.snapshot.scheduledRequest,
     runnerSha256: reservation.runnerSha256,
     retryOfRunId: reservation.sourceRunId,
+    preflight,
   });
   await linkSpecialistAssignmentRunInTransaction(
     tx,
@@ -266,9 +303,32 @@ export async function reserveCompanyDelegatedAgentRun(
   db: Db,
   request: DelegatedWorkRequest,
   hosts: ExecutionHosts = createExecutionHosts({ db }),
+  placement?: CompanyPlacementPolicy,
 ): Promise<{ childRunId: string; status: string }> {
   assertUpgradeMaintenanceAllows("run_admission");
-  const host = await localHost({ db, transport: hosts.transport });
+  const target = request.prepared.target;
+  const companyId =
+    target.kind === "company_agent"
+      ? target.companyId
+      : await lookupAssignmentCompanyId(db, request.selector.assignmentId);
+  const demand =
+    companyId && target.kind === "company_agent"
+      ? await resolveCompanyBindingPlacementDemand(db, {
+          companyId,
+          bindingId: target.specialistBinding.id,
+          bindingRevision: target.specialistBinding.revision,
+        })
+      : null;
+  const resolved = companyId
+    ? await resolveCompanyExecutionHost(db, {
+        companyId,
+        placement,
+        runnerIds: demand?.runnerIds,
+        hasInstallationGrant: demand?.hasInstallationGrant,
+        requireSessionResume: demand?.requireSessionResume,
+        transport: hosts.transport,
+      })
+    : null;
 
   return db
     .transaction(async (tx) => {
@@ -280,6 +340,12 @@ export async function reserveCompanyDelegatedAgentRun(
           "Select a reviewed standalone company specialist",
         );
       if (prepared.kind === "bound") return prepared.receipt;
+      if (!resolved)
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "No eligible execution host available for delegated company specialist",
+          { details: { reason: "company_host_grant_required" } },
+        );
       const { context, work } = prepared;
       const { parent, objectiveInput } = work.definition;
 
@@ -302,12 +368,13 @@ export async function reserveCompanyDelegatedAgentRun(
         );
       const runId = work.reservedRunId;
 
-      await insertCompanyAgentRun(tx, context, hosts, host, {
+      await insertCompanyAgentRun(tx, context, hosts, resolved.host, {
         runId,
         triggerSource: "manual",
         scheduledRequest: null,
         parentRunId: parent.runId,
         rootRunId: parent.rootRunId,
+        preflight: resolved.preflight,
       });
       await bindDelegatedWorkRunInTransaction(tx, work);
       await assertNativeRunKnowledgeInputsInTransaction(tx, runId);
@@ -345,6 +412,7 @@ async function insertCompanyAgentRun(
     parentRunId?: string;
     rootRunId?: string;
     installationAppointment?: Exclude<SpecialistIntakePrincipal, string>;
+    preflight?: CompanyLaunchPreflight;
   }>,
 ): Promise<void> {
   const { runId } = execution;
@@ -352,6 +420,17 @@ async function insertCompanyAgentRun(
   const definition = context.effective.parsed;
   const installationGrant = context.binding.snapshot.installationGrant;
   const triggerSource = execution.triggerSource;
+
+  assertCompanyToolsetAllowedOnHost({
+    host,
+    companyId: context.owner.companyId,
+    hasInstallationGrant: Boolean(installationGrant),
+  });
+  await assertCompanyStandTargetsRoutable(
+    tx,
+    context.owner.companyId,
+    context.input.snapshot.objectiveInput.targetIds,
+  );
 
   if (
     installationGrant &&
@@ -378,7 +457,11 @@ async function insertCompanyAgentRun(
     .where(eq(platformRuntimeSettings.id, "singleton"))
     .for("share");
 
-  const runners = await tx.select().from(platformAcpRunners).for("share");
+  const runners = await loadCompanyHostRunnerCatalog(
+    tx,
+    host,
+    context.owner.companyId,
+  );
   const resolution = resolveCompanyAgentRunner({
     bindingRunnerId: context.binding.snapshot.runnerId,
     agent: {
@@ -387,7 +470,7 @@ async function insertCompanyAgentRun(
       workspace: definition.workspace,
     },
     platform: { defaultRunnerId: runtime?.defaultRunnerId ?? null },
-    runners: runners.map(runnerCatalogEntry),
+    runners,
   });
 
   if (
@@ -397,15 +480,19 @@ async function insertCompanyAgentRun(
   )
     throw retryRefusal("retry_runner_changed");
 
-  await assertReadOnlySessionEvidence({
-    checkDiagnostics: () =>
-      transportForExecutionHost(host, hosts.transport).diagnostics({
-        refresh: true,
-      }),
-    adapterId: resolution.runnerSnapshot.adapter,
-    runnerId: resolution.runnerId,
-    workspace: definition.workspace,
-  });
+  if (host.kind !== "outbound") {
+    await assertReadOnlySessionEvidence({
+      checkDiagnostics: () =>
+        execution.preflight?.diagnostics
+          ? Promise.resolve(execution.preflight.diagnostics)
+          : transportForExecutionHost(host, hosts.transport).diagnostics({
+              refresh: true,
+            }),
+      adapterId: resolution.runnerSnapshot.adapter,
+      runnerId: resolution.runnerId,
+      workspace: definition.workspace,
+    });
+  }
   const snapshot = captureCompanyAgentExecution(context);
   const trigger = { source: execution.triggerSource };
   // A replacement reserves the exact predecessor assignment and source capture.
@@ -523,9 +610,15 @@ async function insertCompanyAgentRun(
     ...defaultRunSessionValues(runId, resolution),
     capabilityAgent: capabilityAgentSchema.parse(resolution.capabilityAgent),
   });
-  await mintPlacement(tx, {
+  const placement = await mintPlacement(tx, {
     runId,
     reason: "launch",
     host,
+  });
+  await reserveAddressedCompanyWorkspace(tx, {
+    runId,
+    companyId: context.owner.companyId,
+    host,
+    assignment: placement,
   });
 }

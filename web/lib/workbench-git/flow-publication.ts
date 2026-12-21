@@ -168,6 +168,7 @@ export async function publishFlowBranch(
     .from(runPublications)
     .where(eq(runPublications.id, id));
 
+  if (!workspace.branch) throw forbidden();
   if (existing?.phase === "observed") return existing;
   const branch =
     existing?.headRef.slice("refs/heads/".length) ??

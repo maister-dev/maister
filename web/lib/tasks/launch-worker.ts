@@ -22,6 +22,7 @@ import {
 import { isMaisterError } from "@/lib/errors";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
+import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { operationalCauseChain } from "@/lib/agents/operational-diagnostics";
 import { POOL_RUN_KINDS, promoteNextPending } from "@/lib/scheduler";
 import {
@@ -44,7 +45,7 @@ type LaunchPool = (typeof TASK_LAUNCH_POOLS)[number];
 type PoolWork = Readonly<{ due: boolean; waitMs: number }>;
 
 /** Deadlines are scheduling hints; only the shared scheduler authorizes a claim. */
-async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
+export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
   const pending = sql`${taskLaunchIntents.dispatchCommittedAt} IS NULL
     AND ${taskLaunchIntents.settingsSnapshot}->>'kind'=${pool}
     AND NOT (${taskLaunchIntents.settingsSnapshot}->>'kind'='agent'
@@ -52,7 +53,7 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
         SELECT 1 FROM ${runs} WHERE ${runs.id}=${taskLaunchIntents.runId}
           AND ${runs.status}='Running'))`;
   const result = await projectionTransaction(db, (tx) =>
-    tx.execute<{ due: boolean; waitMs: number }>(sql`
+    tx.execute<{ due: boolean; waitMs: number; pendingProjectAgent: boolean }>(sql`
       WITH due AS (
         SELECT 1 FROM ${taskLaunchIntents} WHERE ${pending} AND (
           ${taskLaunchIntents.state} IN ('queued','run_bound')
@@ -64,6 +65,17 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
         SELECT 1 FROM ${runs}
         WHERE ${runs.companyId} IS NOT NULL AND ${runs.status}='Pending'
           AND ${runs.runKind}=${pool}
+          AND ${workspacePreparationReadySql(sql`${runs.id}`)}
+        LIMIT 1
+      ), project_agent_work AS (
+        SELECT 1 FROM ${runs}
+        WHERE ${pool} = 'agent'
+          AND ${runs.projectId} IS NOT NULL
+          AND ${runs.companyId} IS NULL
+          AND ${runs.taskLaunchIntentId} IS NULL
+          AND ${runs.status} = 'Pending'
+          AND ${runs.runKind} = 'agent'
+          AND ${workspacePreparationReadySql(sql`${runs.id}`)}
         LIMIT 1
       ), scratch_expiry AS (
         SELECT greatest(${scratchTurnInputCaptures.deadlineAt}, ${scratchTurnInputCaptures.leaseExpiresAt}) AS deadline
@@ -176,8 +188,9 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
             AND ${scratchRuns.preCreateDeadlineAt} > clock_timestamp()
           ORDER BY ${scratchRuns.preCreateDeadlineAt}, ${scratchRuns.runId} LIMIT 1)
       )
-      SELECT (exists(SELECT 1 FROM due) OR exists(SELECT 1 FROM company_work) OR exists(SELECT 1 FROM scratch_work)
+      SELECT (exists(SELECT 1 FROM due) OR exists(SELECT 1 FROM company_work) OR exists(SELECT 1 FROM project_agent_work) OR exists(SELECT 1 FROM scratch_work)
         OR exists(SELECT 1 FROM scratch_expiry WHERE deadline <= clock_timestamp()) OR exists(SELECT 1 FROM resumes)) AS due,
+        exists(SELECT 1 FROM project_agent_work) AS "pendingProjectAgent",
         coalesce(least(${MAX_RECONCILE_WAIT_MS},greatest(1,
           ceil(extract(epoch FROM (min(deadline)-clock_timestamp()))*1000)
         )),${MAX_RECONCILE_WAIT_MS})::int AS "waitMs"
@@ -185,7 +198,14 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
     `),
   );
 
-  return result.rows[0];
+  const row = result.rows[0];
+  if (row.pendingProjectAgent) {
+    log.debug(
+      { pool, wakeCause: "pending_project_agent" },
+      "ready pending project agent run detected",
+    );
+  }
+  return { due: row.due, waitMs: row.waitMs };
 }
 
 async function advancePendingScratchWork(db: Db): Promise<boolean> {

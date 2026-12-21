@@ -54,6 +54,7 @@ export async function resumeQualifiedProjectAssignments(
     WHERE head.project_id IS NOT NULL AND head.company_id IS NULL AND head.status='queued'
       AND head.project_task_id IS NOT NULL AND input.standing_definition->'schemaVersion'='2'::jsonb
       AND NOT EXISTS(SELECT 1 FROM task_launch_intents owned_intent WHERE owned_intent.task_id=head.project_task_id)
+      AND NOT EXISTS(SELECT 1 FROM task_launch_requests owned_req WHERE owned_req.task_id=head.project_task_id AND owned_req.policy_version=2 AND owned_req.state IN ('pending_source','held','accepted'))
       ${projectId ? sql`AND head.project_id=${projectId}` : sql``}
       ${taskId ? sql`AND head.project_task_id=${taskId}` : sql``}
       ${cursor ? sql`AND ${projectRecoveryHeadBounds(cursor)}` : sql``}

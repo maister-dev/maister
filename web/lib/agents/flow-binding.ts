@@ -48,7 +48,7 @@ export async function resolveFlowBoundAgent(args: {
   runId: string;
   nodeAttemptId?: string;
   executorAgent: string;
-  worktreePath: string;
+  worktreePath?: string;
   db?: Db;
   // M39 (ADR-106): the run-driving persona path (an agent launched WITH a
   // flow_ref) reuses this resolver but skips the "flow" trigger requirement —
@@ -296,6 +296,12 @@ export async function resolveFlowBoundAgent(args: {
     }
 
     // FR-C4: shared materialize step (also used for scratch broad materialization).
+    if (!args.worktreePath) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `agent "${args.agentId}" is mode=subagent and requires a local worktree path`,
+      );
+    }
     const targetPath = await materializeSubagentDefinition({
       worktreePath: args.worktreePath,
       runId: args.runId,

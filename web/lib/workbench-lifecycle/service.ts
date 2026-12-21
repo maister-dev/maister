@@ -959,7 +959,8 @@ function isReplayableRemoval(
     workspace.removalKind === expectedRemovalKind &&
     (workspace.preservationOutcome === "not_needed" ||
       workspace.preservationOutcome === "ref_created" ||
-      workspace.preservationOutcome === "snapshot_created")
+      workspace.preservationOutcome === "snapshot_created" ||
+      workspace.preservationOutcome === "diagnostic_archived")
   );
 }
 
@@ -1060,7 +1061,7 @@ function addressedArchiveResult(
 type AddressedDisposalReceipt = Pick<
   DropWorkbenchResult,
   "runStatus" | "idempotent"
-> & { preservationOutcome: "snapshot_created" | "not_needed" };
+> & { preservationOutcome: "snapshot_created" | "not_needed" | "diagnostic_archived" };
 
 type AddressedDisposalOwner =
   | { kind: "archive"; actorUserId: string | null; budget?: BudgetExport }
@@ -1129,10 +1130,9 @@ async function lockAddressedDisposalRun(
       owner.kind === "drop" || owner.kind === "discard" ? "drop" : "archive",
       "unsupported-status",
     );
-  assertCodeDeliveryAllowed(
-    run,
-    owner.kind === "retention_gc" ? "archive" : owner.kind,
-  );
+  if (owner.kind !== "retention_gc") {
+    assertCodeDeliveryAllowed(run, owner.kind);
+  }
   if (owner.kind === "archive" && owner.budget) {
     const budget = await activeBudgetExport(tx, runId, owner.budget.actorId);
     if (!budget || budget.claimId !== owner.budget.claimId ||
@@ -1213,7 +1213,8 @@ async function disposeAddressedWorkbench(
       if (
         workspace.removalKind === owner.kind &&
         ((workspace.preservationOutcome === "snapshot_created" && workspace.archivedCommit) ||
-          (workspace.preservationOutcome === "not_needed" && workspace.archivedCommit === null))
+          (workspace.preservationOutcome === "not_needed" && workspace.archivedCommit === null) ||
+          workspace.preservationOutcome === "diagnostic_archived")
       )
         return {
           completed: { runStatus: run.status, idempotent: true, preservationOutcome: workspace.preservationOutcome },
@@ -1449,7 +1450,12 @@ async function disposeAddressedWorkbench(
       removal.disposition !== archive.data.disposition || removal.fence !== archive.data.fence ||
       removal.claimId !== archive.data.claimId || removal.quiescenceId !== archive.data.quiescenceId)
     throw new MaisterError("ACP_PROTOCOL", "Workspace removal does not match the preservation receipt");
-  const preservationOutcome = archive.data.disposition === "archive" ? "snapshot_created" : "not_needed";
+  const preservationOutcome =
+    archive.data.disposition === "archive"
+      ? "snapshot_created"
+      : archive.data.disposition === "diagnostic_archive"
+        ? "diagnostic_archived"
+        : "not_needed";
   const now = owner.kind === "retention_gc" ? owner.now : new Date();
   const nextRunStatus =
     (owner.kind === "drop" || owner.kind === "discard") &&
@@ -1467,7 +1473,12 @@ async function disposeAddressedWorkbench(
     nextRunStatus,
     archivedAt: now,
     archivedBranch: null,
-    archivedCommit: archive.data.disposition === "archive" ? archive.data.retainedCommit : null,
+    archivedCommit:
+      archive.data.disposition === "archive"
+        ? archive.data.retainedCommit
+        : archive.data.disposition === "diagnostic_archive"
+          ? (archive.data.retainedCommit ?? null)
+          : null,
     preservationOutcome,
     removalKind: owner.kind,
     attemptId: reserved.attemptId,

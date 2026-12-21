@@ -10,10 +10,12 @@ import pino from "pino";
 
 import { authorizeCompanyRunUserAction } from "@/lib/agents/company-run-read-access";
 import {
+  finalizeAgentRun,
   prepareAgentRunFinalization,
   TERMINAL_CAS_SOURCE,
 } from "@/lib/agents/finalization";
 import { isCompanyFlowResource } from "@/lib/agents/operational-context";
+import { settlePendingOperationalFailureInTx } from "@/lib/agents/operational-remote-launch";
 import {
   assertAgentSessionBindingsQuiescent,
   assertAgentExecutionQuiescent,
@@ -23,9 +25,11 @@ import {
   finalizeCompanyFlowRun,
 } from "@/lib/run-results/company-flow-terminal";
 import {
+  cancelActiveAssignmentsForRun,
   ensureCompanyUserActor,
   systemCloseActiveAssignmentsForRun,
 } from "@/lib/assignments/service";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import {
   requireActiveSession,
   requireActiveUserById,
@@ -75,9 +79,19 @@ async function retireAddressedRunExecution(
   db: Db,
   claim: AddressedStopClaim,
 ): Promise<boolean> {
-  await assertTaskLaunchUserAuthority(db, claim.projectId, claim.requestedBy, [
-    "recoverRun",
-  ]);
+  const assertStopAuthorized = async () => {
+    if (claim.projectId) {
+      await assertTaskLaunchUserAuthority(
+        db,
+        claim.projectId,
+        claim.requestedBy,
+        ["recoverRun"],
+      );
+    } else {
+      await authorizeCompanyStop(db, claim.requestedBy, claim.runId);
+    }
+  };
+  await assertStopAuthorized();
   await settleAddressedWorkloadStops(db, claim);
   const hosts = createExecutionHosts({ db });
   const client = await hosts.forAssignment({ id: claim.assignmentId });
@@ -85,12 +99,7 @@ async function retireAddressedRunExecution(
 
   for (const session of await client.sessionsForRun()) {
     if (session.status !== "live") continue;
-    await assertTaskLaunchUserAuthority(
-      db,
-      claim.projectId,
-      claim.requestedBy,
-      ["recoverRun"],
-    );
+    await assertStopAuthorized();
     await client.deleteSession(session.sessionId);
     supervisorStopped = true;
   }
@@ -179,6 +188,7 @@ async function stopAddressedFlowForUser(
 
     if (
       !run ||
+      !claim.projectId ||
       run.executionAssignmentId !== claim.assignmentId ||
       run.projectId !== claim.projectId
     )
@@ -299,7 +309,7 @@ async function pendingAddressedStops(
         sql`NOT EXISTS (SELECT 1 FROM ${executionCommands} command
       WHERE command.execution_assignment_id = ${executionAssignments.id}
       AND ((command.kind = 'workspace.cancel' AND command.state <> 'succeeded')
-        OR (command.kind IN ('session.create', 'workspace.prepare', 'workspace.materialize', 'workspace.checkpoint', 'workspace.restore',
+        OR (command.kind IN ('session.create', 'workspace.prepare', 'workspace.materialize', 'workspace.integrity.capture', 'workspace.integrity.advance', 'workspace.checkpoint', 'workspace.restore',
             'runtime_object.reserve', 'runtime_object.upload')
           AND (command.state IN ('queued', 'delivering', 'accepted')
             OR command.transport_state IN ('unknown', 'reconciliation_required')))))`,
@@ -317,7 +327,7 @@ const RECOVER_ADDRESSED_FLOW_STOP_BATCH_LIMIT = 16;
 export async function recoverAddressedFlowStop(db: Db): Promise<void> {
   const readyRows = await pendingAddressedStops(
     db,
-    ["flow", "agent"],
+    ["flow"],
     RECOVER_ADDRESSED_FLOW_STOP_BATCH_LIMIT,
     { requireRequestedBy: true },
   );
@@ -340,6 +350,37 @@ export async function recoverAddressedFlowStop(db: Db): Promise<void> {
               : undefined,
         },
         "addressed flow stop recovery deferred",
+      );
+    }
+  }
+}
+
+/** Resume a bounded batch of durable addressed agent Stops once in-flight commands prove quiescence. */
+export async function recoverAddressedAgentStop(db: Db): Promise<void> {
+  const readyRows = await pendingAddressedStops(
+    db,
+    ["agent"],
+    RECOVER_ADDRESSED_FLOW_STOP_BATCH_LIMIT,
+    { requireRequestedBy: true },
+  );
+  if (readyRows.length === 0) return;
+
+  for (const ready of readyRows) {
+    if (!ready.userId) continue;
+    try {
+      await stopProjectRunForUser(db, ready.userId, ready.runId);
+    } catch (error) {
+      log.warn(
+        {
+          runId: ready.runId,
+          runKind: ready.runKind,
+          code: isMaisterError(error) ? error.code : "CRASH",
+          reason:
+            isMaisterError(error) && typeof error.details?.reason === "string"
+              ? error.details.reason
+              : undefined,
+        },
+        "addressed agent stop recovery deferred",
       );
     }
   }
@@ -525,7 +566,9 @@ async function stopProjectRunForUser(
     owner?.companyId === null &&
     owner.workspaceOwnership === "host_owned" &&
     (owner.runKind === "scratch" ||
-      (owner.runKind === "agent" && owner.agentKind === "code_delivery"))
+      (owner.runKind === "agent" &&
+        (owner.agentKind === "code_delivery" ||
+          owner.agentKind === "operational")))
   ) {
     if (owner.runKind === "scratch") {
       await assertScratchRunVisibleForActor(db, runId, userId);
@@ -545,6 +588,36 @@ async function stopProjectRunForUser(
         runStatus: result.runStatus,
         supervisorStopped: result.supervisorStopped,
       };
+    }
+    if (
+      owner.runKind === "agent" &&
+      owner.agentKind === "operational" &&
+      owner.status === "NeedsInputIdle"
+    ) {
+      const [parkedRow] = await db
+        .select({ projectId: runs.projectId })
+        .from(runs)
+        .where(eq(runs.id, runId));
+      if (!parkedRow?.projectId) throw stopSlotConflict(owner.status);
+      await assertTaskLaunchUserAuthority(db, parkedRow.projectId, userId, [
+        "recoverRun",
+      ]);
+      const finalized = await finalizeAgentRun(runId, "Abandoned", {
+        db,
+        reason: "operator",
+        closeOpenHitl: true,
+        projectOperatorUserId: userId,
+        closeAssignments: { kind: "system", reason: "operator stop" },
+      });
+      if (!finalized.finalized) {
+        const [current] = await db
+          .select({ status: runs.status })
+          .from(runs)
+          .where(eq(runs.id, runId));
+        if (current?.status !== "Abandoned")
+          throw stopSlotConflict(current?.status ?? owner.status);
+      }
+      return { ok: true, runId, runStatus: "Abandoned", supervisorStopped: false };
     }
     const claim = await claimAddressedRunStop(db, runId, userId);
 
@@ -570,6 +643,7 @@ async function stopProjectRunForUser(
       if (current?.assignmentId !== claim.assignmentId)
         throw stopSlotConflict(current?.status ?? owner.status);
       if (current.status !== "Pending") return "finalize" as const;
+      if (!claim.projectId) throw stopSlotConflict(current.status);
       await assertTaskLaunchUserAuthority(
         tx,
         claim.projectId,
@@ -580,11 +654,22 @@ async function stopProjectRunForUser(
         id: runId,
         executionAssignmentId: claim.assignmentId,
       });
-      await markAbandoned(runId, {
-        db: tx,
-        cause: { code: null, reason: "operator", source: "workbench" },
-        assignmentReleaseReason: "stopped",
-      });
+      if (owner.agentKind === "operational") {
+        await settlePendingOperationalFailureInTx(tx, {
+          runId,
+          status: "Abandoned",
+          reason: "stopped",
+          cause: "operational_cancelled",
+          domainEventSource: "operator",
+          closeAssignments: false,
+        });
+      } else {
+        await markAbandoned(runId, {
+          db: tx,
+          cause: { code: null, reason: "operator", source: "workbench" },
+          assignmentReleaseReason: "stopped",
+        });
+      }
       await systemCloseActiveAssignmentsForRun({
         db: tx,
         runId,
@@ -595,6 +680,8 @@ async function stopProjectRunForUser(
     });
 
     if (pendingSettled === "abandoned_pending") {
+      runEventWakeBus.wake(runId);
+      runEventWakeBus.wakeLaunchSource();
       try {
         await promoteNextPending({ db, pool: "agent" });
       } catch (error) {
@@ -634,13 +721,13 @@ async function stopProjectRunForUser(
         if (current?.status === "Abandoned") return null;
         if (current?.assignmentId !== claim.assignmentId)
           throw stopSlotConflict(current?.status ?? owner.status);
+        if (!claim.projectId) throw stopSlotConflict(current.status);
         await assertTaskLaunchUserAuthority(
           tx,
           claim.projectId,
           claim.requestedBy,
           ["recoverRun"],
         );
-
         return finalization.apply(tx);
       });
 
@@ -665,14 +752,111 @@ async function stopProjectRunForUser(
       deps: workbenchLifecycleDepsForUser(userId),
     });
 
-  return stopCompanyRunForUser(db, userId, runId);
+  return stopCompanyRunForUser(
+    db,
+    userId,
+    runId,
+    owner.workspaceOwnership === "host_owned",
+    owner.status,
+  );
 }
 
 async function stopCompanyRunForUser(
   db: Db,
   userId: string,
   runId: string,
+  hasHostOwnedWorkspace = false,
+  ownerStatus?: Run["status"],
 ): Promise<StopWorkbenchRunResult> {
+  if (hasHostOwnedWorkspace && ownerStatus !== "NeedsInputIdle") {
+    const claim = await claimAddressedRunStop(db, runId, userId);
+    if (claim.alreadyStopped) {
+      return {
+        ok: true,
+        runId,
+        runStatus: "Abandoned",
+        supervisorStopped: false,
+      };
+    }
+    const supervisorStopped = await retireAddressedRunExecution(db, claim);
+    const pendingOutcome = await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({
+          status: runs.status,
+          runKind: runs.runKind,
+          agentKind: runs.agentKind,
+          companyId: runs.companyId,
+          executionAssignmentId: runs.executionAssignmentId,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .for("no key update");
+      if (!current) throw unavailableScratchRun();
+      if (current.status === "Abandoned") return "already_abandoned" as const;
+      if (current.status !== "Pending") return "continue" as const;
+      await authorizeCompanyStop(tx, userId, runId);
+      await assertAgentSessionBindingsQuiescent(tx, {
+        id: runId,
+        executionAssignmentId: claim.assignmentId,
+      });
+      await settlePendingOperationalFailureInTx(tx, {
+        runId,
+        status: "Abandoned",
+        reason: "stopped",
+        cause: "operational_cancelled",
+        domainEventSource: "operator",
+        closeAssignments: false,
+      });
+      if (current.companyId) {
+        const actor = await ensureCompanyUserActor({
+          db: tx,
+          companyId: current.companyId,
+          userId,
+        });
+        await cancelActiveAssignmentsForRun({
+          db: tx,
+          runId,
+          actorId: actor.id,
+          eventKind: "cancelled",
+          reason: "Company Run stopped by operator",
+        });
+      } else {
+        await systemCloseActiveAssignmentsForRun({
+          db: tx,
+          runId,
+          reason: "operator stop",
+        });
+      }
+      return "abandoned_pending" as const;
+    });
+    if (
+      pendingOutcome === "already_abandoned" ||
+      pendingOutcome === "abandoned_pending"
+    ) {
+      if (pendingOutcome === "abandoned_pending") {
+        runEventWakeBus.wake(runId);
+        runEventWakeBus.wakeLaunchSource();
+        try {
+          await promoteNextPending({ db, pool: "agent" });
+          await promoteNextPending({ db, pool: "flow" });
+        } catch (error) {
+          log.error(
+            {
+              runId,
+              errorType: error instanceof Error ? error.name : typeof error,
+            },
+            "scheduler admission after addressed company Stop failed",
+          );
+        }
+      }
+      return {
+        ok: true,
+        runId,
+        runStatus: "Abandoned",
+        supervisorStopped,
+      };
+    }
+  }
   const run = await claimCompanyStop(db, userId, runId);
 
   if (run.status === "Abandoned")
@@ -959,7 +1143,7 @@ export async function stopOperationalSlotAsAdmin(
     }
   } else if (
     run.runKind === "agent" &&
-    run.agentKind === "code_delivery" &&
+    (run.agentKind === "code_delivery" || run.agentKind === "operational") &&
     run.workspaceOwnership === "host_owned"
   ) {
     const stopped = await stopProjectRunForUser(db, adminUser.id, runId);

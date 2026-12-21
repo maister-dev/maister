@@ -44,13 +44,28 @@ type SpecialistIntakeIdentity = Readonly<{
 export type SpecialistIntakeAttachmentOptions = Readonly<{
   attachments?: readonly ValidatedDialogueImage[];
   attachmentDigest?: string | null;
+  placementDigest?: string | null;
 }>;
+
+function computeIntakeRequestDigest(
+  data: unknown,
+  attachmentDigest?: string | null,
+  placementDigest?: string | null,
+): string {
+  if (!attachmentDigest && !placementDigest) return contentDigest(data);
+  return contentDigest({
+    request: data,
+    ...(attachmentDigest ? { attachmentDigest } : {}),
+    ...(placementDigest ? { placementDigest } : {}),
+  });
+}
 
 function intakeIdentity(
   principal: SpecialistIntakePrincipal,
   origin: AssignmentOrigin,
   request: SpecialistIntakeRequest,
   attachmentDigest?: string | null,
+  placementDigest?: string | null,
 ): SpecialistIntakeIdentity {
   const source = assignmentOriginSchema.safeParse(origin);
   const parsed = specialistIntakeRequestSchema.safeParse(request);
@@ -69,9 +84,11 @@ function intakeIdentity(
       ? { specialistBindingId: parsed.data.specialistBindingId }
       : {}),
   });
-  const requestDigest = attachmentDigest
-    ? contentDigest({ request: parsed.data, attachmentDigest })
-    : contentDigest(parsed.data);
+  const requestDigest = computeIntakeRequestDigest(
+    parsed.data,
+    attachmentDigest,
+    placementDigest,
+  );
 
   return { source: source.data, sourceKey, requestDigest };
 }
@@ -169,6 +186,7 @@ export async function inspectSpecialistIntakeReplayInTransaction(
     origin,
     request,
     attachmentOptions?.attachmentDigest,
+    attachmentOptions?.placementDigest,
   );
 
   await beginAssignmentTransaction(tx);
@@ -193,7 +211,14 @@ export async function intakeSpecialistAssignmentInTransaction(
       origin,
     });
   const attachmentDigest = attachmentOptions?.attachmentDigest ?? null;
-  const identity = intakeIdentity(principal, origin, request, attachmentDigest);
+  const placementDigest = attachmentOptions?.placementDigest ?? null;
+  const identity = intakeIdentity(
+    principal,
+    origin,
+    request,
+    attachmentDigest,
+    placementDigest,
+  );
   const { source, sourceKey, requestDigest } = identity;
 
   await beginAssignmentTransaction(tx);
@@ -219,9 +244,11 @@ export async function intakeSpecialistAssignmentInTransaction(
     owner: prepared.owner,
     specialistBindingId: prepared.specialistBindingId,
   };
-  const preparedRequestDigest = attachmentDigest
-    ? contentDigest({ request: preparedRequest, attachmentDigest })
-    : contentDigest(preparedRequest);
+  const preparedRequestDigest = computeIntakeRequestDigest(
+    preparedRequest,
+    attachmentDigest,
+    placementDigest,
+  );
 
   if (
     preparedRequestDigest !== requestDigest ||

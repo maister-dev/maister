@@ -20,8 +20,13 @@ export async function launchSourceHostIds(
   db: Db,
   projectId: string,
   placement: TaskLaunchPlacementPolicy,
+  options?: Readonly<{ requiresRepositorySource?: boolean }>,
 ): Promise<readonly string[]> {
   if (placement.kind === "pinned") return [placement.executionHostId];
+  const requiresGitOp =
+    options?.requiresRepositorySource === false
+      ? sql``
+      : sql`AND delivery.effective_operations ? 'resolveWorkspaceRevision'`;
   const { rows } = await db.execute<{ host_id: string }>(sql`
     SELECT grant_row.host_id FROM execution_host_project_grants grant_row
     JOIN execution_hosts host ON host.id = grant_row.host_id AND host.retired_at IS NULL
@@ -30,7 +35,7 @@ export async function launchSourceHostIds(
       AND delivery.expires_at > statement_timestamp()
     WHERE grant_row.project_id = ${projectId} AND grant_row.revoked_at IS NULL
       AND grant_row.binding_ack_action = 'install'
-      AND delivery.effective_operations ? 'resolveWorkspaceRevision'
+      ${requiresGitOp}
     ORDER BY grant_row.host_id
   `);
   return [...rows.map((row) => row.host_id), ...await eligibleDirectHostIds(db, projectId)];
@@ -40,6 +45,7 @@ export async function readLaunchSourceHost(
   db: Db,
   projectId: string,
   hostId: string,
+  options?: Readonly<{ requiresRepositorySource?: boolean }>,
 ): Promise<LaunchSourceHost> {
   if ((await eligibleDirectHostIds(db, projectId)).includes(hostId)) {
     const [project] = await db
@@ -50,7 +56,12 @@ export async function readLaunchSourceHost(
     return { hostId, binding: null };
   }
   const lease = await readActiveDeliveryLease(db, hostId);
-  if (!lease?.effectiveOperations.includes("resolveWorkspaceRevision")) throw sourceUnavailable();
+  if (
+    !lease ||
+    (options?.requiresRepositorySource !== false &&
+      !lease.effectiveOperations.includes("resolveWorkspaceRevision"))
+  )
+    throw sourceUnavailable();
   try {
     const grant = await requireAppliedProjectBinding(db, hostId, projectId);
     return { hostId, binding: {

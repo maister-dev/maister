@@ -453,7 +453,10 @@ function isParkAvailable(context: BudgetBreachAvailabilityContext): boolean {
   }
 
   if (context.runKind === "agent") {
-    return context.agentWorkspace === "worktree";
+    return (
+      context.agentKind !== "operational" &&
+      context.agentWorkspace === "worktree"
+    );
   }
 
   return context.runKind === "flow" || context.runKind === "scratch";

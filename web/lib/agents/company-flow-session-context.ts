@@ -9,8 +9,7 @@ import type { EffectiveAgentDefinition } from "./effective";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { RunResultContract } from "@/lib/run-results/types";
 
-import { eq } from "drizzle-orm";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { requireCompanyKnowledgeRunOwner } from "./company-run-credential-owner";
@@ -22,6 +21,7 @@ import { resolveInstalledAgentDefinition } from "./effective";
 import { agentDefinitionSha256 } from "./activity-snapshot";
 import { bindingConfigurationSchema } from "./company-binding-types";
 import { resolveAgentConfig } from "./config";
+import { loadCompanyHostRunnerCatalog } from "./company-remote-workspace";
 import { runnerCatalogEntry } from "./runner-catalog";
 import { companyReplacementTriggerSource } from "./company-trigger-reservation";
 
@@ -29,6 +29,8 @@ import { resolveCompanyAgentRunner } from "@/lib/acp-runners/resolve";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { validateGraphManifest } from "@/lib/config";
 import {
+  executionAssignments,
+  executionHosts,
   runs,
   runSessions,
   platformAcpRunners,
@@ -153,6 +155,7 @@ export async function loadCompanyFlowSessionContext(
     const sessionContext = await loadFrozenCompanyGraphSessions(
       tx,
       runId,
+      owner.companyId,
       sessionNames,
     );
 
@@ -380,6 +383,7 @@ async function loadPinnedCompanyGraphContract(
 async function loadFrozenCompanyGraphSessions(
   tx: CompanyFlowQuery,
   runId: string,
+  companyId: string,
   sessionNames: readonly string[],
 ): Promise<Pick<CompanyFlowSessionContext, "sessions" | "primarySessionName">> {
   const retainedSessions = await tx
@@ -399,9 +403,30 @@ async function loadFrozenCompanyGraphSessions(
       "CONFIG",
       "The company graph's frozen session set does not match its compiled declaration",
     );
-  const catalog = (await tx.select().from(platformAcpRunners).for("share")).map(
-    runnerCatalogEntry,
-  );
+  const [assignedHost] = await tx
+    .select({
+      id: executionHosts.id,
+      kind: executionHosts.kind,
+    })
+    .from(runs)
+    .innerJoin(
+      executionAssignments,
+      and(
+        eq(executionAssignments.id, runs.executionAssignmentId),
+        eq(executionAssignments.runId, runs.id),
+      ),
+    )
+    .innerJoin(
+      executionHosts,
+      eq(executionHosts.id, executionAssignments.executionHostId),
+    )
+    .where(eq(runs.id, runId))
+    .limit(1);
+  const catalog = assignedHost
+    ? await loadCompanyHostRunnerCatalog(tx as Db, assignedHost, companyId)
+    : (await tx.select().from(platformAcpRunners).for("share")).map(
+        runnerCatalogEntry,
+      );
   const sessions = retainedSessions.map((session): CompanyFlowRunSession => {
     const { runnerId, runnerSnapshot } = session;
 

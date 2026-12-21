@@ -79,13 +79,19 @@ export async function handleOwnedAgentWebhook(
                   admission:
                     admission.kind === "qualification_wait"
                       ? admission
-                      : {
-                          kind: "accepted",
-                          intentId: admission.receipt.intentId,
-                          taskId: admission.receipt.taskId,
-                          state: admission.receipt.state,
-                          runId: admission.receipt.runId,
-                        },
+                      : admission.kind === "pending_source"
+                        ? {
+                            kind: "pending_source",
+                            requestId: admission.requestId,
+                            receipt: admission.receipt,
+                          }
+                        : {
+                            kind: "accepted",
+                            intentId: admission.receipt.intentId,
+                            taskId: admission.receipt.taskId,
+                            state: admission.receipt.state,
+                            runId: admission.receipt.runId,
+                          },
                 }
               : {}),
           },

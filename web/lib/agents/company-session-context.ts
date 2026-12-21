@@ -25,6 +25,7 @@ import { resolveInstalledAgentDefinition } from "./effective";
 import { agentDefinitionSha256 } from "./activity-snapshot";
 import { resolveAgentConfig } from "./config";
 import { scheduledRequestBlock } from "./scheduled-request";
+import { isCompanyRunRunnerReadyInTx } from "./company-remote-workspace";
 import { companyReplacementTriggerSource } from "./company-trigger-reservation";
 
 import { resolveAmbientMemoryEnabled } from "@/lib/brain/ambient-config";
@@ -193,10 +194,18 @@ export async function loadCompanyAgentSessionContext(
         .for("share")
     : [];
 
+  const runnerReady = runner
+    ? await isCompanyRunRunnerReadyInTx(tx, {
+        runId,
+        companyId: owner.companyId,
+        runner,
+      })
+    : false;
+
   if (
     !runner ||
     !runner.enabled ||
-    runner.readinessStatus !== "Ready" ||
+    !runnerReady ||
     runner.adapter !== session?.snapshot?.adapter ||
     runner.capabilityAgent !== session.snapshot.capabilityAgent
   )

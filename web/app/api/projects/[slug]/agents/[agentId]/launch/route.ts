@@ -19,6 +19,7 @@ import {
   taskLaunchErrorResponse,
 } from "@/lib/tasks/launch-http";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
+import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { privateJson } from "@/lib/api/private-json";
 import { projectRoutedManualAssignmentRequestSchema } from "@/lib/specialist-assignments/intake-types";
 import { submitProjectRoutedManualAssignment } from "@/lib/specialist-assignments/project-routed-manual-intake";
@@ -30,6 +31,7 @@ const legacyBodySchema = z
     taskId: z.string().guid().optional(),
     runnerId: z.string().min(1).max(128).optional(),
     workspace: z.enum(["none", "repo_read", "worktree"]).optional(),
+    placement: taskLaunchPlacementSchema.optional(),
     expectedTaskRevision: z.number().int().nonnegative().optional(),
     expectedSettingsToken: z.string().min(1).max(256).optional(),
   })
@@ -104,9 +106,11 @@ export async function POST(
     const input = {
       agentId,
       projectId: project.id,
+      userId: user.id,
       taskId: body.taskId ?? null,
       launchOverrideRunnerId: body.runnerId ?? null,
       workspace: body.workspace ?? null,
+      placement: body.placement ?? null,
       trigger: { source: "manual" as const },
     };
 
@@ -138,6 +142,7 @@ export async function POST(
             ...metadata,
             agentId,
             ...(body.workspace ? { workspace: body.workspace } : {}),
+            ...(body.placement ? { placement: body.placement } : {}),
           },
           taskLaunchRequestKey(req),
         );

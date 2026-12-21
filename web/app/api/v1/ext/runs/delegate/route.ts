@@ -49,14 +49,16 @@ import {
 } from "@/lib/orchestrator/launch-operation";
 import {
   acceptServerTaskLaunch,
+  requiresVersionedTaskLaunchPlacement,
   serverTaskLaunchRequest,
 } from "@/lib/tasks/launch-intent";
+import { acceptVersionedServerTaskLaunch } from "@/lib/tasks/launch-v2";
 import {
   tokenTaskLaunchPrincipal,
   assertTaskLaunchDelegationTokenAuthority,
 } from "@/lib/tasks/launch-token";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
-import { taskLaunchIntents, runs } from "@/lib/db/schema";
+import { projects, taskLaunchIntents, taskLaunchRequests, runs } from "@/lib/db/schema";
 import { abandonUnlaunchedTasks, createTask } from "@/lib/services/tasks";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import {
@@ -377,13 +379,34 @@ export async function POST(
                 ),
               ),
             );
+          const [v2Request] = intent
+            ? []
+            : await db
+                .select({ id: taskLaunchRequests.id })
+                .from(taskLaunchRequests)
+                .where(
+                  and(
+                    eq(taskLaunchRequests.taskId, existing[0].id),
+                    eq(taskLaunchRequests.principalKind, "system"),
+                    eq(
+                      taskLaunchRequests.principalId,
+                      `delegated_child:${existing[0].id}`,
+                    ),
+                    eq(
+                      taskLaunchRequests.requestKey,
+                      `delegated_child:${existing[0].id}`,
+                    ),
+                    eq(taskLaunchRequests.policyVersion, 2),
+                  ),
+                );
+          const existingLaunch = intent ?? (v2Request ? { id: v2Request.id, runId: null } : undefined);
 
-          if (intent) {
-            const [actual] = intent.runId
+          if (existingLaunch) {
+            const [actual] = existingLaunch.runId
               ? await db
                   .select({ status: runs.status })
                   .from(runs)
-                  .where(eq(runs.id, intent.runId))
+                  .where(eq(runs.id, existingLaunch.runId))
               : [];
 
             await db.transaction(async (tx: Db) => {
@@ -430,9 +453,9 @@ export async function POST(
             return NextResponse.json(
               {
                 accepted: true,
-                intentId: intent.id,
-                runId: intent.runId,
-                childRunId: intent.runId,
+                intentId: existingLaunch.id,
+                runId: existingLaunch.runId,
+                childRunId: existingLaunch.runId,
                 childTaskId: existing[0].id,
                 status: actual?.status ?? "Queued",
               },
@@ -691,27 +714,55 @@ export async function POST(
                   ? { runnerId: body.runnerOverride }
                   : {}),
               };
+              const [projectRow] = await db
+                .select()
+                .from(projects)
+                .where(eq(projects.id, ctx.projectId));
+              const audit = {
+                recordSuccessAudit: async (tx: Db) => {
+                  await recordRequiredTokenAudit(
+                    {
+                      ...tokenAuditIdentity(ctx.actor),
+                      projectId: ctx.projectId,
+                      scopeUsed: "runs:delegate",
+                      endpoint: ENDPOINT,
+                      method: "POST",
+                      result: "ok",
+                      statusCode: 202,
+                    },
+                    tx,
+                  );
+                },
+              };
+              if (
+                projectRow &&
+                (await requiresVersionedTaskLaunchPlacement(db, projectRow))
+              ) {
+                const receiptV2 = await acceptVersionedServerTaskLaunch(
+                  db,
+                  source,
+                  selection,
+                  `delegated_child:${childTaskId}`,
+                  audit,
+                );
+                return NextResponse.json(
+                  {
+                    accepted: true,
+                    intentId: receiptV2.requestId,
+                    runId: null,
+                    childRunId: null,
+                    childTaskId,
+                    status: "Queued",
+                  },
+                  { status: 202 },
+                );
+              }
               const receipt = await acceptServerTaskLaunch(
                 db,
                 source,
                 await serverTaskLaunchRequest(db, source, selection),
                 `delegated_child:${childTaskId}`,
-                {
-                  recordSuccessAudit: async (tx) => {
-                    await recordRequiredTokenAudit(
-                      {
-                        ...tokenAuditIdentity(ctx.actor),
-                        projectId: ctx.projectId,
-                        scopeUsed: "runs:delegate",
-                        endpoint: ENDPOINT,
-                        method: "POST",
-                        result: "ok",
-                        statusCode: 202,
-                      },
-                      tx,
-                    );
-                  },
-                },
+                audit,
               );
 
               wakeAcceptedTaskLaunch(db, receipt);

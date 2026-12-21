@@ -30,11 +30,14 @@ export type ProjectSpecialistIntakeRequest = z.infer<
   typeof projectSpecialistIntakeRequestSchema
 >;
 
+import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
+
 export const manualSpecialistAssignmentRequestSchema =
   specialistIntakeRequestSchema
     .extend({
       input: specialistIntakeRequestSchema.shape.input.default(""),
       idempotencyKey: knowledgeDeliveryKeySchema,
+      placement: taskLaunchPlacementSchema.optional(),
     })
     .strict();
 

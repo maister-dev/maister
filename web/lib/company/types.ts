@@ -134,6 +134,7 @@ export const COMPANY_ACTIONS = [
   "targets:restart",
   "targets:recover",
   "targets:manage",
+  "hosts:manage",
 ] as const;
 
 export type CompanyAction = (typeof COMPANY_ACTIONS)[number];

@@ -37,6 +37,7 @@ import {
   resolveAgentContextExecutionPolicy,
 } from "@/lib/agents/launch";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
+import { contentDigest } from "@/lib/evaluations/digest";
 import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
@@ -52,6 +53,7 @@ export type ProjectRequestInvocation = Readonly<{
   addressedAgentId?: string;
   sourceRestrictions?: readonly KnowledgeAccessRestriction[];
   attachmentOptions?: SpecialistIntakeAttachmentOptions;
+  placement?: LaunchAgentRunInput["placement"];
 }>;
 const log = pino({
   name: "project-request-intake",
@@ -218,12 +220,19 @@ export async function submitProjectUserRequest(
           preset: "supervised",
         });
 
+      const intakeOptions = invocation.placement
+        ? {
+            ...invocation.attachmentOptions,
+            placementDigest: contentDigest(invocation.placement),
+          }
+        : invocation.attachmentOptions;
+
       return inspectSpecialistIntakeReplayInTransaction(
         tx,
         userId,
         origin,
         originalRequest,
-        invocation.attachmentOptions,
+        intakeOptions,
       );
     });
 
@@ -241,6 +250,12 @@ export async function submitProjectUserRequest(
       return replay;
     }
     assertUpgradeMaintenanceAllows("run_admission");
+    const intakeOptions = invocation.placement
+      ? {
+          ...invocation.attachmentOptions,
+          placementDigest: contentDigest(invocation.placement),
+        }
+      : invocation.attachmentOptions;
     const receipt =
       replay ??
       (await db.transaction((tx) =>
@@ -256,7 +271,7 @@ export async function submitProjectUserRequest(
               request,
               invocation,
             ),
-          invocation.attachmentOptions,
+          intakeOptions,
         ),
       ));
 
@@ -298,6 +313,7 @@ export async function submitProjectUserRequest(
       agentId,
       trigger: invocation.trigger,
       taskId: invocation.taskId,
+      ...(invocation.placement ? { placement: invocation.placement } : {}),
       runId: invocation.source?.runId,
       agentScheduleId: invocation.source?.scheduleId,
       scheduledRequestSnapshot: invocation.scheduledRequest,

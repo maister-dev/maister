@@ -97,8 +97,7 @@ type MissingWorkspaceCandidate = {
   archivedBranch: string | null;
   archivedAt: Date | null;
   archivedCommit: string | null;
-  preservationOutcome:
-    "not_needed" | "ref_created" | "snapshot_created" | "legacy_unknown" | null;
+  preservationOutcome: schema.WorkspacePreservationOutcome | null;
   runKind: "flow" | "scratch" | "agent";
   runStatus: WorkbenchRunStatus;
 };

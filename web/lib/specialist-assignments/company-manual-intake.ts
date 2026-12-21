@@ -45,7 +45,7 @@ export async function reserveCompanyManualAssignment(
       idempotencyKey: request.idempotencyKey,
     }),
   };
-  const { idempotencyKey: _key, ...originalRequest } = request;
+  const { idempotencyKey: _key, placement, ...originalRequest } = request;
 
   return reserveCompanyUserRequest(
     db,
@@ -55,6 +55,7 @@ export async function reserveCompanyManualAssignment(
     "manual",
     hosts,
     attachmentOptions,
+    placement,
   );
 }
 

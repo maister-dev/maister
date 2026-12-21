@@ -63,6 +63,7 @@ import {
   asError,
   executorFromRunnerSnapshot,
   resolveFlowRuntimeRoot,
+  isAddressedCompanyFlow,
   isCompanyFlowRun,
   requireProjectFlowRun,
   requireRepositoryFlowRun,
@@ -2516,7 +2517,10 @@ async function materializeNodeCapabilities(
   checkDiagnostics: () => Promise<SupervisorDiagnosticsStatus>,
 ): Promise<MaterializedNodeCapabilities | undefined> {
   if (isCompanyFlowRun(loaded)) {
-    const companyWorktree = requireFlowWorktree(worktreePath);
+    const addressedCompany = isAddressedCompanyFlow(loaded);
+    const companyWorktree = addressedCompany
+      ? undefined
+      : requireFlowWorktree(worktreePath);
     const definition = node.source.node;
 
     if (definition.type !== "ai_coding" && definition.type !== "orchestrator")
@@ -2546,7 +2550,8 @@ async function materializeNodeCapabilities(
       runId: loaded.run.id,
       nodeAttemptId,
       sessionName: node.session ?? "default",
-      worktreePath: companyWorktree,
+      worktreePath: companyWorktree ?? null,
+      addressed: addressedCompany,
       checkDiagnostics,
     });
 
@@ -3252,8 +3257,11 @@ export async function runGraph(
     }
   }
 
+  const addressedCompany = isAddressedCompanyFlow(loaded);
   const worktreePath = isCompanyFlowRun(loaded)
-    ? companyAgentWorkdirPath(loaded.run.companyId, runId)
+    ? addressedCompany
+      ? undefined
+      : companyAgentWorkdirPath(loaded.run.companyId, runId)
     : loaded.workspace.worktreePath ?? undefined;
   // M14 T4.1 / M27 T-B5 (ADR-069): load the live selectable catalog ONCE, then
   // PIN it to the launch-frozen `runs.resolved_capability_set` snapshot so a
@@ -3603,7 +3611,11 @@ export async function runGraph(
   let currentAttemptId: string | null = null;
 
   try {
-    if (isCompanyFlowRun(loaded)) await prepareCompanyFlowWorkspace(db, runId);
+    if (isCompanyFlowRun(loaded))
+      await prepareCompanyFlowWorkspace(db, runId, {
+        transport: opts.executionHosts?.transport,
+        signal: opts.driver?.signal ?? opts.signal,
+      });
     if (!isCompanyFlowRun(loaded))
       await assertTaskAdmissionForDispatch(rootDb, runId);
     if (addressedProject && opts.driver)
@@ -4532,7 +4544,7 @@ export async function runGraph(
             async () =>
               (await ensureExecution()).admin.diagnostics({ refresh: true }),
           );
-          if (isCompanyFlowRun(loaded))
+          if (isCompanyFlowRun(loaded) && !addressedCompany)
             await witnessCompanyFlowMaterialization(db, runId);
 
           // T4.2: persist the run-start materialization plan (write-once).
@@ -4617,14 +4629,37 @@ export async function runGraph(
                       ? "product-flow"
                       : "project-run",
               );
-              const { readDataPlaneMediaCapability } = await import("@/lib/services/structured-ask-media");
+              const { readDataPlaneMediaCapability, readMediaQuestionVersion } =
+                await import("@/lib/services/structured-ask-media");
               const mediaPublisher = Boolean(
                 publicationAssignmentId &&
                   (await readDataPlaneMediaCapability(db, publicationAssignmentId)),
               );
-              const facadeServer = descriptor && mediaPublisher ? {
-                ...descriptor, env: { ...descriptor.env, MAISTER_RUN_ATTACHMENT_PUBLISH: "1" },
-              } : descriptor;
+              const companySpecialistMedia = Boolean(
+                company &&
+                  process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS === "1" &&
+                  (await readMediaQuestionVersion(
+                    db,
+                    (await ensureExecution()).client.assignment.id,
+                    nodeRunnerSnapshot,
+                    { domain: "specialist" },
+                  )),
+              );
+              const facadeServer =
+                descriptor && (mediaPublisher || companySpecialistMedia)
+                  ? {
+                      ...descriptor,
+                      env: {
+                        ...descriptor.env,
+                        ...(mediaPublisher
+                          ? { MAISTER_RUN_ATTACHMENT_PUBLISH: "1" }
+                          : {}),
+                        ...(companySpecialistMedia
+                          ? { MAISTER_NATIVE_MEDIA_ASK_OWNER: "specialist" }
+                          : {}),
+                      },
+                    }
+                  : descriptor;
 
               if (!facadeServer && productTaskNode)
                 throw new MaisterError(

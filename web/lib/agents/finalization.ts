@@ -5,7 +5,10 @@ import type { UnsupportedAcpMessage } from "../../../runtime/unsupported-acp-mes
 import type { ExecutionHosts } from "@/lib/execution-host";
 import type { AgentPreparationOwner } from "@/lib/agents/preparation-workspace";
 import type { RawNodeOutputPayload } from "@/lib/flows/graph/node-output";
-import type { OperationalFailureDiagnostic } from "@/lib/agents/operational-diagnostics";
+import {
+  readWorkspaceIntegrityLimit,
+  type OperationalFailureDiagnostic,
+} from "@/lib/agents/operational-diagnostics";
 import type { DomainEventActor } from "@/lib/domain-events/outbox";
 import type { Db } from "@/lib/execution-host/db";
 import type { Run, Workspace, Project } from "@/lib/db/schema";
@@ -273,7 +276,6 @@ function finalStatusForCleanAgentExit(
   context: FinalizationContext,
 ): AgentFinalStatus {
   const { run, workspaceRows } = context;
-  if (run.agentKind === "operational") return "Done";
   const mode = run.agentWorkspace ?? context.workspaceContext?.workspace;
   const owner = workspaceRows.find((row) => row.ownershipKind === "host_owned");
   if (owner) {
@@ -300,6 +302,7 @@ function finalStatusForCleanAgentExit(
         },
       );
   }
+  if (run.agentKind === "operational") return "Done";
   // Shared writers review the root's diff even without an individual checkout.
   if (mode === "worktree") return "Review";
   if (mode === "none" || mode === "repo_read") return "Done";
@@ -428,19 +431,6 @@ async function loadFinalizationContext(
     .where(eq(runs.id, runId));
 
   if (!run) return null;
-  if (run.companyId !== null) {
-    await operationalWorkspace(db, run);
-
-    return { run, workspaceRows: [], workspaceContext: null, project: null };
-  }
-  if (!run.projectId)
-    throw new MaisterError(
-      "PRECONDITION",
-      "agent finalization requires its project provenance",
-      {
-        details: { reason: "agent_finalization_project_missing", runId },
-      },
-    );
   const workspaceRows = await db
     .select({
       id: workspaces.id,
@@ -483,6 +473,29 @@ async function loadFinalizationContext(
     )
     .where(eq(workspaces.runId, runId))
     .orderBy(workspaces.id);
+  if (run.companyId !== null) {
+    const hasHostOwned = workspaceRows.some(
+      (row) => row.ownershipKind === "host_owned",
+    );
+    if (!hasHostOwned) {
+      await operationalWorkspace(db, run);
+    }
+
+    return {
+      run,
+      workspaceRows: hasHostOwned ? workspaceRows : [],
+      workspaceContext: null,
+      project: null,
+    };
+  }
+  if (!run.projectId)
+    throw new MaisterError(
+      "PRECONDITION",
+      "agent finalization requires its project provenance",
+      {
+        details: { reason: "agent_finalization_project_missing", runId },
+      },
+    );
   const workspaceContext =
     run.agentId &&
     !workspaceRows.some((row) => row.ownershipKind === "host_owned")
@@ -513,6 +526,25 @@ export async function prepareAgentRunFinalization(
     opts,
     TERMINAL_CAS_SOURCE[outcome],
   );
+}
+
+/** Settle a checkpointed NeedsInputIdle agent run as Failed when resume authority is permanently revoked. */
+export async function finalizeRevokedIdleAgentRun(
+  runId: string,
+  opts: AgentFinalizeOptions = {},
+): Promise<{ finalized: boolean; status?: AgentFinalStatus }> {
+  const db = opts.db ?? getDb();
+  const prepared = await prepareAgentFinalization(
+    runId,
+    "Failed",
+    { ...opts, db },
+    ["NeedsInputIdle"],
+    { failurePhase: "before_dispatch" },
+  );
+  const result = await db.transaction((tx) => prepared.apply(tx));
+  await prepared.afterCommit(result);
+
+  return result;
 }
 
 /** A launch preparation failed before any session or prompt was dispatched. */
@@ -728,27 +760,45 @@ async function prepareAgentFinalization(
       };
     }
   }
+  const hasHostOwnedWorkspace = workspaceRows.some(
+    (row) => row.ownershipKind === "host_owned",
+  );
+  const skipParkedRemoteTerminalVerify =
+    hasHostOwnedWorkspace &&
+    preparedRun.status === "NeedsInputIdle" &&
+    outcome !== "Done";
   const operationalIntegrity =
     preparedRun.agentKind === "operational"
-      ? opts.undispatchedCancellation
+      ? opts.undispatchedCancellation || skipParkedRemoteTerminalVerify
         ? { verdict: "unchecked" as const, reasonCodes: [], changedPaths: [] }
-        : await inspectOperationalRun(_db, preparedRun).catch(
-            (error: unknown) => {
-              log.warn(
-                {
-                  runId,
-                  errorType: error instanceof Error ? error.name : "unknown",
-                },
-                "operational-final-integrity-unavailable",
-              );
+        : await inspectOperationalRun(_db, preparedRun, "final_verification", {
+            verifyPhase: "terminal",
+            assignmentId: preparedRun.executionAssignmentId ?? undefined,
+            transport: opts.executionHosts?.transport,
+            hasHostOwnedWorkspace,
+          }).catch((error: unknown) => {
+            const reason =
+              isMaisterError(error) && typeof error.details?.reason === "string"
+                ? error.details.reason
+                : "operational_integrity_probe_failed";
+            const integrityLimit = readWorkspaceIntegrityLimit(error);
+            log.warn(
+              {
+                runId,
+                reason,
+                integrityLimit,
+                errorType: error instanceof Error ? error.name : "unknown",
+              },
+              "operational-final-integrity-unavailable",
+            );
 
-              return {
-                verdict: "indeterminate" as const,
-                reasonCodes: ["operational_integrity_probe_failed"],
-                changedPaths: [],
-              };
-            },
-          )
+            return {
+              verdict: "indeterminate" as const,
+              reasonCodes: [reason],
+              changedPaths: [],
+              ...(integrityLimit ? { integrityLimit } : {}),
+            };
+          })
       : null;
   const operationalDecision = operationalIntegrity
     ? operationalTerminalDecision({
@@ -760,6 +810,7 @@ async function prepareAgentFinalization(
   const qualificationPublication = await prepareQualificationPublication(
     _db,
     preparedRun,
+    { transport: opts.executionHosts?.transport },
   );
   const effectiveStatus =
     operationalDecision?.status ??
@@ -1811,9 +1862,24 @@ export async function finalizeAgentRun(
     opts.undispatchedCancellation;
   let expectedAssignmentId = opts.expectedAssignmentId;
   let executionHosts = opts.executionHosts;
+  const assignmentActive = run?.executionAssignmentId
+    ? (
+        await db
+          .select({ state: executionAssignments.state })
+          .from(executionAssignments)
+          .where(
+            and(
+              eq(executionAssignments.id, run.executionAssignmentId),
+              eq(executionAssignments.runId, runId),
+            ),
+          )
+          .limit(1)
+      )[0]?.state === "active"
+    : false;
   if (
     run?.agentKind === "operational" &&
     run.executionAssignmentId &&
+    assignmentActive &&
     TERMINAL_CAS_SOURCE[outcome].includes(run.status)
   ) {
     if (

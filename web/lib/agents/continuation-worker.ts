@@ -34,6 +34,7 @@ import {
   executionAssignments,
   executionCommands,
   hitlRequests,
+  operationalIntegrityObservations,
   runMessages,
   runs,
   runSessionIncarnations,
@@ -42,6 +43,7 @@ import {
 } from "@/lib/db/schema";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { isFencedError } from "@/lib/execution-host/deliverer";
+import { OperationalIntegrityVerifyPendingError } from "@/lib/execution-host/operational-integrity";
 import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
@@ -57,6 +59,31 @@ const log = pino({
 // dispatch for this long; only a row still queued after it was left behind by
 // a process death or a retryable failure (ADR-182 open item A4).
 export const SCRATCH_REDRIVE_SETTLE_MS = 5_000;
+
+/**
+ * Exclude runs whose current assignment already has an accepted/delivering
+ * remote `workspace.integrity.verify` scan awaiting its outbox terminal event
+ * (up to 240s) until either the observation projects (waking `runEventWakeBus`)
+ * or `next_attempt_at` expires for `GET /v1/commands/:id` reconciliation.
+ */
+export function remoteIntegrityVerifyInFlight(
+  runId: typeof runs.id,
+  assignmentId: typeof runs.executionAssignmentId,
+) {
+  return sql`EXISTS (
+    SELECT 1 FROM ${executionCommands} AS ec
+    WHERE ec.run_id = ${runId}
+      AND ec.execution_assignment_id = ${assignmentId}
+      AND ec.kind = 'workspace.integrity.verify'
+      AND ec.state IN ('delivering', 'accepted')
+      AND NOT EXISTS (
+        SELECT 1 FROM ${operationalIntegrityObservations} AS oio
+        WHERE oio.command_id = ec.id
+      )
+      AND ec.next_attempt_at IS NOT NULL
+      AND ec.next_attempt_at > clock_timestamp()
+  )`;
+}
 
 /** Detached, like every other wake of the scratch dispatcher: it awaits the
  * whole turn it starts (ADR-182 C27). Single-winner by the dispatcher's own
@@ -179,6 +206,7 @@ export function startAgentContinuationWorker(input: {
                 inArray(runs.runKind, ["agent", "scratch"]),
                 cursor ? gt(runs.id, cursor) : undefined,
                 sql`NOT ${agentContinuationBlocked(runs.id)}`,
+                sql`NOT ${remoteIntegrityVerifyInFlight(runs.id, runs.executionAssignmentId)}`,
                 or(
                   and(
                     eq(runs.runKind, "agent"),
@@ -505,10 +533,24 @@ export function startAgentContinuationWorker(input: {
           ...input,
           executionHosts: hosts,
           signal,
+          yieldOnPendingIntegrity: true,
         });
         reason = null;
       } catch (error) {
         if (controller.signal.aborted) return;
+        if (error instanceof OperationalIntegrityVerifyPendingError) {
+          reason = null;
+          log.debug(
+            {
+              workerId,
+              runId: error.runId,
+              commandId: error.commandId,
+              verifyPhase: error.verifyPhase,
+            },
+            "agent continuation yielded while remote integrity scan completes asynchronously",
+          );
+          return;
+        }
         if (error instanceof AgentPromptContinuationPending || signal.aborted)
           return;
         if (isFencedError(error)) {

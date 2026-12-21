@@ -21,6 +21,7 @@ import {
 } from "drizzle-orm";
 import pino from "pino";
 
+import { WORKSPACE_INTEGRITY } from "../../runtime/execution-host-profile";
 import {
   currentFlowQuestionResumeEligible,
   loadFlowQuestionCheckpointHost,
@@ -1080,6 +1081,12 @@ export async function promoteNextPending(
   // imports this module — a static import would cycle).
   const launchC2Fn = opts.launchRun;
 
+  const revokedAgentResumes: Array<{
+    runId: string;
+    reason: string;
+    hostId: string;
+  }> = [];
+
   const decision = await db.transaction(async (tx: Db) => {
     await takeSchedulerLock(tx);
 
@@ -1788,15 +1795,87 @@ export async function promoteNextPending(
           const host = previous
             ? await getHostById(tx, previous.executionHostId)
             : null;
+          const [agentMeta]: Array<{ agentKind: string | null }> = await tx
+            .select({ agentKind: runs.agentKind })
+            .from(runs)
+            .where(eq(runs.id, runId));
+          const lease =
+            host && host.kind === "outbound"
+              ? await readActiveDeliveryLease(tx, host.id)
+              : null;
+          const outboundReady = Boolean(
+            lease?.effectiveOperations.includes("createSession") &&
+              (agentMeta?.agentKind !== "operational" ||
+                (lease.effectiveOperations.includes(
+                  "sendWorkspaceIntegrityCommand",
+                ) &&
+                  lease.effectiveOperations.includes(WORKSPACE_INTEGRITY))),
+          );
 
-          if (!host || host.retiredAt || (host.kind === "outbound"
-            ? !(await readActiveDeliveryLease(tx, host.id))?.effectiveOperations.includes("createSession")
-            : host.readiness !== "ready")) {
+          if (
+            !host ||
+            host.retiredAt ||
+            (host.kind === "outbound"
+              ? !outboundReady
+              : host.readiness !== "ready")
+          ) {
+            log.debug(
+              {
+                runId,
+                hostId: host?.id ?? null,
+                agentKind: agentMeta?.agentKind ?? null,
+              },
+              "queued agent resume original host not ready; staying parked on original host",
+            );
             continue;
           }
-          const resumed = await claimAgentIdleResumeInTransaction(tx, runId, {
-            placement: { host },
-          });
+          let resumed: Awaited<ReturnType<typeof claimAgentIdleResumeInTransaction>>;
+          try {
+            resumed = await tx.transaction((sp: Db) =>
+              claimAgentIdleResumeInTransaction(sp, runId, {
+                placement: { host },
+              }),
+            );
+          } catch (error) {
+            const reason = isMaisterError(error) ? error.details?.reason : null;
+            if (
+              isMaisterError(error) &&
+              error.code === "EXECUTOR_UNAVAILABLE" &&
+              typeof reason === "string"
+            ) {
+              const permanentRevocation =
+                reason === "project_binding_required" ||
+                reason === "host_project_unauthorized" ||
+                reason === "host_project_binding_missing" ||
+                reason === "host_project_binding_stale" ||
+                reason === "host_retired" ||
+                reason === "host_identity_mismatch";
+              if (permanentRevocation) {
+                await tx
+                  .update(runs)
+                  .set({ resumeRequestedAt: null })
+                  .where(
+                    and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")),
+                  );
+                revokedAgentResumes.push({
+                  runId,
+                  reason,
+                  hostId: host.id,
+                });
+                log.warn(
+                  { runId, hostId: host.id, reason },
+                  "queued agent resume refused: execution host authorization revoked",
+                );
+                continue;
+              }
+              log.debug(
+                { runId, hostId: host.id, reason },
+                "queued agent resume temporarily blocked on original host; staying parked",
+              );
+              continue;
+            }
+            throw error;
+          }
 
           if (!resumed.ok) continue;
           const [claimed]: Array<{ projectId: string | null }> = await tx
@@ -1805,6 +1884,15 @@ export async function promoteNextPending(
             .where(eq(runs.id, runId));
 
           claimedProjectId = claimed.projectId;
+          log.info(
+            {
+              runId,
+              hostId: host.id,
+              priorEpoch: previous?.epoch ?? null,
+              newEpoch: resumed.assignment?.epoch ?? null,
+            },
+            "resumed agent run on original execution host",
+          );
         } else {
           const question = await loadFlowQuestionCheckpointHost(tx, runId);
 
@@ -1959,6 +2047,27 @@ export async function promoteNextPending(
 
     return null;
   });
+
+  if (revokedAgentResumes.length > 0) {
+    const { finalizeRevokedIdleAgentRun } =
+      await import("@/lib/agents/finalization");
+    for (const revoked of revokedAgentResumes) {
+      await finalizeRevokedIdleAgentRun(revoked.runId, {
+        db,
+        reason: revoked.reason,
+      }).catch((err: unknown) => {
+        log.warn(
+          {
+            runId: revoked.runId,
+            hostId: revoked.hostId,
+            reason: revoked.reason,
+            errorType: err instanceof Error ? err.name : "unknown",
+          },
+          "failed to finalize agent run after resume authorization revocation",
+        );
+      });
+    }
+  }
 
   if (!decision) {
     log.debug({ pool }, "promoteNextPending → nothing to promote");

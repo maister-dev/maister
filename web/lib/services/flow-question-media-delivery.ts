@@ -13,8 +13,11 @@ import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import {
+  executionAssignments,
   executionCommands,
+  executionHosts,
   executionRuntimeObjects,
   hitlMediaUses,
   hitlRequests,
@@ -24,6 +27,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
+import { isHostGrantedToCompany } from "@/lib/execution-host/company-grants";
 import { latestFlowQuestionAttempt } from "@/lib/execution-host/flow-question-source";
 import {
   deterministicRuntimeObjectId,
@@ -99,16 +103,41 @@ async function currentSpecialistAnswer(tx: Db, { runId, attemptId }: Recipient) 
   const [question] = await tx.select().from(hitlRequests).where(eq(hitlRequests.id, resume.questionId));
   const form = versionedStructuredAskSchema.safeParse(structuredAskDeclaration(question?.schema));
   if (!form.success || form.data.version !== 2) return null;
-  if (!entry.run.projectId || entry.run.status !== "Running" ||
+  if ((!entry.run.projectId && !entry.run.companyId) || entry.run.status !== "Running" ||
       !question?.respondedAt || question.runId !== runId || question.stepId !== entry.attempt.nodeId ||
       question.activationState !== "active" || question.supersededAt || !resume.answer ||
       resume.assignmentId !== entry.attempt.executionAssignmentId || !question.answerAttribution?.ownerUserId)
     unavailable();
   const responderId = question.answerAttribution.ownerUserId;
-  if (!(await lockProjectWriteGrant(tx, entry.run.projectId, responderId, ["answerHitl", "readRepoFiles"])))
-    unavailable();
+  if (entry.run.projectId !== null) {
+    if (!(await lockProjectWriteGrant(tx, entry.run.projectId, responderId, ["answerHitl", "readRepoFiles"])))
+      unavailable();
+  } else if (entry.run.companyId !== null) {
+    try {
+      await authorizeCompanyUserAction(tx, responderId, entry.run.companyId, "assignments:answer");
+    } catch {
+      unavailable();
+    }
+    if (entry.run.executionAssignmentId) {
+      const [assigned] = await tx
+        .select({ hostId: executionHosts.id, hostKind: executionHosts.kind })
+        .from(executionAssignments)
+        .innerJoin(executionHosts, eq(executionHosts.id, executionAssignments.executionHostId))
+        .where(and(eq(executionAssignments.id, entry.run.executionAssignmentId), eq(executionAssignments.runId, runId)))
+        .limit(1);
+      if (assigned?.hostKind === "outbound" && !(await isHostGrantedToCompany(tx, entry.run.companyId, assigned.hostId)))
+        unavailable();
+    }
+  }
   await authorizeRunsKnowledgeDisclosure(tx, { kind: "user", userId: responderId }, [runId]);
-  const answer = await assertSpecialistQuestionMediaInput(tx, question, entry.run.projectId, attemptId);
+  const answer = await assertSpecialistQuestionMediaInput(
+    tx,
+    question,
+    entry.run.projectId !== null
+      ? { kind: "project", projectId: entry.run.projectId }
+      : { kind: "company", companyId: entry.run.companyId! },
+    attemptId,
+  );
   if (resume.answer.inputRevision !== answer.answeredInputRevision ||
       resume.answer.inputSha256 !== answer.inputSha256 ||
       resume.answer.receiptSha256 !== contentDigest(answer))

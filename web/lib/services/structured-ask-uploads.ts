@@ -24,7 +24,9 @@ import {
 } from "../../../runtime/object-integrity";
 
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import {
+  executionHosts,
   executionRuntimeObjects,
   executionAssignments,
   actorIdentities,
@@ -43,6 +45,7 @@ import {
   createExecutionHosts,
   type ExecutionHosts,
 } from "@/lib/execution-host/client";
+import { isHostGrantedToCompany } from "@/lib/execution-host/company-grants";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { agentPauseEnvelopeSchema } from "@/lib/execution-host/agent-pause-source";
 import { latestFlowQuestionAttempt } from "@/lib/execution-host/flow-question-source";
@@ -299,9 +302,16 @@ async function openSpecialistOwner(tx: Db, run: Run, question: HitlRequest, user
     unavailable();
 
   const subject = decodeAssignmentQuestionSubject(question.schema);
+  const ownerFilter =
+    run.projectId !== null
+      ? sql`project_id=${run.projectId}`
+      : run.companyId !== null
+        ? sql`company_id=${run.companyId} AND project_id IS NULL`
+        : null;
+  if (!ownerFilter) unavailable();
   const result = await tx.execute(sql`
     SELECT id FROM specialist_assignments
-    WHERE id=${subject.assignmentId} AND project_id=${run.projectId}
+    WHERE id=${subject.assignmentId} AND ${ownerFilter}
       AND input_revision=${subject.inputRevision} AND status='waiting_input'
     FOR SHARE
   `);
@@ -371,7 +381,7 @@ async function lockQuestionUploadOwner(tx: Db, owner: QuestionUploadOwner) {
   if (owner.lockConversation) {
     const entry = await owner.lockConversation(tx);
     if (entry.run.id !== owner.runId) unavailable();
-    return { ...entry, projectId: null, field: uploadField(entry.question.schema, owner.fieldId) };
+    return { ...entry, projectId: null, companyId: null, field: uploadField(entry.question.schema, owner.fieldId) };
   }
   await lockScratchRunRows(tx, owner.runId);
   if (owner.personalTokenId &&
@@ -379,18 +389,63 @@ async function lockQuestionUploadOwner(tx: Db, owner: QuestionUploadOwner) {
     unavailable();
   const [run] = await tx.select().from(runs).where(eq(runs.id, owner.runId));
   if (
-    !run?.projectId ||
-    (run.runKind !== "scratch" && run.runKind !== "flow" && run.runKind !== "agent") ||
-    !(await lockProjectWriteGrant(
-      tx,
-      run.projectId,
-      owner.userId,
-      run.runKind === "scratch"
-        ? ["operateScratchRun", "answerHitl"]
-        : ["answerHitl"],
-    ))
+    !run ||
+    (run.runKind !== "scratch" && run.runKind !== "flow" && run.runKind !== "agent")
   )
     unavailable();
+  if (run.projectId !== null) {
+    if (
+      !(await lockProjectWriteGrant(
+        tx,
+        run.projectId,
+        owner.userId,
+        run.runKind === "scratch"
+          ? ["operateScratchRun", "answerHitl"]
+          : ["answerHitl"],
+      ))
+    )
+      unavailable();
+  } else if (
+    run.companyId !== null &&
+    (run.runKind === "agent" || run.runKind === "flow")
+  ) {
+    try {
+      await authorizeCompanyUserAction(
+        tx,
+        owner.userId,
+        run.companyId,
+        "assignments:answer",
+      );
+    } catch {
+      unavailable();
+    }
+    if (run.executionAssignmentId) {
+      const [assigned] = await tx
+        .select({
+          hostId: executionHosts.id,
+          hostKind: executionHosts.kind,
+        })
+        .from(executionAssignments)
+        .innerJoin(
+          executionHosts,
+          eq(executionHosts.id, executionAssignments.executionHostId),
+        )
+        .where(
+          and(
+            eq(executionAssignments.id, run.executionAssignmentId),
+            eq(executionAssignments.runId, run.id),
+          ),
+        )
+        .limit(1);
+      if (
+        assigned?.hostKind === "outbound" &&
+        !(await isHostGrantedToCompany(tx, run.companyId, assigned.hostId))
+      )
+        unavailable();
+    }
+  } else {
+    unavailable();
+  }
   const [question] = await lockUploadQuestion(tx, owner);
   if (!question || question.supersededAt) unavailable();
   const field = uploadField(question.schema, owner.fieldId);
@@ -419,6 +474,7 @@ async function lockQuestionUploadOwner(tx: Db, owner: QuestionUploadOwner) {
     question,
     run,
     projectId: run.projectId,
+    companyId: run.companyId,
     source,
     field,
   };
@@ -444,22 +500,31 @@ async function assertStageQuota(
   tx: Db,
   owner: QuestionUploadOwner,
   projectId: string | null,
+  companyId: string | null,
   added: number,
   replaced?: string,
 ) {
   if (projectId)
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"hitl-media-project:" + projectId}, 631570))`);
+  else if (companyId)
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"hitl-media-company:" + companyId}, 631570))`);
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${"hitl-media-user:" + owner.userId}, 631570))`,
   );
   const receiving = gt(hitlMediaUploads.ingressUntil, sql`clock_timestamp()`);
+  const scopeFilter =
+    projectId !== null
+      ? sql`${runs.projectId}=${projectId}`
+      : companyId !== null
+        ? sql`${runs.companyId}=${companyId}`
+        : sql`false`;
   const [totals] = await tx
     .select({
       user: sql<number>`coalesce(sum(${hitlMediaUploads.sizeBytes}) filter (where ${hitlMediaUploads.responderId}=${owner.userId}), 0)`.mapWith(
         Number,
       ),
       project:
-        sql<number>`coalesce(sum(${hitlMediaUploads.sizeBytes}) filter (where ${runs.projectId}=${projectId}), 0)`.mapWith(
+        sql<number>`coalesce(sum(${hitlMediaUploads.sizeBytes}) filter (where ${scopeFilter}), 0)`.mapWith(
           Number,
         ),
     })
@@ -475,7 +540,7 @@ async function assertStageQuota(
             replaced ? ne(hitlMediaUploads.id, replaced) : undefined,
           ),
         ),
-        sql`(${runs.projectId}=${projectId} OR ${hitlMediaUploads.responderId}=${owner.userId})`,
+        sql`(${scopeFilter} OR ${hitlMediaUploads.responderId}=${owner.userId})`,
       ),
     );
   if (
@@ -547,6 +612,7 @@ export async function reserveStructuredAskUpload(
       tx,
       owner,
       account.projectId,
+      account.companyId,
       declaration.byteSize,
       draft?.uploadId ?? undefined,
     );

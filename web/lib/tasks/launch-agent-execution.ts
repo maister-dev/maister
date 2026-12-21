@@ -1,5 +1,6 @@
 import "server-only";
 
+import { asLocalOperationalBaseline } from "@/lib/agents/operational-baseline";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { MaisterError } from "@/lib/errors";
 
@@ -328,7 +329,9 @@ export async function assertFrozenTaskAgentRepository(
   const [bound] = intent.runId
     ? await db.select().from(runs).where(eq(runs.id, intent.runId))
     : [];
-  const baseline = bound?.operationalIntegrityBaseline;
+  const baseline = asLocalOperationalBaseline(
+    bound?.operationalIntegrityBaseline,
+  );
 
   if (bound && baseline && !intent.dispatchCommittedAt) {
     const descriptor = await taskAgentPreparationWorkspace(db, bound);

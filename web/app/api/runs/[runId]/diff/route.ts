@@ -363,6 +363,11 @@ async function addressedDiffResponse(
 ): Promise<NextResponse> {
   const { runId, workspace, scope, priorReviewTipSha, signal } = input;
   const { projectId } = workspace;
+  if (!projectId)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Workspace diff requires a project-owned workspace",
+    );
 
   await requireProjectAction(projectId, "readRepoFiles");
   const checkpoint = addressedCheckpointId(input.lastNodeRef);

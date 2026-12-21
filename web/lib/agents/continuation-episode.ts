@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { isLocalOperationalBaseline } from "./operational-baseline";
 import { assertHistoricalAgentAssignmentsQuiescent } from "./execution-quiescence";
 import { advanceAgentPreparation } from "./preparation-ownership";
 import { operationalFailureDiagnostic } from "./operational-diagnostics";
@@ -307,15 +308,15 @@ function claimMatches(claim: Identity) {
 export function legacyOperationalEphemeralWitness(
   baseline: Run["operationalIntegrityBaseline"],
 ): boolean {
+  if (!isLocalOperationalBaseline(baseline)) return false;
   return (
-    baseline !== null &&
-    ((baseline.version === 1 &&
+    (baseline.version === 1 &&
       baseline.resourceKind === "ephemeral_checkout") ||
-      (baseline.contextMounts?.some(
-        ({ baseline: mount }) =>
-          mount.version === 1 && mount.resourceKind === "ephemeral_checkout",
-      ) ??
-        false))
+    (baseline.contextMounts?.some(
+      ({ baseline: mount }) =>
+        mount.version === 1 && mount.resourceKind === "ephemeral_checkout",
+    ) ??
+      false)
   );
 }
 

@@ -452,6 +452,11 @@ async function getAddressedChangeSummary(
     uncommitted: { available: true },
   };
 
+  if (!workspace.projectId || !workspace.branch)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Workspace change summary requires a project workspace branch",
+    );
   assertScopeAvailable(input.scope, scopes);
   await requireProjectAction(workspace.projectId, "readRepoFiles");
   const targetBranch =

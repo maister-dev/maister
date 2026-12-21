@@ -1,10 +1,12 @@
 import "server-only";
 
 import type { SqlTransaction } from "@/lib/db/sql-types";
+import type { ExecutionHost } from "@/lib/db/schema";
+import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type { Db } from "@/lib/execution-host/db";
 import type { StandComponentConfig, StandTarget } from "./target-types";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -18,10 +20,15 @@ import {
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { installationCompany } from "@/lib/company/grants";
 import {
+  executionHosts,
   standComponents,
   standTargetRevisions,
   standTargets,
 } from "@/lib/db/schema";
+import {
+  defaultTransport,
+  transportForExecutionHost,
+} from "@/lib/execution-host/default-transport";
 import { isUniqueViolation, redactQueryError } from "@/lib/db/pg-error";
 import { configureKnowledgeReadExecution } from "@/lib/brain/knowledge-disclosure";
 import { readKnowledgeRecord } from "@/lib/brain/knowledge-records";
@@ -405,4 +412,181 @@ export async function listStandTargets(
           : null,
     };
   });
+}
+
+const routingLog = pino({
+  name: "stand-operations.routing",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+export type StandTargetRouteOptions = Readonly<{
+  allowDisabled?: boolean;
+  operationId?: string;
+  specialistHostId?: string;
+}>;
+
+/**
+ * Resolve the owning direct execution host for a stand target.
+ * Stand connector operations are strictly `directOnly` and NEVER route
+ * through an outbound remote specialist's execution channel.
+ */
+export async function resolveStandTargetOwnerHost(
+  db: Pick<Db, "select">,
+  targetId: string,
+  options: StandTargetRouteOptions = {},
+): Promise<ExecutionHost> {
+  const [target] = await db
+    .select({ id: standTargets.id, enabled: standTargets.enabled })
+    .from(standTargets)
+    .where(eq(standTargets.id, targetId))
+    .limit(1);
+
+  if (!target || (!options.allowDisabled && !target.enabled)) {
+    throw unavailable();
+  }
+
+  const [directHost] = await db
+    .select()
+    .from(executionHosts)
+    .where(
+      and(
+        eq(executionHosts.kind, "local_direct"),
+        isNull(executionHosts.retiredAt),
+        eq(executionHosts.readiness, "ready"),
+      ),
+    )
+    .orderBy(
+      sql`CASE WHEN ${executionHosts.hostKey} = 'local' THEN 0 ELSE 1 END`,
+      asc(executionHosts.id),
+    )
+    .limit(1);
+
+  if (!directHost) {
+    routingLog.warn(
+      {
+        targetId,
+        operationId: options.operationId ?? null,
+        specialistHostId: options.specialistHostId ?? null,
+        reason: "stand_connector_route_unavailable",
+      },
+      "stand target has no ready direct connector host route",
+    );
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "No ready direct stand connector route is available for this target",
+      {
+        details: {
+          reason: "stand_connector_route_unavailable",
+          targetId,
+        },
+      },
+    );
+  }
+
+  return directHost;
+}
+
+/**
+ * Resolve the direct stand-connector transport for a stand target, keeping
+ * stand operations strictly isolated from the invoking specialist's host.
+ */
+export async function resolveStandTargetTransport(
+  db: Pick<Db, "select">,
+  targetId: string,
+  options: StandTargetRouteOptions = {},
+): Promise<Readonly<{ host: ExecutionHost | null; transport: ExecutionHostTransport }>> {
+  let host: ExecutionHost | null = null;
+  let transport: ExecutionHostTransport;
+
+  try {
+    host = await resolveStandTargetOwnerHost(db, targetId, options);
+    transport = transportForExecutionHost(host);
+  } catch (error) {
+    const isRouteUnavailable =
+      error instanceof MaisterError &&
+      error.code === "EXECUTOR_UNAVAILABLE" &&
+      (error.details as { reason?: string } | undefined)?.reason ===
+        "stand_connector_route_unavailable";
+    if (!isRouteUnavailable || options.specialistHostId) throw error;
+
+    // Single-host installations (and direct recovery/observation calls before
+    // localHost() has populated execution_hosts) fall back to defaultTransport()
+    // ONLY when the host registry is completely uninitialized (0 rows). Once any
+    // execution host exists in execution_hosts (retired/unavailable local_direct
+    // or outbound remote hosts), stand routing stays strictly fail-closed.
+    const [anyHost] = await db
+      .select({ id: executionHosts.id })
+      .from(executionHosts)
+      .limit(1);
+    if (anyHost) throw error;
+    transport = defaultTransport();
+  }
+
+  if (
+    typeof transport.observeStandOperation !== "function" ||
+    typeof transport.readStandLogs !== "function" ||
+    typeof transport.verifyStandOperation !== "function" ||
+    typeof transport.dispatchStandRestart !== "function" ||
+    typeof transport.readStandReceipt !== "function"
+  ) {
+    routingLog.warn(
+      {
+        targetId,
+        operationId: options.operationId ?? null,
+        connectorHostId: host?.id ?? null,
+        reason: "stand_connector_route_unavailable",
+      },
+      "selected direct host transport lacks stand connector operations",
+    );
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The stand target's direct execution host does not expose stand connector operations",
+      {
+        details: {
+          reason: "stand_connector_route_unavailable",
+          targetId,
+          hostId: host?.id ?? null,
+        },
+      },
+    );
+  }
+
+  routingLog.info(
+    {
+      operationId: options.operationId ?? null,
+      targetId,
+      specialistHostId: options.specialistHostId ?? null,
+      connectorHostId: host?.id ?? null,
+    },
+    "stand operation routed to target direct connector host",
+  );
+
+  return { host, transport };
+}
+
+/**
+ * Verify before reserving or preparing a remote company workload that every
+ * referenced stand target has a ready direct stand-connector route.
+ */
+export async function assertCompanyStandTargetsRoutable(
+  db: Pick<Db, "select">,
+  companyId: string,
+  targetIds: readonly string[],
+): Promise<void> {
+  const uniqueIds = [...new Set(targetIds.filter((id) => id.length > 0))];
+  if (uniqueIds.length === 0) return;
+
+  const matchedTargets = await db
+    .select({ id: standTargets.id })
+    .from(standTargets)
+    .where(
+      and(
+        eq(standTargets.companyId, companyId),
+        inArray(standTargets.id, uniqueIds),
+      ),
+    );
+
+  for (const target of matchedTargets) {
+    await resolveStandTargetTransport(db, target.id);
+  }
 }

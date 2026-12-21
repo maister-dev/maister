@@ -15,7 +15,7 @@ import { standTargetReceiptSchema } from "./operation-types";
 
 import { knowledgeRevisionSchema } from "@/lib/brain/knowledge-types";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { defaultTransport } from "@/lib/execution-host/default-transport";
+import { resolveStandTargetTransport } from "./target-registry";
 
 const reconciliationRequest = z
   .object({ expectedRevision: knowledgeRevisionSchema })
@@ -62,7 +62,12 @@ export async function reconcileStandRestart(
   let rawReceipt: unknown;
 
   try {
-    rawReceipt = await defaultTransport().readStandReceipt({
+    const { transport } = await resolveStandTargetTransport(
+      db,
+      operation.targetId,
+      { operationId, allowDisabled: true },
+    );
+    rawReceipt = await transport.readStandReceipt({
       operationId,
       targetIncarnation: operation.targetIncarnation,
       requestDigest: operation.requestDigest,

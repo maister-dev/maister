@@ -208,13 +208,20 @@ export async function syncAddressedWorkspace(input: {
           : [];
       const payload = pending && RetainedWorkspaceSyncSchema.parse(pending.command.payload);
       const originalIntent = payload?.resolverIntent;
+      if (!workspace.branch) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Sync requires a project workspace branch",
+        );
+      }
+      const syncedWorkspace = { ...workspace, branch: workspace.branch };
       if (pending && pending.actorId === actor.id &&
         Boolean(originalIntent) === wantsResolver &&
         (!originalIntent || (originalIntent.runnerId === (operation.runnerId ?? null) &&
           originalIntent.flowConflictWaitId === flowConflict)) &&
         payload.generation === generation && payload.expected.targetRef === targetRef &&
         payload.expected.remoteId === run.projectId && Boolean(payload.publish) === push &&
-        (!push || payload.publish?.targetRef === "refs/heads/" + publishedTarget(workspace).remoteBranch) &&
+        (!push || payload.publish?.targetRef === "refs/heads/" + publishedTarget(syncedWorkspace).remoteBranch) &&
         (!operation.approvedPromotion || (payload.expected.head === operation.approvedPromotion.head &&
           payload.expected.priorTarget === operation.approvedPromotion.targetSha && target.branch === operation.approvedPromotion.targetBranch)))
         return { pending: pending.command } as const;
@@ -300,7 +307,12 @@ export async function syncAddressedWorkspace(input: {
         { details: { reason: "review_source_changed" } });
     let publish: { targetRef: string; priorTarget: string | null } | undefined;
     if (before.witness.push) {
-      const destination = publishedTarget(workspace);
+      if (!workspace.branch)
+        throw new MaisterError(
+          "PRECONDITION",
+          "Sync publication requires a project workspace branch",
+        );
+      const destination = publishedTarget({ ...workspace, branch: workspace.branch });
       const destinationRef = `refs/heads/${destination.remoteBranch}`;
       if (destination.remote !== "origin" || !isWorkspaceSourceRef(destinationRef) ||
         [input.mainBranch, workspace.baseBranch, workspace.targetBranch].includes(destination.remoteBranch))

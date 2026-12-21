@@ -163,7 +163,7 @@ export async function resolveDelegatableFlow(
     : [];
   const revision = revisionRows[0];
 
-  const verdict = evaluateFlowLaunchability(flow, revision ?? null, await readProjectFlowSetupOwner(db, projectId));
+  const verdict = evaluateFlowLaunchability(flow, revision ?? null, await readProjectFlowSetupOwner(_db, projectId));
 
   if (!verdict.ok) {
     refuse(
