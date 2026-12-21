@@ -61,6 +61,7 @@ export type ReceiptTransition = {
 type ExecuteCommandArgs = {
   envelope: CommandEnvelope;
   hostSessionId?: string;
+  beforeAdmission?: () => void;
   onAccepted?: () => void;
   persistReceipt?: (transition: ReceiptTransition) => void;
   afterReceipt?: (transition: ReceiptTransition) => void;
@@ -192,7 +193,8 @@ export class CommandReceipts {
     }
 
     if (existing) {
-      if (isUnsettledSessionCreateReceipt(existing)) {
+      if (isUnsettledSessionCreateReceipt(existing) ||
+        (existing.kind === "session.create" && this.state.isolation.hasCommandHold(commandId))) {
         return {
           status: existing.httpStatus,
           body: existing.body,
@@ -412,6 +414,7 @@ export class CommandReceipts {
   ): Promise<CommandOutcome> {
     const { envelope } = args;
 
+    args.beforeAdmission?.();
     this.writeReceipt(
       envelope,
       "accepted",

@@ -1,0 +1,404 @@
+import type {
+  CommandReceipts,
+  ExecutedCommand,
+  ReceiptTransition,
+} from "./command-receipts";
+import type { HostState } from "./host-state";
+import type { IsolationReservation } from "./isolation-store";
+import type { PreparedProtectedSessionCreated } from "./protected-session-created";
+import type { SessionRegistry } from "./registry";
+import type { CommandEnvelope } from "./types";
+import type {
+  IsolationApplied,
+  IsolationCapability,
+  IsolationIntent,
+} from "../../runtime/execution-isolation";
+
+import { randomUUID } from "node:crypto";
+
+import { ZodError } from "zod";
+
+import { canonicalCommandJson } from "../../runtime/command-json";
+import {
+  IsolationCapabilitySchema,
+  isolationCapabilityDigest,
+  parseIsolationIntent,
+} from "../../runtime/execution-isolation";
+import { IsolationPolicyError } from "../../runtime/isolation-access-policy";
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+
+import { commandRequestDigest } from "./command-receipts";
+import { HostRuntimeEventError } from "./host-runtime-errors";
+import { workspaceIsolationKey } from "./isolation-store";
+import {
+  persistProtectedSessionCreated,
+  prepareProtectedSessionCreated,
+} from "./protected-session-created";
+import {
+  UnsettledSessionCreateError,
+  UnstartedSessionProcessError,
+} from "./session-create-outcome";
+import { StartSessionRequestSchema, SupervisorError } from "./types";
+
+export type QualifiedProtectedCreateLaunch = Readonly<{
+  intent: IsolationIntent;
+  reservation: IsolationReservation;
+  hostSessionId: string;
+  signal: AbortSignal;
+  assertCurrent: () => void;
+}>;
+
+export type QualifiedProtectedCreateInput = Readonly<{
+  state: HostState;
+  receipts: CommandReceipts;
+  registry: SessionRegistry;
+  envelope: CommandEnvelope;
+  qualification: Readonly<{
+    intent: IsolationIntent;
+    readCurrentCapability: () => IsolationCapability | null;
+  }>;
+  signal: AbortSignal;
+  killGraceMs: number;
+  launch: (
+    admission: QualifiedProtectedCreateLaunch,
+  ) => Promise<IsolationApplied>;
+  now?: () => Date;
+}>;
+
+function unavailable(message: string, cause?: unknown): never {
+  throw new SupervisorError("PRECONDITION", message, {
+    cause,
+    details: { reason: "isolation_unavailable" },
+  });
+}
+
+function readIntent(value: unknown): IsolationIntent {
+  try {
+    return parseIsolationIntent(value);
+  } catch (error) {
+    if (!(error instanceof ZodError || error instanceof IsolationPolicyError))
+      throw error;
+
+    return unavailable(
+      "Protected create requires a valid verified intent",
+      error,
+    );
+  }
+}
+
+function ownerProof(reservation: IsolationReservation) {
+  const { executionId, capabilityDigest, policyDigest, requestDigest } =
+    reservation;
+
+  return { executionId, capabilityDigest, policyDigest, requestDigest };
+}
+
+/** Compose validated offline qualification with the original receipt owner. */
+export async function executeQualifiedProtectedCreate(
+  input: QualifiedProtectedCreateInput,
+): Promise<ExecutedCommand> {
+  const {
+    state,
+    receipts,
+    registry,
+    qualification,
+    signal,
+    killGraceMs,
+    launch,
+  } = input;
+  const envelope = structuredClone(input.envelope);
+  const now = input.now ?? (() => new Date());
+  const { command, fence } = envelope;
+  const admission = { kind: "producer", outputBindingCount: 0 } as const;
+  let native: QualifiedProtectedCreateLaunch | undefined;
+  let prepared: PreparedProtectedSessionCreated | undefined;
+  let acceptedHere = false;
+
+  if (
+    command.kind !== "session.create" ||
+    !Object.hasOwn(envelope.payload, "isolationIntent")
+  )
+    return unavailable(
+      "Protected admission requires the addressed session.create variant",
+    );
+
+  function assertWorkspaceAndCapability(intent: IsolationIntent) {
+    const { target, policy } = intent;
+    const capability = IsolationCapabilitySchema.safeParse(
+      qualification.readCurrentCapability(),
+    );
+    const address = target.workspace;
+    const currentFence = state.getFence(fence.runId);
+    const workspace = address && state.getWorkspace(address.id);
+    const execution = address && state.getWorkspaceExecutionState(address.id);
+
+    if (
+      signal.aborted ||
+      Date.parse(intent.expiresAt) <= now().getTime() ||
+      target.hostKey !== state.hostKey ||
+      target.storeId !== state.storeId ||
+      target.bootId !== state.bootId ||
+      currentFence?.assignmentId !== fence.assignmentId ||
+      currentFence.epoch !== fence.assignmentEpoch ||
+      !address ||
+      !workspace ||
+      workspace.runId !== fence.runId ||
+      workspace.releasedAt !== null ||
+      execution?.generation !== address.generation ||
+      execution.operationClaimId !== null ||
+      !capability.success ||
+      capability.data.driver !== "darwin_seatbelt" ||
+      capability.data.hostKey !== target.hostKey ||
+      capability.data.storeId !== target.storeId ||
+      capability.data.bootId !== target.bootId ||
+      isolationCapabilityDigest(capability.data) !== target.capabilityDigest ||
+      !capability.data.profiles.some(
+        (profile) =>
+          profile.workloadClass === "acp_session" &&
+          profile.workspace === policy.workspace &&
+          profile.network === "none",
+      )
+    )
+      return unavailable(
+        "Protected create lost its current capability, assignment, workspace, or deadline",
+      );
+
+    return { address, workspace };
+  }
+
+  function beforeAdmission(): void {
+    const { isolationIntent, ...createPayload } = envelope.payload;
+    const intent = readIntent(isolationIntent);
+    const request = StartSessionRequestSchema.safeParse(createPayload);
+    const { owner, target, policy } = intent;
+
+    if (
+      !request.success ||
+      envelope.target !== undefined ||
+      envelope.requestVersion !== undefined ||
+      owner.kind !== "acp_session" ||
+      owner.commandId !== command.id ||
+      owner.runId !== fence.runId ||
+      owner.assignmentId !== fence.assignmentId ||
+      owner.assignmentEpoch !== fence.assignmentEpoch ||
+      target.hostKey !== fence.hostKey ||
+      target.workspace?.id !== request.data.executionWorkspaceId ||
+      owner.slot !== request.data.sessionName ||
+      request.data.executor.agent !== "codex" ||
+      (request.data.runner !== undefined &&
+        request.data.runner.adapter !== "codex") ||
+      request.data.resumeSessionId !== undefined ||
+      Boolean(
+        request.data.mcpServers?.length || request.data.outputObjects?.length,
+      ) ||
+      policy.network !== "none" ||
+      [
+        policy.toolIds,
+        policy.mcpIds,
+        policy.readOnlyRootIds,
+        policy.writableRootIds,
+        policy.hardLimits,
+      ].some((grants) => grants.length > 0) ||
+      canonicalCommandJson(intent) !==
+        canonicalCommandJson(qualification.intent)
+    )
+      return unavailable(
+        "Protected create differs from its verified offline qualification",
+      );
+
+    const { address, workspace } = assertWorkspaceAndCapability(intent);
+    const reservation: IsolationReservation = Object.freeze({
+      executionId: randomUUID(),
+      owner: Object.freeze({
+        kind: "acp_session",
+        commandId: command.id,
+        runId: fence.runId,
+        assignmentId: fence.assignmentId,
+        epoch: fence.assignmentEpoch,
+      }),
+      driver: "darwin_seatbelt",
+      capabilityDigest: target.capabilityDigest,
+      policyDigest: intent.policyDigest,
+      authorityDigest: intent.authorityDigest,
+      requestDigest: commandRequestDigest(envelope, null),
+      workspace: Object.freeze({
+        handle: address.id,
+        generation: address.generation,
+      }),
+      physical: Object.freeze({
+        key: workspaceIsolationKey(workspace.realPath),
+        generation: address.generation,
+      }),
+      nextRetryAt: now().toISOString(),
+    });
+    const assertCurrent = (): void => {
+      const { workspace: currentWorkspace } =
+        assertWorkspaceAndCapability(intent);
+      const receipt = state.getReceipt(command.id);
+      const scope = state.isolation.getCommand(command.id);
+
+      if (
+        scope?.execution_id !== reservation.executionId ||
+        (scope.phase !== "pending" && scope.phase !== "registered") ||
+        scope.physical_key !==
+          workspaceIsolationKey(currentWorkspace.realPath) ||
+        receipt?.phase !== "accepted" ||
+        receipt.requestDigest !== reservation.requestDigest
+      )
+        return unavailable(
+          "Protected create no longer owns its accepted receipt and physical scope",
+        );
+    };
+
+    native = {
+      intent,
+      reservation,
+      hostSessionId: randomUUID(),
+      signal,
+      assertCurrent,
+    };
+  }
+
+  function currentNative(): QualifiedProtectedCreateLaunch {
+    if (!native)
+      throw new HostRuntimeEventError(
+        "command_invariant_conflict",
+        "Protected create has no fresh accepted admission",
+      );
+
+    return native;
+  }
+
+  function holdUncertainOwner(current: QualifiedProtectedCreateLaunch): void {
+    if (state.isolation.hasCommandHold(command.id))
+      state.isolation.hold({
+        ...ownerProof(current.reservation),
+        reason: "scope_unverified",
+        nextRetryAt: now().toISOString(),
+      });
+  }
+
+  function persistReceipt(transition: ReceiptTransition): void {
+    const { row } = transition;
+
+    if (row.phase === "accepted") {
+      if (!acceptedHere) {
+        state.putReceipt(
+          row,
+          transition.admission,
+          currentNative().reservation,
+        );
+        acceptedHere = true;
+      } else {
+        if (
+          state.isolation.getCommand(command.id)?.execution_id !==
+          currentNative().reservation.executionId
+        )
+          throw new HostRuntimeEventError(
+            "command_invariant_conflict",
+            "Protected create lost its accepted receipt owner",
+          );
+        state.putReceipt(row, transition.admission);
+      }
+
+      return;
+    }
+    if (row.phase === "rejected") {
+      if (state.isolation.getCommand(command.id)?.phase !== "retired")
+        throw new HostRuntimeEventError(
+          "command_invariant_conflict",
+          "Protected create requires positive retirement before rejection",
+        );
+      state.putReceipt({ ...row, phase: "rejected" });
+
+      return;
+    }
+    const current = currentNative();
+
+    try {
+      current.assertCurrent();
+      if (!prepared)
+        throw new HostRuntimeEventError(
+          "command_invariant_conflict",
+          "Protected create has no prepared application",
+        );
+      persistProtectedSessionCreated(state, transition, prepared);
+    } catch (error) {
+      holdUncertainOwner(current);
+      throw error;
+    }
+  }
+
+  return receipts.execute({
+    envelope,
+    admission,
+    beforeAdmission,
+    persistReceipt,
+    async run() {
+      const current = currentNative();
+
+      try {
+        try {
+          current.assertCurrent();
+        } catch (error) {
+          if (!(error instanceof SupervisorError)) throw error;
+          throw new UnstartedSessionProcessError(error);
+        }
+        const applied = await launch(current);
+
+        current.assertCurrent();
+        if (applied.hostSessionId !== current.hostSessionId)
+          throw new HostRuntimeEventError(
+            "command_invariant_conflict",
+            "Protected launch changed its admitted host session",
+          );
+        prepared = prepareProtectedSessionCreated(
+          state,
+          registry,
+          envelope,
+          applied,
+          now().toISOString(),
+        );
+
+        return { status: 201, body: prepared.result };
+      } catch (error) {
+        const scope = state.isolation.getCommand(command.id);
+
+        if (
+          error instanceof UnstartedSessionProcessError &&
+          scope?.registered_at === null &&
+          scope.phase !== "retired"
+        ) {
+          const proof = ownerProof(current.reservation);
+
+          state.isolation.retire({
+            ...proof,
+            kind: "no_start",
+            retirementDigest: workspaceEvidenceDigest({
+              ...proof,
+              kind: "no_start",
+              source: "session_create_no_process",
+            }),
+          });
+        }
+        if (state.isolation.getCommand(command.id)?.phase === "retired") {
+          if (error instanceof SupervisorError) throw error;
+
+          return unavailable(
+            "Protected create ended before application and its original scope was retired",
+            error,
+          );
+        }
+        holdUncertainOwner(current);
+        throw new UnsettledSessionCreateError({
+          runId: fence.runId,
+          sessionId: current.hostSessionId,
+          stage: "process_exit",
+          killGraceMs,
+          cause: error,
+          retainedSession: null,
+        });
+      }
+    },
+  });
+}

@@ -1,0 +1,446 @@
+import type { CommandEnvelope } from "../types";
+import type {
+  IsolationCapability,
+  IsolationIntent,
+} from "../../../runtime/execution-isolation";
+import type { EffectiveIsolationPolicy } from "../../../runtime/isolation-access-policy";
+import type { QualifiedProtectedCreateInput } from "../protected-create-admission";
+
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import pino from "pino";
+import { expect, it } from "vitest";
+
+import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
+import { isolationPolicyDigest } from "../../../runtime/isolation-access-policy";
+import { CommandReceipts, commandRequestDigest } from "../command-receipts";
+import { HOST_STATE_FILE, openHostState } from "../host-state";
+import { workspaceIsolationKey } from "../isolation-store";
+import { executeQualifiedProtectedCreate } from "../protected-create-admission";
+import { SessionRegistry } from "../registry";
+import { UnstartedSessionProcessError } from "../session-create-outcome";
+import { SupervisorError } from "../types";
+
+it("IT-EDGE-ISO-15 retains an interrupted protected create instead of rejecting its unresolved native owner", async () => {
+  const root = mkdtempSync(join(tmpdir(), "maister-protected-admission-"));
+  const state = openHostState({ stateDir: root });
+  const logger = pino({ level: "silent" });
+  const at = new Date().toISOString();
+  const commandId = "22eb2cf1-2301-4d31-b286-374809bd8639";
+  const executionId = "32eb2cf1-2301-4d31-b286-374809bd8639";
+  const assignmentId = "42eb2cf1-2301-4d31-b286-374809bd8639";
+  const workspaceId = `ws_${"1".repeat(32)}`;
+  const runId = "protected-intake";
+  const envelope: CommandEnvelope = {
+    command: { id: commandId, kind: "session.create", issuedAt: at },
+    fence: { hostKey: state.hostKey, runId, assignmentId, assignmentEpoch: 1 },
+    payload: { executionWorkspaceId: workspaceId, sessionName: "default" },
+  };
+  const requestDigest = commandRequestDigest(envelope, null);
+  const admission = { kind: "producer", outputBindingCount: 0 } as const;
+
+  try {
+    state.setFence(runId, assignmentId, 1);
+    state.insertWorkspace({
+      id: workspaceId,
+      runId,
+      projectSlug: "fixture",
+      kind: "directory",
+      path: root,
+      realPath: root,
+      runDir: root,
+      repoPath: null,
+      adoptedAt: at,
+      releasedAt: null,
+      contextMounts: null,
+    });
+    state.putReceipt(
+      {
+        commandId,
+        runId,
+        kind: "session.create",
+        assignmentId,
+        epoch: 1,
+        hostKey: state.hostKey,
+        hostSessionId: null,
+        requestSchema: "maister.command.request.v2",
+        requestDigest,
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: {},
+        receivedAt: at,
+        completedAt: null,
+      },
+      admission,
+      {
+        executionId,
+        owner: {
+          kind: "acp_session",
+          commandId,
+          runId,
+          assignmentId,
+          epoch: 1,
+        },
+        driver: "darwin_seatbelt",
+        capabilityDigest: "a".repeat(64),
+        policyDigest: "b".repeat(64),
+        authorityDigest: "c".repeat(64),
+        requestDigest,
+        workspace: { handle: workspaceId, generation: 1 },
+        physical: { key: workspaceIsolationKey(root), generation: 1 },
+        nextRetryAt: at,
+      },
+    );
+    const receipts = new CommandReceipts(state, logger);
+
+    await expect(
+      receipts.execute({
+        envelope,
+        admission,
+        async run() {
+          throw new Error("Interrupted protected owner must not execute again");
+        },
+      }),
+    ).resolves.toEqual({ status: 202, body: {}, replayed: true });
+    expect(state.getReceipt(commandId)?.phase).toBe("accepted");
+    expect(state.isolation.get(executionId)?.phase).toBe("pending");
+  } finally {
+    state.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function protectedFixture() {
+  const root = mkdtempSync(join(tmpdir(), "maister-protected-compose-"));
+  let timestamp = Date.now();
+  const now = () => new Date(timestamp);
+  const at = now().toISOString();
+  const state = openHostState({ stateDir: root, now });
+  const logger = pino({ level: "silent" });
+  const receipts = new CommandReceipts(state, logger, now);
+  const registry = new SessionRegistry(logger);
+  const commandId = randomUUID();
+  const assignmentId = randomUUID();
+  const workspaceId = `ws_${randomUUID().replaceAll("-", "")}`;
+  const runId = "protected-qualification";
+  const target = {
+    hostKey: state.hostKey,
+    storeId: state.storeId,
+    bootId: state.bootId,
+  };
+  const capability = {
+    ...target,
+    version: 1,
+    build: "fixture",
+    os: "darwin",
+    osVersion: "26.6.2",
+    arch: "arm64",
+    driver: "darwin_seatbelt",
+    driverVersion: "1",
+    profiles: [
+      {
+        workloadClass: "acp_session",
+        workspace: "none",
+        network: "none",
+        hardLimits: [],
+      },
+    ],
+  } as const satisfies IsolationCapability;
+  const policy = {
+    version: 1,
+    workspace: "none",
+    network: "none",
+    destinationIds: [],
+    serviceIds: [],
+    toolIds: [],
+    mcpIds: [],
+    readOnlyRootIds: [],
+    writableRootIds: [],
+    hardLimits: [],
+    limits: {
+      timeoutMs: 60_000,
+      memoryBytes: 1_073_741_824,
+      processes: 16,
+      cpuMillicores: 1_000,
+    },
+  } as const satisfies EffectiveIsolationPolicy;
+  const intent = {
+    version: 1,
+    policy,
+    policyDigest: isolationPolicyDigest(policy),
+    authorityDigest: "a".repeat(64),
+    expiresAt: new Date(timestamp + 60_000).toISOString(),
+    owner: {
+      kind: "acp_session",
+      runId,
+      assignmentId,
+      assignmentEpoch: 1,
+      commandId,
+      slot: "default",
+    },
+    target: {
+      ...target,
+      capabilityDigest: isolationCapabilityDigest(capability),
+      workspace: { id: workspaceId, generation: 1 },
+    },
+  } as const satisfies IsolationIntent;
+  const envelope = {
+    command: { id: commandId, kind: "session.create", issuedAt: at },
+    fence: { hostKey: state.hostKey, runId, assignmentId, assignmentEpoch: 1 },
+    payload: {
+      isolationIntent: intent,
+      executionWorkspaceId: workspaceId,
+      sessionName: "default",
+      stepId: "fixture",
+      executor: { agent: "codex", model: "fixture" },
+    },
+  } as const satisfies CommandEnvelope;
+  const controller = new AbortController();
+  let available = true;
+  let observations = 0;
+  const qualification = {
+    intent,
+    readCurrentCapability() {
+      observations += 1;
+
+      return available ? capability : null;
+    },
+  };
+  const base = {
+    state,
+    receipts,
+    registry,
+    envelope,
+    qualification,
+    signal: controller.signal,
+    killGraceMs: 100,
+    now,
+  };
+
+  state.setFence(runId, assignmentId, 1);
+  state.insertWorkspace({
+    id: workspaceId,
+    runId,
+    projectSlug: "fixture",
+    kind: "directory",
+    path: root,
+    realPath: root,
+    runDir: root,
+    repoPath: null,
+    adoptedAt: at,
+    releasedAt: null,
+    contextMounts: null,
+  });
+
+  return {
+    root,
+    state,
+    envelope,
+    commandId,
+    workspaceId,
+    controller,
+    base,
+    observations: () => observations,
+    withdrawCapability: () => {
+      available = false;
+    },
+    expire: () => {
+      timestamp += 61_000;
+    },
+    close() {
+      state.close();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+it("IT-EDGE-ISO-15 joins identical qualified requests and replays a proved no-start after capability withdrawal and expiry", async () => {
+  const fixture = protectedFixture();
+  const { state, commandId, base, envelope } = fixture;
+  let effects = 0;
+  const lifecycle = { resume: () => {} };
+  const proceed = new Promise<void>((resolve) => {
+    lifecycle.resume = resolve;
+  });
+  const launch: QualifiedProtectedCreateInput["launch"] = async (owner) => {
+    effects += 1;
+    expect(state.getReceipt(commandId)).toMatchObject({
+      phase: "accepted",
+      requestDigest: commandRequestDigest(envelope, null),
+    });
+    expect(state.isolation.getCommand(commandId)).toMatchObject({
+      execution_id: owner.reservation.executionId,
+      phase: "pending",
+    });
+    expect(state.producerWalletOpen(commandId)).toBe(true);
+    await proceed;
+    expect(owner.assertCurrent).toThrow(/lost its current capability/u);
+    throw new UnstartedSessionProcessError(
+      new SupervisorError(
+        "PRECONDITION",
+        "fixture canceled before native startup",
+      ),
+    );
+  };
+  const owner = executeQualifiedProtectedCreate({ ...base, launch });
+  const joined = executeQualifiedProtectedCreate({ ...base, launch });
+
+  try {
+    const changed = {
+      ...envelope,
+      payload: {
+        ...envelope.payload,
+        executor: { agent: "codex", model: "changed" },
+      },
+    };
+
+    await expect(
+      executeQualifiedProtectedCreate({ ...base, envelope: changed, launch }),
+    ).rejects.toMatchObject({
+      details: { reason: "command_invariant_conflict" },
+    });
+    fixture.withdrawCapability();
+    lifecycle.resume();
+    const [first, second] = await Promise.all([owner, joined]);
+
+    expect(first).toMatchObject({
+      status: 409,
+      replayed: false,
+      body: {
+        details: { sessionCreateQuiescence: { process: "not_started" } },
+      },
+    });
+    expect(second).toEqual({ ...first, replayed: true });
+    expect(effects).toBe(1);
+    expect(state.getReceipt(commandId)?.phase).toBe("rejected");
+    expect(state.isolation.getCommand(commandId)).toMatchObject({
+      phase: "retired",
+      retirement_kind: "no_start",
+    });
+    expect(state.producerWalletOpen(commandId)).toBe(false);
+    fixture.expire();
+    const observations = fixture.observations();
+
+    await expect(
+      executeQualifiedProtectedCreate({ ...base, launch }),
+    ).resolves.toEqual(second);
+    expect(fixture.observations()).toBe(observations);
+  } finally {
+    lifecycle.resume();
+    await Promise.allSettled([owner, joined]);
+    fixture.close();
+  }
+});
+
+it("IT-EDGE-ISO-15 retains the accepted receipt and workspace hold after unproved stop", async () => {
+  const fixture = protectedFixture();
+  const { state, commandId, workspaceId, controller, base } = fixture;
+  let effects = 0;
+
+  try {
+    const before = state.nextRuntimeEventPosition();
+    const launch: QualifiedProtectedCreateInput["launch"] = async ({
+      signal,
+    }) => {
+      effects += 1;
+      controller.abort();
+      signal.throwIfAborted();
+      throw new Error("Expected the stop signal");
+    };
+
+    await expect(
+      executeQualifiedProtectedCreate({ ...base, launch }),
+    ).rejects.toMatchObject({
+      details: { reason: "session_create_exit_unconfirmed" },
+    });
+    const retained = state.getReceipt(commandId);
+
+    expect(retained).toMatchObject({
+      phase: "accepted",
+      httpStatus: 503,
+      eventId: null,
+    });
+    expect(state.isolation.getCommand(commandId)).toMatchObject({
+      phase: "held",
+      hold_reason: "scope_unverified",
+    });
+    expect(state.nextRuntimeEventPosition()).toEqual(before);
+    expect(state.releaseWorkspace(workspaceId, new Date().toISOString())).toBe(
+      false,
+    );
+    expect(state.producerWalletOpen(commandId)).toBe(true);
+    fixture.withdrawCapability();
+    const observations = fixture.observations();
+
+    await expect(
+      executeQualifiedProtectedCreate({ ...base, launch }),
+    ).resolves.toEqual({ status: 503, body: retained?.body, replayed: true });
+    expect(fixture.observations()).toBe(observations);
+    expect(effects).toBe(1);
+  } finally {
+    fixture.close();
+  }
+});
+
+it("IT-EDGE-ISO-15 rolls back an accepted receipt and wallet when the SQLite isolation reservation fails", async () => {
+  const fixture = protectedFixture();
+  const { state, commandId, base } = fixture;
+  const connection = new DatabaseSync(join(fixture.root, HOST_STATE_FILE));
+
+  try {
+    connection.exec(`CREATE TRIGGER fixture_refuse_isolation BEFORE INSERT ON isolation_process_scopes
+      BEGIN SELECT RAISE(ABORT,'fixture rejected the isolation reservation'); END;`);
+    const before = state.nextRuntimeEventPosition();
+    let effects = 0;
+
+    await expect(
+      executeQualifiedProtectedCreate({
+        ...base,
+        async launch() {
+          effects += 1;
+          throw new Error(
+            "Reservation should have rolled back before execution",
+          );
+        },
+      }),
+    ).rejects.toThrow(/fixture rejected the isolation reservation/u);
+    expect(effects).toBe(0);
+    expect(state.getReceipt(commandId)).toBeNull();
+    expect(state.isolation.getCommand(commandId)).toBeNull();
+    expect(state.producerWalletOpen(commandId)).toBe(false);
+    expect(state.nextRuntimeEventPosition()).toEqual(before);
+  } finally {
+    connection.close();
+    fixture.close();
+  }
+});
+
+it("IT-EDGE-ISO-15 refuses new admission after capability withdrawal before reserving any work", async () => {
+  const fixture = protectedFixture();
+  const { state, commandId, base } = fixture;
+  let effects = 0;
+
+  try {
+    fixture.withdrawCapability();
+    await expect(
+      executeQualifiedProtectedCreate({
+        ...base,
+        async launch() {
+          effects += 1;
+          throw new Error("Unavailable capability cannot reach launch");
+        },
+      }),
+    ).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+    expect(effects).toBe(0);
+    expect(state.getReceipt(commandId)).toBeNull();
+    expect(state.isolation.getCommand(commandId)).toBeNull();
+    expect(state.producerWalletOpen(commandId)).toBe(false);
+  } finally {
+    fixture.close();
+  }
+});
