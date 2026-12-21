@@ -39,7 +39,7 @@ test(
 );
 
 test(
-  "IT-ISO-06 Darwin developer launchd gate applies and retires every linked-worktree fixture scope",
+  "IT-ISO-06 Darwin developer launchd gate applies and retires writable, read-only and absent-workspace scopes",
   { timeout: 45_000 },
   async () => {
     await withWorktreeFixture(async (fixture) => {

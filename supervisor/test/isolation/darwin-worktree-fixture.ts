@@ -11,12 +11,15 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   chmod,
   copyFile,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
+  readlink,
   realpath,
   rename,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -202,6 +205,13 @@ int main(int argc, char **argv) {
       printf("write.%s=%s\n", labels[i], isolation_access(check_write(path)));
     }
     printf("write.context-new=%s\n", isolation_access(write_file(required_env("CONTEXT_NEW"), "fixture edit\n")));
+  }
+  const char *read_only_git = getenv("READ_ONLY_GIT_POINTER");
+  if (read_only_git) {
+    printf("write.checkout-git=%s\n", isolation_access(check_write(read_only_git)));
+    printf("write.checkout-new=%s\n", isolation_access(write_file("checkout-new.txt", "fixture edit\n")));
+    printf("link.checkout-new=%s\n", isolation_access(symlink("source.txt", "checkout-new-link") ? errno : 0));
+    printf("unlink.checkout-existing=%s\n", isolation_access(unlink("checkout-existing-link") ? errno : 0));
   }
   const char *produce = required_env("PRODUCE");
   if (strcmp(produce, "document") == 0 || strcmp(produce, "both") == 0) {
@@ -651,7 +661,10 @@ async function runWorkload(
         PATH: "/usr/bin:/bin",
         ...fixture.protectedInputs,
         ...fixture.readOnlyInputs,
-        HOME_MARKER: join(fixture.home, "session-marker"),
+        HOME_MARKER: join(fixture.home, `${input.mode}-session-marker`),
+        ...(input.mode === "repo_read"
+          ? { READ_ONLY_GIT_POINTER: join(workspace.cwd, ".git") }
+          : {}),
         SOURCE: join(
           input.mode === "none" ? fixture.worktree.cwd : workspace.cwd,
           "source.txt",
@@ -868,6 +881,9 @@ export async function proveRestrictedWorktree(
     "private fixture marker\n",
   );
 
+  const checkoutLink = join(fixture.readOnly.cwd, "checkout-existing-link");
+
+  await symlink("source.txt", checkoutLink);
   const readOnly = await runWorkload(fixture, launch, {
     mode: "repo_read",
     produce: "none",
@@ -876,10 +892,26 @@ export async function proveRestrictedWorktree(
 
   assert.equal(readOnly.outcome.tool, ORIGINAL.trim());
   assert.equal(readOnly.outcome["write.source"], "denied");
+  assert.equal(readOnly.outcome["write.checkout-git"], "denied");
+  assert.equal(readOnly.outcome["write.checkout-new"], "denied");
+  assert.equal(readOnly.outcome["link.checkout-new"], "denied");
+  assert.equal(readOnly.outcome["unlink.checkout-existing"], "denied");
+  assert.equal(readOnly.outcome["write.home"], "allowed");
   assert.equal(readOnly.connections, 0);
   assert.equal(
     await readFile(join(fixture.readOnly.cwd, "source.txt"), "utf8"),
     ORIGINAL,
+  );
+  await assert.rejects(lstat(join(fixture.readOnly.cwd, "checkout-new.txt")), {
+    code: "ENOENT",
+  });
+  await assert.rejects(lstat(join(fixture.readOnly.cwd, "checkout-new-link")), {
+    code: "ENOENT",
+  });
+  assert.equal(await readlink(checkoutLink), "source.txt");
+  assert.equal(
+    await readFile(join(fixture.home, "repo_read-session-marker"), "utf8"),
+    "private HOME\n",
   );
 
   const empty = await runWorkload(fixture, launch, {
