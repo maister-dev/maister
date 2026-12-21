@@ -1,0 +1,27 @@
+import type { IsolationCapability } from "../../../runtime/execution-isolation";
+import type { WorkspaceAssignmentOwner } from "../../../runtime/workspace-prepare";
+
+/** Only this test boundary crosses between the Node supervisor and Next Web type environments. */
+export type NativeHost = Readonly<{
+  url: string;
+  capability: IsolationCapability;
+  offlineEdit: string;
+  offlineEditPath: string;
+  outsideFile: string;
+  launches: () => number;
+  registerCheckout: (
+    input: Readonly<{
+      owner: WorkspaceAssignmentOwner;
+      handle: string;
+      project: { projectId: string; runnerId: string; repo: string };
+      checkout: string;
+      inputDigest: string;
+    }>,
+  ) => Promise<void>;
+  phase: (executionId: string) => string | undefined;
+  retirementKind: (executionId: string) => string | null | undefined;
+  processPhases: (runId: string) => readonly string[];
+  stop: () => Promise<void>;
+}>;
+
+export declare function bootNativeHost(root: string): Promise<NativeHost>;

@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "incremental": false,
+    "plugins": [],
+    "types": ["node"],
+    "paths": { "@/*": ["../../*"], "#darwin-host": ["./host-contract.d.mts"] }
+  },
+  "include": ["vitest.config.mts", "*.native.mts", "../../types/**/*.d.ts"]
+}

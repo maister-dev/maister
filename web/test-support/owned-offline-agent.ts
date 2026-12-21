@@ -1,5 +1,7 @@
 import type { Db } from "@/lib/execution-host/db";
 import type { StartedPostgresTestDb } from "@/test-support/pg-container";
+import type { IsolationCapability } from "../../runtime/execution-isolation";
+import type { WorkspaceAssignmentOwner } from "../../runtime/workspace-prepare";
 
 import { randomUUID } from "node:crypto";
 
@@ -38,14 +40,31 @@ import {
   seedOfflineAgentRun,
 } from "@/test-support/offline-agent-admission";
 
+type OfflineProject = Awaited<ReturnType<typeof seedOfflineAgentProject>>;
+type NativeHostFixture = Readonly<{
+  capability: IsolationCapability;
+  prepareSource: (project: OfflineProject) => Promise<void>;
+  materialize: (
+    input: Readonly<{
+      owner: WorkspaceAssignmentOwner;
+      handle: string;
+      project: OfflineProject;
+      baseCommit: string;
+      inputDigest: string;
+    }>,
+  ) => Promise<void>;
+}>;
+
 export async function seedOwnedCreate(
   database: StartedPostgresTestDb,
   root: string,
+  native?: NativeHostFixture,
 ) {
   const db = database.db as unknown as Db;
   const fixture = await seedOfflineAgentProject(database, root);
   const { projectId, runnerId } = fixture;
 
+  await native?.prepareSource(fixture);
   await db
     .update(platformRuntimeSettings)
     .set({ isolationAdmissionState: "active" })
@@ -62,6 +81,7 @@ export async function seedOwnedCreate(
     database,
     fixture,
     captured,
+    native?.capability,
   );
   const initial = await db.transaction(async (tx) => {
     await declareStageDPlacementWriter(tx);
@@ -135,7 +155,7 @@ export async function seedOwnedCreate(
 
   if (!authority) throw new Error("Missing offline agent authority");
 
-  // Retained readiness records only. No host process or applied receipt is needed.
+  // Retain readiness for this exact runner. No new probe is launched.
   const [runner] = await db
     .select()
     .from(platformAcpRunners)
@@ -145,7 +165,7 @@ export async function seedOwnedCreate(
     .from(executionHosts)
     .where(eq(executionHosts.id, host.id));
   const bootId = row.lastBootId!;
-  const storeId = randomUUID();
+  const storeId = native?.capability.storeId ?? randomUUID();
   const observedAt = new Date().toISOString();
   const [observedHost] = await db
     .update(executionHosts)
@@ -163,7 +183,7 @@ export async function seedOwnedCreate(
           bootId,
           observedAt,
         },
-        isolation: {
+        isolation: native?.capability ?? {
           version: 1,
           hostKey: host.hostKey,
           storeId,
@@ -188,7 +208,7 @@ export async function seedOwnedCreate(
     .where(eq(executionHosts.id, host.id))
     .returning();
 
-  primeResolverForTests(observedHost);
+  if (!native) primeResolverForTests(observedHost);
 
   const workspaceId = randomUUID();
   const handle = asExecutionWorkspaceId(
@@ -199,7 +219,7 @@ export async function seedOwnedCreate(
     .set({ executionWorkspaceId: handle })
     .where(eq(executionAssignments.id, initial.id))
     .returning();
-  const manifestDigest = "a".repeat(64);
+  const inputDigest = workspaceEvidenceDigest([]);
 
   await db.insert(workspaces).values({
     id: workspaceId,
@@ -211,12 +231,12 @@ export async function seedOwnedCreate(
     executionHostId: host.id,
     preparationAssignmentId: assignment.id,
     workspaceGeneration: 1,
-    workspaceInputDigest: manifestDigest,
+    workspaceInputDigest: inputDigest,
   });
   await db.insert(workspaceInputCaptures).values({
     workspaceId,
     files: [],
-    contentDigest: manifestDigest,
+    contentDigest: inputDigest,
     originUserId: fixture.userId,
   });
   await db
@@ -225,24 +245,49 @@ export async function seedOwnedCreate(
       executionWorkspaceId: handle,
     })
     .where(eq(workspaces.id, workspaceId));
-  await db.insert(executionCommands).values({
-    id: randomUUID(),
-    runId,
-    executionAssignmentId: assignment.id,
-    executionHostId: host.id,
-    assignmentEpoch: assignment.epoch,
-    kind: "workspace.materialize",
-    targetSessionId: handle,
-    state: "succeeded",
-    maxAttempts: 3,
-    completedAt: new Date(),
-    payload: { generation: 1, manifestDigest, objects: [] },
-    result: { generation: 1, inputGeneration: 1, manifestDigest },
-  });
-  await db
-    .update(workspaces)
-    .set({ workspaceMaterializationGeneration: 1 })
+  if (native) {
+    await native.materialize({
+      owner: {
+        kind: "assignment",
+        runId,
+        assignmentId: assignment.id,
+        assignmentEpoch: assignment.epoch,
+        hostKey: host.hostKey,
+      },
+      handle,
+      project: fixture,
+      baseCommit,
+      inputDigest,
+    });
+  } else {
+    const manifestDigest = inputDigest;
+
+    await db.insert(executionCommands).values({
+      id: randomUUID(),
+      runId,
+      executionAssignmentId: assignment.id,
+      executionHostId: host.id,
+      assignmentEpoch: assignment.epoch,
+      kind: "workspace.materialize",
+      targetSessionId: handle,
+      state: "succeeded",
+      maxAttempts: 3,
+      completedAt: new Date(),
+      payload: { generation: 1, manifestDigest, objects: [] },
+      result: { generation: 1, inputGeneration: 1, manifestDigest },
+    });
+    await db
+      .update(workspaces)
+      .set({ workspaceMaterializationGeneration: 1 })
+      .where(eq(workspaces.id, workspaceId));
+  }
+  const [workspace] = await db
+    .select()
+    .from(workspaces)
     .where(eq(workspaces.id, workspaceId));
+
+  if (workspace.workspaceMaterializationGeneration !== 1)
+    throw new Error("Missing workspace materialization");
   await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
   const runSessionId = randomUUID();
   const turnId = assignment.id;
@@ -269,6 +314,8 @@ export async function seedOwnedCreate(
 
   return {
     fixture,
+    workspace,
+    baseCommit,
     host,
     bootId,
     storeId,

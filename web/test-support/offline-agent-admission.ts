@@ -90,6 +90,7 @@ export async function seedOfflineAgentRun(
   database: StartedPostgresTestDb,
   fixture: OfflineAgentProject,
   captured: Awaited<ReturnType<OfflineAgentProject["preview"]>>,
+  identity?: Readonly<{ hostKey: string; bootId: string }>,
 ) {
   if (!captured.isolationCapture)
     throw new Error("Expected an admitted isolation preview");
@@ -105,7 +106,7 @@ export async function seedOfflineAgentRun(
     projectRepoPath: repo,
     baseRef: settings.baseBranch,
   });
-  const host = await seedLocalHost(db);
+  const host = await seedLocalHost(db, identity);
   const id = randomUUID();
   const runId = randomUUID();
   const requestedAt = new Date();

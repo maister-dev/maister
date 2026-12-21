@@ -1,0 +1,124 @@
+import type { bootNativeHost as NativeEntry } from "./host-contract.d.mts";
+
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { release } from "node:os";
+import { join } from "node:path";
+
+import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
+import {
+  bootHost,
+  fixtureIsolationCapability,
+  fixtureSupervisorRelease,
+} from "../../../supervisor/src/__tests__/_fixtures/boot-host";
+import { openHostState } from "../../../supervisor/src/host-state";
+import { assertCanonicalDirectoryNoFollow } from "../../../supervisor/src/workspace-file-root";
+import {
+  createDarwinOfflineAcpFixture,
+  offlineEdit,
+  offlineEditPath,
+} from "../../../supervisor/test/fixtures/darwin-offline-acp";
+
+export const bootNativeHost: typeof NativeEntry = async (root) => {
+  assert.equal(process.platform, "darwin");
+  assert.ok(process.arch === "arm64" || process.arch === "x64");
+  const homeRoot = join(root, "homes");
+
+  await mkdir(homeRoot, { mode: 0o700 });
+  const [acp, installedRelease, homeParent] = await Promise.all([
+    createDarwinOfflineAcpFixture(root),
+    fixtureSupervisorRelease(root),
+    assertCanonicalDirectoryNoFollow(homeRoot),
+  ]);
+  const state = openHostState({ stateDir: join(root, "db") });
+
+  try {
+    const capability = {
+      ...fixtureIsolationCapability(state),
+      osVersion: release(),
+      arch: process.arch,
+    };
+    const capabilityDigest = isolationCapabilityDigest(capability);
+    let approvedRunner: string | undefined;
+    let launches = 0;
+    const supervisor = await bootHost({
+      runtimeRoot: root,
+      hostState: state,
+      spawnOverrides: {},
+      installedRelease,
+      verifiedIsolation: () => capability,
+      offlineIsolation: {
+        homeParent,
+        assertRunnerReady(request, intent) {
+          assert.ok(approvedRunner);
+          assert.equal(request.runner?.runnerId, approvedRunner);
+          assert.equal(request.executor.agent, "codex");
+          assert.equal(request.executor.model, "gpt-5-codex");
+          assert.equal(intent.target.capabilityDigest, capabilityDigest);
+        },
+        async start(input) {
+          launches++;
+
+          return acp.start(input);
+        },
+      },
+    });
+
+    return {
+      url: supervisor.url,
+      capability,
+      offlineEdit,
+      offlineEditPath,
+      outsideFile: acp.outsideFile,
+      launches: () => launches,
+      async registerCheckout({
+        owner,
+        handle,
+        project,
+        checkout,
+        inputDigest,
+      }) {
+        assert.equal(owner.hostKey, state.hostKey);
+        const workspace = await assertCanonicalDirectoryNoFollow(checkout);
+
+        state.setFence(owner.runId, owner.assignmentId, owner.assignmentEpoch);
+        state.insertWorkspace({
+          id: handle,
+          runId: owner.runId,
+          projectSlug: project.projectId,
+          kind: "git_worktree",
+          path: checkout,
+          realPath: workspace.realPath,
+          fileRoots: { workspace },
+          repoPath: project.repo,
+          runDir: join(
+            root,
+            ".maister",
+            project.projectId,
+            "runs",
+            owner.runId,
+          ),
+          adoptedAt: new Date().toISOString(),
+          releasedAt: null,
+          contextMounts: null,
+        });
+        state.recordWorkspaceInput(handle, 1, inputDigest, "ownWorktree");
+        approvedRunner = project.runnerId;
+      },
+      phase: (id) => state.isolation.get(id)?.phase,
+      retirementKind: (id) => state.isolation.get(id)?.retirement_kind,
+      processPhases: (runId) =>
+        state.sessionProcessesForRun(runId).map(({ phase }) => phase),
+      async stop() {
+        try {
+          await supervisor.stop();
+        } finally {
+          state.close();
+        }
+      },
+    };
+  } catch (error) {
+    state.close();
+    throw error;
+  }
+};
