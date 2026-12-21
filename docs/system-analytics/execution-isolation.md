@@ -168,6 +168,57 @@ These actions are the examples for
 | Company specialist or coordinator | Require an active company grant and applied binding, current readiness and an acknowledgement on the enrolled host's active delivery lease. Include a personal host owner offer when applicable. Use company `emptyDirectory` and scoped media. When Triager starts a successor Flow it places under that Flow's own authority. A Space source still requires its own read authorization. Stand operations retain their stand connector. |
 | External REST, external MCP and Scratch | Bind isolation to the native Run or command while retaining the external operation identity, including version, issuer, operation kind, canonical target, normalized input and client key. Reauthorize repeat reads. An approved Scratch replacement can republish only its authorized inputs and verify readback under the new epoch. Live processes, ACP handles and operational continuations stay on their original host. Webhook delivery is a Web action with its own authorization. |
 
+### Standalone admission and replay
+
+The [project agent launch](../../web/lib/agents/launch.ts) supports an
+external manual request or a reserved cron invocation for a top-level
+session with no task, parent or repository. The admission belongs to
+the external operation or the matching trigger attempt. The transaction
+that inserts the Run also freezes the project, selected runner, settings
+revisions and invocation authority. A settings change during admission
+rolls back the attempted bind. A completed request retains its original
+Run when settings later change.
+
+When placement is needed, take the scheduler lock before binding the
+project. For cron, lock the reserved attempt and read its receipt again
+before testing remaining capacity. If the initial placement lookup found
+no slot, only an exact matching receipt can resolve that refusal. Concurrent
+callers for the same reservation receive one Run and assignment. A different
+reservation cannot claim an occupied slot.
+
+In `prepare`, optional launches keep their historical representation.
+In `active` and `drain`, an eligible optional launch carries a v1 decision
+with `required: false`. Drain refuses new protected work. This standalone
+path also refuses required protection in active mode until its own workload
+class qualifies. Optional capture makes no assertion about applied isolation.
+
+The [company path](../../web/lib/agents/company-agent-launch.ts) captures
+an eligible projectless operational specialist with the exact execution
+snapshot and selected runner. A reviewed standalone binding must match
+the installed definition. A coordinator or installation grant cannot use
+that path. A newly required policy blocks a fresh admission. If the
+default runner changes between readiness and insertion, refuse the
+reservation and leave no assignment or Run. An existing idempotent
+receipt remains bound to its original owner.
+
+### Connection ownership
+
+The supervisor resolves each requested authority against the effective
+policy and a host-owned catalogue. Review a hostname and port together.
+Check all DNS answers again on each connection, pin one allowed address
+and confirm its peer before exposing a stream. A named local service uses
+its exact loopback address and port. A protected host endpoint, reserved
+control port or infrastructure address always wins over a service rule.
+An expired or revoked owner cannot finish a pending dial or keep using
+an existing connection. Count by destination kind and opaque ID without
+recording content, headers or resolved addresses.
+
+The [local compatibility test](../../supervisor/test/isolation/darwin-codex.test.ts)
+uses one HTTPS origin and a CONNECT listener. This checks transport support
+in the pinned client. The product continues to refuse networked protected
+work until the host can also bind the listener and every connection to
+one live execution, command, assignment epoch, host, store and boot.
+
 ### Policy resolution and limits
 
 Resolve the policy in Web using platform, pinned runner, current authority,
@@ -219,6 +270,15 @@ The frozen record stays immutable.
   redirect destinations receive new checks. Routes and active connections are
   bound to the execution, boot and finite expiry. A supported client uses a
   constrained route with end-to-end TLS and existing authentication.
+  A client compatibility check uses a single test authority under
+  `.invalid`, a private test CA and one fixed loopback HTTPS origin. Only
+  the test listener is reachable by the client. Observe the CONNECT
+  authority, the TLS request and the streamed ACP result independently.
+  Refuse any other authority without opening a connection. Keep general
+  network access disabled for this test. Client compatibility alone cannot
+  prove that the listener belongs to one execution. A production route
+  also needs owner separation, revocation of active streams and protection
+  against stale listener reuse.
 - Grant fields are `destinationIds`, `serviceIds`, `toolIds`, `mcpIds`,
   `readOnlyRootIds` and `writableRootIds`. Each permits up to 32 distinct
   approved refs of 1–128 characters. The first character is ASCII
