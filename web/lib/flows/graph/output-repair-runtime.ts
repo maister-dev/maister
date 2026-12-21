@@ -24,11 +24,17 @@ import type {
   RepairExpectedContract,
   RepairPreservedOutput,
 } from "./repair-feedback";
-import { redactUntrustedRepairText } from "./repair-feedback";
 import type { StructuredOutputOutcome } from "./node-output";
 
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import pino from "pino";
+
+import {
+  assertFlowDriverClaim,
+  assertFlowDriverCommit,
+  isFlowDriverClaimLost,
+} from "./driver-claim";
+import { redactUntrustedRepairText } from "./repair-feedback";
 
 import {
   executionCommands,
@@ -47,6 +53,7 @@ import {
   outputVerificationCommandId,
   reconcileArtifactCandidates,
   resolveHostStoreId,
+  workspaceOutputVerificationControl,
   type DeclaredAiWorkspaceFile,
   type ReconciledArtifactCandidates,
 } from "@/lib/execution-host/workspace-output-verification-control";
@@ -68,7 +75,6 @@ import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";
 
 import { isProvedPreAcceptSessionLoss } from "./action-resume";
 import { computeDecideOutcome } from "./decide-eval";
-import { assertFlowDriverCommit, isFlowDriverClaimLost } from "./driver-claim";
 import { readNodeChangedPaths } from "./gates-exec";
 import { matchesChangePaths } from "./mutation-check";
 import {
@@ -777,6 +783,88 @@ export async function recoverKeptSessionForIncarnation(
   };
 }
 
+/** Read the exact prior prompt owner before retaining a completed turn for verification. */
+export async function recoverOutputVerificationSession(
+  db: Db,
+  input: {
+    nodeAttemptId: string;
+    promptOrdinal: number;
+    commandId: string;
+    execution: AgentExecution;
+  },
+): Promise<{ session: KeptAgentSession | null } | null> {
+  const { assignment, host } = input.execution.client;
+  const [source] = await db
+    .select({
+      owner: executionCommands.ownerRef,
+      target: executionCommands.targetSessionId,
+      incarnationId: runSessionIncarnations.id,
+    })
+    .from(executionCommands)
+    .innerJoin(
+      runSessionIncarnations,
+      and(
+        eq(
+          runSessionIncarnations.hostSessionId,
+          executionCommands.targetSessionId,
+        ),
+        eq(runSessionIncarnations.runId, executionCommands.runId),
+        eq(
+          runSessionIncarnations.executionAssignmentId,
+          executionCommands.executionAssignmentId,
+        ),
+        eq(
+          runSessionIncarnations.executionHostId,
+          executionCommands.executionHostId,
+        ),
+        eq(
+          runSessionIncarnations.assignmentEpoch,
+          executionCommands.assignmentEpoch,
+        ),
+      ),
+    )
+    .where(
+      and(
+        eq(executionCommands.id, input.commandId),
+        eq(executionCommands.runId, assignment.runId),
+        eq(executionCommands.executionAssignmentId, assignment.id),
+        eq(executionCommands.assignmentEpoch, assignment.epoch),
+        eq(executionCommands.executionHostId, host.id),
+        eq(executionCommands.kind, "session.prompt"),
+        eq(executionCommands.ownerKind, "flow_node_attempt"),
+        eq(executionCommands.state, "succeeded"),
+        eq(executionCommands.applicationState, "applied"),
+        isNotNull(executionCommands.completionAppliedAt),
+      ),
+    );
+  const owner = source?.owner;
+
+  if (
+    (owner?.variant !== "node" && owner?.variant !== "permission_resume") ||
+    !source.target ||
+    source.incarnationId !== owner.incarnationId ||
+    owner.runId !== assignment.runId ||
+    owner.assignmentId !== assignment.id ||
+    owner.assignmentEpoch !== assignment.epoch ||
+    owner.nodeAttemptId !== input.nodeAttemptId ||
+    owner.promptOrdinal !== input.promptOrdinal
+  )
+    return null;
+
+  const session = await recoverKeptSessionForIncarnation(db, {
+    runId: assignment.runId,
+    assignmentId: assignment.id,
+    sourceIncarnationId: owner.incarnationId,
+    sourceCommandId: input.commandId,
+    requireConfirmedTeardown: true,
+    execution: input.execution,
+  });
+
+  if (session && session.hostSessionId !== source.target) return null;
+
+  return { session };
+}
+
 /**
  * True when an `execution_commands` row already exists for this repair ordinal
  * and was NOT proved pre-accept failed (so crash recovery must reattach via
@@ -1423,7 +1511,21 @@ export async function dispatchAiWorkspaceVerification(input: {
     input.workspace.executionWorkspaceId,
     request,
   );
-  const pendingVerification = {
+  const previousVerification = input.snapshot?.pendingVerification;
+
+  if (
+    previousVerification &&
+    (previousVerification.commandId !== commandId ||
+      previousVerification.mode !== input.mode ||
+      previousVerification.promptOrdinal !== input.promptOrdinal ||
+      previousVerification.requestDigest !== requestDigest)
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "Pending output verification no longer matches this request",
+      { details: { reason: "stale_workspace_claim" } },
+    );
+  const pendingVerification = previousVerification ?? {
     commandId,
     mode: input.mode,
     promptOrdinal: input.promptOrdinal,
@@ -1438,20 +1540,84 @@ export async function dispatchAiWorkspaceVerification(input: {
     pendingVerification,
   };
 
-  await persistOutputRepairState(input.db, {
-    runId: input.runId,
-    nodeAttemptId: input.nodeAttemptId,
-    outputRepairSnapshot: baseSnapshot,
-    driverClaim: input.driverClaim,
-  });
+  const assertReplayAuthority = async (): Promise<void> => {
+    const claim = input.driverClaim;
+
+    if (!claim)
+      throw new MaisterError(
+        "CONFLICT",
+        "Output verification recovery requires its Flow driver",
+        { details: { reason: "stale_workspace_claim" } },
+      );
+    const [handle, retained] = await input.db
+      .transaction(async (tx) => {
+        await assertFlowDriverClaim(tx, claim);
+        const control = await workspaceOutputVerificationControl(tx, host.id, {
+          operation: "verifyWorkspaceOutputs",
+          arguments: [commandId],
+        });
+
+        return control.arguments;
+      })
+      .catch((cause: unknown) => {
+        if (
+          isFlowDriverClaimLost(cause) ||
+          !isMaisterError(cause) ||
+          cause.code !== "CONFLICT"
+        )
+          throw cause;
+        throw new MaisterError(
+          "CONFLICT",
+          "Output verification lost its pending authority",
+          { cause, details: { reason: "stale_workspace_claim" } },
+        );
+      });
+
+    if (
+      workspaceOutputVerificationRequestDigest(handle, retained) !==
+      requestDigest
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "Output verification no longer matches its retained request",
+        { details: { reason: "stale_workspace_claim" } },
+      );
+  };
+
+  if (previousVerification) await assertReplayAuthority();
+  else
+    await persistOutputRepairState(input.db, {
+      runId: input.runId,
+      nodeAttemptId: input.nodeAttemptId,
+      outputRepairSnapshot: baseSnapshot,
+      driverClaim: input.driverClaim,
+    });
 
   const startedAt = Date.now();
-  const response = await verifyAddressedWorkspaceOutputs(
-    input.rootDb,
-    input.workspace,
-    request,
-    input.defaultHostTransport,
-  );
+  const dispatch = () =>
+    verifyAddressedWorkspaceOutputs(
+      input.rootDb,
+      input.workspace,
+      request,
+      input.defaultHostTransport,
+    );
+  const response = await dispatch().catch(async (error: unknown) => {
+    if (!isUnknownOutcome(error) || !input.driverClaim) throw error;
+    await assertReplayAuthority();
+    log.warn(
+      {
+        runId: input.runId,
+        nodeAttemptId: input.nodeAttemptId,
+        commandId,
+        assignmentId: input.assignmentId,
+        assignmentEpoch: input.assignmentEpoch,
+        transport: host.kind,
+      },
+      "output_repair.verification_reply_unknown_replaying",
+    );
+
+    return dispatch();
+  });
   log.debug(
     {
       runId: input.runId,

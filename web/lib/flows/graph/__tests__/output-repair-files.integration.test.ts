@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -463,6 +463,146 @@ async function attachHostOwnedRun(input: {
 }
 
 describe("Phase 4 host-authoritative AI file output repair & promotion", () => {
+  it("IT-EDGE-ISO-19 replays the original verification after repeated reply loss without a new turn", async () => {
+    let baseline: WorkspaceOutputVerificationResponse | undefined;
+    let receipt: WorkspaceOutputVerificationResponse | undefined;
+    let disconnected: "baseline" | "verify" | null = "baseline";
+    const host = await attachHostOwnedRun({
+      manifest: {
+        schemaVersion: 1,
+        name: "lost-verification",
+        compat: { engine_min: "3.18.0" },
+        nodes: [
+          {
+            id: "gen",
+            type: "ai_coding",
+            action: { prompt: "write the report" },
+            output: {
+              produces: [
+                { id: "report", kind: "generic_file", path: "report.md" },
+              ],
+              repair: { enabled: true, max_turns: 1 },
+            },
+            transitions: { success: "done" },
+          },
+        ],
+      },
+      onTurn: async ({ files, emit }) => {
+        files.set("report.md", { kind: "present", content: "original" });
+        emit("done");
+      },
+      overrideVerify: async (request, verify) => {
+        const mode = request.payload.mode;
+        const retained =
+          mode === "baseline"
+            ? (baseline ??= await verify())
+            : (receipt ??= await verify());
+
+        if (disconnected === mode)
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "Verification reply lost",
+            {
+              details: { transport: "unknown_outcome" },
+            },
+          );
+
+        return { ...retained, replayed: true };
+      },
+    });
+    const { runId } = host.seeded;
+    const run = () =>
+      runFlow(runId, {
+        db: db as unknown as Db,
+        runtimeRoot: host.runtimeRoot,
+        executionHosts: host.hosts,
+      });
+
+    await run();
+    const [initial] = await getAttempts(runId);
+    const [capture] = host.verifyCalls;
+
+    expect(initial.status).toBe("Running");
+    expect(host.prompts).toEqual([]);
+    expect(host.verifyCalls).toEqual([capture, capture]);
+    expect(initial.outputRepairSnapshot?.pendingVerification).toMatchObject({
+      mode: "baseline",
+      commandId: capture.commandId,
+    });
+
+    disconnected = "verify";
+    await run();
+    const [pending] = await getAttempts(runId);
+
+    expect(pending.id).toBe(initial.id);
+    expect(pending.status).toBe("Running");
+    expect(pending.outputRepair).toBeNull();
+    const first = host.verifyCalls[3];
+
+    expect(host.verifyCalls.slice(0, 3)).toEqual([capture, capture, capture]);
+    expect(host.verifyCalls.slice(3)).toEqual([first, first]);
+    expect(pending.outputRepairSnapshot?.pendingVerification).toMatchObject({
+      commandId: first.commandId,
+      requestDigest: workspaceOutputVerificationRequestDigest(
+        host.handle,
+        first,
+      ),
+      promptOrdinal: 0,
+    });
+    expect(await getArtifacts(runId)).toEqual([]);
+
+    const capabilities = await host.fake.transport.capabilities();
+
+    if (!capabilities) throw new Error("Missing host capabilities");
+
+    const registerStore = async (storeId: string): Promise<void> => {
+      host.fake.transport.capabilities = async () => ({
+        ...capabilities,
+        storeId,
+      });
+      await db
+        .update(schema.executionHosts)
+        .set({
+          capabilities: sql`jsonb_set(${schema.executionHosts.capabilities},
+            '{capabilityEvidence,storeId}', to_jsonb(${storeId}::text))`,
+        })
+        .where(eq(schema.executionHosts.id, host.hostId));
+    };
+
+    await registerStore(randomUUID());
+    await run();
+    expect(host.verifyCalls.slice(3)).toEqual([first, first]);
+    const [held] = await getAttempts(runId);
+
+    expect(held.outputRepairSnapshot?.pendingVerification).toEqual(
+      pending.outputRepairSnapshot?.pendingVerification,
+    );
+    await registerStore(host.storeId);
+
+    disconnected = null;
+    host.files.delete("report.md");
+    await run();
+    expect((await getRun(runId)).status).toBe("Review");
+    expect(host.prompts).toHaveLength(1);
+    expect(host.verifyCalls.slice(3)).toEqual([first, first, first]);
+    expect(await getAttempts(runId)).toMatchObject([
+      {
+        id: pending.id,
+        outputRepairSnapshot: { pendingVerification: null },
+      },
+    ]);
+    expect(await getArtifacts(runId)).toMatchObject([
+      {
+        artifactDefId: "report",
+        validity: "current",
+        locator: {
+          kind: "execution-object",
+          objectId: receipt?.entries[0].objectId,
+        },
+      },
+    ]);
+  });
+
   it("IT-AOV-04 IT-AOV-05 IT-AOV-08 repairs 2/3 missing files + stale baseline + keeps prior current artifact intact mid-repair + promotes atomically", async () => {
     const manifest = {
       schemaVersion: 1,

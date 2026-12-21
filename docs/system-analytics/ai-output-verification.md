@@ -102,6 +102,24 @@ Uses existing `pino` loggers governed by `LOG_LEVEL` (default `info`). Never log
 | Placement refusal, unsafe evidence, fence/digest rejection, `plan_review` missing/invalid | `WARN` | `runId`, `executionHostId`, `missingCapability`, `commandId`, `reason`, `artifactId`, `status` |
 | Baseline failure/fence, `storage_unavailable` (`503`) | `ERROR` | `runId`, `assignmentId`, `commandId`, `objectId`, `errorCode` |
 
+### Interrupted verification
+
+If the transport loses a response, recheck the driver, assignment, store,
+workspace generation and persisted verification identity before one
+immediate replay. Send the same command ID and request digest. A refusal,
+invalid response or stale owner does not authorize another read.
+
+If the reply is still unknown, leave the attempt running. A pending
+baseline blocks the first prompt. A pending post-turn check preserves
+the completed action and its original session owner. The next authorized
+Flow driver resumes the same attempt and checks the retained digest
+before contacting the host. It must recover the original receipt before
+classifying an output, charging a repair turn or promoting an artifact.
+The recovered receipt identifies the sealed bytes even if the workspace
+changed after the original read. When the receipt reports a missing file,
+preserve a matching live session for its authorized correction. An unknown
+outcome never authorizes a new session.
+
 ## Expectations
 
 - **AOV-01:** `runtime/execution-host-operations.json` registers `verifyWorkspaceOutputs` (`85 → 86`, `<= MAX_HOST_OPERATIONS = 128`) and `workloadVariants.verifyWorkspaceOutputs = { token: "session.output-verification.v1", required: true }`; `intersectOperations` drops the method when the token is absent; and `compileOperationDemand` / `retainedOperationDemand` (expanded to `ai_coding | judge | orchestrator`) plus `capability-decision.ts` refuse older `L`/`D`/`W`/`H` hosts lacking the token for Flows with AI `produces[].path` or `plan_review` repair.

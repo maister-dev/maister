@@ -1,6 +1,11 @@
 import type { NativeHost } from "#darwin-host";
+import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type { taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
+import type {
+  WorkspaceOutputVerificationRequest,
+  WorkspaceOutputVerificationResponse,
+} from "../../../runtime/workspace-output-verification";
 
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -9,6 +14,10 @@ import { join } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
+import {
+  readWorkspaceOutputVerificationRequest,
+  workspaceOutputVerificationRequestDigest,
+} from "../../../runtime/workspace-output-verification";
 import { withNativeBoardHost } from "./board-host.mts";
 import { readCheckpointSuccessors, runWithCheckpoint } from "./checkpoint.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
@@ -23,11 +32,16 @@ import {
   flowRunnerRemaps,
   flows,
   nodeAttempts,
+  runs,
+  runSessionIncarnations,
   tasks,
 } from "@/lib/db/schema";
+import { WorkspaceOutputVerificationResponseSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { outputVerificationCommandId } from "@/lib/execution-host/workspace-output-verification-control";
 import { manifestDigest } from "@/lib/flows/digest";
 import { resolveArtifactContent } from "@/lib/flows/graph/artifact-content";
+import { runFlow } from "@/lib/flows/runner";
+import * as supervisor from "@/lib/supervisor-client";
 import {
   TASK_LAUNCH_V2_MEDIA_TYPE,
   taskLaunchV2ReceiptSchema,
@@ -216,6 +230,7 @@ async function verifyCorrection(
   first: string | null;
   second: string | null;
   nodeAttemptId: string;
+  commands: Pick<ExecutionCommand, "id" | "ownerRef">[];
 }> {
   const attempts = await db
     .select()
@@ -239,10 +254,12 @@ async function verifyCorrection(
       },
     ],
   });
+  expect(attempt.outputRepairSnapshot?.pendingVerification).toBeNull();
   const prompts = await db
     .select({
+      id: executionCommands.id,
       target: executionCommands.targetSessionId,
-      owner: executionCommands.ownerRef,
+      ownerRef: executionCommands.ownerRef,
       state: executionCommands.state,
       application: executionCommands.applicationState,
     })
@@ -257,7 +274,7 @@ async function verifyCorrection(
 
   expect(prompts).toMatchObject(
     [0, expected.promptOrdinal].map((promptOrdinal) => ({
-      owner: { nodeAttemptId: attempt.id, promptOrdinal },
+      ownerRef: { nodeAttemptId: attempt.id, promptOrdinal },
       state: "succeeded",
       application: "applied",
       target: expect.any(String),
@@ -324,6 +341,7 @@ async function verifyCorrection(
     first: prompts[0].target,
     second: prompts[1].target,
     nodeAttemptId: attempt.id,
+    commands: prompts,
   };
 }
 
@@ -365,20 +383,257 @@ async function withRepairAttempt(
   );
 }
 
-it("T16 repairs a missing declared file on the same protected Darwin Flow attempt", async () => {
+async function runWithLostVerificationReply(
+  db: Db,
+  host: NativeHost,
+  run: () => Promise<string>,
+  loss: Readonly<{
+    promptOrdinal: number;
+    status: "missing" | "sealed";
+    count: number;
+    beforeFirstDrop?: (handle: string) => Promise<void>;
+  }>,
+): Promise<string> {
+  const fetchOriginal = globalThis.fetch;
+  const hostOrigin = new URL(host.url).origin;
+  const observed: {
+    handle: string;
+    request: WorkspaceOutputVerificationRequest;
+    response: WorkspaceOutputVerificationResponse;
+  }[] = [];
+  let pending: NonNullable<
+    (typeof nodeAttempts.$inferSelect)["outputRepairSnapshot"]
+  >["pendingVerification"];
+  const fault = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input, init) => {
+      const response = await fetchOriginal(input, init);
+      const url = new URL(input instanceof Request ? input.url : input);
+      const match = /^\/v1\/workspaces\/([^/]+)\/output-verifications$/u.exec(
+        url.pathname,
+      );
+
+      if (
+        url.origin !== hostOrigin ||
+        !match ||
+        init?.method !== "POST" ||
+        typeof init.body !== "string" ||
+        !response.ok
+      )
+        return response;
+      const request = readWorkspaceOutputVerificationRequest(JSON.parse(init.body));
+
+      if (
+        request?.payload.mode !== "verify" ||
+        request.payload.promptOrdinal !== loss.promptOrdinal
+      )
+        return response;
+      const handle = decodeURIComponent(match[1]);
+      const body = WorkspaceOutputVerificationResponseSchema.parse(
+        await response.clone().json(),
+      );
+
+      observed.push({ handle, request, response: body });
+      if (
+        observed.length > loss.count ||
+        body.entries[0]?.status !== loss.status
+      )
+        return response;
+      if (observed.length === 1) {
+        const [attempt] = await db
+          .select({ snapshot: nodeAttempts.outputRepairSnapshot })
+          .from(nodeAttempts)
+          .where(eq(nodeAttempts.id, request.payload.nodeAttemptId));
+
+        pending = attempt?.snapshot?.pendingVerification;
+        await loss.beforeFirstDrop?.(handle);
+      }
+      throw new TypeError("fixture dropped the output-verification reply");
+    });
+
+  try {
+    const completed = await run().then(
+      (runId) => ({ runId }),
+      (error: unknown) => ({ error }),
+    );
+    const [dropped, ...replays] = observed;
+
+    expect(dropped?.response).toMatchObject({
+      replayed: false,
+      entries: [{ id: "offline-edit", status: loss.status }],
+    });
+    const { commandId, payload } = dropped.request;
+
+    expect(commandId).toBe(outputVerificationCommandId(payload));
+    expect(pending).toMatchObject({
+      commandId,
+      mode: "verify",
+      promptOrdinal: loss.promptOrdinal,
+      requestDigest: workspaceOutputVerificationRequestDigest(
+        dropped.handle,
+        dropped.request,
+      ),
+    });
+    expect(host.outputVerification(commandId)).toEqual(dropped.response);
+    if ("error" in completed)
+      throw new Error("Run did not recover its pending output verification", {
+        cause: completed.error,
+      });
+    expect(observed).toHaveLength(loss.count + 1);
+    for (const replayed of replays)
+      expect(replayed).toEqual({
+        ...dropped,
+        response: { ...dropped.response, replayed: true },
+      });
+
+    return completed.runId;
+  } finally {
+    fault.mockRestore();
+  }
+}
+
+it("T16 recovers a lost sealed verification reply on the same protected Darwin Flow attempt", async () => {
   await withRepairAttempt(
     deferEdit,
     async ({ db, host, projectId, root, run }) => {
-      const runId = await run();
-      const prompts = await verifyCorrection(db, host, runId, projectId, root, {
+      const sentPrompts = vi.spyOn(supervisor, "startPromptEnveloped");
+
+      try {
+        const runId = await runWithLostVerificationReply(db, host, run, {
+          promptOrdinal: 1,
+          status: "sealed",
+          count: 1,
+          // Distinguish replay of the immutable seal from rereading the checkout.
+          beforeFirstDrop: (handle) =>
+            writeFile(
+              join(host.checkoutPath(handle), host.offlineEditPath),
+              "unsealed edit\n",
+            ),
+        });
+        const prompts = await verifyCorrection(db, host, runId, projectId, root, {
+          sessionMode: "live_reuse",
+          promptOrdinal: 1,
+        });
+        const incarnations = await db
+          .select()
+          .from(runSessionIncarnations)
+          .where(eq(runSessionIncarnations.runId, runId));
+        const [incarnation] = incarnations;
+
+        expect(host.launches()).toBe(1);
+        expect(incarnations).toHaveLength(1);
+        expect(incarnation.acpSessionId).toEqual(expect.any(String));
+        expect([prompts.first, prompts.second]).toEqual([
+          incarnation.hostSessionId,
+          incarnation.hostSessionId,
+        ]);
+        expect(prompts.commands.map((row) => row.ownerRef)).toMatchObject(
+          [0, 1].map((promptOrdinal) => ({
+            incarnationId: incarnation.id,
+            runSessionId: incarnation.runSessionId,
+            nodeAttemptId: prompts.nodeAttemptId,
+            promptOrdinal,
+          })),
+        );
+        expect(
+          sentPrompts.mock.calls.map(([target, envelope]) => [target, envelope.command.id]),
+        ).toEqual(prompts.commands.map(({ id }) => [incarnation.hostSessionId, id]));
+        await verifyNativeRetirement(db, host, runId);
+      } finally {
+        sentPrompts.mockRestore();
+      }
+    },
+  );
+}, 180_000);
+
+it("T16 resumes verification of an original missing file without retiring the protected session", async () => {
+  await withRepairAttempt(deferEdit, async ({ db, host, projectId, root, run }) => {
+    const sentPrompts = vi.spyOn(supervisor, "startPromptEnveloped");
+    const resume = async () => {
+      const original = await vi.waitUntil(
+        async () => {
+          const [row] = await db
+            .select({
+              run: runs,
+              attempt: nodeAttempts,
+              incarnation: runSessionIncarnations,
+            })
+            .from(runs)
+            .innerJoin(nodeAttempts, eq(nodeAttempts.runId, runs.id))
+            .innerJoin(
+              runSessionIncarnations,
+              eq(runSessionIncarnations.runId, runs.id),
+            );
+          const pending = row?.attempt.outputRepairSnapshot?.pendingVerification;
+
+          return row?.run.status === "Running" &&
+            row.run.flowDriverToken === null &&
+            pending?.mode === "verify" &&
+            pending.promptOrdinal === 0
+            ? row
+            : false;
+        },
+        { timeout: 15_000, interval: 50 },
+      );
+
+      expect(original.attempt.actionCompletion).toMatchObject({
+        commandId: expect.any(String),
+        promptOrdinal: 0,
+      });
+      expect(original.incarnation.state).toBe("active");
+      expect(original.incarnation.acpSessionId).toEqual(expect.any(String));
+      expect(host.processPhases(original.run.id)).toEqual(["registered"]);
+      expect(sentPrompts.mock.calls).toHaveLength(1);
+      await runFlow(original.run.id, { db });
+
+      return original;
+    };
+
+    try {
+      const advance = resume();
+      const runId = await runWithLostVerificationReply(
+        db,
+        host,
+        async () => {
+          const [reviewed] = await Promise.all([run(), advance]);
+
+          return reviewed;
+        },
+        { count: 2, promptOrdinal: 0, status: "missing" },
+      );
+      const original = await advance;
+      const corrected = await verifyCorrection(db, host, runId, projectId, root, {
         sessionMode: "live_reuse",
         promptOrdinal: 1,
       });
+      const owner = original.incarnation;
 
-      expect(prompts.second).toBe(prompts.first);
+      expect(runId).toBe(original.run.id);
+      expect(corrected.nodeAttemptId).toBe(original.attempt.id);
+      expect(host.launches()).toBe(1);
+      expect([corrected.first, corrected.second]).toEqual([
+        owner.hostSessionId,
+        owner.hostSessionId,
+      ]);
+      expect(corrected.commands.map(({ ownerRef }) => ownerRef)).toMatchObject(
+        [0, 1].map((promptOrdinal) => ({
+          incarnationId: owner.id,
+          runSessionId: owner.runSessionId,
+          nodeAttemptId: original.attempt.id,
+          promptOrdinal,
+        })),
+      );
+      expect(corrected.commands[0].id).toBe(
+        original.attempt.actionCompletion?.commandId,
+      );
+      expect(
+        sentPrompts.mock.calls.map(([target, envelope]) => [target, envelope.command.id]),
+      ).toEqual(corrected.commands.map(({ id }) => [owner.hostSessionId, id]));
       await verifyNativeRetirement(db, host, runId);
-    },
-  );
+    } finally {
+      sentPrompts.mockRestore();
+    }
+  });
 }, 180_000);
 
 it("T16 resumes a checkpointed protected Darwin Flow to repair its missing file", async () => {
