@@ -24,6 +24,7 @@
 
 enum { LEASE_FD = 3, APPLIED_FD = 4, RETIRED_FD = 5 };
 enum { MAX_PROBE_VIEW_ENTRIES = 20000 };
+enum { OWNED_ENV_HEADER = 5, OWNED_ENV_MAX_BYTES = 8192, OWNED_ENV_MAX_ENTRIES = 64 };
 enum scope_event { SCOPE_EXIT, SCOPE_STOP, SCOPE_DEADLINE, SCOPE_ERROR };
 enum launch_scope { UNMONITORED, MONITORED_SINGLE, MONITORED_COALITION, MONITORED_OWNED_COALITION };
 static const rlim_t max_manifest_integer = 9007199254740991ULL;
@@ -310,6 +311,74 @@ static int witness_scope_retired(pid_t group, int watcher) {
     return -1;
 }
 
+static uint32_t owned_environment_size(const unsigned char *header) {
+    return ((uint32_t)header[1] << 24) | ((uint32_t)header[2] << 16) |
+        ((uint32_t)header[3] << 8) | header[4];
+}
+
+// The lease can deliver the authorization in multiple socket reads.
+static int receive_authorization(unsigned char *frame, size_t *used, intptr_t available) {
+    const size_t capacity = OWNED_ENV_HEADER + OWNED_ENV_MAX_BYTES;
+    if (available <= 0 || (uintmax_t)available > capacity - *used) return -1;
+    const ssize_t count = recv(LEASE_FD, frame + *used, (size_t)available, MSG_DONTWAIT);
+    if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    if (count <= 0) return -1;
+    *used += (size_t)count;
+    if (frame[0] != 'A') return -1;
+    if (*used < OWNED_ENV_HEADER) return 0;
+    const uint32_t size = owned_environment_size(frame);
+    if (size > OWNED_ENV_MAX_BYTES || *used > OWNED_ENV_HEADER + size) return -1;
+    return *used == OWNED_ENV_HEADER + size;
+}
+
+static int read_exact(int descriptor, void *target, size_t remaining) {
+    unsigned char *bytes = target;
+    while (remaining > 0) {
+        const ssize_t count = read(descriptor, bytes, remaining);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return -1;
+        bytes += count;
+        remaining -= (size_t)count;
+    }
+    return 0;
+}
+
+static int environment_name_valid(const char *entry, const char *separator) {
+    if (separator == entry) return 0;
+    for (const char *character = entry; character < separator; character++) {
+        const char value = *character;
+        if (value == '_' || (value >= 'A' && value <= 'Z') ||
+            (value >= 'a' && value <= 'z') ||
+            (character != entry && value >= '0' && value <= '9')) continue;
+        return 0;
+    }
+    return 1;
+}
+
+static int read_owned_environment(int descriptor, char *payload, char **environment) {
+    unsigned char header[OWNED_ENV_HEADER];
+    if (read_exact(descriptor, header, sizeof(header)) != 0 || header[0] != 'A') return -1;
+    const size_t bytes = owned_environment_size(header);
+    if (bytes > OWNED_ENV_MAX_BYTES || read_exact(descriptor, payload, bytes) != 0) return -1;
+    const char *end = payload + bytes;
+    size_t count = 0;
+    for (char *entry = payload; entry < end;) {
+        const char *terminator = memchr(entry, '\0', (size_t)(end - entry));
+        if (terminator == NULL || count == OWNED_ENV_MAX_ENTRIES) return -1;
+        const char *separator = memchr(entry, '=', (size_t)(terminator - entry));
+        if (separator == NULL || !environment_name_valid(entry, separator)) return -1;
+        const size_t name_size = (size_t)(separator - entry);
+        for (size_t index = 0; index < count; index++) {
+            if (strncmp(environment[index], entry, name_size) == 0 &&
+                environment[index][name_size] == '=') return -1;
+        }
+        environment[count++] = entry;
+        entry += (size_t)(terminator - entry) + 1;
+    }
+    environment[count] = NULL;
+    return 0;
+}
+
 static enum scope_event wait_for_scope_event(int queue, pid_t child,
         int watcher, int release, int timeout_ms, enum launch_scope scope) {
     struct kevent changes[4];
@@ -330,19 +399,23 @@ static enum scope_event wait_for_scope_event(int queue, pid_t child,
     }
 
     struct kevent event;
+    unsigned char authorization[OWNED_ENV_HEADER + OWNED_ENV_MAX_BYTES];
+    size_t authorization_bytes = 0;
     for (;;) {
         int observed;
         do { observed = kevent(queue, NULL, 0, &event, 1, NULL); }
         while (observed < 0 && errno == EINTR);
         if (release >= 0 && observed == 1 && event.filter == EVFILT_READ &&
-            event.ident == LEASE_FD && (event.flags & (EV_ERROR | EV_EOF)) == 0 &&
-            event.data == 1) {
-            char decision;
-            if (read(LEASE_FD, &decision, 1) == 1 && decision == 'A') {
-                const ssize_t opened = write(release, "1", 1);
+            event.ident == LEASE_FD && (event.flags & (EV_ERROR | EV_EOF)) == 0) {
+            const int received = receive_authorization(authorization, &authorization_bytes, event.data);
+            if (received == 0) continue;
+            if (received == 1) {
+                const int flags = fcntl(release, F_GETFL);
+                const ssize_t opened = flags >= 0 && fcntl(release, F_SETFL, flags | O_NONBLOCK) == 0
+                    ? write(release, authorization, authorization_bytes) : -1;
                 close(release);
                 release = -1;
-                if (opened != 1) return SCOPE_ERROR;
+                if (opened != (ssize_t)authorization_bytes) return SCOPE_ERROR;
                 continue;
             }
         }
@@ -444,8 +517,16 @@ static int supervise(char **arguments, char **environment, int timeout_ms,
                 write(APPLIED_FD, registration, (size_t)length) != length)
                 _exit(refuse("scope registration channel"));
         }
-        char start;
-        if (read(barrier[0], &start, 1) != 1 || start != '1') _exit(125);
+        char owned_payload[OWNED_ENV_MAX_BYTES];
+        char *owned_environment[OWNED_ENV_MAX_ENTRIES + 1];
+        if (scope == MONITORED_OWNED_COALITION) {
+            if (read_owned_environment(barrier[0], owned_payload, owned_environment) != 0)
+                _exit(refuse("scope environment authorization"));
+            environment = owned_environment;
+        } else {
+            char start;
+            if (read(barrier[0], &start, 1) != 1 || start != '1') _exit(125);
+        }
         close(barrier[0]);
         if (scope != MONITORED_OWNED_COALITION &&
             protect_worker(monitor[0], watcher[1], coalition, coordinator) != 0)

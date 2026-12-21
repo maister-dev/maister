@@ -4,10 +4,15 @@ import type {
   IsolationReservation,
 } from "./isolation-store";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
+import type { IsolationIntent } from "../../runtime/execution-isolation";
+import type { ProtectedCodexSessionLaunch } from "./spawn";
 
 import { once } from "node:events";
 
+import { parseIsolationIntent } from "../../runtime/execution-isolation";
+
 import { workspaceIsolationKey } from "./isolation-store";
+import { validateProtectedCodexEnvironment } from "./workspace-adapter-environment";
 import { verifyWorkspaceFileRoot } from "./workspace-file-root";
 
 export type DarwinOwnedScopeRegistration = Readonly<{
@@ -42,6 +47,97 @@ export type DarwinOwnedScopeOwner = Readonly<{
   assertCurrent: () => Promise<void>;
   lifecycle?: DarwinOwnedScopeLifecycle;
 }>;
+
+export type DarwinOwnedProtectedEnvironment = Readonly<{
+  intent: IsolationIntent;
+  launch: ProtectedCodexSessionLaunch;
+}>;
+
+export function assertDarwinOwnedProtectedEnvironment(
+  owner: DarwinOwnedScopeOwner,
+  value: DarwinOwnedProtectedEnvironment,
+): void {
+  const { reservation } = owner;
+  const intent = parseIsolationIntent(value.intent);
+  const { launch } = value;
+  const admitted = reservation.owner;
+  const claimed = intent.owner;
+
+  if (
+    admitted.kind !== "acp_session" ||
+    !("commandId" in admitted) ||
+    claimed.kind !== "acp_session" ||
+    claimed.commandId !== admitted.commandId ||
+    claimed.runId !== admitted.runId ||
+    claimed.assignmentId !== admitted.assignmentId ||
+    claimed.assignmentEpoch !== admitted.epoch ||
+    claimed.slot !== (launch.request.sessionName ?? "default") ||
+    intent.target.workspace?.id !== reservation.workspace?.handle ||
+    intent.target.workspace?.generation !== reservation.workspace?.generation ||
+    intent.target.capabilityDigest !== reservation.capabilityDigest ||
+    intent.policyDigest !== reservation.policyDigest ||
+    intent.authorityDigest !== reservation.authorityDigest ||
+    Date.parse(intent.expiresAt) <= Date.now() ||
+    intent.policy.network !== "none" ||
+    [
+      intent.policy.toolIds,
+      intent.policy.mcpIds,
+      intent.policy.readOnlyRootIds,
+      intent.policy.writableRootIds,
+      intent.policy.hardLimits,
+    ].some((grants) => grants.length > 0) ||
+    launch.request.executor.agent !== "codex" ||
+    launch.request.executionWorkspaceId !== reservation.workspace?.handle ||
+    launch.request.resumeSessionId !== undefined ||
+    launch.home.owner.originCommandId !== admitted.commandId ||
+    launch.childEnv !== launch.home.environment ||
+    !Object.isFrozen(launch.childEnv)
+  )
+    throw new Error(
+      "Protected Darwin environment does not match its accepted fresh session",
+    );
+
+  encodeAuthorization(value);
+}
+
+const maxEnvironmentBytes = 8192;
+const maxEnvironmentEntries = 64;
+
+function encodeAuthorization(
+  environment: DarwinOwnedProtectedEnvironment | undefined,
+): Buffer {
+  const entries = Object.entries(environment?.launch.childEnv ?? {});
+
+  if (entries.length > maxEnvironmentEntries)
+    throw new Error("Protected Darwin environment exceeds its entry bound");
+  const buffers: Buffer[] = [];
+  let size = 0;
+
+  for (const [name, value] of entries) {
+    if (
+      !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) ||
+      typeof value !== "string" ||
+      value.includes("\0")
+    )
+      throw new Error("Protected Darwin environment has an invalid entry");
+    const entry = `${name}=${value}\0`;
+
+    size += Buffer.byteLength(entry);
+    if (size > maxEnvironmentBytes)
+      throw new Error("Protected Darwin environment exceeds its byte bound");
+    const bytes = Buffer.from(entry);
+
+    if (bytes.toString("utf8") !== entry)
+      throw new Error("Protected Darwin environment is not lossless UTF-8");
+    buffers.push(bytes);
+  }
+  const header = Buffer.alloc(5);
+
+  header[0] = 65;
+  header.writeUInt32BE(size, 1);
+
+  return Buffer.concat([header, ...buffers], header.length + size);
+}
 
 export function assertDarwinOwnedScopeOwner(
   owner: DarwinOwnedScopeOwner,
@@ -146,8 +242,11 @@ export async function authorizeDarwinOwnedScope(
   owner: DarwinOwnedScopeOwner,
   recheckExecutable: () => Promise<unknown>,
   deadline: AbortSignal,
+  environment?: DarwinOwnedProtectedEnvironment,
 ): Promise<DarwinOwnedScopeRegistration> {
   assertDarwinOwnedScopeOwner(owner);
+  if (environment) assertDarwinOwnedProtectedEnvironment(owner, environment);
+  const authorization = encodeAuthorization(environment);
   const lost = new AbortController();
   const close = () =>
     lost.abort(
@@ -181,13 +280,23 @@ export async function authorizeDarwinOwnedScope(
     signal.throwIfAborted();
     await Promise.race([owner.registerScope(scope), cancelled]);
     signal.throwIfAborted();
-    await Promise.race([owner.assertCurrent(), cancelled]);
-    await Promise.race([verifyWorkspaceFileRoot(owner.workspace), cancelled]);
     await Promise.race([recheckExecutable(), cancelled]);
+    await Promise.race([verifyWorkspaceFileRoot(owner.workspace), cancelled]);
+    if (environment) {
+      await Promise.race([
+        validateProtectedCodexEnvironment(
+          environment.launch.home,
+          environment.launch.childEnv,
+        ),
+        cancelled,
+      ]);
+      assertDarwinOwnedProtectedEnvironment(owner, environment);
+    }
+    await Promise.race([owner.assertCurrent(), cancelled]);
     signal.throwIfAborted();
     if (control.destroyed || control.readableEnded || !control.writable)
       throw new Error("Darwin native control lease is no longer writable");
-    control.write("A");
+    control.write(authorization);
     const applied = await readControl(control, signal, 1);
 
     if (applied.length !== 1 || applied[0] !== 67)

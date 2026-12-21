@@ -11,17 +11,21 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
 import {
   assertDarwinOwnedScopeOwner,
+  assertDarwinOwnedProtectedEnvironment,
   authorizeDarwinOwnedScope,
+  type DarwinOwnedProtectedEnvironment,
   type DarwinOwnedScopeOwner,
   type DarwinOwnedScopeRegistration,
   type DarwinVerifiedScopeRetirement,
 } from "../../src/darwin-owned-scope.ts";
+import { prepareSeatbeltProfile } from "../../src/seatbelt-profile.ts";
+import { validateProtectedCodexEnvironment } from "../../src/workspace-adapter-environment.ts";
 
 import {
   createDeveloperDarwinLaunchControl,
@@ -315,21 +319,92 @@ type DarwinOwnedProbe = Readonly<{
   signal: AbortSignal;
   gateIdentity: DarwinExecutableIdentity;
   profileSha256: string;
+  protectedEnvironment?: DarwinOwnedProtectedEnvironment;
 }>;
 
 export async function startOwnedDarwinIsolationProbe(
-  input: DarwinIsolationProbeInput & DarwinOwnedProbe,
+  input: Omit<DarwinIsolationProbeInput, "env"> & DarwinOwnedProbe,
 ): Promise<DarwinIsolationProbe> {
   assertDarwinOwnedScopeOwner(input.owner);
-  if (
-    input.mode.kind !== "developer" ||
-    Object.keys(input.env ?? {}).length !== 0
-  )
+  if (input.mode.kind !== "developer" || "env" in input)
     throw new Error(
       "The owned Darwin probe is limited to an offline developer fixture",
     );
+  if (input.protectedEnvironment)
+    assertDarwinOwnedProtectedEnvironment(
+      input.owner,
+      input.protectedEnvironment,
+    );
 
   return startProbe(input, input);
+}
+
+async function verifyProtectedEnvironmentProfile(
+  owned: DarwinOwnedProbe,
+  executable: string,
+  workingDirectory: string,
+): Promise<void> {
+  const environment = owned.protectedEnvironment;
+
+  if (!environment) return;
+  assertDarwinOwnedProtectedEnvironment(owned.owner, environment);
+  const { launch, intent } = environment;
+  const env = launch.childEnv;
+
+  await validateProtectedCodexEnvironment(launch.home, env);
+  const readOnlyRoots =
+    intent.policy.workspace === "repo_read" ? [workingDirectory] : [];
+  const writableRoots = [env.HOME, dirname(env.TMPDIR)];
+  const readFiles: string[] = [];
+  const protectedFiles: string[] = [];
+  const protectedRoots: string[] = [];
+
+  if (intent.policy.workspace === "worktree")
+    writableRoots.push(workingDirectory);
+  if (launch.request.addressedPackageSkills?.length)
+    readOnlyRoots.push(join(env.CODEX_HOME, "skills"));
+  for (const name of ["config.toml", "auth.json"]) {
+    const file = join(env.CODEX_HOME, name);
+    const metadata = await lstat(file).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+
+    if (!metadata) continue;
+    if (!metadata.isFile() || metadata.nlink !== 1)
+      throw new Error(
+        "Protected Darwin configuration must be a private regular file",
+      );
+    (name === "config.toml" ? readFiles : protectedFiles).push(file);
+  }
+  if (intent.policy.workspace !== "none") {
+    const git = join(workingDirectory, ".git");
+    const metadata = await lstat(git).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+
+    if (metadata?.isDirectory()) protectedRoots.push(git);
+    else if (metadata?.isFile()) protectedFiles.push(git);
+    else if (metadata)
+      throw new Error(
+        "Protected Darwin workspace has unsupported Git metadata",
+      );
+  }
+
+  const profile = await prepareSeatbeltProfile({
+    executables: [executable],
+    readFiles,
+    readOnlyRoots,
+    writableRoots,
+    protectedFiles,
+    protectedRoots,
+  });
+
+  if (profile.sha256 !== owned.profileSha256)
+    throw new Error(
+      "Darwin prepared environment profile differs from its qualified grants",
+    );
 }
 
 async function startProbe(
@@ -369,6 +444,12 @@ async function startProbe(
   if (owned && workingDirectory !== owned.owner.workspace.realPath)
     throw new Error(
       "Darwin scope workspace differs from its admitted physical root",
+    );
+  if (owned)
+    await verifyProtectedEnvironmentProfile(
+      owned,
+      executable,
+      workingDirectory,
     );
   owned?.signal.throwIfAborted();
 
@@ -466,7 +547,7 @@ async function startProbe(
         ...(input.args ?? []),
       ],
       workingDirectory,
-      environment: input.env ?? {},
+      environment: owned ? {} : (input.env ?? {}),
     });
     const [io, errors, controlSocket] = await Promise.all(
       channels.map((channel) =>
@@ -561,8 +642,14 @@ async function startProbe(
               input.executableIdentity,
             ),
             verifyExecutableIdentity(input.gatePath, owned.gateIdentity),
+            verifyProtectedEnvironmentProfile(
+              owned,
+              executable,
+              workingDirectory,
+            ),
           ]),
         AbortSignal.any([deadline, owned.signal]),
+        owned.protectedEnvironment,
       );
       application = "C";
     }
