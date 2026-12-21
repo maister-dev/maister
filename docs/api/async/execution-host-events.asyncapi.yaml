@@ -401,9 +401,16 @@ components:
       type: object
       additionalProperties: false
       required: [commandId, kind, phase, sourceCommandId, requestSchema, requestSha256, terminal]
+      oneOf:
+        - properties:
+            kind: { const: session.prompt }
+        - properties:
+            kind: { const: session.create }
+            phase: { const: rejected }
+            terminal: { $ref: '#/components/schemas/CommandTerminalEvidenceV2' }
       properties:
         commandId: { type: string, format: uuid }
-        kind: { type: string, enum: [session.prompt] }
+        kind: { type: string, enum: [session.prompt, session.create] }
         phase: { type: string, enum: [accepted, completed, rejected] }
         sourceCommandId: { type: string, format: uuid }
         sourceMonotonicId: { type: integer, minimum: 0, maximum: 9007199254740991 }
@@ -422,6 +429,10 @@ components:
             - $ref: '#/components/schemas/CommandTerminalEvidenceV2'
       description: |
         Activates as maister.session.command.v2 with agreeing receipt capability.
+        A protected session.create can publish only a rejected command with
+        a null outer hostSessionId. Its terminal position belongs to the
+        original create. Success uses session.created and the applied proof.
+        A rejection cannot grant a session or confirm physical retirement.
         Event/receipt arrival order is arbitrary; only their common reducer may
         terminalize. A stale event settles only its exact historical command.
         Owner application is a separate guarded transaction. Ingest ACK follows

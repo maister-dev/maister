@@ -14,6 +14,7 @@ import addFormats from "ajv-formats";
 
 import { validateOperationManifest } from "../mcp/src/operation-manifest.ts";
 import { canonicalCommandJson } from "../runtime/command-json.ts";
+import { parseCommandReceiptV2 } from "../runtime/command-evidence.ts";
 import { EXECUTION_HOST_CAPABILITY_VARY, EXECUTION_ISOLATION_HEADER } from "../runtime/execution-host-address.ts";
 import { MAX_HOST_OPERATIONS } from "../runtime/execution-host-profile.ts";
 import { HOST_CONTROL_MAX_BYTES, HOST_WSS_MAX_BYTES } from "../runtime/execution-host-reads.ts";
@@ -1118,11 +1119,15 @@ export function validateExecutionIsolationContract(
   const { sessionId, acpSessionId, steeringSupported, isolationApplied } = response.body;
   expectIsolationFields(isolationApplied, { owner, target, policyDigest, authorityDigest,
     hostSessionId: sessionId, driver: capability.driver }, "isolationApplied");
+  const requestSha256 = canonicalSha256({ requestVersion: 2, ...request, target: { hostSessionId: null } });
   for (const value of [receipt, acceptedUnknown.receipt]) {
-    host("CommandReceipt", value);
-    expectIsolationFields(value, { commandId: command.id, runId, assignmentEpoch, kind: command.kind }, "receipt");
+    expectIsolationFields(value, { commandId: command.id, ...fence, kind: command.kind,
+      requestSha256, hostSessionId: null }, "receipt");
+    parseCommandReceiptV2(value);
   }
-  expectIsolationFields(receipt, { phase: "completed", httpStatus: 201, body: response.body }, "receipt");
+  expectIsolationFields(receipt, { phase: "completed", httpStatus: 201 }, "receipt");
+  expectIsolationFields(receipt.terminal, { result: response.body, eventId: event.eventId,
+    streamId: event.streamId, sequence: event.sequence }, "receipt terminal");
   check("SessionCreatedWithIsolation", event);
   expectIsolationFields(event, { hostKey, hostBootId: target.bootId, runId, assignmentId, assignmentEpoch,
     hostSessionId: sessionId }, "session.created");
@@ -1145,10 +1150,11 @@ export function validateExecutionIsolationContract(
   expectIsolationFields(preEffectRefusal.body, { code: "PRECONDITION",
     details: { reason: "isolation_unavailable" } }, "pre-effect refusal");
   expectIsolationFields(acceptedUnknown, { clientAction: "reconcile_original" }, "unknown");
-  expectIsolationFields(acceptedUnknown.receipt, { phase: "accepted", httpStatus: 503 }, "unknown");
-  expectIsolationFields(acceptedUnknown.receipt.body, { code: "EXECUTOR_UNAVAILABLE",
+  expectIsolationFields(acceptedUnknown.receipt, { phase: "accepted", httpStatus: 202, terminal: null }, "unknown");
+  expectIsolationFields(acceptedUnknown.response, { status: 503 }, "unknown response");
+  expectIsolationFields(acceptedUnknown.response.body, { code: "EXECUTOR_UNAVAILABLE",
     details: { reason: "session_create_exit_unconfirmed" } }, "unknown");
-  for (const [status, body] of [[409, preEffectRefusal.body], [503, acceptedUnknown.receipt.body]]) {
+  for (const [status, body] of [[409, preEffectRefusal.body], [503, acceptedUnknown.response.body]]) {
     check("IsolationRefusal", body);
     const rule = profile["x-errors"].find(e => e.reason === body.details.reason);
     expectIsolationFields(rule, { status, code: body.code }, "refusal");

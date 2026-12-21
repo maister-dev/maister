@@ -1,5 +1,10 @@
+import type { IsolationRetirement } from "./execution-isolation.ts";
+
+import { ZodError } from "zod";
+
 import { canonicalCommandJson, CommandJsonError } from "./command-json.ts";
 import { COMMAND_KINDS, type CommandKind } from "./command-kinds.ts";
+import { parseIsolationApplied, parseIsolationRetirement } from "./execution-isolation.ts";
 
 export type ImmutableObjectReference = Readonly<{
   objectId: string;
@@ -47,6 +52,7 @@ export type CommandReceiptV2 = Readonly<{
   httpStatus: number;
   receivedAt: string;
   terminal: CommandTerminalEvidenceV2 | null;
+  isolationRetirement?: IsolationRetirement;
 }>;
 
 /** The immutable manifest addresses original command-attributed events in the
@@ -69,8 +75,11 @@ export type CommandOutputManifestV2 = Readonly<{
 }>;
 
 export class CommandEvidenceError extends Error {
-  constructor(readonly reason: string) {
+  readonly reason: string;
+
+  constructor(reason: string) {
     super(`command evidence failed validation: ${reason}`);
+    this.reason = reason;
     this.name = "CommandEvidenceError";
   }
 }
@@ -334,6 +343,7 @@ export function parseCommandOutputManifestV2(
 export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
   validateJson(value);
   const receipt = object(value, "receipt");
+  const hasRetirement = Object.hasOwn(receipt, "isolationRetirement");
 
   exactKeys(
     receipt,
@@ -352,6 +362,7 @@ export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
       "httpStatus",
       "receivedAt",
       "terminal",
+      ...(hasRetirement ? ["isolationRetirement"] : []),
     ],
     "receipt_keys",
   );
@@ -401,8 +412,47 @@ export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
     "receipt_phase_status",
   );
   validateTerminal(receipt);
+  if (hasRetirement) validateCreateRetirement(receipt);
 
   return receipt as CommandReceiptV2;
+}
+
+function validateCreateRetirement(receipt: Record<string, unknown>): void {
+  try {
+    const proof = parseIsolationRetirement(receipt.isolationRetirement);
+    const { owner } = proof;
+
+    requireValue(
+      receipt.kind === "session.create" &&
+        receipt.hostSessionId === null &&
+        owner.kind === "acp_session" &&
+        owner.commandId === receipt.commandId &&
+        owner.runId === receipt.runId &&
+        owner.assignmentId === receipt.assignmentId &&
+        owner.assignmentEpoch === receipt.assignmentEpoch &&
+        proof.target.hostKey === receipt.hostKey,
+      "retirement_owner",
+    );
+    if (receipt.phase !== "completed") return;
+    requireValue(receipt.httpStatus === 201 && proof.reason !== "no_start", "retirement_phase");
+    const terminal = object(receipt.terminal, "retirement_terminal");
+    const result = object(terminal.result, "retirement_result");
+
+    if (result.retired === true && Object.keys(result).length === 1) return;
+    const application = parseIsolationApplied(result.isolationApplied);
+
+    requireValue(
+      application.hostSessionId === result.sessionId &&
+        application.executionId === proof.executionId &&
+        application.policyDigest === proof.policyDigest &&
+        canonicalCommandJson(application.owner) === canonicalCommandJson(owner) &&
+        canonicalCommandJson(application.target) === canonicalCommandJson(proof.target),
+      "retirement_application",
+    );
+  } catch (error) {
+    if (error instanceof ZodError) throw new CommandEvidenceError("isolation_retirement");
+    throw error;
+  }
 }
 
 function validateTerminal(receipt: Record<string, unknown>): void {
@@ -502,7 +552,7 @@ function validateTerminal(receipt: Record<string, unknown>): void {
 
 export type CommandEventPayloadV2 = Readonly<{
   commandId: string;
-  kind: "session.prompt";
+  kind: "session.prompt" | "session.create";
   phase: "accepted" | "completed" | "rejected";
   sourceCommandId: string;
   requestSchema: "maister.command.request.v2";
@@ -550,10 +600,13 @@ export function parseCommandEventPayloadV2(
   requireValue(
     uuid(payload.commandId) &&
       payload.sourceCommandId === payload.commandId &&
-      payload.kind === "session.prompt" &&
       payload.requestSchema === "maister.command.request.v2" &&
       digest(payload.requestSha256) &&
-      text(position.hostSessionId, 128),
+      ((payload.kind === "session.prompt" && text(position.hostSessionId, 128)) ||
+        (payload.kind === "session.create" &&
+          payload.phase === "rejected" &&
+          position.hostSessionId === null &&
+          optional.every((key) => !Object.hasOwn(payload, key)))),
     "command_event_identity",
   );
   if (Object.hasOwn(payload, "sourceMonotonicId"))

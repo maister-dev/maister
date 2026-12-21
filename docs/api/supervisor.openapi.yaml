@@ -2886,7 +2886,17 @@ paths:
         with no target identity cannot replay against a new session. Receipts are
         never reclaimed by age: the only reclamation is the state-aware
         retirement handshake below, which compacts a receipt to a tombstone and
-        keeps its key.
+        keeps its key. A protected session create receipt adds bounded
+        `isolationRetirement` after positive physical retirement. The field
+        identifies the original scope and does not change the stored terminal
+        result, event, or request digest.
+        A protected session.create retains its original request shape and
+        uses V2 receipt evidence. A successful terminal position belongs to
+        session.created. A rejected terminal position belongs to the original
+        session.command rejection. Both require event acknowledgement before
+        receipt retirement. After compaction a successful result contains
+        only `{"retired":true}`. A rejected terminal keeps the original error
+        code and a fixed retirement message without private error details.
       operationId: getCommandReceipt
       x-designed-execution-isolation-operation: execution-isolation.schema.yaml#/x-operations/getCommandReceipt
       parameters:
@@ -8592,6 +8602,8 @@ components:
         terminal:
           nullable: true
           allOf: [{ $ref: '#/components/schemas/CommandTerminalEvidenceV2' }]
+        isolationRetirement:
+          $ref: '#/components/schemas/SessionIsolationRetirement'
       description: |
         Host/fence/target are derived from the stored admission, never the querying
         caller. Accepted has null terminal; completed/rejected has exact terminal
@@ -8600,6 +8612,54 @@ components:
         For a prompt rejection terminal.error.details may carry context_exhausted
         or max_output_tokens with ACP_PROTOCOL. A resolved max_tokens prompt
         retains its successful receipt shape, sealed partial output and stopReason.
+        Only protected session.create receipts may contain isolationRetirement.
+        A matching compacted receipt may still carry this bounded proof.
+    SessionIsolationRetirement:
+      x-designed-execution-isolation-schema: execution-isolation.schema.yaml#/definitions/IsolationRetirement
+      type: object
+      additionalProperties: false
+      required: [version, owner, target, reason, policyDigest, evidenceDigest, observedAt]
+      properties:
+        version: { type: integer, enum: [1] }
+        owner:
+          type: object
+          additionalProperties: false
+          required: [kind, commandId, runId, assignmentId, assignmentEpoch, slot]
+          properties:
+            kind: { type: string, enum: [acp_session] }
+            commandId: { type: string, format: uuid }
+            runId: { type: string, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,128}$' }
+            assignmentId: { type: string, format: uuid }
+            assignmentEpoch: { type: integer, minimum: 1, maximum: 2147483647 }
+            slot: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$' }
+        target:
+          type: object
+          additionalProperties: false
+          required: [hostKey, storeId, bootId, capabilityDigest, workspace]
+          properties:
+            hostKey: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+            storeId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+            bootId: { type: string, format: uuid }
+            capabilityDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+            workspace:
+              type: object
+              additionalProperties: false
+              required: [id, generation]
+              properties:
+                id: { type: string, pattern: '^ws_[a-f0-9]{32}$' }
+                generation: { type: integer, minimum: 1, maximum: 2147483647 }
+        reason: { type: string, enum: [scope_empty, boot_changed, no_start] }
+        executionId: { type: string, format: uuid }
+        policyDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        evidenceDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        observedAt: { type: string, format: date-time }
+      oneOf:
+        - properties:
+            reason: { type: string, enum: [no_start] }
+          not: { required: [executionId] }
+        - properties:
+            reason: { type: string, enum: [scope_empty, boot_changed] }
+          required: [executionId]
     CommandRetirementRequestV1:
       x-implementation-status: Designed
       type: object

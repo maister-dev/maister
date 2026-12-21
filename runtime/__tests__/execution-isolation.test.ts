@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { parse } from "yaml";
 
+import { parseCommandEventPayloadV2, parseCommandReceiptV2, type CommandReceiptV2 } from "../command-evidence.ts";
 import { CAPABILITY_PROFILE_V2 } from "../execution-host-address.ts";
 import {
   effectiveExecutionHostOperations,
@@ -39,6 +40,7 @@ type Fixture = {
         payload: { isolationIntent: IsolationIntent; executionWorkspaceId: string };
       };
       response: { body: { isolationApplied: IsolationApplied } };
+      receipt: CommandReceiptV2;
     };
     legacyCreate: { request: unknown };
     stopConfirmed: { isolationRetirement: unknown };
@@ -113,6 +115,77 @@ test("wire readers retain policy, driver and retirement identities and refuse al
     const command = { ...request, payload: { ...request.payload, isolationIntent } };
     assert.throws(() => readWssCommand({ ...wssCommand, payload: { operation: "createSession", arguments: [command] } }));
   }
+});
+
+test("protected receipt retirement preserves the result and binds proof to the original create", () => {
+  const applied = protectedCreate.response.body.isolationApplied;
+  const original = parseCommandReceiptV2(protectedCreate.receipt);
+
+  assert.ok(original.terminal);
+  assert.deepEqual(original.terminal.result, protectedCreate.response.body);
+  const isolationRetirement = parseIsolationRetirement(stopConfirmed.isolationRetirement);
+  const read = { ...original, isolationRetirement };
+
+  assert.deepEqual(parseCommandReceiptV2(read), read);
+  const proofAbsent = { ...original, phase: "accepted", httpStatus: 202, terminal: null };
+
+  assert.deepEqual(parseCommandReceiptV2(proofAbsent), proofAbsent);
+  for (const bad of [
+    { ...isolationRetirement, executionId: request.command.id },
+    { ...isolationRetirement, owner: { ...applied.owner, slot: "changed-slot" } },
+    { ...isolationRetirement, target: { ...applied.target, storeId: "other-store" } },
+    { ...isolationRetirement, target: { ...applied.target, workspace: null } },
+    { ...isolationRetirement, pid: 42 },
+    noStartConfirmed.isolationRetirement,
+  ])
+    assert.throws(() => parseCommandReceiptV2({ ...original, isolationRetirement: bad }));
+  assert.throws(() => parseCommandReceiptV2({ ...read, kind: "session.delete" }));
+  assert.throws(() => parseCommandReceiptV2({
+    ...read, terminal: { ...original.terminal, result: { ...original.terminal.result, sessionId: request.command.id } },
+  }));
+  const compacted = { ...read, terminal: { ...original.terminal, result: { retired: true } } };
+  const noStart = { ...proofAbsent, isolationRetirement: noStartConfirmed.isolationRetirement };
+
+  assert.deepEqual(parseCommandReceiptV2(compacted), compacted);
+  assert.deepEqual(parseCommandReceiptV2(noStart), noStart);
+});
+
+test("a v2 command event can reject a protected create before a session exists", () => {
+  const position = {
+    eventId: "156ec0ed-e37d-5b68-acdb-34d8206cc873",
+    streamId: "76103277-0889-49d7-87f1-f0fd2f5f5922",
+    sequence: "42",
+    hostSessionId: null,
+  };
+  const { hostSessionId, ...terminalPosition } = position;
+  const rejection = {
+    commandId: request.command.id,
+    sourceCommandId: request.command.id,
+    kind: "session.create",
+    phase: "rejected",
+    requestSchema: "maister.command.request.v2",
+    requestSha256: "a".repeat(64),
+    terminal: {
+      ...terminalPosition,
+      outcomeVersion: 2,
+      status: "failed",
+      result: null,
+      error: { code: "PRECONDITION", message: "Create refused", details: { reason: "isolation_unavailable" } },
+    },
+  };
+
+  assert.deepEqual(parseCommandEventPayloadV2(rejection, position), rejection);
+  assert.throws(() => parseCommandEventPayloadV2(rejection, { ...position, hostSessionId: request.command.id }));
+  assert.throws(() => parseCommandEventPayloadV2(rejection, { ...position, sequence: "43" }));
+  for (const change of [
+    { phase: "accepted", terminal: null },
+    { phase: "completed", terminal: { ...rejection.terminal, status: "succeeded", result: {}, error: null } },
+    { sourceCommandId: position.eventId },
+    { sourceMonotonicId: 1 },
+    { sessionName: "default" },
+    { nodeAttemptId: position.eventId },
+  ])
+    assert.throws(() => parseCommandEventPayloadV2({ ...rejection, ...change }, position));
 });
 
 test("bound follow-ups and workspace commands compose with the existing per-method checks", () => {

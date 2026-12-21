@@ -66,6 +66,8 @@ test("designed isolation binds all 18 catalog methods and rejects missing or sta
     [pair.request.payload.isolationIntent.policy.limits, "processes", 127, /policyDigest/],
     [pair.event.payload, "createdByCommandId", proof.executionId, /createdByCommandId/],
     [pair.receipt, "commandId", proof.executionId, /receipt: inconsistent commandId/],
+    [pair.receipt, "requestSha256", "b".repeat(64), /receipt: inconsistent requestSha256/],
+    [pair.receipt.terminal, "sequence", "43", /receipt terminal: inconsistent sequence/],
     [stopConfirmed.isolationRetirement, "executionId", body.sessionId, /stop: inconsistent executionId/],
   ]) {
     const original = record[key];
