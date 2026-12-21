@@ -1577,7 +1577,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   hitl_review_preview: {
     description:
-      "Preview an ordinary Human review rework decision without submitting it. Pass both returned fingerprints to hitl_respond. Requires an exact personal Human answer grant.",
+      "Preview an ordinary Human review rework decision without submitting it. Optionally pass workspacePolicy and sessionPolicy inside response. Pass the returned fingerprints (and confirmationFingerprint inside response when workspacePolicy is not keep) to hitl_respond. Requires an exact personal Human answer grant.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1614,7 +1614,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   hitl_respond: {
     description:
-      "Answer a pending HITL request for a run. Human-kind requests, Structured Ask and agent questions require a global personal token with exact hitl:respond:human scope and current owner authority. For an ordinary review rework, first call hitl_review_preview and supply both fingerprints. Safe public error fields are returned in tool content with isError=true.",
+      "Answer a pending HITL request for a run. Human-kind requests, Structured Ask and agent questions require a global personal token with exact hitl:respond:human scope and current owner authority. For an ordinary review rework, first call hitl_review_preview and supply both fingerprints (plus optional sessionPolicy and required confirmationFingerprint inside response when workspacePolicy is not keep). Safe public error fields are returned in tool content with isError=true.",
     inputSchema: {
       type: "object",
       properties: {

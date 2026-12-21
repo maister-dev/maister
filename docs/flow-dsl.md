@@ -1094,6 +1094,11 @@ nodes:
 to malformed-output exhaustion — shipping invalid structured output is unsafe.
 Declaring `on_mismatch` (like `decide`) requires `compat.engine_min >= 1.7.0`.
 
+## `output.repair`, declared AI files, and rework session controls (Implemented — ADR-252)
+
+**(Implemented, [ADR-252](decisions/adr-252.md), `compat.engine_min >= "3.18.0"`.)**
+Eligible AI nodes (`ai_coding`, `judge`, `orchestrator`) can opt into bounded same-attempt corrective turns via `output.repair` (or Flow-level `defaults.output_repair`, with `max_turns` `1..5`, default `2`, clamped by `MAISTER_MAX_OUTPUT_REPAIR_TURNS`), declare verifiable repository change expectations via `output.changes: { required, paths? }`, and declare workspace output files via `output.produces[].{ id, kind, path, allow_empty?, required_sections? }`. Human rework nodes can additionally declare `rework.allow_session_override: true` to permit per-rework session overrides, and `fresh-attempt` in `rework.workspacePolicies` to offer full rework with isolated prompt context and locked `new_session`. See [AI output repair](system-analytics/ai-output-repair.md), [AI output verification](system-analytics/ai-output-verification.md), and [Rework session selection](system-analytics/rework-session-selection.md) for the governing contracts.
+
 ## Rework loop `onExhaustion` routing + human-driven reset (Implemented — ADR-118)
 
 **(Implemented, [ADR-118](decisions.md#adr-118-rework-loop-onexhaustion-routing--human-driven-counter-reset-resettargets--engine-210).)**

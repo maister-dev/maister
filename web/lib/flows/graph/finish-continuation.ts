@@ -37,6 +37,7 @@ export type FlowFinishContinuation = Readonly<{
   prConflict?: FlowPrConflictHandoff;
   injectedVars: Readonly<Record<string, unknown>>;
   sessionPolicy: SessionPolicy | null;
+  freshAttemptExcludeNodeId?: string | null;
   autoRetry: boolean;
 }>;
 

@@ -11,7 +11,10 @@ import {
 } from "../../../../runtime/operational-workspace";
 import { workspaceArtifactName } from "../../../../runtime/workspace-prepare";
 import { MAX_LOGICAL_OBJECT_BYTES, MAX_OBJECT_RESPONSE_BYTES, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../../runtime/object-integrity";
-import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../../runtime/workspace-change-preview";
+import {
+  WORKSPACE_CAPTURE_OBJECT_NAME,
+  WORKSPACE_MEDIA_OBJECT_NAME,
+} from "../../../../runtime/workspace-change-preview";
 
 import {
   SessionContentReferenceSchema,
@@ -56,6 +59,8 @@ export const canonicalRuntimeObjectProjector: ExecutionEventProjector = {
     for (const event of events)
       if (
         carriesWorkspaceGitEvidence(event.payload ?? {}) ||
+        event.payload?.workspaceDeclaredOutput !== undefined ||
+        event.payload?.baseOutputObjectId !== undefined ||
         event.payload?.workspaceWorkloadCommandId !== undefined ||
         event.payload?.workspacePreserveCommandId !== undefined ||
         (event.eventType === "runtime_object.available" && event.payload?.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) ||
@@ -396,6 +401,92 @@ async function applyRuntimeObjectEvent(
         throw permanent(
           "Workspace Git evidence has no matching workspace and assignment",
         );
+      await catalogueContentIntent(tx, event);
+    }
+    if (event.payload?.workspaceDeclaredOutput !== undefined) {
+      const decl = z
+        .strictObject({
+          handle: z.string().regex(/^ws_[a-f0-9]{32}$/),
+          generation: z.number().int().positive(),
+          attemptId: z.string().min(1).max(192),
+          promptOrdinal: z.number().int().nonnegative(),
+          artifactId: z.string().min(1).max(128),
+        })
+        .safeParse(event.payload.workspaceDeclaredOutput);
+      const binding = sealForEvent(event);
+      if (
+        !decl.success ||
+        event.hostSessionId ||
+        !event.executionHostId ||
+        !event.executionAssignmentId ||
+        event.assignmentEpoch === null ||
+        binding.kind !== "diagnostic" ||
+        binding.retentionClass !== "run" ||
+        binding.generation !== 1 ||
+        binding.sizeBytes === null ||
+        binding.sizeBytes > MAX_LOGICAL_OBJECT_BYTES ||
+        binding.logicalName === WORKSPACE_MEDIA_OBJECT_NAME ||
+        binding.logicalName === WORKSPACE_CAPTURE_OBJECT_NAME ||
+        binding.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME ||
+        binding.logicalName.startsWith("scratch-upload-") ||
+        carriesWorkspaceGitEvidence(event.payload ?? {}) ||
+        event.payload.workspaceWorkloadCommandId !== undefined ||
+        event.payload.baseOutputObjectId !== undefined ||
+        event.payload.mediaCaptureCommandId !== undefined ||
+        event.payload.stdoutSegment !== undefined
+      ) {
+        throw permanent("Workspace declared output has invalid identity");
+      }
+      const owned = await hasRetainedWorkspaceGitOwner(tx, {
+        runId: event.runId,
+        executionHostId: event.executionHostId,
+        assignmentId: event.executionAssignmentId,
+        assignmentEpoch: event.assignmentEpoch,
+        handle: decl.data.handle,
+        generation: decl.data.generation,
+      });
+      if (!owned) {
+        throw permanent(
+          "Workspace declared output has no matching workspace and assignment",
+        );
+      }
+      await catalogueContentIntent(tx, event);
+    }
+    if (event.payload?.baseOutputObjectId !== undefined) {
+      const baseId = z.string().uuid().safeParse(event.payload.baseOutputObjectId);
+      const binding = sealForEvent(event);
+      if (
+        !baseId.success ||
+        !event.executionHostId ||
+        !event.executionAssignmentId ||
+        event.assignmentEpoch === null ||
+        binding.generation !== 1 ||
+        binding.sizeBytes === null ||
+        binding.sizeBytes > MAX_LOGICAL_OBJECT_BYTES ||
+        carriesWorkspaceGitEvidence(event.payload ?? {}) ||
+        event.payload.workspaceDeclaredOutput !== undefined ||
+        event.payload.workspaceWorkloadCommandId !== undefined ||
+        event.payload.mediaCaptureCommandId !== undefined ||
+        event.payload.stdoutSegment !== undefined
+      ) {
+        throw permanent("Output revision has invalid identity");
+      }
+      const [baseObj] = await tx
+        .select({ kind: executionRuntimeObjects.kind, logicalName: executionRuntimeObjects.logicalName })
+        .from(executionRuntimeObjects)
+        .where(
+          and(
+            eq(executionRuntimeObjects.id, baseId.data),
+            eq(executionRuntimeObjects.runId, event.runId),
+            eq(executionRuntimeObjects.executionHostId, event.executionHostId),
+            eq(executionRuntimeObjects.executionAssignmentId, event.executionAssignmentId),
+            eq(executionRuntimeObjects.assignmentEpoch, event.assignmentEpoch),
+          ),
+        )
+        .limit(1);
+      if (!baseObj || baseObj.kind !== binding.kind || baseObj.logicalName !== binding.logicalName) {
+        throw permanent("Output revision has no matching base declaration");
+      }
       await catalogueContentIntent(tx, event);
     }
     if (event.payload?.workspaceWorkloadCommandId !== undefined) {

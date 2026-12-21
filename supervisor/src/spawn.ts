@@ -434,6 +434,7 @@ export async function spawnSession(
       // with the mounts the web tier materialized for this session.
       contextMounts: workspace.contextMounts,
       runtimeOutputObjectIds: opts.runtimeObjectEnv?.outputObjectIds,
+      ...(request.sealMode ? { sealMode: request.sealMode } : {}),
       workspacePackageInstructions: workspace.packageInstructions,
       capabilityDenyCount: 0,
       capabilityPendingWriteIds: new Set<string>(),

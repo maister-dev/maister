@@ -48,7 +48,13 @@ import {
   RetryableUploadInterruptedError,
   isStreamAbortError,
 } from "./upload-failure-classification";
+import {
+  deterministicRevisionObjectId,
+  type RuntimeObjectSealOutcome,
+} from "../../runtime/workspace-output-verification";
+export { deterministicRevisionObjectId };
 import { encodeSessionContent } from "./session-content-json";
+import { readStableRegularFile, type ConfinedReadFailureReason } from "./prompt-confinement";
 
 export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
 
@@ -759,6 +765,219 @@ export class RuntimeObjectRegistry {
     } finally {
       if (this.state.runtimeStorageAvailable())
         this.state.releaseRuntimeFileWriter(`object:${object.id}`, writerToken);
+    }
+  }
+
+  async sealOutputRevision(input: {
+    objectId: string;
+    hostSessionId: string;
+    commandId: string;
+    previousObjectId?: string;
+    previousSha256?: string;
+  }): Promise<Omit<RuntimeObjectSealOutcome, "metadata"> & { metadata?: RuntimeObjectPublicMetadata }> {
+    const object = requireObject(this.state, input.objectId);
+    if (object.hostSessionId !== input.hostSessionId) {
+      throw new SupervisorError(
+        "FENCED",
+        "runtime output object belongs to a different host session",
+        { details: { reason: "assignment_fenced" } },
+      );
+    }
+
+    const classifyError = (
+      error: unknown,
+    ): Omit<RuntimeObjectSealOutcome, "metadata"> => {
+      if (
+        error instanceof HostRuntimeEventError ||
+        (error instanceof SupervisorError &&
+          (error.code === "EXECUTOR_UNAVAILABLE" ||
+            error.details?.reason === "runtime_storage_unavailable"))
+      ) {
+        const reason =
+          error instanceof SupervisorError && typeof error.details?.reason === "string"
+            ? error.details.reason
+            : "runtime_storage_unavailable";
+        this.logger?.error(
+          { objectId: object.id, commandId: input.commandId, errorCode: reason },
+          "runtime-output-revision-storage-unavailable",
+        );
+        return { objectId: object.id, status: "storage_unavailable", reason };
+      }
+      if (error instanceof SupervisorError) {
+        const reason =
+          typeof error.details?.reason === "string"
+            ? error.details.reason
+            : "runtime_object_invalid";
+        const status = reason === "runtime_object_missing" ? "missing" : "invalid";
+        this.logger?.warn(
+          { objectId: object.id, commandId: input.commandId, status, reason },
+          "runtime-output-revision-failed",
+        );
+        return { objectId: object.id, status, reason };
+      }
+      this.state.reportRuntimeStorageFailure(error);
+      return {
+        objectId: object.id,
+        status: "storage_unavailable",
+        reason: "runtime_storage_unavailable",
+      };
+    };
+
+    if (object.state === "pending") {
+      try {
+        const metadata = await this.sealOutput({
+          objectId: object.id,
+          hostSessionId: input.hostSessionId,
+        });
+        this.logger?.debug(
+          { objectId: object.id, status: "sealed", sizeBytes: metadata.sizeBytes },
+          "runtime-output-revision-outcome",
+        );
+        return { objectId: object.id, status: "sealed", metadata };
+      } catch (error) {
+        return classifyError(error);
+      }
+    }
+
+    if (object.state !== "available") {
+      return {
+        objectId: object.id,
+        status: "invalid",
+        reason: `invalid_state_${object.state}`,
+      };
+    }
+
+    const revisionObjectId = deterministicRevisionObjectId(
+      object.id,
+      input.commandId,
+    );
+    const existingRevision = this.state.getRuntimeObject(revisionObjectId);
+    if (existingRevision?.state === "available") {
+      const metadata = publicMetadata(existingRevision);
+      return {
+        objectId: object.id,
+        status: "revision_sealed",
+        revisionObjectId,
+        metadata,
+      };
+    }
+
+    const producerPath = object.producerPath ?? object.privatePath;
+    let detailedReason: ConfinedReadFailureReason | null = null;
+    let readResult;
+    try {
+      readResult = await readStableRegularFile({
+        filePath: producerPath,
+        maxBytes: MAX_RUNTIME_OBJECT_BYTES,
+        requireSingleLink: true,
+        computeSha256: true,
+        onFailure: (reason) => {
+          throw new SupervisorError("PRECONDITION", `producer read failed: ${reason}`, {
+            details: {
+              reason:
+                reason === "unsupported_representation"
+                  ? "runtime_object_too_large"
+                  : "runtime_object_integrity_mismatch",
+            },
+          });
+        },
+        onDetailedFailure: (reason) => {
+          detailedReason = reason;
+          throw new SupervisorError(
+            "PRECONDITION",
+            `producer read failed: ${reason}`,
+            {
+              details: {
+                reason:
+                  reason === "not_found"
+                    ? "runtime_object_missing"
+                    : reason === "too_large"
+                      ? "runtime_object_too_large"
+                      : "runtime_object_integrity_mismatch",
+              },
+            },
+          );
+        },
+      });
+    } catch (error) {
+      if (detailedReason === "not_found") {
+        return {
+          objectId: object.id,
+          status: "missing",
+          reason: "runtime_object_missing",
+        };
+      }
+      return classifyError(error);
+    }
+
+    const baselineSha = input.previousSha256 ?? object.sha256;
+    if (baselineSha !== null && readResult.sha256 === baselineSha) {
+      const priorObj = input.previousObjectId
+        ? this.state.getRuntimeObject(input.previousObjectId) ?? object
+        : object;
+      const metadata = publicMetadata(priorObj);
+      this.logger?.debug(
+        {
+          objectId: object.id,
+          revisionObjectId: priorObj.id === object.id ? undefined : priorObj.id,
+          status: "already_sealed",
+          sizeBytes: metadata.sizeBytes,
+        },
+        "runtime-output-revision-outcome",
+      );
+      return {
+        objectId: object.id,
+        status: "already_sealed",
+        ...(priorObj.id !== object.id ? { revisionObjectId: priorObj.id } : {}),
+        metadata,
+      };
+    }
+
+    try {
+      await this.reserve({
+        runId: object.runId,
+        assignmentId: object.assignmentId,
+        assignmentEpoch: object.assignmentEpoch,
+        payload: {
+          objectId: revisionObjectId,
+          kind: object.kind as ReserveRuntimeObjectPayload["kind"],
+          logicalName: object.logicalName,
+          mimeType: object.mimeType,
+          retentionClass: object.retentionClass as ReserveRuntimeObjectPayload["retentionClass"],
+          ...(object.expiresAt ? { expiresAt: object.expiresAt } : {}),
+          generation: 1,
+          sizeBytes: readResult.byteSize,
+          sha256: readResult.sha256,
+        },
+      });
+      const sealed = await this.upload({
+        objectId: revisionObjectId,
+        assignmentId: object.assignmentId,
+        assignmentEpoch: object.assignmentEpoch,
+        generation: 1,
+        sha256: readResult.sha256,
+        sizeBytes: readResult.byteSize,
+        chunks: (async function* () {
+          yield readResult.bytes;
+        })(),
+      });
+      this.logger?.debug(
+        {
+          objectId: object.id,
+          revisionObjectId,
+          status: "revision_sealed",
+          sizeBytes: sealed.sizeBytes,
+        },
+        "runtime-output-revision-outcome",
+      );
+      return {
+        objectId: object.id,
+        status: "revision_sealed",
+        revisionObjectId,
+        metadata: sealed,
+      };
+    } catch (error) {
+      return classifyError(error);
     }
   }
 

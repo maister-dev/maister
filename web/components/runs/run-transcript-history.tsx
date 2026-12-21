@@ -1395,6 +1395,19 @@ export function RunTranscriptHistory({
       copied: runT("chatCopied"),
       toolCount: (name, count) => runT("chatToolCount", { name, count }),
     }),
+    outputRepairTurnBadge: (turn) => {
+      const modeKey =
+        turn.sessionMode === "live_reuse"
+          ? "outputRepairModeLiveReuse"
+          : turn.sessionMode === "session_resume"
+            ? "outputRepairModeSessionResume"
+            : "outputRepairModeFreshFallback";
+
+      return `${runT("outputRepairProgress", {
+        current: turn.round,
+        max: turn.maxTurns,
+      })} · ${runT(modeKey)}`;
+    },
     limitedPreview: (bytes) =>
       `${t("preview")} · ${t("previewBytes", { bytes })}`,
     fullContent: t("fullContent"),

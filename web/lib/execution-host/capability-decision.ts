@@ -28,6 +28,7 @@ export type CapabilityDecisionReason =
   | "workspace_file_ref_unsupported"
   | "steer_unsupported"
   | "checkpoint_unsupported"
+  | "output_verification_unsupported"
   | "structured_ask_unqualified"
   | "runner_not_qualified"
   | "domain_flag_disabled";
@@ -61,6 +62,9 @@ export type CapabilityRequest =
     }>
   | Readonly<{
       kind: "session_checkpoint";
+    }>
+  | Readonly<{
+      kind: "output_verification";
     }>;
 
 export type CapabilityHostSnapshot = Pick<
@@ -207,6 +211,32 @@ export function evaluateHostCapability(
     }
 
     return { allowed: true, reason: "allowed" };
+  }
+
+  if (request.kind === "output_verification") {
+    if (host.kind === "outbound") {
+      if (
+        evidence &&
+        !evidenceMatchesActiveLease(capabilities.capabilityEvidence, lease!)
+      ) {
+        return { allowed: false, reason: "evidence_stale_or_missing" };
+      }
+
+      return lease!.effectiveOperations.includes("verifyWorkspaceOutputs") &&
+        lease!.effectiveOperations.includes(
+          workloadVariants.verifyWorkspaceOutputs.token,
+        )
+        ? { allowed: true, reason: "allowed" }
+        : { allowed: false, reason: "output_verification_unsupported" };
+    }
+
+    if (!evidence) {
+      return { allowed: false, reason: "evidence_stale_or_missing" };
+    }
+
+    return capabilities.workspaceOutputVerification === 1
+      ? { allowed: true, reason: "allowed" }
+      : { allowed: false, reason: "output_verification_unsupported" };
   }
 
   if (request.kind === "data_plane_media") {

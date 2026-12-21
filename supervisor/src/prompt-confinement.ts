@@ -160,6 +160,89 @@ export type StableRegularFileResult = Readonly<{
 export type StableRegularFileErrorReason =
   "resource_unavailable" | "unsupported_representation" | "stale_source";
 
+/** Typed internal failure reasons mapped 1:1 from native confined-reader exits 1–10. */
+export type ConfinedReadFailureReason =
+  | "invalid_args"
+  | "not_found"
+  | "symlink"
+  | "not_regular"
+  | "hardlink"
+  | "too_large"
+  | "root_changed"
+  | "file_changed"
+  | "access"
+  | "io";
+
+export function mapConfinedReadExitCode(
+  code: number | null,
+  stderrToken?: string,
+): ConfinedReadFailureReason | null {
+  switch (stderrToken) {
+    case "invalid_args":
+    case "not_found":
+    case "symlink":
+    case "not_regular":
+    case "hardlink":
+    case "too_large":
+    case "root_changed":
+    case "file_changed":
+    case "access":
+    case "io":
+      return stderrToken;
+    default:
+      break;
+  }
+  switch (code) {
+    case 1:
+      return "invalid_args";
+    case 2:
+      return "not_found";
+    case 3:
+      return "symlink";
+    case 4:
+      return "not_regular";
+    case 5:
+      return "hardlink";
+    case 6:
+      return "too_large";
+    case 7:
+      return "root_changed";
+    case 8:
+      return "file_changed";
+    case 9:
+      return "access";
+    case 10:
+      return "io";
+    default:
+      return null;
+  }
+}
+
+function mapErrnoToConfinedReason(
+  error: unknown,
+  isParentDir: boolean,
+): ConfinedReadFailureReason {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+  switch (code) {
+    case "ENOENT":
+      return "not_found";
+    case "ELOOP":
+      return "symlink";
+    case "ENOTDIR":
+      return isParentDir ? "not_regular" : "not_found";
+    case "EISDIR":
+    case "ENXIO":
+      return "not_regular";
+    case "EACCES":
+    case "EPERM":
+      return "access";
+    case "ESTALE":
+      return "file_changed";
+    default:
+      return "io";
+  }
+}
+
 const READ_CHUNK_BYTES = 64 * 1024;
 const NATIVE_HELPER_TIMEOUT_MS = 30_000;
 const NATIVE_HELPER_MAX_STDERR_BYTES = 4_096;
@@ -254,7 +337,15 @@ export async function readStableRegularFile(input: {
   discardBytes?: boolean;
   onChunk?: (chunk: Buffer) => Promise<void> | void;
   onFailure: (reason: StableRegularFileErrorReason) => never;
+  onDetailedFailure?: (reason: ConfinedReadFailureReason) => never;
 }): Promise<StableRegularFileResult> {
+  const fail = (
+    legacy: StableRegularFileErrorReason,
+    detailed: ConfinedReadFailureReason,
+  ): never => {
+    if (input.onDetailedFailure) return input.onDetailedFailure(detailed);
+    return input.onFailure(legacy);
+  };
   const openFlags = readOnlyNoFollowFlags();
   const expectedReal = input.expectedRealPath ?? input.filePath;
   const shouldHash = input.computeSha256 !== false;
@@ -266,19 +357,22 @@ export async function readStableRegularFile(input: {
   try {
     linkInfo = await lstat(input.filePath, { bigint: true });
 
-    if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) {
-      return input.onFailure("resource_unavailable");
+    if (linkInfo.isSymbolicLink()) {
+      return fail("resource_unavailable", "symlink");
+    }
+    if (!linkInfo.isFile()) {
+      return fail("resource_unavailable", "not_regular");
     }
     if (input.requireSingleLink && linkInfo.nlink !== 1n) {
-      return input.onFailure("resource_unavailable");
+      return fail("resource_unavailable", "hardlink");
     }
     if ((await realpath(input.filePath)) !== expectedReal) {
-      return input.onFailure("resource_unavailable");
+      return fail("resource_unavailable", "symlink");
     }
     descriptor = await open(input.filePath, openFlags);
   } catch (error) {
     if (isUnavailableFileErrno(error)) {
-      return input.onFailure("resource_unavailable");
+      return fail("resource_unavailable", mapErrnoToConfinedReason(error, false));
     }
     throw error;
   }
@@ -286,18 +380,17 @@ export async function readStableRegularFile(input: {
   try {
     const before = await descriptor.stat({ bigint: true });
 
-    if (
-      !before.isFile() ||
-      before.dev !== linkInfo.dev ||
-      before.ino !== linkInfo.ino
-    ) {
-      return input.onFailure("resource_unavailable");
+    if (!before.isFile()) {
+      return fail("resource_unavailable", "not_regular");
+    }
+    if (before.dev !== linkInfo.dev || before.ino !== linkInfo.ino) {
+      return fail("resource_unavailable", "file_changed");
     }
     if (input.requireSingleLink && before.nlink !== 1n) {
-      return input.onFailure("resource_unavailable");
+      return fail("resource_unavailable", "hardlink");
     }
     if (input.maxBytes < 0 || before.size > BigInt(input.maxBytes)) {
-      return input.onFailure("unsupported_representation");
+      return fail("unsupported_representation", "too_large");
     }
 
     const expectedLength = Number(before.size);
@@ -320,7 +413,7 @@ export async function readStableRegularFile(input: {
           offset,
         );
 
-        if (bytesRead === 0) return input.onFailure("stale_source");
+        if (bytesRead === 0) return fail("stale_source", "file_changed");
         const slice = chunkBuf.subarray(0, bytesRead);
 
         if (hash) hash.update(slice);
@@ -336,7 +429,7 @@ export async function readStableRegularFile(input: {
           offset,
         );
 
-        if (bytesRead === 0) return input.onFailure("stale_source");
+        if (bytesRead === 0) return fail("stale_source", "file_changed");
         offset += bytesRead;
       }
       if (hash) hash.update(bytes);
@@ -346,7 +439,7 @@ export async function readStableRegularFile(input: {
     const probe = Buffer.allocUnsafe(1);
     const extra = await descriptor.read(probe, 0, 1, expectedLength);
 
-    if (extra.bytesRead > 0) return input.onFailure("stale_source");
+    if (extra.bytesRead > 0) return fail("stale_source", "file_changed");
 
     const after = await descriptor.stat({ bigint: true });
     const current = await lstat(input.filePath, { bigint: true });
@@ -369,7 +462,7 @@ export async function readStableRegularFile(input: {
       after.ctimeNs !== current.ctimeNs ||
       currentReal !== expectedReal
     ) {
-      return input.onFailure("stale_source");
+      return fail("stale_source", "file_changed");
     }
 
     return {
@@ -384,7 +477,7 @@ export async function readStableRegularFile(input: {
     };
   } catch (error) {
     if (isUnavailableFileErrno(error)) {
-      return input.onFailure("resource_unavailable");
+      return fail("resource_unavailable", mapErrnoToConfinedReason(error, false));
     }
     throw error;
   } finally {
@@ -542,9 +635,11 @@ async function readWithNativeHelper(
     computeSha256: boolean;
     discardBytes: boolean;
     onChunk?: (chunk: Buffer) => Promise<void> | void;
+    onTypedFailure?: (reason: ConfinedReadFailureReason) => never;
   },
 ): Promise<StableRegularFileResult> {
   if (input.maxBytes < 0 || !Number.isSafeInteger(input.maxBytes)) {
+    if (input.onTypedFailure) input.onTypedFailure("invalid_args");
     throw invalidFileRefError();
   }
   const args = [
@@ -628,7 +723,10 @@ async function readWithNativeHelper(
 
   const { code, signal } = await exitPromise;
 
-  if (exceeded) throw invalidFileRefError();
+  if (exceeded) {
+    if (input.onTypedFailure) input.onTypedFailure("too_large");
+    throw invalidFileRefError();
+  }
   if (timedOut) {
     throw storageUnavailableError(
       "Confined workspace file reader timed out",
@@ -644,6 +742,10 @@ async function readWithNativeHelper(
   const stderrText = Buffer.concat(stderrChunks).toString("utf8").trim();
 
   if (code !== 0 || signal !== null) {
+    if (input.onTypedFailure && signal === null) {
+      const mapped = mapConfinedReadExitCode(code, stderrText);
+      if (mapped) input.onTypedFailure(mapped);
+    }
     if (CONFINED_REF_REJECTION_TOKENS.has(stderrText)) {
       throw invalidFileRefError();
     }
@@ -656,7 +758,12 @@ async function readWithNativeHelper(
     throw storageUnavailableError();
   }
 
-  await verifyWorkspaceFileRoot(input.root);
+  try {
+    await verifyWorkspaceFileRoot(input.root);
+  } catch (error) {
+    if (input.onTypedFailure) input.onTypedFailure("root_changed");
+    throw error;
+  }
 
   return {
     bytes: streamOnly ? Buffer.alloc(0) : Buffer.concat(chunks, totalBytes),
@@ -696,14 +803,27 @@ export async function readConfinedWorkspaceFile(input: {
   computeSha256?: boolean;
   discardBytes?: boolean;
   onChunk?: (chunk: Buffer) => Promise<void> | void;
+  /**
+   * Optional typed failure hook for callers such as `verifyWorkspaceOutputs`.
+   * Default callers omit it and keep receiving opaque `invalidFileRefError()`.
+   */
+  onTypedFailure?: (reason: ConfinedReadFailureReason) => never;
 }): Promise<StableRegularFileResult> {
+  const failTyped = (reason: ConfinedReadFailureReason): never => {
+    if (input.onTypedFailure) input.onTypedFailure(reason);
+    throw invalidFileRefError();
+  };
   const normalized = normalizeWorkspaceRelativeFilePath(input.relativePath);
 
   if (!normalized) {
-    throw invalidFileRefError();
+    return failTyped("invalid_args");
   }
 
-  await verifyWorkspaceFileRoot(input.root);
+  try {
+    await verifyWorkspaceFileRoot(input.root);
+  } catch {
+    failTyped("root_changed");
+  }
   const maxBytes = input.maxBytes ?? MAX_RUNTIME_OBJECT_BYTES;
   const computeSha256 = input.computeSha256 !== false;
   const discardBytes = input.discardBytes === true;
@@ -718,6 +838,7 @@ export async function readConfinedWorkspaceFile(input: {
       computeSha256,
       discardBytes,
       onChunk: input.onChunk,
+      onTypedFailure: input.onTypedFailure,
     });
   }
 
@@ -726,7 +847,7 @@ export async function readConfinedWorkspaceFile(input: {
   const targetPath = path.join(canonicalRoot, ...segments);
 
   if (!isUnderRoot(canonicalRoot, targetPath)) {
-    throw invalidFileRefError();
+    failTyped("symlink");
   }
 
   const isPosix = process.platform !== "win32";
@@ -760,12 +881,12 @@ export async function readConfinedWorkspaceFile(input: {
           rootStat.ino !== BigInt(input.root.ino) ||
           rootStat.birthtimeNs !== BigInt(input.root.birthtimeNs)
         ) {
-          throw invalidFileRefError();
+          failTyped("root_changed");
         }
         parentFd = rootHandle.fd;
       } catch (err) {
         if (err instanceof SupervisorError) throw err;
-        throw invalidFileRefError();
+        failTyped("root_changed");
       }
     }
 
@@ -780,7 +901,7 @@ export async function readConfinedWorkspaceFile(input: {
 
           if (!dirStat.isDirectory()) {
             await closeQuietly(handle);
-            throw invalidFileRefError();
+            failTyped("not_regular");
           }
           parentChain.push({
             handle,
@@ -792,8 +913,11 @@ export async function readConfinedWorkspaceFile(input: {
         } else if (isPosix) {
           const linkStat = await lstat(cursor, { bigint: true });
 
-          if (linkStat.isSymbolicLink() || !linkStat.isDirectory()) {
-            throw invalidFileRefError();
+          if (linkStat.isSymbolicLink()) {
+            failTyped("symlink");
+          }
+          if (!linkStat.isDirectory()) {
+            failTyped("not_regular");
           }
           const handle = await open(cursor, dirFlags);
           const dirStat = await handle.stat({ bigint: true });
@@ -804,7 +928,7 @@ export async function readConfinedWorkspaceFile(input: {
             dirStat.ino !== linkStat.ino
           ) {
             await closeQuietly(handle);
-            throw invalidFileRefError();
+            failTyped("file_changed");
           }
           parentChain.push({
             handle,
@@ -816,8 +940,11 @@ export async function readConfinedWorkspaceFile(input: {
         } else {
           const dirStat = await lstat(cursor, { bigint: true });
 
-          if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-            throw invalidFileRefError();
+          if (dirStat.isSymbolicLink()) {
+            failTyped("symlink");
+          }
+          if (!dirStat.isDirectory()) {
+            failTyped("not_regular");
           }
           parentChain.push({
             dirPath: cursor,
@@ -827,7 +954,7 @@ export async function readConfinedWorkspaceFile(input: {
         }
       } catch (err) {
         if (err instanceof SupervisorError) throw err;
-        throw invalidFileRefError();
+        failTyped(mapErrnoToConfinedReason(err, true));
       }
     }
 
@@ -847,6 +974,7 @@ export async function readConfinedWorkspaceFile(input: {
       onFailure: () => {
         throw invalidFileRefError();
       },
+      onDetailedFailure: input.onTypedFailure,
     }).catch((error: unknown) => {
       if (
         error instanceof SupervisorError ||
@@ -869,7 +997,7 @@ export async function readConfinedWorkspaceFile(input: {
             fdAfter.dev !== parent.dev ||
             fdAfter.ino !== parent.ino
           ) {
-            throw invalidFileRefError();
+            failTyped("file_changed");
           }
         }
         const dirAfter = await lstat(parent.dirPath, { bigint: true });
@@ -880,11 +1008,11 @@ export async function readConfinedWorkspaceFile(input: {
           dirAfter.dev !== parent.dev ||
           dirAfter.ino !== parent.ino
         ) {
-          throw invalidFileRefError();
+          failTyped(dirAfter.isSymbolicLink() ? "symlink" : "file_changed");
         }
       } catch (err) {
         if (err instanceof SupervisorError) throw err;
-        throw invalidFileRefError();
+        failTyped("file_changed");
       }
     }
 
@@ -898,15 +1026,19 @@ export async function readConfinedWorkspaceFile(input: {
           rootAfter.ino !== BigInt(input.root.ino) ||
           rootAfter.birthtimeNs !== BigInt(input.root.birthtimeNs)
         ) {
-          throw invalidFileRefError();
+          failTyped("root_changed");
         }
       } catch (err) {
         if (err instanceof SupervisorError) throw err;
-        throw invalidFileRefError();
+        failTyped("root_changed");
       }
     }
 
-    await verifyWorkspaceFileRoot(input.root);
+    try {
+      await verifyWorkspaceFileRoot(input.root);
+    } catch {
+      failTyped("root_changed");
+    }
 
     return read;
   } finally {

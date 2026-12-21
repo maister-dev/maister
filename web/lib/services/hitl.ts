@@ -200,6 +200,8 @@ import {
   takeSchedulerLock,
 } from "@/lib/scheduler";
 import { sendTaskToTriageInTransaction } from "@/lib/services/triage";
+import { isSessionPolicyLocked } from "@/lib/runs/rework-session-types";
+import type { SessionPolicy, WorkspacePolicy } from "@/lib/config.schema";
 import { requireNoLiveGateChatTurn } from "@/lib/services/gate-chat";
 import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
 import { addTaskComment } from "@/lib/social/comments";
@@ -3842,8 +3844,10 @@ async function handleFormHumanResponse(
     decision?: string;
     workspacePolicy?: string | null;
     reworkTarget?: string | null;
+    sessionPolicy?: SessionPolicy | null;
   } = {};
-  let reviewPreviewFingerprints: ReviewPreviewFingerprints | null = null;
+  let isReviewRework = false;
+  let submittedConfirmationFingerprint: string | undefined;
   let canonicalResponse: unknown | null = null;
 
   if (isConsensusResolutionSchema(hitlRow.schema)) {
@@ -3884,9 +3888,26 @@ async function handleFormHumanResponse(
       decision: resolved.decision,
       workspacePolicy: resolved.workspacePolicy ?? null,
       reworkTarget: resolved.reworkTarget ?? null,
+      sessionPolicy: resolved.sessionPolicy ?? null,
     };
     if (resolved.reworkTarget) {
-      reviewPreviewFingerprints = requireReviewPreviewFingerprints(body);
+      isReviewRework = true;
+      submittedConfirmationFingerprint = resolved.confirmationFingerprint;
+      // Preview-issued confirmationFingerprint is a transport guard (like
+      // reviewSourceFingerprint); strip it before storing or comparing `sameAnswer`.
+      if (
+        response !== null &&
+        typeof response === "object" &&
+        !Array.isArray(response) &&
+        "confirmationFingerprint" in (response as Record<string, unknown>)
+      ) {
+        const { confirmationFingerprint: _omitted, ...rest } = response as Record<
+          string,
+          unknown
+        >;
+        void _omitted;
+        canonicalResponse = rest;
+      }
     }
   } else {
     // Non-review: validate confidence first (422 before CONFIG 400).
@@ -3991,8 +4012,7 @@ async function handleFormHumanResponse(
       lockedRun.projectId,
       lockedRun.companyId,
     );
-
-    if (reviewPreviewFingerprints && lockedRun.projectId)
+    if (isReviewRework && lockedRun.projectId)
       await authorizeReviewFeedback(
         tx,
         runId,
@@ -4135,6 +4155,14 @@ async function handleFormHumanResponse(
         answerAttribution,
         rawResponse,
       );
+    // ADR-252 (EDGE-RWS-04): evaluate preview fingerprints strictly AFTER the
+    // same-payload idempotency branches above so an identical replay returns 200
+    // even when the preview has moved on or fingerprints were omitted, while
+    // failing fast on missing fingerprints before inspecting workspace dirtiness.
+    const reviewPreviewFingerprints = isReviewRework
+      ? requireReviewPreviewFingerprints(body)
+      : null;
+
     if (
       answerAttribution?.answeredVia === "personal_token" &&
       isReviewSchema(lockedHitl.schema)
@@ -4145,7 +4173,7 @@ async function handleFormHumanResponse(
         lockedHitl.dirtyResolution,
       );
 
-    if (reviewPreviewFingerprints) {
+    if (isReviewRework && reviewPreviewFingerprints) {
       const preview = await buildReviewFeedbackPreview({
         db: tx,
         runId,
@@ -4169,7 +4197,8 @@ async function handleFormHumanResponse(
           {
             runId,
             hitlRequestId,
-            nodeId: preview.feedback.target.nodeId,
+            targetNodeId: preview.feedback.target.nodeId,
+            reason: "stale_review_preview_fingerprint",
             sourceFingerprint: preview.reviewSource.fingerprint,
             feedbackFingerprint: preview.feedback.fingerprint,
           },
@@ -4178,6 +4207,61 @@ async function handleFormHumanResponse(
         throw new MaisterError(
           "PRECONDITION",
           "review source or feedback changed; refresh the preview before requesting changes",
+          { details: { reason: "stale_review_preview_fingerprint" } },
+        );
+      }
+
+      const selectedWorkspacePolicy = (reviewFields.workspacePolicy ??
+        "keep") as WorkspacePolicy;
+      const selectedTarget = preview.reworkTargets?.find(
+        (t) => t.targetNodeId === preview.feedback.target.nodeId,
+      );
+
+      if (
+        selectedTarget &&
+        reviewFields.sessionPolicy === "resume" &&
+        isSessionPolicyLocked({
+          workspacePolicy: selectedWorkspacePolicy,
+          resolvedSessionPolicy: selectedTarget.resolvedSessionPolicy,
+          allowSessionOverride: selectedTarget.allowSessionOverride,
+          eligible: selectedTarget.eligibility.eligible,
+        })
+      ) {
+        log.warn(
+          {
+            runId,
+            hitlRequestId,
+            targetNodeId: selectedTarget.targetNodeId,
+            reason: "session_policy_locked",
+          },
+          "review rework rejected — sessionPolicy is locked to new_session",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "sessionPolicy is locked to new_session for this rework target",
+          { details: { reason: "session_policy_locked" } },
+        );
+      }
+
+      if (
+        selectedWorkspacePolicy !== "keep" &&
+        (preview.confirmationFingerprint !== undefined ||
+          submittedConfirmationFingerprint !== undefined) &&
+        submittedConfirmationFingerprint !== preview.confirmationFingerprint
+      ) {
+        log.warn(
+          {
+            runId,
+            hitlRequestId,
+            targetNodeId: preview.feedback.target.nodeId,
+            reason: "stale_review_preview_fingerprint",
+          },
+          "review rework rejected — confirmationFingerprint mismatch",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "confirmationFingerprint is required and must match the latest preview for destructive workspace rework",
+          { details: { reason: "stale_review_preview_fingerprint" } },
         );
       }
 
@@ -4308,7 +4392,16 @@ async function handleFormHumanResponse(
     );
 
     return NextResponse.json(
-      { ok: true, runStatus: "NeedsInput" },
+      {
+        ok: true,
+        runStatus: "NeedsInput",
+        ...(isReviewRework
+          ? {
+              sessionPolicy: reviewFields.sessionPolicy ?? null,
+              workspacePolicy: reviewFields.workspacePolicy ?? null,
+            }
+          : {}),
+      },
       { status: 200 },
     );
   }
@@ -4445,7 +4538,16 @@ async function handleFormHumanResponse(
   );
 
   return NextResponse.json(
-    { ok: true, runStatus: "NeedsInput" },
+    {
+      ok: true,
+      runStatus: "NeedsInput",
+      ...(isReviewRework
+        ? {
+            sessionPolicy: reviewFields.sessionPolicy ?? null,
+            workspacePolicy: reviewFields.workspacePolicy ?? null,
+          }
+        : {}),
+    },
     { status: 200 },
   );
 }

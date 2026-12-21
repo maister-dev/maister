@@ -291,6 +291,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-249](#adr-249-external-operation-identity-and-recovery) | External operation identity and recovery | Implemented | 2026-12-16 |
 | [ADR-250](#adr-250-personal-notification-destinations-and-delivery-revisions) | Personal notification destinations and delivery revisions | Implemented | 2026-12-16 |
 | [ADR-251](#adr-251-remote-operational-agent-execution-supervisor-owned-integrity-and-company-host-authorization) | Remote operational agent execution, supervisor-owned integrity, and company host authorization | Partially implemented | 2026-12-19 |
+| [ADR-252](#adr-252-ai-output-repair-and-session-aware-rework) | AI output repair and session-aware rework | Partially implemented | 2026-12-18 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2831,3 +2832,12 @@ Full record: [`decisions/adr-250.md`](decisions/adr-250.md)
 **Date:** 2026-12-19
 
 Full record: [`decisions/adr-251.md`](decisions/adr-251.md)
+
+---
+
+### ADR-252: AI output repair and session-aware rework
+
+**Status:** Partially implemented (44/47 traceability requirements `Implemented`; 3 live/external `QL-*` rows remain `Planned`)
+**Date:** 2026-12-18
+
+Full record: [`decisions/adr-252.md`](decisions/adr-252.md)

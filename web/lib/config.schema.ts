@@ -519,6 +519,46 @@ const nodeInputSchema = z
   })
   .passthrough();
 
+// ADR-252: opt-in bounded automatic output repair policy (engine_min >= 3.18.0).
+// Kept sparse: defaults (max_turns=2, on_session_unavailable=fail,
+// on_exhaustion=fail) are applied at evaluation time, not injected during parse.
+export const outputRepairPolicySchema = z
+  .object({
+    enabled: z.boolean(),
+    max_turns: z.number().int().min(1).max(5).optional(),
+    on_session_unavailable: z.enum(["fail", "new_session"]).optional(),
+    on_exhaustion: z.enum(["fail", "on_mismatch"]).optional(),
+  })
+  .strict()
+  .superRefine((policy, ctx) => {
+    if (policy.enabled) return;
+    for (const key of [
+      "max_turns",
+      "on_session_unavailable",
+      "on_exhaustion",
+    ] as const) {
+      if (policy[key] !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: `output repair "${key}" cannot be set when enabled is false`,
+        });
+      }
+    }
+  });
+
+export type OutputRepairPolicy = z.infer<typeof outputRepairPolicySchema>;
+
+// ADR-252: explicit verifiable repository-change expectation for an AI node.
+export const outputChangesSchema = z
+  .object({
+    required: z.boolean(),
+    paths: z.array(z.string().min(1)).min(1).max(32).optional(),
+  })
+  .strict();
+
+export type OutputChanges = z.infer<typeof outputChangesSchema>;
+
 export const nodeOutputSchema = z
   .object({
     produces: z
@@ -540,6 +580,15 @@ export const nodeOutputSchema = z
             requiredFor: z.array(z.enum(["review", "merge"])).optional(),
             current: z.boolean().optional(),
             visual_evidence: namedVisualEvidence.optional(),
+            // ADR-252 (engine_min >= 3.18.0): kept sparse; evaluated defaults
+            // are allow_empty=true and root="workspace" (AI) / "attempt" (cli/check).
+            allow_empty: z.boolean().optional(),
+            required_sections: z
+              .array(z.string().min(1).max(160))
+              .min(1)
+              .max(25)
+              .optional(),
+            root: z.enum(["attempt", "workspace"]).optional(),
           })
           .passthrough()
           .refine((output) => !output.visual_evidence || !!output.path?.trim(), {
@@ -565,6 +614,10 @@ export const nodeOutputSchema = z
       })
       .strict()
       .optional(),
+    // ADR-252 (engine_min >= 3.18.0): bounded same-attempt output repair policy.
+    repair: outputRepairPolicySchema.optional(),
+    // ADR-252 (engine_min >= 3.18.0): explicit verifiable change expectation.
+    changes: outputChangesSchema.optional(),
   })
   .passthrough();
 
@@ -586,6 +639,9 @@ export const reworkSchema = z
     commentsVar: z.string().min(1).optional(),
     // M30 (ADR-081): transition-level session policy — highest precedence.
     session_policy: sessionPolicySchema.optional(),
+    // ADR-252 (engine_min >= 3.18.0): allow an operator at a human Gate to
+    // override an explicit `new_session` policy when the target is eligible.
+    allow_session_override: z.boolean().optional(),
     // ADR-118: on effective-attempt exhaustion of THIS loop node, route via
     // transitions[<onExhaustion>] (typically to a human node) INSTEAD of the
     // execution-policy A1 reworkExhaustion action. A free transition key;
@@ -1449,10 +1505,13 @@ export const flowYamlV1Schema = graphOnlyManifestInputSchema.pipe(
         .object({ confidence_min: z.number().min(0).max(1).optional() })
         .strict()
         .optional(),
-      // M30 (ADR-081): flow-level defaults — today only the rework session
-      // policy. Lowest declared precedence (above the engine default only).
+      // M30 (ADR-081) + ADR-252: flow-level defaults. Lowest declared
+      // precedence (above engine defaults only).
       defaults: z
-        .object({ session_policy: sessionPolicySchema.optional() })
+        .object({
+          session_policy: sessionPolicySchema.optional(),
+          output_repair: outputRepairPolicySchema.optional(),
+        })
         .strict()
         .optional(),
       nodes: z.array(nodeSchema).min(1),

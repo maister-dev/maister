@@ -44,6 +44,8 @@ import type {
   ExecutionHostLedgerRelay,
   WorkspaceCaptureControl,
   WorkspaceCaptureRelay,
+  WorkspaceOutputVerificationControl,
+  WorkspaceOutputVerificationRelay,
 } from "../../../../runtime/execution-host-control";
 import {
   acknowledgeBinding,
@@ -60,6 +62,7 @@ import {
   refreshCompanyRunnerReadiness,
 } from "../company-bindings";
 import { workspaceCaptureControl } from "../workspace-capture-control";
+import { workspaceOutputVerificationControl } from "../workspace-output-verification-control";
 import { GIT_OBJECT_ID } from "../../../../runtime/wait-head";
 import {
   matchesPublicationPullRequest,
@@ -2042,8 +2045,50 @@ export function createExecutionHostWssGateway(
       : relay.request(hostId, lease, request);
   }
 
+  async function dispatchOutputVerificationLocal(
+    lease: ActiveDeliveryLease,
+    request: WorkspaceOutputVerificationRelay,
+  ) {
+    const current = await revalidateLedgerLease(lease);
+    const control = await workspaceOutputVerificationControl(
+      db,
+      current.hostId,
+      request,
+    );
+    return dispatchLocal(current, control);
+  }
+
+  async function verifyWorkspaceOutputs(
+    hostId: string,
+    input: WorkspaceOutputVerificationControl,
+  ) {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (!lease || !permitsExecutionHostControl(lease.effectiveOperations, input)) {
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The assigned host cannot verify workspace outputs",
+      );
+    }
+    const request: WorkspaceOutputVerificationRelay = {
+      operation: input.operation,
+      arguments: [input.arguments[1].commandId],
+    };
+    const expected = await workspaceOutputVerificationControl(db, hostId, request);
+    if (workspaceEvidenceDigest(expected) !== workspaceEvidenceDigest(input)) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Output verification request differs from pinned revision state",
+        { details: { reason: "command_digest_mismatch" } },
+      );
+    }
+    return lease.mode === "wss" && lease.gatewayId === gatewayId
+      ? dispatchOutputVerificationLocal(lease, request)
+      : relay.request(hostId, lease, request);
+  }
+
   const relay = createWssReadRelay({
     dispatchCaptureLocal,
+    dispatchOutputVerificationLocal,
     db,
     gatewayId,
     readLocal,
@@ -2522,6 +2567,7 @@ export function createExecutionHostWssGateway(
     probeCompanyFacade,
     checkCompanyRunner,
     captureWorkspaceAttachment,
+    verifyWorkspaceOutputs,
     openObject,
     cancelPrompt,
     deleteSession,

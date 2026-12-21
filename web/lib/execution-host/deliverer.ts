@@ -1256,6 +1256,38 @@ export async function startAsyncPrompt(
         );
         throw hostPressuredError(error as MaisterError, commandId);
       }
+      if (
+        receiptAbsent &&
+        attempts === 1 &&
+        current.ownerKind === "flow_node_attempt" &&
+        failure.disposition === "reconcile" &&
+        isMaisterError(error) &&
+        error.details?.transport !== "unknown" &&
+        error.details?.transport !== "unknown_outcome" &&
+        (error.details?.httpStatus === 404 ||
+          error.details?.status === 404 ||
+          /session_not_found|session_exited/i.test(
+            `${String(error.details?.reason ?? "")} ${error.message}`,
+          ))
+      ) {
+        await markFailed(opts.db, commandId, attempts, errorRecord(error), {
+          logger,
+          now: now(),
+          transportState: "acknowledged",
+        });
+        commandSignals.wake(commandId);
+        logger.warn(
+          {
+            commandId,
+            commandKind: "session.prompt",
+            runId: current.runId,
+            hostId: current.executionHostId,
+            outcome: "session_absent_pre_accept",
+          },
+          "command-refused-session-absent",
+        );
+        throw error;
+      }
       const exhausted =
         attempts >= current.maxAttempts ||
         failure.disposition !== "retry" ||

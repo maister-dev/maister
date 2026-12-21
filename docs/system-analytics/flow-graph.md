@@ -1015,7 +1015,8 @@ before card creation.
   [ADR-079 workspacePolicy execution + node checkpoints (Implemented)](../decisions.md#adr-079-node-workspacepolicy-execution-and-checkpoint-capture),
   [ADR-080 Node-level retry policy (Implemented)](../decisions.md#adr-080-node-level-retry-policy),
   [ADR-081 Rework session policy (Implemented)](../decisions.md#adr-081-rework-session-policy-with-resume-by-default),
-  [ADR-109 Consensus node (Implemented)](../decisions.md#adr-109-consensus-flow-graph-node--engine-owned-unanimous-draft-verification-and-human-resolution).
+  [ADR-109 Consensus node (Implemented)](../decisions.md#adr-109-consensus-flow-graph-node--engine-owned-unanimous-draft-verification-and-human-resolution),
+  [ADR-252 AI output repair and session-aware rework (Implemented)](../decisions/adr-252.md) — see [`ai-output-repair.md`](ai-output-repair.md), [`ai-output-verification.md`](ai-output-verification.md), and [`rework-session-selection.md`](rework-session-selection.md).
 - Spec (P1 Implemented, P7 + Wave-2 routing Implemented):
   `../../.ai-factory/specs/feature-m26-structured-output-run-context.md` (frozen SSOT).
 - Spec (Implemented):

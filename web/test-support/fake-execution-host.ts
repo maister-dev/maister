@@ -43,6 +43,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { canonicalCommandJson } from "../../runtime/command-json";
 import { objectDigest, objectEtag } from "../../runtime/object-integrity";
+import { deterministicRevisionObjectId } from "../../runtime/workspace-output-verification";
 
 import {
   isMaisterError,
@@ -92,6 +93,7 @@ export type FakeCanonicalEvent =
       type: "runtime_object.available";
       sessionId: string;
       monotonicId: number;
+      baseOutputObjectId?: string;
     } & Pick<
       RuntimeObjectMetadata,
       | "objectId"
@@ -166,6 +168,7 @@ export type FakeSession = {
   // its pending set is unknown, so any id is accepted while it is live.
   pending?: Set<string>;
   runtimeOutputObjectIds?: string[];
+  sealMode?: "fail_fast" | "report_all";
   // ADR-182: the connection's `initialize` steering advertisement.
   steeringSupported?: boolean;
 };
@@ -276,6 +279,7 @@ export type FakeExecutionHost = {
   publishPromptReceipt(receipt: CommandReceipt): void;
   sealPromptJson(runId: string, value: unknown): ImmutableObjectReference;
   writeRuntimeOutput(objectId: string, bytes: Uint8Array): void;
+  deleteRuntimeOutput(objectId: string): void;
   // A host restart: new bootId, every live session is gone (the registry is
   // empty), fences + receipts + handles survive, an in-flight turn is lost
   // (its receipt stays `accepted` with `inflight:false`).
@@ -632,6 +636,7 @@ export function createFakeExecutionHost(
   const publishObjectAvailable = (
     envelope: CommandEnvelope<unknown>,
     metadata: RuntimeObjectMetadata,
+    extra?: { baseOutputObjectId?: string },
   ): Promise<void> =>
     publishCanonical(envelope, "", {
       type: "runtime_object.available",
@@ -648,6 +653,9 @@ export function createFakeExecutionHost(
       state: metadata.state,
       sealedAt: metadata.sealedAt,
       expiresAt: metadata.expiresAt,
+      ...(extra?.baseOutputObjectId
+        ? { baseOutputObjectId: extra.baseOutputObjectId }
+        : {}),
     });
 
   const record = async (
@@ -1844,6 +1852,7 @@ export function createFakeExecutionHost(
             runtimeOutputObjectIds: payload.outputObjects?.map(
               (output) => output.objectId,
             ),
+            sealMode: payload.sealMode ?? "fail_fast",
             steeringSupported: steeringAdvertised,
           };
 
@@ -1952,18 +1961,81 @@ export function createFakeExecutionHost(
             );
           }
 
-          const sealedRuntimeObjects = (
-            session.runtimeOutputObjectIds ?? []
-          ).map((objectId) => {
+          const sealedRuntimeObjects: RuntimeObjectMetadata[] = [];
+          const publishEntries: Array<{
+            metadata: RuntimeObjectMetadata;
+            baseOutputObjectId?: string;
+          }> = [];
+          const isReportAll = session.sealMode === "report_all";
+          const runtimeObjectOutcomes: NonNullable<
+            PromptResult["runtimeObjectOutcomes"]
+          > = [];
+
+          for (const objectId of session.runtimeOutputObjectIds ?? []) {
             const object = runtimeObjects.get(objectId);
             const bytes = runtimeOutputWrites.get(objectId);
 
             if (!object || !bytes) {
+              if (isReportAll) {
+                runtimeObjectOutcomes.push({
+                  objectId,
+                  status: "missing",
+                  reason: "runtime_object_missing",
+                });
+                continue;
+              }
               throw precondition("fake: runtime output is missing", {
                 reason: "runtime_object_missing",
               });
             }
             const sha256 = createHash("sha256").update(bytes).digest("hex");
+
+            if (
+              isReportAll &&
+              object.metadata.state === "available" &&
+              object.metadata.sha256 !== null
+            ) {
+              if (object.metadata.sha256 === sha256) {
+                sealedRuntimeObjects.push(object.metadata);
+                runtimeObjectOutcomes.push({
+                  objectId,
+                  status: "already_sealed",
+                  metadata: object.metadata,
+                });
+                continue;
+              }
+              const revisionObjectId = deterministicRevisionObjectId(
+                objectId,
+                envelope.command.id,
+              );
+              const revMetadata: RuntimeObjectMetadata = {
+                ...object.metadata,
+                objectId: revisionObjectId,
+                sizeBytes: bytes.byteLength,
+                sha256,
+                state: "available",
+                sealedAt: new Date().toISOString(),
+              };
+
+              runtimeObjects.set(revisionObjectId, {
+                ...object,
+                bytes,
+                metadata: revMetadata,
+              });
+              sealedRuntimeObjects.push(revMetadata);
+              publishEntries.push({
+                metadata: revMetadata,
+                baseOutputObjectId: objectId,
+              });
+              runtimeObjectOutcomes.push({
+                objectId,
+                status: "revision_sealed",
+                revisionObjectId,
+                metadata: revMetadata,
+              });
+              continue;
+            }
+
             const metadata: RuntimeObjectMetadata = {
               ...object.metadata,
               sizeBytes: bytes.byteLength,
@@ -1977,19 +2049,36 @@ export function createFakeExecutionHost(
               bytes,
               metadata,
             });
+            sealedRuntimeObjects.push(metadata);
+            publishEntries.push({ metadata });
+            if (isReportAll) {
+              runtimeObjectOutcomes.push({
+                objectId,
+                status: "sealed",
+                metadata,
+              });
+            }
+          }
 
-            return metadata;
-          });
-
-          for (const metadata of sealedRuntimeObjects)
-            await publishObjectAvailable(envelope, metadata);
+          for (const entry of publishEntries) {
+            await publishObjectAvailable(
+              envelope,
+              entry.metadata,
+              entry.baseOutputObjectId
+                ? { baseOutputObjectId: entry.baseOutputObjectId }
+                : undefined,
+            );
+          }
 
           return {
             status: 200,
-            body:
-              sealedRuntimeObjects.length > 0
-                ? { ...result, runtimeObjects: sealedRuntimeObjects }
-                : result,
+            body: {
+              ...result,
+              ...(sealedRuntimeObjects.length > 0
+                ? { runtimeObjects: sealedRuntimeObjects }
+                : {}),
+              ...(isReportAll ? { runtimeObjectOutcomes } : {}),
+            },
           };
         },
       });
@@ -2452,6 +2541,9 @@ export function createFakeExecutionHost(
     writeRuntimeOutput(objectId, bytes) {
       runtimeOutputWrites.set(objectId, Uint8Array.from(bytes));
     },
+    deleteRuntimeOutput(objectId) {
+      runtimeOutputWrites.delete(objectId);
+    },
     restart() {
       identity.bootId = randomUUID();
       // Every in-flight turn dies with the process: the caller's request
@@ -2781,6 +2873,9 @@ export async function attachFakeCanonicalEventSink(
               stopReason: result.stopReason,
               ...(result.runtimeObjects
                 ? { runtimeObjects: result.runtimeObjects }
+                : {}),
+              ...(result.runtimeObjectOutcomes
+                ? { runtimeObjectOutcomes: result.runtimeObjectOutcomes }
                 : {}),
               output: {
                 ...output,

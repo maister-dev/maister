@@ -15,6 +15,7 @@ import {
   isPublicChangePath,
   TEXT_PREVIEW_MAX_BYTES,
 } from "../../../runtime/workspace-change-preview";
+import { WORKSPACE_OUTPUT_VERIFICATION_STATUSES } from "../../../runtime/workspace-output-verification";
 import {
   workspaceEvidenceDigest,
   isWorkspaceAssignmentOwner,
@@ -261,6 +262,24 @@ export const WorkspaceMediaEvidenceSchema = z.strictObject({
 });
 export const WorkspaceAttachmentSealSchema = z.strictObject({
   objectId: z.uuid(), generation: z.literal(1), sha256: digest, byteSize: z.int().nonnegative(),
+});
+export const WorkspaceOutputVerificationEntrySchema = z.strictObject({
+  id: z.string().min(1).max(128),
+  path: z.string().min(1).max(1024),
+  status: z.enum(WORKSPACE_OUTPUT_VERIFICATION_STATUSES),
+  sizeBytes: z.int().nonnegative().optional(),
+  sha256: digest.optional(),
+  mimeType: z.string().min(1).max(255).optional(),
+  objectId: z.uuid().optional(),
+  missingSections: z.array(z.string().min(1).max(160)).max(25).optional(),
+  reusedCandidate: z.boolean().optional(),
+});
+export const WorkspaceOutputVerificationResponseSchema = z.strictObject({
+  commandId: z.uuid(),
+  mode: z.enum(["baseline", "verify"]),
+  workspaceGeneration: generation,
+  replayed: z.boolean(),
+  entries: z.array(WorkspaceOutputVerificationEntrySchema).min(1).max(13),
 });
 export const WorkspaceGitReviewFileSchema = z.strictObject({
   path: z.string().min(1),

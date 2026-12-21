@@ -10,6 +10,7 @@ import type {
 } from "@/lib/execution-host/prompt-owners";
 import type { FlowOwnerRef } from "./prompt-owner-authority";
 import type { FlowActionCompletion } from "./action-completion";
+import type { FlowOutputRepairResume } from "./action-resume";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
@@ -77,6 +78,29 @@ const log = pino({
 
 export function nodePromptOperationKey(owner: NodePromptOwner): string {
   return `flow_node_attempt:${owner.variant}:${owner.nodeAttemptId}:${owner.promptOrdinal}`;
+}
+
+export function assertRepairIncarnation(
+  resume: FlowOutputRepairResume,
+  incarnation: { id: string; acpSessionId: string | null },
+): boolean {
+  switch (resume.dispatchMode) {
+    case "live_reuse":
+      return (
+        incarnation.id === resume.sourceIncarnationId &&
+        incarnation.acpSessionId === resume.resumeSessionId
+      );
+    case "session_resume":
+      return (
+        incarnation.id !== resume.sourceIncarnationId &&
+        incarnation.acpSessionId === resume.resumeSessionId
+      );
+    case "fresh_fallback":
+      return (
+        resume.onSessionUnavailable === "new_session" &&
+        incarnation.id !== resume.sourceIncarnationId
+      );
+  }
 }
 
 export async function admitNodePrompt(
@@ -155,13 +179,36 @@ export async function admitNodePrompt(
     .for("update")
     .limit(1);
 
+  const repairResume =
+    resume?.kind === "output_repair" &&
+    resume.assignmentId === assignment.id &&
+    resume.promptOrdinal === owner.promptOrdinal
+      ? resume
+      : null;
+
   if (
     !binding ||
     (resume?.kind === "node_question" &&
       (binding.incarnation.acpSessionId !== resume.resumeSessionId ||
-        binding.incarnation.id === resume.sourceIncarnationId))
-  )
+        binding.incarnation.id === resume.sourceIncarnationId)) ||
+    (repairResume !== null &&
+      !assertRepairIncarnation(repairResume, binding.incarnation))
+  ) {
+    if (repairResume && binding) {
+      log.error(
+        {
+          runId,
+          nodeAttemptId: owner.nodeAttemptId,
+          incarnationId: binding.incarnation.id,
+          sourceIncarnationId: repairResume.sourceIncarnationId,
+          dispatchMode: repairResume.dispatchMode,
+          errorCode: "CONFLICT",
+        },
+        "output repair incarnation invariant rejected prompt admission",
+      );
+    }
     throw new PromptOwnerInvariantError("node_admission_incarnation");
+  }
 
   return {
     owner: {

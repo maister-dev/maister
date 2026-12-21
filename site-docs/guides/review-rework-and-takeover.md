@@ -71,12 +71,29 @@ in your control.
 ## 5A. Send work back to an agent
 
 Choose **Rework**, write a concise summary, and pick an allowed re-entry target
-if the workflow offers one. The workflow applies its configured workspace
-policy:
+if the workflow offers one. Before sending the rework request, MAIster previews
+the feedback packet, workspace policy, and target agent conversation eligibility:
 
-- keep the current working copy;
-- rewind to the target node's checkpoint;
-- start from a fresh working copy.
+- **Keep workspace (`keep`)**: preserves current working-copy edits and
+  continues the target node's previous conversation by default when eligible,
+  unless the Flow locks `new_session`.
+- **Rewind (`rewind-to-node-checkpoint`)**: restores the target node's
+  pre-attempt checkpoint and defaults to a new conversation so the agent does
+  not assume reverted edits still exist.
+- **Full rework (`fresh-attempt`)**: offered only when the Flow explicitly
+  lists `fresh-attempt` in `rework.workspacePolicies`. Discards changes since
+  the last attempt of the target node, hides that node's prior attempt outputs
+  from the new prompt context while keeping your rework comments, marks prior
+  artifacts stale, and starts a new conversation.
+
+When the target node has an eligible prior conversation (not context-exhausted
+and supported by the runner) and the workspace policy is not `fresh-attempt`,
+you can choose between continuing the previous conversation and starting a new
+one whenever the Flow resolves to `resume` (or explicitly sets
+`rework.allow_session_override: true` to unlock overriding a `new_session`
+default). Destructive workspace policies require confirming the previewed state;
+if the workspace or feedback changed concurrently, MAIster prompts you to
+refresh the preview before continuing.
 
 The target and all downstream node attempts, gates, results, and artifacts
 become stale. The next agent attempt receives your summary and open review

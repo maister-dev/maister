@@ -10,12 +10,19 @@ import type { FlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import type { ContextSnapshot } from "./context-snapshot";
 
 import { sql } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 
 import { loadTranscriptMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { compileManifest } from "@/lib/flows/graph/compile";
+import {
+  resolveOutputRepairTurnForDispatchKey,
+  toPublicOutputRepair,
+  type NodeAttemptOutputRepairPublic,
+  type TranscriptOutputRepairTurn,
+} from "@/lib/flows/graph/output-repair";
 import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
 import { loadRunManifest } from "@/lib/queries/run-manifest";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
@@ -86,10 +93,17 @@ type Position = z.infer<typeof positionSchema>;
 type Metadata = Position & {
   role: TranscriptMessage["role"];
   nodeAttemptId: string | null;
+  promptDispatchKey: string | null;
   bytes: number;
   wireBytes: number;
   projectionToolKey?: string | null;
+  outputRepairTurn?: TranscriptOutputRepairTurn;
 };
+
+const log = pino({
+  name: "transcript-page",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export const TRANSCRIPT_PAGE_BYTES = 380 * 1024;
 // Preview SQL limits the total extracted text to 1,504 characters. This bound
@@ -172,12 +186,20 @@ export async function readTranscriptPage(
   )
     throw invalid("invalid_query");
   const node = query.node ?? null;
+  const requestedAttemptId = query.attemptId;
   const runScope = query.scope === "run";
+
+  if (
+    requestedAttemptId !== undefined &&
+    (requestedAttemptId.length === 0 || requestedAttemptId.length > 192)
+  )
+    throw invalid("invalid_attempt");
 
   if (
     query.scope !== undefined &&
     (!runScope ||
       node !== null ||
+      requestedAttemptId !== undefined ||
       !access.run.projectId ||
       access.run.companyId ||
       access.run.localPackageId)
@@ -194,7 +216,11 @@ export async function readTranscriptPage(
     if (!loaded.compatible) incompatibility = loaded.incompatibility;
     else if (!compileManifest(loaded.manifest).nodes.has(node))
       throw invalid("invalid_node");
-  } else if (access.run.runKind === "flow" && !runScope)
+  } else if (
+    access.run.runKind === "flow" &&
+    !runScope &&
+    requestedAttemptId === undefined
+  )
     throw invalid("node_required");
   const db = getDb();
   const projection = await projectCapturedHead(runId, query.through);
@@ -232,6 +258,17 @@ export async function readTranscriptPage(
       "UNAUTHORIZED",
       "Transcript requires repository read access",
     );
+
+  log.debug(
+    {
+      runId,
+      node,
+      attemptId: page.attemptId,
+      attemptCount: page.attemptId ? 1 : 0,
+      messageCount: messages.length,
+    },
+    "transcript-page read",
+  );
 
   const enriched = { ...page, messages };
   return Buffer.byteLength(JSON.stringify(enriched), "utf8") <= TRANSCRIPT_PAGE_BYTES ? enriched : page;
@@ -314,12 +351,22 @@ async function readWindow(
   },
 ): Promise<TranscriptPage> {
   const { userId, runId, node, query, limit } = input;
-  const attempts = node
-    ? await db.execute<{ id: string }>(
-        sql`SELECT id FROM node_attempts WHERE run_id=${runId} AND node_id=${node} ORDER BY attempt DESC LIMIT 1`,
-      )
-    : null;
-  const attemptId = attempts?.rows[0]?.id ?? null;
+  let attemptId: string | null = null;
+
+  if (query.attemptId !== undefined) {
+    const match = await db.execute<{ id: string }>(
+      sql`SELECT id FROM node_attempts WHERE id=${query.attemptId} AND run_id=${runId} ${node ? sql`AND node_id=${node}` : sql``} LIMIT 1`,
+    );
+
+    if (!match.rows[0]) throw invalid("invalid_attempt");
+    attemptId = match.rows[0].id;
+  } else if (node) {
+    const attempts = await db.execute<{ id: string }>(
+      sql`SELECT id FROM node_attempts WHERE run_id=${runId} AND node_id=${node} ORDER BY attempt DESC LIMIT 1`,
+    );
+
+    attemptId = attempts.rows[0]?.id ?? null;
+  }
   const empty: TranscriptPage = { ...input.empty, attemptId };
   // Decode even empty scopes so a stale attempt can never masquerade as empty history.
   const beforePosition =
@@ -344,7 +391,7 @@ async function readWindow(
 
     return empty;
   }
-  const scope = sql`run_id=${runId} ${node ? sql`AND node_attempt_id=${attemptId}` : sql``}`;
+  const scope = sql`run_id=${runId} ${attemptId !== null ? sql`AND node_attempt_id=${attemptId}` : sql``}`;
   const cursorIds = [
     ...new Set(
       [beforePosition, afterPosition, lowerPosition, upperPosition].flatMap(
@@ -397,8 +444,43 @@ async function readWindow(
   const bounds = sql`${before ? sql`AND ${order}<${tuple(before, node)}` : sql``} ${after ? sql`AND ${order}>${tuple(after, node)}` : sql``} ${lower && upper ? sql`AND ${order}>=LEAST(${tuple(lower, node)},${tuple(upper, node)}) AND ${order}<=GREATEST(${tuple(lower, node)},${tuple(upper, node)})` : sql``} ${anchor ? sql`AND ${order}>=${tuple(anchor, node)}` : sql``}`;
   const ascending = after !== null || lower !== null || anchor !== null;
   const rows = await db.execute<Metadata>(
-    sql`SELECT id,role,node_attempt_id AS "nodeAttemptId",to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')` : sql`'0'`} AS event,(prompt_dispatch_key IS NOT NULL) AS prompt,sequence,projection_tool_key AS "projectionToolKey",octet_length(content)::int AS bytes,CASE WHEN octet_length(content)>${TRANSCRIPT_PAGE_BYTES} THEN octet_length(content)+2 ELSE octet_length(to_json(content)::text) END::int + CASE WHEN projection_tool_key LIKE 'compaction:%' THEN 192 WHEN projection_tool_key LIKE 'structured-ask:%' THEN COALESCE((SELECT octet_length(jsonb_build_object('schema', h.schema, 'prompt', h.prompt, 'response', h.response, 'note', h.additional_note, 'answerAttribution', h.answer_attribution)::text) FROM hitl_requests h WHERE h.run_id=run_messages.run_id AND run_messages.projection_tool_key='structured-ask:' || h.id),0)+512 ELSE 0 END AS "wireBytes" FROM run_messages WHERE ${scope} ${bounds} ORDER BY ${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')::bigint ${ascending ? sql`ASC` : sql`DESC`},(prompt_dispatch_key IS NOT NULL) ${ascending ? sql`ASC` : sql`DESC`},` : sql`created_at ${ascending ? sql`ASC` : sql`DESC`},`} sequence ${ascending ? sql`ASC` : sql`DESC`},id ${ascending ? sql`ASC` : sql`DESC`} LIMIT ${limit}`,
+    sql`SELECT id,role,node_attempt_id AS "nodeAttemptId",prompt_dispatch_key AS "promptDispatchKey",to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')` : sql`'0'`} AS event,(prompt_dispatch_key IS NOT NULL) AS prompt,sequence,projection_tool_key AS "projectionToolKey",octet_length(content)::int AS bytes,CASE WHEN octet_length(content)>${TRANSCRIPT_PAGE_BYTES} THEN octet_length(content)+2 ELSE octet_length(to_json(content)::text) END::int + CASE WHEN projection_tool_key LIKE 'compaction:%' THEN 192 WHEN projection_tool_key LIKE 'structured-ask:%' THEN COALESCE((SELECT octet_length(jsonb_build_object('schema', h.schema, 'prompt', h.prompt, 'response', h.response, 'note', h.additional_note, 'answerAttribution', h.answer_attribution)::text) FROM hitl_requests h WHERE h.run_id=run_messages.run_id AND run_messages.projection_tool_key='structured-ask:' || h.id),0)+512 ELSE 0 END AS "wireBytes" FROM run_messages WHERE ${scope} ${bounds} ORDER BY ${node ? sql`coalesce(first_supervisor_event_id,supervisor_event_id,'0')::bigint ${ascending ? sql`ASC` : sql`DESC`},(prompt_dispatch_key IS NOT NULL) ${ascending ? sql`ASC` : sql`DESC`},` : sql`created_at ${ascending ? sql`ASC` : sql`DESC`},`} sequence ${ascending ? sql`ASC` : sql`DESC`},id ${ascending ? sql`ASC` : sql`DESC`} LIMIT ${limit}`,
   );
+  const promptAttemptIds = [
+    ...new Set(
+      rows.rows
+        .filter((row) => row.promptDispatchKey !== null && row.nodeAttemptId !== null)
+        .map((row) => row.nodeAttemptId as string),
+    ),
+  ];
+  const repairByAttempt = new Map<string, NodeAttemptOutputRepairPublic>();
+
+  if (promptAttemptIds.length > 0) {
+    const repairRows = await db.execute<{
+      id: string;
+      outputRepair: unknown;
+    }>(
+      sql`SELECT id,output_repair AS "outputRepair" FROM node_attempts WHERE run_id=${runId} AND id IN (${sql.join(
+        promptAttemptIds.map((id) => sql`${id}`),
+        sql`,`,
+      )}) AND output_repair IS NOT NULL`,
+    );
+
+    for (const r of repairRows.rows) {
+      const pub = toPublicOutputRepair(r.outputRepair);
+
+      if (pub) repairByAttempt.set(r.id, pub);
+    }
+  }
+  for (const row of rows.rows) {
+    const turn = resolveOutputRepairTurnForDispatchKey(
+      row.promptDispatchKey,
+      row.nodeAttemptId,
+      row.nodeAttemptId ? repairByAttempt.get(row.nodeAttemptId) : undefined,
+    );
+
+    if (turn) row.outputRepairTurn = turn;
+  }
   const contextAttemptId = input.contextForCurrentAttempt
     ? await readCurrentAttemptId(db, runId)
     : attemptId;
@@ -534,6 +616,7 @@ function messageOf(
     content,
     createdAt: row.createdAt,
     attemptId: row.nodeAttemptId,
+    ...(row.outputRepairTurn ? { outputRepairTurn: row.outputRepairTurn } : {}),
     ...memory,
   };
 }

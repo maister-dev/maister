@@ -70,6 +70,7 @@ x-run-fragments:
   workspace.release: Release
   workspace.release.result: ReleaseResult
   captureWorkspaceAttachment: Claim
+  verifyWorkspaceOutputs: Claim
   session.steer: Steer
   mcp.prepare: Distribution
   # Correlated 503 dispositions require delivery.command-outcome.v1 on the active lease.

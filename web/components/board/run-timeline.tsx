@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import type { NodeAttemptOutputRepairPublic } from "@/lib/flows/graph/output-repair";
 
 import clsx from "clsx";
 
@@ -6,6 +7,7 @@ import {
   AttemptFailure,
   type AttemptFailureLabels,
 } from "@/components/runs/attempt-failure";
+import { OutputRepairSummary } from "@/components/runs/output-repair-summary";
 
 export interface TimelineGateView {
   gateId: string;
@@ -64,6 +66,10 @@ export interface TimelineEntry {
   };
   gates: TimelineGateView[];
   handoff: TimelineHandoffView | null;
+  workspacePolicy?: string | null;
+  sessionPolicy?: string | null;
+  sessionFallback?: boolean;
+  outputRepair?: NodeAttemptOutputRepairPublic | null;
 }
 
 export interface TimelineLabels {
@@ -273,6 +279,16 @@ function EntryCard({
         labels={labels.failure}
         status={entry.status}
       />
+      {entry.outputRepair ? (
+        <div className="mt-2">
+          <OutputRepairSummary
+            outputRepair={entry.outputRepair}
+            sessionFallback={entry.sessionFallback}
+            sessionPolicy={entry.sessionPolicy}
+            workspacePolicy={entry.workspacePolicy}
+          />
+        </div>
+      ) : null}
       {entry.acpSessionId ? (
         <div className="mt-1 font-mono text-[10px] text-mute">
           ↪ {entry.acpSessionId}

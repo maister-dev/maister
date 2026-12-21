@@ -32,6 +32,7 @@ import { visibleProjectPredicate } from "@/lib/queries/visible-projects";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { delegationTarget } from "@/lib/queries/run";
 import { compileManifest } from "@/lib/flows/graph/compile";
+import { toPublicOutputRepair } from "@/lib/flows/graph/output-repair";
 import { loadRunManifest } from "@/lib/queries/run-manifest";
 import { deriveResultStatus } from "@/lib/run-results/status";
 import { parsePeekRunId } from "@/lib/runs/peek-http";
@@ -522,8 +523,9 @@ async function flowContent(
     failure: string | null;
     startedAt: string;
     endedAt: string | null;
+    outputRepair: unknown;
   }>(
-    sql`SELECT DISTINCT ON(node_id) node_id AS "nodeId",attempt,status,error_code AS failure,started_at AS "startedAt",ended_at AS "endedAt" FROM node_attempts WHERE run_id=${run.id} ORDER BY node_id,attempt DESC`,
+    sql`SELECT DISTINCT ON(node_id) node_id AS "nodeId",attempt,status,error_code AS failure,started_at AS "startedAt",ended_at AS "endedAt",output_repair AS "outputRepair" FROM node_attempts WHERE run_id=${run.id} ORDER BY node_id,attempt DESC`,
   );
   const byId = new Map(
     attempts.rows.map((attempt) => [attempt.nodeId, attempt]),
@@ -542,6 +544,9 @@ async function flowContent(
       endedAt: attempt?.endedAt
         ? new Date(attempt.endedAt).toISOString()
         : null,
+      ...(attempt?.outputRepair
+        ? { outputRepair: toPublicOutputRepair(attempt.outputRepair) }
+        : {}),
     };
   });
   const selectedNodeId =

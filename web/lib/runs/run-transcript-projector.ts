@@ -8,6 +8,10 @@ import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import {
+  resolveOutputRepairTurnForDispatchKey,
+  toPublicOutputRepair,
+} from "@/lib/flows/graph/output-repair";
 import { projectExecutionEvents } from "@/lib/execution-host/events/projector";
 import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
 import { projectTranscriptEvent } from "@/lib/execution-host/events/transcript-projector";
@@ -135,7 +139,10 @@ export async function getRunNodeTranscript(
 ): Promise<RunNodeTranscript | null> {
   const client = opts.client ?? db();
   const [attempt] = await client
-    .select({ id: schema.nodeAttempts.id })
+    .select({
+      id: schema.nodeAttempts.id,
+      outputRepair: schema.nodeAttempts.outputRepair,
+    })
     .from(schema.nodeAttempts)
     .where(
       and(
@@ -150,12 +157,14 @@ export async function getRunNodeTranscript(
   // (T-B3) validates the nodeId against the compiled graph for unknown nodes.
   if (!attempt) return { attemptId: null, messages: [], usage: null };
 
+  const publicRepair = toPublicOutputRepair(attempt.outputRepair);
   const rows = await client
     .select({
       id: runMessages.id,
       role: runMessages.role,
       content: runMessages.content,
       createdAt: runMessages.createdAt,
+      promptDispatchKey: runMessages.promptDispatchKey,
     })
     .from(runMessages)
     // Filter by BOTH runId and nodeAttemptId — defense-in-depth so a row that
@@ -189,13 +198,22 @@ export async function getRunNodeTranscript(
       asc(runMessages.sequence),
     );
 
-  const messages: TranscriptMessage[] = rows.map((r) => ({
-    id: r.id,
-    role: r.role,
-    content: r.content,
-    createdAt: r.createdAt.toISOString(),
-    attemptId: attempt.id,
-  }));
+  const messages: TranscriptMessage[] = rows.map((r) => {
+    const outputRepairTurn = resolveOutputRepairTurnForDispatchKey(
+      r.promptDispatchKey,
+      attempt.id,
+      publicRepair,
+    );
+
+    return {
+      id: r.id,
+      role: r.role,
+      content: r.content,
+      createdAt: r.createdAt.toISOString(),
+      attemptId: attempt.id,
+      ...(outputRepairTurn ? { outputRepairTurn } : {}),
+    };
+  });
 
   let usage: { used: number; size: number } | null = null;
 

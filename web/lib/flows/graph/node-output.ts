@@ -15,7 +15,11 @@ import path from "node:path";
 
 import pino from "pino";
 
-import { validateStructuredOutput } from "../output-schema";
+import {
+  validateStructuredOutput,
+  validateStructuredOutputAll,
+  type StructuredOutputIssue,
+} from "../output-schema";
 
 import { markNodeFailed } from "./ledger";
 
@@ -323,8 +327,21 @@ export type ValidateNodeStructuredOutputArgs = {
   // change which schema an in-flight attempt is held to.
   resultContract?: RunResultContract | null;
   knowledgeAccess?: KnowledgeAccessCapture | null;
+  /** ADR-252: when true, do not markNodeFailed on invalid output (caller runs repair/disposition). */
+  deferFailure?: boolean;
+  /** ADR-252: when true, also return deterministically sorted multi-issue schema diagnostics. */
+  collectAll?: boolean;
   db: Db;
 };
+
+export type StructuredOutputDeficiencyKind =
+  | "absent"
+  | "malformed"
+  | "too_large"
+  | "schema"
+  | "schema_unresolvable"
+  | "cli_output_path_escape"
+  | "findings_invalid";
 
 export type StructuredOutputOutcome =
   // ADR-162 (C-9): `contract` is set once the declared schema has been resolved
@@ -340,7 +357,16 @@ export type StructuredOutputOutcome =
       value?: Record<string, unknown>;
       valueBytes?: number;
     }
-  | { ok: false; reason: string };
+  | {
+      ok: false;
+      reason: string;
+      contract?: NodeAttemptOutputContract;
+      nonCorrectable?: true;
+      reasonCode?: "schema_unresolvable" | "cli_output_path_escape";
+      deficiencyKind?: StructuredOutputDeficiencyKind;
+      issues?: StructuredOutputIssue[];
+      truncated?: boolean;
+    };
 
 // The post-action validate seam (spec §Transport & validation, D-B2/D-B4).
 // Runs after the node action succeeded and BEFORE pre_finish gates. No-op for
@@ -387,7 +413,11 @@ export async function validateNodeStructuredOutput(
         attempt: args.attempt,
       });
     } catch (err) {
-      return failAttempt(args, (err as Error).message);
+      return failAttempt(args, (err as Error).message, undefined, {
+        nonCorrectable: true,
+        reasonCode: "cli_output_path_escape",
+        deficiencyKind: "cli_output_path_escape",
+      });
     }
 
     payload =
@@ -397,7 +427,9 @@ export async function validateNodeStructuredOutput(
 
   if (payload.kind === "absent") {
     if (decl.required ?? false) {
-      return failAttempt(args, ABSENT_REASON[transport]);
+      return failAttempt(args, ABSENT_REASON[transport], undefined, {
+        deficiencyKind: "absent",
+      });
     }
 
     log.debug(
@@ -409,7 +441,11 @@ export async function validateNodeStructuredOutput(
   }
 
   if (payload.kind === "invalid") {
-    return failAttempt(args, payload.reason);
+    const tooLarge = /exceeds|too large|max.*byte/i.test(payload.reason);
+
+    return failAttempt(args, payload.reason, undefined, {
+      deficiencyKind: tooLarge ? "too_large" : "malformed",
+    });
   }
 
   // ADR-165: a PRODUCER of the run's public result is judged by the launch
@@ -439,6 +475,12 @@ export async function validateNodeStructuredOutput(
       return failAttempt(
         args,
         `output.result schema unresolvable: ${(err as Error).message}`,
+        undefined,
+        {
+          nonCorrectable: true,
+          reasonCode: "schema_unresolvable",
+          deficiencyKind: "schema_unresolvable",
+        },
       );
     }
   }
@@ -475,10 +517,29 @@ export async function validateNodeStructuredOutput(
       : validateStructuredOutput(payload.value, resolved.schema);
 
   if (!verdict.ok) {
+    let issues: StructuredOutputIssue[] | undefined;
+    let truncated: boolean | undefined;
+
+    if (args.collectAll) {
+      const collected = validateStructuredOutputAll(
+        payload.value,
+        resolved.schema,
+      );
+
+      if (!collected.ok) {
+        issues = collected.issues;
+        truncated = collected.truncated;
+      }
+    }
+
     return failAttempt(
       args,
       `structured output schema mismatch: ${verdict.message}`,
       contract,
+      {
+        deficiencyKind: "schema",
+        ...(issues ? { issues, truncated } : {}),
+      },
     );
   }
 
@@ -500,7 +561,9 @@ export async function validateNodeStructuredOutput(
     );
 
     if (references.kind === "invalid")
-      return failAttempt(args, references.message, contract);
+      return failAttempt(args, references.message, contract, {
+        deficiencyKind: "findings_invalid",
+      });
   }
 
   // ADR-162 (C-2): the engine produced these vars — validation is all the seam
@@ -531,21 +594,35 @@ async function failAttempt(
   args: ValidateNodeStructuredOutputArgs,
   reason: string,
   contract?: NodeAttemptOutputContract,
+  meta?: {
+    nonCorrectable?: true;
+    reasonCode?: "schema_unresolvable" | "cli_output_path_escape";
+    deficiencyKind?: StructuredOutputDeficiencyKind;
+    issues?: StructuredOutputIssue[];
+    truncated?: boolean;
+  },
 ): Promise<StructuredOutputOutcome> {
-  const base = args.result.stdout;
-  const stdout = `${base}${base.length > 0 && !base.endsWith("\n") ? "\n" : ""}[structured output] ${reason}`;
+  if (!args.deferFailure) {
+    const base = args.result.stdout;
+    const stdout = `${base}${base.length > 0 && !base.endsWith("\n") ? "\n" : ""}[structured output] ${reason}`;
 
-  await markNodeFailed(
-    args.nodeAttemptId,
-    {
-      errorCode: "CONFIG",
-      // A self-retry resolves resume from this attempt, even after it becomes Reworked.
-      acpSessionId: args.result.acpSessionId,
-      stdout,
-      ...(contract ? { outputContract: contract } : {}),
-    },
-    args.db,
-  );
+    await markNodeFailed(
+      args.nodeAttemptId,
+      {
+        errorCode: "CONFIG",
+        // A self-retry resolves resume from this attempt, even after it becomes Reworked.
+        acpSessionId: args.result.acpSessionId,
+        stdout,
+        ...(contract ? { outputContract: contract } : {}),
+      },
+      args.db,
+    );
+  }
 
-  return { ok: false, reason };
+  return {
+    ok: false,
+    reason,
+    ...(contract ? { contract } : {}),
+    ...meta,
+  };
 }

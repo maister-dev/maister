@@ -48,6 +48,9 @@ export const HITL_RESPOND_REASONS = [
   "structured_ask_option_unavailable",
   "human_hitl_session_only",
   "review_workspace_dirty",
+  "session_policy_locked",
+  "workspace_checkpoint_unknown",
+  "stale_review_preview_fingerprint",
 ] as const;
 
 export type HitlRespondReason = (typeof HITL_RESPOND_REASONS)[number];

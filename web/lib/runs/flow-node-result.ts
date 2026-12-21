@@ -14,6 +14,12 @@ export interface FlowNodeAttemptResult {
   decision: string | null;
   reworkFromNode: string | null;
   autoRetry: boolean;
+  workspacePolicy?: FlowResultTimelineEntryDto["workspacePolicy"];
+  sessionPolicy?: FlowResultTimelineEntryDto["sessionPolicy"];
+  sessionFallback?: boolean;
+  checkpointRef?: string | null;
+  actionPromptOrdinal?: number;
+  outputRepair?: FlowResultTimelineEntryDto["outputRepair"];
   startedAt: string;
   endedAt: string | null;
   durationMs: number | null;
@@ -90,6 +96,24 @@ function attemptDto(entry: FlowResultTimelineEntryDto): FlowNodeAttemptResult {
     decision: entry.decision,
     reworkFromNode: entry.reworkFromNode,
     autoRetry: entry.autoRetry,
+    ...(entry.workspacePolicy !== undefined
+      ? { workspacePolicy: entry.workspacePolicy }
+      : {}),
+    ...(entry.sessionPolicy !== undefined
+      ? { sessionPolicy: entry.sessionPolicy }
+      : {}),
+    ...(entry.sessionFallback !== undefined
+      ? { sessionFallback: entry.sessionFallback }
+      : {}),
+    ...(entry.checkpointRef !== undefined
+      ? { checkpointRef: entry.checkpointRef }
+      : {}),
+    ...(entry.actionPromptOrdinal !== undefined
+      ? { actionPromptOrdinal: entry.actionPromptOrdinal }
+      : {}),
+    ...(entry.outputRepair !== undefined
+      ? { outputRepair: entry.outputRepair }
+      : {}),
     startedAt: entry.startedAt,
     endedAt: entry.endedAt,
     durationMs: entry.durationMs,

@@ -48,6 +48,7 @@ import {
   readHttpsObjectTransfer,
 } from "./https-object-data";
 import { workspaceCaptureControl } from "../workspace-capture-control";
+import { workspaceOutputVerificationControl } from "../workspace-output-verification-control";
 import { bindingControl } from "../project-binding-delivery";
 import {
   companyBindingControl,
@@ -246,6 +247,12 @@ export async function receiveHttpsFrames(
                   ? await readLedgerControl(tx, lease.hostId, ledger.data)
                   : row.request.operation === "captureWorkspaceAttachment"
                     ? await workspaceCaptureControl(tx, lease.hostId, row.request)
+                  : row.request.operation === "verifyWorkspaceOutputs"
+                    ? await workspaceOutputVerificationControl(
+                        tx,
+                        lease.hostId,
+                        row.request,
+                      )
                   : eventAck.success
                     ? {
                         operation: eventAck.data.operation,
@@ -288,6 +295,7 @@ export async function receiveHttpsFrames(
                 !ledger.success &&
                 !transfer &&
                 control.operation !== "captureWorkspaceAttachment" &&
+                control.operation !== "verifyWorkspaceOutputs" &&
                 control.operation !== "applyProjectBinding" &&
                 control.operation !== "applyCompanyBinding" &&
                 control.operation !== "probeCompanyFacade" &&
@@ -707,7 +715,8 @@ export async function acceptHttpsFrames(
       const faultCommandId = ledger.success
         ? ledger.data.arguments[0]
         : (relay.request.operation === "uploadRuntimeObject" ||
-              relay.request.operation === "captureWorkspaceAttachment") &&
+              relay.request.operation === "captureWorkspaceAttachment" ||
+              relay.request.operation === "verifyWorkspaceOutputs") &&
             Array.isArray(relay.request.arguments) &&
             typeof relay.request.arguments[0] === "string"
           ? relay.request.arguments[0]
@@ -827,6 +836,7 @@ export async function acceptHttpsFrames(
         );
       } else if (
         relay.request.operation !== "captureWorkspaceAttachment" &&
+        relay.request.operation !== "verifyWorkspaceOutputs" &&
         relay.request.operation !== "applyProjectBinding" &&
         relay.request.operation !== "applyCompanyBinding" &&
         relay.request.operation !== "probeCompanyFacade" &&

@@ -41,6 +41,7 @@ import {
   waitForGateChatPrompt,
 } from "@/lib/services/gate-chat-prompt-owner";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
+import { hasPendingHitlRecoveryClaim } from "@/lib/runs/rework-session-eligibility";
 import {
   bumpKeepalive,
   markResumed,
@@ -301,6 +302,13 @@ export async function assertNoActiveGateChatTurn(
   db: Db,
   hitlRequestId: string,
 ): Promise<void> {
+  if (await hasPendingHitlRecoveryClaim(db, hitlRequestId)) {
+    throw new MaisterError(
+      "CONFLICT",
+      "A review workspace operation is still pending",
+      { details: { reason: "review_workspace_dirty" } },
+    );
+  }
   const rows = (await db
     .select({ id: gateChatTurns.id })
     .from(gateChatTurns)

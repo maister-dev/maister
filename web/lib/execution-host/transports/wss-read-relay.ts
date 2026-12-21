@@ -16,6 +16,7 @@ import type {
   ExecutionHostRelayOperation,
   ExecutionHostLedgerRelay,
   WorkspaceCaptureRelay,
+  WorkspaceOutputVerificationRelay,
 } from "../../../../runtime/execution-host-control";
 import type { ImmutableObjectReference } from "../../../../runtime/command-evidence";
 import type {
@@ -468,6 +469,10 @@ export function createWssReadRelay(
     dispatchCaptureLocal?: (
       lease: ActiveDeliveryLease, request: WorkspaceCaptureRelay,
     ) => Promise<ExecutionHostReadResult>;
+    dispatchOutputVerificationLocal?: (
+      lease: ActiveDeliveryLease,
+      request: WorkspaceOutputVerificationRelay,
+    ) => Promise<ExecutionHostReadResult>;
     dispatchProjectLocal?: (
       lease: ActiveDeliveryLease, request: ProjectOperationRelay,
     ) => Promise<ExecutionHostReadResult>;
@@ -762,6 +767,19 @@ export function createWssReadRelay(
       if (row.request.operation === "captureWorkspaceAttachment") {
         if (!input.dispatchCaptureLocal) throw refusal("execution_host_operation_unavailable", "Capture is unavailable");
         await report(row, await input.dispatchCaptureLocal(lease, row.request));
+        return;
+      }
+      if (row.request.operation === "verifyWorkspaceOutputs") {
+        if (!input.dispatchOutputVerificationLocal) {
+          throw refusal(
+            "execution_host_operation_unavailable",
+            "Output verification is unavailable",
+          );
+        }
+        await report(
+          row,
+          await input.dispatchOutputVerificationLocal(lease, row.request),
+        );
         return;
       }
       if (isProjectRelay(row.request)) {

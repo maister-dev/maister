@@ -3,6 +3,7 @@
 import type { ReactElement } from "react";
 import type { InjectedMemoryBlockView } from "@/components/brain/injected-memory-disclosure";
 import type { CompactionMarker } from "@/lib/run-transcript/compaction";
+import type { TranscriptOutputRepairTurn } from "@/lib/flows/graph/output-repair";
 import type { Components } from "react-markdown";
 import type { TranscriptStructuredAsk } from "@/lib/runs/structured-ask-transcript";
 import type {
@@ -47,6 +48,7 @@ export type TranscriptMessage = {
   content: string;
   createdAt: string;
   attemptId?: string | null;
+  outputRepairTurn?: TranscriptOutputRepairTurn;
   delivery?: "queued" | "prompted" | "steered" | null;
   preview?: { originalBytes: number; fullContentHref: string };
   injectedMemory?: InjectedMemoryBlockView | null;
@@ -77,6 +79,8 @@ export type TranscriptLabels = {
   // ADR-182: the badge of a user row sent while the agent was busy. Optional —
   // only the scratch surface accepts such messages.
   deliveryBadge?: (delivery: "queued" | "steered") => string;
+  // ADR-252 (RWS-07): corrective-turn badge on AI output-repair prompts.
+  outputRepairTurnBadge?: (turn: TranscriptOutputRepairTurn) => string;
 };
 
 function TranscriptLink({
@@ -895,6 +899,11 @@ export function TranscriptView({
       labels.deliveryBadge
         ? labels.deliveryBadge(message.delivery)
         : null;
+    const repairTurnBadge =
+      isUser && message.outputRepairTurn
+        ? (labels.outputRepairTurnBadge?.(message.outputRepairTurn) ??
+          `Repair ${message.outputRepairTurn.round} of ${message.outputRepairTurn.maxTurns}`)
+        : null;
 
     return (
       <article
@@ -914,6 +923,16 @@ export function TranscriptView({
               : (assistantLabel ?? message.role)}
           </span>
           <div className="flex max-w-full flex-wrap items-center gap-2">
+            {repairTurnBadge ? (
+              <span
+                className="rounded-full border border-amber-line bg-paper px-2 py-0.5 normal-case tracking-normal text-amber"
+                data-repair-mode={message.outputRepairTurn?.sessionMode}
+                data-repair-round={message.outputRepairTurn?.round}
+                data-testid="transcript-repair-turn-badge"
+              >
+                {repairTurnBadge}
+              </span>
+            ) : null}
             {deliveryBadge ? (
               <span
                 className="rounded-full border border-amber-line bg-paper px-2 py-0.5 normal-case tracking-normal text-amber"

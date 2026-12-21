@@ -22,6 +22,8 @@ import type { SessionEnforcementProfile } from "./enforcement-profile";
 import type { HooksConfig } from "./hooks-config";
 import type { ExecutionFlowContext, StepResult } from "./types";
 import type { CreateSessionPayload } from "@/lib/execution-host/contracts";
+import type { FlowActionResume } from "./graph/action-resume";
+import type { OutputRepairDispatchMode } from "./graph/output-repair";
 
 import { randomUUID } from "node:crypto";
 
@@ -285,6 +287,7 @@ export type RunAgentStepCtx = {
   capabilityContent?: CapabilityBundleContent;
   claudePermissions?: ClaudeNativePermissions;
   outputObjects?: RuntimeObjectOutputBinding[];
+  sealMode?: "fail_fast" | "report_all";
   adapterLaunch?: ScratchAdapterLaunch;
   mcpServers?: AgentMcpServer[];
   // Prepare ephemeral credentials only when a new owned create is admitted.
@@ -305,8 +308,35 @@ export type RunAgentStepCtx = {
   // ADR-130: derived capability-enforcement set (deriveSessionEnforcementProfile in
   // runGraph), threaded onto the session body so the capability_guard interceptor arms.
   enforcementProfile?: SessionEnforcementProfile;
+  /** ADR-252 (T13): defer eager deleteSession after end_turn so runner-graph can run same-session output repair. */
+  keepOpenForRepair?: boolean;
+  /** ADR-252 (T13): Tier 1 live-session reuse handle returned by the immediately preceding turn. */
+  reuseKeptSession?: KeptAgentSession;
+  /** ADR-252 (T13): focused corrective prompt payload (skips persona/memory/ambient/task replay). */
+  repairPromptOverride?: RepairPromptOverride;
+  /** ADR-252 (T13): gates promptOrdinal > 0 branches (answer/media replay) on the active resume kind. */
+  actionResumeKind?: FlowActionResume["kind"];
   db?: DbClientLike;
 };
+
+/** ADR-252 (T13): live ACP session kept open across post-action validation for Tier 1 repair. */
+export type KeptAgentSession = Readonly<{
+  hostSessionId: HostSessionId;
+  sessionId: string;
+  incarnationId: string | null;
+  acpSessionId: string;
+  appliedCommandId: string | null;
+  requireConfirmedTeardown: boolean;
+  execution: AgentExecution;
+}>;
+
+/** ADR-252 (T13): corrective prompt payload locked by authorizeOutputRepair. */
+export type RepairPromptOverride = Readonly<{
+  text: string;
+  sha256: string;
+  round: number;
+  dispatchMode: OutputRepairDispatchMode;
+}>;
 
 // ADR-166 D3/E-EH-11: the driver's execution seam — a client BOUND to the
 // run's active assignment (every host-bound command carries that epoch, so a
@@ -1151,7 +1181,7 @@ async function reattachNodePrompt(
   ctx: RunAgentStepCtx,
   owner: NodePromptOwner,
   execution?: AgentExecution,
-): Promise<StepResult | null> {
+): Promise<AgentStepResult | null> {
   const db = ctx.db ?? getDb();
   const existing = await findOwnedPrompt(
     db,
@@ -1224,7 +1254,7 @@ async function reattachNodePrompt(
 
   await closeAppliedFlowPromptSession(db, bound.client, existing.id);
 
-  return result;
+  return { ...result, appliedCommandId: existing.id };
 }
 
 async function assertGatePermissionSettled(
@@ -1399,7 +1429,80 @@ async function reattachConsensusPrompt(
 type AgentStepResult = StepResult & {
   acpSessionId?: string;
   sessionFallback?: boolean;
+  appliedCommandId?: string | null;
+  keptSession?: KeptAgentSession;
 };
+
+function isHostOwnedSessionWorkspace(
+  ctx: Pick<RunAgentStepCtx, "worktreePath">,
+  client: BoundClient,
+): boolean {
+  return (
+    !ctx.worktreePath ||
+    client.host?.kind === "outbound" ||
+    (client.host?.capabilities != null &&
+      usesHostWorkspacePreparation(client.host))
+  );
+}
+
+/** ADR-252 (T13): builds the exact corrective prompt dispatched for an output-repair turn. */
+export function resolveRepairDispatchPrompt(
+  override: RepairPromptOverride,
+  hasResumeSessionId: boolean,
+): string {
+  return override.dispatchMode === "session_resume" && hasResumeSessionId
+    ? RESUME_READONLY_LIFT + override.text
+    : override.text;
+}
+
+/**
+ * ADR-252 (T13): tears down a kept live ACP session, preserving PR #77's
+ * `requireConfirmedTeardown` contract by yielding `FlowPromptContinuationPending`
+ * when a host-owned session delete fails without fencing or driver-claim loss.
+ */
+export async function releaseKeptSession(
+  kept: KeptAgentSession | null | undefined,
+  meta?: { runId?: string; nodeId?: string; nodeAttemptId?: string },
+): Promise<void> {
+  if (!kept) return;
+  log.debug(
+    {
+      ...meta,
+      sessionId: kept.sessionId,
+      incarnationId: kept.incarnationId,
+      requireConfirmedTeardown: kept.requireConfirmedTeardown,
+    },
+    "releaseKeptSession",
+  );
+  try {
+    await kept.execution.client.deleteSession(kept.hostSessionId);
+  } catch (err) {
+    if (
+      kept.requireConfirmedTeardown &&
+      !isFencedError(err) &&
+      !isFlowDriverClaimLost(err)
+    ) {
+      log.warn(
+        {
+          ...meta,
+          err: err instanceof Error ? err.message : String(err),
+          sessionId: kept.sessionId,
+          commandId: kept.appliedCommandId,
+        },
+        "releaseKeptSession deleteSession failed after applied host-owned prompt — yielding to continuation",
+      );
+      throw new FlowPromptContinuationPending(kept.appliedCommandId, err);
+    }
+    log.warn(
+      {
+        ...meta,
+        err: err instanceof Error ? err.message : String(err),
+        sessionId: kept.sessionId,
+      },
+      "releaseKeptSession deleteSession failed (non-fatal)",
+    );
+  }
+}
 
 export async function runAgentStep(
   step: AgentStepLike,
@@ -1506,9 +1609,13 @@ async function dispatchAgentStep(
   ctx: RunAgentStepCtx,
   execution?: AgentExecution,
 ): Promise<AgentStepResult> {
-  const preparedPrompt = usesStructuredKnowledgeContext(ctx)
-    ? await resolveFlowRolePrompt(step.prompt, ctx)
-    : undefined;
+  const isOutputRepair =
+    ctx.actionResumeKind === "output_repair" &&
+    ctx.repairPromptOverride !== undefined;
+  const preparedPrompt =
+    !isOutputRepair && usesStructuredKnowledgeContext(ctx)
+      ? await resolveFlowRolePrompt(step.prompt, ctx)
+      : undefined;
 
   if (usesStructuredKnowledgeContext(ctx))
     await assertNativeRunKnowledgeInputs(ctx.db ?? getDb(), ctx.runId);
@@ -1534,96 +1641,6 @@ async function dispatchAgentStep(
 
     if (completed) return completed;
   }
-  const role =
-    preparedPrompt ?? (await resolveFlowRolePrompt(step.prompt, ctx));
-
-  const rendered = renderStrict(
-    role.prompt,
-    ctx.context as unknown as Record<string, unknown>,
-    { traceLog: log },
-  );
-  // Cross-runner capability-token normalization is web-side only (FR-E2); the
-  // supervisor still forwards the assembled prompt verbatim. A capability the
-  // resolved runner cannot honor → WARN + proceed (FR-E5), never a hard fail.
-  const normalized = normalizeCapabilityTokens(rendered, ctx.executor.agent);
-
-  if (normalized.warnings.length > 0) {
-    log.warn(
-      {
-        runId: ctx.runId,
-        stepId: ctx.stepId,
-        agent: ctx.executor.agent,
-        warnings: normalized.warnings,
-      },
-      "[capability-tokens] referenced capability not available on runner — proceeding",
-    );
-  }
-
-  const skillPrompt =
-    "owner" in ctx.context.run || !ctx.worktreePath
-      ? ""
-      : await workspacePackageSkillsPrompt(
-          ctx.worktreePath,
-          ctx.runId,
-          ctx.packageSkillView || ctx.addressedPackageSkills
-            ? ctx.nodeAttemptId
-            : undefined,
-        );
-  const ordinaryPrompt = appendScheduledRequest(
-    nativeFindingsCompletionPrompt(
-      isResultProducerNode(ctx.resultContract ?? null, ctx.stepId)
-        ? ctx.resultContract
-        : null,
-      appendPackageSkillsPrompt(normalized.text, skillPrompt),
-    ),
-    parseScheduledRequestSnapshot(ctx.scheduledRequestSnapshot),
-  );
-  const actionPrompt =
-    ctx.promptOwner?.variant === "permission_resume" ||
-    ((ctx.promptOwner?.variant === "gate_ai" ||
-      ctx.promptOwner?.variant === "gate_skill") &&
-      ctx.promptOwner.promptOrdinal > 0)
-      ? PERMISSION_RESUME_PROMPT
-      : ordinaryPrompt;
-  const contextualPrompt = usesStructuredKnowledgeContext(ctx)
-    ? await appendSpecialistAssignmentContextPrompt(
-        ctx.db ?? getDb(),
-        ctx.runId,
-        ctx.nodeAttemptId ?? null,
-        actionPrompt,
-      )
-    : actionPrompt;
-  let clarifiedPrompt =
-    ctx.nodeAttemptId &&
-    ctx.promptOwner?.variant === "node" &&
-    ctx.promptOwner.promptOrdinal > 0
-      ? await appendAssignmentQuestionAnswerPrompt(
-          ctx.db ?? getDb(),
-          ctx.runId,
-          ctx.nodeAttemptId,
-          contextualPrompt,
-        )
-      : contextualPrompt;
-
-  if (
-    ctx.nodeAttemptId &&
-    ctx.promptOwner?.variant === "node" &&
-    ctx.promptOwner.promptOrdinal > 0
-  ) {
-    const { currentFlowNodeAnswer } =
-      await import("@/lib/services/flow-node-answer");
-    const received = await (ctx.db ?? getDb()).transaction((tx: Db) =>
-      currentFlowNodeAnswer(tx, ctx.runId, ctx.nodeAttemptId!),
-    );
-
-    if (received)
-      clarifiedPrompt +=
-        "\n\n[Human clarification for this same Flow node]\n" +
-        JSON.stringify({
-          question: received.question.prompt,
-          response: received.question.response,
-        });
-  }
   const nodeAttemptId = ctx.nodeAttemptId;
   const isProjectNode =
     nodeAttemptId &&
@@ -1632,54 +1649,167 @@ async function dispatchAgentStep(
       ctx.promptOwner?.variant === "permission_resume");
   const database: Db = ctx.db ?? getDb();
 
-  if (isProjectNode && ctx.resumeSessionId)
-    await database.transaction((tx) =>
-      assertMemorySessionSources(tx, ctx.runId, {
-        recipientAttemptId: nodeAttemptId,
-      }),
+  let role: { prompt: string; personaId: string | null };
+  let memory: Awaited<ReturnType<typeof stageProjectFlowMemory>> | null = null;
+  let ambient: AmbientMemoryBundle | null = null;
+  let visiblePrompt: string;
+  let resolvedPrompt: string;
+
+  if (isOutputRepair && ctx.repairPromptOverride) {
+    if (isProjectNode && (ctx.resumeSessionId || ctx.reuseKeptSession))
+      await database.transaction((tx) =>
+        assertMemorySessionSources(tx, ctx.runId, {
+          recipientAttemptId: nodeAttemptId,
+        }),
+      );
+    role = { prompt: "", personaId: null };
+    visiblePrompt = resolveRepairDispatchPrompt(
+      ctx.repairPromptOverride,
+      Boolean(ctx.resumeSessionId),
     );
-  const memory =
-    isProjectNode && role.personaId && !ctx.resumeSessionId
-      ? await stageProjectFlowMemory(database, {
-          runId: ctx.runId,
-          nodeAttemptId,
-          agentId: role.personaId,
-          nodeId: ctx.stepId,
-        })
-      : null;
-  const ambient = await resolveFlowNodeAmbientPrompt({
-    db: database,
-    ctx,
-    rolePersonaId: role.personaId ?? undefined,
-    stepPromptText: renderStrict(
-      step.prompt,
+    resolvedPrompt = visiblePrompt;
+  } else {
+    role = preparedPrompt ?? (await resolveFlowRolePrompt(step.prompt, ctx));
+
+    const rendered = renderStrict(
+      role.prompt,
       ctx.context as unknown as Record<string, unknown>,
       { traceLog: log },
-    ),
-  });
-  const visiblePrompt = ctx.resumeSessionId
-    ? RESUME_READONLY_LIFT + clarifiedPrompt
-    : [clarifiedPrompt, memory?.text, ambient?.promptBlock]
-        .filter((part): part is string => Boolean(part && part.length > 0))
-        .join("\n\n");
+    );
+    // Cross-runner capability-token normalization is web-side only (FR-E2); the
+    // supervisor still forwards the assembled prompt verbatim. A capability the
+    // resolved runner cannot honor → WARN + proceed (FR-E5), never a hard fail.
+    const normalized = normalizeCapabilityTokens(rendered, ctx.executor.agent);
 
-  const memoryCapable =
-    usesStructuredKnowledgeContext(ctx) ||
-    !!memory?.text ||
-    !!ambient?.promptBlock;
-  const authoring = memoryCapable
-    ? formatMemoryAuthoringContext(
-        await retainRunMemoryAuthoring(database, ctx.runId),
-      )
-    : null;
-  const contextual = authoring
-    ? `${authoring}\n\n${visiblePrompt}`
-    : visiblePrompt;
-  const resolvedPrompt =
-    ctx.waitContentNodes?.length && ctx.promptOwner.variant === "node"
-      ? contextual +
-        (await readWaitPromptBlocks(database, ctx.runId, ctx.waitContentNodes))
-      : contextual;
+    if (normalized.warnings.length > 0) {
+      log.warn(
+        {
+          runId: ctx.runId,
+          stepId: ctx.stepId,
+          agent: ctx.executor.agent,
+          warnings: normalized.warnings,
+        },
+        "[capability-tokens] referenced capability not available on runner — proceeding",
+      );
+    }
+
+    const skillPrompt =
+      "owner" in ctx.context.run || !ctx.worktreePath
+        ? ""
+        : await workspacePackageSkillsPrompt(
+            ctx.worktreePath,
+            ctx.runId,
+            ctx.packageSkillView || ctx.addressedPackageSkills
+              ? ctx.nodeAttemptId
+              : undefined,
+          );
+    const ordinaryPrompt = appendScheduledRequest(
+      nativeFindingsCompletionPrompt(
+        isResultProducerNode(ctx.resultContract ?? null, ctx.stepId)
+          ? ctx.resultContract
+          : null,
+        appendPackageSkillsPrompt(normalized.text, skillPrompt),
+      ),
+      parseScheduledRequestSnapshot(ctx.scheduledRequestSnapshot),
+    );
+    const actionPrompt =
+      ctx.promptOwner?.variant === "permission_resume" ||
+      ((ctx.promptOwner?.variant === "gate_ai" ||
+        ctx.promptOwner?.variant === "gate_skill") &&
+        ctx.promptOwner.promptOrdinal > 0)
+        ? PERMISSION_RESUME_PROMPT
+        : ordinaryPrompt;
+    const contextualPrompt = usesStructuredKnowledgeContext(ctx)
+      ? await appendSpecialistAssignmentContextPrompt(
+          ctx.db ?? getDb(),
+          ctx.runId,
+          ctx.nodeAttemptId ?? null,
+          actionPrompt,
+        )
+      : actionPrompt;
+    let clarifiedPrompt =
+      ctx.nodeAttemptId &&
+      ctx.promptOwner?.variant === "node" &&
+      ctx.promptOwner.promptOrdinal > 0 &&
+      ctx.actionResumeKind !== "output_repair"
+        ? await appendAssignmentQuestionAnswerPrompt(
+            ctx.db ?? getDb(),
+            ctx.runId,
+            ctx.nodeAttemptId,
+            contextualPrompt,
+          )
+        : contextualPrompt;
+
+    if (
+      ctx.nodeAttemptId &&
+      ctx.promptOwner?.variant === "node" &&
+      ctx.promptOwner.promptOrdinal > 0 &&
+      ctx.actionResumeKind !== "output_repair"
+    ) {
+      const { currentFlowNodeAnswer } =
+        await import("@/lib/services/flow-node-answer");
+      const received = await (ctx.db ?? getDb()).transaction((tx: Db) =>
+        currentFlowNodeAnswer(tx, ctx.runId, ctx.nodeAttemptId!),
+      );
+
+      if (received)
+        clarifiedPrompt +=
+          "\n\n[Human clarification for this same Flow node]\n" +
+          JSON.stringify({
+            question: received.question.prompt,
+            response: received.question.response,
+          });
+    }
+
+    if (isProjectNode && ctx.resumeSessionId)
+      await database.transaction((tx) =>
+        assertMemorySessionSources(tx, ctx.runId, {
+          recipientAttemptId: nodeAttemptId,
+        }),
+      );
+    memory =
+      isProjectNode && role.personaId && !ctx.resumeSessionId
+        ? await stageProjectFlowMemory(database, {
+            runId: ctx.runId,
+            nodeAttemptId,
+            agentId: role.personaId,
+            nodeId: ctx.stepId,
+          })
+        : null;
+    ambient = await resolveFlowNodeAmbientPrompt({
+      db: database,
+      ctx,
+      rolePersonaId: role.personaId ?? undefined,
+      stepPromptText: renderStrict(
+        step.prompt,
+        ctx.context as unknown as Record<string, unknown>,
+        { traceLog: log },
+      ),
+    });
+    visiblePrompt = ctx.resumeSessionId
+      ? RESUME_READONLY_LIFT + clarifiedPrompt
+      : [clarifiedPrompt, memory?.text, ambient?.promptBlock]
+          .filter((part): part is string => Boolean(part && part.length > 0))
+          .join("\n\n");
+
+    const memoryCapable =
+      usesStructuredKnowledgeContext(ctx) ||
+      !!memory?.text ||
+      !!ambient?.promptBlock;
+    const authoring = memoryCapable
+      ? formatMemoryAuthoringContext(
+          await retainRunMemoryAuthoring(database, ctx.runId),
+        )
+      : null;
+    const contextual = authoring
+      ? `${authoring}\n\n${visiblePrompt}`
+      : visiblePrompt;
+    resolvedPrompt =
+      ctx.waitContentNodes?.length && ctx.promptOwner.variant === "node"
+        ? contextual +
+          (await readWaitPromptBlocks(database, ctx.runId, ctx.waitContentNodes))
+        : contextual;
+  }
 
   log.info(
     {
@@ -1768,7 +1898,8 @@ async function dispatchAgentStep(
   if (
     isProjectNode &&
     ctx.agentBinding &&
-    role.personaId === ctx.agentBinding.id &&
+    (role.personaId === ctx.agentBinding.id ||
+      ctx.repairPromptOverride?.dispatchMode === "fresh_fallback") &&
     !ctx.prepareSessionCapabilities &&
     (ctx.promptOwner?.variant === "node" ||
       ctx.promptOwner?.variant === "permission_resume")
@@ -2066,12 +2197,7 @@ async function runNewSession(
   ambientSnapshotId: string | null,
   memoryProjectId?: string,
   nodeQuestion?: NodeQuestionCapability,
-): Promise<
-  StepResult & {
-    acpSessionId?: string;
-    sessionFallback?: boolean;
-  }
-> {
+): Promise<AgentStepResult> {
   const startedAt = Date.now();
   const { client } = execution;
   const recipientRunner = {
@@ -2084,8 +2210,11 @@ async function runNewSession(
   let sessionFallback = false;
   let fenced = false;
   let continuationPending = false;
+  let deferTeardown = false;
   let nodeCompletion: StepResult | null = null;
   let appliedCommandId: string | null = null;
+  let admittedIncarnationId: string | null =
+    ctx.reuseKeptSession?.incarnationId ?? null;
   let returningNodeCompletion = false;
 
   try {
@@ -2209,6 +2338,7 @@ async function runNewSession(
         capabilityInstructionsObjectId: capabilityBundle?.instructionsObjectId,
         claudePermissions: ctx.claudePermissions,
         outputObjects: ctx.outputObjects,
+        ...(ctx.sealMode ? { sealMode: ctx.sealMode } : {}),
         adapterLaunch: ctx.adapterLaunch,
         mcpServers: sessionCapabilities.mcpServers,
         autoApprovePermissions: ctx.autoApprovePermissions,
@@ -2217,43 +2347,53 @@ async function runNewSession(
       };
     };
 
-    const createOwner = ctx.promptOwner;
+    if (ctx.reuseKeptSession) {
+      session = {
+        sessionId: ctx.reuseKeptSession.sessionId,
+        hostSessionId: ctx.reuseKeptSession.hostSessionId,
+        pid: 0,
+        acpSessionId: ctx.reuseKeptSession.acpSessionId,
+      };
+      sessionFallback = false;
+    } else {
+      const createOwner = ctx.promptOwner;
 
-    if (!createOwner)
-      throw new PromptOwnerInvariantError("flow_create_owner_missing");
-    const created = await client.createOwnedSession(
-      createOwner.variant === "permission_resume"
-        ? {
-            variant: "node",
-            nodeAttemptId: createOwner.nodeAttemptId,
-            promptOrdinal: createOwner.promptOrdinal,
-          }
-        : createOwner.variant === "node" || isConsensusOwner(createOwner)
-          ? createOwner
-          : {
-              variant: createOwner.variant,
+      if (!createOwner)
+        throw new PromptOwnerInvariantError("flow_create_owner_missing");
+      const created = await client.createOwnedSession(
+        createOwner.variant === "permission_resume"
+          ? {
+              variant: "node",
               nodeAttemptId: createOwner.nodeAttemptId,
-              gateId: createOwner.gateId,
-              evaluationId: createOwner.evaluationId,
-            },
-      async () => ({
-        ...(await prepareCreatePayload()),
-        ...(ctx.resumeSessionId
-          ? { resumeSessionId: ctx.resumeSessionId }
-          : {}),
-      }),
-      {
-        assertCommit: async (tx) => {
-          if (!ctx.flowDriverClaim) return;
-          if (ctx.signal?.aborted)
-            throw new FlowDriverClaimLost(ctx.flowDriverClaim);
-          await assertFlowDriverClaim(tx, ctx.flowDriverClaim);
+              promptOrdinal: createOwner.promptOrdinal,
+            }
+          : createOwner.variant === "node" || isConsensusOwner(createOwner)
+            ? createOwner
+            : {
+                variant: createOwner.variant,
+                nodeAttemptId: createOwner.nodeAttemptId,
+                gateId: createOwner.gateId,
+                evaluationId: createOwner.evaluationId,
+              },
+        async () => ({
+          ...(await prepareCreatePayload()),
+          ...(ctx.resumeSessionId
+            ? { resumeSessionId: ctx.resumeSessionId }
+            : {}),
+        }),
+        {
+          assertCommit: async (tx) => {
+            if (!ctx.flowDriverClaim) return;
+            if (ctx.signal?.aborted)
+              throw new FlowDriverClaimLost(ctx.flowDriverClaim);
+            await assertFlowDriverClaim(tx, ctx.flowDriverClaim);
+          },
         },
-      },
-    );
+      );
 
-    session = created;
-    sessionFallback = created.sessionFallback;
+      session = created;
+      sessionFallback = created.sessionFallback;
+    }
 
     consumer = startEventConsumer(session.hostSessionId, execution, {
       db: ctx.db ?? getDb(),
@@ -2279,10 +2419,11 @@ async function runNewSession(
         hostSessionId,
         ctx.signal,
       );
-      const mediaRecipient = promptOwner.variant === "node" && promptOwner.promptOrdinal > 0 && ctx.nodeAttemptId
+      const skipRepairMedia = ctx.actionResumeKind === "output_repair";
+      const mediaRecipient = !skipRepairMedia && promptOwner.variant === "node" && promptOwner.promptOrdinal > 0 && ctx.nodeAttemptId
         ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, runner: recipientRunner, promptOrdinal: promptOwner.promptOrdinal }
         : null;
-      const packageRecipient = ctx.formAnswerBindings?.length && ctx.nodeAttemptId
+      const packageRecipient = !skipRepairMedia && ctx.formAnswerBindings?.length && ctx.nodeAttemptId
         ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, runner: recipientRunner, bindings: ctx.formAnswerBindings }
         : null;
       const mediaDelivery = mediaRecipient || packageRecipient ? await import("@/lib/services/flow-question-media-delivery") : null;
@@ -2350,6 +2491,16 @@ async function runNewSession(
                       promptOwner,
                     );
 
+            if (
+              promptOwner.variant === "node" ||
+              promptOwner.variant === "permission_resume"
+            ) {
+              const ref = admission.owner.ref as { incarnationId?: string };
+
+              if (typeof ref.incarnationId === "string") {
+                admittedIncarnationId = ref.incarnationId;
+              }
+            }
             if (ambientSnapshotId)
               await bindAmbientSnapshotToDispatch(
                 tx,
@@ -2381,6 +2532,24 @@ async function runNewSession(
         },
       );
 
+      if (ctx.repairPromptOverride) {
+        log.info(
+          {
+            runId: ctx.runId,
+            nodeId: ctx.stepId,
+            nodeAttemptId: ctx.nodeAttemptId,
+            promptOrdinal:
+              promptOwner?.variant === "node"
+                ? promptOwner.promptOrdinal
+                : undefined,
+            round: ctx.repairPromptOverride.round,
+            sessionMode: ctx.repairPromptOverride.dispatchMode,
+            incarnationId: admittedIncarnationId,
+            commandId: handle.commandId,
+          },
+          "output_repair.dispatched",
+        );
+      }
       if (resolvedPrompt.includes("## MAIster memory-authoring ("))
         await recordRunMemoryAuthoringDelivery(
           ctx.db ?? getDb(),
@@ -2453,6 +2622,19 @@ async function runNewSession(
         // consumer sees `session.exited{reason:"checkpoint"}` on the stream.
         // Give that signal a moment to land, then treat the turn as paused.
         if (await assignmentIsCurrent(ctx.db ?? getDb(), execution)) {
+          // ADR-252: Tier 1 live_reuse against a gone session fails pre-accept
+          // with 404/session_not_found/session_exited; fail fast for Tier 1→2
+          // promotion only when the assignment is still current.
+          if (
+            ctx.reuseKeptSession !== undefined &&
+            isMaisterError(err) &&
+            (err.details?.httpStatus === 404 ||
+              /session_not_found|session_exited/i.test(
+                `${String(err.details?.reason ?? "")} ${err.message}`,
+              ))
+          ) {
+            throw err;
+          }
           if (
             isFencedError(err) ||
             !(await consumer.checkpointObserved(10_000))
@@ -2643,6 +2825,25 @@ async function runNewSession(
     }
 
     returningNodeCompletion = nodeCompletion !== null;
+    const keptSession: KeptAgentSession | undefined =
+      ok &&
+      ctx.keepOpenForRepair &&
+      ctx.promptOwner?.variant === "node" &&
+      session
+        ? {
+            hostSessionId: session.hostSessionId,
+            sessionId: session.sessionId,
+            incarnationId: admittedIncarnationId,
+            acpSessionId: session.acpSessionId,
+            appliedCommandId,
+            requireConfirmedTeardown:
+              returningNodeCompletion &&
+              isHostOwnedSessionWorkspace(ctx, client),
+            execution,
+          }
+        : undefined;
+
+    if (keptSession) deferTeardown = true;
 
     return {
       ...nodeCompletion,
@@ -2660,6 +2861,8 @@ async function runNewSession(
           : undefined,
       acpSessionId: session.acpSessionId,
       sessionFallback,
+      appliedCommandId,
+      ...(keptSession ? { keptSession } : {}),
     };
   } catch (err) {
     if (err instanceof SessionCreatePending) {
@@ -2737,14 +2940,9 @@ async function runNewSession(
       };
     throw err;
   } finally {
-    if (session && !fenced && !continuationPending) {
-      const isHostOwnedWorkspace =
-        !ctx.worktreePath ||
-        client.host?.kind === "outbound" ||
-        (client.host?.capabilities != null &&
-          usesHostWorkspacePreparation(client.host));
+    if (session && !fenced && !continuationPending && !deferTeardown) {
       const requireConfirmedTeardown =
-        returningNodeCompletion && isHostOwnedWorkspace;
+        returningNodeCompletion && isHostOwnedSessionWorkspace(ctx, client);
 
       try {
         await client.deleteSession(session.hostSessionId);

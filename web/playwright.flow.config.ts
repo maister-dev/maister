@@ -11,7 +11,7 @@ if (!authed)
 
 const flowControls = {
   ...authed,
-  testMatch: /(?:m22-workbench|m15-readiness|child-run-peek)\.spec\.ts$/,
+  testMatch: /(?:m22-workbench|m15-readiness|child-run-peek|output-repair-rework)\.spec\.ts$/,
   grep: /@flow-controls\b/,
 };
 

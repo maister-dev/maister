@@ -14,6 +14,14 @@ import {
   AUTONOMOUS_COMPLETION_ENGINE_MIN,
   usesAutonomousCompletionSyntax,
 } from "@/lib/auto-promotion/completion-policy";
+import { normalizeWorkspaceRelativeFilePath } from "../../runtime/repository-path";
+import { isPublicChangePath } from "../../runtime/workspace-change-preview";
+import { declaredWorkloadArtifacts } from "@/lib/flows/addressed-workload-input";
+import { verifyOutputRepairAndFreshAttempt } from "@/lib/flows/graph/compile";
+import {
+  firstOutputRepairFeature as findFirstOutputRepairFeature,
+  isAiOutputNodeType,
+} from "@/lib/flows/graph/output-repair";
 import { transitionNodeId } from "@/lib/flows/graph/transition-target";
 import { waitTransitionError } from "@/lib/waits/manifest";
 import { compileWaitPayloadSchema } from "@/lib/waits/payload-schema";
@@ -54,6 +62,7 @@ import {
 import {
   GRAPH_MIN_ENGINE_VERSION,
   MAISTER_ENGINE_VERSION,
+  OUTPUT_REPAIR_ENGINE_MIN,
   declaresGraphCapableEngineMin,
   semverGte,
 } from "@/lib/flows/engine-version";
@@ -1855,8 +1864,49 @@ export function validateGraphManifest(
 
   // Artifact validation (rules 1-5) runs only when engine_min >= 1.2.0.
   // A no-artifacts graph at 1.1.0 is still valid (backward compat).
+  // Runs before the ADR-252 floor check so invalid/empty produces paths and
+  // legacy < 3.18.0 ACP produces[].path declarations retain their specific
+  // Rule 4 diagnostics (which already cite compat.engine_min >= 3.18.0).
   if (semverGte(engineMin, ARTIFACT_ENGINE_MIN)) {
-    validateArtifacts(nodes, flowYamlPath);
+    validateArtifacts(nodes, flowYamlPath, engineMin);
+  }
+
+  // ADR-252: AI output repair, output.changes, AI produces[].path, produces
+  // metadata (allow_empty / required_sections / root), and
+  // rework.allow_session_override require engine_min >= 3.18.0.
+  const outputRepairFeature = firstOutputRepairFeature(manifest, nodes);
+
+  if (
+    outputRepairFeature !== null &&
+    !semverGte(engineMin, OUTPUT_REPAIR_ENGINE_MIN)
+  ) {
+    log.warn(
+      {
+        flowName: manifest.name,
+        flowYamlPath,
+        ruleCode: "output_repair_engine_min",
+        feature: outputRepairFeature,
+        declared: engineMin || "(unset)",
+        required: OUTPUT_REPAIR_ENGINE_MIN,
+      },
+      "[engine-floor] output repair feature below 3.18.0",
+    );
+    throw new MaisterError(
+      "CONFIG",
+      `graph flow ${flowYamlPath} declares ${outputRepairFeature} which requires compat.engine_min >= ${OUTPUT_REPAIR_ENGINE_MIN} (got "${engineMin}") — bump compat.engine_min to ${OUTPUT_REPAIR_ENGINE_MIN} (host engine is ${MAISTER_ENGINE_VERSION})`,
+    );
+  }
+
+  const nodesById = new Map(nodes.map((n) => [n.id, n]));
+
+  for (const n of nodes) {
+    verifyOutputRepairAndFreshAttempt(
+      n,
+      nodesById,
+      manifest.defaults?.output_repair,
+      manifest.execution?.workspace,
+      manifest.name,
+    );
   }
 
   validatePlanReviewNodes(nodes, flowYamlPath);
@@ -1989,9 +2039,23 @@ export function validateGraphManifest(
   );
 }
 
+function firstOutputRepairFeature(
+  manifest: FlowYamlV1,
+  nodes: NodeDef[],
+): string | null {
+  return findFirstOutputRepairFeature({
+    defaults: manifest.defaults,
+    nodes,
+  });
+}
+
 // Validates artifact-level invariants (rules 1-5, M12). Called only when
 // engine_min >= 1.2.0 so backward-compat graphs are untouched.
-function validateArtifacts(nodes: NodeDef[], flowYamlPath: string): void {
+function validateArtifacts(
+  nodes: NodeDef[],
+  flowYamlPath: string,
+  engineMin = "",
+): void {
   const artifactKindSet = new Set<string>(ARTIFACT_KINDS);
 
   // Build registry of all produced artifact ids (rule 1: no duplicates) and a
@@ -2036,10 +2100,26 @@ function validateArtifacts(nodes: NodeDef[], flowYamlPath: string): void {
             `produces "${p.id}" path "${p.path}" must be a non-empty relative file path (no '..', no trailing slash) in ${flowYamlPath}`,
           );
         }
-        if (n.type !== "cli" && n.type !== "check") {
+        const isAiOutputNode = isAiOutputNodeType(n.type);
+        if (
+          n.type !== "cli" &&
+          n.type !== "check" &&
+          !(isAiOutputNode && semverGte(engineMin, OUTPUT_REPAIR_ENGINE_MIN))
+        ) {
           throw new MaisterError(
             "CONFIG",
-            `produces "${p.id}" path is valid only for manager-executed cli/check nodes; ACP node "${n.id}" must use a typed execution-host output in ${flowYamlPath}`,
+            `produces "${p.id}" path is valid only for manager-executed cli/check nodes (or AI nodes at compat.engine_min >= ${OUTPUT_REPAIR_ENGINE_MIN}); ACP node "${n.id}" must use a typed execution-host output in ${flowYamlPath}`,
+          );
+        }
+        if (
+          semverGte(engineMin, OUTPUT_REPAIR_ENGINE_MIN) &&
+          !p.visual_evidence &&
+          (!isPublicChangePath(p.path) ||
+            (isAiOutputNode && normalizeWorkspaceRelativeFilePath(p.path) === null))
+        ) {
+          throw new MaisterError(
+            "CONFIG",
+            `produces "${p.id}" path "${p.path}" is not a safe public repository change path in ${flowYamlPath}`,
           );
         }
       }
@@ -2050,6 +2130,13 @@ function validateArtifacts(nodes: NodeDef[], flowYamlPath: string): void {
           `produces "${p.id}" ref must not be empty in ${flowYamlPath}`,
         );
       }
+    }
+    if (
+      semverGte(engineMin, OUTPUT_REPAIR_ENGINE_MIN) &&
+      (n.type === "cli" || n.type === "check") &&
+      n.output?.produces
+    ) {
+      declaredWorkloadArtifacts(n.output.produces);
     }
   }
 

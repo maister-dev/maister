@@ -10829,6 +10829,14 @@ paths:
           required: false
           description: Node id belonging to this run's compiled flow graph.
           schema: { type: string }
+        - name: attemptId
+          in: query
+          required: false
+          description: |
+            (Implemented — ADR-252) Specific `node_attempts.id` validated to belong
+            to `runId` (for viewing corrective-turn transcripts of a chosen attempt).
+            Logs emit correlation IDs only, governed by `LOG_LEVEL`.
+          schema: { type: string, minLength: 1, maxLength: 192 }
         - name: scope
           in: query
           description: Whole-Run Product history for project Runs. Mutually exclusive with node.
@@ -12717,6 +12725,16 @@ paths:
                   remainingDecisionCount:
                     type: integer
                     minimum: 0
+                  sessionPolicy:
+                    type: string
+                    enum: [resume, new_session]
+                    nullable: true
+                    description: (Implemented — ADR-252) Echoed review-rework session policy when present.
+                  workspacePolicy:
+                    type: string
+                    enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+                    nullable: true
+                    description: (Implemented — ADR-252) Echoed review-rework workspace policy when present.
         "401":
           description: No valid session (`UNAUTHENTICATED`).
           content:
@@ -12891,6 +12909,16 @@ paths:
                   remainingDecisionCount:
                     type: integer
                     minimum: 0
+                  sessionPolicy:
+                    type: string
+                    enum: [resume, new_session]
+                    nullable: true
+                    description: (Implemented — ADR-252) Echoed review-rework session policy when present.
+                  workspacePolicy:
+                    type: string
+                    enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+                    nullable: true
+                    description: (Implemented — ADR-252) Echoed review-rework workspace policy when present.
         "410":
           description: |
             Either the host answered 410 `permission_not_pending` — the
@@ -42005,6 +42033,11 @@ components:
         endedAt:
           type: string
           nullable: true
+        outputRepair:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/NodeAttemptOutputRepairPublic"
+          description: (Implemented — ADR-252) Compact public-safe repair summary for the node's latest attempt.
     RunPeekPublicResult:
       type: object
       additionalProperties: false
@@ -42258,6 +42291,8 @@ components:
         content: { type: string }
         createdAt: { type: string }
         attemptId: { type: string, nullable: true }
+        outputRepairTurn:
+          $ref: "#/components/schemas/TranscriptOutputRepairTurn"
         additionalInjectedMemory:
           type: array
           description: Further memory blocks delivered with this same prompt dispatch, following the primary block in injectedMemory.
@@ -49063,6 +49098,12 @@ components:
             incompatibility: { type: object, nullable: true, enum: [null] }
             currentStepId: { type: string, nullable: true }
             runStatus: { type: string }
+            outputRepairKey:
+              type: string
+              description: |
+                (Implemented — ADR-252) Compact `<status>:<usedTurns>:<roundCount>`
+                version key for `currentStepId` when output repair metadata exists,
+                allowing standalone Run SSE ticks to trigger a refresh without polling.
             nodes:
               type: object
               description: Per-node status map keyed by node id.
@@ -49179,6 +49220,8 @@ components:
         content: { type: string }
         createdAt: { type: string, format: date-time }
         attemptId: { type: string, nullable: true }
+        outputRepairTurn:
+          $ref: "#/components/schemas/TranscriptOutputRepairTurn"
         additionalInjectedMemory:
           type: array
           description: Further memory blocks delivered with this same prompt dispatch, following the primary block in injectedMemory.
@@ -49197,6 +49240,17 @@ components:
       additionalProperties:
         type: object
         additionalProperties: { type: string, maxLength: 256 }
+    TranscriptOutputRepairTurn:
+      type: object
+      additionalProperties: false
+      required: [round, maxTurns, sessionMode]
+      description: Public-safe badge metadata attached to corrective AI output-repair prompt rows (ADR-252, RWS-07).
+      properties:
+        round: { type: integer, minimum: 1, maximum: 5 }
+        maxTurns: { type: integer, minimum: 1, maximum: 5 }
+        sessionMode:
+          type: string
+          enum: [live_reuse, session_resume, fresh_fallback]
     TranscriptStructuredAsk:
       type: object
       additionalProperties: false
@@ -49894,11 +49948,16 @@ components:
         response:
           type: object
           required: [decision]
-          additionalProperties: false
+          additionalProperties: true
           properties:
             decision: { type: string, enum: [rework] }
             comments: { type: string, maxLength: 10000 }
-            workspacePolicy: { type: string }
+            workspacePolicy:
+              type: string
+              enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+            sessionPolicy:
+              type: string
+              enum: [resume, new_session]
       description: |
         Proposed decision only. All resource ids, Flow target metadata, review
         source, comments, threads, and chat are server-derived.
@@ -49907,6 +49966,22 @@ components:
       required: [reviewSource, feedback]
       additionalProperties: false
       properties:
+        reworkTargets:
+          type: array
+          description: |
+            (Implemented — ADR-252) Server-derived per-target session eligibility and
+            allowed workspace policies. Never exposes raw `acpSessionId` secrets or
+            absolute host paths. Logs emit correlation IDs and digests only.
+          items:
+            $ref: "#/components/schemas/ReworkTargetPreview"
+        confirmationFingerprint:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          description: |
+            (Implemented — ADR-252) SHA-256 confirmation fingerprint binding
+            `getWorkspaceReviewFingerprint`, `verifiedAttemptCheckpoint` (on
+            `host_owned`), `targetNodeId`, `workspacePolicy`, `sessionPolicy`, and
+            `eligibility.reason`.
         reviewSource:
           type: object
           required: [scope, baseCommit, fingerprint]
@@ -49939,6 +50014,88 @@ components:
             resolvedThreadCount: { type: integer, minimum: 0 }
             gateChatMessageCount: { type: integer, minimum: 0 }
             payload: { type: string }
+    ReworkTargetPreview:
+      type: object
+      additionalProperties: false
+      required:
+        - targetNodeId
+        - allowedWorkspacePolicies
+        - resolvedSessionPolicy
+        - policySource
+        - sessionLocked
+        - allowSessionOverride
+        - defaultSessionPolicyByWorkspace
+        - eligibility
+        - hasVerifiedCheckpoint
+      properties:
+        targetNodeId: { type: string, minLength: 1, maxLength: 128 }
+        allowedWorkspacePolicies:
+          type: array
+          items:
+            type: string
+            enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+        resolvedSessionPolicy: { type: string, enum: [resume, new_session] }
+        policySource:
+          type: string
+          enum: [rework-transition, node, flow-defaults, engine-default]
+        sessionLocked: { type: boolean }
+        allowSessionOverride: { type: boolean }
+        defaultSessionPolicyByWorkspace:
+          type: object
+          additionalProperties: false
+          properties:
+            keep: { type: string, enum: [resume, new_session] }
+            rewind-to-node-checkpoint: { type: string, enum: [resume, new_session] }
+            fresh-attempt: { type: string, enum: [resume, new_session] }
+        eligibility:
+          type: object
+          additionalProperties: false
+          required: [eligible, reason]
+          properties:
+            eligible: { type: boolean }
+            reason:
+              type: string
+              enum:
+                - ok
+                - no_prior_session
+                - context_exhausted
+                - adapter_unsupported
+                - session_unavailable
+                - runner_incompatible
+            hint:
+              type: string
+              enum: [previous_turn_hit_output_token_limit]
+            sourceNodeId: { type: string, minLength: 1, maxLength: 128 }
+            sourceSessionName: { type: string, minLength: 1, maxLength: 128 }
+        hasVerifiedCheckpoint: { type: boolean }
+    NodeAttemptOutputRepairPublic:
+      type: object
+      additionalProperties: false
+      description: |
+        (Implemented — ADR-252) Public-safe projection of `node_attempts.output_repair`
+        returned by `getRunTimeline`. Strictly omits `outputRepairSnapshot` and raw
+        prompt bodies.
+      required: [schemaVersion, status, maxTurns, usedTurns, originalFailure, rounds]
+      properties:
+        schemaVersion: { type: integer, enum: [1] }
+        status:
+          type: string
+          enum:
+            - pending
+            - running
+            - repaired
+            - exhausted
+            - session_unavailable
+            - non_recoverable
+            - cancelled
+        maxTurns: { type: integer, minimum: 0, maximum: 5 }
+        usedTurns: { type: integer, minimum: 0, maximum: 5 }
+        originalFailure: { type: object, additionalProperties: true }
+        rounds:
+          type: array
+          maxItems: 5
+          items: { type: object, additionalProperties: true }
+        disposition: { type: string, minLength: 1, maxLength: 128 }
     BudgetRestartPreview:
       type: object
       additionalProperties: false
@@ -50064,11 +50221,13 @@ components:
     ReviewDecisionResponse:
       type: object
       description: |
-        (M11a — Designed) The review-decision fields a graph `human_review`
-        HITL carries INSIDE the `respond` route's `response` object. Validated
-        against the row's server-state allow-list in `hitl_requests.schema`;
-        mirrored into `hitl_requests.decision`/`workspace_policy`/`rework_target`
-        on success.
+        (Implemented — M11a / ADR-252) The review-decision fields a graph
+        `human_review` HITL carries INSIDE the `respond` route's `response`
+        object. Validated against the row's server-state allow-list in
+        `hitl_requests.schema`; mirrored into
+        `hitl_requests.decision`/`workspace_policy`/`session_policy`/`rework_target`
+        on success (while transient `confirmationFingerprint` is stripped before
+        persistence).
       required: [decision]
       properties:
         decision:
@@ -50091,6 +50250,20 @@ components:
             execute against the node's pre-attempt checkpoint — `keep` (no-op),
             `rewind-to-node-checkpoint`, `fresh-attempt`; pre-M30 only `keep` ran.
           enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
+        sessionPolicy:
+          type: string
+          enum: [resume, new_session]
+          description: |
+            (Implemented — ADR-252) Optional per-rework session selection persisted
+            to `hitl_requests.session_policy` and revalidated at execution time.
+        confirmationFingerprint:
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+          description: |
+            (Implemented — ADR-252) Confirmation fingerprint from
+            `POST .../review-feedback-preview`; required when
+            `workspacePolicy !== "keep"` on review rework (checked after
+            same-payload idempotency).
     MediaVisualEvidence:
       oneOf:
         - type: object
@@ -51107,6 +51280,9 @@ components:
         - structured_ask_option_unavailable
         - human_hitl_session_only
         - review_workspace_dirty
+        - session_policy_locked
+        - workspace_checkpoint_unknown
+        - stale_review_preview_fingerprint
       description: |
         `agent_session_ended` is deprecated: it has no producer since
         2026-09-26 (a dead session answers 409 `session_ended`) and stays in the

@@ -2,7 +2,13 @@ import type { RetryPolicy } from "@/lib/config.schema";
 import type { CompiledNode, FlowGraph } from "./compile";
 
 export function hasMutationGate(node: CompiledNode): boolean {
-  return node.gates.some((gate) => gate.must_touch !== undefined || gate.must_not_touch !== undefined);
+  return (
+    node.output?.changes?.required === true ||
+    node.gates.some(
+      (gate) =>
+        gate.must_touch !== undefined || gate.must_not_touch !== undefined,
+    )
+  );
 }
 
 /** The same pre-attempt witnesses drive admission and the actual graph traversal. */

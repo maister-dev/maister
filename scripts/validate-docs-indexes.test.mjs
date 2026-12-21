@@ -170,7 +170,16 @@ const EXTERNAL_API = {
     ["external-personal-workspaces.md", "EXPW-01", "EDGE-EXPW-01"],
   ],
 };
-const GROUPS = [REMOTE_OPERATIONAL, REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
+const AI_OUTPUT_REPAIR = {
+  label: "AI output repair",
+  traceabilityFile: "ai-output-repair-traceability.md",
+  documents: [
+    ["ai-output-repair.md", "AOR-01", "EDGE-AOR-01"],
+    ["ai-output-verification.md", "AOV-01", "EDGE-AOV-01"],
+    ["rework-session-selection.md", "RWS-01", "EDGE-RWS-01"],
+  ],
+};
+const GROUPS = [AI_OUTPUT_REPAIR, REMOTE_OPERATIONAL, REMOTE_PROJECT, EXTERNAL_API, STAGE_B, M51, RUN_TRACE, LIBRARIAN, OPERATIONAL, AGENT_ACTIVITY, COMPANY, SPACES, MEDIA, STAGE_D, ONBOARDING, HOST_BROWSER_AUTHORIZATION, SCRATCH_INPUT_DELIVERY];
 
 function documentBody(requirement, edge, traceability = "") {
   return `# Fixture\n\n## Purpose\n\nText.\n\n## Domain entities\n\n- Entity.\n\n## State machine\n\nText.\n\n## Process flows\n\nText.\n\n## Expectations\n\n- **${requirement}:** Contract.\n\n## Edge cases\n\n- **${edge}:** Case.\n\n## Linked artifacts\n\n- [Artifact](artifact.md)\n${traceability}`;

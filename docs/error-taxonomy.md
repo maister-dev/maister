@@ -1369,3 +1369,16 @@ Allowlisted sanitized `details.reason` tokens emitted across remote operational 
 | 409 | `PRECONDITION` | `mcp_prepare_unsupported` | Upgrade the supervisor or select a host supporting remote MCP server preparation. |
 | 409 | `PRECONDITION` | `mcp_distribution_untrusted` | Approve the MCP package digest in `MAISTER_MCP_ALLOWED_DIGESTS` on the target execution host. |
 | 409 | `CONFLICT` | `runner_check_drained` | Retry the company runner readiness check after the supervisor drain cycle completes. |
+
+## AI output repair and rework session selection (ADR-252)
+
+Allowlisted `details.reason` tokens emitted across Human Gate rework preview/respond, attempt transcript lookup, and host-authoritative AI output verification. See [AI output repair](system-analytics/ai-output-repair.md), [AI output verification](system-analytics/ai-output-verification.md), [Rework session selection](system-analytics/rework-session-selection.md), and [ADR-252](decisions/adr-252.md).
+
+| HTTP | Code | Reason | Recovery |
+| --- | --- | --- | --- |
+| 400 | `CONFIG` | `invalid_attempt` | Supply a `node_attempts.id` that belongs to the requested Run (and `node` when specified). |
+| 409 | `CONFLICT` | `session_policy_locked` | Respect the Flow's locked `new_session` policy (or `fresh-attempt` full rework) without requesting `resume`. |
+| 409 | `CONFLICT` | `stale_review_preview_fingerprint` | Refresh `POST .../review-feedback-preview` and re-confirm with the current `confirmationFingerprint`. |
+| 409 | `PRECONDITION` | `workspace_checkpoint_unknown` | Keep the current workspace (`keep`) or wait until a verified checkpoint is recorded on the execution host. |
+| 409 | `PRECONDITION` | `workspace_root_unverified` | Re-adopt or migrate the pre-v29 supervisor workspace so `file_roots` is recorded before AI file verification. |
+| 409 | `PRECONDITION` | `workspace_host_owned_required` | Run Flows declaring AI `output.produces[].path` on a `host_owned` execution workspace. |

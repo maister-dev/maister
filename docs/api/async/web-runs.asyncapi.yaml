@@ -38,6 +38,13 @@ info:
     `state: accepted`. A Flow owner includes the node ID. Reconnecting clients read
     the authoritative owner to distinguish acceptance from delivery.
 
+    (Implemented — ADR-252) Output repair emits four additive canonical manager
+    event types via `appendManagerRunStreamEvent`: `node.output_repair.started`,
+    `node.output_repair.round_completed`, `node.output_repair.resolved`, and
+    `node.output_repair.stopped`. Browser frames keep the closed metadata-only
+    `BrowserCanonicalRunEvent` spine; correlation IDs and digests only (never
+    raw host paths, prompt bodies, or secrets), governed by `LOG_LEVEL`.
+
   contact:
     name: MAIster maintainers
     url: https://github.com/your-org/mAIster
@@ -229,6 +236,24 @@ channels:
       summary: Read viewport changes and frame IDs without transporting image bytes
       message:
         $ref: '#/components/messages/LivePreviewFrame'
+
+  execution_events.output_repair:
+    description: |
+      (Implemented — ADR-252) Manager-persisted canonical `execution_events` rows
+      for bounded same-attempt AI output repair (`appendManagerRunStreamEvent`).
+      Browser SSE connections on `/api/runs/{runId}/stream` project only the
+      closed metadata-only `BrowserCanonicalRunEvent` spine (`type`, `eventId`,
+      `runSequence`, `occurredAt`, `hostSessionId`); raw prompt bodies, host
+      paths, and secrets are never persisted or emitted.
+    publish:
+      operationId: emitOutputRepairCanonicalEvent
+      summary: Implemented (ADR-252) — canonical manager output-repair lifecycle facts
+      message:
+        oneOf:
+          - $ref: "#/components/messages/OutputRepairStarted"
+          - $ref: "#/components/messages/OutputRepairRoundCompleted"
+          - $ref: "#/components/messages/OutputRepairResolved"
+          - $ref: "#/components/messages/OutputRepairStopped"
 components:
   messages:
     LivePreviewFrame:
@@ -318,6 +343,30 @@ components:
       contentType: application/json
       payload:
         $ref: "#/components/schemas/ScratchLaunchErrorEvent"
+    OutputRepairStarted:
+      name: node.output_repair.started
+      title: Canonical output-repair turn authorized
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/OutputRepairStartedPayload"
+    OutputRepairRoundCompleted:
+      name: node.output_repair.round_completed
+      title: Canonical output-repair round evaluated
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/OutputRepairRoundCompletedPayload"
+    OutputRepairResolved:
+      name: node.output_repair.resolved
+      title: Canonical output-repair succeeded
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/OutputRepairResolvedPayload"
+    OutputRepairStopped:
+      name: node.output_repair.stopped
+      title: Canonical output-repair stopped without resolution
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/OutputRepairStoppedPayload"
   schemas:
     ContextSnapshotEvent:
       type: object
@@ -659,6 +708,70 @@ components:
         as the content route; denial preserves a contentAvailable=false projection.
         Existing escaped text consumers fetch authorized bounded ranges, never
         execute supplied MIME or treat an absent reference body as successful output.
+    OutputRepairStartedPayload:
+      type: object
+      additionalProperties: false
+      required: [runId, nodeId, nodeAttemptId, round, maxTurns, promptOrdinal, deficiencyCodes, dispatchMode]
+      properties:
+        runId: { type: string }
+        nodeId: { type: string }
+        nodeAttemptId: { type: string }
+        round: { type: integer, minimum: 1, maximum: 5 }
+        maxTurns: { type: integer, minimum: 0, maximum: 5 }
+        promptOrdinal: { type: integer, minimum: 1 }
+        deficiencyCodes: { type: array, items: { type: string } }
+        dispatchMode: { type: string, enum: [live_reuse, session_resume, fresh_fallback] }
+    OutputRepairRoundCompletedPayload:
+      type: object
+      additionalProperties: false
+      required: [runId, nodeId, nodeAttemptId, round, promptOrdinal, outcome, resolvedCodes, remainingCodes, durationMs]
+      properties:
+        runId: { type: string }
+        nodeId: { type: string }
+        nodeAttemptId: { type: string }
+        round: { type: integer, minimum: 1, maximum: 5 }
+        promptOrdinal: { type: integer, minimum: 1 }
+        outcome:
+          type: string
+          enum:
+            - repaired
+            - still_deficient
+            - non_recoverable
+            - session_unavailable
+            - cancelled
+            - failed
+        resolvedCodes: { type: array, items: { type: string } }
+        remainingCodes: { type: array, items: { type: string } }
+        durationMs: { type: integer, minimum: 0 }
+    OutputRepairResolvedPayload:
+      type: object
+      additionalProperties: false
+      required: [runId, nodeId, nodeAttemptId, usedTurns, totalDurationMs]
+      properties:
+        runId: { type: string }
+        nodeId: { type: string }
+        nodeAttemptId: { type: string }
+        usedTurns: { type: integer, minimum: 0, maximum: 5 }
+        totalDurationMs: { type: integer, minimum: 0 }
+    OutputRepairStoppedPayload:
+      type: object
+      additionalProperties: false
+      required: [runId, nodeId, nodeAttemptId, usedTurns, disposition, reason]
+      properties:
+        runId: { type: string }
+        nodeId: { type: string }
+        nodeAttemptId: { type: string }
+        usedTurns: { type: integer, minimum: 0, maximum: 5 }
+        disposition:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Terminal repair disposition token (e.g. `exhausted`, `session_unavailable`, `non_recoverable`, `cancelled`, `failed`).
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Bounded machine-readable stop reason or deficiency code.
 
 # Implemented — ADR-200: task.launch_changed is a content-free transactional
 # invalidation fact for intent state before a run exists. Existing attention.tick

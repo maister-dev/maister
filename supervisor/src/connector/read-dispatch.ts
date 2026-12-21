@@ -25,6 +25,7 @@ import {
   connectorCapabilities,
   WORKSPACE_GIT_RECOVERY,
   WORKSPACE_INTEGRITY,
+  workloadVariants,
 } from "../../../runtime/execution-host-profile";
 import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
@@ -35,6 +36,7 @@ import {
   CAPABILITY_PROFILE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
+  WORKSPACE_OUTPUT_VERIFICATION_HEADER,
   CAPABILITY_PROFILE_V2,
   EXECUTION_HOST_KEY_HEADER,
   WORKLOAD_WEB_ORIGIN_HEADER,
@@ -307,6 +309,11 @@ export async function executeWorkloadControl(
                   ...(effectiveOperations.includes(WORKSPACE_INTEGRITY)
                     ? { [OPERATIONAL_WORKSPACE_HEADER]: "1" }
                     : {}),
+                  ...(effectiveOperations.includes(
+                    workloadVariants.verifyWorkspaceOutputs.token,
+                  )
+                    ? { [WORKSPACE_OUTPUT_VERIFICATION_HEADER]: "1" }
+                    : {}),
                 }
               : {}),
             ...(hostKey === undefined
@@ -463,6 +470,11 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
     case "captureWorkspaceAttachment":
       return {
         path: `/v1/workspaces/${encodeURIComponent(request.arguments[0])}/attachment-captures`,
+        body: JSON.stringify(request.arguments[1]),
+      };
+    case "verifyWorkspaceOutputs":
+      return {
+        path: `/v1/workspaces/${encodeURIComponent(request.arguments[0])}/output-verifications`,
         body: JSON.stringify(request.arguments[1]),
       };
     case "checkProjectRunner":

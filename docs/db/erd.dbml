@@ -2895,6 +2895,7 @@ table hitl_requests {
   decision_id text
   decision text
   workspace_policy text
+  session_policy text
   rework_target text
   review_tip_sha text
   dirty_resolution text
@@ -2916,6 +2917,7 @@ table hitl_requests {
     delivery_command_id [name: 'hitl_delivery_command_uq', unique]
     retrigger_event_id [name: 'hitl_retrigger_event_idx']
     successor_run_id [name: 'hitl_successor_run_idx']
+
 
 
     run_id [name: 'hitl_requests_run_idx']
@@ -3649,6 +3651,8 @@ table node_attempts {
   materialization_plan jsonb
   knowledge_actor jsonb
   output_contract jsonb
+  output_repair jsonb
+  output_repair_snapshot jsonb
   execution_assignment_id text
   started_at "timestamp with time zone" [not null, default: `now()`]
   ended_at "timestamp with time zone"
@@ -3656,6 +3660,8 @@ table node_attempts {
   indexes {
     (run_id, id) [name: 'node_attempts_wait_owner_uq', unique]
     (run_id, node_id, attempt) [name: 'node_attempts_run_node_attempt_uq', unique]
+
+
 
 
 

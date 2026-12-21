@@ -105,7 +105,8 @@ export async function applyOutboundCapabilityRefresh(
   const requiresIdentity =
     lease.effectiveOperations.includes(CAPABILITY_PROFILE_V2) ||
     wire.multiWindowUploadV2 !== undefined ||
-    wire.workspaceFileRefV1 !== undefined;
+    wire.workspaceFileRefV1 !== undefined ||
+    wire.workspaceOutputVerification !== undefined;
   const missingIdentity =
     requiresIdentity &&
     (wire.hostKey === undefined ||
@@ -366,6 +367,12 @@ export async function applyOutboundCapabilityRefresh(
       nextCapabilities.workspaceFileRefV1 = true;
     } else {
       delete nextCapabilities.workspaceFileRefV1;
+    }
+
+    if (wire.workspaceOutputVerification === 1) {
+      nextCapabilities.workspaceOutputVerification = 1;
+    } else {
+      delete nextCapabilities.workspaceOutputVerification;
     }
 
     if (

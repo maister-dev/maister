@@ -38,6 +38,7 @@ import {
   CAPABILITY_PROFILE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
+  WORKSPACE_OUTPUT_VERIFICATION_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../runtime/execution-host-address";
@@ -2276,8 +2277,61 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       "prompt-turn-completed",
     );
     const sealedRuntimeObjects: RuntimeObjectPublicMetadata[] = [];
+    const reportAll = entry.record.sealMode === "report_all";
+    const runtimeObjectOutcomes: Array<Record<string, unknown>> = [];
 
     for (const objectId of entry.record.runtimeOutputObjectIds ?? []) {
+      if (reportAll) {
+        const latest = entry.record.runtimeOutputLatest?.get(objectId);
+        const outcome = await runtimeObjects.sealOutputRevision({
+          objectId,
+          hostSessionId: sessionId,
+          commandId: parsed.envelope.command.id,
+          previousObjectId: latest?.objectId,
+          previousSha256: latest?.sha256,
+        });
+        if (
+          (outcome.status === "sealed" || outcome.status === "revision_sealed") &&
+          outcome.metadata
+        ) {
+          const eventInput = runtimeEvents.runtimeObjectInput({
+            runId: entry.record.runId,
+            assignmentId: entry.record.assignmentId,
+            assignmentEpoch: entry.record.assignmentEpoch,
+            metadata: outcome.metadata,
+            walletId: entry.record.createdByCommandId,
+          });
+          hostState.appendRuntimeEvent(
+            outcome.status === "revision_sealed"
+              ? {
+                  ...eventInput,
+                  draft: {
+                    ...eventInput.draft,
+                    payload: {
+                      ...eventInput.draft.payload,
+                      baseOutputObjectId: objectId,
+                    },
+                  },
+                }
+              : eventInput,
+          );
+          if (outcome.metadata.sha256) {
+            if (!entry.record.runtimeOutputLatest) {
+              entry.record.runtimeOutputLatest = new Map();
+            }
+            entry.record.runtimeOutputLatest.set(objectId, {
+              objectId: outcome.metadata.objectId,
+              sha256: outcome.metadata.sha256,
+            });
+          }
+          sealedRuntimeObjects.push(outcome.metadata);
+        } else if (outcome.status === "already_sealed" && outcome.metadata) {
+          sealedRuntimeObjects.push(outcome.metadata);
+        }
+        runtimeObjectOutcomes.push(outcome as unknown as Record<string, unknown>);
+        continue;
+      }
+
       const metadata = await runtimeObjects.sealOutput({
         objectId,
         hostSessionId: sessionId,
@@ -2312,6 +2366,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         ...(sealedRuntimeObjects.length > 0
           ? { runtimeObjects: sealedRuntimeObjects }
           : {}),
+        ...(reportAll ? { runtimeObjectOutcomes } : {}),
       },
     };
   }
@@ -2462,7 +2517,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     );
     reply.header(
       "Vary",
-      `${CAPABILITY_PROFILE_HEADER}, ${WORKSPACE_GIT_RECOVERY_HEADER}, ${OPERATIONAL_WORKSPACE_HEADER}, ${EXECUTION_HOST_KEY_HEADER}`,
+      `${CAPABILITY_PROFILE_HEADER}, ${WORKSPACE_GIT_RECOVERY_HEADER}, ${OPERATIONAL_WORKSPACE_HEADER}, ${WORKSPACE_OUTPUT_VERIFICATION_HEADER}, ${EXECUTION_HOST_KEY_HEADER}`,
     );
     const companyWorkspaceEnabled =
       Boolean(opts.companyWorkspaceEnabled) ||
@@ -2476,6 +2531,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
 
     reply.status(200).send({
       ...capabilities,
+      ...(profileV2 &&
+      req.headers[WORKSPACE_OUTPUT_VERIFICATION_HEADER] === "1"
+        ? { workspaceOutputVerification: 1 }
+        : {}),
       ...(canPrepare
         ? {
             workspaceProtocol: [1],

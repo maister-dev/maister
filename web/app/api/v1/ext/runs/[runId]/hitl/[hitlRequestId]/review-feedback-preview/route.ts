@@ -138,6 +138,10 @@ export async function POST(
         return privateJson({
           reviewSourceFingerprint: preview.reviewSource.fingerprint,
           reviewFeedbackFingerprint: preview.feedback.fingerprint,
+          ...(preview.reworkTargets ? { reworkTargets: preview.reworkTargets } : {}),
+          ...(preview.confirmationFingerprint
+            ? { confirmationFingerprint: preview.confirmationFingerprint }
+            : {}),
         });
       } catch (error) {
         if (isMaisterError(error) && error.code === "NEEDS_INPUT")

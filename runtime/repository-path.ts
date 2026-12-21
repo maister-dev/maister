@@ -53,3 +53,51 @@ export function normalizeWorkspaceRelativeFilePath(raw: string): string | null {
 export function isSafeWorkspaceRelativeFilePath(raw: string): boolean {
   return normalizeWorkspaceRelativeFilePath(raw) !== null;
 }
+
+const FORBIDDEN_PUBLIC_PATH_SEGMENTS = new Set([
+  ".git",
+  ".maister",
+  ".npmrc",
+  ".netrc",
+  ".git-credentials",
+  ".pypirc",
+]);
+
+/**
+ * Pure, client-safe workspace file path check for declared AI outputs.
+ * Combines `normalizeWorkspaceRelativeFilePath` (Windows device names, trailing
+ * dots/spaces, git metadata aliases) with the forbidden secret/internal segment
+ * rules shared with `isPublicChangePath`.
+ */
+export function isPublicWorkspaceFilePath(raw: string): boolean {
+  const normalized = normalizeWorkspaceRelativeFilePath(raw);
+  if (!normalized) return false;
+  const parts = normalized.toLowerCase().split("/");
+  if (
+    parts.some(
+      (name) =>
+        FORBIDDEN_PUBLIC_PATH_SEGMENTS.has(name) ||
+        name.startsWith(".env") ||
+        /\.(?:key|pem|p12|pfx)$/u.test(name) ||
+        /^id_(?:rsa|dsa|ecdsa|ed25519)$/u.test(name),
+    )
+  ) {
+    return false;
+  }
+  return !/^\.claude\/(?:agents\/|skills\/|settings\.local\.json(?:\.maister-owned)?$)/iu.test(
+    normalized,
+  );
+}
+
+/** Validate a repository-relative glob pattern for `output.changes.paths`. */
+export function isSafeChangeGlob(raw: string): boolean {
+  if (raw.length === 0 || raw.length > WORKSPACE_FILE_REF_MAX_LENGTH) {
+    return false;
+  }
+  if (raw.startsWith("/") || /[\\:\u0000-\u001f\u007f\ufffd]/u.test(raw)) {
+    return false;
+  }
+  return raw
+    .split("/")
+    .every((part) => part.length > 0 && part !== "." && part !== "..");
+}

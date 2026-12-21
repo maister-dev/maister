@@ -112,6 +112,11 @@ import {
 import { sealWorkspaceLog } from "./workspace-log";
 import { workspaceCaptureIdentity } from "../../runtime/workspace-change-preview";
 import { sealWorkspaceAttachmentCapture, workspaceAttachmentCaptureSchema } from "./workspace-attachment-capture";
+import { verifyWorkspaceOutputs } from "./workspace-output-verification";
+import {
+  readWorkspaceOutputVerificationRequest,
+  workspaceOutputVerificationRequestDigest,
+} from "../../runtime/workspace-output-verification";
 import { checkpointOwnedWorkspace, restoreOwnedWorkspace, WorkspaceGitEffectUnconfirmed } from "./workspace-git-checkpoint";
 import { openRetainedWorkspacePullRequest, publishOwnedWorkspace, readOwnedPublicationTarget, readOwnedWorkspacePullRequest } from "./workspace-publish";
 import { syncOwnedWorkspace } from "./workspace-sync";
@@ -520,6 +525,7 @@ export function registerWorkspacePreparation(args: {
   const directories = readDirectoryProfiles();
   const inflight = new Map<string, Promise<void>>();
   const captures = new Map<string, { digest: string; work: ReturnType<typeof sealWorkspaceAttachmentCapture> }>();
+  const verifications = new Map<string, { digest: string; work: ReturnType<typeof verifyWorkspaceOutputs> }>();
   const workloads = new Map<string, AbortController>();
 
   app.addHook("preClose", async () => {
@@ -528,6 +534,7 @@ export function registerWorkspacePreparation(args: {
   app.addHook("onClose", async () => {
     await Promise.allSettled(inflight.values());
     await Promise.allSettled(Array.from(captures.values(), ({ work }) => work));
+    await Promise.allSettled(Array.from(verifications.values(), ({ work }) => work));
   });
 
   function assertCurrent(row: CommandReceiptRow): void {
@@ -1102,6 +1109,68 @@ export function registerWorkspacePreparation(args: {
           reason, rejectedCaptureId: input.commandId, rejectedCaptureDigest: digest,
         } });
       return reply.status(status).send(problem);
+    }
+  });
+
+  app.post<StatusRequest>("/v1/workspaces/:id/output-verifications", async (req, reply) => {
+    const handle = workspaceHandle.safeParse(req.params.id);
+    const input = readWorkspaceOutputVerificationRequest(req.body);
+    if (!handle.success || !input) {
+      return reply
+        .status(400)
+        .send(
+          refusal(
+            "PRECONDITION",
+            "invalid_request",
+            "Invalid workspace output verification request",
+          ),
+        );
+    }
+
+    const digest = workspaceOutputVerificationRequestDigest(handle.data, input);
+    const active = verifications.get(input.commandId);
+    const alreadyCompleted = state.getReceipt(input.commandId)?.phase === "completed";
+    if (active && active.digest !== digest) {
+      return reply
+        .status(409)
+        .send(
+          refusal(
+            "CONFLICT",
+            "command_digest_mismatch",
+            "Output verification command already binds a different request",
+          ),
+        );
+    }
+    const work =
+      active?.work ??
+      verifyWorkspaceOutputs(
+        { state, objects, events, logger },
+        handle.data,
+        input,
+      ).finally(() => verifications.delete(input.commandId));
+    if (!active) verifications.set(input.commandId, { digest, work });
+
+    try {
+      const result = await work;
+      const replayed = result.replayed || Boolean(active) || alreadyCompleted;
+      if (replayed) reply.header(REPLAYED_HEADER, "true");
+      return reply.status(200).send(replayed ? { ...result, replayed: true } : result);
+    } catch (error) {
+      if (!isSupervisorError(error)) throw error;
+      const reason = String(error.details?.reason ?? "invalid_request");
+      const status =
+        error.code === "EXECUTOR_UNAVAILABLE"
+          ? 503
+          : reason === "workspace_released"
+            ? 404
+            : reason === "invalid_request"
+              ? 400
+              : 409;
+      logger.warn(
+        { commandId: input.commandId, runId: input.runId, reason, status },
+        "supervisor.output_verification.refused",
+      );
+      return reply.status(status).send(refusal(error.code, reason, error.message));
     }
   });
 

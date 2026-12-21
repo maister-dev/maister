@@ -11,6 +11,7 @@ import {
   DEFAULT_EVENT_STREAM_LAG_SECONDS,
 } from "@/lib/execution-host/events/lag";
 import { MaisterError } from "@/lib/errors";
+import { OUTPUT_REPAIR_HARD_MAX_TURNS } from "@/lib/flows/graph/output-repair";
 
 export { runtimeRoot } from "@/lib/runtime-root";
 
@@ -476,11 +477,38 @@ export async function probeTool(name: string): Promise<HostTool> {
 }
 
 export async function hostToolStatus(): Promise<HostTool[]> {
-  return [
-    await probeTool("git"),
-    await probeTool("gh"),
-    await probeTool("glab"),
-  ];
+  return Promise.all([probeTool("git"), probeTool("gh"), probeTool("glab")]);
+}
+
+// ADR-252: instance-wide ceiling on automatic AI output repair corrective turns
+// per node attempt. Accepts integers 0..5 (default 5); 0 acts as a kill switch
+// disabling automatic repair across all Flows. Invalid values throw CONFIG.
+export function maxOutputRepairTurns(): number {
+  const envName = "MAISTER_MAX_OUTPUT_REPAIR_TURNS";
+  const raw = process.env[envName];
+
+  if (raw === undefined) return OUTPUT_REPAIR_HARD_MAX_TURNS;
+  if (!/^[0-5]$/.test(raw)) {
+    log.error(
+      { envName, errorCode: "CONFIG", reason: "invalid_range" },
+      "invalid output repair turn ceiling env value",
+    );
+    throw new MaisterError(
+      "CONFIG",
+      `${envName} must be an integer from 0 through ${OUTPUT_REPAIR_HARD_MAX_TURNS}`,
+    );
+  }
+  const parsed = Number(raw);
+
+  if (parsed === 0 && !warnedInvalidEnv.has(`${envName}:zero`)) {
+    warnedInvalidEnv.add(`${envName}:zero`);
+    log.warn(
+      { envName, reasonCode: "kill_switch_zero" },
+      "automatic AI output repair is disabled instance-wide",
+    );
+  }
+
+  return parsed;
 }
 
 export function humanHitlSessionOnly(): boolean {

@@ -4,6 +4,7 @@ import type { FlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import type { RunKind } from "@/lib/db/schema";
 import type { RunPublicResultDto } from "@/lib/runs/run-result-dto";
 import type { ResultStatus } from "@/lib/run-results/types";
+import type { NodeAttemptOutputRepairPublic } from "@/lib/flows/graph/output-repair";
 
 export interface RunPeekSummary {
   runId: string;
@@ -37,6 +38,7 @@ export interface RunPeekNode {
   failure: string | null;
   startedAt: string | null;
   endedAt: string | null;
+  outputRepair?: NodeAttemptOutputRepairPublic | null;
 }
 
 export type RunPeekContent =

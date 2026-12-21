@@ -156,6 +156,40 @@ rework:
 MAIster writes the validation error into `result_errors`. Exhausting the loop
 fails closed; MAIster rejects invalid data.
 
+## Bounded same-attempt output repair
+
+Flows targeting `compat.engine_min: "3.18.0"` or higher can opt an AI node
+(`ai_coding`, `judge`, or `orchestrator`) into same-attempt output repair so the
+agent fixes missing structured fields, invalid routing values, missing declared
+files (`output.produces[].path`), missing Markdown sections, or missing required
+changes (`output.changes.required: true`) inside the same conversation without
+re-running workspace preparation or downstream steps:
+
+```yaml
+output:
+  result:
+    schema: ./schemas/plan-output.json
+    required: true
+  produces:
+    - id: implementation-plan
+      kind: plan
+      path: docs/plan.md
+      required_sections: ["## Summary", "## Verification"]
+  repair:
+    enabled: true
+    max_turns: 2
+    on_session_unavailable: fail
+    on_exhaustion: fail
+```
+
+MAIster validates every declared output together, sends one concise corrective
+prompt listing only the missing or invalid items while preserving valid work,
+and promotes declared files atomically once every check passes. Instance
+operators can cap or disable automatic repair globally with
+`MAISTER_MAX_OUTPUT_REPAIR_TURNS` (`0..5`, default `5`; `0` disables repair).
+A valid negative verdict or blocking quality-gate failure never enters output
+repair.
+
 ## The Run context file
 
 MAIster writes task intent, latest node summaries and variables, gate statuses,

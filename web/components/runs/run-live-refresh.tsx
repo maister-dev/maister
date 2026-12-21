@@ -25,12 +25,14 @@ export function RunLiveRefresh({
   runStatus,
   currentStepId,
   preparationStage = null,
+  outputRepairKey,
   livenessLabels,
 }: {
   runId: string;
   runStatus: string;
   currentStepId: string | null;
   preparationStage?: string | null;
+  outputRepairKey?: string | null;
   livenessLabels: RunStreamLivenessLabels;
 }): ReactElement | null {
   const router = useRouter();
@@ -39,7 +41,7 @@ export function RunLiveRefresh({
   const live = isLiveRunStatus(runStatus);
   const { eventCount, liveness, reconnect } = useRunPageStream(runId, live);
   const seenRef = useRef<string | null>(
-    runViewKey({ runStatus, currentStepId, preparationStage }),
+    runViewKey({ runStatus, currentStepId, preparationStage, outputRepairKey }),
   );
   const summaryTick = workbench?.mainSummaryTick ?? 0;
   const executionTick = workbench?.mainExecutionTick ?? 0;
@@ -49,8 +51,13 @@ export function RunLiveRefresh({
   // baseline so the next transition (not this one) triggers the following
   // refresh.
   useEffect(() => {
-    seenRef.current = runViewKey({ runStatus, currentStepId, preparationStage });
-  }, [runId, runStatus, currentStepId, preparationStage]);
+    seenRef.current = runViewKey({
+      runStatus,
+      currentStepId,
+      preparationStage,
+      outputRepairKey,
+    });
+  }, [runId, runStatus, currentStepId, preparationStage, outputRepairKey]);
 
   const triggerRefresh = useCoalescedRefresh(
     async (signal) => {
@@ -69,6 +76,7 @@ export function RunLiveRefresh({
           runStatus?: string | null;
           currentStepId?: string | null;
           preparationStage?: string | null;
+          outputRepairKey?: string | null;
         };
 
         if (signal.aborted) return;

@@ -25,6 +25,10 @@ import {
   projectOperationNames,
 } from "./execution-host-project-operation.ts";
 import type { WorkspaceAttachmentCapture } from "./workspace-change-preview.ts";
+import {
+  readWorkspaceOutputVerificationArguments,
+  type WorkspaceOutputVerificationRequest,
+} from "./workspace-output-verification.ts";
 import type {
   ExecutionHostRead,
   ExecutionHostReadResult,
@@ -749,8 +753,17 @@ export type WorkspaceCaptureRelay = Readonly<{
   operation: "captureWorkspaceAttachment";
   arguments: [commandId: string];
 }>;
+export type WorkspaceOutputVerificationControl = Readonly<{
+  operation: "verifyWorkspaceOutputs";
+  arguments: [handle: string, input: WorkspaceOutputVerificationRequest];
+}>;
+export type WorkspaceOutputVerificationRelay = Readonly<{
+  operation: "verifyWorkspaceOutputs";
+  arguments: [commandId: string];
+}>;
 export type ExecutionHostControl =
   | WorkspaceCaptureControl
+  | WorkspaceOutputVerificationControl
   | ProjectControl
   | ProjectRunnerCheckControl
   | CompanyBindingControl
@@ -816,6 +829,7 @@ export type ExecutionHostEventAckRelay = RuntimeEventAckControl & {
 };
 export type ExecutionHostRelayOperation =
   | WorkspaceCaptureRelay
+  | WorkspaceOutputVerificationRelay
   | ProjectOperationRelay
   | ProjectRunnerCheckRelay
   | CompanyBindingRelay
@@ -858,6 +872,7 @@ export const executionHostWssOperations = [
   "probeCompanyFacade",
   "checkCompanyRunner",
   "captureWorkspaceAttachment",
+  "verifyWorkspaceOutputs",
 ] as const;
 export const EXECUTION_HOST_CONTROL_PROTOCOL = "maister.execution-host.v1";
 
@@ -923,6 +938,7 @@ export const executionHostPollControlOperations = [
   "probeCompanyFacade",
   "checkCompanyRunner",
   "captureWorkspaceAttachment",
+  "verifyWorkspaceOutputs",
 ] as const;
 
 /** The same mode ceiling applies at offer, activation and connector reply verification. */
@@ -1003,7 +1019,8 @@ export function permitsExecutionHostControl(
   if (
     request.operation === "steer" ||
     request.operation === "workspacePublication" ||
-    request.operation === "observeWaitWorkspaceHead"
+    request.operation === "observeWaitWorkspaceHead" ||
+    request.operation === "verifyWorkspaceOutputs"
   )
     return effective.includes(workloadVariants[request.operation].token);
   if (request.operation === "prepareMcp")
@@ -1130,6 +1147,11 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
   if (payload?.operation === "captureWorkspaceAttachment")
     return { ...context, kind: "command", payload: {
       operation: payload.operation, arguments: captureArguments(payload.arguments),
+    } };
+  if (payload?.operation === "verifyWorkspaceOutputs")
+    return { ...context, kind: "command", payload: {
+      operation: payload.operation,
+      arguments: readWorkspaceOutputVerificationArguments(payload.arguments),
     } };
   if (payload?.operation === "checkProjectRunner") {
     if (!Array.isArray(payload.arguments) || payload.arguments.length !== 1)
@@ -1703,6 +1725,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
 export function ledgerCommandId(request: ExecutionHostControl): string | undefined {
   switch (request.operation) {
     case "captureWorkspaceAttachment":
+    case "verifyWorkspaceOutputs":
       return request.arguments[1].commandId;
     case "retireCommand":
       return request.arguments[0];
@@ -1774,6 +1797,7 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
     payload?.operation === "probeCompanyFacade" ||
     payload?.operation === "checkCompanyRunner" ||
     payload?.operation === "captureWorkspaceAttachment" ||
+    payload?.operation === "verifyWorkspaceOutputs" ||
     payload?.operation === "checkProjectRunner" ||
     payload?.operation === "openRuntimeObjectContent" ||
     payload?.operation === "uploadRuntimeObject"

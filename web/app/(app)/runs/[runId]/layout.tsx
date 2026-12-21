@@ -2479,6 +2479,7 @@ export default async function RunDetailLayout({
               reconnect: t("streamReconnect"),
               reconnecting: t("headerUpdatesConnecting"),
             }}
+            outputRepairKey={flowGraphData?.statuses.outputRepairKey ?? null}
             preparationStage={operational?.preparationStage ?? null}
             runId={detail.runId}
             runStatus={detail.status}

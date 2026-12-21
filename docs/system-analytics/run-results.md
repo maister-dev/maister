@@ -363,6 +363,7 @@ The result value reuses the ADR-162 limits through ONE validator
   [ADR-163](../decisions.md#adr-163-flow-target-delegation--carrier-task-shared-admission-canonical-flow-launcher)
 - Domains: [`orchestrator.md`](orchestrator.md) · [`runs.md`](runs.md) ·
   [`workspaces.md`](workspaces.md) · [`flow-graph.md`](flow-graph.md) ·
+  [`ai-output-repair.md`](ai-output-repair.md) · [`ai-output-verification.md`](ai-output-verification.md) ·
   [`readiness.md`](readiness.md) · [`domain-events.md`](domain-events.md) ·
   [`scheduler.md`](scheduler.md) · [`execution-policy.md`](execution-policy.md) ·
   [`evaluations.md`](evaluations.md)

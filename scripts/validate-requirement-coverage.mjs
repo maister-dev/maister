@@ -31,6 +31,19 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "ai-output-repair": {
+    label: "AI output repair",
+    planPath: ".ai-factory/plans/ai_output_repair_plan.md",
+    documents: [
+      "ai-output-repair.md",
+      "ai-output-verification.md",
+      "rework-session-selection.md",
+    ],
+    prefixes: ["AOR", "AOV", "RWS"],
+    matrixPath: "docs/system-analytics/ai-output-repair-traceability.md",
+    implementationPhases: /^T(?:0[4-9]|1\d|2[0-6])$/,
+    testRoots: ["web", "supervisor", "mcp", "scripts"],
+  },
   "remote-operational-agents": {
     label: "Remote operational agents",
     planPath: ".ai-factory/plans/codex-remote-operational-agents-rpe.md",

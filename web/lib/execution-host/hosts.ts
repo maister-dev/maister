@@ -70,6 +70,7 @@ export type HostCapabilities = {
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
   operationalWorkspace?: OperationalWorkspaceCapability;
+  workspaceOutputVerification?: 1;
   multiWindowUploadV2?: boolean;
   workspaceFileRefV1?: boolean;
   structuredAskMediaVersion?: 2;

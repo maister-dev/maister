@@ -378,6 +378,7 @@ definitions:
         minItems: 1
         maxItems: 1
       workspaceGitRecovery: { type: integer, enum: [1], description: "Supports claim-bound workspace.git.recovery.v1 on the addressed host." }
+      workspaceOutputVerification: { type: integer, enum: [1], description: "Supports host-authoritative session.output-verification.v1 (ADR-252)." }
       workspaceSyncResolver:
         type: integer
         enum: [1]

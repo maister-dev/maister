@@ -46,6 +46,15 @@ export async function sealWorkspaceOutput(
             head: string;
             base?: string;
           };
+        }
+      | {
+          workspaceDeclaredOutput: {
+            handle: string;
+            generation: number;
+            attemptId: string;
+            promptOrdinal: number;
+            artifactId: string;
+          };
         };
   }>,
 ): Promise<WorkspaceInputObject> {

@@ -619,6 +619,22 @@ export default function FlowGraphEditor({
     },
     [applyManifest],
   );
+  const handleDefaultsChange = useCallback(
+    (next: FlowYamlV1["defaults"]): void => {
+      applyManifest((m) => {
+        if (!next) {
+          const rest = { ...m };
+
+          delete rest.defaults;
+
+          return rest;
+        }
+
+        return { ...m, defaults: next };
+      }, "edit-defaults");
+    },
+    [applyManifest],
+  );
 
   // Side-form width/height/color edits merge into the node's presentation entry
   // through the SAME moveNode merge as drag, so x/y are carried from the live
@@ -847,12 +863,16 @@ export default function FlowGraphEditor({
             />
             {selectedNodeId === null ? (
               <FlowMetadataForm
+                defaults={manifest.defaults}
+                engineMin={manifest.compat?.engine_min}
                 labels={labels.flowMeta}
                 metadata={manifest.metadata}
                 onChange={handleMetadataChange}
+                onDefaultsChange={handleDefaultsChange}
               />
             ) : (
               <NodeSideForm
+                engineMin={manifest.compat?.engine_min}
                 labels={labels.nodeForm}
                 mcpOptions={mcpOptions}
                 node={selectedNode}

@@ -1,7 +1,7 @@
 import type { HitlOption } from "@/lib/queries/hitl";
 import type { NodeInterruptControlsProps } from "@/components/runs/node-interrupt-controls";
 import type { FormSchemaFieldType } from "@/lib/flows/editor/form-schema-edit";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type {
   BudgetBreachAvailableOption,
   BudgetBreachClaimStage,
@@ -375,6 +375,7 @@ export interface HitlDecisionControlsProps {
   // ADR-071: server-computed open/outdated thread counts for the gate panel
   // (run-detail layout only — board/inbox consumers omit it).
   reviewCounts?: ReviewThreadCountsView | null;
+  reworkControls?: ReactNode;
   comments: string;
   jsonValue: string;
   formValues: Record<string, string>;
@@ -1340,6 +1341,7 @@ export function HitlDecisionControls({
   schema,
   criticality,
   reviewCounts,
+  reworkControls,
   comments,
   jsonValue,
   formValues,
@@ -1519,6 +1521,7 @@ export function HitlDecisionControls({
               })}
             </p>
           ) : null}
+          {!reworkExhausted && reworkControls ? reworkControls : null}
           <div className="flex flex-wrap gap-2">
             {(reviewSchema.allowedDecisions ?? []).map((d) => (
               <Button

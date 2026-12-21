@@ -98,6 +98,7 @@ export async function GET(
       "windowAfter",
       "through",
       "anchor",
+      "attemptId",
     ].some((key) => new URL(req.url).searchParams.has(key))
   ) {
     return peekResponse("transcript", async (userId) => {
@@ -115,6 +116,7 @@ export async function GET(
           "windowAfter",
           "through",
           "anchor",
+          "attemptId",
         ]),
       );
 
