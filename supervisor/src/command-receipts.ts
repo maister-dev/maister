@@ -63,6 +63,7 @@ type ExecuteCommandArgs = {
   hostSessionId?: string;
   beforeAdmission?: () => void;
   onAccepted?: () => void;
+  onCompletionFailure?: (cause: unknown) => Promise<never>;
   persistReceipt?: (transition: ReceiptTransition) => void;
   afterReceipt?: (transition: ReceiptTransition) => void;
   admission: ReceiptAdmission;
@@ -428,6 +429,16 @@ export class CommandReceipts {
 
     try {
       outcome = await args.run();
+      if (args.onCompletionFailure) {
+        try {
+          this.writeReceipt(envelope, "completed", outcome, receivedAt, args);
+        } catch (error) {
+          await args.onCompletionFailure(error);
+          throw error;
+        }
+
+        return outcome;
+      }
     } catch (err) {
       if (err instanceof UnstartedSessionProcessError) {
         const rejected = {
@@ -444,21 +455,24 @@ export class CommandReceipts {
       }
       this.state.reportRuntimeStorageFailure(err);
       if (err instanceof UnsettledSessionCreateError) {
-        this.writeReceipt(
-          envelope,
-          "accepted",
-          {
-            status: httpStatusForCode(err.code),
-            body: errorBody(err),
-          },
-          receivedAt,
-          args,
-        );
-        observeUnsettledSessionCreate({
-          error: err,
-          state: this.state,
-          logger: this.logger,
-        });
+        try {
+          this.writeReceipt(
+            envelope,
+            "accepted",
+            {
+              status: httpStatusForCode(err.code),
+              body: errorBody(err),
+            },
+            receivedAt,
+            args,
+          );
+        } finally {
+          observeUnsettledSessionCreate({
+            error: err,
+            state: this.state,
+            logger: this.logger,
+          });
+        }
         throw err;
       }
       if (

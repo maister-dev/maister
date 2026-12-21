@@ -6,8 +6,9 @@ import type {
 import type { HostState } from "./host-state";
 import type { IsolationReservation } from "./isolation-store";
 import type { PreparedProtectedSessionCreated } from "./protected-session-created";
-import type { SessionRegistry } from "./registry";
+import type { RegistryEntry, SessionRegistry } from "./registry";
 import type { CommandEnvelope } from "./types";
+import type { Logger } from "pino";
 import type {
   IsolationApplied,
   IsolationCapability,
@@ -16,6 +17,7 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
+import pino from "pino";
 import { ZodError } from "zod";
 
 import { canonicalCommandJson } from "../../runtime/command-json";
@@ -28,6 +30,7 @@ import { IsolationPolicyError } from "../../runtime/isolation-access-policy";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { commandRequestDigest } from "./command-receipts";
+import { terminateSessionProcess } from "./execution-fence";
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { workspaceIsolationKey } from "./isolation-store";
 import {
@@ -38,6 +41,10 @@ import {
   UnsettledSessionCreateError,
   UnstartedSessionProcessError,
 } from "./session-create-outcome";
+import {
+  matchesNativeOwner,
+  retireExitedSessionProcess,
+} from "./session-process-ownership";
 import { StartSessionRequestSchema, SupervisorError } from "./types";
 
 export type QualifiedProtectedCreateLaunch = Readonly<{
@@ -59,11 +66,14 @@ export type QualifiedProtectedCreateInput = Readonly<{
   }>;
   signal: AbortSignal;
   killGraceMs: number;
+  logger?: Logger;
   launch: (
     admission: QualifiedProtectedCreateLaunch,
   ) => Promise<IsolationApplied>;
   now?: () => Date;
 }>;
+
+const defaultLog = pino({ name: "protected-create-admission" });
 
 function unavailable(message: string, cause?: unknown): never {
   throw new SupervisorError("PRECONDITION", message, {
@@ -108,11 +118,18 @@ export async function executeQualifiedProtectedCreate(
   } = input;
   const envelope = structuredClone(input.envelope);
   const now = input.now ?? (() => new Date());
+  const logger = input.logger ?? defaultLog;
   const { command, fence } = envelope;
   const admission = { kind: "producer", outputBindingCount: 0 } as const;
   let native: QualifiedProtectedCreateLaunch | undefined;
   let prepared: PreparedProtectedSessionCreated | undefined;
   let acceptedHere = false;
+  let termination:
+    | Readonly<{
+        entry: RegistryEntry;
+        settled: ReturnType<typeof terminateSessionProcess>;
+      }>
+    | undefined;
 
   if (
     command.kind !== "session.create" ||
@@ -278,6 +295,138 @@ export async function executeQualifiedProtectedCreate(
       });
   }
 
+  function nativeEntry(
+    current: QualifiedProtectedCreateLaunch,
+    retained: RegistryEntry | null = null,
+  ): RegistryEntry | null {
+    const entry = registry.get(current.hostSessionId) ?? retained;
+    const scope = state.isolation.getCommand(command.id);
+    const obligation = state
+      .sessionProcessesForRun(fence.runId)
+      .find(({ commandId }) => commandId === command.id);
+
+    if (
+      !entry ||
+      entry.record.sessionId !== current.hostSessionId ||
+      scope?.execution_id !== current.reservation.executionId ||
+      !obligation ||
+      entry.child.pid !== obligation.processGroup ||
+      entry.record.pid !== obligation.processGroup ||
+      !matchesNativeOwner(state, scope, obligation, entry)
+    )
+      return null;
+
+    return entry;
+  }
+
+  function stopNativeEntry(
+    entry: RegistryEntry,
+  ): ReturnType<typeof terminateSessionProcess> {
+    if (termination?.entry === entry) return termination.settled;
+    if (registry.get(entry.record.sessionId) === entry)
+      registry.markIntentionalShutdown(entry.record.sessionId, "intentional");
+    const settled = terminateSessionProcess(entry, killGraceMs, logger).catch(
+      (error: unknown) => {
+        logger.warn(
+          {
+            commandId: command.id,
+            sessionId: entry.record.sessionId,
+            cause: error instanceof Error ? error.name : typeof error,
+          },
+          "protected-create-retirement-unconfirmed",
+        );
+
+        return "process_exit" as const;
+      },
+    );
+
+    termination = { entry, settled };
+
+    return settled;
+  }
+
+  async function failCreate(error: unknown): Promise<never> {
+    const current = currentNative();
+    const original =
+      error instanceof UnsettledSessionCreateError &&
+      error.details?.runId === fence.runId &&
+      error.details.sessionId === current.hostSessionId
+        ? error
+        : null;
+    const scope = state.isolation.getCommand(command.id);
+
+    if (
+      error instanceof UnstartedSessionProcessError &&
+      scope?.registered_at === null &&
+      scope.phase !== "retired"
+    ) {
+      const proof = ownerProof(current.reservation);
+
+      state.isolation.retire({
+        ...proof,
+        kind: "no_start",
+        retirementDigest: workspaceEvidenceDigest({
+          ...proof,
+          kind: "no_start",
+          source: "session_create_no_process",
+        }),
+      });
+    }
+    const entry = nativeEntry(current, original?.retainedSession);
+    let stage = original?.details?.stage ?? "process_exit";
+
+    if (entry && (!original || !entry.child.killed || termination)) {
+      const stopped = await stopNativeEntry(entry);
+
+      if (!original && stopped !== "confirmed") stage = stopped;
+    }
+    const retired = state.isolation.getCommand(command.id);
+
+    if (
+      retired?.phase === "retired" &&
+      (retired.registered_at === null ||
+        (entry
+          ? entry.record.terminalPublished &&
+            retireExitedSessionProcess(state, entry)
+          : error instanceof SupervisorError &&
+            error.details?.sessionCreateQuiescence?.process === "terminated"))
+    ) {
+      if (
+        error instanceof SupervisorError &&
+        !(error instanceof UnsettledSessionCreateError)
+      )
+        throw error;
+
+      return unavailable(
+        "Protected create ended before application and its original scope was retired",
+        error,
+      );
+    }
+    try {
+      holdUncertainOwner(current);
+    } catch (holdError) {
+      if (state.runtimeStorageAvailable()) throw holdError;
+      // The original committed reservation still guards this workspace. Keep
+      // the native retirement observer attached even if this write is blocked.
+      logger.warn(
+        {
+          commandId: command.id,
+          cause: holdError instanceof Error ? holdError.name : typeof holdError,
+        },
+        "protected-create-hold-write-unavailable",
+      );
+    }
+    if (original?.retainedSession === entry) throw original;
+    throw new UnsettledSessionCreateError({
+      runId: fence.runId,
+      sessionId: current.hostSessionId,
+      stage,
+      killGraceMs,
+      cause: error,
+      retainedSession: entry,
+    });
+  }
+
   function persistReceipt(transition: ReceiptTransition): void {
     const { row } = transition;
 
@@ -315,18 +464,13 @@ export async function executeQualifiedProtectedCreate(
     }
     const current = currentNative();
 
-    try {
-      current.assertCurrent();
-      if (!prepared)
-        throw new HostRuntimeEventError(
-          "command_invariant_conflict",
-          "Protected create has no prepared application",
-        );
-      persistProtectedSessionCreated(state, transition, prepared);
-    } catch (error) {
-      holdUncertainOwner(current);
-      throw error;
-    }
+    current.assertCurrent();
+    if (!prepared)
+      throw new HostRuntimeEventError(
+        "command_invariant_conflict",
+        "Protected create has no prepared application",
+      );
+    persistProtectedSessionCreated(state, transition, prepared);
   }
 
   return receipts.execute({
@@ -334,8 +478,24 @@ export async function executeQualifiedProtectedCreate(
     admission,
     beforeAdmission,
     persistReceipt,
+    onCompletionFailure: failCreate,
     async run() {
       const current = currentNative();
+      const onAbort = (): void => {
+        try {
+          const entry = nativeEntry(current);
+
+          if (entry) void stopNativeEntry(entry);
+        } catch (error) {
+          logger.warn(
+            {
+              commandId: command.id,
+              cause: error instanceof Error ? error.name : typeof error,
+            },
+            "protected-create-abort-owner-unavailable",
+          );
+        }
+      };
 
       try {
         try {
@@ -344,6 +504,7 @@ export async function executeQualifiedProtectedCreate(
           if (!(error instanceof SupervisorError)) throw error;
           throw new UnstartedSessionProcessError(error);
         }
+        current.signal.addEventListener("abort", onAbort, { once: true });
         const applied = await launch(current);
 
         current.assertCurrent();
@@ -362,42 +523,9 @@ export async function executeQualifiedProtectedCreate(
 
         return { status: 201, body: prepared.result };
       } catch (error) {
-        const scope = state.isolation.getCommand(command.id);
-
-        if (
-          error instanceof UnstartedSessionProcessError &&
-          scope?.registered_at === null &&
-          scope.phase !== "retired"
-        ) {
-          const proof = ownerProof(current.reservation);
-
-          state.isolation.retire({
-            ...proof,
-            kind: "no_start",
-            retirementDigest: workspaceEvidenceDigest({
-              ...proof,
-              kind: "no_start",
-              source: "session_create_no_process",
-            }),
-          });
-        }
-        if (state.isolation.getCommand(command.id)?.phase === "retired") {
-          if (error instanceof SupervisorError) throw error;
-
-          return unavailable(
-            "Protected create ended before application and its original scope was retired",
-            error,
-          );
-        }
-        holdUncertainOwner(current);
-        throw new UnsettledSessionCreateError({
-          runId: fence.runId,
-          sessionId: current.hostSessionId,
-          stage: "process_exit",
-          killGraceMs,
-          cause: error,
-          retainedSession: null,
-        });
+        return await failCreate(error);
+      } finally {
+        current.signal.removeEventListener("abort", onAbort);
       }
     },
   });

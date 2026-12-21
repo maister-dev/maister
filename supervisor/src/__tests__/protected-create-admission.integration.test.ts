@@ -22,7 +22,10 @@ import { HOST_STATE_FILE, openHostState } from "../host-state";
 import { workspaceIsolationKey } from "../isolation-store";
 import { executeQualifiedProtectedCreate } from "../protected-create-admission";
 import { SessionRegistry } from "../registry";
-import { UnstartedSessionProcessError } from "../session-create-outcome";
+import {
+  UnsettledSessionCreateError,
+  UnstartedSessionProcessError,
+} from "../session-create-outcome";
 import { SupervisorError } from "../types";
 
 it("IT-EDGE-ISO-15 retains an interrupted protected create instead of rejecting its unresolved native owner", async () => {
@@ -441,6 +444,103 @@ it("IT-EDGE-ISO-15 refuses new admission after capability withdrawal before rese
     expect(state.isolation.getCommand(commandId)).toBeNull();
     expect(state.producerWalletOpen(commandId)).toBe(false);
   } finally {
+    fixture.close();
+  }
+});
+
+it("IT-EDGE-ISO-15 retains the exact unresolved teardown stage for the original protected admission", async () => {
+  const fixture = protectedFixture();
+  const { base, state, commandId } = fixture;
+  let original: UnsettledSessionCreateError | undefined;
+
+  try {
+    await expect(
+      executeQualifiedProtectedCreate({
+        ...base,
+        async launch({ hostSessionId }) {
+          original = new UnsettledSessionCreateError({
+            runId: base.envelope.fence.runId,
+            sessionId: hostSessionId,
+            killGraceMs: base.killGraceMs,
+            stage: "terminal_output",
+            cause: new Error("Waiting for the original teardown evidence"),
+            retainedSession: null,
+          });
+          throw original;
+        },
+      }),
+    ).rejects.toMatchObject({
+      details: {
+        reason: "session_create_exit_unconfirmed",
+        stage: "terminal_output",
+      },
+    });
+    expect(state.getReceipt(commandId)).toMatchObject({
+      phase: "accepted",
+      body: {
+        details: {
+          stage: "terminal_output",
+          sessionId: original?.details?.sessionId,
+        },
+      },
+    });
+    expect(state.isolation.getCommand(commandId)).toMatchObject({
+      phase: "held",
+    });
+  } finally {
+    fixture.close();
+  }
+});
+
+it("IT-EDGE-ISO-15 routes a failed terminal write through the unresolved receipt transition", async () => {
+  const fixture = protectedFixture();
+  const { base, state, envelope, commandId } = fixture;
+  const database = new DatabaseSync(join(fixture.root, HOST_STATE_FILE));
+  const failure = new UnsettledSessionCreateError({
+    runId: envelope.fence.runId,
+    sessionId: randomUUID(),
+    stage: "terminal_output",
+    killGraceMs: base.killGraceMs,
+    cause: new Error("The terminal write failed"),
+    retainedSession: null,
+  });
+  let handled = 0;
+
+  try {
+    database.exec(`CREATE TRIGGER fixture_refuse_completion BEFORE UPDATE ON command_receipts
+      WHEN NEW.phase='completed' BEGIN SELECT RAISE(ABORT,'fixture rejected the terminal write'); END;`);
+    await expect(
+      base.receipts.execute({
+        envelope,
+        admission: { kind: "producer", outputBindingCount: 0 },
+        async run() {
+          return { status: 201, body: { fixture: true } };
+        },
+        async onCompletionFailure(cause) {
+          expect(cause).toMatchObject({
+            message: expect.stringContaining(
+              "fixture rejected the terminal write",
+            ),
+          });
+          handled += 1;
+          throw failure;
+        },
+      }),
+    ).rejects.toBe(failure);
+    expect(handled).toBe(1);
+    expect(state.getReceipt(commandId)).toMatchObject({
+      phase: "accepted",
+      httpStatus: 503,
+      eventId: null,
+      body: {
+        details: {
+          reason: "session_create_exit_unconfirmed",
+          stage: "terminal_output",
+        },
+      },
+    });
+  } finally {
+    database.close();
     fixture.close();
   }
 });

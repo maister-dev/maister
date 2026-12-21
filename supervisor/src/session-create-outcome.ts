@@ -7,6 +7,8 @@ import type { SupervisorErrorDetails } from "./types";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 
 import { ownedSessionProcessGroupRetired } from "./execution-fence";
+import { isOwnedDarwinSessionProcess } from "./session-process";
+import { retireExitedSessionProcess } from "./session-process-ownership";
 import { errorBody, isSupervisorError, SupervisorError } from "./types";
 
 /** A failed handshake whose process lifetime is still unknown keeps its create receipt unresolved. */
@@ -91,9 +93,10 @@ export async function settleRetiredSessionCreate(
     entry: RegistryEntry;
     state: HostState;
     logger: Logger;
+    failure?: UnsettledSessionCreateError;
   }>,
 ): Promise<void> {
-  const { entry, state, logger } = input;
+  const { entry, state, logger, failure } = input;
   const { record, child } = entry;
 
   if (
@@ -105,24 +108,43 @@ export async function settleRetiredSessionCreate(
 
   if (
     !receipt ||
-    !isUnsettledSessionCreateReceipt(receipt) ||
+    receipt.kind !== "session.create" ||
+    receipt.phase !== "accepted" ||
     receipt.runId !== record.runId ||
     receipt.assignmentId !== record.assignmentId ||
     receipt.epoch !== record.assignmentEpoch ||
     receipt.hostKey !== state.hostKey
   )
     return;
-  const details = (
-    receipt.body as {
-      details: {
-        sessionId?: unknown;
-        sessionCreateFailure?: SessionCreateFailure;
-      };
-    }
-  ).details;
+  const scope = state.isolation.getCommand(record.createdByCommandId);
+  const storedFailure = isUnsettledSessionCreateReceipt(receipt);
+  const nativeFailure =
+    scope !== null &&
+    scope.request_digest === receipt.requestDigest &&
+    failure?.retainedSession === entry &&
+    failure.details?.runId === record.runId &&
+    failure.details.sessionId === record.sessionId;
 
-  if (details.sessionId !== record.sessionId) return;
-  if (record.processGroup) {
+  if (!storedFailure && !nativeFailure) return;
+  const details = storedFailure
+    ? (
+        receipt.body as {
+          details: {
+            sessionId?: unknown;
+            sessionCreateFailure?: SessionCreateFailure;
+          };
+        }
+      ).details
+    : failure?.details;
+
+  if (details?.sessionId !== record.sessionId) return;
+  if (
+    scope ||
+    isOwnedDarwinSessionProcess(child) ||
+    record.isolationExpiresAt !== undefined
+  ) {
+    if (!retireExitedSessionProcess(state, entry)) return;
+  } else if (record.processGroup) {
     if (!(await ownedSessionProcessGroupRetired(entry))) return;
     const obligation = state
       .sessionProcessesForRun(record.runId)
@@ -186,6 +208,7 @@ export function observeUnsettledSessionCreate(
         settleRetiredSessionCreate({
           state: input.state,
           logger: input.logger,
+          failure: input.error,
           entry,
         }),
       )
