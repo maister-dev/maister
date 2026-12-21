@@ -22,8 +22,11 @@ BEGIN
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   END IF;
   IF NEW.kind NOT IN ('session.create','workspace.run','session.prompt','session.input','session.steer','workspace.release') THEN RETURN NEW; END IF;
-  -- Retries and completion of an old command can still settle its history.
-  IF TG_OP = 'UPDATE' AND NEW.state IS NOT DISTINCT FROM OLD.state THEN RETURN NEW; END IF;
+  -- A fresh delivery attempt can retain the same state. Evidence-only updates remain writable.
+  IF TG_OP = 'UPDATE' AND NEW.state IS NOT DISTINCT FROM OLD.state
+     AND (NEW.kind NOT IN ('session.prompt','session.input','session.steer')
+       OR (NEW.attempts IS NOT DISTINCT FROM OLD.attempts
+           AND NEW.delivering_since IS NOT DISTINCT FROM OLD.delivering_since)) THEN RETURN NEW; END IF;
   capture := public.isolation_run_decisions(NEW.run_id);
   present_required := public.isolation_protected_slots(capture)
       OR coalesce(capture#>'{workspace,required}'='true',false);
@@ -52,7 +55,10 @@ BEGIN
       LEFT JOIN public.execution_isolation_bindings b ON b.incarnation_id=i.id
       WHERE i.run_id=NEW.run_id AND i.execution_host_id=NEW.execution_host_id AND i.execution_assignment_id=NEW.execution_assignment_id
         AND i.assignment_epoch=NEW.assignment_epoch AND i.host_session_id=NEW.target_session_id AND i.state IN ('created','active')
-        AND ((b.state='applied' AND b.stop_requested_at IS NULL)
+        AND ((b.state='applied' AND b.stop_requested_at IS NULL
+          AND CASE WHEN pg_input_is_valid(b.isolation_intent->>'expiresAt','timestamp with time zone')
+                   THEN (b.isolation_intent->>'expiresAt')::timestamptz > clock_timestamp()
+                   ELSE false END)
           OR (b.id IS NULL AND public.isolation_run_slot(capture,s.session_name)->'required'='false')))
       INTO session_bound;
     IF NOT session_bound THEN

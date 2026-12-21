@@ -366,7 +366,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       await database.stop();
     }
   });
-  it("installs cleanly and fences applied evidence, stale proof and compaction by the original assignment", async () => {
+  it("installs cleanly and fences applied evidence, expired session commands and compaction by the original assignment", async () => {
     const database = await startMainPostgresTestDb({
       databaseName: "execution_isolation_clean",
     });
@@ -664,6 +664,13 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         assignmentEpoch: 1,
         slot: "default",
       };
+      // The retry deadline stays later than the intent to prove that reconciliation
+      // time cannot extend the window for starting another effect.
+      const [deadline] = (
+        await database.pool.query<{ expires_at: Date }>(
+          "SELECT clock_timestamp() + interval '3 seconds' AS expires_at",
+        )
+      ).rows;
       const isolationIntent = {
         version: 1,
         policy: runtime,
@@ -677,7 +684,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           capabilityDigest,
           workspace: { id: handle, generation: 1 },
         },
-        expiresAt,
+        expiresAt: deadline.expires_at.toISOString(),
       };
       const request = canonicalCommandJson({
         command: { id: command, kind: "session.create" },
@@ -792,6 +799,103 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         await connection.query(insertIncarnation, incarnationArgs);
         await connection.query(apply, applyParams);
         await connection.query("COMMIT");
+
+        const effects = [
+          "session.prompt",
+          "session.input",
+          "session.steer",
+        ] as const;
+        const enqueue = (kind: (typeof effects)[number], id: string) => {
+          const prompt = kind === "session.prompt";
+          const fence = {
+            runId: run,
+            assignmentId: assignment,
+            assignmentEpoch: 1,
+          };
+          const canonical = canonicalCommandJson({
+            requestVersion: 2,
+            command: { id, kind },
+            fence,
+            target: { hostSessionId: hostSession },
+            payload: { prompt: "Check" },
+          });
+          const reference = {
+            ...fence,
+            version: 1,
+            variant: "initial",
+            runSessionId: session,
+            incarnationId: incarnation,
+            turnId: ownerTurn,
+            promptOrdinal: 0,
+          };
+
+          return connection.query(
+            `INSERT INTO execution_commands(id,run_id,execution_assignment_id,execution_host_id,assignment_epoch,
+             kind,target_session_id,max_attempts,owner_kind,owner_ref,logical_operation_key,request_schema,
+             request_sha256,request_canonical_json)
+             VALUES($1,$2,$3,$4,1,$5,$6,3,$7,$8,$9,$10,$11,$12)`,
+            [
+              id,
+              run,
+              assignment,
+              host.id,
+              kind,
+              hostSession,
+              ...(prompt
+                ? [
+                    "agent_turn",
+                    reference,
+                    id,
+                    "maister.command.request.v2",
+                    createHash("sha256").update(canonical).digest("hex"),
+                    canonical,
+                  ]
+                : [null, null, null, null, null, null]),
+            ],
+          );
+        };
+        const deliver = (id: string) =>
+          connection.query(
+            "UPDATE execution_commands SET state='delivering', attempts=attempts+1, delivering_since=clock_timestamp() WHERE id=$1",
+            [id],
+          );
+        const queued = effects.map(() => randomUUID());
+
+        for (const [index, kind] of effects.entries())
+          await enqueue(kind, queued[index]);
+        const retry = randomUUID();
+
+        await enqueue("session.input", retry);
+        expect((await deliver(retry)).rowCount).toBe(1);
+        // Keep the transaction open across the deadline so transaction time cannot authorize delivery.
+        await connection.query("BEGIN");
+        await connection.query(
+          "SELECT pg_sleep(greatest(0,extract(epoch FROM $1::timestamptz-clock_timestamp())))",
+          [isolationIntent.expiresAt],
+        );
+        const expired = {
+          constraint: "isolation_binding_application_required",
+        };
+
+        await connection.query("SAVEPOINT expired_effect");
+        for (const [index, kind] of effects.entries()) {
+          await expect(enqueue(kind, randomUUID())).rejects.toMatchObject(
+            expired,
+          );
+          await connection.query("ROLLBACK TO expired_effect");
+          await expect(deliver(queued[index])).rejects.toMatchObject(expired);
+          await connection.query("ROLLBACK TO expired_effect");
+        }
+        await expect(deliver(retry)).rejects.toMatchObject(expired);
+        await connection.query("ROLLBACK");
+        expect(
+          (
+            await connection.query(
+              "UPDATE execution_commands SET state='succeeded',completed_at=clock_timestamp() WHERE id=$1",
+              [retry],
+            )
+          ).rowCount,
+        ).toBe(1);
 
         await expect(
           connection.query(

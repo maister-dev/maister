@@ -52,7 +52,7 @@ Stage D adds the host registry, request and placement ownership, and the committ
 | [`integrations-domain.md`](integrations-domain.md) | Project tokens + token audit log. |
 | [`scheduler-domain.md`](scheduler-domain.md) | Scheduler jobs + run schedules + scheduled task launches (ADR-060/071, ADR-139). |
 | [`execution-hosts-domain.md`](execution-hosts-domain.md) | Execution-host placement/command tables (ADR-166, Implemented) plus Stage B event streams, canonical events, session incarnations, consumer cursors, import lanes, and ingest failures (ADR-167, migrations `0131`–`0132`, Designed). |
-| [`execution-isolation.md`](execution-isolation.md) | PostgreSQL 0545 and SQLite v32 storage for frozen policy capture, execution bindings and physical retirement. Protected admission remains disabled. |
+| [`execution-isolation.md`](execution-isolation.md) | PostgreSQL 0545–0546 and SQLite v32 storage for frozen policy capture, execution bindings, command expiry and physical retirement. Protected admission remains disabled. |
 | [`attention-domain.md`](attention-domain.md) | Attention plane: per-user activity read cursor + notification/web-push subscriptions (ADR-169/172, migrations `0163`–`0165`, Implemented). |
 | [`librarian-domain.md`](librarian-domain.md) | Personal librarian: conversation, segments, messages, turns, context snapshots, operation ledger, cards, task links and statements, follow-up updates, memory and summaries, plus the librarian columns on shared tables (ADR-185..188, migrations `0183`–`0190`, Designed). |
 | [`webhooks.md`](webhooks.md) | Webhook subscriptions + events outbox + deliveries + attempts (ADR-077). |
