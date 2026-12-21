@@ -457,12 +457,12 @@ type NodeResult = StepResult & {
   acpSessionId?: string;
   decision?: string;
   workspacePolicy?: string;
-  // ADR-247: optional per-rework session policy submitted by the operator.
+  // ADR-252: optional per-rework session policy submitted by the operator.
   sessionPolicy?: SessionPolicy;
   // M30 (ADR-081): the dispatch requested a resume but fell back to a fresh
   // session (gone/unresumable prior session).
   sessionFallback?: boolean;
-  /** ADR-247 (T13): applied prompt commandId and optional kept live ACP session. */
+  /** ADR-252 (T13): applied prompt commandId and optional kept live ACP session. */
   appliedCommandId?: string | null;
   keptSession?: KeptAgentSession;
 };
@@ -524,7 +524,7 @@ function planReviewSettingsForNode(
   return settings.plan_review;
 }
 
-/** ADR-247 (T06): persist the actually applied policy when a legacy worktree degrades to keep. */
+/** ADR-252 (T06): persist the actually applied policy when a legacy worktree degrades to keep. */
 function appliedWorkspacePolicy(
   requested: WorkspacePolicy,
   degradedToKeep: boolean,
@@ -2092,7 +2092,7 @@ async function executeNodeAction(
         inlineRequires(def),
       );
 
-      // ADR-247 (T11): legacy on_mismatch: retry AI nodes that declared
+      // ADR-252 (T11): legacy on_mismatch: retry AI nodes that declared
       // commentsVar without referencing it in action.prompt receive one
       // idempotent fenced feedback block with zero duplication when present.
       let effectivePromptTemplate = inlineAugment.prompt;
@@ -5378,7 +5378,7 @@ export async function runGraph(
           );
         }
         const onMismatch = node.output?.result?.on_mismatch;
-        // ADR-247 (AOR-01): when output.repair is disabled/omitted on a node
+        // ADR-252 (AOR-01): when output.repair is disabled/omitted on a node
         // that also declares output.changes or AI produces[].path, preserve
         // legacy output.result.on_mismatch routing (including "retry").
         const canRouteLegacyOnMismatch =
@@ -5416,7 +5416,7 @@ export async function runGraph(
         }
       };
 
-      // ADR-247 (T20, AOV-05, EDGE-AOV-05): fail closed on legacy non-host_owned
+      // ADR-252 (T20, AOV-05, EDGE-AOV-05): fail closed on legacy non-host_owned
       // workspaces for AI produces[].path (zero Web fs reads), and capture the
       // host-authoritative baseline strictly BEFORE turn 0 starts.
       if (declaredAiFiles.length > 0) {
@@ -5593,7 +5593,7 @@ export async function runGraph(
                   });
                 }
                 if (!keptSession) {
-                  // ADR-247 (S24): if an execution_commands row for this ordinal
+                  // ADR-252 (S24): if an execution_commands row for this ordinal
                   // already exists and was NOT proved pre-accept failed (e.g.
                   // accepted/applied/unknown before Web restart), proceed into
                   // executeNodeAction so reattachNodePrompt can settle it.
@@ -7045,7 +7045,7 @@ export async function runGraph(
         break;
       }
 
-      // ADR-247 (T06): every post-action markNodeFailed site retains the
+      // ADR-252 (T06): every post-action markNodeFailed site retains the
       // producing attempt's acpSessionId when present, so subsequent human or
       // engine rework can resume or inspect the producing conversation.
       const failPostActionNode = async (
@@ -7153,7 +7153,7 @@ export async function runGraph(
             nonCorrectionAttemptCount(attempts, node.id),
           );
 
-          // ADR-247 (T07): honor rework.onExhaustion before looping past
+          // ADR-252 (T07): honor rework.onExhaustion before looping past
           // maxLoops on on_mismatch rework (keeping the loop-top CONFIG
           // backstop unchanged when onExhaustion is unset).
           if (
@@ -7412,7 +7412,7 @@ export async function runGraph(
         break;
       }
 
-      // ADR-247 (T21, AOV-08): promote verified AI file outputs atomically before
+      // ADR-252 (T21, AOV-08): promote verified AI file outputs atomically before
       // pre_finish.gates once every declared deterministic output has passed.
       if (
         declaredAiFiles.length > 0 &&
@@ -8544,7 +8544,7 @@ export async function runGraph(
             }
           }
 
-          // M30 (ADR-081) + ADR-247: resolve the rework session policy for the
+          // M30 (ADR-081) + ADR-252: resolve the rework session policy for the
           // TARGET's next attempt, honoring persisted operator override, `rewind`
           // 3.18.0 default, and `fresh-attempt` forced `new_session`.
           const effectiveWorkspacePolicy = appliedWorkspacePolicy(

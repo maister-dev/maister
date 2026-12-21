@@ -423,7 +423,7 @@ export function NodeSideForm({
   // the runner-bearing node's session selector. Empty → only the implicit
   // `default` (the empty option) is offered.
   sessionNames?: string[];
-  // ADR-247: pinned compat.engine_min for gating 3.18.0 authoring controls.
+  // ADR-252: pinned compat.engine_min for gating 3.18.0 authoring controls.
   engineMin?: string;
   schemaFiles?: SchemaRefFile[];
   // The `/`-autosuggest capability catalog for the action.prompt composer

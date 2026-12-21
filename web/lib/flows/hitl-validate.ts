@@ -64,7 +64,7 @@ export type ResolvedReviewDecision = {
   // Set only when the decision routes to a rework target.
   workspacePolicy?: string;
   reworkTarget?: string;
-  // ADR-247: optional per-rework session policy and preview confirmation digest.
+  // ADR-252: optional per-rework session policy and preview confirmation digest.
   sessionPolicy?: SessionPolicy;
   confirmationFingerprint?: string;
   // M17 ADR-054: responder self-reported confidence in [0,1].

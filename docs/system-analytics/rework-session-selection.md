@@ -1,6 +1,6 @@
 # Rework session selection
 
-**Status:** Implemented ([ADR-247](../decisions/adr-247.md)). The [traceability matrix](ai-output-repair-traceability.md) maps every requirement and edge case to its enforcing tasks and primary tests.
+**Status:** Implemented ([ADR-252](../decisions/adr-252.md)). The [traceability matrix](ai-output-repair-traceability.md) maps every requirement and edge case to its enforcing tasks and primary tests.
 
 ## Purpose
 
@@ -9,7 +9,7 @@ Define session selection, target-session eligibility inspection, opt-in full rew
 ## Domain entities
 
 - **Target session eligibility** (`reworkTargets[]` from `web/lib/runs/rework-session-eligibility.ts`): server-derived projection per allowed rework target containing `targetNodeId`, `allowedWorkspacePolicies`, `resolvedSessionPolicy`, `policySource` (`rework-transition | node | flow-defaults | engine-default`), `sessionLocked`, `allowSessionOverride`, `defaultSessionPolicyByWorkspace`, `eligibility` (`{ eligible, reason, hint?, sourceNodeId?, sourceSessionName? }`), and `hasVerifiedCheckpoint`. Never exposes raw `acpSessionId` secrets or absolute host paths.
-- **Rework session policy override** (`hitl_requests.session_policy`, `text`, migration `0526`): nullable column constrained to `'resume' | 'new_session'`, persisted when a human responder submits a rework decision and revalidated at execution time.
+- **Rework session policy override** (`hitl_requests.session_policy`, `text`, migration `0544`): nullable column constrained to `'resume' | 'new_session'`, persisted when a human responder submits a rework decision and revalidated at execution time.
 - **Confirmation fingerprint** (`confirmationFingerprint`, lowercase 64-hex SHA-256): returned by `POST review-feedback-preview` and binding `getWorkspaceReviewFingerprint` plus `verifiedAttemptCheckpoint` (on `host_owned`), `targetNodeId`, `workspacePolicy`, `sessionPolicy`, and `eligibility.reason`.
 - **Full rework (`fresh-attempt`)**: destructive rework mode offered strictly when `rework.workspacePolicies` explicitly lists `"fresh-attempt"`. Restores the latest executable attempt's `snapshot^` via `verifiedAttemptCheckpoint`, filters the target node's prior attempts out of `reduceLedger`, marks its prior `current` artifacts `stale`/`superseded`, and locks `sessionPolicy` to `new_session`.
 - **Public run-timeline attempt projection** (`getRunTimeline`, `web/lib/queries/run.ts`): exposes `workspacePolicy`, `sessionPolicy`, `sessionFallback`, `checkpointRef`, `actionPromptOrdinal`, and `outputRepair` while strictly omitting `outputRepairSnapshot`.
@@ -115,7 +115,7 @@ Uses existing `pino` loggers governed by `LOG_LEVEL` (default `info`). Never emi
 
 ## Linked artifacts
 
-- [ADR-247](../decisions/adr-247.md) · [ADR-081](../decisions/adr-081.md) · [ADR-114](../decisions/adr-114.md) · [ADR-215](../decisions/adr-215.md)
+- [ADR-252](../decisions/adr-252.md) · [ADR-081](../decisions/adr-081.md) · [ADR-114](../decisions/adr-114.md) · [ADR-215](../decisions/adr-215.md)
 - [AI output repair traceability](ai-output-repair-traceability.md)
 - [AI output repair ERD](../db/ai-output-repair.md) · [Consolidated ERD](../db/erd.dbml)
 - [Implementation plan](../../.ai-factory/plans/ai_output_repair_plan.md)

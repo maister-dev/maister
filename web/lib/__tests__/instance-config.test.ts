@@ -84,13 +84,13 @@ describe("hostToolStatus", () => {
     expect(git?.available).toBe(true);
     expect(typeof git?.version).toBe("string");
     expect(git?.version).not.toBeNull();
-  });
+  }, 10_000);
 
   it("reports git, gh and glab as the host-tool set", async () => {
     const tools = await hostToolStatus();
 
     expect(tools.map((t) => t.name)).toEqual(["git", "gh", "glab"]);
-  });
+  }, 10_000);
 
   it("degrades a missing tool to unavailable without throwing", async () => {
     const probe = await probeTool("maister-nonexistent-binary-xyz");

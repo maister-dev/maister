@@ -308,18 +308,18 @@ export type RunAgentStepCtx = {
   // ADR-130: derived capability-enforcement set (deriveSessionEnforcementProfile in
   // runGraph), threaded onto the session body so the capability_guard interceptor arms.
   enforcementProfile?: SessionEnforcementProfile;
-  /** ADR-247 (T13): defer eager deleteSession after end_turn so runner-graph can run same-session output repair. */
+  /** ADR-252 (T13): defer eager deleteSession after end_turn so runner-graph can run same-session output repair. */
   keepOpenForRepair?: boolean;
-  /** ADR-247 (T13): Tier 1 live-session reuse handle returned by the immediately preceding turn. */
+  /** ADR-252 (T13): Tier 1 live-session reuse handle returned by the immediately preceding turn. */
   reuseKeptSession?: KeptAgentSession;
-  /** ADR-247 (T13): focused corrective prompt payload (skips persona/memory/ambient/task replay). */
+  /** ADR-252 (T13): focused corrective prompt payload (skips persona/memory/ambient/task replay). */
   repairPromptOverride?: RepairPromptOverride;
-  /** ADR-247 (T13): gates promptOrdinal > 0 branches (answer/media replay) on the active resume kind. */
+  /** ADR-252 (T13): gates promptOrdinal > 0 branches (answer/media replay) on the active resume kind. */
   actionResumeKind?: FlowActionResume["kind"];
   db?: DbClientLike;
 };
 
-/** ADR-247 (T13): live ACP session kept open across post-action validation for Tier 1 repair. */
+/** ADR-252 (T13): live ACP session kept open across post-action validation for Tier 1 repair. */
 export type KeptAgentSession = Readonly<{
   hostSessionId: HostSessionId;
   sessionId: string;
@@ -330,7 +330,7 @@ export type KeptAgentSession = Readonly<{
   execution: AgentExecution;
 }>;
 
-/** ADR-247 (T13): corrective prompt payload locked by authorizeOutputRepair. */
+/** ADR-252 (T13): corrective prompt payload locked by authorizeOutputRepair. */
 export type RepairPromptOverride = Readonly<{
   text: string;
   sha256: string;
@@ -1445,7 +1445,7 @@ function isHostOwnedSessionWorkspace(
   );
 }
 
-/** ADR-247 (T13): builds the exact corrective prompt dispatched for an output-repair turn. */
+/** ADR-252 (T13): builds the exact corrective prompt dispatched for an output-repair turn. */
 export function resolveRepairDispatchPrompt(
   override: RepairPromptOverride,
   hasResumeSessionId: boolean,
@@ -1456,7 +1456,7 @@ export function resolveRepairDispatchPrompt(
 }
 
 /**
- * ADR-247 (T13): tears down a kept live ACP session, preserving PR #77's
+ * ADR-252 (T13): tears down a kept live ACP session, preserving PR #77's
  * `requireConfirmedTeardown` contract by yielding `FlowPromptContinuationPending`
  * when a host-owned session delete fails without fencing or driver-claim loss.
  */
@@ -2622,7 +2622,7 @@ async function runNewSession(
         // consumer sees `session.exited{reason:"checkpoint"}` on the stream.
         // Give that signal a moment to land, then treat the turn as paused.
         if (await assignmentIsCurrent(ctx.db ?? getDb(), execution)) {
-          // ADR-247: Tier 1 live_reuse against a gone session fails pre-accept
+          // ADR-252: Tier 1 live_reuse against a gone session fails pre-accept
           // with 404/session_not_found/session_exited; fail fast for Tier 1→2
           // promotion only when the assignment is still current.
           if (

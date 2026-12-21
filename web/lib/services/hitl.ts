@@ -4155,6 +4155,14 @@ async function handleFormHumanResponse(
         answerAttribution,
         rawResponse,
       );
+    // ADR-252 (EDGE-RWS-04): evaluate preview fingerprints strictly AFTER the
+    // same-payload idempotency branches above so an identical replay returns 200
+    // even when the preview has moved on or fingerprints were omitted, while
+    // failing fast on missing fingerprints before inspecting workspace dirtiness.
+    const reviewPreviewFingerprints = isReviewRework
+      ? requireReviewPreviewFingerprints(body)
+      : null;
+
     if (
       answerAttribution?.answeredVia === "personal_token" &&
       isReviewSchema(lockedHitl.schema)
@@ -4165,11 +4173,7 @@ async function handleFormHumanResponse(
         lockedHitl.dirtyResolution,
       );
 
-    if (isReviewRework) {
-      // ADR-247 (EDGE-RWS-04): evaluate preview fingerprints strictly AFTER the
-      // same-payload idempotency branches above so an identical replay returns 200
-      // even when the preview has moved on or fingerprints were omitted.
-      const reviewPreviewFingerprints = requireReviewPreviewFingerprints(body);
+    if (isReviewRework && reviewPreviewFingerprints) {
       const preview = await buildReviewFeedbackPreview({
         db: tx,
         runId,

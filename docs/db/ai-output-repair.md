@@ -1,8 +1,8 @@
 # AI output repair and rework session persistence
 
-**Status:** Implemented ([ADR-247](../decisions/adr-247.md), forward-only PostgreSQL migration `0526_output_repair_and_rework_session.sql`).
+**Status:** Implemented ([ADR-252](../decisions/adr-252.md), forward-only PostgreSQL migration `0544_output_repair_and_rework_session.sql`).
 
-This domain adds **zero** new PostgreSQL tables and requires **no** supervisor SQLite schema bump (SQLite stays at `HOST_STATE_SCHEMA_VERSION = 29`, reusing `command_receipts` and `workspaces.file_roots`). It extends `node_attempts` and `hitl_requests` with three nullable columns and tightens CHECK constraints using `NOT VALID` followed by `VALIDATE CONSTRAINT`.
+This domain adds **zero** new PostgreSQL tables and requires **no** supervisor SQLite schema bump (SQLite stays at `HOST_STATE_SCHEMA_VERSION = 31`, reusing `command_receipts` and `workspaces.file_roots`). It extends `node_attempts` and `hitl_requests` with three nullable columns and tightens CHECK constraints using `NOT VALID` followed by `VALIDATE CONSTRAINT`.
 
 The diagram shows how `node_attempts` and `hitl_requests` relate to `runs`, `execution_assignments`, `execution_commands`, `run_session_incarnations`, and `artifact_instances` for output repair and rework session selection.
 
@@ -49,7 +49,7 @@ erDiagram
     }
 ```
 
-## Column and constraint summary (migration `0526`)
+## Column and constraint summary (migration `0544`)
 
 - **`node_attempts.output_repair` (`jsonb`, nullable):** Public-safe compact repair ledger (`node_attempts_output_repair_check`). Enforces `schemaVersion = 1`, `status IN ('pending','running','repaired','exhausted','session_unavailable','non_recoverable','cancelled')`, integer `maxTurns` and `usedTurns` in `0..5`, `usedTurns <= maxTurns`, `originalFailure` object, `rounds` array with `jsonb_array_length(rounds) = usedTurns`, and `pg_column_size(output_repair) <= 65536`. Full prompt text is never stored here (worst-case size `~41 KiB` at 5 rounds × 25 deficiencies × 160-char summaries).
 - **`node_attempts.output_repair_snapshot` (`jsonb`, nullable):** Private ephemeral working state (`node_attempts_output_repair_snapshot_check`). Enforces `schemaVersion = 1` and restricts top-level keys to `{ schemaVersion, validStructuredOutput, workspaceFileBaseline, pendingPrompt, pendingVerification }`. Cleared (`pendingPrompt` and `pendingVerification` set to `null`) on terminal closure and omitted from `getRunTimeline`.

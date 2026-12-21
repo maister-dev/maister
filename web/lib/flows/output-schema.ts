@@ -401,7 +401,7 @@ function collectFieldIssues(
 }
 
 /**
- * ADR-247: bounded, deterministically sorted multi-issue variant of
+ * ADR-252: bounded, deterministically sorted multi-issue variant of
  * `validateStructuredOutput`. Leaves `validateStructuredOutput`'s single-error
  * return message untouched for backward compatibility.
  */

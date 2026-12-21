@@ -327,9 +327,9 @@ export type ValidateNodeStructuredOutputArgs = {
   // change which schema an in-flight attempt is held to.
   resultContract?: RunResultContract | null;
   knowledgeAccess?: KnowledgeAccessCapture | null;
-  /** ADR-247: when true, do not markNodeFailed on invalid output (caller runs repair/disposition). */
+  /** ADR-252: when true, do not markNodeFailed on invalid output (caller runs repair/disposition). */
   deferFailure?: boolean;
-  /** ADR-247: when true, also return deterministically sorted multi-issue schema diagnostics. */
+  /** ADR-252: when true, also return deterministically sorted multi-issue schema diagnostics. */
   collectAll?: boolean;
   db: Db;
 };

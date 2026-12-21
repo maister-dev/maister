@@ -122,7 +122,7 @@ export async function notifyAutonomousDecisionChanged(
   )::text)`);
 }
 
-/** ADR-247 (RWS-07): wake Run summary viewers when same-attempt output repair state changes. */
+/** ADR-252 (RWS-07): wake Run summary viewers when same-attempt output repair state changes. */
 export async function notifyOutputRepairChanged(
   tx: Pick<Db, "execute">,
   runId: string,

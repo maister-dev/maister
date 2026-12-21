@@ -2057,18 +2057,38 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
       const first = await load();
       expect(first.status).toBe(200);
       const stale = await first.json();
-      expect(stale).toEqual({
+      expect(stale).toMatchObject({
         reviewSourceFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
         reviewFeedbackFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+        reworkTargets: [expect.objectContaining({ targetNodeId: "implement" })],
+        confirmationFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
       });
       await writeFile(join(worktreePath, "parser.txt"), "Changed review source\n");
       await git(worktreePath, "add", "parser.txt");
-      expect((await POST(makePostRequest(runId, hitlId, token.secret, { response, ...stale }), params)).status).toBe(409);
+      expect(
+        (
+          await POST(
+            makePostRequest(runId, hitlId, token.secret, {
+              response,
+              reviewSourceFingerprint: stale.reviewSourceFingerprint,
+              reviewFeedbackFingerprint: stale.reviewFeedbackFingerprint,
+            }),
+            params,
+          )
+        ).status,
+      ).toBe(409);
       const current = await load();
       expect(current.status).toBe(200);
       const witnesses = await current.json();
       expect(witnesses.reviewSourceFingerprint).not.toBe(stale.reviewSourceFingerprint);
-      const submitted = await POST(makePostRequest(runId, hitlId, token.secret, { response, ...witnesses }), params);
+      const submitted = await POST(
+        makePostRequest(runId, hitlId, token.secret, {
+          response,
+          reviewSourceFingerprint: witnesses.reviewSourceFingerprint,
+          reviewFeedbackFingerprint: witnesses.reviewFeedbackFingerprint,
+        }),
+        params,
+      );
       expect(submitted.status, await submitted.clone().text()).toBe(200);
       const [accepted] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlId));
       expect(accepted).toMatchObject({

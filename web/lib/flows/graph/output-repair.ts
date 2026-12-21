@@ -1,5 +1,5 @@
 /**
- * Pure (client- and server-safe) contracts for ADR-247 AI output repair.
+ * Pure (client- and server-safe) contracts for ADR-252 AI output repair.
  *
  * `NodeAttemptOutputRepair` holds compact, public-safe metadata persisted in
  * `node_attempts.output_repair` (<= 65,536 bytes; no raw prompt text, secrets,
@@ -156,7 +156,7 @@ export function manifestSupportsOutputRepair(
 }
 
 /**
- * Returns the first ADR-247 feature declared in a manifest (requiring
+ * Returns the first ADR-252 feature declared in a manifest (requiring
  * `compat.engine_min >= "3.18.0"`), or `null` when none are present.
  * Shared between `web/lib/config.ts` and client-safe Flow Studio linters.
  */
@@ -651,7 +651,7 @@ export function resolveEffectiveRepairPolicy(input: {
 
 /**
  * Public-safe corrective-turn badge metadata attached to recorded AI
- * output-repair prompt rows in the Run transcript (ADR-247, RWS-07).
+ * output-repair prompt rows in the Run transcript (ADR-252, RWS-07).
  */
 export interface TranscriptOutputRepairTurn {
   round: number;

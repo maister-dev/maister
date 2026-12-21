@@ -265,7 +265,7 @@ export function buildRepairExpectedContract(
 }
 
 /**
- * ADR-247 (T14/T15): runs all deterministic post-action output checks before
+ * ADR-252 (T14/T15): runs all deterministic post-action output checks before
  * `pre_finish.gates`, artifact promotion, and result publication.
  */
 export async function evaluateAiAttemptOutputs(
@@ -836,7 +836,7 @@ export async function commandFailedPreAcceptSessionLoss(
 }
 
 /**
- * ADR-247 (AOR-08 / AOV-07): evaluate host-sealed `plan_review` runtime objects
+ * ADR-252 (AOR-08 / AOV-07): evaluate host-sealed `plan_review` runtime objects
  * (including immutable `revisionObjectId` revisions sealed under `report_all`
  * live reuse and ordinal bindings on Tier 2/3) before closing the ACP session.
  */
@@ -1330,7 +1330,7 @@ export function isPreAcceptSessionLossError(err: unknown): boolean {
 }
 
 /**
- * ADR-247 (T20/T21): persist `pendingVerification`, invoke host-authoritative
+ * ADR-252 (T20/T21): persist `pendingVerification`, invoke host-authoritative
  * `verifyWorkspaceOutputs` across L/D/W/H, and clear `pendingVerification` once
  * settled (leaving it intact on crash/transport error for deterministic replay).
  */

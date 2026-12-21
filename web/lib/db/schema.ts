@@ -9103,12 +9103,12 @@ export const nodeAttempts = pgTable(
     outputContract: jsonb(
       "output_contract",
     ).$type<NodeAttemptOutputContract | null>(),
-    // ADR-247 (migration 0526): compact, public-safe bounded metadata for
+    // ADR-252 (migration 0544): compact, public-safe bounded metadata for
     // same-attempt AI output repair (<= 65,536 bytes; no raw prompt text).
     outputRepair: jsonb(
       "output_repair",
     ).$type<NodeAttemptOutputRepair | null>(),
-    // ADR-247 (migration 0526): private ephemeral working state for output
+    // ADR-252 (migration 0544): private ephemeral working state for output
     // repair (baseline hashes, retained structured output, current pending
     // prompt/verification). Never projected into client DTOs.
     outputRepairSnapshot: jsonb(
@@ -10648,7 +10648,7 @@ export const hitlRequests = pgTable(
     // a graph human_review HITL, validated against schema's allow-list.
     decision: text("decision"),
     workspacePolicy: text("workspace_policy"),
-    // ADR-247 (migration 0526): optional operator-chosen session policy on a
+    // ADR-252 (migration 0544): optional operator-chosen session policy on a
     // human Gate rework response; NULL preserves prior/manifest resolution.
     sessionPolicy: text("session_policy", {
       enum: ["resume", "new_session"],

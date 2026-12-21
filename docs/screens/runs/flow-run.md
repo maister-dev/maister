@@ -7,7 +7,7 @@ transcript. The active decision surface uses the same request and draft. An
 accepted answer stays in the transcript with its note and recorded response
 channel. [Structured Ask lifecycle](../../system-analytics/structured-ask.md)
 
-## AI output repair and Human Gate rework controls (Implemented — ADR-247)
+## AI output repair and Human Gate rework controls (Implemented — ADR-252)
 
 Node attempt rows and the node detail panel render bounded same-attempt AI output repair progress (`Repair r of N`, `aria-live="polite"`) and expandable round history from the public `outputRepair` projection over the existing Run stream without client polling (`web/components/runs/output-repair-summary.tsx`). Human Gate rework surfaces expose declared workspace policies (including opt-in `fresh-attempt` full rework), conditional target-session pickers (`resume` vs `new_session`), eligibility/lock badges, and `confirmationFingerprint`-bound confirmation dialogs (`web/components/board/rework-policy-pickers.tsx`). Behavior contracts live in [AI output repair](../../system-analytics/ai-output-repair.md) and [Rework session selection](../../system-analytics/rework-session-selection.md).
 

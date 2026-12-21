@@ -79,7 +79,7 @@ export type TranscriptLabels = {
   // ADR-182: the badge of a user row sent while the agent was busy. Optional —
   // only the scratch surface accepts such messages.
   deliveryBadge?: (delivery: "queued" | "steered") => string;
-  // ADR-247 (RWS-07): corrective-turn badge on AI output-repair prompts.
+  // ADR-252 (RWS-07): corrective-turn badge on AI output-repair prompts.
   outputRepairTurnBadge?: (turn: TranscriptOutputRepairTurn) => string;
 };
 

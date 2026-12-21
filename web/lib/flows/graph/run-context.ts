@@ -159,7 +159,7 @@ export async function writeRunContext(args: {
   // ADR-122: the already-recalled ambient brain projection (or undefined).
   // buildRunContext receives it as plain data — it never recalls/embeds.
   brain?: BrainAmbientEntry[];
-  // ADR-247: exclude a rework target's prior attempts during `fresh-attempt`.
+  // ADR-252: exclude a rework target's prior attempts during `fresh-attempt`.
   excludeNodeId?: string | null;
 }): Promise<void> {
   const {

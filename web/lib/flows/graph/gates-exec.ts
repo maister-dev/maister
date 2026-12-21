@@ -1007,7 +1007,7 @@ async function legacyMutationEvidence(
   };
 }
 
-/** ADR-247 (T15): read node-scoped changed paths for explicit `output.changes` evaluation. */
+/** ADR-252 (T15): read node-scoped changed paths for explicit `output.changes` evaluation. */
 export async function readNodeChangedPaths(args: {
   node: CompiledNode;
   loaded: LoadedRun;

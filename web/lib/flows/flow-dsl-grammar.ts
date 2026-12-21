@@ -347,7 +347,7 @@ The flow-level \`result.export\`, \`delegation.max_active_children\` and
 \`required: true\` excuses ABSENCE only — a present-but-invalid payload always
 fails \`CONFIG\` unless \`on_mismatch\` routes it into rework.
 
-### AI output repair (engine_min >= 3.18.0, ADR-247)
+### AI output repair (engine_min >= 3.18.0, ADR-252)
 
 Opt-in bounded same-attempt corrective loop for \`ai_coding\`, \`judge\`, and
 \`orchestrator\` nodes. Any new keyword below requires

@@ -1417,9 +1417,11 @@ paths:
         ADR-245) correlate the snapshot with `/health` to eliminate restart
         races; all three must appear together whenever any profile-2 identity
         field or flag (`multiWindowUploadV2`, `workspaceFileRefV1`,
-        `workspaceGitRecovery`, `operationalWorkspace`) is present.
+        `workspaceGitRecovery`, `operationalWorkspace`,
+        `workspaceOutputVerification`) is present.
         Responses vary on `x-maister-capability-profile`,
-        `x-maister-workspace-git-recovery`, `x-maister-operational-workspace`, and
+        `x-maister-workspace-git-recovery`, `x-maister-operational-workspace`,
+        `x-maister-workspace-output-verification`, and
         `x-maister-execution-host-key`. A 404 is the only bounded legacy signal.
         Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` degrades fail-closed
         (omitting AI file-runner qualification with WARN logging, never HTTP
@@ -4725,9 +4727,9 @@ paths:
           maxLength: 256
     post:
       operationId: verifyWorkspaceOutputs
-      summary: Verify and optionally seal declared AI node workspace outputs (ADR-247)
+      summary: Verify and optionally seal declared AI node workspace outputs (ADR-252)
       description: |
-        (Implemented — ADR-247) Fenced, receipt-backed verification of 1..13 declared
+        (Implemented — ADR-252) Fenced, receipt-backed verification of 1..13 declared
         workspace output files using the native confined reader and `file_roots`
         witness. `mode: "baseline"` runs before turn 0 and hashes existing files
         without buffering bytes; `mode: "verify"` checks SHA-256 freshness against
@@ -6411,7 +6413,7 @@ components:
           enum: [fail_fast, report_all]
           default: fail_fast
           description: |
-            (Implemented — ADR-247) Controls post-turn sealing of predeclared
+            (Implemented — ADR-252) Controls post-turn sealing of predeclared
             `outputObjects`. `fail_fast` (default) preserves existing behavior.
             `report_all` records per-object outcomes in `runtimeObjectOutcomes`
             without aborting on the first missing file and invokes
@@ -6735,7 +6737,7 @@ components:
           type: array
           maxItems: 32
           description: |
-            (Implemented — ADR-247) Present when the session was created with
+            (Implemented — ADR-252) Present when the session was created with
             `sealMode: "report_all"`. Reports per-object sealing outcomes without
             private paths or content; `runtimeObjects` stays populated for
             backward compatibility.

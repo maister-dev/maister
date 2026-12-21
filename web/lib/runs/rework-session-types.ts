@@ -39,7 +39,7 @@ export type EffectiveReworkSessionSource =
   | "fresh-attempt";
 
 /**
- * Interactive UI default session policy per workspace policy (ADR-247, RWS-01/04/05).
+ * Interactive UI default session policy per workspace policy (ADR-252, RWS-01/04/05).
  * `rewind-to-node-checkpoint` and `fresh-attempt` always pre-select `new_session`
  * so an interactive reviewer never accidentally retains stale context after a rollback.
  */
@@ -59,7 +59,7 @@ export function resolveReworkSessionDefaults(input: {
 
 /**
  * Whether the operator is prevented from choosing `resume` for a given workspace
- * policy and target-session eligibility (ADR-247, RWS-01/04).
+ * policy and target-session eligibility (ADR-252, RWS-01/04).
  */
 export function isSessionPolicyLocked(input: {
   workspacePolicy: WorkspacePolicy;
@@ -77,7 +77,7 @@ export function isSessionPolicyLocked(input: {
 }
 
 /**
- * Runner-side rework session policy resolution (ADR-247, RWS-04/05).
+ * Runner-side rework session policy resolution (ADR-252, RWS-04/05).
  * Non-interactive API/MCP callers omitting `sessionPolicy` on
  * `rewind-to-node-checkpoint` keep legacy 4-level resolution when
  * `compat.engine_min < "3.18.0"` and default to `new_session` at `>= "3.18.0"`.

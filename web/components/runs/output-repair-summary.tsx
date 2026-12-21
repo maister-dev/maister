@@ -116,7 +116,7 @@ function formatDeficiencyTarget(
 
 /**
  * Public-safe presenter for bounded AI output repair progress and history
- * (ADR-247, RWS-07). Renders strictly from server/stream-backed DTO state with
+ * (ADR-252, RWS-07). Renders strictly from server/stream-backed DTO state with
  * zero client polling, and never flashes `Failed` for a repaired attempt.
  */
 export function OutputRepairSummary({

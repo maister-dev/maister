@@ -90,7 +90,7 @@ export type FlowClarificationResume = ActionResumeIdentity &
     }> | null;
   }>;
 
-/** ADR-247: bounded same-attempt corrective turn queued after post-action validation. */
+/** ADR-252: bounded same-attempt corrective turn queued after post-action validation. */
 export type FlowOutputRepairResume = ActionResumeIdentity &
   Readonly<{
     kind: "output_repair";
@@ -432,7 +432,7 @@ export type AuthorizeOutputRepairOutcome =
     };
 
 /**
- * ADR-247: atomically authorizes the next same-attempt output repair round.
+ * ADR-252: atomically authorizes the next same-attempt output repair round.
  *
  * Lock order (plan §5.1):
  *   runs (FOR NO KEY UPDATE) → execution_assignments (FOR NO KEY UPDATE) →
@@ -799,7 +799,7 @@ export function isProvedPreAcceptSessionLoss(command: {
 }
 
 /**
- * ADR-247: advances `action_prompt_ordinal` (when an earlier command occupied
+ * ADR-252: advances `action_prompt_ordinal` (when an earlier command occupied
  * it) and switches `dispatchMode` after a proved pre-accept Tier 1 rejection or
  * a Tier 2 `CHECKPOINT` refusal, without incrementing `output_repair.usedTurns`.
  * Never promotes an accepted or `unknown` prompt outcome.

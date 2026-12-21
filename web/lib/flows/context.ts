@@ -32,7 +32,7 @@ function truncateOutput(s: string | null, cap: number): string {
 }
 
 /**
- * ADR-247 (RWS-04): exclude the rework target's prior attempts when executing a
+ * ADR-252 (RWS-04): exclude the rework target's prior attempts when executing a
  * `fresh-attempt` ("Full rework") so its prompt and blackboard see earlier nodes
  * and `commentsVar` without stale results from its discarded attempts.
  */

@@ -477,14 +477,10 @@ export async function probeTool(name: string): Promise<HostTool> {
 }
 
 export async function hostToolStatus(): Promise<HostTool[]> {
-  return [
-    await probeTool("git"),
-    await probeTool("gh"),
-    await probeTool("glab"),
-  ];
+  return Promise.all([probeTool("git"), probeTool("gh"), probeTool("glab")]);
 }
 
-// ADR-247: instance-wide ceiling on automatic AI output repair corrective turns
+// ADR-252: instance-wide ceiling on automatic AI output repair corrective turns
 // per node attempt. Accepts integers 0..5 (default 5); 0 acts as a kill switch
 // disabling automatic repair across all Flows. Invalid values throw CONFIG.
 export function maxOutputRepairTurns(): number {

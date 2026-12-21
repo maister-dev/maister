@@ -519,7 +519,7 @@ const nodeInputSchema = z
   })
   .passthrough();
 
-// ADR-247: opt-in bounded automatic output repair policy (engine_min >= 3.18.0).
+// ADR-252: opt-in bounded automatic output repair policy (engine_min >= 3.18.0).
 // Kept sparse: defaults (max_turns=2, on_session_unavailable=fail,
 // on_exhaustion=fail) are applied at evaluation time, not injected during parse.
 export const outputRepairPolicySchema = z
@@ -549,7 +549,7 @@ export const outputRepairPolicySchema = z
 
 export type OutputRepairPolicy = z.infer<typeof outputRepairPolicySchema>;
 
-// ADR-247: explicit verifiable repository-change expectation for an AI node.
+// ADR-252: explicit verifiable repository-change expectation for an AI node.
 export const outputChangesSchema = z
   .object({
     required: z.boolean(),
@@ -580,7 +580,7 @@ export const nodeOutputSchema = z
             requiredFor: z.array(z.enum(["review", "merge"])).optional(),
             current: z.boolean().optional(),
             visual_evidence: namedVisualEvidence.optional(),
-            // ADR-247 (engine_min >= 3.18.0): kept sparse; evaluated defaults
+            // ADR-252 (engine_min >= 3.18.0): kept sparse; evaluated defaults
             // are allow_empty=true and root="workspace" (AI) / "attempt" (cli/check).
             allow_empty: z.boolean().optional(),
             required_sections: z
@@ -614,9 +614,9 @@ export const nodeOutputSchema = z
       })
       .strict()
       .optional(),
-    // ADR-247 (engine_min >= 3.18.0): bounded same-attempt output repair policy.
+    // ADR-252 (engine_min >= 3.18.0): bounded same-attempt output repair policy.
     repair: outputRepairPolicySchema.optional(),
-    // ADR-247 (engine_min >= 3.18.0): explicit verifiable change expectation.
+    // ADR-252 (engine_min >= 3.18.0): explicit verifiable change expectation.
     changes: outputChangesSchema.optional(),
   })
   .passthrough();
@@ -639,7 +639,7 @@ export const reworkSchema = z
     commentsVar: z.string().min(1).optional(),
     // M30 (ADR-081): transition-level session policy — highest precedence.
     session_policy: sessionPolicySchema.optional(),
-    // ADR-247 (engine_min >= 3.18.0): allow an operator at a human Gate to
+    // ADR-252 (engine_min >= 3.18.0): allow an operator at a human Gate to
     // override an explicit `new_session` policy when the target is eligible.
     allow_session_override: z.boolean().optional(),
     // ADR-118: on effective-attempt exhaustion of THIS loop node, route via
@@ -1505,7 +1505,7 @@ export const flowYamlV1Schema = graphOnlyManifestInputSchema.pipe(
         .object({ confidence_min: z.number().min(0).max(1).optional() })
         .strict()
         .optional(),
-      // M30 (ADR-081) + ADR-247: flow-level defaults. Lowest declared
+      // M30 (ADR-081) + ADR-252: flow-level defaults. Lowest declared
       // precedence (above engine defaults only).
       defaults: z
         .object({

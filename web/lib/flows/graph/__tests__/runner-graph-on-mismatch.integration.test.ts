@@ -240,7 +240,7 @@ describe("runGraph — M38 on_mismatch rework", () => {
   it("records the actually applied workspacePolicy (keep) when a legacy non-git rewind degrades", async () => {
     // The flow allows ONLY rewind-to-node-checkpoint (no "keep"). Because the
     // legacy non-git fixture captures no checkpoint, apply degrades to keep
-    // with a WARN (the marker survives and attempt 2 succeeds). Per ADR-247
+    // with a WARN (the marker survives and attempt 2 succeeds). Per ADR-252
     // (AOR-03), the ledger records the actually applied policy ("keep"); see
     // runner-graph-session-continuity.integration.test.ts for the git-checkpoint
     // case recording "rewind-to-node-checkpoint".
@@ -280,7 +280,7 @@ describe("runGraph — M38 on_mismatch rework", () => {
 
     expect(attempts).toHaveLength(2);
     expect(attempts[0].status).toBe("Reworked");
-    // ADR-247 (AOR-03): record the actually applied policy when degraded.
+    // ADR-252 (AOR-03): record the actually applied policy when degraded.
     expect(attempts[0].workspacePolicy).toBe("keep");
     expect(attempts[1].status).toBe("Succeeded");
   }, 60_000);

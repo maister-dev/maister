@@ -2423,7 +2423,7 @@ async function seedM11aFixture(
   };
 }
 
-// ADR-247 (E2E-RWS-06): Human Gate rework session selection, full rework
+// ADR-252 (E2E-RWS-06): Human Gate rework session selection, full rework
 // (fresh-attempt), and Run UI output-repair history visibility.
 async function seedOutputRepairReworkFixture(
   pool: Pool,

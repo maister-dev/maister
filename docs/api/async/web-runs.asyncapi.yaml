@@ -38,7 +38,7 @@ info:
     `state: accepted`. A Flow owner includes the node ID. Reconnecting clients read
     the authoritative owner to distinguish acceptance from delivery.
 
-    (Implemented — ADR-247) Output repair emits four additive canonical manager
+    (Implemented — ADR-252) Output repair emits four additive canonical manager
     event types via `appendManagerRunStreamEvent`: `node.output_repair.started`,
     `node.output_repair.round_completed`, `node.output_repair.resolved`, and
     `node.output_repair.stopped`. Browser frames keep the closed metadata-only
@@ -239,7 +239,7 @@ channels:
 
   execution_events.output_repair:
     description: |
-      (Implemented — ADR-247) Manager-persisted canonical `execution_events` rows
+      (Implemented — ADR-252) Manager-persisted canonical `execution_events` rows
       for bounded same-attempt AI output repair (`appendManagerRunStreamEvent`).
       Browser SSE connections on `/api/runs/{runId}/stream` project only the
       closed metadata-only `BrowserCanonicalRunEvent` spine (`type`, `eventId`,
@@ -247,7 +247,7 @@ channels:
       paths, and secrets are never persisted or emitted.
     publish:
       operationId: emitOutputRepairCanonicalEvent
-      summary: Implemented (ADR-247) — canonical manager output-repair lifecycle facts
+      summary: Implemented (ADR-252) — canonical manager output-repair lifecycle facts
       message:
         oneOf:
           - $ref: "#/components/messages/OutputRepairStarted"

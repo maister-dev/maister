@@ -24,7 +24,7 @@ const PRUNED_LIST_FIELDS: ReadonlySet<string> = new Set([
   "allowedTargets", // rework
   "allowedPaths", // settings.hooks.pathGuard
   "material_axes", // consensus
-  "required_sections", // output.produces[] (ADR-247)
+  "required_sections", // output.produces[] (ADR-252)
 ]);
 
 function stripUndefined(
@@ -40,7 +40,7 @@ function stripUndefined(
 }
 
 /**
- * Remove empty/undefined ADR-247 sub-objects from a node's `output` block so
+ * Remove empty/undefined ADR-252 sub-objects from a node's `output` block so
  * set → clear → re-set leaves YAML strictly sparse (RWS-08).
  */
 export function compactSparseOutput(

@@ -1801,32 +1801,6 @@ export function validateGraphManifest(
     );
   }
 
-  // ADR-247: AI output repair, output.changes, AI produces[].path, produces
-  // metadata (allow_empty / required_sections / root), and
-  // rework.allow_session_override require engine_min >= 3.18.0.
-  const outputRepairFeature = firstOutputRepairFeature(manifest, nodes);
-
-  if (
-    outputRepairFeature !== null &&
-    !semverGte(engineMin, OUTPUT_REPAIR_ENGINE_MIN)
-  ) {
-    log.warn(
-      {
-        flowName: manifest.name,
-        flowYamlPath,
-        ruleCode: "output_repair_engine_min",
-        feature: outputRepairFeature,
-        declared: engineMin || "(unset)",
-        required: OUTPUT_REPAIR_ENGINE_MIN,
-      },
-      "[engine-floor] output repair feature below 3.18.0",
-    );
-    throw new MaisterError(
-      "CONFIG",
-      `graph flow ${flowYamlPath} declares ${outputRepairFeature} which requires compat.engine_min >= ${OUTPUT_REPAIR_ENGINE_MIN} (got "${engineMin}") — bump compat.engine_min to ${OUTPUT_REPAIR_ENGINE_MIN} (host engine is ${MAISTER_ENGINE_VERSION})`,
-    );
-  }
-
   // ADR-120 (D12): `input.requires[].inline: true` is valid only on prompt-bearing
   // nodes (ai_coding/judge/orchestrator). On cli/check/human/form an auto-appended
   // XML block would corrupt the command or land on a prompt-less node — refuse.
@@ -1890,8 +1864,37 @@ export function validateGraphManifest(
 
   // Artifact validation (rules 1-5) runs only when engine_min >= 1.2.0.
   // A no-artifacts graph at 1.1.0 is still valid (backward compat).
+  // Runs before the ADR-252 floor check so invalid/empty produces paths and
+  // legacy < 3.18.0 ACP produces[].path declarations retain their specific
+  // Rule 4 diagnostics (which already cite compat.engine_min >= 3.18.0).
   if (semverGte(engineMin, ARTIFACT_ENGINE_MIN)) {
     validateArtifacts(nodes, flowYamlPath, engineMin);
+  }
+
+  // ADR-252: AI output repair, output.changes, AI produces[].path, produces
+  // metadata (allow_empty / required_sections / root), and
+  // rework.allow_session_override require engine_min >= 3.18.0.
+  const outputRepairFeature = firstOutputRepairFeature(manifest, nodes);
+
+  if (
+    outputRepairFeature !== null &&
+    !semverGte(engineMin, OUTPUT_REPAIR_ENGINE_MIN)
+  ) {
+    log.warn(
+      {
+        flowName: manifest.name,
+        flowYamlPath,
+        ruleCode: "output_repair_engine_min",
+        feature: outputRepairFeature,
+        declared: engineMin || "(unset)",
+        required: OUTPUT_REPAIR_ENGINE_MIN,
+      },
+      "[engine-floor] output repair feature below 3.18.0",
+    );
+    throw new MaisterError(
+      "CONFIG",
+      `graph flow ${flowYamlPath} declares ${outputRepairFeature} which requires compat.engine_min >= ${OUTPUT_REPAIR_ENGINE_MIN} (got "${engineMin}") — bump compat.engine_min to ${OUTPUT_REPAIR_ENGINE_MIN} (host engine is ${MAISTER_ENGINE_VERSION})`,
+    );
   }
 
   const nodesById = new Map(nodes.map((n) => [n.id, n]));

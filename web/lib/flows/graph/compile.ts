@@ -388,7 +388,7 @@ export function isPlanReviewProducerNode(
   return false;
 }
 
-/** ADR-247 compile- and load-time validation for output repair, produces paths, and fresh-attempt isolation. */
+/** ADR-252 compile- and load-time validation for output repair, produces paths, and fresh-attempt isolation. */
 export function verifyOutputRepairAndFreshAttempt(
   node: NodeDef,
   nodesById: ReadonlyMap<string, NodeDef>,

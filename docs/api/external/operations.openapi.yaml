@@ -11179,7 +11179,7 @@ paths:
                   reworkTargets:
                     type: array
                     description: |
-                      (Implemented — ADR-247) Server-derived per-target session eligibility
+                      (Implemented — ADR-252) Server-derived per-target session eligibility
                       and allowed workspace policies (no raw `acpSessionId` secrets or
                       absolute host paths; logs emit correlation IDs and digests only).
                     items: { $ref: "#/components/schemas/ExtReworkTargetPreview" }

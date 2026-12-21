@@ -10833,7 +10833,7 @@ paths:
           in: query
           required: false
           description: |
-            (Implemented — ADR-247) Specific `node_attempts.id` validated to belong
+            (Implemented — ADR-252) Specific `node_attempts.id` validated to belong
             to `runId` (for viewing corrective-turn transcripts of a chosen attempt).
             Logs emit correlation IDs only, governed by `LOG_LEVEL`.
           schema: { type: string, minLength: 1, maxLength: 192 }
@@ -12729,12 +12729,12 @@ paths:
                     type: string
                     enum: [resume, new_session]
                     nullable: true
-                    description: (Implemented — ADR-247) Echoed review-rework session policy when present.
+                    description: (Implemented — ADR-252) Echoed review-rework session policy when present.
                   workspacePolicy:
                     type: string
                     enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
                     nullable: true
-                    description: (Implemented — ADR-247) Echoed review-rework workspace policy when present.
+                    description: (Implemented — ADR-252) Echoed review-rework workspace policy when present.
         "401":
           description: No valid session (`UNAUTHENTICATED`).
           content:
@@ -12913,12 +12913,12 @@ paths:
                     type: string
                     enum: [resume, new_session]
                     nullable: true
-                    description: (Implemented — ADR-247) Echoed review-rework session policy when present.
+                    description: (Implemented — ADR-252) Echoed review-rework session policy when present.
                   workspacePolicy:
                     type: string
                     enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
                     nullable: true
-                    description: (Implemented — ADR-247) Echoed review-rework workspace policy when present.
+                    description: (Implemented — ADR-252) Echoed review-rework workspace policy when present.
         "410":
           description: |
             Either the host answered 410 `permission_not_pending` — the
@@ -42037,7 +42037,7 @@ components:
           nullable: true
           allOf:
             - $ref: "#/components/schemas/NodeAttemptOutputRepairPublic"
-          description: (Implemented — ADR-247) Compact public-safe repair summary for the node's latest attempt.
+          description: (Implemented — ADR-252) Compact public-safe repair summary for the node's latest attempt.
     RunPeekPublicResult:
       type: object
       additionalProperties: false
@@ -49101,7 +49101,7 @@ components:
             outputRepairKey:
               type: string
               description: |
-                (Implemented — ADR-247) Compact `<status>:<usedTurns>:<roundCount>`
+                (Implemented — ADR-252) Compact `<status>:<usedTurns>:<roundCount>`
                 version key for `currentStepId` when output repair metadata exists,
                 allowing standalone Run SSE ticks to trigger a refresh without polling.
             nodes:
@@ -49244,7 +49244,7 @@ components:
       type: object
       additionalProperties: false
       required: [round, maxTurns, sessionMode]
-      description: Public-safe badge metadata attached to corrective AI output-repair prompt rows (ADR-247, RWS-07).
+      description: Public-safe badge metadata attached to corrective AI output-repair prompt rows (ADR-252, RWS-07).
       properties:
         round: { type: integer, minimum: 1, maximum: 5 }
         maxTurns: { type: integer, minimum: 1, maximum: 5 }
@@ -49969,7 +49969,7 @@ components:
         reworkTargets:
           type: array
           description: |
-            (Implemented — ADR-247) Server-derived per-target session eligibility and
+            (Implemented — ADR-252) Server-derived per-target session eligibility and
             allowed workspace policies. Never exposes raw `acpSessionId` secrets or
             absolute host paths. Logs emit correlation IDs and digests only.
           items:
@@ -49978,7 +49978,7 @@ components:
           type: string
           pattern: "^[a-f0-9]{64}$"
           description: |
-            (Implemented — ADR-247) SHA-256 confirmation fingerprint binding
+            (Implemented — ADR-252) SHA-256 confirmation fingerprint binding
             `getWorkspaceReviewFingerprint`, `verifiedAttemptCheckpoint` (on
             `host_owned`), `targetNodeId`, `workspacePolicy`, `sessionPolicy`, and
             `eligibility.reason`.
@@ -50072,7 +50072,7 @@ components:
       type: object
       additionalProperties: false
       description: |
-        (Implemented — ADR-247) Public-safe projection of `node_attempts.output_repair`
+        (Implemented — ADR-252) Public-safe projection of `node_attempts.output_repair`
         returned by `getRunTimeline`. Strictly omits `outputRepairSnapshot` and raw
         prompt bodies.
       required: [schemaVersion, status, maxTurns, usedTurns, originalFailure, rounds]
@@ -50221,7 +50221,7 @@ components:
     ReviewDecisionResponse:
       type: object
       description: |
-        (Implemented — M11a / ADR-247) The review-decision fields a graph
+        (Implemented — M11a / ADR-252) The review-decision fields a graph
         `human_review` HITL carries INSIDE the `respond` route's `response`
         object. Validated against the row's server-state allow-list in
         `hitl_requests.schema`; mirrored into
@@ -50254,13 +50254,13 @@ components:
           type: string
           enum: [resume, new_session]
           description: |
-            (Implemented — ADR-247) Optional per-rework session selection persisted
+            (Implemented — ADR-252) Optional per-rework session selection persisted
             to `hitl_requests.session_policy` and revalidated at execution time.
         confirmationFingerprint:
           type: string
           pattern: "^[a-f0-9]{64}$"
           description: |
-            (Implemented — ADR-247) Confirmation fingerprint from
+            (Implemented — ADR-252) Confirmation fingerprint from
             `POST .../review-feedback-preview`; required when
             `workspacePolicy !== "keep"` on review rework (checked after
             same-payload idempotency).

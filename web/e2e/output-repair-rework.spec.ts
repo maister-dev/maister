@@ -1,4 +1,4 @@
-// ADR-247 (Phase 6 T27, E2E-RWS-06): End-to-end verification of Human Gate
+// ADR-252 (Phase 6 T27, E2E-RWS-06): End-to-end verification of Human Gate
 // rework workspace/session pickers, confirmationFingerprint-bound submission,
 // full rework (fresh-attempt) session lock, and Run UI output-repair visibility
 // without leaking private snapshots or raw acpSessionId values.

@@ -700,7 +700,7 @@ components:
         receipt and span are unchanged; output the steered agent produces
         rides the parent's `sourceCommandId`.
 
-        (Implemented — ADR-247) When `session.create` sets `sealMode: "report_all"`,
+        (Implemented — ADR-252) When `session.create` sets `sealMode: "report_all"`,
         a completed `session.prompt` `result` may include `runtimeObjectOutcomes`
         (`objectId`, `status`, optional `revisionObjectId`, `metadata`, `reason`).
         Correlation IDs and digests only; never emits raw paths, prompt bodies,

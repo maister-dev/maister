@@ -1762,7 +1762,7 @@ commented rework, even at the `max_decision_reworks` bound.
   [`external-operations.md`](external-operations.md),
   [`assistant-activity.md`](assistant-activity.md),
   [`flow-graph.md`](flow-graph.md) (graph review decisions),
-  [`rework-session-selection.md`](rework-session-selection.md) (Implemented — ADR-247: target-session eligibility preview, `confirmationFingerprint`, `sessionPolicy`, and opt-in `fresh-attempt` full rework),
+  [`rework-session-selection.md`](rework-session-selection.md) (Implemented — ADR-252: target-session eligibility preview, `confirmationFingerprint`, `sessionPolicy`, and opt-in `fresh-attempt` full rework),
   [`review-comments.md`](review-comments.md) (Implemented — ADR-072:
   line-anchored review threads, `{maxLoops, gateAttempt}` schema fields,
   loop-exhaustion refusal).

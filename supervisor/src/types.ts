@@ -1655,7 +1655,7 @@ export type SessionRecord = {
   workspacePackageInstructions?: string;
   runtimeOutputObjectIds?: string[];
   sealMode?: "fail_fast" | "report_all";
-  /** Latest sealed revision metadata per base predeclared objectId (ADR-247 `report_all`). */
+  /** Latest sealed revision metadata per base predeclared objectId (ADR-252 `report_all`). */
   runtimeOutputLatest?: Map<string, { objectId: string; sha256: string }>;
   // ADR-157: the mount preamble is rendered onto the FIRST prompt of this
   // session only. A resume rebuilds this record, so a respawn re-grounds.

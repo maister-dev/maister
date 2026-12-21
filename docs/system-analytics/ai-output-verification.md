@@ -1,6 +1,6 @@
 # AI output verification
 
-**Status:** Implemented ([ADR-247](../decisions/adr-247.md); live multi-host `QL-*` qualification tracked separately in the matrix). The [traceability matrix](ai-output-repair-traceability.md) maps every requirement and edge case to its enforcing tasks and primary tests.
+**Status:** Implemented ([ADR-252](../decisions/adr-252.md); live multi-host `QL-*` qualification tracked separately in the matrix). The [traceability matrix](ai-output-repair-traceability.md) maps every requirement and edge case to its enforcing tasks and primary tests.
 
 ## Purpose
 
@@ -8,7 +8,7 @@ Define the host-authoritative contract for verifying, checking freshness of, and
 
 ## Domain entities
 
-- **Output verification operation** (`verifyWorkspaceOutputs`, `session.output-verification.v1`, `required: true`): single negotiated control-profile execution-host operation (`81 → 82` in `runtime/execution-host-operations.json`, `<= MAX_HOST_OPERATIONS = 128`) exposed at `POST /v1/workspaces/:id/output-verifications` in `supervisor/src/workspace-prepare-api.ts` and relayed over `L`/`D`/`W`/`H` with zero new `COMMAND_KINDS` in `execution_commands`.
+- **Output verification operation** (`verifyWorkspaceOutputs`, `session.output-verification.v1`, `required: true`): single negotiated control-profile execution-host operation (`85 → 86` in `runtime/execution-host-operations.json`, `<= MAX_HOST_OPERATIONS = 128`) exposed at `POST /v1/workspaces/:id/output-verifications` in `supervisor/src/workspace-prepare-api.ts` and relayed over `L`/`D`/`W`/`H` with zero new `COMMAND_KINDS` in `execution_commands`.
 - **Workspace file baseline** (`node_attempts.output_repair_snapshot.workspaceFileBaseline`): pre-turn-0 map of declared artifact `id` / normalized logical `path` to `{ exists, sha256 }` captured by `verifyWorkspaceOutputs(mode: "baseline")` using `readConfinedWorkspaceFile({ discardBytes: true, computeSha256: true })`.
 - **Pending verification witness** (`node_attempts.output_repair_snapshot.pendingVerification`): in-flight `{ commandId, mode, promptOrdinal, requestDigest, startedAt }` persisted before dispatching `verifyWorkspaceOutputs` so restart replays the deterministic UUIDv5 `commandId` against supervisor `command_receipts`.
 - **Staged candidate seal** (`output_repair.rounds[r].verifiedArtifacts`): sealed runtime-object reference (`objectId`, `sha256`, `sizeBytes`, `mimeType`) produced by `sealWorkspaceOutput` with `source.workspaceDeclaredOutput` and held outside `artifact_instances` `current` rows until every declared output passes validation.
@@ -102,7 +102,7 @@ Uses existing `pino` loggers governed by `LOG_LEVEL` (default `info`). Never log
 
 ## Expectations
 
-- **AOV-01:** `runtime/execution-host-operations.json` registers `verifyWorkspaceOutputs` (`81 → 82`, `<= MAX_HOST_OPERATIONS = 128`) and `workloadVariants.verifyWorkspaceOutputs = { token: "session.output-verification.v1", required: true }`; `intersectOperations` drops the method when the token is absent; and `compileOperationDemand` / `retainedOperationDemand` (expanded to `ai_coding | judge | orchestrator`) plus `capability-decision.ts` refuse older `L`/`D`/`W`/`H` hosts lacking the token for Flows with AI `produces[].path` or `plan_review` repair.
+- **AOV-01:** `runtime/execution-host-operations.json` registers `verifyWorkspaceOutputs` (`85 → 86`, `<= MAX_HOST_OPERATIONS = 128`) and `workloadVariants.verifyWorkspaceOutputs = { token: "session.output-verification.v1", required: true }`; `intersectOperations` drops the method when the token is absent; and `compileOperationDemand` / `retainedOperationDemand` (expanded to `ai_coding | judge | orchestrator`) plus `capability-decision.ts` refuse older `L`/`D`/`W`/`H` hosts lacking the token for Flows with AI `produces[].path` or `plan_review` repair.
 - **AOV-02:** `POST /v1/workspaces/:id/output-verifications` (mounted in `supervisor/src/workspace-prepare-api.ts` with in-flight deduplication and SQLite v29 `command_receipts`) reads exclusively through `readConfinedWorkspaceFile` and `verifyWorkspaceFileRoot`, preserves `invalidFileRefError()` for default callers, seals fresh valid files via `sealWorkspaceOutput` (`source.workspaceDeclaredOutput`), and replays matching `commandId` receipts idempotently without re-reading the workspace.
 - **AOV-03:** `web/lib/execution-host/workspace-output-verification-control.ts` enforces `host_owned`, `removedAt IS NULL`, active assignment, `addressedStopRequestedAt IS NULL`, `companyCancellationIntent IS NULL`, `assertFlowDriverClaim`, and `requireAppliedProjectBinding`, derives declared files strictly from pinned `flow_revisions`, operates identically across `L`, `D`, `W`, and `H` (including `sourceKind === "remote"` with zero `local_direct` fallback and zero Web `fs` calls), and is qualified across physical multi-host topologies (`QL-AOV-03`).
 - **AOV-04:** When multiple declared files are missing or invalid (e.g., 2 of 3 or 0 of 3 present), or when file deficiencies occur alongside structured-output deficiencies, MAIster emits one consolidated corrective request listing all independently detectable deficiencies, preserves valid files, and re-validates the complete set before advancing.
@@ -123,7 +123,7 @@ Uses existing `pino` loggers governed by `LOG_LEVEL` (default `info`). Never log
 
 ## Linked artifacts
 
-- [ADR-247](../decisions/adr-247.md) · [ADR-166](../decisions/adr-166.md) · [ADR-245](../decisions/adr-245.md) · [ADR-246](../decisions/adr-246.md)
+- [ADR-252](../decisions/adr-252.md) · [ADR-166](../decisions/adr-166.md) · [ADR-245](../decisions/adr-245.md) · [ADR-246](../decisions/adr-246.md)
 - [AI output repair traceability](ai-output-repair-traceability.md)
 - [AI output repair ERD](../db/ai-output-repair.md) · [Consolidated ERD](../db/erd.dbml)
 - [Implementation plan](../../.ai-factory/plans/ai_output_repair_plan.md)
