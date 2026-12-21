@@ -9,6 +9,7 @@ export type NativeHost = Readonly<{
   offlineEditPath: string;
   outsideFile: string;
   launches: () => number;
+  checkoutPath: (handle: string) => string;
   registerCheckout: (
     input: Readonly<{
       owner: WorkspaceAssignmentOwner;
@@ -24,4 +25,7 @@ export type NativeHost = Readonly<{
   stop: () => Promise<void>;
 }>;
 
-export declare function bootNativeHost(root: string): Promise<NativeHost>;
+export declare function bootNativeHost(
+  root: string,
+  runnerId?: string,
+): Promise<NativeHost>;

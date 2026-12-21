@@ -4,11 +4,14 @@ import type {
   WorkspacePrepareRequest,
 } from "../../runtime/workspace-prepare";
 import type { HostState, WorkspaceRow } from "./host-state";
+import type { WorkspaceFileRoot } from "./workspace-file-root";
 import type { WorkspaceRegistry } from "./workspace-registry";
 
 import { createHash } from "node:crypto";
-import { mkdir, realpath, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import pino from "pino";
 
@@ -200,6 +203,56 @@ export async function realDirectory(path: string): Promise<string | null> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
+  }
+}
+
+export async function privateDirectory(
+  parent: string,
+  name: string,
+): Promise<string> {
+  const path = join(parent, name);
+  if (!isUnderRoot(parent, path))
+    throw operationalPathUnsafeError(
+      "workspace directory escaped its private root",
+    );
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  const verified = await assertCanonicalDirectoryNoFollow(path, parent);
+
+  return verified.realPath;
+}
+
+/** Git creates the checkout using the host umask. Seal only a freshly created private root. */
+async function secureNewWorktree(
+  path: string,
+  parent: string,
+): Promise<WorkspaceFileRoot> {
+  const root = await assertCanonicalDirectoryNoFollow(path, parent);
+  const handle = await open(
+    path,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
+
+  try {
+    const info = await handle.stat({ bigint: true });
+
+    if (
+      !info.isDirectory() ||
+      Number(info.uid) !== process.geteuid?.() ||
+      String(info.dev) !== root.dev ||
+      String(info.ino) !== root.ino ||
+      String(info.birthtimeNs) !== root.birthtimeNs
+    )
+      throw operationalPathUnsafeError(
+        "New worktree owner or identity changed",
+      );
+    await handle.chmod(0o700);
+    if (((await handle.stat()).mode & 0o7777) !== 0o700)
+      throw operationalPathUnsafeError("New worktree is not private");
+    await verifyWorkspaceFileRoot(root);
+
+    return root;
+  } finally {
+    await handle.close();
   }
 }
 
@@ -822,6 +875,10 @@ export async function prepareOwnedWorkspace(args: {
         let newlyAdoptedHandleId: string | null = null;
         try {
           assertOwner();
+          const newRoot =
+            prepared.createdCheckout && process.platform !== "win32"
+              ? await secureNewWorktree(prepared.path, directory)
+              : null;
           const { handle, replayed } = await registry.adopt({
             runId: owner.runId,
             projectSlug: payload.repositoryId,
@@ -829,7 +886,15 @@ export async function prepareOwnedWorkspace(args: {
             path: prepared.path,
             repoPath: prepared.repositoryPath,
           });
+
           if (!replayed) newlyAdoptedHandleId = handle.id;
+          if (newRoot) {
+            if (!isDeepStrictEqual(newRoot, handle.fileRoots?.workspace))
+              throw operationalPathUnsafeError(
+                "New worktree changed during adoption",
+              );
+            await verifyWorkspaceFileRoot(newRoot);
+          }
           assertOwner();
           state.recordWorkspaceInput(
             handle.id,

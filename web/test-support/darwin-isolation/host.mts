@@ -19,7 +19,7 @@ import {
   offlineEditPath,
 } from "../../../supervisor/test/fixtures/darwin-offline-acp";
 
-export const bootNativeHost: typeof NativeEntry = async (root) => {
+export const bootNativeHost: typeof NativeEntry = async (root, runnerId) => {
   assert.equal(process.platform, "darwin");
   assert.ok(process.arch === "arm64" || process.arch === "x64");
   const homeRoot = join(root, "homes");
@@ -39,7 +39,7 @@ export const bootNativeHost: typeof NativeEntry = async (root) => {
       arch: process.arch,
     };
     const capabilityDigest = isolationCapabilityDigest(capability);
-    let approvedRunner: string | undefined;
+    let approvedRunner = runnerId;
     let launches = 0;
     const supervisor = await bootHost({
       runtimeRoot: root,
@@ -71,6 +71,13 @@ export const bootNativeHost: typeof NativeEntry = async (root) => {
       offlineEditPath,
       outsideFile: acp.outsideFile,
       launches: () => launches,
+      checkoutPath(handle) {
+        const workspace = state.getWorkspace(handle);
+
+        assert.ok(workspace);
+
+        return workspace.realPath;
+      },
       async registerCheckout({
         owner,
         handle,

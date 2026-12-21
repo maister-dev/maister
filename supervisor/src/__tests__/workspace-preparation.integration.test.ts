@@ -1408,6 +1408,12 @@ it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace prep
   );
   if (!workspace) throw new Error("receipt has no owned workspace");
   const path = join(workspace.realPath, "input.txt");
+
+  if (process.platform !== "win32") {
+    expect((await stat(workspace.realPath)).mode & 0o777).toBe(0o700);
+    // Model a retained checkout from a previous host release.
+    await chmod(workspace.realPath, 0o750);
+  }
   expect(await readFile(path, "utf8")).toBe("first\n");
   const workspaceQuery = `/v1/workspaces/${workspace.id}`;
   const inspect = (supervisor: BootedHost) =>
@@ -1452,6 +1458,8 @@ it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace prep
     receipt,
   );
   expect(await readFile(path, "utf8")).toBe("dirty first workspace\n");
+  if (process.platform !== "win32")
+    expect((await stat(workspace.realPath)).mode & 0o777).toBe(0o750);
   const untracked = Array.from({ length: 370 }, (_, index) =>
     join(workspace.realPath, `.untracked-${index}-${"x".repeat(180)}`),
   );
