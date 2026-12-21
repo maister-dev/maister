@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isMaisterError } from "@/lib/errors";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import {
   readAddressedSharedRoot,
@@ -14,7 +15,7 @@ import {
 import type { Db } from "@/lib/execution-host/db";
 import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
 import type { Run } from "@/lib/db/schema";
-import type { TaskLaunchRequest } from "./launch-schema";
+import type { TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
 import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
 import type { LaunchAgentRunInput } from "@/lib/agents/launch";
@@ -452,7 +453,7 @@ export async function resolveServerAgentTaskLaunchSettings(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
+  selection: Partial<TaskLaunchV2Request>,
   source: TaskLaunchServerSourceSnapshot,
 ): Promise<ResolvedAgentLaunchSettings> {
   if (
@@ -497,6 +498,7 @@ export async function resolveServerAgentTaskLaunchSettings(
       !addressed.workspaceGeneration ||
       !addressed.workspaceMaterializationGeneration ||
       !addressed.baseCommit ||
+      !addressed.branch ||
       !addressed.targetBranch
     )
       throw launchRefusal("shared_root_host_unavailable", "PRECONDITION");
@@ -530,16 +532,69 @@ export async function resolveServerAgentTaskLaunchSettings(
 
   if (row && !row.baseCommit)
     throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
+  let resolvedSharedBaseCommit = row?.baseCommit ?? null;
+  if (!resolvedSharedBaseCommit) {
+    const pinnedHostId =
+      selection.placement?.kind === "pinned"
+        ? selection.placement.executionHostId
+        : selection.executionHostId ?? project.defaultExecutionHostId ?? null;
+    const remoteSource =
+      project.sourceKind === "remote" ||
+      project.repoPath === null ||
+      pinnedHostId !== null;
+    if (remoteSource) {
+      const { launchSourceHostIds } = await import("./launch-source-authority");
+      const candidateHostIds = pinnedHostId
+        ? [pinnedHostId]
+        : await launchSourceHostIds(db, project.id, { kind: "anyEligible" });
+      for (const hostId of candidateHostIds) {
+        try {
+          const transport = await transportForSelectedHostId(db, hostId);
+          resolvedSharedBaseCommit = await observeSelectedWorkspaceRevision(
+            project.id,
+            settings.baseBranch,
+            transport,
+          );
+          break;
+        } catch (error) {
+          if (
+            isMaisterError(error) &&
+            (error.code === "EXECUTOR_UNAVAILABLE" ||
+              error.details?.reason === "project_binding_required")
+          ) {
+            continue;
+          }
+          throw error;
+        }
+      }
+      if (!resolvedSharedBaseCommit) {
+        if (project.sourceKind === "remote" || project.repoPath === null) {
+          throw launchRefusal("shared_root_host_unavailable", "PRECONDITION");
+        }
+        resolvedSharedBaseCommit = await resolveBaseCommit({
+          projectRepoPath: requireLocalProjectPath(
+            project.repoPath,
+            "tasks/launch-agent-resolution",
+          ),
+          baseRef: settings.baseBranch,
+          preferRemote: "origin",
+        });
+      }
+    } else {
+      resolvedSharedBaseCommit = await resolveBaseCommit({
+        projectRepoPath: requireLocalProjectPath(
+          project.repoPath,
+          "tasks/launch-agent-resolution",
+        ),
+        baseRef: settings.baseBranch,
+        preferRemote: "origin",
+      });
+    }
+  }
   const sharedRoot = {
     rootRunId,
     workspaceId: row?.id ?? null,
-    baseCommit:
-      row?.baseCommit ??
-      (await resolveBaseCommit({
-        projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
-        baseRef: settings.baseBranch,
-        preferRemote: "origin",
-      })),
+    baseCommit: resolvedSharedBaseCommit,
     branch:
       row?.branch ?? `${project.branchPrefix ?? "maister/"}agents/${rootRunId}`,
     targetBranch: row?.targetBranch ?? settings.baseBranch,

@@ -45,14 +45,19 @@ import {
 } from "@/lib/domain-events/plan-launch-authority";
 import {
   acceptServerTaskLaunch,
+  requiresVersionedTaskLaunchPlacement,
   serverTaskLaunchRequest,
 } from "@/lib/tasks/launch-intent";
+import {
+  acceptVersionedServerTaskLaunch,
+  findVersionedServerTaskLaunch,
+} from "@/lib/tasks/launch-v2";
 import {
   tokenTaskLaunchPrincipal,
   assertTaskLaunchDelegationTokenAuthority,
 } from "@/lib/tasks/launch-token";
 import { findServerTaskLaunch } from "@/lib/tasks/launch-server-source";
-import { taskLaunchIntents } from "@/lib/db/schema";
+import { projects, taskLaunchIntents, taskLaunchRequests } from "@/lib/db/schema";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
 import { resolveActiveBoundRun } from "@/lib/runs/bound-run";
 import { addTaskRelation } from "@/lib/social/relations";
@@ -299,17 +304,32 @@ export async function POST(
                   eq(taskLaunchIntents.requestKey, `execution_plan:${taskId}`),
                 ),
               );
+            const [v2Request] = intent
+              ? []
+              : await db
+                  .select({ id: taskLaunchRequests.id })
+                  .from(taskLaunchRequests)
+                  .where(
+                    and(
+                      eq(taskLaunchRequests.taskId, taskId),
+                      eq(taskLaunchRequests.principalKind, "system"),
+                      eq(taskLaunchRequests.principalId, `execution_plan:${taskId}`),
+                      eq(taskLaunchRequests.requestKey, `execution_plan:${taskId}`),
+                      eq(taskLaunchRequests.policyVersion, 2),
+                    ),
+                  );
+            const existingLaunch = intent ?? (v2Request ? { id: v2Request.id, runId: null } : undefined);
 
-            if (task.dependsOn.length === 0 && !intent) complete = false;
+            if (task.dependsOn.length === 0 && !existingLaunch) complete = false;
             previous.push({
               key: task.key,
               taskId,
-              ...(intent
+              ...(existingLaunch
                 ? {
                     accepted: true,
-                    intentId: intent.id,
-                    runId: intent.runId,
-                    childRunId: intent.runId,
+                    intentId: existingLaunch.id,
+                    runId: existingLaunch.runId,
+                    childRunId: existingLaunch.runId,
                   }
                 : {}),
             });
@@ -761,59 +781,111 @@ export async function POST(
               // carrier here — it already exists and already carries the flow).
               if (resolvedFlow) {
                 const key = `execution_plan:${childTaskId}`;
-                const existing = await findServerTaskLaunch(
-                  db,
-                  {
-                    kind: "execution_plan",
+                const [projectRow] = await db
+                  .select()
+                  .from(projects)
+                  .where(eq(projects.id, ctx.projectId));
+                const audit = {
+                  recordSuccessAudit: async (tx: Db) => {
+                    await recordRequiredTokenAudit(
+                      {
+                        ...tokenAuditIdentity(ctx.actor),
+                        projectId: ctx.projectId,
+                        scopeUsed: "runs:delegate",
+                        endpoint: ENDPOINT,
+                        method: "POST",
+                        result: "ok",
+                        statusCode: 202,
+                      },
+                      tx,
+                    );
+                  },
+                };
+                if (
+                  projectRow &&
+                  (await requiresVersionedTaskLaunchPlacement(db, projectRow))
+                ) {
+                  const scope = {
+                    kind: "execution_plan" as const,
                     id: childTaskId,
                     projectId: ctx.projectId,
                     taskId: childTaskId,
-                  },
-                  key,
-                );
-                const source = existing
-                  ? null
-                  : await createPlanFlowTaskLaunchSource(
-                      db,
-                      ctx.projectId,
-                      childTaskId,
-                    );
-                const receipt =
-                  existing ??
-                  (await acceptServerTaskLaunch(
+                  };
+                  const existingV2 = await findVersionedServerTaskLaunch(
                     db,
-                    source!,
-                    await serverTaskLaunchRequest(db, source!, {
-                      taskId: childTaskId,
-                      flowId: resolvedFlow.flowId,
-                      ...(t.runnerOverride
-                        ? { runnerId: t.runnerOverride }
-                        : {}),
-                    }),
+                    scope,
                     key,
-                    {
-                      recordSuccessAudit: async (tx) => {
-                        await recordRequiredTokenAudit(
-                          {
-                            ...tokenAuditIdentity(ctx.actor),
-                            projectId: ctx.projectId,
-                            scopeUsed: "runs:delegate",
-                            endpoint: ENDPOINT,
-                            method: "POST",
-                            result: "ok",
-                            statusCode: 202,
-                          },
-                          tx,
-                        );
+                  );
+                  const source = existingV2
+                    ? null
+                    : await createPlanFlowTaskLaunchSource(
+                        db,
+                        ctx.projectId,
+                        childTaskId,
+                      );
+                  const receiptV2 =
+                    existingV2 ??
+                    (await acceptVersionedServerTaskLaunch(
+                      db,
+                      source!,
+                      {
+                        taskId: childTaskId,
+                        flowId: resolvedFlow.flowId,
+                        ...(t.runnerOverride
+                          ? { runnerId: t.runnerOverride }
+                          : {}),
                       },
+                      key,
+                      audit,
+                    ));
+                  const v2RunId =
+                    receiptV2.kind === "accepted" || receiptV2.kind === "bound"
+                      ? receiptV2.runId
+                      : null;
+                  entry.accepted = true;
+                  entry.intentId = receiptV2.requestId;
+                  entry.runId = v2RunId;
+                  entry.childRunId = v2RunId;
+                } else {
+                  const existing = await findServerTaskLaunch(
+                    db,
+                    {
+                      kind: "execution_plan",
+                      id: childTaskId,
+                      projectId: ctx.projectId,
+                      taskId: childTaskId,
                     },
-                  ));
+                    key,
+                  );
+                  const source = existing
+                    ? null
+                    : await createPlanFlowTaskLaunchSource(
+                        db,
+                        ctx.projectId,
+                        childTaskId,
+                      );
+                  const receipt =
+                    existing ??
+                    (await acceptServerTaskLaunch(
+                      db,
+                      source!,
+                      await serverTaskLaunchRequest(db, source!, {
+                        taskId: childTaskId,
+                        flowId: resolvedFlow.flowId,
+                        ...(t.runnerOverride
+                          ? { runnerId: t.runnerOverride }
+                          : {}),
+                      }),
+                      key,
+                      audit,
+                    ));
 
-                entry.accepted = true;
-                entry.intentId = receipt.intentId;
-                entry.runId = receipt.runId;
-                entry.childRunId = receipt.runId;
-                wakeAcceptedTaskLaunch(db, receipt);
+                  entry.accepted = true;
+                  entry.intentId = receipt.intentId;
+                  entry.runId = receipt.runId;
+                  entry.childRunId = receipt.runId;
+                  wakeAcceptedTaskLaunch(db, receipt);
+                }
               } else if (
                 (
                   await resolveEffectiveAgentDefinition(
@@ -823,60 +895,113 @@ export async function POST(
                 ).parsed.kind === "code_delivery"
               ) {
                 const key = `execution_plan:${childTaskId}`;
-                const existing = await findServerTaskLaunch(
-                  db,
-                  {
-                    kind: "execution_plan",
+                const [projectRow] = await db
+                  .select()
+                  .from(projects)
+                  .where(eq(projects.id, ctx.projectId));
+                const audit = {
+                  recordSuccessAudit: async (tx: Db) => {
+                    await recordRequiredTokenAudit(
+                      {
+                        ...tokenAuditIdentity(ctx.actor),
+                        projectId: ctx.projectId,
+                        scopeUsed: "runs:delegate",
+                        endpoint: ENDPOINT,
+                        method: "POST",
+                        result: "ok",
+                        statusCode: 202,
+                      },
+                      tx,
+                    );
+                  },
+                };
+                if (
+                  projectRow &&
+                  (await requiresVersionedTaskLaunchPlacement(db, projectRow))
+                ) {
+                  const scope = {
+                    kind: "execution_plan" as const,
                     id: childTaskId,
                     projectId: ctx.projectId,
                     taskId: childTaskId,
-                  },
-                  key,
-                );
-                const source = existing
-                  ? null
-                  : await createPlanAgentTaskLaunchSource(
-                      db,
-                      ctx.projectId,
-                      childTaskId,
-                    );
-                const receipt =
-                  existing ??
-                  (await acceptServerTaskLaunch(
+                  };
+                  const existingV2 = await findVersionedServerTaskLaunch(
                     db,
-                    source!,
-                    await serverTaskLaunchRequest(db, source!, {
-                      taskId: childTaskId,
-                      agentId: t.target.agentId!,
-                      workspace: source!.snapshot.agentWorkspace!,
-                      ...(t.runnerOverride
-                        ? { runnerId: t.runnerOverride }
-                        : {}),
-                    }),
+                    scope,
                     key,
-                    {
-                      recordSuccessAudit: async (tx) => {
-                        await recordRequiredTokenAudit(
-                          {
-                            ...tokenAuditIdentity(ctx.actor),
-                            projectId: ctx.projectId,
-                            scopeUsed: "runs:delegate",
-                            endpoint: ENDPOINT,
-                            method: "POST",
-                            result: "ok",
-                            statusCode: 202,
-                          },
-                          tx,
-                        );
+                  );
+                  const source = existingV2
+                    ? null
+                    : await createPlanAgentTaskLaunchSource(
+                        db,
+                        ctx.projectId,
+                        childTaskId,
+                      );
+                  const receiptV2 =
+                    existingV2 ??
+                    (await acceptVersionedServerTaskLaunch(
+                      db,
+                      source!,
+                      {
+                        taskId: childTaskId,
+                        agentId: t.target.agentId!,
+                        workspace: source!.snapshot.agentWorkspace!,
+                        ...(t.runnerOverride
+                          ? { runnerId: t.runnerOverride }
+                          : {}),
                       },
+                      key,
+                      audit,
+                    ));
+                  const v2RunId =
+                    receiptV2.kind === "accepted" || receiptV2.kind === "bound"
+                      ? receiptV2.runId
+                      : null;
+                  entry.accepted = true;
+                  entry.intentId = receiptV2.requestId;
+                  entry.runId = v2RunId;
+                  entry.childRunId = v2RunId;
+                } else {
+                  const existing = await findServerTaskLaunch(
+                    db,
+                    {
+                      kind: "execution_plan",
+                      id: childTaskId,
+                      projectId: ctx.projectId,
+                      taskId: childTaskId,
                     },
-                  ));
+                    key,
+                  );
+                  const source = existing
+                    ? null
+                    : await createPlanAgentTaskLaunchSource(
+                        db,
+                        ctx.projectId,
+                        childTaskId,
+                      );
+                  const receipt =
+                    existing ??
+                    (await acceptServerTaskLaunch(
+                      db,
+                      source!,
+                      await serverTaskLaunchRequest(db, source!, {
+                        taskId: childTaskId,
+                        agentId: t.target.agentId!,
+                        workspace: source!.snapshot.agentWorkspace!,
+                        ...(t.runnerOverride
+                          ? { runnerId: t.runnerOverride }
+                          : {}),
+                      }),
+                      key,
+                      audit,
+                    ));
 
-                entry.accepted = true;
-                entry.intentId = receipt.intentId;
-                entry.runId = receipt.runId;
-                entry.childRunId = receipt.runId;
-                wakeAcceptedTaskLaunch(db, receipt);
+                  entry.accepted = true;
+                  entry.intentId = receipt.intentId;
+                  entry.runId = receipt.runId;
+                  entry.childRunId = receipt.runId;
+                  wakeAcceptedTaskLaunch(db, receipt);
+                }
               } else {
                 const [retainedTask] = await db
                   .select({ delegationSpec: tasks.delegationSpec })

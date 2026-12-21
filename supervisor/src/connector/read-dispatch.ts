@@ -24,6 +24,7 @@ import type {
 import {
   connectorCapabilities,
   WORKSPACE_GIT_RECOVERY,
+  WORKSPACE_INTEGRITY,
 } from "../../../runtime/execution-host-profile";
 import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
@@ -33,6 +34,7 @@ import pino from "pino";
 import {
   CAPABILITY_PROFILE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
+  OPERATIONAL_WORKSPACE_HEADER,
   CAPABILITY_PROFILE_V2,
   EXECUTION_HOST_KEY_HEADER,
   WORKLOAD_WEB_ORIGIN_HEADER,
@@ -223,7 +225,11 @@ export async function executeWorkloadControl(
   effectiveOperations: readonly string[] = [],
 ): Promise<ExecutionHostReadResult> {
   // A successful drain invalidates checks that passed the pause guard but have not reached the workload.
-  const epoch = request.operation === "checkProjectRunner" ? await runnerCheckEpoch() : undefined;
+  const epoch =
+    request.operation === "checkProjectRunner" ||
+    request.operation === "checkCompanyRunner"
+      ? await runnerCheckEpoch()
+      : undefined;
   let settle: Awaited<ReturnType<SlotAdmission>>;
   try {
     settle = await admitLocalSlot?.(request, connection);
@@ -298,12 +304,18 @@ export async function executeWorkloadControl(
                   ...(effectiveOperations.includes(WORKSPACE_GIT_RECOVERY)
                     ? { [WORKSPACE_GIT_RECOVERY_HEADER]: "1" }
                     : {}),
+                  ...(effectiveOperations.includes(WORKSPACE_INTEGRITY)
+                    ? { [OPERATIONAL_WORKSPACE_HEADER]: "1" }
+                    : {}),
                 }
               : {}),
             ...(hostKey === undefined
               ? {}
               : { [EXECUTION_HOST_KEY_HEADER]: hostKey }),
-            ...(webOrigin && (request.operation === "createSession" || request.operation === "probeProjectFacade")
+            ...(webOrigin &&
+            (request.operation === "createSession" ||
+              request.operation === "probeProjectFacade" ||
+              request.operation === "probeCompanyFacade")
               ? { [WORKLOAD_WEB_ORIGIN_HEADER]: webOrigin }
               : {}),
             ...(body === undefined
@@ -455,6 +467,21 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
       };
     case "checkProjectRunner":
       return { path: "/_workload/runner-checks", body: JSON.stringify(request.arguments[0]) };
+    case "applyCompanyBinding":
+      return {
+        path: "/_workload/company-bindings",
+        body: JSON.stringify(request.arguments[0]),
+      };
+    case "probeCompanyFacade":
+      return {
+        path: `/_workload/company-facade/${encodeURIComponent(request.arguments[0].companyId)}`,
+        body: JSON.stringify(request.arguments[0]),
+      };
+    case "checkCompanyRunner":
+      return {
+        path: "/_workload/company-runner-checks",
+        body: JSON.stringify(request.arguments[0]),
+      };
     case "inspectRegistrationSource":
       return { path: "/_workload/registration-inspect", body: JSON.stringify(request.arguments[0]) };
     case "disposeProjectCheckout":
@@ -565,6 +592,13 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
       const [handle, command] = request.arguments;
       const action = command.command.kind === "workspace.checkpoint" ? "checkpoint" : "restore";
       return addressedWorkspaceRequest(`/v1/workspaces/${encodeURIComponent(handle)}/${action}`, command);
+    }
+    case "sendWorkspaceIntegrityCommand": {
+      const [handle, command] = request.arguments;
+      return addressedWorkspaceRequest(
+        `/v1/workspaces/${encodeURIComponent(handle)}/integrity/${command.payload.stage}`,
+        command,
+      );
     }
     case "sendWorkspaceWorkload": {
       const [handle, command] = request.arguments;

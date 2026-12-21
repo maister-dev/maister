@@ -391,7 +391,11 @@ async function recordOperationalServiceRetry(input: {
       .from(runs)
       .where(eq(runs.id, command.runId))
       .for("no key update");
-    if (run?.row.agentKind !== "operational" || !run.row.projectId) return null;
+    if (
+      run?.row.agentKind !== "operational" ||
+      (!run.row.projectId && !run.row.companyId)
+    )
+      return null;
 
     const now = Number(run.timestampMs);
     const history = command.applicationError;

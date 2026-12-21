@@ -33,6 +33,7 @@ const FRESHNESS_CLASSES: Record<string, FreshnessClass> = {
   "app/api/admin/acp-runners/[runnerId]/route.ts": "fresh",
   "lib/agents/company-agent-launch.ts": "fresh",
   "lib/agents/company-flow-launch.ts": "fresh",
+  "lib/agents/company-remote-workspace.ts": "fresh",
   "lib/agents/launch.ts": "fresh",
   "lib/execution-host/client.ts": "fresh",
   "lib/execution-host/owned-session-create.ts": "fresh",

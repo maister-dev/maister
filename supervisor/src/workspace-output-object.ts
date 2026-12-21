@@ -22,11 +22,13 @@ export async function sealWorkspaceOutput(
     "runId" | "assignmentId" | "assignmentEpoch"
   >,
   output: Readonly<{
+    objectId?: string;
     logicalName: string;
     mimeType: string;
     bytes: Buffer;
     source:
       | { workspaceWorkloadCommandId: string }
+      | { workspacePreserveCommandId: string }
       | { workspaceGitMedia: { handle: string; generation: number; base: string; sourceWitness: string } }
       | {
           workspaceGitDiff: {
@@ -47,7 +49,7 @@ export async function sealWorkspaceOutput(
         };
   }>,
 ): Promise<WorkspaceInputObject> {
-  const objectId = randomUUID();
+  const objectId = output.objectId ?? randomUUID();
   const metadata = await sealWorkspaceOutputBytes(services.objects, owner, { ...output, objectId });
   const event = services.events.runtimeObjectInput({ ...owner, metadata });
   services.state.appendRuntimeEvent({

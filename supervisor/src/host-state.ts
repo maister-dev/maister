@@ -4,8 +4,12 @@ import type {
   ProjectBindingOutcome,
   ProjectBindingUpdate,
 } from "../../runtime/execution-host-project-binding";
+import type {
+  CompanyBindingOutcome,
+  CompanyBindingRequest,
+} from "../../runtime/execution-host-company-binding";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
   constants as fsConstants,
@@ -21,6 +25,11 @@ import type { WorkspacePrepareInput, WorkspaceTerminalPayload } from "../../runt
 import { SupervisorError } from "./types";
 
 import { PROJECT_RECEIPTS_SCHEMA, projectReceiptStore } from "./non-run-receipts";
+import {
+  OPERATIONAL_INTEGRITY_SCHEMA,
+  createOperationalIntegrityStore,
+  type OperationalIntegrityStore,
+} from "./operational-integrity-store";
 import { reuseSqliteStatements } from "./sqlite-statements";
 import {
   readHostProcessContext,
@@ -138,7 +147,7 @@ export type ReceiptRetirementOutcome =
     };
 export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration below.
-export const HOST_STATE_SCHEMA_VERSION = 29;
+export const HOST_STATE_SCHEMA_VERSION = 31;
 
 /** Native retirement survives registry loss. Released identities share the receipt tombstone's permanent retention and cannot reactivate. */
 export type SessionProcessObligation = Readonly<{
@@ -463,6 +472,22 @@ WHERE p.id = 1
 ORDER BY s.created_at
 LIMIT 1`;
 
+export type OperationalQuiescenceMode = "strict" | "idle_session";
+
+export type OperationalQuiescenceCheck = Readonly<
+  | { quiescent: true }
+  | {
+      quiescent: false;
+      reason:
+        | "workspace_missing"
+        | "workspace_released"
+        | "operation_claim_active"
+        | "session_process_active"
+        | "workspace_workload_active"
+        | "session_prompt_active";
+    }
+>;
+
 export type HostState = {
   readonly limits: RuntimeLimits;
   runtimeFileBudget(): RuntimeFileBudgetSnapshot;
@@ -489,6 +514,7 @@ export type HostState = {
   readonly bootId: string;
   readonly storeId: string;
   readonly projectOperations: ReturnType<typeof projectReceiptStore>;
+  readonly operationalIntegrity: OperationalIntegrityStore;
   applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
   getProjectRepository(repositoryId: string): string | undefined;
   getProjectRepositoryRevision(repositoryId: string): string | undefined;
@@ -498,6 +524,10 @@ export type HostState = {
     source: string,
   ): string | undefined;
   countProjectRepositories(): number;
+  applyCompanyBinding(request: CompanyBindingRequest): CompanyBindingOutcome;
+  getCompanyBinding(companyId: string): HostCompanyBindingRow | undefined;
+  getActiveCompanyBinding(companyId: string): HostCompanyBindingRow | undefined;
+  countActiveCompanyBindings(): number;
   // Realpath of the state dir (null in memory): path checks against it must
   // compare realpaths, or a symlinked dir (macOS /tmp) slips past them.
   readonly stateDirReal: string | null;
@@ -546,6 +576,11 @@ export type HostState = {
   ): ReceiptRetirementOutcome;
   findWorkspaceByRealPath(runId: string, realPath: string): WorkspaceRow | null;
   activeWorkspacePathOwner(realPath: string): { runId: string } | null;
+  listActiveRunIdsForRealPath(realPath: string): string[];
+  checkOperationalWorkspaceQuiescence(
+    workspaceId: string,
+    mode: OperationalQuiescenceMode,
+  ): OperationalQuiescenceCheck;
   getWorkspace(id: string): WorkspaceRow | null;
   getWorkspaceExecutionState(id: string): WorkspaceExecutionState | null;
   workspacePreparationBaseline(handle: string, generation: number): string | null;
@@ -565,7 +600,7 @@ export type HostState = {
     generation: number;
     physicalKey: string;
     retainedFence?: number;
-    disposition?: "archive" | "clean_verified" | "empty_verified";
+    disposition?: "archive" | "clean_verified" | "empty_verified" | "diagnostic_archive";
     requireExclusiveHandle?: true;
   }>): boolean;
   isWorkspaceWorkloadCancelled(input: Readonly<{
@@ -871,10 +906,22 @@ CREATE TABLE IF NOT EXISTS host_project_bindings (
 ) STRICT;
 `;
 
+const HOST_COMPANY_BINDING_SCHEMA = `
+CREATE TABLE IF NOT EXISTS host_company_bindings (
+  company_id TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL CHECK (revision > 0),
+  digest TEXT NOT NULL CHECK (length(digest) = 64),
+  applied_at TEXT NOT NULL,
+  removed_at TEXT
+) STRICT;
+`;
+
 const SCHEMA = `
 ${HOST_CHANNEL_SCHEMA}
 ${HOST_PROJECT_BINDING_SCHEMA}
+${HOST_COMPANY_BINDING_SCHEMA}
 ${PROJECT_RECEIPTS_SCHEMA}
+${OPERATIONAL_INTEGRITY_SCHEMA}
 CREATE TABLE IF NOT EXISTS host_identity (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   host_key TEXT NOT NULL,
@@ -913,6 +960,7 @@ CREATE TABLE IF NOT EXISTS command_receipts (
   retired_at TEXT
 );
 CREATE INDEX IF NOT EXISTS command_receipts_received_idx ON command_receipts (received_at);
+CREATE INDEX IF NOT EXISTS command_receipts_event_idx ON command_receipts (event_id) WHERE event_id IS NOT NULL;
 ${WORKSPACE_PREPARATION_MODE_SCHEMA}
 ${WORKSPACE_CANCEL_FENCE_SCHEMA}
 ${WORKSPACE_PUBLICATION_FENCE_SCHEMA}
@@ -1286,6 +1334,14 @@ function assertSupportedHostStore(db: DatabaseSync, version: number): void {
     required.push(...receipts);
   if (version >= 29 && !hasRoots)
     throw new HostRuntimeEventError("stream_corrupt", "missing workspace root identity column");
+  if (version >= 30)
+    required.push(
+      "operational_integrity_snapshots",
+      "operational_integrity_commands",
+      "operational_worktree_branches",
+    );
+  if (version >= 31)
+    required.push("host_company_bindings");
   const divergences = objects.filter(({ name }) =>
     name.startsWith("operation_") || name === "session_isolation_scopes" ||
     name === "workspace_root_identities",
@@ -1420,6 +1476,80 @@ function applySchema(
       if (db.isTransaction) db.exec("ROLLBACK");
       throw error;
     }
+  }
+  if (userVersion < 30) {
+    db.exec(`BEGIN IMMEDIATE; ${OPERATIONAL_INTEGRITY_SCHEMA} PRAGMA user_version = 30; COMMIT;`);
+  }
+  if (userVersion < 31) {
+    db.exec(`BEGIN IMMEDIATE; ${HOST_COMPANY_BINDING_SCHEMA} PRAGMA user_version = 31; COMMIT;`);
+  }
+}
+
+export type HostCompanyBindingRow = Readonly<{
+  companyId: string;
+  revision: number;
+  digest: string;
+  appliedAt: string;
+  removedAt: string | null;
+}>;
+
+type StoredCompanyBinding = {
+  company_id: string;
+  revision: number;
+  digest: string;
+  applied_at: string;
+  removed_at: string | null;
+};
+
+function toCompanyBindingRow(row: StoredCompanyBinding): HostCompanyBindingRow {
+  return {
+    companyId: row.company_id,
+    revision: row.revision,
+    digest: row.digest,
+    appliedAt: row.applied_at,
+    removedAt: row.removed_at,
+  };
+}
+
+function applyHostCompanyBinding(
+  db: DatabaseSync,
+  request: CompanyBindingRequest,
+  nowIso: string,
+): CompanyBindingOutcome {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const current = db.prepare(`
+      SELECT company_id, revision, digest, applied_at, removed_at
+      FROM host_company_bindings WHERE company_id = ?
+    `).get(request.companyId) as StoredCompanyBinding | undefined;
+    if (current) {
+      if (current.revision > request.grantRevision) return "stale";
+      if (current.revision === request.grantRevision) {
+        if (current.digest !== request.bindingDigest) return "conflict";
+        const currentlyActive = current.removed_at === null;
+        if (!currentlyActive && request.action === "install") return "stale";
+        if (currentlyActive === (request.action === "install")) return "replayed";
+      }
+    }
+    const appliedAt =
+      request.action === "remove" && current?.applied_at
+        ? current.applied_at
+        : nowIso;
+    const removedAt = request.action === "remove" ? nowIso : null;
+    db.prepare(`
+      INSERT INTO host_company_bindings
+        (company_id, revision, digest, applied_at, removed_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (company_id) DO UPDATE SET
+        revision = excluded.revision,
+        digest = excluded.digest,
+        applied_at = excluded.applied_at,
+        removed_at = excluded.removed_at
+    `).run(request.companyId, request.grantRevision, request.bindingDigest, appliedAt, removedAt);
+    db.exec("COMMIT");
+    return "applied";
+  } finally {
+    if (db.isTransaction) db.exec("ROLLBACK");
   }
 }
 
@@ -2138,6 +2268,13 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     storeId,
     stateDirReal,
     projectOperations: projectReceiptStore({db,storage,hostKey,storeId,stateDirReal,now,assertPhysicalAdmission}),
+    operationalIntegrity: createOperationalIntegrityStore({
+      db,
+      storage,
+      stateDirReal,
+      now,
+      logger: opts.logger,
+    }),
     applyProjectBinding(update) {
       return storage.write(() => applyHostProjectBinding(db, update));
     },
@@ -2165,6 +2302,29 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     countProjectRepositories() {
       const row = db.prepare(
         "SELECT count(*) AS count FROM host_project_bindings WHERE locator IS NOT NULL",
+      ).get() as { count: number };
+      return row.count;
+    },
+    applyCompanyBinding(request) {
+      return storage.write(() =>
+        applyHostCompanyBinding(db, request, now().toISOString()),
+      );
+    },
+    getCompanyBinding(companyId) {
+      const row = db.prepare(
+        "SELECT company_id, revision, digest, applied_at, removed_at FROM host_company_bindings WHERE company_id = ?",
+      ).get(companyId) as StoredCompanyBinding | undefined;
+      return row ? toCompanyBindingRow(row) : undefined;
+    },
+    getActiveCompanyBinding(companyId) {
+      const row = db.prepare(
+        "SELECT company_id, revision, digest, applied_at, removed_at FROM host_company_bindings WHERE company_id = ? AND removed_at IS NULL",
+      ).get(companyId) as StoredCompanyBinding | undefined;
+      return row ? toCompanyBindingRow(row) : undefined;
+    },
+    countActiveCompanyBindings() {
+      const row = db.prepare(
+        "SELECT count(*) AS count FROM host_company_bindings WHERE removed_at IS NULL",
       ).get() as { count: number };
       return row.count;
     },
@@ -2880,6 +3040,134 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
 
       return row ?? null;
     },
+    listActiveRunIdsForRealPath(realPath) {
+      const rows = db
+        .prepare(
+          "SELECT DISTINCT run_id AS runId FROM workspaces WHERE real_path = ? AND released_at IS NULL",
+        )
+        .all(realPath) as Array<{ runId: string }>;
+
+      return rows.map((row) => row.runId);
+    },
+    checkOperationalWorkspaceQuiescence(workspaceId, mode) {
+      const workspaceRow = db
+        .prepare("SELECT * FROM workspaces WHERE id = ?")
+        .get(workspaceId);
+      if (!workspaceRow) return { quiescent: false, reason: "workspace_missing" };
+      const workspace = toWorkspaceRow(workspaceRow);
+      if (workspace.releasedAt !== null)
+        return { quiescent: false, reason: "workspace_released" };
+
+      const claimActive = db
+        .prepare(
+          `SELECT 1
+           FROM workspaces physical
+           JOIN workspace_execution_state wes ON wes.workspace_id = physical.id
+           WHERE physical.real_path = ?
+             AND physical.released_at IS NULL
+             AND wes.operation_claim_id IS NOT NULL
+           LIMIT 1`,
+        )
+        .get(workspace.realPath);
+      if (claimActive)
+        return { quiescent: false, reason: "operation_claim_active" };
+
+      const physicalKey = createHash("sha256")
+        .update(workspace.realPath)
+        .digest("hex");
+      const workloadActive = db
+        .prepare(
+          `SELECT 1
+           FROM command_receipts workload
+           WHERE workload.kind = 'workspace.run'
+             AND (
+               workload.phase = 'accepted'
+               OR (
+                 json_extract(workload.body_json, '$.workspaceProcess.physicalKey') = ?
+                 AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
+                 AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved'
+               )
+             )
+             AND (
+               json_extract(workload.body_json, '$.workspaceProcess.physicalKey') = ?
+               OR EXISTS (
+                 SELECT 1
+                 FROM workspaces physical
+                 WHERE physical.real_path = ?
+                   AND physical.released_at IS NULL
+                   AND (
+                     physical.id = json_extract(workload.body_json, '$.workspaceTarget.handle')
+                     OR physical.run_id = workload.run_id
+                   )
+               )
+             )
+           LIMIT 1`,
+        )
+        .get(physicalKey, physicalKey, workspace.realPath);
+      if (workloadActive)
+        return { quiescent: false, reason: "workspace_workload_active" };
+
+      if (mode === "strict") {
+        const processActive = db
+          .prepare(
+            `SELECT 1
+             FROM workspaces physical
+             JOIN session_process_obligations p ON p.run_id = physical.run_id
+             WHERE physical.real_path = ?
+               AND physical.released_at IS NULL
+               AND p.phase <> 'released'
+             LIMIT 1`,
+          )
+          .get(workspace.realPath);
+        if (processActive)
+          return { quiescent: false, reason: "session_process_active" };
+        return { quiescent: true };
+      }
+
+      // idle_session mode (pre_prompt): forbid any other run's process or any unproven process,
+      // tolerate at most 1 registered session obligation for this run, and forbid any accepted session.prompt.
+      const foreignOrUnprovenProcess = db
+        .prepare(
+          `SELECT 1
+           FROM workspaces physical
+           JOIN session_process_obligations p ON p.run_id = physical.run_id
+           WHERE physical.real_path = ?
+             AND physical.released_at IS NULL
+             AND p.phase <> 'released'
+             AND (physical.run_id <> ? OR p.phase <> 'registered')
+           LIMIT 1`,
+        )
+        .get(workspace.realPath, workspace.runId);
+      if (foreignOrUnprovenProcess)
+        return { quiescent: false, reason: "session_process_active" };
+
+      const ownActiveCount = db
+        .prepare(
+          `SELECT COUNT(*) AS count
+           FROM session_process_obligations
+           WHERE run_id = ? AND phase <> 'released'`,
+        )
+        .get(workspace.runId) as { count: number };
+      if (ownActiveCount.count > 1)
+        return { quiescent: false, reason: "session_process_active" };
+
+      const promptActive = db
+        .prepare(
+          `SELECT 1
+           FROM workspaces physical
+           JOIN command_receipts prompt ON prompt.run_id = physical.run_id
+           WHERE physical.real_path = ?
+             AND physical.released_at IS NULL
+             AND prompt.kind = 'session.prompt'
+             AND prompt.phase = 'accepted'
+           LIMIT 1`,
+        )
+        .get(workspace.realPath);
+      if (promptActive)
+        return { quiescent: false, reason: "session_prompt_active" };
+
+      return { quiescent: true };
+    },
     getWorkspace(id) {
       const row = db.prepare("SELECT * FROM workspaces WHERE id = ?").get(id);
 
@@ -3017,14 +3305,17 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
       `).run(snapshot, commandId).changes === 1);
     },
     claimWorkspaceGitOperation(input) {
+      const isDiagnosticArchive = input.disposition === "diagnostic_archive";
       const mode = input.disposition === "clean_verified" ? "readOnlyCheckout"
         : input.disposition === "empty_verified" ? "emptyDirectory" : "ownWorktree";
       return storage.write(() => db.prepare(`
         UPDATE workspace_execution_state
         SET operation_fence=operation_fence + (operation_claim_id IS NULL), operation_claim_id=?,
             publication_fence=COALESCE(?, publication_fence)
-        WHERE workspace_id=? AND generation=? AND preparation_mode=?
-          AND (?='ownWorktree' OR EXISTS (
+        WHERE workspace_id=? AND generation=?
+          AND ((?=1 AND preparation_mode IN ('ownWorktree','readOnlyCheckout','emptyDirectory'))
+               OR (?=0 AND preparation_mode=?))
+          AND ((?=0 AND ?='ownWorktree') OR EXISTS (
             SELECT 1 FROM command_receipts r WHERE r.command_id=? AND r.kind='workspace.preserve'
               AND r.phase IN ('accepted','completed') AND json_extract(r.body_json,'$.workspaceTarget.handle')=workspace_id
           ))
@@ -3056,7 +3347,9 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
               AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
               AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved'
           )
-      `).run(input.commandId, input.retainedFence ?? null, input.handle, input.generation, mode, mode, input.commandId, input.commandId,
+      `).run(input.commandId, input.retainedFence ?? null, input.handle, input.generation,
+        isDiagnosticArchive ? 1 : 0, isDiagnosticArchive ? 1 : 0, mode,
+        isDiagnosticArchive ? 1 : 0, mode, input.commandId, input.commandId,
         input.retainedFence ?? null, input.retainedFence ?? null, input.retainedFence ?? null, input.commandId,
         input.requireExclusiveHandle ? 1 : 0,
         input.runId, input.assignmentId, input.assignmentEpoch, input.commandId, input.physicalKey).changes === 1);
@@ -3552,6 +3845,8 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           const throughText = through.toString();
           const throughSortKey = hostEventSequenceSortKey(through);
 
+          const firstSortKey = hostEventSequenceSortKey(acknowledged + 1n);
+
           db.prepare(
             `UPDATE runtime_event_streams
            SET acknowledged_through = ?, acknowledged_sort_key = ?, updated_at = ?
@@ -3559,13 +3854,57 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           ).run(throughText, throughSortKey, nowIso, streamId);
           recordRuntimeEventAck(db, {
             streamId,
-            firstSortKey: hostEventSequenceSortKey(acknowledged + 1n),
+            firstSortKey,
             throughSortKey,
             acknowledgedAt: nowIso,
           });
+          // Mark private operational integrity snapshots acknowledged ONLY after Web
+          // has durably committed the corresponding outbox events and sent /runtime-events/ack.
+          db.prepare(
+            `UPDATE operational_integrity_snapshots
+             SET acked_at = COALESCE(acked_at, ?)
+             WHERE deleted_at IS NULL
+               AND acked_at IS NULL
+               AND (
+                 id IN (
+                   SELECT oic.snapshot_id
+                   FROM runtime_event_outbox e
+                   JOIN command_receipts r ON r.event_id = e.event_id
+                   JOIN operational_integrity_commands oic ON oic.command_id = r.command_id
+                   WHERE e.stream_id = ?
+                     AND e.sequence_sort_key >= ?
+                     AND e.sequence_sort_key <= ?
+                     AND oic.snapshot_id IS NOT NULL
+                 )
+                 OR EXISTS (
+                   SELECT 1
+                   FROM operational_integrity_snapshots primary_snap
+                   JOIN operational_integrity_commands oic ON oic.snapshot_id = primary_snap.id
+                   JOIN command_receipts r ON r.command_id = oic.command_id
+                   JOIN runtime_event_outbox e ON e.event_id = r.event_id
+                   WHERE e.stream_id = ?
+                     AND e.sequence_sort_key >= ?
+                     AND e.sequence_sort_key <= ?
+                     AND primary_snap.workspace_id = operational_integrity_snapshots.workspace_id
+                     AND primary_snap.workspace_generation = operational_integrity_snapshots.workspace_generation
+                     AND primary_snap.generation = operational_integrity_snapshots.generation
+                 )
+               )`,
+          ).run(
+            nowIso,
+            streamId,
+            firstSortKey,
+            throughSortKey,
+            streamId,
+            firstSortKey,
+            throughSortKey,
+          );
           db.exec("COMMIT");
 
           notifyCapacity();
+          void state.operationalIntegrity
+            .reclaimAllReleasedWorkspaceSnapshots()
+            .catch(() => {});
 
           return throughText;
         } catch (error) {
@@ -4633,6 +4972,9 @@ export function startRuntimeEventPruner(
       ),
     continuePass: (mode) => mode === "grace" || !belowLow(),
     onPassEnd: (pass) => {
+      void state.operationalIntegrity
+        .reclaimAllReleasedWorkspaceSnapshots()
+        .catch(() => {});
       if (pass.mode !== "retained_pressure" || !episode) return;
       const current = state.runtimeEventPruneState();
 

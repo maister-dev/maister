@@ -20,12 +20,15 @@ import {
 } from "./intake";
 import { getSpecialistAssignmentInTransaction } from "./store";
 
+import {
+  resolveCompanyBindingPlacementDemand,
+  resolveCompanyExecutionHost,
+} from "@/lib/agents/company-remote-workspace";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import {
   resolveInstallationAppointment,
   type InstallationAppointment,
 } from "@/lib/agents/installation-appointment";
-import { localHost } from "@/lib/execution-host";
 import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
 
@@ -79,7 +82,7 @@ export async function reserveCompanyTriggerAssignment(
         source.request,
       );
 
-      return { source, replay };
+      return { source, replay, hasAppointment: appointment !== null };
     });
 
     if (retained.replay) return retained.replay;
@@ -91,7 +94,18 @@ export async function reserveCompanyTriggerAssignment(
           details: { reason: "company_trigger_already_settled" },
         },
       );
-    const host = await localHost({ db, transport: hosts.transport });
+    const demand = await resolveCompanyBindingPlacementDemand(db, {
+      companyId: retained.source.companyId,
+      bindingId: retained.source.request.specialistBindingId,
+    });
+    const { host, preflight } = await resolveCompanyExecutionHost(db, {
+      companyId: retained.source.companyId,
+      runnerIds: demand.runnerIds,
+      hasInstallationGrant:
+        retained.hasAppointment || demand.hasInstallationGrant,
+      requireSessionResume: demand.requireSessionResume,
+      transport: hosts.transport,
+    });
 
     return await db.transaction(async (tx) => {
       const appointment = await resolveInstallationAppointment(tx, invocation);
@@ -127,6 +141,7 @@ export async function reserveCompanyTriggerAssignment(
         hosts,
         host,
         invocation,
+        preflight,
       );
 
       return {

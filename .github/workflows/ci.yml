@@ -75,7 +75,7 @@ jobs:
           node scripts/validate-external-collection.mjs unit "$RUNNER_TEMP/external-unit.json"
 
       - name: Lint (supervisor)
-        run: pnpm --filter @maister/supervisor lint
+        run: pnpm --filter @maister/supervisor exec eslint .
 
       - name: Typecheck (supervisor)
         run: pnpm --filter @maister/supervisor typecheck
@@ -344,7 +344,7 @@ jobs:
       - if: matrix.suite == 'ProjectUI'
         run: pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/product-workspace.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts e2e/scratch-launch.spec.ts e2e/scratch-detail.spec.ts
       - if: matrix.suite == 'ReviewUI'
-        run: pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts
+        run: pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts e2e/platform-agents-remote-operational.spec.ts
 
   company-brain-specialist-acceptance:
     name: Company Brain and specialist browser acceptance
@@ -950,7 +950,7 @@ jobs:
     name: Stage D signed supervisor artifacts
     runs-on: ubuntu-latest
     # Keep both control series serial on the signed build and leave headroom for
-    # the installed Scratch input and remote-project production-proxy probes.
+    # the installed Scratch input, remote-project, and remote-operational probes.
     timeout-minutes: 120
     env:
       # PR #66 implements invitation onboarding and precedes browser enrollment.
@@ -1175,9 +1175,11 @@ jobs:
         env:
           MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
           MAISTER_STAGE_D_CURRENT_RELEASE: /opt/maister-supervisor/current
+          MAISTER_REMOTE_OPERATIONAL_PREVIOUS_RELEASE: ${{ env.MAISTER_BROWSER_AUTH_PREVIOUS_RELEASE }}
         run: >-
           pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/qualify-stage-d.ts
-          --fixture production-proxy --evidence-dir stage-d-production-proxy --remote-project-probe
+          --fixture production-proxy --evidence-dir stage-d-production-proxy
+          --remote-project-probe --remote-operational
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

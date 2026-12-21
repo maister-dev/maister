@@ -119,22 +119,45 @@ export function retryRecipeStrategy(
   return recipe.version !== 1 ? recipe.strategy : "pre_work_retry";
 }
 
+export type AgentRetryAllocationResource = {
+  kind: "worktree" | "plain_directory" | "ephemeral_checkout";
+  ownershipKind?: "legacy_path" | "host_owned";
+  hostId?: string | null;
+  workspaceId?: string | null;
+  executionWorkspaceId?: string | null;
+  workspaceGeneration?: number | null;
+  assignmentId?: string | null;
+  assignmentEpoch?: number | null;
+  preparedMode?: "emptyDirectory" | "readOnlyCheckout" | "ownWorktree" | null;
+  ownedBranchRef?: string | null;
+  preserveCommandId?: string | null;
+  preserveIssuedAt?: string | null;
+  preserveFence?: number | null;
+  releaseCommandId?: string | null;
+  releaseIssuedAt?: string | null;
+  preservationReceipt?: {
+    dispositionId: string;
+    quiescenceId: string;
+    disposition: "archive" | "clean_verified" | "empty_verified" | "diagnostic_archive";
+    proof: string;
+    fence: number;
+  };
+  path: string;
+  repositoryPath: string;
+  branch: string | null;
+  provenanceDigest: string;
+  baseCommit: string | null;
+  preservation?: {
+    branch: string | null;
+    commit: string | null;
+    outcome: string;
+  };
+};
+
 export type AgentRetryAllocation = {
   version: 1;
   generation: number;
-  resources: Array<{
-    kind: "worktree" | "plain_directory" | "ephemeral_checkout";
-    path: string;
-    repositoryPath: string;
-    branch: string | null;
-    provenanceDigest: string;
-    baseCommit: string | null;
-    preservation?: {
-      branch: string | null;
-      commit: string | null;
-      outcome: string;
-    };
-  }>;
+  resources: AgentRetryAllocationResource[];
   disposition: "armed" | "released" | "exhausted";
   revision: number;
   attempts: number;

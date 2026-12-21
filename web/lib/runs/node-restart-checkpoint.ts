@@ -152,7 +152,7 @@ export async function loadNodeRestartCheckpointPreview(
       },
     };
   }
-  if (!target.worktreePath) throw checkpointUnavailable();
+  if (!target.worktreePath || !target.branch) throw checkpointUnavailable();
   containmentAssert(target.worktreePath);
   const checkpoint = await resolveCheckpoint(
     target.worktreePath,

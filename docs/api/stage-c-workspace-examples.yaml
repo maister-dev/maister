@@ -1256,3 +1256,120 @@ conditionalCases:
         remoteId: project-origin
         targetRef: refs/heads/main
         priorTarget: null
+  - id: operational-own-worktree-exclusive-branch
+    schema: PreparePayload
+    valid: true
+    value:
+      mode: ownWorktree
+      repositoryId: repo-main
+      commit: 0123456789abcdef0123456789abcdef01234567
+      inputDigest: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      branch:
+        ref: refs/heads/maister-op/run-example
+        exclusive: true
+  - id: operational-branch-forbidden-on-read-only-checkout
+    schema: PreparePayload
+    valid: false
+    value:
+      mode: readOnlyCheckout
+      repositoryId: repo-main
+      commit: 0123456789abcdef0123456789abcdef01234567
+      inputDigest: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      branch:
+        ref: refs/heads/maister-op/run-example
+        exclusive: true
+  - id: company-empty-workspace
+    schema: PreparePayload
+    valid: true
+    value:
+      mode: emptyDirectory
+      inputDigest: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      companyId: company-01
+  - id: diagnostic-archive-preserve-result
+    schema: Preserved
+    valid: true
+    value:
+      handle: ws_354c9b5edffe43f0b3a53ffd05b047ef
+      generation: 1
+      claimId: 1af90839-ca7d-45f7-bbb5-ef76f0e4aaa8
+      fence: 1
+      quiescenceId: q-01
+      dispositionId: 2af90839-ca7d-45f7-bbb5-ef76f0e4aaa8
+      disposition: diagnostic_archive
+      proof: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      diagnosticManifestId: 3af90839-ca7d-45f7-bbb5-ef76f0e4aaa8
+      evidenceObjectIds:
+        - 4af90839-ca7d-45f7-bbb5-ef76f0e4aaa8
+      evidenceDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  - id: diagnostic-archive-release-result
+    schema: Released
+    valid: true
+    value:
+      handle: ws_354c9b5edffe43f0b3a53ffd05b047ef
+      generation: 1
+      claimId: 1af90839-ca7d-45f7-bbb5-ef76f0e4aaa8
+      fence: 1
+      quiescenceId: q-01
+      dispositionId: 2af90839-ca7d-45f7-bbb5-ef76f0e4aaa8
+      disposition: diagnostic_archive
+      proof: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      removed: true
+      gitRegistration: never_registered
+  - id: integrity-verify-retained-owner-receipt
+    schema: WorkspaceCommandReceipt
+    valid: true
+    value:
+      commandId: 11111111-2222-4333-8444-555555555504
+      requestSha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      operationId: stageCIntegrityVerify
+      owner:
+        kind: retained
+        hostKey: eh_host-one
+        runId: run-example
+        workspaceHandle: ws_354c9b5edffe43f0b3a53ffd05b047ef
+        workspaceGeneration: 1
+        claimId: 1af90839-ca7d-45f7-bbb5-ef76f0e4aaa8
+        fence: 1
+        releasedAssignmentId: 2af90839-ca7d-45f7-bbb5-ef76f0e4aaa8
+        releasedEpoch: 1
+      target:
+        kind: workspace
+        handle: ws_354c9b5edffe43f0b3a53ffd05b047ef
+        generation: 1
+      phase: completed
+      streamId: a7fced07-3241-4d20-9245-000000000050
+      eventId: 8867217c-f5e4-5ef0-8cb3-0750bd288195
+      outcomeSha256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      result:
+        commandId: 11111111-2222-4333-8444-555555555504
+        runId: run-example
+        hostKey: eh_host-one
+        storeId: store-01
+        bootId: boot-01
+        workspaceHandle: ws_354c9b5edffe43f0b3a53ffd05b047ef
+        workspaceGeneration: 1
+        requestSha256: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+        stage: verify
+        verifyPhase: cleanup
+        generation: 1
+        verdict: clean
+        reasonCodes: []
+        baselineDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        sourceDigest: "1111111111111111111111111111111111111111111111111111111111111111"
+        sourceEntryCount: 12
+        materializationDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+        contextVectorDigest: null
+        head: null
+        branch: null
+        gitIdentity: null
+        indexDigest: null
+        indexContentDigest: null
+        historyDigest: null
+        gitConfigDigest: null
+        worktreeConfigDigest: null
+        refs: {}
+        changedPaths: []
+        integrityLimit: null
+        counters: { entries: 12, bytes: 2048, durationMs: 20 }
+        snapshotId: snap-01
+        receiptDigest: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee

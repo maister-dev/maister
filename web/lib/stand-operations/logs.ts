@@ -12,7 +12,7 @@ import {
 
 import { standOperations, standTargets } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { defaultTransport } from "@/lib/execution-host/default-transport";
+import { resolveStandTargetTransport } from "./target-registry";
 
 const logsSchema = z
   .object({
@@ -39,8 +39,13 @@ export async function readSpecialistStandLogs(
     operationId,
     "logs",
   );
+  const { transport } = await resolveStandTargetTransport(
+    db,
+    operation.targetId,
+    { operationId },
+  );
   const result = logsSchema.safeParse(
-    await defaultTransport().readStandLogs({
+    await transport.readStandLogs({
       operationId,
       targetIncarnation: operation.targetIncarnation,
       componentId: operation.componentId,

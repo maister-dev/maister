@@ -17,6 +17,12 @@ BEGIN
     IF NEW.kind <> 'workspace.publish' OR OLD.kind = 'workspace.publish' THEN RETURN NEW; END IF;
   END IF;
   IF NEW.kind <> 'workspace.publish' THEN RETURN NEW; END IF;
+  IF EXISTS (
+    SELECT 1 FROM runs r WHERE r.id = NEW.run_id AND r.agent_kind = 'operational'
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = '23514', CONSTRAINT = 'operational_delivery_forbidden',
+      MESSAGE = 'Operational runs cannot publish retained workspaces';
+  END IF;
   IF NOT EXISTS (
     SELECT 1 FROM workspaces w JOIN runs r ON r.id=w.run_id JOIN execution_assignments a
       ON a.id = NEW.execution_assignment_id AND a.run_id = w.run_id
@@ -28,6 +34,7 @@ BEGIN
       AND w.removed_at IS NULL AND w.workspace_generation::text = NEW.payload->>'generation'
       AND w.promotion_state = 'claiming' AND w.promotion_attempt_id = NEW.payload->>'claimId'
       AND w.lifecycle_operation_state <> 'claiming' AND w.git_recovery_claim IS NULL
+      AND r.agent_kind IS DISTINCT FROM 'operational'
       AND w.retained_fence < (CASE WHEN NEW.payload->>'fence' ~ '^[1-9][0-9]{0,15}$' THEN (NEW.payload->>'fence')::numeric END)
     FOR UPDATE OF w
   ) OR EXISTS (

@@ -5,7 +5,7 @@ import type { OperationalProbeContext } from "./operational-diagnostics";
 import type { AgentFinalizeOptions } from "@/lib/agents/finalization";
 import type { Db } from "@/lib/execution-host/db";
 import type { AgentTurn } from "@/lib/db/schema";
-import type { BoundClient } from "@/lib/execution-host/client";
+import type { BoundClient, ExecutionHosts } from "@/lib/execution-host/client";
 import type { AgentFinalizationApplication } from "./finalization";
 import type { AgentParkApplication } from "./park";
 
@@ -131,7 +131,11 @@ export async function settleAgentCreateFailure(
   db: Db,
   client: BoundClient,
   source: AgentTurn,
-  opts: { hostPressureRefusal?: boolean } = {},
+  opts: {
+    hostPressureRefusal?: boolean;
+    executionHosts?: ExecutionHosts;
+    preCreateFailureReason?: string;
+  } = {},
 ): Promise<boolean> {
   const owner = await db.transaction((tx) =>
     lockCurrentSessionAssignment(tx, {
@@ -142,8 +146,15 @@ export async function settleAgentCreateFailure(
   if (!owner) return false;
   const prepared = await prepareAgentRunFinalization(source.runId, "Failed", {
     db,
+    ...(opts.executionHosts ? { executionHosts: opts.executionHosts } : {}),
     expectedAssignmentId: owner.id,
-    reason: "agent_session_create_failed",
+    reason: opts.preCreateFailureReason ?? "agent_session_create_failed",
+    ...(opts.preCreateFailureReason
+      ? {
+          causeReason: opts.preCreateFailureReason,
+          closeOpenHitl: true,
+        }
+      : {}),
   });
   let hostPressured = false;
   const application = await db.transaction(
@@ -186,8 +197,12 @@ export async function settleAgentCreateFailure(
       );
 
       if (!create) {
-        // Nothing reached the host but the refused adoption.
-        if (!opts.hostPressureRefusal || message) return { finalized: false };
+        // Nothing reached the host except a refused adoption or pre-create/pre-resume operational gate.
+        if (
+          (!opts.hostPressureRefusal && !opts.preCreateFailureReason) ||
+          message
+        )
+          return { finalized: false };
       } else {
         if (create.state !== "failed") return { finalized: false };
         const details = create.lastError?.details;

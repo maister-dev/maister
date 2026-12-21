@@ -20,6 +20,13 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export class SqliteFileLockTimeoutError extends Error {
+  constructor() {
+    super("timed out waiting for the private filesystem resource lock");
+    this.name = "SqliteFileLockTimeoutError";
+  }
+}
+
 /**
  * Serializes an operation on a private filesystem resource. SQLite releases
  * the transaction lock if its owner exits.
@@ -51,9 +58,7 @@ export async function withSqliteFileLock<T>(
     } catch (err) {
       if (acquired || !isSqliteBusy(err)) throw err;
       if (Date.now() >= deadline) {
-        throw new Error(
-          "timed out waiting for the private filesystem resource lock",
-        );
+        throw new SqliteFileLockTimeoutError();
       }
       await delay(RETRY_DELAY_MS);
     } finally {

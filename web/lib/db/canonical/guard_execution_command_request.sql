@@ -54,6 +54,12 @@ BEGIN
     RAISE EXCEPTION USING ERRCODE = '23514', CONSTRAINT = 'private_command_digest',
       MESSAGE = 'Private command identity or request digest mismatch';
   END IF;
+  IF NEW.kind = 'workspace.publication' AND EXISTS (
+    SELECT 1 FROM runs r WHERE r.id = c.run_id AND r.agent_kind = 'operational'
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = '23514', CONSTRAINT = 'operational_delivery_forbidden',
+      MESSAGE = 'Operational runs cannot publish retained workspaces';
+  END IF;
   IF NEW.kind = 'session.steer' THEN
     FOR ref IN SELECT DISTINCT block->>'objectId' FROM jsonb_array_elements(NEW.payload->'contentBlocks') block
       WHERE block->>'type' = 'runtime_object' ORDER BY 1

@@ -40,22 +40,43 @@ function refused(): never {
     { details: { reason: "project_binding_required" } },
   );
 }
+type McpProbeOwner =
+  | Readonly<{ kind: "user"; userId: string }>
+  | Readonly<{ kind: "service"; serviceOwnerRef: string }>;
+
+export type ReserveMcpProbeOptions = Readonly<{
+  requiredTools?: readonly string[];
+  runnerId?: string | null;
+  serviceOwnerRef?: string;
+}>;
+
 async function material(
   db: Db,
   projectId: string,
-  actorId: string,
+  owner: McpProbeOwner,
   hostId: string,
   bindingId: string,
   operationId: string,
   deadline: string,
+  options?: Readonly<{
+    requiredTools?: readonly string[];
+    runnerId?: string | null;
+  }>,
 ) {
-  await assertTaskLaunchUserAuthority(db, projectId, actorId, [
-    "manageCatalog",
-  ]);
-  const { project, runnerId } = await projectProbeSettings(db, projectId);
+  if (owner.kind === "user") {
+    await assertTaskLaunchUserAuthority(db, projectId, owner.userId, [
+      "manageCatalog",
+    ]);
+  }
+  const { project, runnerId: defaultRunnerId } = await projectProbeSettings(
+    db,
+    projectId,
+  );
+  const runnerId = options?.runnerId ?? defaultRunnerId;
   if (
     !runnerId ||
-    (!project.executionHostAutoPlacement &&
+    (owner.kind === "user" &&
+      !project.executionHostAutoPlacement &&
       project.defaultExecutionHostId !== hostId)
   )
     refused();
@@ -139,16 +160,22 @@ async function material(
     [{ name: refId, ...request }],
     new Map([[refId, configOverlay]]),
   );
-  const bytes = Buffer.from(JSON.stringify(server));
+  const requiredTools = options?.requiredTools?.length
+    ? [...new Set(options.requiredTools)].sort()
+    : undefined;
+  const serialized = requiredTools ? { ...server, requiredTools } : server;
+  const bytes = Buffer.from(JSON.stringify(serialized));
   const projection = {
     objectId: operationId,
     byteLength: bytes.length,
     sha256: createHash("sha256").update(bytes).digest("hex"),
   };
+  const ownerIdentity =
+    owner.kind === "user" ? owner.userId : `service:${owner.serviceOwnerRef}`;
   const authorityDigest = workspaceEvidenceDigest([
     "mcp-authority.v1",
     scope,
-    actorId,
+    ownerIdentity,
     name,
     bindingId,
     targetKind,
@@ -166,6 +193,7 @@ async function material(
     serverId: targetId,
     transport: request.transport,
     projection,
+    ...(requiredTools ? { requiredTools } : {}),
   };
   const command = readProjectMcpProbe({
     ...payload,
@@ -176,8 +204,13 @@ async function material(
 
 export async function activeMcpProbe(db: Db, row: Operation) {
   const claim = readProjectMcpProbe(row.requestPayload);
+  const owner: McpProbeOwner | null = row.actorUserId
+    ? { kind: "user", userId: row.actorUserId }
+    : row.serviceOwnerRef
+      ? { kind: "service", serviceOwnerRef: row.serviceOwnerRef }
+      : null;
   if (
-    !row.actorUserId ||
+    !owner ||
     !row.projectId ||
     row.purpose !== "mcp_probe" ||
     row.hostStoreId !== claim.storeId ||
@@ -187,11 +220,15 @@ export async function activeMcpProbe(db: Db, row: Operation) {
   const current = await material(
     db,
     row.projectId,
-    row.actorUserId,
+    owner,
     row.executionHostId,
     claim.bindingId,
     row.id,
     row.deadlineAt.toISOString(),
+    {
+      requiredTools: claim.requiredTools,
+      runnerId: claim.runnerId,
+    },
   );
   if (
     current.command.requestDigest !== row.requestDigest ||
@@ -203,10 +240,16 @@ export async function activeMcpProbe(db: Db, row: Operation) {
 export async function reserveMcpProbe(
   db: Db,
   projectId: string,
-  actorId: string,
+  actorId: string | null,
   hostId: string,
   target: ProbeTargetInput,
+  options?: ReserveMcpProbeOptions,
 ): Promise<string> {
+  const owner: McpProbeOwner = options?.serviceOwnerRef
+    ? { kind: "service", serviceOwnerRef: options.serviceOwnerRef }
+    : actorId
+      ? { kind: "user", userId: actorId }
+      : refused();
   const matches = await db
     .select({ id: bindings.id })
     .from(bindings)
@@ -235,11 +278,15 @@ export async function reserveMcpProbe(
   const { command } = await material(
     db,
     projectId,
-    actorId,
+    owner,
     hostId,
     bindingId,
     id,
     deadline.toISOString(),
+    {
+      requiredTools: options?.requiredTools,
+      runnerId: options?.runnerId,
+    },
   );
   const [prior] = await db
     .select()
@@ -257,24 +304,24 @@ export async function reserveMcpProbe(
       refused();
     return prior.id;
   }
-  await db
-    .insert(ops)
-    .values({
-      id,
-      projectId,
-      actorUserId: actorId,
-      purpose: "mcp_probe",
-      scopedKey: id,
-      executionHostId: hostId,
-      hostStoreId: command.storeId,
-      sourceRevision: BigInt(command.sourceRevision),
-      grantRevision: BigInt(command.grantRevision),
-      requestPayload: command,
-      requestDigest: command.requestDigest,
-      state: "queued",
-      maxAttempts: 3,
-      nextAttemptAt: now,
-      deadlineAt: deadline,
-    });
+  await db.insert(ops).values({
+    id,
+    projectId,
+    actorUserId: owner.kind === "user" ? owner.userId : null,
+    serviceOwnerRef:
+      owner.kind === "service" ? owner.serviceOwnerRef : null,
+    purpose: "mcp_probe",
+    scopedKey: id,
+    executionHostId: hostId,
+    hostStoreId: command.storeId,
+    sourceRevision: BigInt(command.sourceRevision),
+    grantRevision: BigInt(command.grantRevision),
+    requestPayload: command,
+    requestDigest: command.requestDigest,
+    state: "queued",
+    maxAttempts: 3,
+    nextAttemptAt: now,
+    deadlineAt: deadline,
+  });
   return id;
 }

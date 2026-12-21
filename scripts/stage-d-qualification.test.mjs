@@ -10,6 +10,7 @@ import {
   qualifyControlSamples, qualifyControlTranscripts, validateArchivedStageDQualification, validateArchivedStageDScenarioQualification,
   validateStageDQualification,
 } from "./stage-d-qualification.mjs";
+import { validateRemoteOperationalProof } from "./remote-operational-proof.mjs";
 
 test("archived evidence cannot qualify the installed remote project probe", () => {
   for (const archive of ["--archived-v1", "--archived-v2"]) {
@@ -567,4 +568,168 @@ test("QL-RPW-12 QL-EDGE-RPW-08 release evidence checks each outcome against sign
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("T43: validateRemoteOperationalProof rejects synthetic receipts, HTTP-only transport, wrong host/store, missing integrity observations, surviving processes, and leaks", async () => {
+  for (const archive of ["--archived-v1", "--archived-v2"]) {
+    assert.throws(() => execFileSync(process.execPath, [
+      fileURLToPath(new URL("./stage-d-qualification.mjs", import.meta.url)),
+      "historical.json", "a".repeat(40), "1", archive, "--require-remote-operational",
+    ], { stdio: "pipe" }), /Remote operational probes require current evidence/u);
+  }
+
+  const candidateSha = "a".repeat(40);
+  const digest = "b".repeat(64);
+  const makeRun = (profile, transport) => ({
+    runId: `run-${profile}-${transport}`,
+    profile,
+    transport,
+    transportOrigin: transport === "direct" ? "http://127.0.0.1:7777" : "https://maister-stage-d.example.test",
+    hostId: "host-b",
+    storeId: "store-b",
+    receipt: {
+      source: "supervisor_sqlite",
+      commandId: `cmd-${profile}`,
+      terminalSequence: "4",
+      terminalEventId: `ev-${profile}`,
+    },
+    integrityObservations: [
+      { stage: "capture", verdict: "clean", receiptDigest: digest, baselineDigest: digest },
+      { stage: "advance", verdict: "clean", receiptDigest: digest, baselineDigest: digest },
+      { stage: "verify", verdict: "clean", receiptDigest: digest, baselineDigest: digest },
+    ],
+    activeProcessObligations: 0,
+    survivingProcessCount: 0,
+  });
+
+  const validProof = {
+    schemaVersion: 1,
+    evidence: "installed-remote-operational",
+    candidateSha,
+    webBuildId: `stage-d-${candidateSha.slice(0, 12)}`,
+    artifactBuild: "build-candidate-1",
+    runs: [
+      makeRun("none", "wss"),
+      makeRun("repo_read", "httpsPoll"),
+      makeRun("company_none", "wss"),
+    ],
+    predecessorRefusal: {
+      predecessorBuildId: "463493c303dbd252338c1a7f5f17c514cd3d55ce",
+      reason: "operational_integrity_unsupported",
+      executedRemoteWorkload: false,
+    },
+  };
+
+  const summary = validateRemoteOperationalProof(validProof, {
+    candidateSha,
+    webBuildId: validProof.webBuildId,
+    artifactBuild: validProof.artifactBuild,
+    artifacts: [{ hostId: "host-b", storeId: "store-b" }],
+    requireFullProfiles: true,
+    requirePredecessorRefusal: true,
+  });
+  assert.deepEqual(summary, {
+    verified: true,
+    runCount: 3,
+    profiles: ["company_none", "none", "repo_read"],
+    transports: ["httpsPoll", "wss"],
+    predecessorRefused: true,
+  });
+
+  assert.throws(
+    () => validateRemoteOperationalProof({ ...validProof, synthetic: true }),
+    /Synthetic/u,
+  );
+  const badReceipt = structuredClone(validProof);
+  badReceipt.runs[0].receipt.source = "synthetic_mock";
+  assert.throws(() => validateRemoteOperationalProof(badReceipt), /supervisor SQLite/u);
+
+  const httpOnly = structuredClone(validProof);
+  httpOnly.runs[0].transportOrigin = "http://maister-stage-d.example.test";
+  assert.throws(() => validateRemoteOperationalProof(httpOnly), /HTTP-only transport is forbidden/u);
+
+  const wrongHost = structuredClone(validProof);
+  wrongHost.runs[1].hostId = "wrong-host";
+  assert.throws(
+    () =>
+      validateRemoteOperationalProof(wrongHost, {
+        artifacts: [{ hostId: "host-b", storeId: "store-b" }],
+      }),
+    /not in the verified artifact catalog/u,
+  );
+
+  const wrongStore = structuredClone(validProof);
+  wrongStore.runs[1].storeId = "wrong-store";
+  assert.throws(
+    () =>
+      validateRemoteOperationalProof(wrongStore, {
+        artifacts: [{ hostId: "host-b", storeId: "store-b" }],
+      }),
+    /storeId mismatch/u,
+  );
+
+  const missingIntegrity = structuredClone(validProof);
+  missingIntegrity.runs[0].integrityObservations = missingIntegrity.runs[0].integrityObservations.slice(0, 2);
+  assert.throws(
+    () => validateRemoteOperationalProof(missingIntegrity),
+    /missing required capture\/advance\/verify/u,
+  );
+
+  const survivingChild = structuredClone(validProof);
+  survivingChild.runs[2].survivingProcessCount = 1;
+  assert.throws(
+    () => validateRemoteOperationalProof(survivingChild),
+    /surviving child processes/u,
+  );
+
+  const leakedSecret = structuredClone(validProof);
+  leakedSecret.runs[0].receipt.commandId = "Bearer secret-token-12345";
+  assert.throws(
+    () => validateRemoteOperationalProof(leakedSecret),
+    /unredacted secrets or host OS paths/u,
+  );
+
+  const samePredecessor = structuredClone(validProof);
+  samePredecessor.predecessorRefusal.predecessorBuildId = validProof.artifactBuild;
+  assert.throws(
+    () =>
+      validateRemoteOperationalProof(samePredecessor, {
+        requirePredecessorRefusal: true,
+      }),
+    /distinct from the candidate artifactBuild/u,
+  );
+
+  // C-1 & P2-C3/P2-C4 regression checks across the Stage D remote operational qualification scripts & CI wiring
+  const remoteOpHelper = await readFile("web/scripts/stage-d-remote-operational.ts", "utf8");
+  assert.doesNotMatch(remoteOpHelper, /\/agents\/[^`]+\/run\b/u, "must use canonical /launch route");
+  assert.doesNotMatch(remoteOpHelper, /specialist_assignment_runs/u, "must query specialist_run_links");
+  assert.match(remoteOpHelper, /specialist_run_links/u);
+  assert.match(remoteOpHelper, /maister-agents/u);
+  assert.match(remoteOpHelper, /execution_host_delivery/u);
+  assert.match(remoteOpHelper, /\/launch`/u);
+  assert.match(remoteOpHelper, /owner:\s*\{\s*kind:\s*"company"/u);
+  assert.match(remoteOpHelper, /const bundle = \{\s*evidence:\s*"installed-remote-operational"/u);
+
+  const runProofHelper = await readFile("web/scripts/stage-d-run-proof.ts", "utf8");
+  assert.match(runProofHelper, /FROM session_process_obligations WHERE run_id=\? AND phase <> 'released'/u);
+  assert.match(runProofHelper, /command\.payload->>'verifyPhase' = 'terminal'/u);
+  assert.match(runProofHelper, /run\.status = 'Done'/u);
+  assert.doesNotMatch(runProofHelper, /::int\s+AS\s+active\s+FROM\s+process_obligations/u);
+
+  const qualifyScript = await readFile("web/scripts/qualify-stage-d.ts", "utf8");
+  assert.match(qualifyScript, /"installed-remote-operational"/u);
+  assert.match(qualifyScript, /MAISTER_REMOTE_OPERATIONAL_PREVIOUS_RELEASE/u);
+
+  const smokeReplicas = await readFile("web/scripts/smoke-stage-d-web-replicas.ts", "utf8");
+  assert.match(smokeReplicas, /values\["remote-operational"\]/u);
+  assert.match(smokeReplicas, /seedInstalledRemoteOperationalFixtures/u);
+
+  const splitUsers = await readFile("web/scripts/smoke-production-split-users.ts", "utf8");
+  assert.doesNotMatch(splitUsers, /install -d -m 0700 \/s53\/host\/state\/operational-integrity/u);
+  assert.match(splitUsers, /stat -c '%u:%a' \/s53\/host\/state\/operational-integrity/u);
+
+  const ciYaml = await readFile(".github/workflows/ci.yml", "utf8");
+  assert.match(ciYaml, /--remote-project-probe\s+--remote-operational/u);
+  assert.match(ciYaml, /MAISTER_REMOTE_OPERATIONAL_PREVIOUS_RELEASE/u);
+  assert.doesNotMatch(ciYaml, /pnpm --filter @maister\/supervisor lint\b/u);
 });

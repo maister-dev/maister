@@ -36,6 +36,7 @@ const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 async function safeBaseCommit(
   workspace: Pick<WorkspaceRow, "branch"> & { worktreePath: string },
 ): Promise<string> {
+  if (!workspace.branch) return EMPTY_TREE_SHA;
   try {
     return await resolveBaseRef({
       worktreePath: workspace.worktreePath,
@@ -54,6 +55,7 @@ async function safeBaseCommit(
 async function safeHeadRef(
   workspace: Pick<WorkspaceRow, "branch"> & { worktreePath: string },
 ): Promise<string> {
+  if (!workspace.branch) return EMPTY_TREE_SHA;
   try {
     return await resolveRefSha(workspace.worktreePath, workspace.branch);
   } catch (err) {

@@ -1,5 +1,7 @@
-import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
-
+import {
+  isWorkspaceSourceRef,
+  workspaceEvidenceDigest,
+} from "../../../runtime/workspace-prepare";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
@@ -100,6 +102,7 @@ import {
   recordOwnedAgentPermission,
   replayAgentPermissionDelivery,
 } from "./permission";
+import { OperationalIntegrityVerifyPendingError } from "@/lib/execution-host/operational-integrity";
 import {
   finalizeAgentRun as finalizeAgentRunPrepared,
   prepareAgentRunFinalization,
@@ -181,6 +184,7 @@ import {
   withAgentComparisonScopes,
 } from "@/lib/agents/activity-snapshot";
 import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import {
   assertOperationalDispatchIntegrity,
   operationalWorkspace,
@@ -243,6 +247,8 @@ import {
   operationalCompletionPrompt,
 } from "@/lib/agents/launch-contract";
 import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
+import { evaluateAssignmentCapability } from "@/lib/execution-host/capability-decision";
+import { assertAddressedWorkspaceSessionAuthority } from "@/lib/execution-host/workspace-input-authority";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import {
   PromptIncarnationPending,
@@ -366,6 +372,7 @@ import {
   runResults,
   executionAssignments,
   executionCommands,
+  operationalWorkspaceResources,
   specialistRunLinks,
   executionHostEnrollments,
   executionHostInstances,
@@ -437,7 +444,10 @@ import {
 import { captureAddressedAgentPackages } from "@/lib/execution-host/workspace-input-capture";
 import { taskAgentPackageContentDigest } from "@/lib/tasks/launch-agent-resolution";
 import { assertLocalContextSources } from "@/lib/context-mounts/service";
-import { captureAddressedAgentContexts } from "@/lib/context-mounts/addressed-capture";
+import {
+  captureAddressedAgentContexts,
+  parseWorkspaceContextInputFiles,
+} from "@/lib/context-mounts/addressed-capture";
 import {
   observeSelectedWorkspaceRevision,
   readAddressedSharedRoot,
@@ -462,10 +472,31 @@ import {
   prepareInteractiveProjectPlacement,
 } from "@/lib/execution-host/project-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
+import { assertOperationalWorkloadReadiness } from "@/lib/execution-host/project-run-readiness";
 import {
   launchSourceHostIds,
   readLaunchSourceHost,
 } from "@/lib/tasks/launch-source-authority";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import {
+  assertAddressedPackageSkillsSupported,
+  assertOperationalAdapterResumeSupported,
+  assertRemoteOperationalHostCapable,
+  assertRemoteOperationalProfileSupported,
+  allowsOperationalAutoPlacement,
+  compileOperationalPlacementDemand,
+  operationalLaunchLog,
+  operationalRequiresSessionResume,
+  operationalResourceKindForWorkspace,
+  resolveHostStoreIdInTx,
+} from "@/lib/agents/operational-remote-launch";
+import { qualificationSource } from "@/lib/tasks/qualification-source";
+import {
+  asLocalOperationalBaseline,
+  isOperationalHostBaselineV3,
+  readOperationalBaselineGeneration,
+} from "@/lib/agents/operational-baseline";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
 import { haltRuleFromEvent } from "@/lib/runs/hook-trip-rule";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
@@ -600,6 +631,8 @@ export type LaunchAgentRunInput = {
       runner: RunnerResolution,
     ) => Promise<void>;
   }>;
+  placement?: TaskLaunchPlacementPolicy | null;
+  userId?: string | null;
   db?: Db;
 };
 
@@ -857,7 +890,8 @@ export async function resolveRunnerForAgent(
   const runners =
     catalog ??
     (ctx.project.sourceKind === "remote" &&
-    ctx.effective.parsed.kind === "code_delivery"
+    (ctx.effective.parsed.kind === "code_delivery" ||
+      ctx.effective.parsed.kind === "operational")
       ? await loadAddressedRunnerCatalog(_db)
       : (await _db.select().from(platformAcpRunners)).map(runnerCatalogEntry));
 
@@ -997,10 +1031,14 @@ export async function resolveWorkspaceRefCommittish(
     };
   },
 ): Promise<string> {
-  if (
-    args.workspaceRef === "task_target" &&
-    args.taskQualificationSnapshot?.role === "qualifier"
-  ) {
+  if (args.workspaceRef === "task_target") {
+    if (args.taskQualificationSnapshot?.role !== "qualifier") {
+      throw new MaisterError(
+        "PRECONDITION",
+        `agent "${args.agentId}": workspace_ref=task_target is supported only for task qualifier launches`,
+        { details: { reason: "unsupported_workspace_ref" } },
+      );
+    }
     if (!args.taskQualificationSnapshot.sha)
       throw new MaisterError(
         "PRECONDITION",
@@ -1038,7 +1076,11 @@ export async function resolveWorkspaceRefCommittish(
     }
 
     const eventRows = await _db
-      .select({ kind: domainEvents.kind, runId: domainEvents.runId })
+      .select({
+        kind: domainEvents.kind,
+        runId: domainEvents.runId,
+        projectId: domainEvents.projectId,
+      })
       .from(domainEvents)
       .where(eq(domainEvents.id, args.trigger.eventId));
     const event = eventRows[0];
@@ -1049,12 +1091,45 @@ export async function resolveWorkspaceRefCommittish(
         `agent "${args.agentId}": workspace_ref=trigger derives a ref only from run.* events (got ${event?.kind ?? "missing event"})`,
       );
     }
+    if (event.projectId !== args.projectId) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `agent "${args.agentId}": workspace_ref=trigger refuses cross-project domain event ${String(args.trigger.eventId)}`,
+        { details: { reason: "workspace_ref_cross_project" } },
+      );
+    }
+
+    const [triggerRun] = await _db
+      .select({
+        projectId: runs.projectId,
+        runKind: runs.runKind,
+        agentWorkspace: runs.agentWorkspace,
+      })
+      .from(runs)
+      .where(eq(runs.id, event.runId));
+    if (
+      !triggerRun ||
+      triggerRun.projectId !== args.projectId ||
+      (triggerRun.runKind === "agent" && triggerRun.agentWorkspace === "none")
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `agent "${args.agentId}": triggering run ${event.runId} has no Git workspace branch to check out`,
+      );
+    }
 
     const wsRows = await _db
-      .select({ branch: workspaces.branch })
+      .select({
+        branch: workspaces.branch,
+        projectId: workspaces.projectId,
+      })
       .from(workspaces)
       .where(eq(workspaces.runId, event.runId));
-    const branch = wsRows[0]?.branch as string | undefined;
+    const ws = wsRows[0];
+    const branch =
+      ws && ws.projectId === args.projectId
+        ? (ws.branch as string | undefined)
+        : undefined;
 
     if (!branch) {
       throw new MaisterError(
@@ -1071,7 +1146,30 @@ export async function resolveWorkspaceRefCommittish(
   }
 
   // PRECONDITION on an unresolvable ref — v1 never auto-fetches.
-  if (args.observeRevision) return args.observeRevision(ref);
+  if (args.observeRevision) {
+    const trimmed = ref.trim();
+    if (
+      trimmed.length === 0 ||
+      (trimmed.startsWith("refs/") && !trimmed.startsWith("refs/heads/"))
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `agent "${args.agentId}": workspace_ref "${ref}" is not an approved branch ref`,
+        { details: { reason: "source_ref_unapproved" } },
+      );
+    }
+    const normalizedRef = trimmed.startsWith("refs/heads/")
+      ? trimmed
+      : `refs/heads/${trimmed}`;
+    if (!isWorkspaceSourceRef(normalizedRef)) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `agent "${args.agentId}": workspace_ref "${ref}" is not a valid Git branch ref`,
+        { details: { reason: "source_ref_unapproved" } },
+      );
+    }
+    return args.observeRevision(normalizedRef);
+  }
 
   return resolveVisibleProjectBase(
     {
@@ -1737,8 +1835,10 @@ async function launchAgentRunWithAdmission(
       scratchAutomationTriggerRunId(input.trigger.payload),
     );
 
-  if (ctx.effective.parsed.kind === "operational") {
-    requireLocalProjectPath(ctx.project.repoPath, "agents/launch:operational");
+  if (input.userId && !specialistAssignment) {
+    await assertTaskLaunchUserAuthority(_db, input.projectId, input.userId, [
+      "launchRun",
+    ]);
   }
 
   const eventClaim: AgentEventClaim | null =
@@ -1822,25 +1922,31 @@ async function launchAgentRunWithAdmission(
     isShared && input.rootRunId
       ? await readAddressedSharedRoot(hostDb, input.rootRunId)
       : null;
-  // Only standalone manual launches opt into automatic placement. A pinned outbound
-  // host, including an inherited workspace owner, always needs admission evidence.
-  const allowAutoPlacement =
-    input.trigger.source === "manual" &&
-    !input.taskId &&
-    !input.parentRunId &&
-    input.workspaceMode !== "shared" &&
-    !input.consensusAdmission;
+  // Standalone manual launches and all authorized operational launch origins
+  // (manual, cron, domain_event, webhook, flow, task-triggered, specialist
+  // assignment, independent delegated children) opt into automatic placement
+  // unless bound to a shared worktree or consensus parent.
+  const allowAutoPlacement = allowsOperationalAutoPlacement({
+    kind: ctx.effective.parsed.kind,
+    triggerSource: input.trigger.source,
+    taskId: input.taskId,
+    parentRunId: input.parentRunId,
+    workspaceMode: input.workspaceMode,
+    hasConsensusAdmission: Boolean(input.consensusAdmission),
+  });
   const placementPolicy =
     !draftSource &&
     !acceptedExecution &&
-    ctx.effective.parsed.kind === "code_delivery"
-      ? await interactiveProjectPlacementPolicy(hostDb, {
+    (ctx.effective.parsed.kind === "code_delivery" ||
+      ctx.effective.parsed.kind === "operational")
+      ? (input.placement ??
+        (await interactiveProjectPlacementPolicy(hostDb, {
           ...ctx.project,
           defaultExecutionHostId:
             sharedRoot?.executionHostId ?? ctx.project.defaultExecutionHostId,
           executionHostAutoPlacement:
             allowAutoPlacement && ctx.project.executionHostAutoPlacement,
-        })
+        })))
       : null;
   const currentResolution =
     acceptedExecution?.runtime.resolution ??
@@ -1922,51 +2028,16 @@ async function launchAgentRunWithAdmission(
       : null);
   const localRepoPath = () =>
     requireLocalProjectPath(ctx.project.repoPath, "agents/launch");
-  let taskQualificationSnapshot: TaskQualificationLaunchSnapshot | null = null;
 
-  if (ctx.effective.parsed.taskQualification) {
-    if (ctx.effective.parsed.taskQualification.role === "qualifier") {
-      if (!input.taskId)
-        throw new MaisterError(
-          "PRECONDITION",
-          "A qualifier must bind a project task",
-          { details: { reason: "qualification_task_required" } },
-        );
-      const qualificationInput = await loadTaskQualificationInput(
-        _db,
-        input.projectId,
-        input.taskId,
-      );
-      const currentSha = await resolveBaseCommit({
-        projectRepoPath: localRepoPath(),
-        baseRef: qualificationInput.target,
-      });
-      const frozenSha =
-        retryIntent?.recipe.version === 2 &&
-        retryIntent.recipe.strategy === "fresh_qualification"
-          ? retryIntent.recipe.qualificationSha
-          : null;
-
-      if (frozenSha && currentSha !== frozenSha)
-        throw retryRefusal("retry_context_changed");
-
-      taskQualificationSnapshot = {
-        version: 1,
-        role: "qualifier",
-        taskId: input.taskId,
-        target: qualificationInput.target,
-        sha: frozenSha ?? currentSha,
-        inputRevision: qualificationInput.inputRevision,
-        inputDigest: qualificationInput.inputDigest,
-      };
-    } else
-      taskQualificationSnapshot = {
-        version: 1,
-        role: "intake",
-        taskId: input.taskId ?? null,
-        target: null,
-        sha: null,
-      };
+  if (
+    ctx.effective.parsed.taskQualification?.role === "qualifier" &&
+    !input.taskId
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "A qualifier must bind a project task",
+      { details: { reason: "qualification_task_required" } },
+    );
   }
   const runId =
     input.agentTriggerReservation?.runId ?? input.runId ?? randomUUID();
@@ -2030,10 +2101,54 @@ async function launchAgentRunWithAdmission(
   }
 
   const runnerIds = [resolution.runnerId];
-  const workspaceDemand = {
-    agentId: input.agentId,
-    readOnlyCheckout: workspace === "repo_read",
-  };
+  const previewExecutionPolicy =
+    acceptedExecution?.settings.executionPolicy ??
+    retryIntent?.recipe.policy ??
+    resolveAgentContextExecutionPolicy(ctx);
+  const previewConfig =
+    acceptedExecution?.configuration ??
+    retryIntent?.recipe.configuration ??
+    resolveAgentConfig(
+      ctx.effective.parsed.config,
+      (ctx.link.config as Record<string, unknown> | null) ?? null,
+    );
+  const requireOperationalSessionResume =
+    ctx.effective.parsed.kind === "operational" &&
+    operationalRequiresSessionResume({
+      definition: ctx.effective.parsed,
+      resolvedConfig: previewConfig,
+      executionPolicy: previewExecutionPolicy,
+    });
+  const workspaceDemand =
+    ctx.effective.parsed.kind === "operational"
+      ? compileOperationalPlacementDemand({
+          agentId: input.agentId,
+          workspace,
+          requireSessionResume: requireOperationalSessionResume,
+        })
+      : { agentId: input.agentId, readOnlyCheckout: workspace === "repo_read" };
+  if (
+    ctx.effective.parsed.kind === "operational" &&
+    (placementPolicy !== null || ctx.project.sourceKind === "remote")
+  ) {
+    operationalLaunchLog.debug(
+      {
+        agentId: input.agentId,
+        projectId: input.projectId,
+        workspace,
+        policyKind: placementPolicy?.kind ?? null,
+        requiresRepositorySource: workspace !== "none",
+      },
+      "compiled remote operational placement demand",
+    );
+    assertRemoteOperationalProfileSupported({
+      agentId: input.agentId,
+      workspace,
+      definition: ctx.effective.parsed,
+      persistent: input.persistent,
+      workspaceMode: input.workspaceMode,
+    });
+  }
   // A delegated writer queues on the root owner. Charging it before the
   // parent can park would deadlock a one-slot supervisor.
   const inheritedPlacement = sharedRoot && !acceptedExecution;
@@ -2056,7 +2171,7 @@ async function launchAgentRunWithAdmission(
 
   if (ctx.project.sourceKind === "remote" && !selectedHostId)
     throw new MaisterError(
-      "EXECUTOR_UNAVAILABLE",
+      "PRECONDITION",
       "The project has no selected supervisor",
       {
         details: { reason: "project_binding_required" },
@@ -2122,45 +2237,21 @@ async function launchAgentRunWithAdmission(
       "Review local workspace creation in Web",
       { details: { reason: "external_workspace_review_required" } },
     );
-  if (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational")
-    throw new MaisterError(
-      "PRECONDITION",
-      "The selected supervisor cannot verify operational workspace integrity",
-      {
-        details: { reason: "workspace_protocol_unsupported" },
-      },
-    );
-  // ADR-090: a repo_read run against the PARENT checkout is only verifiable
-  // from a clean baseline. With workspace_ref the run gets an EPHEMERAL
-  // detached checkout instead — clean by construction, so the baseline check
-  // is skipped and the ref must resolve NOW (launch-surface PRECONDITION).
-  if (workspace === "repo_read" && !hostPreparesWorkspace) {
-    if (ctx.effective.parsed.workspaceRef) {
-      if (replacement?.readOnly)
-        await resolveBaseCommit({
-          projectRepoPath: localRepoPath(),
-          baseRef: replacement.readOnly.commit,
-        });
-      else
-        await resolveWorkspaceRefCommittish(_db, {
-          agentId: input.agentId,
-          projectId: input.projectId,
-          workspaceRef: ctx.effective.parsed.workspaceRef,
-          taskQualificationSnapshot,
-          repoPath: localRepoPath(),
-          trigger: input.trigger,
-        });
-    } else {
-      const porcelain = await statusPorcelain({
-        worktreePath: localRepoPath(),
+  if (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational") {
+    assertRemoteOperationalProfileSupported({
+      agentId: input.agentId,
+      workspace,
+      definition: ctx.effective.parsed,
+      persistent: input.persistent,
+      workspaceMode: input.workspaceMode,
+    });
+    if (requireOperationalSessionResume) {
+      assertOperationalAdapterResumeSupported(resolution.runnerSnapshot.adapter);
+    }
+    if (selectedHost && selectedHost.kind === "local_direct") {
+      assertRemoteOperationalHostCapable(selectedHost, null, {
+        requireWorktreeBranch: workspace === "worktree",
       });
-
-      if (porcelain.trim() !== "") {
-        throw new MaisterError(
-          "PRECONDITION",
-          `repo_read agent launch refused: parent checkout ${localRepoPath()} is dirty — commit or stash first`,
-        );
-      }
     }
   }
 
@@ -2222,6 +2313,130 @@ async function launchAgentRunWithAdmission(
     workspace,
   });
 
+  if (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational") {
+    await assertOperationalWorkloadReadiness({
+      db: hostDb,
+      host: placementHost,
+      projectId: input.projectId,
+      runnerId: resolution.runnerId,
+      adapter: resolution.runnerSnapshot.adapter as AdapterId,
+      execTrust: ctx.effective.execTrust,
+      definition: ctx.effective.parsed,
+      resolvedConfig: previewConfig,
+      packageDigest: ctx.effective.resolvedRevision ?? "unpinned",
+      transport: placementTransport,
+      readDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
+    });
+  }
+
+  // Resolve task qualification source AFTER host selection so host-prepared
+  // operational qualifiers observe task_target via the selected supervisor
+  // with zero Web Git/FS calls (ROE-07).
+  let taskQualificationSnapshot: TaskQualificationLaunchSnapshot | null = null;
+  let verifyQualificationSourceInTx: ((tx: ExecutionDb) => Promise<void>) | undefined;
+
+  if (ctx.effective.parsed.taskQualification) {
+    if (ctx.effective.parsed.taskQualification.role === "qualifier") {
+      const qualificationInput = await loadTaskQualificationInput(
+        _db,
+        input.projectId,
+        input.taskId!,
+      );
+      const frozenSha =
+        retryIntent?.recipe.version === 2 &&
+        retryIntent.recipe.strategy === "fresh_qualification"
+          ? retryIntent.recipe.qualificationSha
+          : null;
+
+      let currentSha: string;
+      if (hostPreparesWorkspace) {
+        const proof = await qualificationSource(hostDb, {
+          projectId: input.projectId,
+          repoPath: ctx.project.repoPath,
+          branch: qualificationInput.target,
+          hostId: placementHost.id,
+          pinnedCommit: frozenSha,
+          transport: placementTransport,
+        });
+        currentSha = proof.tipCommit ?? proof.commit;
+        verifyQualificationSourceInTx = proof.verify;
+        if (frozenSha && currentSha !== frozenSha) {
+          throw retryRefusal("retry_context_changed");
+        }
+        operationalLaunchLog.info(
+          {
+            runId,
+            taskId: input.taskId,
+            hostId: placementHost.id,
+            sourceRevision: frozenSha ?? currentSha,
+            target: qualificationInput.target,
+          },
+          "frozen qualification source evidence observed on selected supervisor",
+        );
+      } else {
+        currentSha = await resolveBaseCommit({
+          projectRepoPath: localRepoPath(),
+          baseRef: qualificationInput.target,
+        });
+        if (frozenSha && currentSha !== frozenSha) {
+          throw retryRefusal("retry_context_changed");
+        }
+      }
+
+      taskQualificationSnapshot = {
+        version: 1,
+        role: "qualifier",
+        taskId: input.taskId!,
+        target: qualificationInput.target,
+        sha: frozenSha ?? currentSha,
+        inputRevision: qualificationInput.inputRevision,
+        inputDigest: qualificationInput.inputDigest,
+      };
+    } else {
+      taskQualificationSnapshot = {
+        version: 1,
+        role: "intake",
+        taskId: input.taskId ?? null,
+        target: null,
+        sha: null,
+      };
+    }
+  }
+
+  // ADR-090: a repo_read run against the PARENT checkout is only verifiable
+  // from a clean baseline. With workspace_ref the run gets an EPHEMERAL
+  // detached checkout instead — clean by construction, so the baseline check
+  // is skipped and the ref must resolve NOW (launch-surface PRECONDITION).
+  if (workspace === "repo_read" && !hostPreparesWorkspace) {
+    if (ctx.effective.parsed.workspaceRef) {
+      if (replacement?.readOnly)
+        await resolveBaseCommit({
+          projectRepoPath: localRepoPath(),
+          baseRef: replacement.readOnly.commit,
+        });
+      else
+        await resolveWorkspaceRefCommittish(_db, {
+          agentId: input.agentId,
+          projectId: input.projectId,
+          workspaceRef: ctx.effective.parsed.workspaceRef,
+          taskQualificationSnapshot,
+          repoPath: localRepoPath(),
+          trigger: input.trigger,
+        });
+    } else {
+      const porcelain = await statusPorcelain({
+        worktreePath: localRepoPath(),
+      });
+
+      if (porcelain.trim() !== "") {
+        throw new MaisterError(
+          "PRECONDITION",
+          `repo_read agent launch refused: parent checkout ${localRepoPath()} is dirty — commit or stash first`,
+        );
+      }
+    }
+  }
+
   // Hold the shared worktree directory's mutex through provenance, row commit
   // and failure compensation. Keep its files outside the project checkout;
   // Git still runs before the PostgreSQL transaction.
@@ -2276,6 +2491,31 @@ async function launchAgentRunWithAdmission(
     const addressedInputs = hostPreparesWorkspace
       ? await captureInputs()
       : undefined;
+    if (hostPreparesWorkspace) {
+      assertAddressedPackageSkillsSupported(
+        resolution.runnerSnapshot.adapter,
+        Boolean(addressedInputs?.skills.length),
+      );
+      if (
+        ctx.effective.parsed.taskQualification?.role === "qualifier" &&
+        !addressedInputs?.skills.some((s) => s.slug === "task-qualification")
+      ) {
+        operationalLaunchLog.warn(
+          {
+            runId,
+            agentId: input.agentId,
+            projectId: input.projectId,
+            reason: "package_skill_view_integrity",
+          },
+          "remote qualifier launch refused: required task-qualification skill missing",
+        );
+        throw new MaisterError(
+          "PRECONDITION",
+          "Remote task qualification requires the packaged task-qualification skill",
+          { details: { reason: "package_skill_view_integrity" } },
+        );
+      }
+    }
     const workspaceInputs = addressedInputs?.files ?? [];
     let worktreePath: string | null = null;
     let branch: string | null = null;
@@ -2306,6 +2546,9 @@ async function launchAgentRunWithAdmission(
         draftSource?.branch ??
         acceptedExecution?.settings.baseBranch ??
         replacement?.worktree?.baseBranch ??
+        (taskQualificationSnapshot?.role === "qualifier"
+          ? taskQualificationSnapshot.target
+          : null) ??
         ctx.link.branchBase ??
         ctx.effective.parsed.recommended?.branch_base ??
         ctx.project.mainBranch;
@@ -2336,12 +2579,14 @@ async function launchAgentRunWithAdmission(
       }
       branch =
         workspace === "worktree"
-          ? (acceptedExecution?.claim.identity.branch ??
-            agentWorktreeBranchName({
-              prefix: ctx.project.branchPrefix ?? "maister/",
-              agentId: input.agentId,
-              runId,
-            }))
+          ? ctx.effective.parsed.kind === "operational"
+            ? `maister-op/${runId}`
+            : (acceptedExecution?.claim.identity.branch ??
+              agentWorktreeBranchName({
+                prefix: ctx.project.branchPrefix ?? "maister/",
+                agentId: input.agentId,
+                runId,
+              }))
           : resolvedBranchBase;
     } else if (workspace === "worktree") {
       // ADR-106: resolve the worktree base — instance link override → agent
@@ -2685,7 +2930,9 @@ async function launchAgentRunWithAdmission(
       ...(draftSource ? { createdByUserId: draftSource.createdByUserId } : {}),
       ...(specialistAssignment
         ? { createdByUserId: specialistAssignment.userId }
-        : {}),
+        : input.userId
+          ? { createdByUserId: input.userId }
+          : {}),
       flowId: null,
       // M42 (ADR-114): runner identity lives on `run_sessions` (inserted below).
       status: "Pending" as const,
@@ -2769,6 +3016,20 @@ async function launchAgentRunWithAdmission(
             placementPolicy,
             workspaceDemand,
           );
+        } else if (
+          hostPreparesWorkspace &&
+          ctx.effective.parsed.kind === "operational" &&
+          !inheritedPlacement
+        ) {
+          await takeSchedulerLock(tx);
+        }
+        if (input.userId && !specialistAssignment && !acceptedExecution) {
+          await assertTaskLaunchUserAuthority(
+            tx as ExecutionDb,
+            input.projectId,
+            input.userId,
+            ["launchRun"],
+          );
         }
         const work = input.delegatedWork
           ? (await retainDelegatedWorkInTransaction(tx, input.delegatedWork))
@@ -2842,6 +3103,27 @@ async function launchAgentRunWithAdmission(
               ),
             )
             .for("update");
+          await verifyQualificationSourceInTx?.(tx as ExecutionDb);
+          const currentQualInput = await loadTaskQualificationInput(
+            tx,
+            input.projectId,
+            input.taskId,
+          );
+          if (
+            currentQualInput.inputRevision !==
+              taskQualificationSnapshot.inputRevision ||
+            currentQualInput.inputDigest !==
+              taskQualificationSnapshot.inputDigest ||
+            currentQualInput.target !== taskQualificationSnapshot.target
+          ) {
+            throw retryIntent
+              ? retryRefusal("retry_context_changed")
+              : new MaisterError(
+                  "CONFLICT",
+                  "Task qualification input changed before launch",
+                  { details: { reason: "qualification_stale" } },
+                );
+          }
           const qualificationReason = await concurrentQualificationReason(tx, {
             projectId: input.projectId,
             taskId: input.taskId,
@@ -2992,8 +3274,13 @@ async function launchAgentRunWithAdmission(
           reason: "launch",
           host: placementHost,
         });
-
-        if (interactivePlacement) {
+        if (
+          interactivePlacement ||
+          (hostPreparesWorkspace &&
+            ctx.effective.parsed.kind === "operational" &&
+            !inheritedPlacement &&
+            !acceptedExecution)
+        ) {
           const reason = await reserveRunHostCapacity(tx, runId);
 
           if (reason)
@@ -3035,6 +3322,13 @@ async function launchAgentRunWithAdmission(
           };
           const owner = { host: placementHost, assignment: placement };
 
+          const ownedBranchRef =
+            ctx.effective.parsed.kind === "operational" &&
+            workspace === "worktree"
+              ? `refs/heads/maister-op/${runId}`
+              : null;
+
+          let reservedWorkspaceId: string;
           if (isShared) {
             const [root] = await (tx as ExecutionDb)
               .select()
@@ -3067,7 +3361,7 @@ async function launchAgentRunWithAdmission(
                 "Shared work requires a ready workspace on its original supervisor",
                 { details: { reason: "shared_root_host_unavailable" } },
               );
-            await reserveHostWorkspace(
+            reservedWorkspaceId = await reserveHostWorkspace(
               tx as ExecutionDb,
               owner,
               {
@@ -3085,7 +3379,7 @@ async function launchAgentRunWithAdmission(
               workspaceInputs,
             );
           } else if (workspace === "none") {
-            await reserveHostWorkspace(
+            reservedWorkspaceId = await reserveHostWorkspace(
               tx as ExecutionDb,
               owner,
               metadata,
@@ -3102,20 +3396,98 @@ async function launchAgentRunWithAdmission(
                 "Selected supervisor preparation requires a frozen source revision",
                 { details: { reason: "source_revision_required" } },
               );
-            await reserveHostWorkspace(
+            reservedWorkspaceId = await reserveHostWorkspace(
               tx as ExecutionDb,
               owner,
               metadata,
-              {
-                mode:
-                  workspace === "repo_read"
-                    ? "readOnlyCheckout"
-                    : "ownWorktree",
-                repositoryId: input.projectId,
-                commit: baseCommit,
-                inputDigest,
-              },
+              workspace === "repo_read"
+                ? {
+                    mode: "readOnlyCheckout",
+                    repositoryId: input.projectId,
+                    commit: baseCommit,
+                    inputDigest,
+                  }
+                : {
+                    mode: "ownWorktree",
+                    repositoryId: input.projectId,
+                    commit: baseCommit,
+                    inputDigest,
+                    ...(ownedBranchRef
+                      ? {
+                          branch: {
+                            ref: ownedBranchRef,
+                            exclusive: true as const,
+                          },
+                        }
+                      : {}),
+                  },
               workspaceInputs,
+            );
+          }
+          if (ctx.effective.parsed.kind === "operational") {
+            const hostStoreId = await resolveHostStoreIdInTx(
+              tx as ExecutionDb,
+              placementHost,
+            );
+            await tx.insert(operationalWorkspaceResources).values({
+              id: randomUUID(),
+              runId,
+              ownerKind: "project",
+              projectId: input.projectId,
+              companyId: null,
+              role: "primary",
+              ordinal: 0,
+              workspaceId: reservedWorkspaceId,
+              executionHostId: placementHost.id,
+              hostStoreId,
+              executionWorkspaceId: null,
+              workspaceGeneration: 1,
+              resourceKind: operationalResourceKindForWorkspace(workspace),
+              contextProjectId: null,
+              contextSlug: null,
+              ownedBranchRef,
+              pinnedCommit: baseCommit,
+              contextVectorDigest: null,
+            });
+            const capturedContexts =
+              parseWorkspaceContextInputFiles(workspaceInputs);
+            for (const [ordinal, ctxMount] of capturedContexts.entries()) {
+              await tx.insert(operationalWorkspaceResources).values({
+                id: randomUUID(),
+                runId,
+                ownerKind: "project",
+                projectId: input.projectId,
+                companyId: null,
+                role: "context",
+                ordinal,
+                workspaceId: reservedWorkspaceId,
+                executionHostId: placementHost.id,
+                hostStoreId,
+                executionWorkspaceId: null,
+                workspaceGeneration: 1,
+                resourceKind: "ephemeral_checkout",
+                contextProjectId: ctxMount.repositoryId,
+                contextSlug: ctxMount.slug,
+                ownedBranchRef: null,
+                pinnedCommit: ctxMount.commit,
+                contextVectorDigest: null,
+              });
+            }
+            operationalLaunchLog.info(
+              {
+                runId,
+                workspaceId: reservedWorkspaceId,
+                hostId: placementHost.id,
+                mode:
+                  workspace === "none"
+                    ? "emptyDirectory"
+                    : workspace === "repo_read"
+                      ? "readOnlyCheckout"
+                      : "ownWorktree",
+                ownedBranchRef,
+                contextCount: capturedContexts.length,
+              },
+              "reserved pending host-owned operational workspace",
             );
           }
         } else if (
@@ -3281,8 +3653,13 @@ async function launchAgentRunWithAdmission(
     };
   }
 
-  if (acceptedExecution || hostPreparesWorkspace)
+  if (acceptedExecution || hostPreparesWorkspace) {
+    if (hostPreparesWorkspace && !acceptedExecution) {
+      runEventWakeBus.wakeProjection();
+    }
+
     return { runId, status: "Pending" };
+  }
 
   let startResult: Awaited<ReturnType<typeof startAllocatedRun>>;
 
@@ -4952,11 +5329,13 @@ export async function resolveAgentProfileMcpServers(args: {
 
   const [
     { loadSelectableCapabilities, resolveCapabilityProfile },
+    { withBoundPlatformMcpRecords },
     { mapProfileToAgentArtifacts },
     { loadProjectMcpBindings, loadProjectMcpOverlays },
     { assertRequiredMcpServers, gateAndOverlayMcpServers },
   ] = await Promise.all([
     import("@/lib/capabilities/resolver"),
+    import("@/lib/capabilities/bound-platform-mcps"),
     import("@/lib/capabilities/agent-map"),
     import("@/lib/mcp/binding-service"),
     import("@/lib/mcp/materialization-gate"),
@@ -4981,7 +5360,11 @@ export async function resolveAgentProfileMcpServers(args: {
           overlays,
         })
       : {
-          catalog: await loadSelectableCapabilities(args.projectId, args.db),
+          catalog: await withBoundPlatformMcpRecords(
+            args.db,
+            args.projectId,
+            await loadSelectableCapabilities(args.projectId, args.db),
+          ),
           selectedMcpIds: declared,
         };
 
@@ -5234,6 +5617,8 @@ async function dispatchStoredAgentTurn(
   sessionId: string,
   signal?: AbortSignal,
   specialistPlacementId?: string,
+  transport?: ExecutionHosts["transport"],
+  yieldOnPendingIntegrity?: boolean,
 ): Promise<void> {
   signal?.throwIfAborted();
   const draft = turn.variant === "consensus_draft";
@@ -5248,8 +5633,16 @@ async function dispatchStoredAgentTurn(
   );
   await waitForPromptIncarnation(db, execution.client, sessionId, signal);
   try {
-    await assertOperationalDispatchIntegrity(db, turn.runId);
+    await assertOperationalDispatchIntegrity(db, turn.runId, {
+      verifyPhase: "pre_prompt",
+      assignmentId: execution.client.assignment.id,
+      dispatchKey: `pre_prompt:${execution.client.assignment.id}:${turn.id}`,
+      yieldWhenPending: yieldOnPendingIntegrity,
+      ...(transport ? { transport } : {}),
+      signal,
+    });
   } catch (error) {
+    if (error instanceof OperationalIntegrityVerifyPendingError) throw error;
     if (
       await recordAgentDispatchIntegrityFailure(
         db,
@@ -5359,6 +5752,7 @@ type AgentSessionStartOptions = {
   overridePrompt?: string;
   agentTurnId?: string;
   signal?: AbortSignal;
+  yieldOnPendingIntegrity?: boolean;
   // ADR-166: the generation the caller's claim minted. Absent (the launch
   // dispatch, a scheduler promotion), the run's active pointer is bound.
   assignmentId?: string | null;
@@ -5466,7 +5860,8 @@ export async function startAgentSession(
       isFencedError(err) ||
       err instanceof SessionCreatePending ||
       err instanceof AgentPromptContinuationPending ||
-      err instanceof PromptIncarnationPending
+      err instanceof PromptIncarnationPending ||
+      err instanceof OperationalIntegrityVerifyPendingError
     )
       throw err;
     if (
@@ -5796,6 +6191,8 @@ async function driveAgentSession(
           session.sessionId,
           opts.signal,
           specialistPlacementId,
+          hosts.transport,
+          opts.yieldOnPendingIntegrity,
         );
       } catch (error) {
         if (error instanceof AgentPromptQuarantined) throw error;
@@ -5803,7 +6200,8 @@ async function driveAgentSession(
           isFencedError(error) ||
           error instanceof SessionCreatePending ||
           error instanceof AgentPromptContinuationPending ||
-          error instanceof PromptIncarnationPending
+          error instanceof PromptIncarnationPending ||
+          error instanceof OperationalIntegrityVerifyPendingError
         ) {
           log.warn(
             { runId, turnId: agentTurn.id, commandId: originalCreate.id },
@@ -5841,6 +6239,8 @@ async function driveAgentSession(
         live.hostSessionId,
         opts.signal,
         specialistPlacementId,
+        hosts.transport,
+        opts.yieldOnPendingIntegrity,
       );
 
       return;
@@ -6034,33 +6434,60 @@ async function driveAgentSession(
       "Operational preparation requires a current assignment",
       { details: { reason: "assignment_fenced", runId } },
     );
-  const companyWorkspace = companyContext
-    ? await operationalWorkspace(_db, run)
-    : null;
-  const [addressedWorkspace] = run.projectId
-    ? await _db
-        .select({ id: workspaces.id })
-        .from(workspaces)
-        .where(
-          and(
-            eq(workspaces.runId, runId),
-            eq(workspaces.ownershipKind, "host_owned"),
-            isNull(workspaces.removedAt),
-          ),
-        )
-    : [];
+  const [addressedWorkspace] =
+    run.projectId || run.companyId
+      ? await _db
+          .select({ id: workspaces.id })
+          .from(workspaces)
+          .where(
+            and(
+              eq(workspaces.runId, runId),
+              eq(workspaces.ownershipKind, "host_owned"),
+              isNull(workspaces.removedAt),
+            ),
+          )
+      : [];
+  const companyWorkspace =
+    companyContext && !addressedWorkspace
+      ? await operationalWorkspace(_db, run)
+      : null;
+  if (addressedWorkspace && companyContext?.installation) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Installation-scoped company specialists cannot run on remote execution hosts",
+      {
+        details: {
+          reason: "installation_toolset_remote_unsupported",
+          runId,
+        },
+      },
+    );
+  }
 
   if (run.projectId && !addressedWorkspace) {
     requireLocalProjectPath(project.repoPath, "agents/launch:dispatch");
   }
-  if (addressedWorkspace && run.agentKind === "operational")
-    throw new MaisterError(
-      "PRECONDITION",
-      "The selected supervisor cannot verify operational workspace integrity",
-      {
-        details: { reason: "workspace_protocol_unsupported" },
-      },
-    );
+  if (addressedWorkspace && run.agentKind === "operational") {
+    assertRemoteOperationalProfileSupported({
+      agentId: run.agentId,
+      workspace,
+      definition: effective.parsed,
+      persistent: run.persistent,
+      workspaceMode: run.workspaceMode,
+    });
+    if (
+      !isOperationalHostBaselineV3(run.operationalIntegrityBaseline) ||
+      run.operationalIntegrityBaseline.generation < 1
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Remote operational dispatch requires a committed clean V3 integrity baseline",
+        {
+          details: { reason: "operational_integrity_refused", runId },
+        },
+      );
+    }
+  }
   let preparation: Awaited<ReturnType<typeof openAgentPreparation>> | null =
     null;
   let continuation: Awaited<ReturnType<typeof claimAgentContinuation>> = null;
@@ -6568,7 +6995,7 @@ async function driveAgentSession(
 
     try {
       let integrityBaseline: OperationalIntegrityBaseline | null =
-        run.operationalIntegrityBaseline ?? null;
+        asLocalOperationalBaseline(run.operationalIntegrityBaseline);
 
       const prepareAttachedContextMounts = async (): Promise<
         ContextMountSnapshot[]
@@ -6844,7 +7271,10 @@ async function driveAgentSession(
             db: _db,
             projectId: project.id as string,
             frozenTargets: projectProfile?.mcpTargets,
-            requiredMcpRefs: projectProfile?.packageMcpRefs,
+            requiredMcpRefs:
+              projectProfile?.packageMcpRefs ??
+              effective.parsed.capabilityProfile?.mcps ??
+              [],
             capabilityProfile: projectProfile
               ? {
                   ...effective.parsed.capabilityProfile,
@@ -6908,10 +7338,11 @@ async function driveAgentSession(
         run.agentKind === "operational" &&
         getAdapterSupportById(snapshot.adapter as AdapterId)?.materialization
           ?.mode === "home-redirect";
-      const capabilityRoot = redirectsHome
-        ? (companyWorkspace?.runtimePath ??
-          operationalAgentRuntimePath(project.slug, runId))
-        : cwd;
+      const capabilityRoot =
+        cwd && redirectsHome
+          ? (companyWorkspace?.runtimePath ??
+            (project ? operationalAgentRuntimePath(project.slug, runId) : null))
+          : cwd;
 
       if (capabilityRoot && packageSkillRoots.length > 0 && redirectsHome)
         await mkdir(capabilityRoot, { recursive: true });
@@ -6989,13 +7420,18 @@ async function driveAgentSession(
       // burns tokens and a concurrency slot only to give up (the stand bug).
       const appendFacade = async (
         secret: string,
+        queryDb: ExecutionDb = _db as ExecutionDb,
       ): Promise<AgentMcpServer[]> => {
         if (!effective.parsed.platformMcp) return [];
         const facadeServer = await agentFacadeMcpServerForRun(
-          _db as ExecutionDb,
+          queryDb,
           runId,
           secret,
-          companyContext ? undefined : "project-run",
+          companyContext
+            ? addressedWorkspace
+              ? "company"
+              : undefined
+            : "project-run",
         );
 
         if (!facadeServer)
@@ -7014,12 +7450,12 @@ async function driveAgentSession(
           )
             mediaOwner = "task";
           if (
-            run.projectId &&
+            (run.projectId || run.companyId) &&
             !run.taskId &&
             run.agentKind === "operational" &&
             process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS === "1"
           ) {
-            const [appointment] = await _db
+            const [appointment] = await queryDb
               .select({ runId: specialistRunLinks.runId })
               .from(specialistRunLinks)
               .where(
@@ -7035,7 +7471,7 @@ async function driveAgentSession(
           if (
             mediaOwner &&
             (await readMediaQuestionVersion(
-              _db,
+              queryDb,
               execution.client.assignment.id,
               snapshot,
               { domain: mediaOwner },
@@ -7050,7 +7486,6 @@ async function driveAgentSession(
                 },
               },
             ];
-
           return [facadeServer];
         }
 
@@ -7238,6 +7673,72 @@ async function driveAgentSession(
           ...(run.acpSessionId ? { resumeSessionId: run.acpSessionId } : {}),
         };
 
+        if (addressedWorkspace) {
+          assertAddressedPackageSkillsSupported(
+            snapshot.adapter,
+            Boolean(createPayload.addressedPackageSkills?.length),
+          );
+        }
+        if (addressedWorkspace && run.agentKind === "operational") {
+          const isOperationalResume =
+            execution.client.assignment.placementReason !== "launch" ||
+            Boolean(run.acpSessionId);
+          if (isOperationalResume) {
+            operationalSpawnStage = "pre_resume_authority";
+            assertOperationalAdapterResumeSupported(snapshot.adapter);
+            const capDecision = await evaluateAssignmentCapability(
+              _db as ExecutionDb,
+              execution.client.assignment.id,
+              { kind: "session_checkpoint" },
+            );
+            if (!capDecision.allowed) {
+              throw new MaisterError(
+                "EXECUTOR_UNAVAILABLE",
+                "The execution host no longer supports operational checkpoint and resume",
+                {
+                  details: {
+                    reason: capDecision.reason ?? "checkpoint_unsupported",
+                    hostId: execution.client.host.id,
+                  },
+                },
+              );
+            }
+            await assertAddressedWorkspaceSessionAuthority(
+              _db as ExecutionDb,
+              runId,
+            );
+          }
+          const verifyPhase = isOperationalResume
+            ? ("pre_resume" as const)
+            : ("pre_create" as const);
+          operationalSpawnStage = isOperationalResume
+            ? "pre_resume_integrity_verify"
+            : "pre_create_integrity_verify";
+          await assertOperationalDispatchIntegrity(_db as ExecutionDb, runId, {
+            verifyPhase,
+            assignmentId: execution.client.assignment.id,
+            dispatchKey: `${verifyPhase}:${execution.client.assignment.id}:${ownedTurn.id}`,
+            yieldWhenPending: opts.yieldOnPendingIntegrity,
+            transport: hosts.transport,
+            signal: opts.signal,
+          });
+          log.info(
+            {
+              runId,
+              turnId: ownedTurn.id,
+              hostId: execution.client.host.id,
+              epoch: execution.client.assignment.epoch,
+              baselineGeneration: readOperationalBaselineGeneration(
+                run.operationalIntegrityBaseline,
+              ),
+              verifyPhase,
+            },
+            isOperationalResume
+              ? "remote operational pre_resume integrity verified before session resume"
+              : "remote operational pre_create integrity verified before session create",
+          );
+        }
+
         operationalSpawnStage = "session_create";
 
         const session = await execution.client.createOwnedSession(
@@ -7264,6 +7765,7 @@ async function driveAgentSession(
                       appendFacade(
                         (await retainCompanyAgentSessionCredential(tx, runId))
                           .secret,
+                        tx,
                       ),
                   }
                 : {}),
@@ -7278,6 +7780,8 @@ async function driveAgentSession(
           session.sessionId,
           opts.signal,
           specialistPlacementId,
+          hosts.transport,
+          opts.yieldOnPendingIntegrity,
         );
       });
     } catch (originalError) {
@@ -7310,7 +7814,11 @@ async function driveAgentSession(
         );
         throw err;
       }
-      if (!isFencedError(err))
+      if (
+        !opts.signal?.aborted &&
+        !isFencedError(err) &&
+        !(err instanceof OperationalIntegrityVerifyPendingError)
+      )
         await recordAgentPreparationFailure(preparation, err, {
           ...preparationContext,
           stage: operationalSpawnStage,
@@ -7322,6 +7830,11 @@ async function driveAgentSession(
         });
 
       return await withoutGitOwnership(async () => {
+        if (opts.signal?.aborted) {
+          log.info({ runId }, "agent session spawn/prompt aborted by caller signal — yielding");
+
+          return;
+        }
         if (isFencedError(err)) {
           // ADR-166: a newer driver generation owns the run — yield without
           // touching run state.
@@ -7330,6 +7843,18 @@ async function driveAgentSession(
           return;
         }
         if (err instanceof AgentPromptQuarantined) throw err;
+        if (err instanceof OperationalIntegrityVerifyPendingError) {
+          log.info(
+            {
+              runId,
+              commandId: err.commandId,
+              verifyPhase: err.verifyPhase,
+            },
+            "agent session yielded awaiting asynchronous remote operational integrity verification",
+          );
+
+          return;
+        }
         if (
           err instanceof AgentPromptContinuationPending ||
           err instanceof SessionCreatePending ||
@@ -7402,9 +7927,23 @@ async function driveAgentSession(
             ))
           )
             return;
+          const preCreateFailureReason =
+            addressedWorkspace &&
+            run.agentKind === "operational" &&
+            [
+              "pre_create_integrity_verify",
+              "pre_resume_authority",
+              "pre_resume_integrity_verify",
+            ].includes(operationalSpawnStage)
+              ? isMaisterError(err) && typeof err.details?.reason === "string"
+                ? err.details.reason
+                : "operational_integrity_refused"
+              : undefined;
           if (
             await settleAgentCreateFailure(_db, execution.client, agentTurn, {
               hostPressureRefusal: isHostPressuredError(err),
+              executionHosts: hosts,
+              ...(preCreateFailureReason ? { preCreateFailureReason } : {}),
             })
           )
             return;
@@ -7446,6 +7985,7 @@ async function driveAgentSession(
           return;
         await finalizeAgentRun(runId, "Failed", {
           db: _db,
+          executionHosts: hosts,
           expectedAssignmentId: assignmentId,
           reason: "agent_session_spawn_failed",
           ...diagnostic,

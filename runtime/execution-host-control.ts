@@ -47,9 +47,27 @@ import type {
   ObjectDataCommand,
 } from "./execution-host-object-transfer.ts";
 import type { ProjectRunnerCheckControl, ProjectRunnerCheckRelay } from "./execution-host-runner-check.ts";
+import type {
+  CompanyBindingControl,
+  CompanyBindingRelay,
+  CompanyFacadeProbeControl,
+  CompanyFacadeProbeRelay,
+  CompanyRunnerCheckControl,
+  CompanyRunnerCheckRelay,
+} from "./execution-host-company-binding.ts";
+import {
+  COMPANY_RUNNER_CHECK_TIMEOUT_MS,
+  readCompanyBindingRequest,
+  readCompanyFacadeProbeRequest,
+  readCompanyRunnerCheckRequest,
+} from "./execution-host-company-binding.ts";
 import type { ExecutionHostMode } from "./execution-host-hello.ts";
 import type { ProjectBindingUpdate } from "./execution-host-project-binding.ts";
 
+import {
+  parseWorkspaceIntegrityRequest,
+  type WorkspaceIntegrityRequest,
+} from "./operational-workspace.ts";
 import {
   GIT_OBJECT_ID,
   isWaitHeadRequest,
@@ -65,11 +83,15 @@ import {
   restorePayloadSchema,
 } from "./workspace-recovery.ts";
 import {
+  COMPANY_EXECUTION,
   connectorCapabilities,
   intersectOperations,
   operationCatalog,
   WORKSPACE_ANSWER_FILES,
   WORKSPACE_GIT_RECOVERY,
+  WORKSPACE_PREPARE_BRANCH,
+  WORKSPACE_PREPARE_COMPANY,
+  WORKSPACE_RETAINED_DIAGNOSTIC,
   workloadTokens,
   workloadVariants,
 } from "./execution-host-profile.ts";
@@ -439,6 +461,10 @@ type RetainedWorkspaceControl = Readonly<{
   operation: "sendRetainedWorkspaceCommand";
   arguments: [request: WorkspaceRetainedRequest];
 }>;
+type IntegrityWorkspaceControl = Readonly<{
+  operation: "sendWorkspaceIntegrityCommand";
+  arguments: [handle: string, request: WorkspaceIntegrityRequest];
+}>;
 type GitWorkspaceControl = Readonly<{
   operation: "sendWorkspaceGitCommand";
   arguments: [handle: string, request: WorkspaceCheckpointRequest | WorkspaceRestoreRequest];
@@ -693,6 +719,7 @@ export const executionHostLedgerOperations = [
   "sendWorkspaceMaterialization",
   "sendWorkspaceWorkload",
   "sendRetainedWorkspaceCommand",
+  "sendWorkspaceIntegrityCommand",
   "sendWorkspaceGitCommand",
   "cancelWorkspaceWorkload",
   "reserveRuntimeObject",
@@ -726,6 +753,9 @@ export type ExecutionHostControl =
   | WorkspaceCaptureControl
   | ProjectControl
   | ProjectRunnerCheckControl
+  | CompanyBindingControl
+  | CompanyFacadeProbeControl
+  | CompanyRunnerCheckControl
   | ExecutionHostRead
   | ExecutionHostBindingControl
   | CancelPromptControl
@@ -763,6 +793,7 @@ export type ExecutionHostControl =
   | MaterializeWorkspaceControl
   | RunWorkspaceControl
   | RetainedWorkspaceControl
+  | IntegrityWorkspaceControl
   | GitWorkspaceControl
   | CancelWorkspaceControl
   | ReserveRuntimeObjectControl
@@ -787,6 +818,9 @@ export type ExecutionHostRelayOperation =
   | WorkspaceCaptureRelay
   | ProjectOperationRelay
   | ProjectRunnerCheckRelay
+  | CompanyBindingRelay
+  | CompanyFacadeProbeRelay
+  | CompanyRunnerCheckRelay
   | ExecutionHostRead
   | ExecutionHostBindingRelay
   | ExecutionHostLedgerRelay
@@ -820,6 +854,9 @@ export const executionHostWssOperations = [
   "applyProjectBinding",
   ...projectOperationNames,
   "checkProjectRunner",
+  "applyCompanyBinding",
+  "probeCompanyFacade",
+  "checkCompanyRunner",
   "captureWorkspaceAttachment",
 ] as const;
 export const EXECUTION_HOST_CONTROL_PROTOCOL = "maister.execution-host.v1";
@@ -882,6 +919,9 @@ export const executionHostPollControlOperations = [
   "applyProjectBinding",
   ...projectOperationNames,
   "checkProjectRunner",
+  "applyCompanyBinding",
+  "probeCompanyFacade",
+  "checkCompanyRunner",
   "captureWorkspaceAttachment",
 ] as const;
 
@@ -914,18 +954,51 @@ export function permitsExecutionHostControl(
   request: ExecutionHostControl,
 ): boolean {
   if (!effective.includes(request.operation)) return false;
+  if (request.operation === "sendWorkspacePreparation") {
+    const payload = request.arguments[0].payload;
+    if (
+      "branch" in payload &&
+      payload.branch !== undefined &&
+      !effective.includes(WORKSPACE_PREPARE_BRANCH)
+    )
+      return false;
+    if ("companyId" in payload && payload.companyId !== undefined) {
+      return (
+        payload.mode === "emptyDirectory" &&
+        effective.includes(WORKSPACE_PREPARE_COMPANY) &&
+        effective.includes(COMPANY_EXECUTION)
+      );
+    }
+    return true;
+  }
   if (request.operation === "sendWorkspaceWorkload") {
     const { artifactKeys, answerFiles } = request.arguments[1].payload;
     return (!artifactKeys || effective.includes(workloadVariants.sendWorkspaceWorkload.token)) &&
       (!answerFiles || effective.includes(WORKSPACE_ANSWER_FILES));
   }
+  if (request.operation === "sendRetainedWorkspaceCommand") {
+    if (!effective.includes(workloadVariants.sendRetainedWorkspaceCommand.token))
+      return false;
+    const command = request.arguments[0];
+    if (
+      (command.command.kind === "workspace.preserve" ||
+        command.command.kind === "workspace.release") &&
+      "disposition" in command.payload &&
+      command.payload.disposition === "diagnostic_archive"
+    )
+      return effective.includes(WORKSPACE_RETAINED_DIAGNOSTIC);
+    return true;
+  }
   if (
-    request.operation === "sendRetainedWorkspaceCommand" ||
-    (request.operation === "captureWorkspaceAttachment" &&
-      request.arguments[1].retained)
+    request.operation === "captureWorkspaceAttachment" &&
+    request.arguments[1].retained
   )
     return effective.includes(
       workloadVariants.sendRetainedWorkspaceCommand.token,
+    );
+  if (request.operation === "sendWorkspaceIntegrityCommand")
+    return effective.includes(
+      workloadVariants.sendWorkspaceIntegrityCommand.token,
     );
   if (
     request.operation === "steer" ||
@@ -962,6 +1035,12 @@ export function permitsExecutionHostControl(
     return effective.includes(workloadVariants.manageProjectRemotes.token) && effective.includes(connectorCapabilities.slots);
   if (request.operation === "checkProjectRunner")
     return effective.includes(workloadVariants.checkProjectRunner.token);
+  if (
+    request.operation === "applyCompanyBinding" ||
+    request.operation === "probeCompanyFacade" ||
+    request.operation === "checkCompanyRunner"
+  )
+    return effective.includes(COMPANY_EXECUTION);
   if (request.operation === "probeProjectFacade" && request.arguments[1] !== undefined)
     return effective.includes(workloadVariants.probeProjectFacade.token);
   return true;
@@ -971,6 +1050,9 @@ const CONTROL_TIMEOUT_OVERRIDES: Partial<
   Record<ExecutionHostControl["operation"], number>
 > = {
   checkProjectRunner: PROJECT_RUNNER_CHECK_TIMEOUT_MS,
+  checkCompanyRunner: COMPANY_RUNNER_CHECK_TIMEOUT_MS,
+  probeCompanyFacade: 15_000,
+  applyCompanyBinding: 15_000,
   diagnostics: 15_000,
   probeProjectFacade: 15_000,
   applyProjectBinding: 5_000,
@@ -1128,11 +1210,65 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       },
     };
   }
+  if (payload?.operation === "applyCompanyBinding") {
+    if (!Array.isArray(payload.arguments) || payload.arguments.length !== 1)
+      throw new Error("Invalid execution-host company binding arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "applyCompanyBinding",
+        arguments: [readCompanyBindingRequest(payload.arguments[0])],
+      },
+    };
+  }
+  if (payload?.operation === "probeCompanyFacade") {
+    if (!Array.isArray(payload.arguments) || payload.arguments.length !== 1)
+      throw new Error("Invalid execution-host company facade probe arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "probeCompanyFacade",
+        arguments: [readCompanyFacadeProbeRequest(payload.arguments[0])],
+      },
+    };
+  }
+  if (payload?.operation === "checkCompanyRunner") {
+    if (!Array.isArray(payload.arguments) || payload.arguments.length !== 1)
+      throw new Error("Invalid execution-host company runner check arguments");
+    return {
+      ...context,
+      kind: "command",
+      payload: {
+        operation: "checkCompanyRunner",
+        arguments: [readCompanyRunnerCheckRequest(payload.arguments[0])],
+      },
+    };
+  }
   if (payload?.operation === "sendRetainedWorkspaceCommand") {
     const args = payload.arguments;
     if (!Array.isArray(args) || args.length !== 1 || !isWorkspaceRetainedRequest(args[0]))
       throw new Error("Invalid retained workspace operation");
     return { ...context, kind: "command", payload: { operation: payload.operation, arguments: [args[0]] } };
+  }
+  if (payload?.operation === "sendWorkspaceIntegrityCommand") {
+    const args = payload.arguments;
+    if (
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      typeof args[0] !== "string" ||
+      !/^ws_[0-9a-f]{32}$/u.test(args[0])
+    )
+      throw new Error("Invalid workspace integrity command arguments");
+    const parsed = parseWorkspaceIntegrityRequest(args[1]);
+    if (parsed.owner.kind === "retained" && parsed.owner.workspaceHandle !== args[0])
+      throw new Error("Retained workspace integrity owner handle mismatch");
+    return {
+      ...context,
+      kind: "command",
+      payload: { operation: payload.operation, arguments: [args[0], parsed] },
+    };
   }
   if (payload?.operation === "sendWorkspaceGitCommand") {
     const args = payload.arguments;
@@ -1589,6 +1725,7 @@ export function ledgerCommandId(request: ExecutionHostControl): string | undefin
     case "stopWorkspacePreparation":
     case "sendWorkspaceMaterialization":
     case "sendWorkspaceWorkload":
+    case "sendWorkspaceIntegrityCommand":
     case "sendWorkspaceGitCommand":
     case "workspacePublication":
     case "observeWaitWorkspaceHead":
@@ -1633,6 +1770,9 @@ export function readWssReply(value: unknown): ExecutionHostControlReply {
   const operation =
     payload?.operation === "acknowledgeRuntimeEvents" ||
     payload?.operation === "applyProjectBinding" ||
+    payload?.operation === "applyCompanyBinding" ||
+    payload?.operation === "probeCompanyFacade" ||
+    payload?.operation === "checkCompanyRunner" ||
     payload?.operation === "captureWorkspaceAttachment" ||
     payload?.operation === "checkProjectRunner" ||
     payload?.operation === "openRuntimeObjectContent" ||

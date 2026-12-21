@@ -31,8 +31,11 @@ import {
 import { redactQueryError } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { COMMAND_POLICY, deliverCommand } from "@/lib/execution-host/deliverer";
-import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { issueCommand } from "@/lib/execution-host/ledger";
+import {
+  resolveStandTargetOwnerHost,
+  resolveStandTargetTransport,
+} from "./target-registry";
 
 type RestartDispatchIdentity = Readonly<{ operationId: string }> &
   (
@@ -257,9 +260,17 @@ export async function prepareStandRestartDispatch(
           state: observation.observedState,
         },
       };
+      const connectorHost = await resolveStandTargetOwnerHost(
+        tx,
+        selection.target.id,
+        {
+          operationId: operation.id,
+          specialistHostId: actor.host.id,
+        },
+      );
       const issued = await issueCommand(tx, {
         assignment: actor.placement,
-        host: actor.host,
+        host: connectorHost,
         kind: "stand.dispatch",
         payload,
         maxAttempts: COMMAND_POLICY["stand.dispatch"].maxAttempts,
@@ -311,9 +322,23 @@ export async function deliverStandRestartCommand(
   db: Db,
   command: IssuedCommand<RestartCommandPayload>,
 ): Promise<StandOperation> {
-  const transport = defaultTransport();
   const { operationId, targetIncarnation, requestDigest, ownerEpoch } =
     command.envelope.payload;
+  const [opRow] = await db
+    .select({ targetId: standOperations.targetId })
+    .from(standOperations)
+    .where(eq(standOperations.id, operationId))
+    .limit(1);
+  if (!opRow) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "The stand operation is no longer registered",
+      { details: { reason: "stand_operation_unavailable", operationId } },
+    );
+  }
+  const { transport } = await resolveStandTargetTransport(db, opRow.targetId, {
+    operationId,
+  });
   const dispatchOwner = { dispatchEpoch: ownerEpoch };
   let settled: StandOperation | undefined;
 

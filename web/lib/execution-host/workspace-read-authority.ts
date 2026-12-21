@@ -101,25 +101,26 @@ async function findOwner(db: Db, hostId: string, request: WorkspaceRead) {
         and ${executionCommands.result}->'generation' = to_jsonb(${workspaces.workspaceGeneration})
       )` : undefined,
     )).limit(1);
-  if (!owner) return null;
+  if (!owner?.projectId) return null;
+  const projectId = owner.projectId;
   if (
     (request.operation === "getWorkspacePullRequest" ||
       request.operation === "getWorkspacePublicationTarget") &&
-    request.arguments[1].remoteId !== owner.projectId
+    request.arguments[1].remoteId !== projectId
   )
     throw revoked();
   if ((request.operation === "getWorkspaceChangePreview" || request.operation === "getWorkspaceRepositoryFiles" ||
        request.operation === "getWorkspaceFileMedia") && request.arguments[1].base !== owner.baseCommit)
     throw revoked();
-  if (owner.kind !== "outbound") return { ...owner, grant: null };
-  const binding = await readWorkspaceProjectBinding(db, hostId, owner.projectId);
+  if (owner.kind !== "outbound") return { ...owner, projectId, grant: null };
+  const binding = await readWorkspaceProjectBinding(db, hostId, projectId);
   if (!binding)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "Waiting for the host to confirm repository access. Retry shortly.", {
       details: { reason: "project_binding_pending" },
     });
-  if (binding.projectId !== owner.projectId || binding.sourceRevision !== owner.sourceRevision.toString())
+  if (binding.projectId !== projectId || binding.sourceRevision !== owner.sourceRevision.toString())
     throw revoked();
-  return { ...owner, grant: binding.revision, digest: binding.digest };
+  return { ...owner, projectId, grant: binding.revision, digest: binding.digest };
 }
 
 export async function requireWorkspaceReadOwner(db: Db, hostId: string, request: WorkspaceRead) {

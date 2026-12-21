@@ -10,11 +10,13 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
 
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
 import {
   agentTurns,
   domainEvents,
   executionCommands,
+  executionHosts,
   executionRuntimeObjects,
   hitlMediaUses,
   hitlRequests,
@@ -24,6 +26,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { agentPermissionResumeSchema } from "@/lib/execution-host/agent-permission-handoff";
+import { isHostGrantedToCompany } from "@/lib/execution-host/company-grants";
 import {
   deterministicRuntimeObjectId,
   publishRuntimeObject,
@@ -176,13 +179,49 @@ async function answerMedia(tx: Db, { turn, client }: Recipient) {
       grant.data.assignmentId !== assignment.id
     )) ||
     turn.executionAssignmentId !== assignment.id || turn.assignmentEpoch !== assignment.epoch ||
-    !responderId || !question.respondedAt || !run.projectId ||
-    !(await lockProjectWriteGrant(tx, run.projectId, responderId, ["answerHitl", "readRepoFiles"]))
+    !responderId || !question.respondedAt || (!run.projectId && !run.companyId)
   ) unavailable();
+  if (run.projectId !== null) {
+    if (
+      !(await lockProjectWriteGrant(tx, run.projectId, responderId, [
+        "answerHitl",
+        "readRepoFiles",
+      ]))
+    )
+      unavailable();
+  } else if (run.companyId !== null) {
+    try {
+      await authorizeCompanyUserAction(
+        tx,
+        responderId,
+        run.companyId,
+        "assignments:answer",
+      );
+    } catch {
+      unavailable();
+    }
+    const [assignedHost] = await tx
+      .select({ id: executionHosts.id, kind: executionHosts.kind })
+      .from(executionHosts)
+      .where(eq(executionHosts.id, assignment.executionHostId))
+      .limit(1);
+    if (
+      assignedHost?.kind === "outbound" &&
+      !(await isHostGrantedToCompany(tx, run.companyId, assignedHost.id))
+    )
+      unavailable();
+  }
   await authorizeRunsKnowledgeDisclosure(tx, { kind: "user", userId: responderId },
     [...new Set([run.id, question.runId])]);
   if (question.specialistAssignmentId)
-    await assertSpecialistQuestionMediaInput(tx, question, run.projectId, null);
+    await assertSpecialistQuestionMediaInput(
+      tx,
+      question,
+      run.projectId !== null
+        ? { kind: "project", projectId: run.projectId }
+        : { kind: "company", companyId: run.companyId! },
+      null,
+    );
   return rows.map(({ publication, object }) => {
     if (
       !publication?.verifiedMediaType || publication.state !== "available" ||

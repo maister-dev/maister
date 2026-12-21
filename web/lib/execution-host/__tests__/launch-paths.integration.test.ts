@@ -901,6 +901,7 @@ describe("flow launch + graph driver (ADR-166 T4.1)", () => {
         started: false,
       });
       expect(await runStatus(run.id)).toBe("Pending");
+      if (!workspace.projectId) throw new Error("Expected project workspace");
       const [project] = await testDatabase.db.select({ repoPath: schemaModule.projects.repoPath })
         .from(schemaModule.projects).where(eq(schemaModule.projects.id, workspace.projectId));
       if (!project.repoPath) throw new Error("Expected a movable local test checkout");

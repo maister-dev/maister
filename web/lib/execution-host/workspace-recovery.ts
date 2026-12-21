@@ -64,6 +64,7 @@ async function priorRecovery(
       command.transportState !== "reconciliation_required"
     )
       return null;
+    if (!workspace.projectId) staleRecovery();
     await assertTaskLaunchUserAuthority(
       db,
       workspace.projectId,
@@ -304,6 +305,7 @@ export async function reserveDirtyDecision(
       original.workspace.retainedFence !== w.retainedFence
     )
       staleRecovery();
+    if (!w.projectId) staleRecovery();
     await assertTaskLaunchUserAuthority(tx, w.projectId, actorId, [
       "answerHitl",
     ]);

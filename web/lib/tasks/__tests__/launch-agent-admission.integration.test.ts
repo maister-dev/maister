@@ -22,6 +22,7 @@ import {
   hitlRequests,
   workspaces,
 } from "@/lib/db/schema";
+import { readLocalOperationalBaselineCwd } from "@/lib/agents/operational-baseline";
 import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
 import { respondToHitl } from "@/lib/services/hitl";
 import { createExecutionHosts } from "@/lib/execution-host";
@@ -2480,7 +2481,9 @@ it("prepares and reuses the actual writable shared child tree while retaining it
       secondPrepared.dispatchCommittedAt,
       JSON.stringify(preparationDiagnostic?.failure),
     ).not.toBeNull();
-    expect(secondRun.operationalIntegrityBaseline?.owner?.cwd).toBe(
+    expect(
+      readLocalOperationalBaselineCwd(secondRun.operationalIntegrityBaseline),
+    ).toBe(
       workspace.worktreePath,
     );
     expect((await stat(workspace.worktreePath)).ino).toBe(inode);

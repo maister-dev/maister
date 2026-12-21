@@ -149,7 +149,7 @@ import type {
   AgentTaskQualification,
 } from "@/lib/agents/kind";
 import type {
-  OperationalIntegrityBaseline,
+  OperationalRunIntegrityBaseline,
   OperationalTerminal,
   OperationalCleanup,
   OperationalAttentionReason,
@@ -375,6 +375,18 @@ export const companies = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    defaultExecutionHostId: text("default_execution_host_id").references(
+      (): AnyPgColumn => executionHosts.id,
+      { onDelete: "set null" },
+    ),
+    executionHostPreferenceRevision: integer(
+      "execution_host_preference_revision",
+    )
+      .notNull()
+      .default(1),
+    executionHostAutoPlacement: boolean("execution_host_auto_placement")
+      .notNull()
+      .default(false),
   },
   (t) => ({
     singleton: unique("companies_installation_singleton_unique").on(
@@ -383,6 +395,14 @@ export const companies = pgTable(
     singletonCheck: check(
       "companies_singleton_check",
       sql`${t.installationSingleton} = true`,
+    ),
+    executionHostPreferenceRevisionCheck: check(
+      "companies_execution_host_preference_revision_check",
+      sql`${t.executionHostPreferenceRevision} >= 1`,
+    ),
+    executionHostAutoPlacementCheck: check(
+      "companies_execution_host_auto_placement_check",
+      sql`NOT ${t.executionHostAutoPlacement} OR ${t.defaultExecutionHostId} IS NULL`,
     ),
   }),
 );
@@ -2841,7 +2861,7 @@ export const runs = pgTable(
     }).$type<AgentKind>(),
     operationalIntegrityBaseline: jsonb(
       "operational_integrity_baseline",
-    ).$type<OperationalIntegrityBaseline>(),
+    ).$type<OperationalRunIntegrityBaseline>(),
     operationalTerminal: jsonb(
       "operational_terminal",
     ).$type<OperationalTerminal>(),
@@ -3247,13 +3267,24 @@ export const runs = pgTable(
     ),
     operationalBaselineCheck: check(
       "runs_operational_baseline_check",
-      sql`${t.operationalIntegrityBaseline} IS NULL OR ((${t.agentKind} = 'operational' OR (${t.runKind}='agent' AND ${t.agentKind}='code_delivery' AND ${t.taskLaunchIntentId} IS NOT NULL) OR (${t.runKind}='flow' AND ${t.companyId} IS NOT NULL AND ${t.projectId} IS NULL AND ${t.agentKind} IS NULL AND ${t.agentWorkspace}='none' AND ${t.companyExecutionSnapshot}->>'schemaVersion'='2' AND ${t.resultContract}->>'kind'='flow_export' AND ${t.resultContract}->'required'='true'::jsonb)) AND jsonb_typeof(${t.operationalIntegrityBaseline}) = 'object' AND (
-        (${t.operationalIntegrityBaseline}->'version' = '1'::jsonb AND
-          (${t.agentKind} = 'operational' OR NOT jsonb_path_exists(${t.operationalIntegrityBaseline}, '$.contextMounts[*].baseline ? (@.version == 2)')))
-        OR (${t.agentKind} = 'operational' AND operational_ephemeral_baseline_v2_valid(${t.operationalIntegrityBaseline}))
-      )
-      AND NOT jsonb_path_exists(${t.operationalIntegrityBaseline}, '$.contextMounts[*].baseline ? (@.version != 1 && @.version != 2)')
-      AND operational_nested_baselines_valid(${t.operationalIntegrityBaseline}->'contextMounts') AND jsonb_typeof(${t.operationalIntegrityBaseline}->'generation') = 'number' AND jsonb_typeof(${t.operationalIntegrityBaseline}->'source') = 'array' AND jsonb_typeof(${t.operationalIntegrityBaseline}->'platform') = 'array' AND pg_column_size(${t.operationalIntegrityBaseline}) <= 16777216) IS TRUE`,
+      sql`${t.operationalIntegrityBaseline} IS NULL OR ((${t.agentKind} = 'operational' OR (${t.runKind}='agent' AND ${t.agentKind}='code_delivery' AND ${t.taskLaunchIntentId} IS NOT NULL) OR (${t.runKind}='flow' AND ${t.companyId} IS NOT NULL AND ${t.projectId} IS NULL AND ${t.agentKind} IS NULL AND ${t.agentWorkspace}='none')) AND jsonb_typeof(${t.operationalIntegrityBaseline}) = 'object' AND (
+        (
+          (
+            (${t.operationalIntegrityBaseline}->'version' = '1'::jsonb AND
+              (${t.agentKind} = 'operational' OR NOT jsonb_path_exists(${t.operationalIntegrityBaseline}, '$.contextMounts[*].baseline ? (@.version == 2)')))
+            OR (${t.agentKind} = 'operational' AND operational_ephemeral_baseline_v2_valid(${t.operationalIntegrityBaseline}))
+          )
+          AND NOT jsonb_path_exists(${t.operationalIntegrityBaseline}, '$.contextMounts[*].baseline ? (@.version != 1 && @.version != 2)')
+          AND operational_nested_baselines_valid(${t.operationalIntegrityBaseline}->'contextMounts')
+          AND jsonb_typeof(${t.operationalIntegrityBaseline}->'generation') = 'number'
+          AND jsonb_typeof(${t.operationalIntegrityBaseline}->'source') = 'array'
+          AND jsonb_typeof(${t.operationalIntegrityBaseline}->'platform') = 'array'
+        )
+        OR (
+          (${t.agentKind} = 'operational' OR (${t.runKind}='flow' AND ${t.companyId} IS NOT NULL AND ${t.projectId} IS NULL AND ${t.agentKind} IS NULL AND ${t.agentWorkspace}='none'))
+          AND operational_host_baseline_v3_valid(${t.operationalIntegrityBaseline})
+        )
+      ) AND pg_column_size(${t.operationalIntegrityBaseline}) <= 16777216) IS TRUE`,
     ),
     companyCancellationIntentCheck: check(
       "runs_company_cancellation_intent_check",
@@ -4066,6 +4097,146 @@ export const executionHostProjectReadiness = pgTable(
     smokeDigest: check("execution_host_project_readiness_smoke_digest_ck",
       sql`${t.runnerSmokeProfileDigest} IS NULL OR ${t.runnerSmokeProfileDigest} ~ '^[a-f0-9]{64}$'`),
     evidence: check("execution_host_project_readiness_evidence_ck", sql`${t.expiresAt} > ${t.checkedAt} AND ${t.effectiveProfileDigest} ~ '^[a-f0-9]{64}$'`),
+  }),
+);
+
+export const executionHostCompanyOffers = pgTable(
+  "execution_host_company_offers",
+  {
+    hostId: text("host_id")
+      .notNull()
+      .references(() => executionHostEnrollments.hostId, {
+        onDelete: "restrict",
+      }),
+    companyId: text("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "restrict" }),
+    revision: bigint("revision", { mode: "bigint" }).notNull(),
+    offeredByUserId: text("offered_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    offeredAt: timestamp("offered_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+  },
+  (t) => ({
+    id: primaryKey({ columns: [t.hostId, t.companyId, t.revision] }),
+    live: uniqueIndex("execution_host_company_offers_current_uq")
+      .on(t.hostId, t.companyId)
+      .where(sql`${t.withdrawnAt} IS NULL`),
+    revision: check(
+      "execution_host_company_offers_revision_ck",
+      sql`${t.revision} > 0`,
+    ),
+  }),
+);
+
+export const executionHostCompanyGrants = pgTable(
+  "execution_host_company_grants",
+  {
+    hostId: text("host_id")
+      .notNull()
+      .references(() => executionHostEnrollments.hostId, {
+        onDelete: "restrict",
+      }),
+    companyId: text("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "restrict" }),
+    revision: bigint("revision", { mode: "bigint" }).notNull(),
+    offerRevision: bigint("offer_revision", { mode: "bigint" }),
+    approvedByUserId: text("approved_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    approvedAt: timestamp("approved_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    bindingDigest: text("binding_digest").notNull(),
+    appliedAt: timestamp("applied_at", { withTimezone: true }),
+    bindingAckGeneration: bigint("binding_ack_generation", { mode: "bigint" }),
+    bindingAckAction: text("binding_ack_action", {
+      enum: ["install", "remove"],
+    }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedByUserId: text("revoked_by_user_id").references(() => users.id, {
+      onDelete: "restrict",
+    }),
+  },
+  (t) => ({
+    id: primaryKey({ columns: [t.hostId, t.companyId, t.revision] }),
+    live: uniqueIndex("execution_host_company_grants_current_uq")
+      .on(t.companyId, t.hostId)
+      .where(sql`${t.revokedAt} IS NULL`),
+    offer: foreignKey({
+      name: "execution_host_company_grants_offer_fk",
+      columns: [t.hostId, t.companyId, t.offerRevision],
+      foreignColumns: [
+        executionHostCompanyOffers.hostId,
+        executionHostCompanyOffers.companyId,
+        executionHostCompanyOffers.revision,
+      ],
+    }).onDelete("restrict"),
+    shape: check(
+      "execution_host_company_grants_shape_ck",
+      sql`${t.revision} > 0 AND ${t.bindingDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+    bindingAck: check(
+      "execution_host_company_grants_binding_ack_ck",
+      sql`
+      (${t.bindingAckGeneration} IS NULL AND ${t.bindingAckAction} IS NULL)
+      OR (${t.bindingAckGeneration} IS NOT NULL AND ${t.bindingAckGeneration} > 0
+        AND ${t.bindingAckAction} IS NOT NULL AND ${t.bindingAckAction} IN ('install', 'remove'))
+    `,
+    ),
+    revokedShape: check(
+      "execution_host_company_grants_revoked_ck",
+      sql`(${t.revokedAt} IS NULL AND ${t.revokedByUserId} IS NULL) OR ${t.revokedAt} IS NOT NULL`,
+    ),
+  }),
+);
+
+export const executionHostCompanyReadiness = pgTable(
+  "execution_host_company_readiness",
+  {
+    hostId: text("host_id").notNull(),
+    companyId: text("company_id").notNull(),
+    grantRevision: bigint("grant_revision", { mode: "bigint" }).notNull(),
+    runnerId: text("runner_id").notNull(),
+    runnerSmokeProfileDigest: text("runner_smoke_profile_digest"),
+    effectiveProfileDigest: text("effective_profile_digest").notNull(),
+    ready: boolean("ready").notNull(),
+    reason: text("reason"),
+    observedAt: timestamp("observed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    id: primaryKey({
+      columns: [t.hostId, t.companyId, t.grantRevision, t.runnerId],
+    }),
+    grant: foreignKey({
+      name: "execution_host_company_readiness_grant_fk",
+      columns: [t.hostId, t.companyId, t.grantRevision],
+      foreignColumns: [
+        executionHostCompanyGrants.hostId,
+        executionHostCompanyGrants.companyId,
+        executionHostCompanyGrants.revision,
+      ],
+    }).onDelete("cascade"),
+    selectionIdx: index("execution_host_company_readiness_selection_idx").on(
+      t.companyId,
+      t.runnerId,
+      t.observedAt,
+      t.hostId,
+    ),
+    smokeDigest: check(
+      "execution_host_company_readiness_smoke_digest_ck",
+      sql`${t.runnerSmokeProfileDigest} IS NULL OR ${t.runnerSmokeProfileDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
+    effectiveDigest: check(
+      "execution_host_company_readiness_evidence_ck",
+      sql`${t.effectiveProfileDigest} ~ '^[a-f0-9]{64}$'`,
+    ),
   }),
 );
 
@@ -6965,6 +7136,9 @@ export const executionRuntimeObjects = pgTable(
     idxPendingAttachments: index("execution_runtime_objects_pending_attachments_idx")
       .on(t.createdAt, t.id)
       .where(sql`${t.state} = 'pending' AND ${t.kind} = 'attachment'`),
+    idxDiagnosticAvailable: index("execution_runtime_objects_diagnostic_available_idx")
+      .on(t.runId)
+      .where(sql`${t.kind} = 'diagnostic' AND ${t.state} = 'available'`),
     sizeCheck: check(
       "execution_runtime_objects_size_check",
       sql`${t.sizeBytes} IS NULL OR ${t.sizeBytes} >= 0`,
@@ -7314,7 +7488,7 @@ export type WorkspaceLifecycleOperationName =
   | "prOpen";
 
 export type WorkspacePreservationOutcome =
-  "not_needed" | "ref_created" | "snapshot_created" | "legacy_unknown";
+  "not_needed" | "ref_created" | "snapshot_created" | "diagnostic_archived" | "legacy_unknown";
 
 export type WorkspaceRemovalKind =
   "archive" | "drop" | "discard" | "retention_gc" | "reconciliation" | "legacy";
@@ -7332,10 +7506,13 @@ export const workspaces = pgTable(
     runId: text("run_id")
       .notNull()
       .references(() => runs.id, { onDelete: "cascade" }),
-    projectId: text("project_id")
-      .notNull()
-      .references(() => projects.id, { onDelete: "cascade" }),
-    branch: text("branch").notNull(),
+    projectId: text("project_id").references(() => projects.id, {
+      onDelete: "cascade",
+    }),
+    companyId: text("company_id").references(() => companies.id, {
+      onDelete: "restrict",
+    }),
+    branch: text("branch"),
     worktreePath: text("worktree_path").unique(),
     parentRepoPath: text("parent_repo_path"),
     ownershipKind: text("ownership_kind", {
@@ -7458,6 +7635,17 @@ export const workspaces = pgTable(
   },
   (t) => ({
     retainedFenceRange: check("workspaces_retained_fence_range", sql`${t.retainedFence} BETWEEN 0 AND 9007199254740991`),
+    scopeOwnerCheck: check(
+      "workspaces_scope_owner_check",
+      sql`(
+        (${t.ownershipKind} = 'legacy_path' AND ${t.projectId} IS NOT NULL AND ${t.companyId} IS NULL AND ${t.branch} IS NOT NULL)
+        OR (${t.ownershipKind} = 'host_owned' AND ${t.projectId} IS NOT NULL AND ${t.companyId} IS NULL AND ${t.branch} IS NOT NULL)
+        OR (${t.ownershipKind} = 'host_owned' AND ${t.companyId} IS NOT NULL AND ${t.projectId} IS NULL AND ${t.branch} IS NULL AND ${t.baseCommit} IS NULL)
+      )`,
+    ),
+    companyIdx: index("workspaces_company_id_idx")
+      .on(t.companyId)
+      .where(sql`${t.companyId} IS NOT NULL`),
     gitRecoveryClaimExclusive: check(
       "workspaces_git_recovery_claim_exclusive",
       sql`${t.gitRecoveryClaim} IS NULL OR (${t.promotionState} <> 'claiming' AND ${t.lifecycleOperationState} <> 'claiming')`,
@@ -7548,7 +7736,7 @@ export const workspaces = pgTable(
     ),
     preservationOutcomeCheck: check(
       "workspaces_preservation_outcome_check",
-      sql`${t.preservationOutcome} IS NULL OR ${t.preservationOutcome} IN ('not_needed', 'ref_created', 'snapshot_created', 'legacy_unknown')`,
+      sql`${t.preservationOutcome} IS NULL OR ${t.preservationOutcome} IN ('not_needed', 'ref_created', 'snapshot_created', 'diagnostic_archived', 'legacy_unknown')`,
     ),
     removalKindCheck: check(
       "workspaces_removal_kind_check",
@@ -12099,6 +12287,43 @@ export const externalScratchInputDrafts = pgTable(
       "external_scratch_input_drafts_shape_check",
       sql`${t.idempotencyKey} ~ '^v1:[0-9a-f]{64}$' AND ${t.requestDigest} ~ '^[0-9a-f]{64}$' AND ${t.declaredSize} BETWEEN 0 AND 26214400 AND ${t.maxBytesAllowed} BETWEEN 0 AND 26214400 AND ${t.declaredSha256} ~ '^[0-9a-f]{64}$' AND ${t.status} IN ('reserved','staged','sealed','expired','failed') AND (${t.status}<>'sealed' OR ${t.inputId} IS NOT NULL) AND (${t.bytes} IS NULL OR octet_length(${t.bytes}) <= 26214400)`,
     ),
+  }),
+);
+
+export const executionHostCompanyRunTokenGrants = pgTable(
+  "execution_host_company_run_token_grants",
+  {
+    tokenId: text("token_id")
+      .primaryKey()
+      .references(() => projectTokens.id, { onDelete: "cascade" }),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    hostId: text("host_id").notNull(),
+    companyId: text("company_id").notNull(),
+    grantRevision: bigint("grant_revision", { mode: "bigint" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    runIdx: index("execution_host_company_run_token_grants_run_idx").on(
+      t.runId,
+    ),
+    grantIdx: index("execution_host_company_run_token_grants_grant_idx").on(
+      t.hostId,
+      t.companyId,
+      t.grantRevision,
+    ),
+    grant: foreignKey({
+      name: "execution_host_company_run_token_grants_grant_fk",
+      columns: [t.hostId, t.companyId, t.grantRevision],
+      foreignColumns: [
+        executionHostCompanyGrants.hostId,
+        executionHostCompanyGrants.companyId,
+        executionHostCompanyGrants.revision,
+      ],
+    }),
   }),
 );
 
@@ -19821,3 +20046,160 @@ export const dialogueAttachments = pgTable(
   }),
 );
 export type DialogueAttachmentRow = typeof dialogueAttachments.$inferSelect;
+
+// ADR-251 / Bundle OA (0541): Canonical resource registry for host-owned operational
+// workspaces (primary + ordered context mounts) and append-only integrity observations.
+export const operationalWorkspaceResources = pgTable(
+  "operational_workspace_resources",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    ownerKind: text("owner_kind").notNull(),
+    projectId: text("project_id").references(() => projects.id, {
+      onDelete: "restrict",
+    }),
+    companyId: text("company_id").references(() => companies.id, {
+      onDelete: "restrict",
+    }),
+    role: text("role").notNull(),
+    ordinal: integer("ordinal").notNull(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "restrict" }),
+    executionHostId: text("execution_host_id")
+      .notNull()
+      .references(() => executionHosts.id, { onDelete: "restrict" }),
+    hostStoreId: text("host_store_id").notNull(),
+    executionWorkspaceId: text("execution_workspace_id"),
+    workspaceGeneration: integer("workspace_generation").notNull(),
+    resourceKind: text("resource_kind").notNull(),
+    contextProjectId: text("context_project_id").references(() => projects.id, {
+      onDelete: "restrict",
+    }),
+    contextSlug: text("context_slug"),
+    ownedBranchRef: text("owned_branch_ref"),
+    pinnedCommit: text("pinned_commit"),
+    contextVectorDigest: text("context_vector_digest"),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    uniqRunRoleOrdinal: uniqueIndex(
+      "operational_workspace_resources_run_role_ordinal_uq",
+    ).on(t.runId, t.role, t.ordinal),
+    idxWorkspaceRole: index(
+      "operational_workspace_resources_workspace_role_idx",
+    ).on(t.workspaceId, t.role),
+    idxHost: index("operational_workspace_resources_host_idx").on(
+      t.executionHostId,
+    ),
+    ownerCheck: check(
+      "operational_workspace_resources_owner_check",
+      sql`((${t.ownerKind} = 'project' AND ${t.projectId} IS NOT NULL AND ${t.companyId} IS NULL) OR (${t.ownerKind} = 'company' AND ${t.companyId} IS NOT NULL AND ${t.projectId} IS NULL)) IS TRUE`,
+    ),
+    roleCheck: check(
+      "operational_workspace_resources_role_check",
+      sql`((${t.role} = 'primary' AND ${t.ordinal} = 0 AND ${t.contextProjectId} IS NULL AND ${t.contextSlug} IS NULL) OR (${t.role} = 'context' AND ${t.ordinal} >= 0 AND ${t.contextProjectId} IS NOT NULL AND length(${t.contextSlug}) BETWEEN 1 AND 128)) IS TRUE`,
+    ),
+    shapeCheck: check(
+      "operational_workspace_resources_shape_check",
+      sql`(length(${t.hostStoreId}) BETWEEN 1 AND 128 AND (${t.executionWorkspaceId} IS NULL OR ${t.executionWorkspaceId} ~ '^ws_[0-9a-f]{32}$') AND ${t.workspaceGeneration} >= 1 AND ${t.resourceKind} IN ('worktree', 'ephemeral_checkout', 'plain_directory') AND (${t.ownedBranchRef} IS NULL OR ${t.ownedBranchRef} ~ '^refs/heads/maister-op/[A-Za-z0-9._-]{1,128}$') AND (${t.pinnedCommit} IS NULL OR ${t.pinnedCommit} ~ '^([0-9a-f]{40}|[0-9a-f]{64})$') AND (${t.contextVectorDigest} IS NULL OR ${t.contextVectorDigest} ~ '^[0-9a-f]{64}$')) IS TRUE`,
+    ),
+  }),
+);
+export type OperationalWorkspaceResource =
+  typeof operationalWorkspaceResources.$inferSelect;
+export type NewOperationalWorkspaceResource =
+  typeof operationalWorkspaceResources.$inferInsert;
+
+export const operationalIntegrityObservations = pgTable(
+  "operational_integrity_observations",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "restrict" }),
+    resourceId: text("resource_id")
+      .notNull()
+      .references(() => operationalWorkspaceResources.id, {
+        onDelete: "restrict",
+      }),
+    commandId: text("command_id")
+      .notNull()
+      .references(() => executionCommands.id, { onDelete: "restrict" }),
+    executionHostId: text("execution_host_id")
+      .notNull()
+      .references(() => executionHosts.id, { onDelete: "restrict" }),
+    hostStoreId: text("host_store_id").notNull(),
+    bootId: text("boot_id").notNull(),
+    assignmentId: text("assignment_id")
+      .notNull()
+      .references(() => executionAssignments.id, { onDelete: "restrict" }),
+    assignmentEpoch: integer("assignment_epoch").notNull(),
+    retainedClaimId: text("retained_claim_id"),
+    stage: text("stage").notNull(),
+    verifyPhase: text("verify_phase"),
+    attempt: integer("attempt").notNull(),
+    priorGeneration: integer("prior_generation"),
+    generation: integer("generation").notNull(),
+    baselineDigest: text("baseline_digest").notNull(),
+    materializationDigest: text("materialization_digest"),
+    contextVectorDigest: text("context_vector_digest"),
+    limitsSnapshot: jsonb("limits_snapshot")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    limitsDigest: text("limits_digest").notNull(),
+    verdict: text("verdict").notNull(),
+    reasonCodes: text("reason_codes")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    integrityLimit: jsonb("integrity_limit").$type<Record<
+      string,
+      unknown
+    > | null>(),
+    counters: jsonb("counters").$type<Record<string, unknown>>().notNull(),
+    receiptDigest: text("receipt_digest").notNull(),
+    outboxSequence: bigint("outbox_sequence", { mode: "bigint" }).notNull(),
+    observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    uniqCommand: uniqueIndex(
+      "operational_integrity_observations_command_uq",
+    ).on(t.commandId),
+    uniqResourceStageAttempt: unique(
+      "operational_integrity_observations_resource_stage_attempt_uq",
+    )
+      .on(t.resourceId, t.stage, t.verifyPhase, t.attempt)
+      .nullsNotDistinct(),
+    uniqCleanGen: uniqueIndex(
+      "operational_integrity_observations_clean_gen_uq",
+    )
+      .on(t.resourceId, t.generation)
+      .where(sql`${t.stage} IN ('capture', 'advance') AND ${t.verdict} = 'clean'`),
+    idxRunObserved: index(
+      "operational_integrity_observations_run_observed_idx",
+    ).on(t.runId, t.observedAt),
+    idxHost: index("operational_integrity_observations_host_idx").on(
+      t.executionHostId,
+    ),
+    idxAssignment: index(
+      "operational_integrity_observations_assignment_idx",
+    ).on(t.assignmentId),
+    shapeCheck: check(
+      "operational_integrity_observations_shape_check",
+      sql`(length(${t.hostStoreId}) BETWEEN 1 AND 128 AND length(${t.bootId}) BETWEEN 1 AND 128 AND ${t.assignmentEpoch} >= 1 AND (${t.retainedClaimId} IS NULL OR length(${t.retainedClaimId}) BETWEEN 1 AND 128) AND ${t.stage} IN ('capture', 'advance', 'verify') AND ((${t.stage} = 'verify' AND ${t.verifyPhase} IN ('pre_create', 'pre_prompt', 'post_checkpoint', 'pre_resume', 'terminal', 'cleanup')) OR (${t.stage} <> 'verify' AND ${t.verifyPhase} IS NULL)) AND ${t.attempt} >= 1 AND ((${t.stage} = 'capture' AND ${t.priorGeneration} IS NULL AND ${t.generation} = 0) OR (${t.stage} = 'advance' AND ${t.priorGeneration} IS NOT NULL AND ${t.priorGeneration} >= 0 AND ((${t.verdict} = 'clean' AND ${t.generation} = ${t.priorGeneration} + 1) OR (${t.verdict} IN ('changed', 'indeterminate') AND ${t.generation} = ${t.priorGeneration}))) OR (${t.stage} = 'verify' AND ${t.priorGeneration} IS NULL AND ${t.generation} >= 0)) AND ${t.baselineDigest} ~ '^[0-9a-f]{64}$' AND (${t.materializationDigest} IS NULL OR ${t.materializationDigest} ~ '^[0-9a-f]{64}$') AND (${t.contextVectorDigest} IS NULL OR ${t.contextVectorDigest} ~ '^[0-9a-f]{64}$') AND jsonb_typeof(${t.limitsSnapshot}) = 'object' AND ${t.limitsDigest} ~ '^[0-9a-f]{64}$' AND ${t.verdict} IN ('clean', 'changed', 'indeterminate') AND (${t.integrityLimit} IS NULL OR jsonb_typeof(${t.integrityLimit}) = 'object') AND jsonb_typeof(${t.counters}) = 'object' AND ${t.receiptDigest} ~ '^[0-9a-f]{64}$' AND ${t.outboxSequence} >= 0) IS TRUE`,
+    ),
+  }),
+);
+export type OperationalIntegrityObservation =
+  typeof operationalIntegrityObservations.$inferSelect;
+export type NewOperationalIntegrityObservation =
+  typeof operationalIntegrityObservations.$inferInsert;

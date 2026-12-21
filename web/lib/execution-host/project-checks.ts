@@ -82,6 +82,7 @@ async function trackedPrControl(
   if (
     !w.prNumber ||
     !w.prUrl ||
+    !w.projectId ||
     !w.targetBranch ||
     !w.publishedBranch ||
     w.publishedRemote !== "origin"

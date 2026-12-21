@@ -30,6 +30,7 @@ import {
   scratchTurnInputCaptures,
   scratchRuns,
 } from "@/lib/db/schema";
+import { authorizeCompanyRunUserAction } from "@/lib/agents/company-run-read-access";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
@@ -41,7 +42,8 @@ const log = pino({
 export type AddressedStopClaim = Readonly<{
   runId: string;
   taskId: string | null;
-  projectId: string;
+  projectId: string | null;
+  companyId: string | null;
   requestedBy: string;
   assignmentId: string;
   commands: readonly string[];
@@ -181,14 +183,32 @@ export async function claimAddressedRunStop(
       .from(runs)
       .where(eq(runs.id, runId))
       .for("no key update");
-    if (!run?.projectId || run.companyId !== null || !run.executionAssignmentId ||
-        !(run.runKind === "flow" || run.runKind === "scratch" ||
-          (run.runKind === "agent" && run.agentKind === "code_delivery")))
+    const isProjectStoppable =
+      run?.projectId !== null &&
+      run?.projectId !== undefined &&
+      run.companyId === null &&
+      (run.runKind === "flow" ||
+        run.runKind === "scratch" ||
+        (run.runKind === "agent" &&
+          (run.agentKind === "code_delivery" ||
+            run.agentKind === "operational")));
+    const isCompanyStoppable =
+      run?.companyId !== null &&
+      run?.companyId !== undefined &&
+      run.projectId === null &&
+      (run.runKind === "flow" ||
+        (run.runKind === "agent" && run.agentKind === "operational"));
+    if ((!isProjectStoppable && !isCompanyStoppable) || !run.executionAssignmentId)
       throw stopChanged();
     const projectId = run.projectId;
-    await assertTaskLaunchUserAuthority(tx, projectId, userId, [
-      run.runKind === "scratch" ? "operateScratchRun" : "recoverRun",
-    ]);
+    const companyId = run.companyId;
+    if (projectId !== null) {
+      await assertTaskLaunchUserAuthority(tx, projectId, userId, [
+        run.runKind === "scratch" ? "operateScratchRun" : "recoverRun",
+      ]);
+    } else {
+      await authorizeCompanyRunUserAction(tx, userId, runId, "assignments:cancel");
+    }
     const [assignment] = await tx
       .select()
       .from(executionAssignments)
@@ -204,12 +224,15 @@ export async function claimAddressedRunStop(
       runId,
       taskId: run.taskId,
       projectId,
+      companyId,
       assignmentId: assignment.id,
       requestedBy: assignment.addressedStopRequestedBy ?? userId,
     };
     if (
-      (run.status === "Review" ||
-        ((run.runKind === "scratch" || run.runKind === "agent") &&
+      ((run.projectId !== null && run.status === "Review") ||
+        ((run.runKind === "scratch" ||
+          run.runKind === "agent" ||
+          run.companyId !== null) &&
           run.status === "Abandoned")) &&
       assignment.state === "released" &&
       assignment.releasedReason === "stopped" &&
@@ -253,7 +276,21 @@ export async function claimAddressedRunStop(
         .where(eq(executionAssignments.id, assignment.id));
       await tx
         .update(runs)
-        .set({ flowDriverToken: null, flowDriverLeaseExpiresAt: null })
+        .set({
+          flowDriverToken: null,
+          flowDriverLeaseExpiresAt: null,
+          ...(companyId !== null && run.companyCancellationIntent === null
+            ? {
+                companyCancellationIntent: {
+                  version: 1 as const,
+                  userId,
+                  requestedAt: new Date().toISOString(),
+                  assignmentId: assignment.id,
+                  driverToken: run.flowDriverToken,
+                },
+              }
+            : {}),
+        })
         .where(eq(runs.id, runId));
       log.info(
         {
@@ -370,7 +407,7 @@ export async function settleAddressedWorkloadStops(
     await dispatchQueuedWorkspaceCommand(db, { runId: claim.runId, commandId });
   const outstanding = await db.select().from(executionCommands)
     .where(and(eq(executionCommands.executionAssignmentId, claim.assignmentId),
-      sql`${executionCommands.kind} IN ('workspace.prepare','workspace.materialize')`,
+      sql`${executionCommands.kind} IN ('workspace.prepare','workspace.materialize','workspace.integrity.capture','workspace.integrity.advance')`,
       sql`${executionCommands.state} IN ('delivering','accepted')`));
   log.debug({ runId: claim.runId, assignmentId: claim.assignmentId,
     preparation: outstanding.map(({ id }) => id), workloads: claim.commands }, "addressed Stop awaiting quiescence");

@@ -17,12 +17,31 @@ export function supportsRunnerCheck(operations: readonly string[]): boolean {
   );
 }
 
-export function runnerTransportRefusal(operations: readonly string[]) {
+export function runnerTransportRefusal(
+  operations: readonly string[],
+  options?: Readonly<{ requiresRepositorySource?: boolean }>,
+) {
   if (!supportsRunnerCheck(operations))
     return "runner_check_unsupported" as const;
+  const required =
+    options?.requiresRepositorySource === false
+      ? [
+          "health",
+          "capabilities",
+          "diagnostics",
+          "applyProjectBinding",
+          "probeProjectFacade",
+        ]
+      : [
+          "health",
+          "capabilities",
+          "diagnostics",
+          "applyProjectBinding",
+          "resolveWorkspaceRevision",
+          "probeProjectFacade",
+        ];
   // A runner probe must not demand unrelated review, session or Git actions.
-  if (!["health", "capabilities", "diagnostics", "applyProjectBinding", "resolveWorkspaceRevision", "probeProjectFacade"]
-    .every((method) => operations.includes(method)))
+  if (!required.every((method) => operations.includes(method)))
     return "host_transport_operations_unavailable" as const;
 
   return null;
@@ -47,13 +66,25 @@ export function matchesProjectRunnerEvidence(
   runnerRevision: string,
   effectiveProfileDigest: string,
   expectedSmoke: string,
+  options?: Readonly<{ requiresRepositorySource?: boolean }>,
 ): boolean {
-  return (
-    evidence !== null &&
-    evidence.runnerRevision === runnerRevision &&
-    evidence.effectiveProfileDigest === effectiveProfileDigest &&
-    (evidence.reason !== null || evidence.runnerSmokeProfileDigest === expectedSmoke)
-  );
+  if (
+    evidence === null ||
+    evidence.runnerRevision !== runnerRevision ||
+    evidence.effectiveProfileDigest !== effectiveProfileDigest
+  ) {
+    return false;
+  }
+  if (evidence.reason === null) {
+    return evidence.runnerSmokeProfileDigest === expectedSmoke;
+  }
+  if (
+    options?.requiresRepositorySource === false &&
+    evidence.reason === "git_source_unavailable"
+  ) {
+    return evidence.runnerSmokeProfileDigest === expectedSmoke;
+  }
+  return true;
 }
 
 export type PlacementUploadCapabilityDemand = Readonly<{

@@ -196,6 +196,16 @@ async function classifyRuntimeEnvelope(db: Db, executionHostId: string, raw: unk
     return { ...parsed, ...command, hostSessionId: null };
   }
 
+  if (payload.owner.kind === "retained") {
+    return {
+      ...parsed,
+      runId: payload.owner.runId,
+      assignmentId: payload.owner.releasedAssignmentId,
+      assignmentEpoch: payload.owner.releasedEpoch,
+      hostSessionId: null,
+    };
+  }
+
   return {
     ...parsed,
     runId: payload.owner.runId,
@@ -460,9 +470,50 @@ async function isBoundHistoricalEvent(
     return command?.runId === input.runId && command.assignmentId === input.assignmentId && command.assignmentEpoch === input.assignmentEpoch;
   }
   if (input.eventType === "workspace.command.terminal" && isWorkspaceTerminalPayload(input.payload) &&
+    input.payload.owner.kind === "retained" &&
+    input.payload.operationId === "stageCIntegrityVerify"
+  ) {
+    const { owner, target, commandId } = input.payload;
+    if (
+      owner.runId !== input.runId ||
+      owner.releasedAssignmentId !== input.assignmentId ||
+      owner.releasedEpoch !== input.assignmentEpoch ||
+      target.kind !== "workspace" ||
+      target.handle !== owner.workspaceHandle ||
+      target.generation !== owner.workspaceGeneration
+    )
+      return false;
+    const [command] = await tx
+      .select({ id: executionCommands.id })
+      .from(executionCommands)
+      .innerJoin(
+        executionHosts,
+        eq(executionHosts.id, executionCommands.executionHostId),
+      )
+      .where(
+        and(
+          eq(executionCommands.id, commandId),
+          eq(executionCommands.kind, "workspace.integrity.verify"),
+          eq(executionCommands.runId, input.runId),
+          eq(executionCommands.executionHostId, input.executionHostId),
+          eq(executionCommands.executionAssignmentId, input.assignmentId),
+          eq(executionCommands.assignmentEpoch, input.assignmentEpoch),
+          eq(executionCommands.targetSessionId, owner.workspaceHandle),
+          sql`${executionCommands.payload}->'owner'->>'kind' = 'retained'`,
+          sql`${executionCommands.payload}->'owner'->>'claimId' = ${owner.claimId}`,
+          sql`${executionCommands.payload}->'owner'->>'fence' = ${String(owner.fence)}`,
+          eq(executionHosts.hostKey, owner.hostKey),
+        ),
+      );
+    return !!command;
+  }
+  if (input.eventType === "workspace.command.terminal" && isWorkspaceTerminalPayload(input.payload) &&
     input.payload.owner.kind === "assignment" &&
     (input.payload.operationId === "stageCPrepare" ||
       input.payload.operationId === "stageCMaterialize" ||
+      input.payload.operationId === "stageCIntegrityCapture" ||
+      input.payload.operationId === "stageCIntegrityAdvance" ||
+      input.payload.operationId === "stageCIntegrityVerify" ||
       input.payload.operationId === "stageCRunWorkload" ||
       input.payload.operationId === "stageCCancelWorkload" ||
       input.payload.operationId === "stageCCheckpoint" ||
@@ -486,13 +537,19 @@ async function isBoundHistoricalEvent(
               ? "workspace.prepare"
               : operationId === "stageCMaterialize"
                 ? "workspace.materialize"
-                : operationId === "stageCCheckpoint"
-                  ? "workspace.checkpoint"
-                  : operationId === "stageCRestore"
-                    ? "workspace.restore"
-                    : operationId === "stageCRunWorkload"
-                      ? "workspace.run"
-                      : "workspace.cancel",
+                : operationId === "stageCIntegrityCapture"
+                  ? "workspace.integrity.capture"
+                  : operationId === "stageCIntegrityAdvance"
+                    ? "workspace.integrity.advance"
+                    : operationId === "stageCIntegrityVerify"
+                      ? "workspace.integrity.verify"
+                      : operationId === "stageCCheckpoint"
+                        ? "workspace.checkpoint"
+                        : operationId === "stageCRestore"
+                          ? "workspace.restore"
+                          : operationId === "stageCRunWorkload"
+                            ? "workspace.run"
+                            : "workspace.cancel",
           ),
           operationId === "stageCCheckpoint" || operationId === "stageCRestore"
             ? sql`${executionCommands.payload}->'recovery'->>'variant'='workspace.git.recovery.v1' AND ${executionCommands.attempts}>0`
@@ -543,6 +600,34 @@ async function isBoundHistoricalEvent(
     const evidence = workspaceGitEvidence(input.payload);
 
     return evidence !== null && hasRetainedWorkspaceGitOwner(tx, { ...input, ...evidence });
+  }
+  if (
+    input.eventType === "runtime_object.available" &&
+    input.hostSessionId === null &&
+    typeof input.payload?.workspacePreserveCommandId === "string" &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(
+      input.payload.workspacePreserveCommandId,
+    )
+  ) {
+    // Hole 4: Historical diagnostic_archive seals arrive after assignment release
+    // and potentially after stageCRelease sets workspaces.removed_at; authenticate
+    // strictly against the immutable workspace.preserve command fence.
+    const [preserve] = await tx
+      .select({ payload: executionCommands.payload })
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.id, input.payload.workspacePreserveCommandId),
+          eq(executionCommands.kind, "workspace.preserve"),
+          eq(executionCommands.runId, input.runId),
+          eq(executionCommands.executionHostId, input.executionHostId),
+          eq(executionCommands.executionAssignmentId, input.assignmentId),
+          eq(executionCommands.assignmentEpoch, input.assignmentEpoch),
+        ),
+      )
+      .limit(1);
+
+    return preserve?.payload.disposition === "diagnostic_archive";
   }
   if (
     input.eventType === "runtime_object.available" ||

@@ -512,6 +512,7 @@ export async function getPortfolio(
         and(
           inArray(runs.projectId, projectIds),
           eq(runs.status, "Done"),
+          sql`${runs.agentKind} IS DISTINCT FROM 'operational'`,
           isNull(workspaces.removedAt),
           scratchRunVisibleSql(userId),
         ),
@@ -746,7 +747,7 @@ export async function getPortfolio(
 
   for (const row of recentMergeRows) {
     // Project-scoped query (inArray projectIds) ⇒ non-null; defensive narrow.
-    if (!row.projectId) continue;
+    if (!row.projectId || !row.branch) continue;
     const projectId = row.projectId;
     const list = mergesByProject.get(projectId) ?? [];
 
@@ -803,7 +804,7 @@ export async function getPortfolio(
                 runnerSnapshot: row.runnerSnapshot,
                 context: row.runId,
               }),
-        branch: row.branch,
+        branch: row.branch ?? "",
       });
     }
   }
@@ -1181,8 +1182,8 @@ export async function getRailWorkspaceGroups(
     const workspace: RailWorkspaceRow = {
       runId: row.runId,
       runKind: row.runKind as RunKind,
-      name: row.scratchName ?? ticket ?? row.branch,
-      branch: row.branch,
+      name: row.scratchName ?? ticket ?? row.branch ?? row.runId,
+      branch: row.branch ?? "",
       executorLabel: executorDisplay(row),
       launchedBy: creatorDisplay(
         creatorId ? creators.get(creatorId) : undefined,

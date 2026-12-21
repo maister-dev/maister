@@ -47,6 +47,23 @@ export async function applyProjectMcpProbe(
   }
   if (target.transport !== claim.transport)
     throw new SupervisorError("PRECONDITION", "MCP transport changed");
+  const normalizedClaimTools = claim.requiredTools
+    ? [...new Set(claim.requiredTools)].sort()
+    : undefined;
+  const normalizedTargetTools = target.requiredTools
+    ? [...new Set(target.requiredTools)].sort()
+    : undefined;
+  if (
+    normalizedClaimTools !== undefined &&
+    (normalizedTargetTools === undefined ||
+      normalizedClaimTools.length !== normalizedTargetTools.length ||
+      normalizedClaimTools.some((tool, i) => tool !== normalizedTargetTools[i]))
+  ) {
+    throw new SupervisorError(
+      "PRECONDITION",
+      "MCP probe required tools changed",
+    );
+  }
   assertCurrent();
   const replay = ledger.acceptMcpProbe(claim);
   if (replay) return replay;
@@ -58,17 +75,20 @@ export async function applyProjectMcpProbe(
     });
   let probing = false;
   try {
-    const server = target.distribution
+    const { requiredTools, ...serverSpec } = target;
+    const effectiveRequiredTools = normalizedClaimTools ?? requiredTools;
+    const server = serverSpec.distribution
       ? await workloadMcpServer(
-          { ...target, name: "probe" },
+          { ...serverSpec, name: "probe" },
           runtimeRoot,
           assertCurrent,
         )
-      : target;
+      : serverSpec;
     assertCurrent();
     probing = true;
     const result = await probeMcpServer(server, {
       requireChildExit: true,
+      ...(effectiveRequiredTools ? { requiredTools: effectiveRequiredTools } : {}),
       timeoutMs: Math.min(
         8000,
         Math.max(1, Date.parse(claim.deadline) - Date.now()),

@@ -988,9 +988,14 @@ table companies {
   id text [pk, not null, default: `gen_random_uuid()::text`]
   installation_singleton boolean [not null, default: true]
   created_at "timestamp with time zone" [not null, default: `now()`]
+  default_execution_host_id text
+  execution_host_preference_revision integer [not null, default: 1]
+  execution_host_auto_placement boolean [not null, default: false]
 
   indexes {
     installation_singleton [name: 'companies_installation_singleton_unique', unique]
+
+
 
   }
 }
@@ -2100,6 +2105,80 @@ table execution_host_challenges {
   }
 }
 
+table execution_host_company_grants {
+  host_id text [not null]
+  company_id text [not null]
+  revision bigint [not null]
+  offer_revision bigint
+  approved_by_user_id text [not null]
+  approved_at "timestamp with time zone" [not null, default: `now()`]
+  binding_digest text [not null]
+  applied_at "timestamp with time zone"
+  binding_ack_generation bigint
+  binding_ack_action text
+  revoked_at "timestamp with time zone"
+  revoked_by_user_id text
+
+  indexes {
+    (host_id, company_id, revision) [pk]
+    (company_id, host_id) [name: 'execution_host_company_grants_current_uq', unique]
+
+
+
+
+  }
+}
+
+table execution_host_company_offers {
+  host_id text [not null]
+  company_id text [not null]
+  revision bigint [not null]
+  offered_by_user_id text [not null]
+  offered_at "timestamp with time zone" [not null, default: `now()`]
+  withdrawn_at "timestamp with time zone"
+
+  indexes {
+    (host_id, company_id, revision) [pk]
+    (host_id, company_id) [name: 'execution_host_company_offers_current_uq', unique]
+
+  }
+}
+
+table execution_host_company_readiness {
+  host_id text [not null]
+  company_id text [not null]
+  grant_revision bigint [not null]
+  runner_id text [not null]
+  runner_smoke_profile_digest text
+  effective_profile_digest text [not null]
+  ready boolean [not null]
+  reason text
+  observed_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (host_id, company_id, grant_revision, runner_id) [pk]
+
+    (company_id, runner_id, observed_at, host_id) [name: 'execution_host_company_readiness_selection_idx']
+
+
+  }
+}
+
+table execution_host_company_run_token_grants {
+  token_id text [pk, not null]
+  run_id text [not null]
+  host_id text [not null]
+  company_id text [not null]
+  grant_revision bigint [not null]
+  created_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    run_id [name: 'execution_host_company_run_token_grants_run_idx']
+    (host_id, company_id, grant_revision) [name: 'execution_host_company_run_token_grants_grant_idx']
+
+  }
+}
+
 table execution_host_credentials {
   id text [pk, not null]
   host_id text [not null]
@@ -2469,6 +2548,7 @@ table execution_runtime_objects {
     expires_at [name: 'execution_runtime_objects_expiry_idx']
     (created_at, id) [name: 'execution_runtime_objects_retention_scan_idx']
     (created_at, id) [name: 'execution_runtime_objects_pending_attachments_idx']
+    run_id [name: 'execution_runtime_objects_diagnostic_available_idx']
 
 
 
@@ -3720,6 +3800,46 @@ table operational_cleanup_progress {
   updated_at "timestamp with time zone" [not null, default: `now()`]
 }
 
+table operational_integrity_observations {
+  id text [pk, not null]
+  run_id text [not null]
+  resource_id text [not null]
+  command_id text [not null]
+  execution_host_id text [not null]
+  host_store_id text [not null]
+  boot_id text [not null]
+  assignment_id text [not null]
+  assignment_epoch integer [not null]
+  retained_claim_id text
+  stage text [not null]
+  verify_phase text
+  attempt integer [not null]
+  prior_generation integer
+  generation integer [not null]
+  baseline_digest text [not null]
+  materialization_digest text
+  context_vector_digest text
+  limits_snapshot jsonb [not null]
+  limits_digest text [not null]
+  verdict text [not null]
+  reason_codes text[] [not null, default: `'{}'::text[]`]
+  integrity_limit jsonb
+  counters jsonb [not null]
+  receipt_digest text [not null]
+  outbox_sequence bigint [not null]
+  observed_at "timestamp with time zone" [not null]
+
+  indexes {
+    command_id [name: 'operational_integrity_observations_command_uq', unique]
+    (resource_id, stage, verify_phase, attempt) [name: 'operational_integrity_observations_resource_stage_attempt_uq', unique]
+    (resource_id, generation) [name: 'operational_integrity_observations_clean_gen_uq', unique]
+    (run_id, observed_at) [name: 'operational_integrity_observations_run_observed_idx']
+    execution_host_id [name: 'operational_integrity_observations_host_idx']
+    assignment_id [name: 'operational_integrity_observations_assignment_idx']
+
+  }
+}
+
 table operational_run_acknowledgements {
   user_id text [not null]
   run_id text [not null]
@@ -3730,6 +3850,39 @@ table operational_run_acknowledgements {
   indexes {
     (user_id, run_id, reason, revision) [pk]
     run_id [name: 'operational_ack_run_idx']
+
+  }
+}
+
+table operational_workspace_resources {
+  id text [pk, not null]
+  run_id text [not null]
+  owner_kind text [not null]
+  project_id text
+  company_id text
+  role text [not null]
+  ordinal integer [not null]
+  workspace_id text [not null]
+  execution_host_id text [not null]
+  host_store_id text [not null]
+  execution_workspace_id text
+  workspace_generation integer [not null]
+  resource_kind text [not null]
+  context_project_id text
+  context_slug text
+  owned_branch_ref text
+  pinned_commit text
+  context_vector_digest text
+  removed_at "timestamp with time zone"
+  created_at "timestamp with time zone" [not null, default: `now()`]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+
+  indexes {
+    (run_id, role, ordinal) [name: 'operational_workspace_resources_run_role_ordinal_uq', unique]
+    (workspace_id, role) [name: 'operational_workspace_resources_workspace_role_idx']
+    execution_host_id [name: 'operational_workspace_resources_host_idx']
+
+
 
   }
 }
@@ -7526,8 +7679,9 @@ table workspace_reconciliation_findings {
 table workspaces {
   id text [pk, not null]
   run_id text [not null]
-  project_id text [not null]
-  branch text [not null]
+  project_id text
+  company_id text
+  branch text
   worktree_path text [unique]
   parent_repo_path text
   ownership_kind text [not null, default: 'legacy_path']
@@ -7582,6 +7736,8 @@ table workspaces {
 
   indexes {
 
+
+    company_id [name: 'workspaces_company_id_idx']
 
     (id, execution_host_id) [name: 'workspaces_host_scoped_identity_uq', unique]
     (execution_host_id, execution_workspace_id) [name: 'workspaces_active_host_handle_uq', unique]
@@ -8261,6 +8417,8 @@ ref capability_records_project_id_projects_id_fk: capability_records.project_id 
 
 ref chunked_recordings_run_id_runs_id_fk: chunked_recordings.run_id > runs.id [delete: cascade, update: no action]
 
+ref companies_default_execution_host_id_execution_hosts_id_fk: companies.default_execution_host_id > execution_hosts.id [delete: set null, update: no action]
+
 ref company_flow_binding_revisions_head_fk: company_flow_binding_revisions.binding_id > company_flow_bindings.id [delete: restrict, update: no action]
 
 ref company_flow_bindings_company_id_companies_id_fk: company_flow_bindings.company_id > companies.id [delete: restrict, update: no action]
@@ -8486,6 +8644,30 @@ ref execution_host_browser_authorizations_committed_credential_id_execution_host
 ref execution_host_browser_candidates_authorization_id_execution_host_browser_authorizations_id_fk: execution_host_browser_candidates.authorization_id > execution_host_browser_authorizations.id [delete: cascade, update: no action]
 
 ref execution_host_challenges_instance_id_execution_host_instances_instance_id_fk: execution_host_challenges.instance_id > execution_host_instances.instance_id [delete: restrict, update: no action]
+
+ref execution_host_company_grants_host_id_execution_host_enrollments_host_id_fk: execution_host_company_grants.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_company_grants_company_id_companies_id_fk: execution_host_company_grants.company_id > companies.id [delete: restrict, update: no action]
+
+ref execution_host_company_grants_approved_by_user_id_users_id_fk: execution_host_company_grants.approved_by_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_company_grants_revoked_by_user_id_users_id_fk: execution_host_company_grants.revoked_by_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_company_grants_offer_fk: execution_host_company_grants.(host_id, company_id, offer_revision) > execution_host_company_offers.(host_id, company_id, revision) [delete: restrict, update: no action]
+
+ref execution_host_company_offers_host_id_execution_host_enrollments_host_id_fk: execution_host_company_offers.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
+
+ref execution_host_company_offers_company_id_companies_id_fk: execution_host_company_offers.company_id > companies.id [delete: restrict, update: no action]
+
+ref execution_host_company_offers_offered_by_user_id_users_id_fk: execution_host_company_offers.offered_by_user_id > users.id [delete: restrict, update: no action]
+
+ref execution_host_company_readiness_grant_fk: execution_host_company_readiness.(host_id, company_id, grant_revision) > execution_host_company_grants.(host_id, company_id, revision) [delete: cascade, update: no action]
+
+ref execution_host_company_run_token_grants_token_id_project_tokens_id_fk: execution_host_company_run_token_grants.token_id > project_tokens.id [delete: cascade, update: no action]
+
+ref execution_host_company_run_token_grants_run_id_runs_id_fk: execution_host_company_run_token_grants.run_id > runs.id [delete: cascade, update: no action]
+
+ref execution_host_company_run_token_grants_grant_fk: execution_host_company_run_token_grants.(host_id, company_id, grant_revision) > execution_host_company_grants.(host_id, company_id, revision) [delete: no action, update: no action]
 
 ref execution_host_credentials_host_id_execution_host_enrollments_host_id_fk: execution_host_credentials.host_id > execution_host_enrollments.host_id [delete: restrict, update: no action]
 
@@ -8817,9 +8999,31 @@ ref notification_subscriptions_webhook_subscription_id_webhook_subscriptions_id_
 
 ref oidc_logout_hints_account_fk: oidc_logout_hints.(provider, provider_account_id) > accounts.(provider, provider_account_id) [delete: cascade, update: no action]
 
+ref operational_integrity_observations_run_id_runs_id_fk: operational_integrity_observations.run_id > runs.id [delete: restrict, update: no action]
+
+ref operational_integrity_observations_resource_id_operational_workspace_resources_id_fk: operational_integrity_observations.resource_id > operational_workspace_resources.id [delete: restrict, update: no action]
+
+ref operational_integrity_observations_command_id_execution_commands_id_fk: operational_integrity_observations.command_id > execution_commands.id [delete: restrict, update: no action]
+
+ref operational_integrity_observations_execution_host_id_execution_hosts_id_fk: operational_integrity_observations.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref operational_integrity_observations_assignment_id_execution_assignments_id_fk: operational_integrity_observations.assignment_id > execution_assignments.id [delete: restrict, update: no action]
+
 ref operational_run_acknowledgements_user_id_users_id_fk: operational_run_acknowledgements.user_id > users.id [delete: cascade, update: no action]
 
 ref operational_run_acknowledgements_run_id_runs_id_fk: operational_run_acknowledgements.run_id > runs.id [delete: cascade, update: no action]
+
+ref operational_workspace_resources_run_id_runs_id_fk: operational_workspace_resources.run_id > runs.id [delete: cascade, update: no action]
+
+ref operational_workspace_resources_project_id_projects_id_fk: operational_workspace_resources.project_id > projects.id [delete: restrict, update: no action]
+
+ref operational_workspace_resources_company_id_companies_id_fk: operational_workspace_resources.company_id > companies.id [delete: restrict, update: no action]
+
+ref operational_workspace_resources_workspace_id_workspaces_id_fk: operational_workspace_resources.workspace_id > workspaces.id [delete: restrict, update: no action]
+
+ref operational_workspace_resources_execution_host_id_execution_hosts_id_fk: operational_workspace_resources.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
+
+ref operational_workspace_resources_context_project_id_projects_id_fk: operational_workspace_resources.context_project_id > projects.id [delete: restrict, update: no action]
 
 ref package_installs_source_local_package_id_local_packages_id_fk: package_installs.source_local_package_id > local_packages.id [delete: set null, update: no action]
 
@@ -9644,6 +9848,8 @@ ref workspace_reconciliation_findings_workspace_id_workspaces_id_fk: workspace_r
 ref workspaces_run_id_runs_id_fk: workspaces.run_id > runs.id [delete: cascade, update: no action]
 
 ref workspaces_project_id_projects_id_fk: workspaces.project_id > projects.id [delete: cascade, update: no action]
+
+ref workspaces_company_id_companies_id_fk: workspaces.company_id > companies.id [delete: restrict, update: no action]
 
 ref workspaces_execution_host_id_execution_hosts_id_fk: workspaces.execution_host_id > execution_hosts.id [delete: restrict, update: no action]
 

@@ -2,8 +2,10 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchReceipt } from "./launch-types";
+import type { TaskLaunchV2Receipt } from "./launch-v2-receipt";
 
 import { and, eq, inArray } from "drizzle-orm";
+import pino from "pino";
 
 import { acceptAutomaticTaskLaunch, requiresVersionedTaskLaunchPlacement } from "./launch-intent";
 import { acceptVersionedSchedulerTaskLaunch } from "./launch-v2";
@@ -14,11 +16,25 @@ import { requestTaskRequalificationIfCurrent } from "./qualification-requalifica
 import { projects, tasks, taskLaunchIntents, taskQualifications } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 
+const log = pino({ name: "tasks.auto-enqueue", level: process.env.LOG_LEVEL ?? "info" });
+
+export type AutomaticTaskLaunchEnqueueResult =
+  | TaskLaunchReceipt
+  | Readonly<{
+      version: 2;
+      basis: "automatic";
+      requestId: string;
+      state: TaskLaunchV2Receipt["kind"];
+      intentId: string;
+      runId: string | null;
+      receipt: TaskLaunchV2Receipt;
+    }>;
+
 /** Persists automatic intent after qualification commits; capacity is acquired by the common scheduler. */
 export async function enqueueQualifiedAutomaticTaskLaunch(
   db: Db,
   taskId: string,
-): Promise<TaskLaunchReceipt | null> {
+): Promise<AutomaticTaskLaunchEnqueueResult | null> {
   const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId));
 
   if (
@@ -67,8 +83,30 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
     const requestKey = `qualification:${qualification.id}:attempt:${task.attemptNumber}`;
     const [project] = await db.select().from(projects).where(eq(projects.id, task.projectId));
     if (project && await requiresVersionedTaskLaunchPlacement(db, project)) {
-      await acceptVersionedSchedulerTaskLaunch(db, task.id, requestKey);
-      return null;
+      const v2 = await acceptVersionedSchedulerTaskLaunch(db, task.id, requestKey);
+      const intentId = v2.requestId;
+      const runId = null;
+      log.info(
+        {
+          taskId: task.id,
+          qualificationId: qualification.id,
+          requestKey,
+          requestId: v2.requestId,
+          state: v2.kind,
+          intentId,
+          runId,
+        },
+        "versioned automatic task launch enqueued",
+      );
+      return {
+        version: 2,
+        basis: "automatic",
+        requestId: v2.requestId,
+        state: v2.kind,
+        intentId,
+        runId,
+        receipt: v2,
+      };
     }
     return await acceptAutomaticTaskLaunch(
       db,

@@ -302,9 +302,10 @@ export async function observeRemoteRepositoryRevision(
     | {
         projectId: string;
         actorId: null;
+        hostId?: string;
         branch: string;
         visibility: "shared";
-        commit?: never;
+        commit?: string;
       },
 ) {
   const { projectId, actorId, branch, commit } = view;
@@ -338,6 +339,7 @@ export async function observeRemoteRepositoryRevision(
   await db.transaction(verify);
   return {
     revision: { projectId, hostId, ref, commit: commit ?? observed.commit },
+    tipCommit: observed.commit,
     verify,
   };
 }

@@ -175,7 +175,8 @@ export async function deliveryRetryEvidence(
   reason?: "retry_context_changed";
 }> {
   if (
-    source.agentKind !== "code_delivery" ||
+    (source.agentKind !== "code_delivery" &&
+      source.agentKind !== "operational") ||
     (source.agentWorkspace !== "worktree" &&
       source.agentWorkspace !== "repo_read")
   )
@@ -240,7 +241,9 @@ export async function retryQuiescenceReason(
     OR EXISTS(SELECT 1 FROM execution_commands command WHERE command.run_id=${source.id}
       AND (command.kind IN ('session.prompt','session.steer') OR command.kind='session.create'
         AND NOT (command.state='failed' AND command.receipt_evidence->>'phase'='rejected'
-          AND command.receipt_evidence->>'inflight'='false')))`);
+          AND command.receipt_evidence->>'inflight'='false')
+        OR (command.kind IN ('workspace.prepare','workspace.materialize','workspace.integrity.capture','workspace.integrity.advance','workspace.integrity.verify')
+          AND command.state NOT IN ('succeeded','failed','fenced','cancelled'))))`);
 
   if (unsafe.rows.length) return "reconciliation_required";
 

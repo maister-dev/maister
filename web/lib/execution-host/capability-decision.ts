@@ -27,6 +27,7 @@ export type CapabilityDecisionReason =
   | "multi_window_upload_unsupported"
   | "workspace_file_ref_unsupported"
   | "steer_unsupported"
+  | "checkpoint_unsupported"
   | "structured_ask_unqualified"
   | "runner_not_qualified"
   | "domain_flag_disabled";
@@ -57,6 +58,9 @@ export type CapabilityRequest =
     }>
   | Readonly<{
       kind: "steer";
+    }>
+  | Readonly<{
+      kind: "session_checkpoint";
     }>;
 
 export type CapabilityHostSnapshot = Pick<
@@ -175,6 +179,7 @@ export function evaluateHostCapability(
     }
     if (
       request.kind !== "steer" &&
+      request.kind !== "session_checkpoint" &&
       evidence &&
       !isDirectEvidenceFresh(evidence, host, nowMs, maxDirectAgeMs)
     ) {
@@ -189,6 +194,16 @@ export function evaluateHostCapability(
         lease!.effectiveOperations.includes(workloadVariants.steer.token)
         ? { allowed: true, reason: "allowed" }
         : { allowed: false, reason: "steer_unsupported" };
+    }
+
+    return { allowed: true, reason: "allowed" };
+  }
+
+  if (request.kind === "session_checkpoint") {
+    if (host.kind === "outbound") {
+      return lease!.effectiveOperations.includes("checkpointSession")
+        ? { allowed: true, reason: "allowed" }
+        : { allowed: false, reason: "checkpoint_unsupported" };
     }
 
     return { allowed: true, reason: "allowed" };

@@ -63,25 +63,150 @@ function countOf(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
 }
 
+function integrityLimitsProjection(value: unknown): Payload | undefined {
+  const limits = asObject(value);
+  const provenance = asObject(limits.provenance);
+  if (Object.keys(limits).length === 0) return undefined;
+
+  return {
+    ...pickScalars(limits, [
+      "maxSizeMiB",
+      "maxDurationSeconds",
+      "maxEntries",
+      "worktreeConfigBytes",
+      "digest",
+      "expiresAt",
+    ]),
+    provenance: pickScalars(provenance, [
+      "maxSizeMiB",
+      "maxDurationSeconds",
+      "maxEntries",
+    ]),
+  };
+}
+
+function integrityContextMountsProjection(value: unknown): Payload[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+
+  return value.map((item) =>
+    pickScalars(asObject(item), ["ordinal", "digest", "expectedHead"]),
+  );
+}
+
+function integrityRetainedOwnerProjection(value: unknown): Payload | undefined {
+  const retained = asObject(value);
+  if (Object.keys(retained).length === 0) return undefined;
+
+  return pickScalars(retained, [
+    "kind",
+    "hostKey",
+    "runId",
+    "workspaceHandle",
+    "workspaceGeneration",
+    "claimId",
+    "fence",
+    "releasedAssignmentId",
+    "releasedEpoch",
+  ]);
+}
+
 const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
   // The preparation protocol carries IDs and a digest. Keeping exactly these
   // fields allows recovery without persisting locations, inputs or credentials.
-  "workspace.prepare": (payload) =>
-    pickScalars(payload, [
-      "mode",
-      "repositoryId",
-      "commit",
-      "parentHandle",
-      "parentGeneration",
-      "directoryProfileId",
-      "inputDigest",
-    ]),
+  "workspace.prepare": (payload) => {
+    const branch = asObject(payload.branch);
+    const projectedBranch =
+      payload.branch !== undefined && Object.keys(branch).length > 0
+        ? pickScalars(branch, ["ref", "exclusive"])
+        : undefined;
+
+    return {
+      ...pickScalars(payload, [
+        "mode",
+        "repositoryId",
+        "companyId",
+        "commit",
+        "parentHandle",
+        "parentGeneration",
+        "directoryProfileId",
+        "inputDigest",
+      ]),
+      ...(projectedBranch && Object.keys(projectedBranch).length > 0
+        ? { branch: projectedBranch }
+        : {}),
+    };
+  },
   "workspace.materialize": (payload) => ({
     ...pickScalars(payload, ["generation", "manifestDigest"]),
     objects: Array.isArray(payload.objects)
       ? payload.objects.map((value) => pickScalars(asObject(value), ["objectId", "sha256"]))
       : [],
   }),
+  "workspace.integrity.capture": (payload) => {
+    const limits = integrityLimitsProjection(payload.limits);
+
+    return {
+      ...pickScalars(payload, [
+        "workspaceGeneration",
+        "stage",
+        "attempt",
+        "expectedHead",
+        "ownedBranchRef",
+      ]),
+      ...(payload.expectedHead === null ? { expectedHead: null } : {}),
+      ...(payload.ownedBranchRef === null ? { ownedBranchRef: null } : {}),
+      ...(limits ? { limits } : {}),
+    };
+  },
+  "workspace.integrity.advance": (payload) => {
+    const limits = integrityLimitsProjection(payload.limits);
+    const contextMounts = integrityContextMountsProjection(payload.contextMounts);
+
+    return {
+      ...pickScalars(payload, [
+        "workspaceGeneration",
+        "stage",
+        "attempt",
+        "expectedBaselineGeneration",
+        "expectedBaselineDigest",
+        "materializationDigest",
+      ]),
+      ...(contextMounts ? { contextMounts } : {}),
+      ...(limits ? { limits } : {}),
+    };
+  },
+  "workspace.integrity.verify": (payload) => {
+    const limits = integrityLimitsProjection(payload.limits);
+    const contextMounts = integrityContextMountsProjection(payload.contextMounts);
+    const owner = integrityRetainedOwnerProjection(payload.owner);
+
+    return {
+      ...pickScalars(payload, [
+        "workspaceGeneration",
+        "stage",
+        "verifyPhase",
+        "attempt",
+        "expectedBaselineGeneration",
+        "expectedBaselineDigest",
+        "expectedHead",
+        "ownedBranchRef",
+        "materializationDigest",
+        "contextVectorDigest",
+        "dispatchKey",
+      ]),
+      ...(payload.expectedHead === null ? { expectedHead: null } : {}),
+      ...(payload.ownedBranchRef === null ? { ownedBranchRef: null } : {}),
+      ...(payload.materializationDigest === null
+        ? { materializationDigest: null }
+        : {}),
+      ...(payload.contextVectorDigest === null
+        ? { contextVectorDigest: null }
+        : {}),
+      ...(contextMounts ? { contextMounts } : {}),
+      ...(owner ? { owner } : {}),
+      ...(limits ? { limits } : {}),
+    };
+  },
   "workspace.run": (payload) => ({
     ...pickScalars(payload, ["generation", "workload", "declarationId", "inputGeneration", "inputDigest"]),
     ...(payload.templateContext === undefined ? {} : {

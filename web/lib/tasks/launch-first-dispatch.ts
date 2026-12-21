@@ -5,6 +5,7 @@ import type { TaskLaunchDispatchReceipt } from "./launch-types";
 
 import { and, desc, eq, sql } from "drizzle-orm";
 
+import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
 import { isAutomaticTaskLaunchDrain } from "./launch-capacity";
 import {
   assertFrozenTaskAgentCurrent,
@@ -404,8 +405,12 @@ export async function commitTaskAgentLaunchFirstDispatch(
         resourceId: operation.resourceId,
         incarnation: operation.incarnation,
         generation: baseline.generation,
-        baselineDigest: retryDigest(baseline),
-        materializationDigest: retryDigest(baseline.platform),
+        baselineDigest: isOperationalHostBaselineV3(baseline)
+          ? baseline.baselineDigest
+          : retryDigest(baseline),
+        materializationDigest: isOperationalHostBaselineV3(baseline)
+          ? (baseline.materializationDigest ?? retryDigest([]))
+          : retryDigest(baseline.platform),
       },
     });
   });

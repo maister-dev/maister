@@ -282,7 +282,13 @@ export async function POST(
         } catch (error) {
           if (isMaisterError(error))
             return NextResponse.json(
-              { code: error.code, message: error.message },
+              {
+                code: error.code,
+                message: error.message,
+                ...(typeof error.details?.reason === "string"
+                  ? { details: { reason: error.details.reason } }
+                  : {}),
+              },
               { status: httpStatusForExtCode(error.code) },
             );
           throw error;

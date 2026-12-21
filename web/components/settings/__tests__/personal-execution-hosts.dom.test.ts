@@ -151,3 +151,131 @@ it("IT-ONB-08 IT-EDGE-HBA-08 keeps project offers explicit and focuses the reque
     vi.unstubAllGlobals();
   }
 });
+
+it("H-7 offers and withdraws a personal execution host to a company with confirmation dialog", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  refresh.mockClear();
+  const fetcher = vi.fn(
+    async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+  );
+
+  vi.stubGlobal("fetch", fetcher);
+  const container = document.createElement("div");
+
+  document.body.append(container);
+  const root = createRoot(container);
+  const copy = messages.settings.personalExecutionHosts;
+  const desktop = { id: "desktop", label: "Desktop", connected: true };
+  const IntlProvider = NextIntlClientProvider as React.ComponentType<
+    Omit<React.ComponentProps<typeof NextIntlClientProvider>, "children"> & {
+      children?: React.ReactNode;
+    }
+  >;
+  const render = (inventory: PersonalHostInventory) =>
+    act(async () => {
+      root.render(
+        createElement(
+          IntlProvider,
+          {
+            locale: "en",
+            messages,
+            timeZone: "UTC",
+          },
+          createElement(PersonalExecutionHosts, {
+            inventory,
+            origin: "https://example.test",
+          }),
+        ),
+      );
+    });
+  const chooseCompany = () =>
+    act(async () => {
+      const select = container.querySelector<HTMLSelectElement>(
+        '[data-testid="personal-company-offer-select"] select',
+      )!;
+      const option = [...select.options].find((item) =>
+        item.textContent?.includes("co-1"),
+      )!;
+      select.value = option.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+  try {
+    await render({
+      hosts: [desktop],
+      projects: [],
+      offers: [],
+      companies: [{ id: "co-1" }],
+      companyOffers: [],
+    });
+    const actionBtn = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-testid="personal-company-offer-action"]',
+      )!;
+    expect(actionBtn().disabled).toBe(true);
+    await chooseCompany();
+    expect(actionBtn().disabled).toBe(false);
+    expect(actionBtn().textContent).toBe(copy.offerCompany);
+    await act(async () => actionBtn().click());
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "/api/execution-hosts/desktop/company-offers/co-1",
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedRevision: 0 }),
+      },
+    );
+
+    // Re-render with active company offer -> clicking action opens ConfirmDeleteDialog before DELETE
+    fetcher.mockClear();
+    await render({
+      hosts: [desktop],
+      projects: [],
+      offers: [],
+      companies: [{ id: "co-1" }],
+      companyOffers: [
+        {
+          hostId: "desktop",
+          companyId: "co-1",
+          revision: "1",
+          withdrawn: false,
+          granted: true,
+        },
+      ],
+    });
+    expect(
+      container.querySelector('[data-testid="personal-company-offer-row-desktop-co-1"]')
+        ?.textContent,
+    ).toContain(copy.companyApproved);
+    await chooseCompany();
+    expect(actionBtn().textContent).toBe(copy.withdrawCompany);
+    await act(async () => actionBtn().click());
+    expect(fetcher).not.toHaveBeenCalled();
+    const dialog = document.querySelector(
+      '[data-testid="withdraw-company-execution-host"]',
+    );
+    expect(dialog).not.toBeNull();
+    const confirmBtn = [...dialog!.querySelectorAll("button")].find(
+      (b) => b.textContent === copy.withdrawCompany,
+    )!;
+    await act(async () => confirmBtn.click());
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "/api/execution-hosts/desktop/company-offers/co-1",
+      {
+        method: "DELETE",
+        headers: { "If-Match": '"1"' },
+      },
+    );
+    expect(
+      document.querySelector('[data-testid="withdraw-company-execution-host"]'),
+    ).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});

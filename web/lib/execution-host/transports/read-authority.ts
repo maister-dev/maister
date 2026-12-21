@@ -26,6 +26,7 @@ import {
 import { parseExecutionHostCapabilities } from "../../../../runtime/structured-ask-capability";
 import { isWorkspaceRead, requireWorkspaceReadOwner, validateWorkspaceRead } from "../workspace-read-authority";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
+import { findRetryDisposalCommand } from "./retry-disposal-ledger";
 
 const log = pino({ name: "execution-host-read-authority" });
 
@@ -125,6 +126,15 @@ export async function assertExecutionHostReadOwner(
     );
 
   if (!owner) {
+    if (request.operation === "getWorkspaceCommandReceipt") {
+      const retryDisposal = await findRetryDisposalCommand(
+        db,
+        hostId,
+        request.arguments[0],
+        { requireActiveLease: false },
+      );
+      if (retryDisposal) return;
+    }
     log.debug(
       { hostId, operation: request.operation },
       "execution host command receipt refused",

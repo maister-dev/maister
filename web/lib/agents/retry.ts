@@ -3,8 +3,12 @@ import "server-only";
 import type { InteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { Db } from "@/lib/execution-host/db";
-import type { AgentRetryClaim } from "@/lib/agents/retry-types";
+import type {
+  AgentRetryAllocationResource,
+  AgentRetryClaim,
+} from "@/lib/agents/retry-types";
 import type { AgentRetryOptions } from "@/lib/agents/retry-preparation";
+import type { ProjectAgentRetryIntent } from "./retry-scope";
 
 import { randomUUID } from "node:crypto";
 import { mkdir, lstat, realpath } from "node:fs/promises";
@@ -30,11 +34,25 @@ import {
 import { manualTriageHoldPredicate } from "@/lib/tasks/triage-flag-origin";
 import {
   agentRetryIntents,
+  executionHosts,
   runs,
   runSessions,
   tasks,
   taskLaunchIntents,
 } from "@/lib/db/schema";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import {
+  WorkspacePreservationSchema,
+  WorkspaceRemovalSchema,
+} from "@/lib/execution-host/workspace-prepare-schema";
+import {
+  WORKSPACE_PRESERVE_OPERATION,
+  WORKSPACE_RELEASE_OPERATION,
+  workspaceCommandRequestDigest,
+  type WorkspaceCommandReceipt,
+  type WorkspacePreserveRequest,
+  type WorkspaceReleaseRequest,
+} from "../../../runtime/workspace-prepare";
 import {
   prepareAgentRetry,
   retryRecipeFor,
@@ -731,14 +749,29 @@ async function deliverClaim(db: Db, claim: AgentRetryClaim): Promise<void> {
   await db.transaction((tx) => assertAgentRetryClaim(tx, claim));
   const replacement =
     intent.recipe.version === 2 ? intent.recipe.replacement : undefined;
+  const pinnedPreparationHostId =
+    replacement?.worktree?.preparation?.hostId ??
+    replacement?.readOnly?.preparation?.hostId ??
+    (intent.recipe.version === 2
+      ? intent.recipe.deliveryPreparation?.hostId
+      : undefined);
   const eventSource = replacement?.event ?? replacement?.comment;
   const outcome = await launchAgentRun({
     db,
     agentId: intent.sourceAgentId,
     projectId: intent.projectId,
     taskId: intent.recipe.taskId,
+    userId: intent.actorUserId,
     launchOverrideRunnerId: intent.selectedRunnerId,
     runId: intent.successorRunId,
+    ...(pinnedPreparationHostId
+      ? {
+          placement: {
+            kind: "pinned" as const,
+            executionHostId: pinnedPreparationHostId,
+          },
+        }
+      : {}),
     trigger: {
       source:
         retryRecipeStrategy(intent.recipe) === "fresh_qualification"
@@ -848,6 +881,454 @@ export async function runAgentRetryAdmissionSweep(
   return { processed, errors };
 }
 
+async function renewRetryCleanupClaim(
+  db: Db,
+  intentId: string,
+  claim: AgentRetryClaim,
+): Promise<void> {
+  const renewed = await db
+    .update(agentRetryIntents)
+    .set({ leaseExpiresAt: new Date(Date.now() + 900_000) })
+    .where(
+      and(
+        eq(agentRetryIntents.id, intentId),
+        eq(agentRetryIntents.leaseOwner, claim.owner),
+        eq(agentRetryIntents.leaseFence, claim.fence),
+        sql`${agentRetryIntents.leaseExpiresAt}>clock_timestamp()`,
+      ),
+    )
+    .returning({ id: agentRetryIntents.id });
+
+  if (renewed.length !== 1) throw retryRefusal("retry_cleanup_owner_stale");
+}
+
+async function persistRetryResourcePreservation(
+  db: Db,
+  intentId: string,
+  claim: AgentRetryClaim,
+  match: (item: AgentRetryAllocationResource) => boolean,
+  updates: Partial<AgentRetryAllocationResource>,
+): Promise<void> {
+  const [current] = await db
+    .select()
+    .from(agentRetryIntents)
+    .where(eq(agentRetryIntents.id, intentId));
+
+  if (
+    !current?.allocation ||
+    current.leaseOwner !== claim.owner ||
+    current.leaseFence !== claim.fence ||
+    current.createdRunId ||
+    current.state !== "refused"
+  )
+    throw retryRefusal("retry_cleanup_owner_stale");
+
+  const nextAllocation = {
+    ...current.allocation,
+    resources: current.allocation.resources.map((item) =>
+      match(item) ? { ...item, ...updates } : item,
+    ),
+    revision: current.allocation.revision + 1,
+  };
+  const saved = await db
+    .update(agentRetryIntents)
+    .set({ allocation: nextAllocation })
+    .where(
+      and(
+        eq(agentRetryIntents.id, intentId),
+        eq(agentRetryIntents.leaseOwner, claim.owner),
+        eq(agentRetryIntents.leaseFence, claim.fence),
+        sql`${agentRetryIntents.leaseExpiresAt}>clock_timestamp()`,
+      ),
+    )
+    .returning({ id: agentRetryIntents.id });
+
+  if (saved.length !== 1) throw retryRefusal("retry_cleanup_owner_stale");
+}
+
+async function waitForDirectWorkspaceReceipt(
+  getReceipt: (commandId: string) => Promise<WorkspaceCommandReceipt | null>,
+  commandId: string,
+  timeoutMs = 30_000,
+): Promise<WorkspaceCommandReceipt> {
+  const deadline = Date.now() + timeoutMs;
+  let delayMs = 150;
+  while (Date.now() < deadline) {
+    try {
+      const receipt = await getReceipt(commandId);
+      if (receipt && receipt.phase !== "accepted") {
+        return receipt;
+      }
+    } catch (error) {
+      if (
+        !isMaisterError(error) ||
+        error.code !== "EXECUTOR_UNAVAILABLE" ||
+        Date.now() + delayMs >= deadline
+      ) {
+        throw error;
+      }
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(delayMs, remaining)),
+    );
+    delayMs = Math.min(1_000, Math.round(delayMs * 1.8));
+  }
+  throw retryRefusal("retry_cleanup_timeout");
+}
+
+/** Reconcile an abandoned host-owned retry allocation strictly via stageCPreserve/stageCRelease without touching local FS. */
+async function disposeHostOwnedRetryResource(
+  db: Db,
+  intent: ProjectAgentRetryIntent,
+  claim: AgentRetryClaim,
+  resource: AgentRetryAllocationResource,
+): Promise<void> {
+  await renewRetryCleanupClaim(db, intent.id, claim);
+  const matchResource = (item: AgentRetryAllocationResource) =>
+    item.ownershipKind === "host_owned" &&
+    item.executionWorkspaceId === resource.executionWorkspaceId &&
+    item.path === resource.path;
+
+  if (!resource.executionWorkspaceId) {
+    await persistRetryResourcePreservation(db, intent.id, claim, matchResource, {
+      preservation: { branch: null, commit: null, outcome: "not_needed" },
+    });
+    log.info(
+      {
+        intentId: intent.id,
+        ownershipKind: "host_owned",
+        hostId: resource.hostId ?? null,
+        outcome: "not_needed",
+      },
+      "disposed handle-less host-owned retry allocation",
+    );
+    return;
+  }
+
+  if (!resource.hostId) {
+    throw retryRefusal("retry_cleanup_host_missing");
+  }
+  const [host] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, resource.hostId));
+  if (!host) {
+    throw retryRefusal("retry_cleanup_host_unavailable");
+  }
+
+  const transport = transportForExecutionHost(host);
+  if (
+    !transport.sendRetainedWorkspaceCommand ||
+    !transport.getWorkspaceCommandReceipt
+  ) {
+    throw retryRefusal("workspace_protocol_unsupported");
+  }
+
+  const handle = resource.executionWorkspaceId;
+  const generation = resource.workspaceGeneration ?? 1;
+  const preserveCommandId = resource.preserveCommandId ?? randomUUID();
+  const preserveIssuedAt =
+    resource.preserveIssuedAt ?? new Date().toISOString();
+  const preserveFence = resource.preserveFence ?? Math.max(1, claim.fence);
+  const releaseCommandId = resource.releaseCommandId ?? randomUUID();
+  if (
+    !resource.preserveCommandId ||
+    !resource.preserveIssuedAt ||
+    resource.preserveFence == null ||
+    !resource.releaseCommandId
+  ) {
+    await persistRetryResourcePreservation(db, intent.id, claim, matchResource, {
+      preserveCommandId,
+      preserveIssuedAt,
+      preserveFence,
+      releaseCommandId,
+    });
+  }
+
+  const disposition =
+    resource.preparedMode === "ownWorktree"
+      ? "archive"
+      : resource.preparedMode === "readOnlyCheckout"
+        ? "clean_verified"
+        : "empty_verified";
+
+  const target = { kind: "workspace" as const, handle, generation };
+  let preservedReceiptData = resource.preservationReceipt ?? null;
+  let releaseIssuedAt = resource.releaseIssuedAt ?? null;
+
+  if (!preservedReceiptData) {
+    const preserveRequest: WorkspacePreserveRequest = {
+      workspaceProtocol: 1,
+      command: {
+        id: preserveCommandId,
+        kind: "workspace.preserve",
+        issuedAt: preserveIssuedAt,
+      },
+      owner: {
+        kind: "workspaceOperation",
+        hostKey: host.hostKey,
+        workspaceHandle: handle,
+        workspaceGeneration: generation,
+        claimId: intent.id,
+        fence: preserveFence,
+      },
+      payload: {
+        generation,
+        disposition,
+        quiescenceId: intent.id,
+      },
+    };
+    const expectedPreserveDigest = workspaceCommandRequestDigest(
+      preserveRequest,
+      { operationId: WORKSPACE_PRESERVE_OPERATION, target },
+    );
+    await transport.sendRetainedWorkspaceCommand(preserveRequest);
+
+    const preserveReceipt = await waitForDirectWorkspaceReceipt(
+      (id) => transport.getWorkspaceCommandReceipt!(id),
+      preserveCommandId,
+    );
+    if (
+      preserveReceipt.phase !== "completed" ||
+      preserveReceipt.operationId !== WORKSPACE_PRESERVE_OPERATION ||
+      preserveReceipt.commandId !== preserveCommandId ||
+      preserveReceipt.requestSha256 !== expectedPreserveDigest
+    ) {
+      throw retryRefusal("retry_preservation_failed");
+    }
+    const parsedPreservation = WorkspacePreservationSchema.safeParse(
+      preserveReceipt.result,
+    );
+    if (!parsedPreservation.success) {
+      throw retryRefusal("retry_preservation_failed");
+    }
+
+    const preserved = parsedPreservation.data;
+    if (
+      preserved.handle !== handle ||
+      preserved.generation !== generation ||
+      preserved.claimId !== intent.id ||
+      preserved.fence !== preserveFence ||
+      preserved.quiescenceId !== intent.id ||
+      preserved.disposition !== disposition
+    ) {
+      throw retryRefusal("retry_preservation_failed");
+    }
+
+    releaseIssuedAt = releaseIssuedAt ?? new Date().toISOString();
+    preservedReceiptData = {
+      dispositionId: preserved.dispositionId,
+      quiescenceId: preserved.quiescenceId,
+      disposition: preserved.disposition,
+      proof: preserved.proof,
+      fence: preserved.fence,
+    };
+    await persistRetryResourcePreservation(db, intent.id, claim, matchResource, {
+      releaseIssuedAt,
+      preservationReceipt: preservedReceiptData,
+      preservation: {
+        branch:
+          "retainedRef" in preserved && typeof preserved.retainedRef === "string"
+            ? preserved.retainedRef
+            : null,
+        commit:
+          "retainedCommit" in preserved &&
+          typeof preserved.retainedCommit === "string"
+            ? preserved.retainedCommit
+            : null,
+        outcome: preserved.disposition,
+      },
+    });
+  } else if (!releaseIssuedAt) {
+    releaseIssuedAt = new Date().toISOString();
+    await persistRetryResourcePreservation(db, intent.id, claim, matchResource, {
+      releaseIssuedAt,
+    });
+  }
+
+  await renewRetryCleanupClaim(db, intent.id, claim);
+  const releaseRequest: WorkspaceReleaseRequest = {
+    workspaceProtocol: 1,
+    command: {
+      id: releaseCommandId,
+      kind: "workspace.release",
+      issuedAt: releaseIssuedAt,
+    },
+    owner: {
+      kind: "workspaceOperation",
+      hostKey: host.hostKey,
+      workspaceHandle: handle,
+      workspaceGeneration: generation,
+      claimId: intent.id,
+      fence: preservedReceiptData.fence,
+    },
+    payload: {
+      generation,
+      dispositionId: preservedReceiptData.dispositionId,
+      quiescenceId: preservedReceiptData.quiescenceId,
+      disposition: preservedReceiptData.disposition,
+      proof: preservedReceiptData.proof,
+    },
+  };
+  const expectedReleaseDigest = workspaceCommandRequestDigest(releaseRequest, {
+    operationId: WORKSPACE_RELEASE_OPERATION,
+    target,
+  });
+  await transport.sendRetainedWorkspaceCommand(releaseRequest);
+
+  const releaseReceipt = await waitForDirectWorkspaceReceipt(
+    (id) => transport.getWorkspaceCommandReceipt!(id),
+    releaseCommandId,
+  );
+  if (
+    releaseReceipt.phase !== "completed" ||
+    releaseReceipt.operationId !== WORKSPACE_RELEASE_OPERATION ||
+    releaseReceipt.commandId !== releaseCommandId ||
+    releaseReceipt.requestSha256 !== expectedReleaseDigest
+  ) {
+    throw retryRefusal("retry_cleanup_not_removed");
+  }
+  const parsedRelease = WorkspaceRemovalSchema.safeParse(releaseReceipt.result);
+  if (
+    !parsedRelease.success ||
+    parsedRelease.data.handle !== handle ||
+    parsedRelease.data.generation !== generation ||
+    parsedRelease.data.claimId !== intent.id ||
+    parsedRelease.data.fence !== preservedReceiptData.fence ||
+    parsedRelease.data.dispositionId !== preservedReceiptData.dispositionId ||
+    parsedRelease.data.quiescenceId !== preservedReceiptData.quiescenceId ||
+    parsedRelease.data.disposition !== preservedReceiptData.disposition ||
+    parsedRelease.data.removed !== true
+  ) {
+    throw retryRefusal("retry_cleanup_not_removed");
+  }
+
+  log.info(
+    {
+      intentId: intent.id,
+      ownershipKind: "host_owned",
+      hostId: host.id,
+      handle,
+      disposition: preservedReceiptData.disposition,
+    },
+    "abandoned host-owned retry allocation disposed via stageCPreserve/stageCRelease",
+  );
+}
+
+/** Legacy local-host worktreesRoot() cleanup helper isolated from host-owned disposal. */
+async function disposeLegacyLocalRetryResource(
+  db: Db,
+  intent: ProjectAgentRetryIntent,
+  claim: AgentRetryClaim,
+  resource: AgentRetryAllocationResource,
+): Promise<void> {
+  await mkdir(path.dirname(resource.path), { recursive: true });
+  await withAgentMaterializationLock(
+    path.dirname(resource.path),
+    async () => {
+      const [current] = await db
+        .select()
+        .from(agentRetryIntents)
+        .where(eq(agentRetryIntents.id, intent.id));
+
+      if (
+        current?.leaseOwner !== claim.owner ||
+        current.leaseFence !== claim.fence ||
+        current.createdRunId ||
+        current.state !== "refused"
+      )
+        throw retryRefusal("retry_cleanup_owner_stale");
+      let present: boolean;
+
+      try {
+        await lstat(resource.path);
+        present = true;
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !("code" in error) ||
+          error.code !== "ENOENT"
+        )
+          throw error;
+        present = false;
+      }
+      const canonicalPath = path.join(
+        await realpath(path.dirname(resource.path)),
+        path.basename(resource.path),
+      );
+
+      if (
+        !present &&
+        (await listWorktrees(resource.repositoryPath)).some(
+          (tree) => tree.path === canonicalPath,
+        )
+      )
+        throw retryRefusal("retry_cleanup_registry_conflict");
+      if (present) {
+        await renewRetryCleanupClaim(db, intent.id, claim);
+        const metadata = await readWorktreeProvenanceMetadata(resource.path);
+
+        if (
+          retryDigest(metadata) !== resource.provenanceDigest ||
+          resource.kind !== "worktree" ||
+          !resource.branch ||
+          !resource.baseCommit
+        )
+          throw retryRefusal("retry_resource_conflict");
+        const preserved = await preserveWorktree({
+          worktreePath: resource.path,
+          parentRepoPath: resource.repositoryPath,
+          branch: resource.branch,
+          baseRef: resource.baseCommit,
+          runId: intent.successorRunId,
+        });
+
+        if (!preserved.ok)
+          throw retryRefusal(
+            preserved.failureReason ?? "retry_preservation_failed",
+          );
+        await persistRetryResourcePreservation(
+          db,
+          intent.id,
+          claim,
+          (item) => item.path === resource.path,
+          {
+            preservation: {
+              branch: preserved.archivedBranch ?? null,
+              commit: preserved.archivedCommit ?? null,
+              outcome: preserved.preservationOutcome ?? "not_needed",
+            },
+          },
+        );
+        await removeOwnedWorktree({
+          allowedRoot: worktreesRoot(),
+          projectRepoPath: resource.repositoryPath,
+          worktreePath: resource.path,
+        });
+        if (
+          (await listWorktrees(resource.repositoryPath)).some(
+            (tree) => tree.path === canonicalPath,
+          )
+        )
+          throw retryRefusal("retry_cleanup_not_removed");
+        try {
+          await lstat(resource.path);
+          throw retryRefusal("retry_cleanup_not_removed");
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            !("code" in error) ||
+            error.code !== "ENOENT"
+          )
+            throw error;
+        }
+      }
+    },
+  );
+}
+
 async function disposeClaim(db: Db, claim: AgentRetryClaim): Promise<void> {
   const [intent] = await db
     .select()
@@ -865,142 +1346,11 @@ async function disposeClaim(db: Db, claim: AgentRetryClaim): Promise<void> {
   )
     throw retryRefusal("retry_cleanup_owner_stale");
   for (const resource of intent.allocation.resources) {
-    await mkdir(path.dirname(resource.path), { recursive: true });
-    await withAgentMaterializationLock(
-      path.dirname(resource.path),
-      async () => {
-        const [current] = await db
-          .select()
-          .from(agentRetryIntents)
-          .where(eq(agentRetryIntents.id, intent.id));
-
-        if (
-          current?.leaseOwner !== claim.owner ||
-          current.leaseFence !== claim.fence ||
-          current.createdRunId ||
-          current.state !== "refused"
-        )
-          throw retryRefusal("retry_cleanup_owner_stale");
-        let present: boolean;
-
-        try {
-          await lstat(resource.path);
-          present = true;
-        } catch (error) {
-          if (
-            !(error instanceof Error) ||
-            !("code" in error) ||
-            error.code !== "ENOENT"
-          )
-            throw error;
-          present = false;
-        }
-        const canonicalPath = path.join(
-          await realpath(path.dirname(resource.path)),
-          path.basename(resource.path),
-        );
-
-        if (
-          !present &&
-          (await listWorktrees(resource.repositoryPath)).some(
-            (tree) => tree.path === canonicalPath,
-          )
-        )
-          throw retryRefusal("retry_cleanup_registry_conflict");
-        if (present) {
-          const renewed = await db
-            .update(agentRetryIntents)
-            .set({ leaseExpiresAt: new Date(Date.now() + 900_000) })
-            .where(
-              and(
-                eq(agentRetryIntents.id, intent.id),
-                eq(agentRetryIntents.leaseOwner, claim.owner),
-                eq(agentRetryIntents.leaseFence, claim.fence),
-                sql`${agentRetryIntents.leaseExpiresAt}>clock_timestamp()`,
-              ),
-            )
-            .returning({ id: agentRetryIntents.id });
-
-          if (renewed.length !== 1)
-            throw retryRefusal("retry_cleanup_owner_stale");
-          const metadata = await readWorktreeProvenanceMetadata(resource.path);
-
-          if (
-            retryDigest(metadata) !== resource.provenanceDigest ||
-            resource.kind !== "worktree" ||
-            !resource.branch ||
-            !resource.baseCommit
-          )
-            throw retryRefusal("retry_resource_conflict");
-          const preserved = await preserveWorktree({
-            worktreePath: resource.path,
-            parentRepoPath: resource.repositoryPath,
-            branch: resource.branch,
-            baseRef: resource.baseCommit,
-            runId: intent.successorRunId,
-          });
-
-          if (!preserved.ok)
-            throw retryRefusal(
-              preserved.failureReason ?? "retry_preservation_failed",
-            );
-          const preservedAllocation = {
-            ...current.allocation!,
-            resources: current.allocation!.resources.map((item) =>
-              item.path === resource.path
-                ? {
-                    ...item,
-                    preservation: {
-                      branch: preserved.archivedBranch ?? null,
-                      commit: preserved.archivedCommit ?? null,
-                      outcome: preserved.preservationOutcome ?? "not_needed",
-                    },
-                  }
-                : item,
-            ),
-            revision: current.allocation!.revision + 1,
-          };
-
-          const saved = await db
-            .update(agentRetryIntents)
-            .set({ allocation: preservedAllocation })
-            .where(
-              and(
-                eq(agentRetryIntents.id, intent.id),
-                eq(agentRetryIntents.leaseOwner, claim.owner),
-                eq(agentRetryIntents.leaseFence, claim.fence),
-                sql`${agentRetryIntents.leaseExpiresAt}>clock_timestamp()`,
-              ),
-            )
-            .returning({ id: agentRetryIntents.id });
-
-          if (saved.length !== 1)
-            throw retryRefusal("retry_cleanup_owner_stale");
-          await removeOwnedWorktree({
-            allowedRoot: worktreesRoot(),
-            projectRepoPath: resource.repositoryPath,
-            worktreePath: resource.path,
-          });
-          if (
-            (await listWorktrees(resource.repositoryPath)).some(
-              (tree) => tree.path === canonicalPath,
-            )
-          )
-            throw retryRefusal("retry_cleanup_not_removed");
-          try {
-            await lstat(resource.path);
-            throw retryRefusal("retry_cleanup_not_removed");
-          } catch (error) {
-            if (
-              !(error instanceof Error) ||
-              !("code" in error) ||
-              error.code !== "ENOENT"
-            )
-              throw error;
-          }
-        }
-      },
-    );
+    if (resource.ownershipKind === "host_owned") {
+      await disposeHostOwnedRetryResource(db, intent, claim, resource);
+    } else {
+      await disposeLegacyLocalRetryResource(db, intent, claim, resource);
+    }
   }
   const [latest] = await db
     .select()
@@ -1058,6 +1408,20 @@ async function failDisposal(
       ? error.details.reason
       : "retry_cleanup_failed";
   const dueAt = new Date(Date.now() + reconciliationRetryDelayMs(attempts));
+  const logPayload = {
+    intentId: intent.id,
+    sourceRunId: intent.sourceRunId,
+    attempts,
+    exhausted,
+    reason,
+    errorCode: isMaisterError(error) ? error.code : undefined,
+    errorMessage: error instanceof Error ? error.message : String(error),
+  };
+  if (exhausted) {
+    log.error(logPayload, "agent retry allocation disposal exhausted");
+  } else {
+    log.warn(logPayload, "agent retry allocation disposal failed");
+  }
 
   await db.transaction(async (tx) => {
     await tx

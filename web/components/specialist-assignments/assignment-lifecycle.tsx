@@ -18,6 +18,13 @@ import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 import { MaisterError, isMaisterErrorCode } from "@/lib/errors-core";
 
+export type AssignmentExecutionSummary = Readonly<{
+  hostDisplayName: string | null;
+  workspaceProfile: string | null;
+  placementRefusalReason: string | null;
+  companyGrantStatus: "active" | "missing" | "revoked" | null;
+}>;
+
 /** Retain cancellation intent and stop the assignment through its native Run owners. */
 export function AssignmentLifecycle({
   assignmentId,
@@ -33,6 +40,8 @@ export function AssignmentLifecycle({
   const router = useRouter();
   const feedback = useFeedback();
   const delivery = useRef<KnowledgeDelivery | null>(null);
+  const cancelTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const submitCancelRef = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -94,6 +103,7 @@ export function AssignmentLifecycle({
 
       setError(message);
       feedback.error({ message, mutationId: idempotencyKey });
+      requestAnimationFrame(() => submitCancelRef.current?.focus());
     } finally {
       setBusy(false);
     }
@@ -104,7 +114,11 @@ export function AssignmentLifecycle({
       {live ? (
         <p className="text-sm text-mute">{t("cancelStopsWork")}</p>
       ) : null}
-      <Button variant="danger-soft" onPress={() => setOpen(true)}>
+      <Button
+        ref={cancelTriggerRef}
+        variant="danger-soft"
+        onPress={() => setOpen(true)}
+      >
         <StopCircleIcon aria-hidden="true" className="size-4" />
         {t("cancel")}
       </Button>
@@ -116,7 +130,10 @@ export function AssignmentLifecycle({
           testId={`assignment-cancel-${assignmentId}`}
           title={t("lifecycleTitle.cancel")}
           titleId={`assignment-cancel-title-${assignmentId}`}
-          onClose={() => setOpen(false)}
+          onClose={() => {
+            setOpen(false);
+            requestAnimationFrame(() => cancelTriggerRef.current?.focus());
+          }}
         >
           <TextareaField
             required
@@ -134,6 +151,7 @@ export function AssignmentLifecycle({
             </p>
           ) : null}
           <Button
+            ref={submitCancelRef}
             isDisabled={busy || !reason.trim()}
             variant="danger"
             onPress={() => void submit()}

@@ -6,6 +6,9 @@ import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import YAML from "yaml";
 import { connectorCapabilities, intersectOperations, MAX_HOST_OPERATIONS, workloadTokens } from "../runtime/execution-host-profile.ts";
+import { parseExecutionHostCapabilities } from "../runtime/structured-ask-capability.ts";
+import { COMMAND_KINDS } from "../runtime/command-kinds.ts";
+import { canReconcileWorkspaceCommand } from "../runtime/workspace-prepare.ts";
 import { registrationRefusals } from "../web/lib/registration-refusal.ts";
 import { validateHostBrowserAuthContract } from "./validate-contracts.mjs";
 
@@ -689,4 +692,462 @@ test("IT-SID-12 & IT-EDGE-SID-10: nginx Scratch cutover, deploy separation, and 
     validatePromptBlock({ type: "workspace_file_ref", relativePath: "src/index.ts", ordinal: 0, extra: 1 }),
     false,
   );
+});
+
+test("remote operational design locks closed integrity, disposal, capability, and company contracts", () => {
+  const profile = "remote-operational-execution.schema.yaml";
+  for (const file of [
+    "web.openapi",
+    "supervisor.openapi",
+    "execution-host-channel.openapi",
+    "external/operations.openapi",
+    "async/execution-host-channel.asyncapi",
+    "async/execution-host-events.asyncapi",
+    "async/execution-host-inventory.asyncapi",
+    "async/execution-host-project-settings.asyncapi",
+    "async/web-runs.asyncapi",
+    "async/operational-lifecycle.asyncapi",
+  ]) {
+    const contract = YAML.parse(read("docs/api/" + file + ".yaml"));
+    assert.equal(
+      contract["x-designed-remote-operational-profile"],
+      file.includes("/") ? "../" + profile : profile,
+      file,
+    );
+  }
+  const spec = YAML.parse(read("docs/api/" + profile));
+  const ajv = addFormats(new Ajv({ strict: false }));
+  ajv.addSchema(spec);
+  const check = (name, value) => ajv.validate(spec.$id + "#/definitions/" + name, value);
+  const examples = spec["x-examples"];
+
+  // Every positive example must pass and reject extra top-level fields (additionalProperties: false).
+  for (const [name, example] of Object.entries(examples)) {
+    assert.ok(check(name, example), `${name}: ${ajv.errorsText()}`);
+    assert.equal(check(name, { ...example, unexpectedExtraField: true }), false, `${name} must stay closed`);
+  }
+
+  // Required negative counterexamples from T02:
+  // 1. Mixed assignment + retained claim rejected
+  assert.equal(
+    check("IntegrityVerifyRequest", {
+      ...examples.IntegrityVerifyRequest,
+      owner: {
+        ...examples.IntegrityCaptureRequest.owner,
+        claimId: examples.IntegrityVerifyCleanupRequest.owner.claimId,
+        fence: 1,
+      },
+    }),
+    false,
+  );
+  // 2. Missing verifyPhase on verify rejected; verifyPhase on capture rejected
+  const { verifyPhase: _vp, ...verifyPayloadWithoutPhase } = examples.IntegrityVerifyRequest.payload;
+  assert.equal(
+    check("IntegrityVerifyRequest", {
+      ...examples.IntegrityVerifyRequest,
+      payload: verifyPayloadWithoutPhase,
+    }),
+    false,
+  );
+  assert.equal(
+    check("IntegrityCaptureRequest", {
+      ...examples.IntegrityCaptureRequest,
+      payload: { ...examples.IntegrityCaptureRequest.payload, verifyPhase: "pre_create" },
+    }),
+    false,
+  );
+  // 3. Retained owner forbidden on capture, advance, and non-cleanup verify
+  assert.equal(
+    check("IntegrityCaptureRequest", {
+      ...examples.IntegrityCaptureRequest,
+      owner: examples.IntegrityVerifyCleanupRequest.owner,
+    }),
+    false,
+  );
+  assert.equal(
+    check("IntegrityAdvanceRequest", {
+      ...examples.IntegrityAdvanceRequest,
+      owner: examples.IntegrityVerifyCleanupRequest.owner,
+    }),
+    false,
+  );
+  assert.equal(
+    check("IntegrityVerifyRequest", {
+      ...examples.IntegrityVerifyRequest,
+      owner: examples.IntegrityVerifyCleanupRequest.owner,
+    }),
+    false,
+  );
+  assert.ok(check("IntegrityVerifyRequest", examples.IntegrityVerifyCleanupRequest));
+
+  // 4. Generation 0 dispatch / missing expectedBaselineGeneration rejected
+  assert.equal(
+    check("IntegrityDispatchPrecondition", { baselineVersion: 3, baselineGeneration: 0 }),
+    false,
+  );
+  assert.ok(
+    check("IntegrityDispatchPrecondition", { baselineVersion: 3, baselineGeneration: 1 }),
+  );
+  const { expectedBaselineGeneration: _ebg, ...advancePayloadWithoutGen } =
+    examples.IntegrityAdvanceRequest.payload;
+  assert.equal(
+    check("IntegrityAdvanceRequest", {
+      ...examples.IntegrityAdvanceRequest,
+      payload: advancePayloadWithoutGen,
+    }),
+    false,
+  );
+
+  // 5. Unknown top-level field on /capabilities or uncoupled operationalWorkspace rejected
+  assert.equal(
+    check("OperationalCapabilitiesOptIn", { ...examples.OperationalCapabilitiesOptIn, unknownCap: true }),
+    false,
+  );
+  const { storeId: _sid, ...capsWithoutStore } = examples.OperationalCapabilitiesOptIn;
+  assert.equal(check("OperationalCapabilitiesOptIn", capsWithoutStore), false);
+
+  // 6. Leaked preservation fields in release receipt rejected
+  for (const leaked of [
+    { retainedCommit: "a".repeat(40) },
+    { retainedRef: "refs/maister/archive/1" },
+    { baseline: "a".repeat(40) },
+    { empty: true },
+    { diagnosticManifestId: examples.DiagnosticArchivePreserveResult.diagnosticManifestId },
+    { evidenceObjectIds: examples.DiagnosticArchivePreserveResult.evidenceObjectIds },
+    { evidenceDigest: examples.DiagnosticArchivePreserveResult.evidenceDigest },
+  ]) {
+    assert.equal(
+      check("DiagnosticArchiveReleaseResult", { ...examples.DiagnosticArchiveReleaseResult, ...leaked }),
+      false,
+      `release must reject ${Object.keys(leaked)[0]}`,
+    );
+  }
+
+  // 7. Company prepare patch forbids repositoryId alongside companyId; branch patch forbids emptyDirectory
+  assert.equal(
+    check("PrepareCompanyPatch", { ...examples.PrepareCompanyPatch, repositoryId: "repo-1" }),
+    false,
+  );
+  assert.equal(
+    check("PrepareOperationalBranchPatch", { ...examples.PrepareOperationalBranchPatch, mode: "emptyDirectory" }),
+    false,
+  );
+
+  // 8. Every §8B reason code documented in docs/error-taxonomy.md
+  const taxonomy = read("docs/error-taxonomy.md");
+  for (const err of spec["x-errors"]) {
+    assert.ok(check("OperationalFailure", err), `${err.reason}: ${ajv.errorsText()}`);
+    assert.ok(taxonomy.includes("`" + err.reason + "`"), `error-taxonomy.md missing \`${err.reason}\``);
+  }
+
+  // 9. Capacity budget and live catalog parity: all 4 transport ops + 5 variant tokens exist in runtime/execution-host-operations.json
+  const { operations } = JSON.parse(read("runtime/execution-host-operations.json"));
+  const direct = Object.keys(operations).filter((key) => operations[key].profile === "directOnly");
+  assert.equal(direct.length, 6);
+  const transportOps = Object.keys(spec["x-transport-operations"]);
+  const variantTokens = spec["x-variants"];
+  assert.equal(transportOps.length, 4);
+  assert.equal(variantTokens.length, 5);
+  for (const op of transportOps) {
+    assert.ok(operations[op], `runtime/execution-host-operations.json missing transport op ${op}`);
+  }
+  for (const token of variantTokens) {
+    assert.ok(workloadTokens.includes(token), `workloadTokens missing variant ${token}`);
+  }
+  const projectedWorkload = new Set([
+    ...Object.keys(operations).filter((key) => operations[key].profile !== "directOnly"),
+    ...workloadTokens,
+  ]);
+  const projectedHello = new Set([
+    ...projectedWorkload,
+    ...Object.values(connectorCapabilities),
+  ]);
+  assert.ok(projectedWorkload.size <= MAX_HOST_OPERATIONS, `workload ${projectedWorkload.size} > ${MAX_HOST_OPERATIONS}`);
+  assert.ok(projectedHello.size <= MAX_HOST_OPERATIONS, `hello ${projectedHello.size} > ${MAX_HOST_OPERATIONS}`);
+
+  // 10. OpenAPI paths parity: every declared operation in remote-operational-execution.schema.yaml exists in web/supervisor OpenAPI
+  const webOpenApi = YAML.parse(read("docs/api/web.openapi.yaml"));
+  const supervisorOpenApi = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
+  for (const [opName, op] of Object.entries(spec["x-operations"])) {
+    const doc = op.scope === "web" ? webOpenApi : supervisorOpenApi;
+    const methodKey = String(op.method).toLowerCase();
+    const declared = doc.paths?.[op.path]?.[methodKey];
+    assert.ok(
+      declared,
+      `${op.scope}.openapi.yaml missing ${op.method} ${op.path} (${opName})`,
+    );
+  }
+});
+
+test("CT-ROI-04 negotiates sendWorkspaceIntegrityCommand, opt-in operationalWorkspace capabilities, 3-way channel parity, and 16384 replyLimit", async () => {
+  const opWs = await import("../runtime/operational-workspace.ts");
+  assert.equal(opWs.WORKSPACE_INTEGRITY_CAPABILITY, "workspace.integrity.v1");
+  assert.equal(opWs.WORKSPACE_RETAINED_DIAGNOSTIC_CAPABILITY, "workspace.retained.diagnostic.v1");
+  assert.equal(opWs.OPERATIONAL_DIAGNOSIS_NDJSON_SCHEMA, "maister.operational.diagnosis.ndjson.v1");
+
+  // 1. Command kinds & reconciliation support
+  for (const kind of [
+    "workspace.integrity.capture",
+    "workspace.integrity.advance",
+    "workspace.integrity.verify",
+  ]) {
+    assert.ok(COMMAND_KINDS.includes(kind), `COMMAND_KINDS missing ${kind}`);
+    assert.equal(canReconcileWorkspaceCommand(kind), true, `${kind} must be reconcilable`);
+  }
+
+  // 2. Closed codecs reject mixed active/retained owner and retained owner outside cleanup
+  const uuid1 = "11111111-2222-4333-8444-555555555555";
+  const uuid2 = "22222222-3333-4444-8555-666666666666";
+  const uuid3 = "33333333-4444-4555-8666-777777777777";
+  const sha64 = "a".repeat(64);
+  const wsHandle = `ws_${"b".repeat(32)}`;
+  const limitsBase = {
+    maxSizeMiB: 1024,
+    maxDurationSeconds: 120,
+    maxEntries: 100000,
+    worktreeConfigBytes: 1048576,
+    provenance: { maxSizeMiB: "default", maxDurationSeconds: "default", maxEntries: "default" },
+    expiresAt: "2026-12-19T12:00:00.000Z",
+  };
+  const limits = { ...limitsBase, digest: opWs.computeIntegrityLimitsDigest(limitsBase) };
+  const activeOwner = {
+    kind: "assignment",
+    hostKey: "eh_0123456789abcdef",
+    runId: "run-1",
+    assignmentId: uuid2,
+    assignmentEpoch: 1,
+  };
+  const retainedOwner = {
+    kind: "retained",
+    hostKey: "eh_0123456789abcdef",
+    runId: "run-1",
+    workspaceHandle: wsHandle,
+    workspaceGeneration: 1,
+    claimId: uuid3,
+    fence: 1,
+    releasedAssignmentId: uuid2,
+    releasedEpoch: 1,
+  };
+  const validCapture = {
+    workspaceProtocol: 1,
+    command: { id: uuid1, kind: "workspace.integrity.capture", issuedAt: "2026-12-19T11:55:00.000Z" },
+    owner: activeOwner,
+    payload: {
+      workspaceGeneration: 1,
+      stage: "capture",
+      attempt: 1,
+      expectedHead: null,
+      ownedBranchRef: null,
+      limits,
+    },
+  };
+  assert.doesNotThrow(() => opWs.parseWorkspaceIntegrityRequest(validCapture));
+
+  const validCleanupVerify = {
+    workspaceProtocol: 1,
+    command: { id: uuid1, kind: "workspace.integrity.verify", issuedAt: "2026-12-19T11:55:00.000Z" },
+    owner: retainedOwner,
+    payload: {
+      workspaceGeneration: 1,
+      stage: "verify",
+      verifyPhase: "cleanup",
+      attempt: 1,
+      expectedBaselineGeneration: 1,
+      expectedBaselineDigest: sha64,
+      limits,
+    },
+  };
+  assert.doesNotThrow(() => opWs.parseWorkspaceIntegrityRequest(validCleanupVerify));
+
+  // Mixed active + retained owner rejected
+  assert.throws(() =>
+    opWs.parseWorkspaceIntegrityRequest({
+      ...validCleanupVerify,
+      owner: { ...activeOwner, claimId: uuid3, fence: 1 },
+    }),
+  );
+  // Retained owner forbidden on capture and on non-cleanup verify
+  assert.throws(() =>
+    opWs.parseWorkspaceIntegrityRequest({ ...validCapture, owner: retainedOwner }),
+  );
+  assert.throws(() =>
+    opWs.parseWorkspaceIntegrityRequest({
+      ...validCleanupVerify,
+      payload: { ...validCleanupVerify.payload, verifyPhase: "pre_create" },
+    }),
+  );
+
+  // 3. Partial capability dropped by intersectOperations; directOnly stays 6; ops <= 128
+  assert.deepEqual(
+    intersectOperations(
+      ["sendWorkspaceIntegrityCommand", "workspace.integrity.v1"],
+      ["sendWorkspaceIntegrityCommand"],
+    ),
+    [],
+  );
+  assert.deepEqual(
+    intersectOperations(
+      ["sendWorkspaceIntegrityCommand", "workspace.integrity.v1"],
+      ["workspace.integrity.v1"],
+    ),
+    [],
+  );
+  assert.deepEqual(
+    intersectOperations(
+      ["sendWorkspaceIntegrityCommand", "workspace.integrity.v1"],
+      ["sendWorkspaceIntegrityCommand", "workspace.integrity.v1"],
+    ),
+    ["sendWorkspaceIntegrityCommand", "workspace.integrity.v1"],
+  );
+  assert.deepEqual(
+    intersectOperations(
+      ["sendRetainedWorkspaceCommand", "workspace.retained.v1", "workspace.retained.diagnostic.v1"],
+      ["sendRetainedWorkspaceCommand", "workspace.retained.v1"],
+    ),
+    ["sendRetainedWorkspaceCommand", "workspace.retained.v1"],
+  );
+
+  const opsJson = JSON.parse(read("runtime/execution-host-operations.json"));
+  assert.ok(opsJson.operations.sendWorkspaceIntegrityCommand);
+  assert.equal(opsJson.workloadVariants.sendWorkspaceIntegrityCommand?.token, "workspace.integrity.v1");
+  assert.equal(opsJson.workloadVariants.sendWorkspaceIntegrityCommand?.required, true);
+  assert.equal(opsJson.additionalWorkloadVariants.retainedDiagnostic?.token, "workspace.retained.diagnostic.v1");
+  assert.equal(
+    Object.values(opsJson.operations).filter((op) => op.profile === "directOnly").length,
+    6,
+  );
+
+  // 4. 3-way channel schema includes sendWorkspaceIntegrityCommand in HostCommand and HostReply
+  const sharedChannel = JSON.parse(read("runtime/execution-host-channel.schema.json"));
+  assert.ok(
+    sharedChannel.HostCommand.properties.payload.properties.operation.enum.includes("sendWorkspaceIntegrityCommand"),
+  );
+  assert.ok(
+    sharedChannel.HostReply.properties.payload.properties.operation.enum.includes("sendWorkspaceIntegrityCommand"),
+  );
+
+  // 5. GET /capabilities opt-in parsing, legacy safety, unknown field rejection, and SQL strip
+  const legacyCaps = {
+    dataPlaneVersion: "execution-host-data-plane.v1",
+    eventStream: true,
+    asyncPrompt: true,
+    runtimeObjects: true,
+    limits: { maxEventBytes: 1048576, maxObjectBytes: 26214400, maxReplayBatch: 500 },
+  };
+  assert.equal(parseExecutionHostCapabilities(legacyCaps).ok, true);
+  assert.deepEqual(
+    parseExecutionHostCapabilities({ ...legacyCaps, unexpectedUnknownKey: 1 }),
+    { ok: false, reason: "capabilities_unknown_field" },
+  );
+  assert.deepEqual(
+    parseExecutionHostCapabilities({
+      ...legacyCaps,
+      workspaceProtocol: [1],
+      operationalWorkspace: { version: 1, diagnosticArchive: false, worktreeBranch: false, companyWorkspace: false },
+    }),
+    { ok: false, reason: "capabilities_identity_incomplete" },
+  );
+  const fullOptIn = parseExecutionHostCapabilities({
+    ...legacyCaps,
+    hostKey: "eh_0123456789abcdef",
+    bootId: "boot-1",
+    storeId: "store-1",
+    workspaceProtocol: [1],
+    operationalWorkspace: { version: 1, diagnosticArchive: false, worktreeBranch: false, companyWorkspace: false },
+  });
+  assert.equal(fullOptIn.ok, true);
+  if (fullOptIn.ok) {
+    assert.deepEqual(fullOptIn.value.operationalWorkspace, {
+      version: 1,
+      diagnosticArchive: false,
+      worktreeBranch: false,
+      companyWorkspace: false,
+    });
+  }
+
+  // All 6 GET /capabilities sites wired cleanly
+  const httpApi = read("supervisor/src/http-api.ts");
+  assert.ok(httpApi.includes("OPERATIONAL_WORKSPACE_HEADER"));
+  const readDispatch = read("supervisor/src/connector/read-dispatch.ts");
+  assert.ok(readDispatch.includes("OPERATIONAL_WORKSPACE_HEADER"));
+  const supervisorClient = read("web/lib/supervisor-client.ts");
+  assert.ok(supervisorClient.includes("OPERATIONAL_WORKSPACE_HEADER"));
+  const capEvidence = read("web/lib/execution-host/capability-evidence.ts");
+  assert.ok(capEvidence.includes("'operationalWorkspace'"));
+
+  // 6. Connector enrollment replyLimit raised to 16384 and full workload profile fits safely
+  const enrollment = read("supervisor/src/connector/enrollment.ts");
+  assert.match(enrollment, /const\s+replyLimit\s*=\s*16384\s*;/);
+  const fullProfileBytes = Buffer.byteLength(
+    JSON.stringify({
+      profileVersion: 1,
+      hostKey: "eh_0123456789abcdef",
+      storeId: uuid1,
+      bootId: uuid2,
+      backend: { id: "host-process", version: "1" },
+      supervisor: { release: "1.0.0", buildId: "build-1", revision: "a".repeat(40) },
+      supportedWireVersions: [1],
+      operations: [...Object.keys(opsJson.operations), ...workloadTokens],
+      outboxContinuity: { streamId: uuid3, nextSequence: "1", acknowledgedThrough: "0" },
+    }),
+    "utf8",
+  );
+  assert.ok(fullProfileBytes < 16384, `workload profile ${fullProfileBytes} >= 16384`);
+
+  // 7. T40 deploy packaging invariants: operational-integrity stays 0o700 workload-only
+  //    (unreadable by connector) and MAISTER_WORKSPACE_INTEGRITY_* stays Web-only.
+  const directUnit = read("deploy/maister-supervisor.service");
+  assert.match(directUnit, /^UMask=0077$/m);
+  assert.doesNotMatch(directUnit, /MAISTER_WORKSPACE_INTEGRITY_/);
+
+  const workloadUnit = read("deploy/maister-supervisor-workload.service");
+  assert.match(workloadUnit, /^User=maister-workload$/m);
+  assert.match(workloadUnit, /^StateDirectoryMode=0700$/m);
+  assert.match(workloadUnit, /^UMask=0077$/m);
+  assert.doesNotMatch(workloadUnit, /MAISTER_WORKSPACE_INTEGRITY_/);
+
+  const connectorUnit = read("deploy/maister-supervisor-connector.service");
+  assert.match(connectorUnit, /^User=maister-connector$/m);
+  assert.match(connectorUnit, /^StateDirectoryMode=0700$/m);
+  assert.match(connectorUnit, /^UMask=0077$/m);
+  assert.doesNotMatch(connectorUnit, /\/var\/lib\/maister-supervisor-workload|workload\.env|MAISTER_WORKSPACE_INTEGRITY_/);
+
+  const releaseDocker = read("deploy/maister-supervisor.release.Dockerfile");
+  assert.match(
+    releaseDocker,
+    /install -d -m 0700 -o maister-workload -g maister-workload \/var\/lib\/maister-workload\/operational-integrity/,
+  );
+  assert.doesNotMatch(releaseDocker, /MAISTER_WORKSPACE_INTEGRITY_/);
+
+  const enrolledCompose = YAML.parse(read("deploy/compose.enrolled-supervisor.yml"));
+  assert.ok(
+    !enrolledCompose.services.connector.volumes.some((v) => String(v).includes("workload_state")),
+    "connector must never mount workload_state containing operational-integrity/",
+  );
+  for (const svcName of ["workload", "connector"]) {
+    const envKeys = Object.keys(enrolledCompose.services[svcName].environment ?? {});
+    assert.ok(
+      !envKeys.some((k) => k.startsWith("MAISTER_WORKSPACE_INTEGRITY_")),
+      `${svcName} must not accept Web-only MAISTER_WORKSPACE_INTEGRITY_* env vars`,
+    );
+  }
+
+  for (const installerPath of [
+    "deploy/maister-supervisor.mjs",
+    "deploy/maister-supervisor-darwin.mjs",
+    "deploy/maister-supervisor-workload-darwin.sh",
+    "deploy/windows/native_windows.go",
+  ]) {
+    const text = read(installerPath);
+    assert.doesNotMatch(
+      text,
+      /MAISTER_WORKSPACE_INTEGRITY_/,
+      `${installerPath} must keep MAISTER_WORKSPACE_INTEGRITY_* Web-only`,
+    );
+  }
+  const darwinInstaller = read("deploy/maister-supervisor-darwin.mjs");
+  assert.match(darwinInstaller, /Umask:\s*0o077/);
+  assert.match(darwinInstaller, /mode:\s*0o700/);
+  const windowsInstaller = read("deploy/windows/native_windows.go");
+  assert.match(windowsInstaller, /SE_DACL_PROTECTED/);
 });

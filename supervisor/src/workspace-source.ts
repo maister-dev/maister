@@ -1,7 +1,7 @@
 import type { WorkspaceSourceRefPage } from "../../runtime/workspace-prepare";
 import type { GitPreviewObjectEnvironment } from "../../runtime/git-preview-objects";
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { isAbsolute, sep } from "node:path";
 import { promisify } from "node:util";
 
@@ -13,7 +13,12 @@ import {
   workspaceEvidenceDigest,
 } from "../../runtime/workspace-prepare";
 
+import { gitPolicy } from "./managed-remote";
 import { SupervisorError } from "./types";
+
+export function repositoryGitPolicy(): readonly string[] {
+  return [...gitPolicy, "-c", "protocol.file.allow=always"];
+}
 
 const exec = promisify(execFile);
 const SOURCE_READ_TIMEOUT_MS = 8_000;
@@ -52,7 +57,10 @@ export const WorkspaceRefListingQuery = z
   })
   .strict();
 export const WorkspaceRepositoryId = OpaqueId;
-export type WorkspaceSources = Pick<ReadonlyMap<string, string>, "get" | "size"> & {
+export type WorkspaceSources = Pick<
+  ReadonlyMap<string, string>,
+  "get" | "size"
+> & {
   revision?: (repositoryId: string) => string | undefined;
 };
 
@@ -63,23 +71,31 @@ export function nativeGitPath(path: string): string {
 
 export async function executeWorkspaceGit(
   args: readonly string[],
-  timeout = WORKSPACE_GIT_TIMEOUT_MS,
+  timeoutOrOptions:
+    | number
+    | Readonly<{
+        timeout?: number;
+        ignoreGlobalConfig?: boolean;
+      }> = WORKSPACE_GIT_TIMEOUT_MS,
 ): Promise<string> {
-  return (await executeWorkspaceGitBytes(args, { timeout }))
+  const options =
+    typeof timeoutOrOptions === "number"
+      ? { timeout: timeoutOrOptions }
+      : timeoutOrOptions;
+
+  return (await executeWorkspaceGitBytes(args, options))
     .toString("utf8")
     .trim();
 }
 
-export async function executeWorkspaceGitBytes(
-  args: readonly string[],
+function buildWorkspaceGitEnv(
   options: Readonly<{
-    timeout?: number;
     indexFile?: string;
     commitDate?: string;
-    maxBuffer?: number;
     previewObjects?: GitPreviewObjectEnvironment;
+    ignoreGlobalConfig?: boolean;
   }> = {},
-): Promise<Buffer> {
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     GIT_TERMINAL_PROMPT: "0",
     ...options.previewObjects,
@@ -95,28 +111,121 @@ export async function executeWorkspaceGitBytes(
 
     if (value !== undefined) env[name] = value;
   }
-  const result = await exec(
-    "git",
-    [
-      "-c",
-      "protocol.ext.allow=never",
-      "-c",
-      "http.followRedirects=false",
-      "-c",
-      process.platform === "win32" ? "core.hooksPath=NUL" : "core.hooksPath=/dev/null",
-      "-c",
-      "core.fsmonitor=false",
-      ...args,
-    ],
-    {
-      env,
-      timeout: options.timeout ?? WORKSPACE_GIT_TIMEOUT_MS,
-      maxBuffer: options.maxBuffer ?? 64 * 1024,
-      encoding: "buffer",
-    },
-  );
+  if (options.ignoreGlobalConfig) {
+    env.GIT_CONFIG_GLOBAL = "";
+    env.GIT_CONFIG_NOSYSTEM = "1";
+  }
+
+  return env;
+}
+
+function buildWorkspaceGitArgs(args: readonly string[]): string[] {
+  return [
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "http.followRedirects=false",
+    "-c",
+    process.platform === "win32"
+      ? "core.hooksPath=NUL"
+      : "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    ...args,
+  ];
+}
+
+export async function executeWorkspaceGitBytes(
+  args: readonly string[],
+  options: Readonly<{
+    timeout?: number;
+    indexFile?: string;
+    commitDate?: string;
+    maxBuffer?: number;
+    previewObjects?: GitPreviewObjectEnvironment;
+    ignoreGlobalConfig?: boolean;
+  }> = {},
+): Promise<Buffer> {
+  const result = await exec("git", buildWorkspaceGitArgs(args), {
+    env: buildWorkspaceGitEnv(options),
+    timeout: options.timeout ?? WORKSPACE_GIT_TIMEOUT_MS,
+    maxBuffer: options.maxBuffer ?? 64 * 1024,
+    encoding: "buffer",
+  });
 
   return result.stdout;
+}
+
+/**
+ * Streams stdout bytes from hardened workspace Git without loading full patches
+ * into a single in-memory buffer. Kills the child immediately if `onChunk`
+ * throws (for example on a diagnostic archive budget limit or ownership fence).
+ */
+export async function streamWorkspaceGitBytes(
+  args: readonly string[],
+  onChunk: (chunk: Buffer) => Promise<void> | void,
+  options: Readonly<{
+    timeout?: number;
+    indexFile?: string;
+    commitDate?: string;
+    previewObjects?: GitPreviewObjectEnvironment;
+  }> = {},
+): Promise<void> {
+  const child = spawn("git", buildWorkspaceGitArgs(args), {
+    env: buildWorkspaceGitEnv(options),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const timeoutMs = options.timeout ?? WORKSPACE_GIT_TIMEOUT_MS;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGKILL");
+  }, timeoutMs);
+
+  const stderrChunks: Buffer[] = [];
+  let stderrBytes = 0;
+
+  child.stderr.on("data", (chunk: Buffer) => {
+    if (stderrBytes < 8192) {
+      stderrChunks.push(chunk.subarray(0, 8192 - stderrBytes));
+      stderrBytes += chunk.byteLength;
+    }
+  });
+
+  const exitPromise = new Promise<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+  }>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => resolve({ code, signal }));
+  });
+  exitPromise.catch(() => {});
+
+  try {
+    for await (const chunk of child.stdout) {
+      await onChunk(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const { code, signal } = await exitPromise;
+
+    if (timedOut) {
+      throw new Error(`git timed out after ${timeoutMs}ms`);
+    }
+    if (code !== 0) {
+      const detail = Buffer.concat(stderrChunks).toString("utf8").trim();
+
+      throw new Error(
+        `git exited with status ${code ?? signal ?? "unknown"}${detail ? `: ${detail}` : ""}`,
+      );
+    }
+  } catch (error) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+    }
+    await exitPromise.catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function isApprovedSourceAddress(value: string): boolean {
@@ -207,10 +316,16 @@ export async function observeWorkspaceTarget(
 
 export async function listWorkspaceSourceRefs(
   source: string,
-  scope: Readonly<{ repositoryId: string; hostKey: string; cursor?: string; bindingRevision?: string }>,
+  scope: Readonly<{
+    repositoryId: string;
+    hostKey: string;
+    cursor?: string;
+    bindingRevision?: string;
+  }>,
 ): Promise<WorkspaceSourceRefPage> {
   const { cursor } = scope;
   const identity = [scope.hostKey, scope.repositoryId];
+
   if (scope.bindingRevision !== undefined) identity.push(scope.bindingRevision);
   const domain = `${workspaceEvidenceDigest(identity)}:`;
   let after: string | null = null;

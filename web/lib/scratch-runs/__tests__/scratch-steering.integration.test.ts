@@ -1928,7 +1928,7 @@ describe("scratch message while the agent is busy — no steering (ADR-182 S4b)"
       await captureScratchCheckpoint({
         worktreePath: cwd,
         projectRepoPath: workspace.parentRepoPath!,
-        branch: workspace.branch,
+        branch: workspace.branch!,
         runId,
         messageId: second.messageId,
       }),

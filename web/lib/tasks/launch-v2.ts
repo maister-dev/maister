@@ -39,7 +39,10 @@ import {
   taskLaunchSettingsMetadataToken,
 } from "./launch-resolution";
 import { interactiveTaskLaunchV2BodySchema, taskLaunchPlacementSchema } from "./launch-schema";
-import { assertTaskLaunchServerSource } from "./launch-server-source";
+import {
+  assertStoredTaskLaunchServerSource,
+  assertTaskLaunchServerSource,
+} from "./launch-server-source";
 import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchPlacementWaitReasonSchema, taskLaunchReadinessDetailSchema } from "./launch-v2-receipt";
 
 export const taskLaunchV2MediaType = TASK_LAUNCH_V2_MEDIA_TYPE;
@@ -49,10 +52,12 @@ type PlacementSelection = Pick<TaskLaunchV2Request, "placement" | "executionHost
 type PlacementProject = typeof projects.$inferSelect;
 type Replacement = Readonly<{ requestId: string; expectedStateVersion: number }>;
 type TokenAudit = (tx: Db) => Promise<void>;
+type VersionedServerSourceKind = "delegated_child" | "execution_plan" | "agent_trigger";
 type LaunchActor = Readonly<{
   kind: "session_user";
   principal: InteractiveTaskLaunchPrincipal;
   reservationLane?: "concurrent";
+  serverSource?: TaskLaunchServerSource;
 }> | Readonly<{
   kind: "project_token";
   principal: TokenTaskLaunchPrincipal;
@@ -65,6 +70,11 @@ type LaunchActor = Readonly<{
   principalId: `scheduled_task:${string}`;
   source: TaskLaunchServerSource;
   claimId: string;
+}> | Readonly<{
+  kind: "system";
+  principalId: `${VersionedServerSourceKind}:${string}`;
+  serverSource: TaskLaunchServerSource;
+  recordAudit?: TokenAudit;
 }>;
 const terminalWitnessSchema = z.strictObject({
   reason: z.string().min(1).max(128),
@@ -384,12 +394,24 @@ export async function acceptVersionedTokenTaskLaunch(
   return acceptVersionedTaskLaunch(db, { kind: "project_token", principal, recordAudit }, request, requestKey, replacement);
 }
 
-function assertVersionedLaunchActor(db: Db, actor: LaunchActor, projectId: string): Promise<void> {
-  if (actor.kind === "session_user") return assertTaskLaunchUserAuthority(db, projectId, actor.principal.userId, ["launchRun"]);
+async function assertVersionedLaunchActor(db: Db, actor: LaunchActor, projectId: string): Promise<void> {
+  if (actor.kind === "session_user") {
+    await assertTaskLaunchUserAuthority(db, projectId, actor.principal.userId, ["launchRun"]);
+    if (actor.serverSource) {
+      if (actor.serverSource.snapshot.projectId !== projectId)
+        throw launchRefusal("launch_source_unavailable", "PRECONDITION");
+      await assertStoredTaskLaunchServerSource(db, actor.serverSource.snapshot);
+    }
+    return;
+  }
   if (actor.kind === "project_token") return assertTaskLaunchTokenAuthority(db, actor.principal, projectId, ["launchRun"]);
   if ("source" in actor) {
     if (actor.source.snapshot.projectId !== projectId) throw launchRefusal("launch_source_unavailable", "PRECONDITION");
     return assertScheduledTaskLaunchClaim(db, actor.source, actor.claimId);
+  }
+  if ("serverSource" in actor) {
+    if (actor.serverSource.snapshot.projectId !== projectId) throw launchRefusal("launch_source_unavailable", "PRECONDITION");
+    return assertStoredTaskLaunchServerSource(db, actor.serverSource.snapshot);
   }
   return schedulerTaskLaunchAuthority().assert(db, projectId, ["launchRun"]);
 }
@@ -461,6 +483,90 @@ export async function findVersionedScheduledTaskLaunch(db: Db, scope: TaskLaunch
   return row ? requestReceipt(db, row) : null;
 }
 
+const VERSIONED_SERVER_SOURCE_KINDS = new Set<string>([
+  "delegated_child",
+  "execution_plan",
+  "agent_trigger",
+]);
+
+export async function acceptVersionedServerTaskLaunch(
+  db: Db,
+  source: TaskLaunchServerSource,
+  selection: Omit<TaskLaunchRequest, "expectedTaskRevision" | "expectedSettingsToken"> & PlacementSelection,
+  requestKey: string,
+  audit?: Readonly<{ recordSuccessAudit?: TokenAudit }>,
+) {
+  assertTaskLaunchServerSource(source);
+  if (
+    !VERSIONED_SERVER_SOURCE_KINDS.has(source.snapshot.kind) ||
+    selection.taskId !== source.snapshot.taskId
+  )
+    throw launchRefusal("launch_source_unavailable", "PRECONDITION");
+  const kind = source.snapshot.kind as VersionedServerSourceKind;
+  const preview = await prepareTaskLaunchV2Preview(db, selection.taskId, selection);
+  const request = interactiveTaskLaunchV2BodySchema.parse({
+    ...selection,
+    expectedTaskRevision: preview.taskRevision,
+    expectedSettingsToken: preview.settingsToken,
+  });
+  return acceptVersionedTaskLaunch(
+    db,
+    {
+      kind: "system",
+      principalId: `${kind}:${source.snapshot.id}`,
+      serverSource: source,
+      ...(audit?.recordSuccessAudit ? { recordAudit: audit.recordSuccessAudit } : {}),
+    },
+    request,
+    requestKey,
+  );
+}
+
+export async function acceptVersionedInteractiveSourceTaskLaunch(
+  db: Db,
+  principal: InteractiveTaskLaunchPrincipal,
+  source: TaskLaunchServerSource,
+  selection: Omit<TaskLaunchRequest, "expectedTaskRevision" | "expectedSettingsToken"> & PlacementSelection,
+  requestKey: string,
+) {
+  assertInteractiveTaskLaunchPrincipal(principal);
+  assertTaskLaunchServerSource(source);
+  if (
+    source.snapshot.kind !== "agent_trigger" ||
+    selection.taskId !== source.snapshot.taskId
+  )
+    throw launchRefusal("launch_source_authority_required", "PRECONDITION");
+  const preview = await prepareTaskLaunchV2Preview(db, selection.taskId, selection);
+  const request = interactiveTaskLaunchV2BodySchema.parse({
+    ...selection,
+    expectedTaskRevision: preview.taskRevision,
+    expectedSettingsToken: preview.settingsToken,
+  });
+  return acceptVersionedTaskLaunch(
+    db,
+    { kind: "session_user", principal, serverSource: source },
+    request,
+    requestKey,
+  );
+}
+
+export async function findVersionedServerTaskLaunch(
+  db: Db,
+  scope: Pick<TaskLaunchServerSourceSnapshot, "kind" | "id" | "projectId" | "taskId">,
+  requestKey: string,
+): Promise<TaskLaunchV2Receipt | null> {
+  const [row] = await db.select().from(taskLaunchRequests).where(and(
+    eq(taskLaunchRequests.taskId, scope.taskId),
+    eq(taskLaunchRequests.projectId, scope.projectId),
+    eq(taskLaunchRequests.principalKind, "system"),
+    eq(taskLaunchRequests.principalId, `${scope.kind}:${scope.id}`),
+    eq(taskLaunchRequests.operation, "launch"),
+    eq(taskLaunchRequests.policyVersion, 2),
+    eq(taskLaunchRequests.requestKey, requestKey),
+  ));
+  return row ? requestReceipt(db, row) : null;
+}
+
 async function acceptVersionedTaskLaunch(
   db: Db,
   actor: LaunchActor,
@@ -475,7 +581,12 @@ async function acceptVersionedTaskLaunch(
   if (!scope) throw launchRefusal("launch_not_found", "PRECONDITION");
   await db.transaction((tx) => assertVersionedLaunchActor(tx, actor, scope.projectId));
   const operation = replacement ? "replace" : "launch";
-  let reservationLane: LaunchEnvelope["reservationLane"] = actor.kind === "session_user" ? actor.reservationLane ?? "ordinary" : "ordinary";
+  let reservationLane: LaunchEnvelope["reservationLane"] =
+    actor.kind === "session_user"
+      ? actor.reservationLane ?? "ordinary"
+      : "serverSource" in actor && actor.serverSource.snapshot.execution.allowConcurrent
+        ? "concurrent"
+        : "ordinary";
   if (replacement) {
     const [predecessor] = await db.select({ lane: taskLaunchRequests.reservationLane }).from(taskLaunchRequests)
       .where(and(eq(taskLaunchRequests.id, replacement.requestId), eq(taskLaunchRequests.taskId, request.taskId),
@@ -485,7 +596,14 @@ async function acceptVersionedTaskLaunch(
     reservationLane = predecessor.lane;
   }
   const scheduledSource = "source" in actor ? scheduledTaskLaunchWitness(actor.source) : undefined;
-  const original = scheduledSource ? { request, scheduledSource } : replacement ? { request, replacement } : request;
+  const serverSource = "serverSource" in actor && actor.serverSource ? actor.serverSource.snapshot : undefined;
+  const original = scheduledSource
+    ? { request, scheduledSource }
+    : serverSource
+      ? { request, serverSource }
+      : replacement
+        ? { request, replacement }
+        : request;
   const payloadDigest = versionedLaunchPayloadDigest(original, reservationLane);
   const existing = (connection: Db) => connection.select().from(taskLaunchRequests).where(and(
     eq(taskLaunchRequests.projectId, scope.projectId),
@@ -494,10 +612,15 @@ async function acceptVersionedTaskLaunch(
     eq(taskLaunchRequests.operation, operation),
     eq(taskLaunchRequests.requestKey, requestKey),
   ));
+  const recordActorAudit = async (tx: Db) => {
+    if (actor.kind === "project_token") await actor.recordAudit(tx);
+    else if (actor.kind === "system" && "recordAudit" in actor && actor.recordAudit)
+      await actor.recordAudit(tx);
+  };
   const replay = async (tx: Db, row: LaunchEnvelope) => {
     if (row.policyVersion !== 2 || row.reservationLane !== reservationLane || row.payloadDigest !== payloadDigest)
       throw launchRefusal("launch_request_key_conflict");
-    if (actor.kind === "project_token") await actor.recordAudit(tx);
+    await recordActorAudit(tx);
     return initialRequestReceipt(row);
   };
   const [prior] = await existing(db);
@@ -555,10 +678,11 @@ async function acceptVersionedTaskLaunch(
         metadataToken: prepared.metadataToken,
         ...(replacement ? { replacement } : {}),
         ...(scheduledSource ? { scheduledSource } : {}),
+        ...(serverSource ? { serverSource } : {}),
         ...(actor.kind === "project_token" ? { tokenOrigin: actor.principal.origin } : {}),
       },
     }).returning();
-    if (actor.kind === "project_token") await actor.recordAudit(tx);
+    await recordActorAudit(tx);
     return initialRequestReceipt(created);
   });
   if (replacement) runEventWakeBus.wakeProjection();

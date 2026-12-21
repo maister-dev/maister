@@ -100,3 +100,7 @@ shared reservation fencing. It refuses uncommitted manual admission/reactivation
 in either reservation lane while an independent hold remains, including first
 dispatch commitment. Held/cancelled/failed/settled history and already committed
 same-run continuation retain their receipts. No new advisory or intent locks.
+
+### Remote operational qualifier source binding (Implemented — ADR-251)
+
+Remote qualifier launches (`core:triager` on addressed hosts) observe the target repository commit **after** host placement through the selected host's transport (`observeSelectedWorkspaceRevision` / `qualificationSource`) for both checkout-free remote (`0513`) and local projects without Web Git access. The V3 `runs.operational_integrity_baseline` retains top-level `head` equal to `task_qualification_snapshot.sha` so terminal publication checks (`qualification.ts:833`) enforce exact commit parity atomically. `operationalReferenceEvidence` filters allocated branches strictly to `agentWorkspace = 'worktree'` so `readOnlyCheckout` never pollutes ref evidence. `getTaskQualificationSummaries` preserves `sourceFailure` visibility when a resumed qualifier fails after an `ask_human` clarification increments `tasks.qualification_input_revision`. See [remote operational execution](../system-analytics/remote-operational-execution.md) and [ADR-251](../decisions/adr-251.md).

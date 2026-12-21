@@ -1,6 +1,8 @@
 openapi: 3.0.3
 x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
 x-remote-project-scope: "Token REST and its MCP tools retain their declared scopes. Reauthorize all Run reads, delegation, messages, signals and review on the current source. No new registration, owner consent or project push tool."
+x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml
+x-remote-operational-scope: "Host-stamped project-run and company bearer tokens enforce host/project/company scopes; triage_set returns 202 candidate qualificationId and stand_operation_* routes server-side to the target direct connector."
 info:
   title: MAIster External Operations API
   version: "1.1.0"
@@ -1401,7 +1403,7 @@ paths:
       x-required-scope: tasks:triage
       summary: (M34 — Implemented; ADR-112 flag/enqueue — Implemented) Submit a triage verdict
       description: |
-        Designed extension: qualification-aware writes CAS input and assessment pointer;
+        Implemented extension: qualification-aware writes CAS input and assessment pointer;
         bound agents receive 202 candidate. Human authority may publish 200. Legacy
         shape/status remains unchanged; required tasks cannot bypass qualification.
         Existing malformed body validation remains 422 CONFIG.
@@ -1487,7 +1489,7 @@ paths:
                   enqueue: true
       responses:
         "202":
-          description: Designed — bound-agent candidate, no enqueue until validated finalization
+          description: Implemented — bound-agent candidate, no enqueue until validated finalization
           content:
             application/json:
               schema:
@@ -22312,6 +22314,35 @@ components:
           enum:
             - pending
             - terminal
+        workspaceProfile:
+          type: string
+          nullable: true
+          enum:
+            - none
+            - repo_read
+            - worktree
+            - null
+        preparationStage:
+          type: string
+          nullable: true
+          enum:
+            - prepare
+            - capture
+            - materialize
+            - advance
+            - ready
+            - null
+        selectedHost:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [id, displayName, kind]
+          properties:
+            id: { type: string, minLength: 1, maxLength: 128 }
+            displayName: { type: string, minLength: 1, maxLength: 256 }
+            kind: { type: string, enum: [local_direct, outbound] }
+        quarantined:
+          type: boolean
         continuationAttention:
           description: Present while a project operational Run awaits settlement evidence. The observation is an opaque concurrency token and confers no authority.
           type: object
@@ -22383,6 +22414,7 @@ components:
         validationDiagnostics:
           type: array
           maxItems: 20
+          description: Optional safe rule/path details for invalid output; absent on legacy receipts. Does not make rejected output usable.
           items:
             $ref: "#/components/schemas/OperationalValidationDiagnostic"
         integrityLimit: { $ref: "#/components/schemas/WorkspaceIntegrityLimit" }
@@ -22420,9 +22452,10 @@ components:
               nullable: true
               enum: [null]
       description:
-        Designed — platform terminal receipt joined to the exact validated
-        result revision. Failed ordinary result remains unavailable; this diagnostic
-        projection never makes it a successful answer.
+        Implemented — platform terminal receipt joined to the exact validated
+        result revision, host placement, preparation stage, and quarantine status.
+        Failed ordinary result remains unavailable; this diagnostic projection
+        never makes it a successful answer.
 
     SpaceLibrarianRepositoryTree:
       type: object
@@ -28664,6 +28697,9 @@ components:
           minLength: 8
           maxLength: 128
           pattern: ^[A-Za-z0-9._:-]+$
+        placement:
+          $ref: "#/components/schemas/TaskLaunchPlacementV2"
+          description: Optional execution host placement policy for company-owned specialist assignments.
     CBRef:
       type: object
       additionalProperties: false

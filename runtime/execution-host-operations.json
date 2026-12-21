@@ -20,14 +20,21 @@
     "checkProjectRunner": { "token": "project.runner.smoke-check.v1", "required": true },
     "probeProjectFacade": { "token": "project.facade.https-proof.v1", "required": false },
     "sendRetainedWorkspaceCommand": { "token": "workspace.retained.v1", "required": true },
+    "sendWorkspaceIntegrityCommand": { "token": "workspace.integrity.v1", "required": true },
     "sendWorkspaceGitCommand": { "token": "workspace.git.v1", "required": true },
     "sendWorkspaceWorkload": { "token": "workspace.artifacts.v1", "required": false },
     "sendWorkspaceMaterialization": { "token": "workspace.protected-inputs.v1", "required": false },
-    "uploadRuntimeObject": { "token": "delivery.object-upload.multi-window.v2", "required": false }
+    "uploadRuntimeObject": { "token": "delivery.object-upload.multi-window.v2", "required": false },
+    "applyCompanyBinding": { "token": "company.execution.v1", "required": true },
+    "probeCompanyFacade": { "token": "company.execution.v1", "required": true },
+    "checkCompanyRunner": { "token": "company.execution.v1", "required": true }
   },
   "additionalWorkloadVariants": {
     "gitRecovery": { "method": "sendWorkspaceGitCommand", "token": "workspace.git.recovery.v1", "required": false },
-    "answerFiles": { "method": "sendWorkspaceWorkload", "token": "workspace.workload.answer-files.v1", "required": false }
+    "answerFiles": { "method": "sendWorkspaceWorkload", "token": "workspace.workload.answer-files.v1", "required": false },
+    "retainedDiagnostic": { "method": "sendRetainedWorkspaceCommand", "token": "workspace.retained.diagnostic.v1", "required": false },
+    "prepareBranch": { "method": "sendWorkspacePreparation", "token": "workspace.prepare.branch.v1", "required": false },
+    "prepareCompany": { "method": "sendWorkspacePreparation", "token": "workspace.prepare.company.v1", "required": false }
   },
   "connectorCapabilities": {
     "slots": "capacity.local-claims.v1",
@@ -187,6 +194,30 @@
       "direction": "webToHost",
       "authority": "projectSettings",
       "owner": "current applied grant and named runner check claim",
+      "deadlineMs": 75000,
+      "outcome": "read"
+    },
+    "applyCompanyBinding": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "companyHostAdmin",
+      "owner": "host_company_bindings and execution_host_company_grants",
+      "deadlineMs": 15000,
+      "outcome": "reconcileReceipt"
+    },
+    "probeCompanyFacade": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "companyHostAdmin",
+      "owner": "execution_host_company_grants",
+      "deadlineMs": 15000,
+      "outcome": "read"
+    },
+    "checkCompanyRunner": {
+      "profile": "control",
+      "direction": "webToHost",
+      "authority": "companyHostAdmin",
+      "owner": "execution_host_company_readiness",
       "deadlineMs": 75000,
       "outcome": "read"
     },
@@ -479,6 +510,15 @@
       "direct": "createLocalDirectTransport.sendRetainedWorkspaceCommand",
       "authority": "workspaceOwner",
       "owner": "workspace_execution_state and command_receipts",
+      "deadlineMs": 30000,
+      "outcome": "reconcileReceipt"
+    },
+    "sendWorkspaceIntegrityCommand": {
+      "profile": "control",
+      "direction": "webToHost",
+      "direct": "createLocalDirectTransport.sendWorkspaceIntegrityCommand",
+      "authority": "assignmentOrRetainedCleanup",
+      "owner": "operational_integrity_observations and command_receipts",
       "deadlineMs": 30000,
       "outcome": "reconcileReceipt"
     },

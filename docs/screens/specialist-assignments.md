@@ -74,10 +74,11 @@ block with package revision, definition digest and a readable authority summary
   result links, and **Accept** / **Reject** for a ready result;
 - **Result delivery**: transport state, attempts, last response, **Replay delivery**;
 - final acceptance form, knowledge write-back, coordinator recovery;
+- **Execution summary** (read-only card shown to any viewer with assignment read access whenever an execution host assignment, workspace profile, company host grant state, or allowlisted placement refusal reason exists; never exposes unauthorized host names or raw unallowlisted error tokens — [remote operational company](../system-analytics/remote-operational-company.md));
 - **Cancel assignment** or **Reopen assignment**; while work is running a note says
   cancelling stops it first. A run that only stops into Review keeps its diff for a
   human decision. A run the stop cannot end (a reviewer holds it) refuses the cancel
-  with a localized error;
+  with a localized error and restores keyboard focus;
 - runs with kind, start time and status.
 
 ### Stand operation controls

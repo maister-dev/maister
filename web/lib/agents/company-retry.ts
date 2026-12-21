@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { Run } from "@/lib/db/schema";
+import type { ExecutionHost, Run } from "@/lib/db/schema";
 import type { AgentRetryOptions } from "./retry-preparation";
 import type { CompanyAgentRetryRecipe } from "./retry-types";
 import type { CompanyAgentContextInput } from "./company-agent-context";
@@ -18,6 +18,11 @@ import { reserveCompanyAgentReplacement } from "./company-agent-launch";
 import { prepareCompanyFlowReplacementContext } from "./company-flow-context";
 import { reserveCompanyFlowReplacement } from "./company-flow-launch";
 import { companyReplacementTriggerSource } from "./company-trigger-reservation";
+import {
+  isCompanyRunRunnerReadyInTx,
+  resolveCompanyBindingPlacementDemand,
+  resolveCompanyExecutionHost,
+} from "./company-remote-workspace";
 import { buildOperationalContract } from "./launch-contract";
 import { parseAgentRetryRecipe } from "./retry-snapshot";
 import { RETRY_PREVIEW_WINDOW_MS } from "./retry-preparation";
@@ -42,7 +47,6 @@ import {
 } from "@/lib/db/schema";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import { createExecutionHosts } from "@/lib/execution-host/client";
-import { localHost } from "@/lib/execution-host/resolver";
 import { assignmentBudgetAllowsDispatchSql } from "@/lib/specialist-assignments/delegated-budget";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import {
@@ -154,6 +158,7 @@ async function prepareReplacement(
   tx: Db,
   source: Run,
   userId: string,
+  targetHost?: Pick<ExecutionHost, "id" | "kind">,
 ): Promise<ReplacementPreparation> {
   const captured = companyExecutionSnapshotSchema.safeParse(
     source.companyExecutionSnapshot,
@@ -289,9 +294,18 @@ async function prepareReplacement(
       .where(eq(platformAcpRunners.id, entry.runner.id))
       .for("share");
 
+    const runnerReady = runner
+      ? await isCompanyRunRunnerReadyInTx(tx, {
+          runId: targetHost ? undefined : source.id,
+          host: targetHost,
+          companyId: snapshot.owner.companyId,
+          runner,
+        })
+      : false;
+
     if (
       !runner?.enabled ||
-      runner.readinessStatus !== "Ready" ||
+      !runnerReady ||
       retryDigest(
         JSON.parse(JSON.stringify(snapshotRunner(runnerCatalogEntry(runner)))),
       ) !== retryDigest(entry.runner)
@@ -442,7 +456,34 @@ export async function acceptCompanyAgentRetry(
     "assignments:recover",
   );
   const hosts = createExecutionHosts({ db });
-  const host = await localHost({ db, transport: hosts.transport });
+  const sourceSessionRows = await db
+    .select({ runnerId: runSessions.runnerId })
+    .from(runSessions)
+    .where(eq(runSessions.runId, source.id));
+  const snapshotParsed = companyExecutionSnapshotSchema.safeParse(
+    source.companyExecutionSnapshot,
+  );
+  const bindingDemand = snapshotParsed.success
+    ? await resolveCompanyBindingPlacementDemand(db, {
+        companyId: source.companyId,
+        bindingId: snapshotParsed.data.specialistBinding.id,
+        bindingRevision: snapshotParsed.data.specialistBinding.revision,
+      })
+    : null;
+  const retryRunnerIds = [
+    ...new Set([
+      request.runnerId,
+      ...sourceSessionRows.flatMap((row) => (row.runnerId ? [row.runnerId] : [])),
+      ...(bindingDemand?.runnerIds ?? []),
+    ]),
+  ];
+  const { host, preflight } = await resolveCompanyExecutionHost(db, {
+    companyId: source.companyId,
+    runnerIds: retryRunnerIds,
+    hasInstallationGrant: bindingDemand?.hasInstallationGrant,
+    requireSessionResume: bindingDemand?.requireSessionResume,
+    transport: hosts.transport,
+  });
   const actorIdentity = `user:${userId}`;
 
   return db
@@ -473,7 +514,7 @@ export async function acceptCompanyAgentRetry(
         return replay;
       }
       if (!current) throw retryRefusal("retry_source_unavailable");
-      const prepared = await prepareReplacement(tx, current, userId);
+      const prepared = await prepareReplacement(tx, current, userId, host);
       const { recipe } = prepared;
 
       if (
@@ -514,6 +555,7 @@ export async function acceptCompanyAgentRetry(
           },
           hosts,
           host,
+          preflight,
         );
       else
         await reserveCompanyAgentReplacement(
@@ -527,6 +569,7 @@ export async function acceptCompanyAgentRetry(
           },
           hosts,
           host,
+          preflight,
         );
       const [launched] = await tx
         .update(agentRetryIntents)

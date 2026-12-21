@@ -23,6 +23,7 @@ import type {
   WorkspaceSourceRefPage,
 } from "../../runtime/workspace-prepare";
 import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
+import type { WorkspaceIntegrityRequest } from "../../runtime/operational-workspace";
 import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../runtime/workspace-change-preview";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../runtime/workspace-prepare";
 import type {
@@ -68,6 +69,7 @@ import {
 import {
   CAPABILITY_PROFILE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
+  OPERATIONAL_WORKSPACE_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   EXECUTION_HOST_KEY_PATTERN,
 } from "../../runtime/execution-host-address";
@@ -609,6 +611,24 @@ export const SupervisorDiagnosticsSchema = z
         })
         .strict(),
     ),
+    workloadReadiness: z
+      .object({
+        ghCli: z
+          .object({
+            available: z.boolean(),
+            authenticated: z.boolean(),
+            reason: z
+              .enum(["gh_cli_missing", "gh_auth_missing", "gh_probe_timeout"])
+              .nullable(),
+            checkedAt: z.string().datetime(),
+          })
+          .strict(),
+        allowedMcpDigests: z
+          .array(z.string().regex(/^[a-f0-9]{64}$/u))
+          .max(256),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -1281,6 +1301,7 @@ export type SupervisorMcpProbeRequest = {
   url?: string;
   headers?: Record<string, string>;
   bearerTokenEnv?: string;
+  requiredTools?: readonly string[];
 };
 
 export type SupervisorMcpProbeResult = {
@@ -2016,7 +2037,11 @@ export async function getCommandReceipt(
   }
 }
 
-async function sendWorkspaceCommand(path: string, input: WorkspaceCommandRequest | WorkspaceRetainedRequest, method: "POST" | "DELETE" = "POST"): Promise<void> {
+async function sendWorkspaceCommand(
+  path: string,
+  input: WorkspaceCommandRequest | WorkspaceRetainedRequest | WorkspaceIntegrityRequest,
+  method: "POST" | "DELETE" = "POST",
+): Promise<void> {
   const commandPath = `/v1/commands/${encodeURIComponent(input.command.id)}`;
   const res = await request<unknown>({
     method,
@@ -2063,6 +2088,16 @@ export function sendRetainedWorkspaceCommand(input: WorkspaceRetainedRequest): P
     : input.command.kind === "workspace.sync" ? "sync" : "publication";
 
   return sendWorkspaceCommand(`${workspace}/${action}`, input);
+}
+
+export function sendWorkspaceIntegrityCommand(
+  handle: string,
+  input: WorkspaceIntegrityRequest,
+): Promise<void> {
+  return sendWorkspaceCommand(
+    `/v1/workspaces/${encodeURIComponent(handle)}/integrity/${input.payload.stage}`,
+    input,
+  );
 }
 
 export async function getWorkspacePublicationTarget(
@@ -2965,6 +3000,7 @@ export async function getExecutionHostCapabilities(): Promise<ExecutionHostDataP
       headers: {
         [CAPABILITY_PROFILE_HEADER]: "2",
         [WORKSPACE_GIT_RECOVERY_HEADER]: "1",
+        [OPERATIONAL_WORKSPACE_HEADER]: "1",
       },
       ctx: "getExecutionHostCapabilities",
       fallbackCode: "ACP_PROTOCOL",

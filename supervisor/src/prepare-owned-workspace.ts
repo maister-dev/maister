@@ -1,3 +1,4 @@
+import type { Logger } from "pino";
 import type {
   PreparedWorkspace,
   WorkspacePrepareRequest,
@@ -5,17 +6,37 @@ import type {
 import type { HostState, WorkspaceRow } from "./host-state";
 import type { WorkspaceRegistry } from "./workspace-registry";
 
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
+
+import pino from "pino";
 
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
-import { withSqliteFileLock } from "./sqlite-file-lock";
+import {
+  SqliteFileLockTimeoutError,
+  withSqliteFileLock,
+} from "./sqlite-file-lock";
 import { SupervisorError } from "./types";
-import { verifyWorkspaceFileRoot } from "./workspace-file-root";
-import { nativeGitPath, executeWorkspaceGit } from "./workspace-source";
+import {
+  assertCanonicalDirectoryNoFollow,
+  operationalPathUnsafeError,
+  verifyWorkspaceFileRoot,
+} from "./workspace-file-root";
 import { isUnderRoot } from "./workspace-roots";
+import {
+  executeWorkspaceGit,
+  nativeGitPath,
+  repositoryGitPolicy,
+} from "./workspace-source";
+import { supportsProtectedWorkspaceInputs } from "./workspace-platform";
+
+const defaultFenceLogger = pino({
+  name: "supervisor.workspace-fence",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 function workspaceRefused(message: string): SupervisorError {
   return new SupervisorError("PRECONDITION", message, {
@@ -23,48 +44,268 @@ function workspaceRefused(message: string): SupervisorError {
   });
 }
 
+export function operationalWorkspaceLockKey(
+  storeId: string,
+  canonicalPath: string,
+): string {
+  return workspaceEvidenceDigest(["operational-lock.v1", storeId, canonicalPath]);
+}
+
+export type OperationalResourceLockRequest = Readonly<{
+  managedRoot: string;
+  storeId: string;
+  repositoryCacheSources?: readonly string[];
+  repositoryCacheLockPaths?: readonly string[];
+  primaryPath?: string;
+  contextPaths?: readonly string[];
+  runtimePath?: string;
+  waitMs?: number;
+  logger?: Logger;
+}>;
+
+export type OperationalResourceLocksHeld = Readonly<{
+  orderedLockPaths: readonly string[];
+}>;
+
+/**
+ * Acquires workspace locks in strict canonical order to prevent cross-process deadlocks:
+ * 1. Deduplicated, lexicographically sorted repository cache locks
+ * 2. Primary workspace lock keyed by sha256(storeId + canonicalPath)
+ * 3. Deduplicated, lexicographically sorted context workspace locks
+ * 4. Runtime directory lock
+ */
+export async function withOperationalResourceLocks<T>(
+  request: OperationalResourceLockRequest,
+  effect: (locks: OperationalResourceLocksHeld) => Promise<T>,
+): Promise<T> {
+  const logger = request.logger ?? defaultFenceLogger;
+  const canonicalManagedRoot = await assertCanonicalDirectoryNoFollow(
+    request.managedRoot,
+  );
+  const repositoryRoot = await privateDirectory(
+    canonicalManagedRoot.realPath,
+    "repositories",
+  );
+  const lockDirectory = await privateDirectory(
+    canonicalManagedRoot.realPath,
+    "locks",
+  );
+
+  const orderedLockPaths: string[] = [];
+  const seen = new Set<string>();
+  const addUnique = (lockPath: string): void => {
+    if (seen.has(lockPath)) return;
+    seen.add(lockPath);
+    orderedLockPaths.push(lockPath);
+  };
+
+  // Tier 1: Deduplicated sorted repository cache locks (same mutex file as withRepositoryCache)
+  const cacheLockPaths = [
+    ...new Set([
+      ...(request.repositoryCacheSources ?? []).map((source) =>
+        join(repositoryRoot, workspaceEvidenceDigest(source)),
+      ),
+      ...(request.repositoryCacheLockPaths ?? []),
+    ]),
+  ].sort();
+  for (const lockPath of cacheLockPaths) addUnique(lockPath);
+
+  // Tier 2: Primary workspace lock keyed by storeId + canonicalPath
+  if (request.primaryPath !== undefined) {
+    addUnique(
+      join(
+        lockDirectory,
+        operationalWorkspaceLockKey(request.storeId, request.primaryPath),
+      ),
+    );
+  }
+
+  // Tier 3: Deduplicated sorted context workspace locks
+  const contextLockPaths = [
+    ...new Set(
+      (request.contextPaths ?? []).map((ctxPath) =>
+        join(
+          lockDirectory,
+          operationalWorkspaceLockKey(request.storeId, ctxPath),
+        ),
+      ),
+    ),
+  ].sort();
+  for (const lockPath of contextLockPaths) addUnique(lockPath);
+
+  // Tier 4: Runtime directory lock
+  if (request.runtimePath !== undefined) {
+    addUnique(
+      join(
+        lockDirectory,
+        operationalWorkspaceLockKey(
+          request.storeId,
+          `runtime:${request.runtimePath}`,
+        ),
+      ),
+    );
+  }
+
+  logger.debug(
+    {
+      lockCount: orderedLockPaths.length,
+      cacheCount: cacheLockPaths.length,
+      contextCount: contextLockPaths.length,
+      hasPrimary: request.primaryPath !== undefined,
+      hasRuntime: request.runtimePath !== undefined,
+    },
+    "acquiring operational resource locks in canonical order",
+  );
+
+  const acquireAt = async (index: number): Promise<T> => {
+    if (index >= orderedLockPaths.length) {
+      return effect({ orderedLockPaths });
+    }
+    try {
+      return await withSqliteFileLock(
+        orderedLockPaths[index],
+        () => acquireAt(index + 1),
+        request.waitMs,
+      );
+    } catch (error) {
+      if (error instanceof SqliteFileLockTimeoutError) {
+        logger.warn(
+          {
+            reason: "operation_busy",
+            lockIndex: index,
+            lockCount: orderedLockPaths.length,
+          },
+          "operational resource lock acquisition timed out",
+        );
+        throw new SupervisorError(
+          "CONFLICT",
+          "The workspace resource is currently busy with another operation",
+          { details: { reason: "operation_busy" } },
+        );
+      }
+      throw error;
+    }
+  };
+
+  return acquireAt(0);
+}
+
 export async function realDirectory(path: string): Promise<string | null> {
   try {
-    const info = await lstat(path);
-    if (!info.isDirectory() || (await realpath(path)) !== path)
-      throw workspaceRefused(
-        "workspace path does not name a canonical private directory",
-      );
-
-    return path;
+    const verified = await assertCanonicalDirectoryNoFollow(path);
+    return verified.realPath;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
 }
 
-export async function privateDirectory(parent: string, name: string): Promise<string> {
+export async function privateDirectory(
+  parent: string,
+  name: string,
+): Promise<string> {
   const path = join(parent, name);
   if (!isUnderRoot(parent, path))
-    throw workspaceRefused("workspace directory escaped its private root");
+    throw operationalPathUnsafeError(
+      "workspace directory escaped its private root",
+    );
   await mkdir(path, { recursive: true, mode: 0o700 });
-  if (!(await realDirectory(path)))
-    throw workspaceRefused("workspace directory escaped its private root");
+  const verified = await assertCanonicalDirectoryNoFollow(path, parent);
 
-  return path;
+  return verified.realPath;
 }
 
-export async function withRepositoryCache<T>(
+async function assertUnrewrittenSourceAddress(
   source: string,
-  managedRoot: string,
-  use: (repositoryPath: string) => Promise<T>,
-  assertOwner?: () => void,
-): Promise<T> {
+  repositoryPath: string,
+  logger: Logger,
+): Promise<void> {
+  const policy = repositoryGitPolicy();
   const cacheKey = workspaceEvidenceDigest(source);
-  const repositoryRoot = await privateDirectory(managedRoot, "repositories");
+  // Check the saved repository-local cache binding and reject repo-local
+  // insteadOf/pushInsteadOf/pushurl/[include] tampering while allowing
+  // operator-configured host-account HOME/.gitconfig URL rewrites.
+  const localOnly = { ignoreGlobalConfig: true } as const;
 
-  return withSqliteFileLock(join(repositoryRoot, cacheKey), async () => {
-    assertOwner?.();
-    const repositoryPath = join(repositoryRoot, cacheKey);
+  const [localOrigin, fetchUrls, pushUrls, lsRemoteUrl] = await Promise.all([
+    executeWorkspaceGit(
+      [
+        ...policy,
+        "-C",
+        repositoryPath,
+        "config",
+        "--local",
+        "--get-all",
+        "remote.origin.url",
+      ],
+      localOnly,
+    ),
+    executeWorkspaceGit(
+      [...policy, "-C", repositoryPath, "remote", "get-url", "--all", "origin"],
+      localOnly,
+    ),
+    executeWorkspaceGit(
+      [
+        ...policy,
+        "-C",
+        repositoryPath,
+        "remote",
+        "get-url",
+        "--push",
+        "--all",
+        "origin",
+      ],
+      localOnly,
+    ),
+    executeWorkspaceGit(
+      [...policy, "-C", repositoryPath, "ls-remote", "--get-url", "--", source],
+      localOnly,
+    ),
+  ]);
+
+  if (
+    localOrigin !== source ||
+    fetchUrls !== source ||
+    pushUrls !== source ||
+    lsRemoteUrl !== source
+  ) {
+    logger.error(
+      {
+        reason: "operational_preparation_path_unsafe",
+        check:
+          localOrigin !== source
+            ? "local-origin"
+            : fetchUrls !== source
+              ? "remote-get-url"
+              : pushUrls !== source
+                ? "remote-get-url-push"
+                : "ls-remote-get-url",
+        cacheKey,
+      },
+      "rejected mismatched or rewritten private Git cache remote",
+    );
+    throw operationalPathUnsafeError(
+      "the private Git cache no longer matches its approved source",
+    );
+  }
+}
+
+async function ensureRepositoryCacheLocked(
+  source: string,
+  repositoryPath: string,
+  assertOwner?: () => void,
+  logger: Logger = defaultFenceLogger,
+): Promise<string> {
+  assertOwner?.();
+  const policy = repositoryGitPolicy();
+  let createdCache = false;
+  try {
     if (!(await realDirectory(repositoryPath))) {
       await mkdir(repositoryPath, { mode: 0o700 });
-      await executeWorkspaceGit(["-C", repositoryPath, "init", "-q"]);
+      createdCache = true;
+      await executeWorkspaceGit([...policy, "-C", repositoryPath, "init", "-q"]);
       await executeWorkspaceGit([
+        ...policy,
         "-C",
         repositoryPath,
         "remote",
@@ -73,30 +314,43 @@ export async function withRepositoryCache<T>(
         source,
       ]);
     }
-    // Check the saved binding before Git applies account-local URL rewrites.
-    const origin = await executeWorkspaceGit([
-      "-C",
-      repositoryPath,
-      "config",
-      "--local",
-      "--get-all",
-      "remote.origin.url",
-    ]);
-    if (origin !== source)
-      throw workspaceRefused(
-        "the private Git cache no longer matches its approved source",
-      );
+    await assertUnrewrittenSourceAddress(source, repositoryPath, logger);
 
+    return repositoryPath;
+  } catch (error) {
+    if (createdCache) {
+      await rm(repositoryPath, { recursive: true, force: true }).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+export async function withRepositoryCache<T>(
+  source: string,
+  managedRoot: string,
+  use: (repositoryPath: string) => Promise<T>,
+  assertOwner?: () => void,
+  logger: Logger = defaultFenceLogger,
+): Promise<T> {
+  const cacheKey = workspaceEvidenceDigest(source);
+  const repositoryRoot = await privateDirectory(managedRoot, "repositories");
+  const repositoryPath = join(repositoryRoot, cacheKey);
+
+  return withSqliteFileLock(repositoryPath, async () => {
+    await ensureRepositoryCacheLocked(source, repositoryPath, assertOwner, logger);
     return use(repositoryPath);
   });
 }
 
 async function fetchWorkspaceCommit(
   repositoryPath: string,
+  source: string,
   commit: string,
 ): Promise<void> {
+  const policy = repositoryGitPolicy();
   try {
     await executeWorkspaceGit([
+      ...policy,
       "-C",
       repositoryPath,
       "fetch",
@@ -130,11 +384,13 @@ export async function verifyWorkspaceSourcePin(
     await realpath(runtimeRoot),
     "managed-workspaces",
   );
+  const policy = repositoryGitPolicy();
 
   return withRepositoryCache(source, managedRoot, async (repositoryPath) => {
-    await fetchWorkspaceCommit(repositoryPath, commit);
+    await fetchWorkspaceCommit(repositoryPath, source, commit);
     try {
       const resolved = await executeWorkspaceGit([
+        ...policy,
         "-C",
         repositoryPath,
         "rev-parse",
@@ -145,6 +401,7 @@ export async function verifyWorkspaceSourcePin(
       if (!GIT_OBJECT_ID.test(resolved))
         throw workspaceRefused("The pin is not a Git commit");
       await executeWorkspaceGit([
+        ...policy,
         "-C",
         repositoryPath,
         "merge-base",
@@ -164,22 +421,87 @@ export async function verifyWorkspaceSourcePin(
   });
 }
 
-export async function prepareGitWorktree(args: {
+async function rollbackCreatedWorktree(args: {
+  repositoryPath: string;
   source: string;
-  managedRoot: string;
+  workspacePath: string;
+  branchRef?: string | null;
+  branchSha?: string | null;
+  logger: Logger;
+}): Promise<void> {
+  const { repositoryPath, source, workspacePath, branchRef, branchSha, logger } =
+    args;
+  const policy = repositoryGitPolicy();
+  logger.warn(
+    {
+      hasBranch: Boolean(branchRef),
+    },
+    "rolling back uncommitted worktree preparation after failure",
+  );
+  try {
+    await executeWorkspaceGit([
+      ...policy,
+      "-C",
+      repositoryPath,
+      "worktree",
+      "remove",
+      "--force",
+      "--",
+      workspacePath,
+    ]);
+  } catch {
+    await rm(workspacePath, { recursive: true, force: true }).catch(() => {});
+  }
+  await executeWorkspaceGit([
+    ...policy,
+    "-C",
+    repositoryPath,
+    "worktree",
+    "prune",
+  ]).catch(() => {});
+  if (branchRef) {
+    const deleteArgs = branchSha
+      ? ["update-ref", "-d", branchRef, branchSha]
+      : ["update-ref", "-d", branchRef];
+    await executeWorkspaceGit([...policy, "-C", repositoryPath, ...deleteArgs]).catch(
+      () => {},
+    );
+  }
+}
+
+async function prepareGitWorktreeLocked(args: {
+  source: string;
+  repositoryPath: string;
   workspacePath: string;
   commit: string;
+  branchName?: string;
   assertOwner: () => void;
   assertMayCreate?: () => void;
-}): Promise<{ path: string; repositoryPath: string; observedCommit: string }> {
-  const { source, managedRoot, workspacePath, commit, assertOwner } = args;
+  logger?: Logger;
+}): Promise<{
+  path: string;
+  repositoryPath: string;
+  observedCommit: string;
+  createdCheckout: boolean;
+  createdBranchRef: string | null;
+}> {
+  const { source, repositoryPath, workspacePath, commit, branchName, assertOwner } =
+    args;
+  const logger = args.logger ?? defaultFenceLogger;
+  const policy = repositoryGitPolicy();
 
-  return withRepositoryCache(source, managedRoot, async (repositoryPath) => {
-    assertOwner();
+  await ensureRepositoryCacheLocked(source, repositoryPath, assertOwner, logger);
+  assertOwner();
+
+  let createdCheckout = false;
+  let createdBranchRef: string | null = null;
+
+  try {
     if (!(await realDirectory(workspacePath))) {
       args.assertMayCreate?.();
-      await fetchWorkspaceCommit(repositoryPath, commit);
+      await fetchWorkspaceCommit(repositoryPath, source, commit);
       const kind = await executeWorkspaceGit([
+        ...policy,
         "-C",
         repositoryPath,
         "cat-file",
@@ -190,20 +512,55 @@ export async function prepareGitWorktree(args: {
         throw workspaceRefused("the pinned Git object is not a commit");
       assertOwner();
       args.assertMayCreate?.();
-      await executeWorkspaceGit([
-        "-C",
-        repositoryPath,
-        "worktree",
-        "add",
-        "--detach",
-        "--",
-        workspacePath,
-        commit,
-      ]);
+      if (branchName !== undefined) {
+        const ref = `refs/heads/${branchName}`;
+        const existingRef = await executeWorkspaceGit([
+          ...policy,
+          "-C",
+          repositoryPath,
+          "for-each-ref",
+          "--format=%(refname)",
+          ref,
+        ]);
+        if (existingRef === ref) {
+          throw new SupervisorError(
+            "CONFLICT",
+            "The operational branch ref already exists in the repository cache",
+            { details: { reason: "workspace_rejected" } },
+          );
+        }
+        await executeWorkspaceGit([
+          ...policy,
+          "-C",
+          repositoryPath,
+          "worktree",
+          "add",
+          "-b",
+          branchName,
+          "--",
+          workspacePath,
+          commit,
+        ]);
+        createdBranchRef = ref;
+      } else {
+        await executeWorkspaceGit([
+          ...policy,
+          "-C",
+          repositoryPath,
+          "worktree",
+          "add",
+          "--detach",
+          "--",
+          workspacePath,
+          commit,
+        ]);
+      }
+      createdCheckout = true;
     }
 
-    const [observedCommit, commonDirectory] = await Promise.all([
+    const [observedCommit, commonDirectory, symbolicHead] = await Promise.all([
       executeWorkspaceGit([
+        ...policy,
         "-C",
         workspacePath,
         "rev-parse",
@@ -211,23 +568,89 @@ export async function prepareGitWorktree(args: {
         "HEAD^{commit}",
       ]),
       executeWorkspaceGit([
+        ...policy,
         "-C",
         workspacePath,
         "rev-parse",
         "--path-format=absolute",
         "--git-common-dir",
       ]),
+      branchName !== undefined
+        ? executeWorkspaceGit([
+            ...policy,
+            "-C",
+            workspacePath,
+            "rev-parse",
+            "--symbolic-full-name",
+            "HEAD",
+          ])
+        : Promise.resolve("HEAD"),
     ]);
     if (
       observedCommit !== commit ||
-      nativeGitPath(commonDirectory) !== join(repositoryPath, ".git")
+      nativeGitPath(commonDirectory) !== join(repositoryPath, ".git") ||
+      (branchName !== undefined && symbolicHead !== `refs/heads/${branchName}`)
     )
       throw workspaceRefused(
         "the retained worktree differs from the pinned Git source",
       );
 
-    return { path: workspacePath, repositoryPath, observedCommit };
-  }, assertOwner);
+    return {
+      path: workspacePath,
+      repositoryPath,
+      observedCommit,
+      createdCheckout,
+      createdBranchRef,
+    };
+  } catch (error) {
+    if (createdCheckout) {
+      await rollbackCreatedWorktree({
+        repositoryPath,
+        source,
+        workspacePath,
+        branchRef: createdBranchRef,
+        branchSha: commit,
+        logger,
+      });
+    }
+    throw error;
+  }
+}
+
+export async function prepareGitWorktree(args: {
+  source: string;
+  managedRoot: string;
+  workspacePath: string;
+  commit: string;
+  branchName?: string;
+  assertOwner: () => void;
+  assertMayCreate?: () => void;
+  logger?: Logger;
+}): Promise<{ path: string; repositoryPath: string; observedCommit: string }> {
+  const { source, managedRoot, workspacePath, commit, branchName, assertOwner } =
+    args;
+  const cacheKey = workspaceEvidenceDigest(source);
+  const repositoryRoot = await privateDirectory(managedRoot, "repositories");
+  const repositoryPath = join(repositoryRoot, cacheKey);
+
+  return withSqliteFileLock(repositoryPath, async () => {
+    const result = await prepareGitWorktreeLocked({
+      source,
+      repositoryPath,
+      workspacePath,
+      commit,
+      branchName,
+      assertOwner,
+      assertMayCreate: args.assertMayCreate,
+      logger: args.logger,
+    });
+
+    return {
+      path: result.path,
+      repositoryPath: result.repositoryPath,
+      observedCommit: result.observedCommit,
+    };
+  });
 }
 
 async function reuseSharedRoot(
@@ -274,8 +697,10 @@ export async function prepareOwnedWorkspace(args: {
   runtimeRoot: string;
   assertOwner: () => void;
   assertMayCreate: () => void;
+  logger?: Logger;
 }): Promise<PreparedWorkspace> {
   const { request, source, state, registry, runtimeRoot, assertOwner } = args;
+  const logger = args.logger ?? defaultFenceLogger;
   const { payload, owner } = request;
   const canonicalRuntimeRoot = await realpath(runtimeRoot);
   const managedPath = join(
@@ -292,39 +717,324 @@ export async function prepareOwnedWorkspace(args: {
     "managed-workspaces",
   );
   const directory = await privateDirectory(managedRoot, "runs");
+  const managedRootIdentity =
+    await assertCanonicalDirectoryNoFollow(managedRoot);
+  const runsDirIdentity = await assertCanonicalDirectoryNoFollow(
+    directory,
+    managedRoot,
+  );
   const workspacePath = join(
     directory,
     workspaceEvidenceDigest([owner.runId, request.command.id]),
   );
+  const companyEmptyWorkspacePath =
+    payload.mode === "emptyDirectory" && payload.companyId !== undefined
+      ? join(
+          directory,
+          ".company",
+          createHash("sha256")
+            .update(JSON.stringify([payload.companyId, owner.runId]))
+            .digest("hex"),
+        )
+      : workspacePath;
+
+  assertOwner();
+  // Once the physical checkout exists, registration must finish even during Stop.
+  // A replay can only recover this command's own private path.
+  if (
+    payload.mode === "sharedWorktree" ||
+    payload.mode === "directory" ||
+    !(await realDirectory(companyEmptyWorkspacePath))
+  )
+    args.assertMayCreate();
+
+  const verifyAncestors = async (): Promise<void> => {
+    try {
+      await verifyWorkspaceFileRoot(managedRootIdentity);
+      await verifyWorkspaceFileRoot(runsDirIdentity);
+    } catch {
+      logger.error(
+        { reason: "operational_preparation_path_unsafe" },
+        "managed workspace ancestor changed between prepare and lock",
+      );
+      throw operationalPathUnsafeError(
+        "managed workspace root changed during preparation",
+      );
+    }
+  };
+
+  if (payload.mode === "ownWorktree" || payload.mode === "readOnlyCheckout") {
+    if (
+      payload.mode === "readOnlyCheckout" &&
+      !supportsProtectedWorkspaceInputs()
+    ) {
+      logger.warn(
+        {
+          mode: payload.mode,
+          platform: process.platform,
+          reason: "read_only_process_unavailable",
+        },
+        "readOnlyCheckout refused: native read-only process driver unavailable",
+      );
+      throw new SupervisorError(
+        "EXECUTOR_UNAVAILABLE",
+        "The selected supervisor cannot enforce read-only checkout writes. Configure its native read-only process driver.",
+        { details: { reason: "read_only_process_unavailable" } },
+      );
+    }
+    if (!source)
+      throw workspaceRefused(
+        "the repository is not approved on this supervisor",
+      );
+    const requestedBranchRef =
+      payload.mode === "ownWorktree" ? payload.branch?.ref : undefined;
+    if (requestedBranchRef !== undefined) {
+      const expectedRef = `refs/heads/maister-op/${owner.runId}`;
+      if (requestedBranchRef !== expectedRef) {
+        logger.warn(
+          {
+            runId: owner.runId,
+            requestedBranchRef,
+            reason: "workspace_rejected",
+          },
+          "rejected operational branch ref that does not match owning run",
+        );
+        throw workspaceRefused(
+          "The operational branch ref must match the owning Run",
+        );
+      }
+    }
+    const branchName =
+      requestedBranchRef !== undefined
+        ? requestedBranchRef.slice("refs/heads/".length)
+        : undefined;
+    const repositoryRoot = await privateDirectory(managedRoot, "repositories");
+    const repositoryPath = join(repositoryRoot, workspaceEvidenceDigest(source));
+
+    return withOperationalResourceLocks(
+      {
+        managedRoot,
+        storeId: state.storeId,
+        repositoryCacheSources: [source],
+        primaryPath: workspacePath,
+        logger,
+      },
+      async () => {
+        await verifyAncestors();
+        const prepared = await prepareGitWorktreeLocked({
+          source,
+          repositoryPath,
+          workspacePath,
+          commit: payload.commit,
+          branchName,
+          assertOwner,
+          assertMayCreate: args.assertMayCreate,
+          logger,
+        });
+        let newlyAdoptedHandleId: string | null = null;
+        try {
+          assertOwner();
+          const { handle, replayed } = await registry.adopt({
+            runId: owner.runId,
+            projectSlug: payload.repositoryId,
+            kind: "git_worktree",
+            path: prepared.path,
+            repoPath: prepared.repositoryPath,
+          });
+          if (!replayed) newlyAdoptedHandleId = handle.id;
+          assertOwner();
+          state.recordWorkspaceInput(
+            handle.id,
+            1,
+            payload.inputDigest,
+            payload.mode,
+          );
+          if (requestedBranchRef !== undefined) {
+            const existingBranch =
+              state.operationalIntegrity.getWorktreeBranch(handle.id);
+            if (existingBranch) {
+              if (
+                existingBranch.branchRef !== requestedBranchRef ||
+                existingBranch.baseCommit !== prepared.observedCommit ||
+                existingBranch.deletedAt !== null
+              ) {
+                throw workspaceRefused(
+                  "Recorded operational branch conflicts with requested worktree branch",
+                );
+              }
+            } else {
+              state.operationalIntegrity.registerWorktreeBranch({
+                workspaceId: handle.id,
+                branchRef: requestedBranchRef,
+                baseCommit: prepared.observedCommit,
+              });
+              logger.info(
+                {
+                  workspaceHandle: handle.id,
+                  ownedBranchRef: requestedBranchRef,
+                },
+                "registered exclusive host-private operational worktree branch",
+              );
+            }
+          }
+
+          return {
+            workspace: {
+              handle: handle.id,
+              generation: 1,
+              mode: payload.mode,
+              observedCommit: prepared.observedCommit,
+            },
+            inputDigest: payload.inputDigest,
+          };
+        } catch (error) {
+          if (newlyAdoptedHandleId) {
+            state.releaseWorkspace(
+              newlyAdoptedHandleId,
+              new Date().toISOString(),
+            );
+          }
+          if (prepared.createdCheckout) {
+            await rollbackCreatedWorktree({
+              repositoryPath: prepared.repositoryPath,
+              source,
+              workspacePath: prepared.path,
+              branchRef: prepared.createdBranchRef,
+              branchSha: payload.commit,
+              logger,
+            });
+          }
+          throw error;
+        }
+      },
+    );
+  }
+
+  if (payload.mode === "emptyDirectory") {
+    const companyId = payload.companyId;
+    if (companyId !== undefined && !state.getActiveCompanyBinding(companyId)) {
+      logger.warn(
+        {
+          runId: owner.runId,
+          companyId,
+          reason: "company_binding_required",
+        },
+        "refused company emptyDirectory preparation without applied company binding",
+      );
+      throw new SupervisorError(
+        "PRECONDITION",
+        "An applied company binding is required",
+        { details: { reason: "company_binding_required" } },
+      );
+    }
+    const targetParent =
+      companyId !== undefined
+        ? await privateDirectory(directory, ".company")
+        : directory;
+    const targetLeaf =
+      companyId !== undefined
+        ? createHash("sha256")
+            .update(JSON.stringify([companyId, owner.runId]))
+            .digest("hex")
+        : workspacePath.slice(directory.length + 1);
+    const targetWorkspacePath = join(targetParent, targetLeaf);
+
+    return withOperationalResourceLocks(
+      {
+        managedRoot,
+        storeId: state.storeId,
+        primaryPath: targetWorkspacePath,
+        logger,
+      },
+      async () => {
+        await verifyAncestors();
+        if (companyId !== undefined && !state.getActiveCompanyBinding(companyId)) {
+          throw new SupervisorError(
+            "PRECONDITION",
+            "An applied company binding is required",
+            { details: { reason: "company_binding_required" } },
+          );
+        }
+        let createdCheckout = false;
+        let newlyAdoptedHandleId: string | null = null;
+        try {
+          if (!(await realDirectory(targetWorkspacePath))) {
+            args.assertMayCreate();
+            await privateDirectory(targetParent, targetLeaf);
+            createdCheckout = true;
+          }
+          assertOwner();
+          const { handle, replayed } = await registry.adopt(
+            companyId !== undefined
+              ? {
+                  runId: owner.runId,
+                  projectSlug: "_company",
+                  kind: "directory",
+                  path: targetWorkspacePath,
+                  owner: { kind: "company", companyId },
+                }
+              : {
+                  runId: owner.runId,
+                  projectSlug: "addressed",
+                  kind: "directory",
+                  path: targetWorkspacePath,
+                },
+          );
+          if (!replayed) newlyAdoptedHandleId = handle.id;
+          assertOwner();
+          if (companyId !== undefined && !state.getActiveCompanyBinding(companyId)) {
+            throw new SupervisorError(
+              "PRECONDITION",
+              "An applied company binding is required",
+              { details: { reason: "company_binding_required" } },
+            );
+          }
+          state.recordWorkspaceInput(
+            handle.id,
+            1,
+            payload.inputDigest,
+            payload.mode,
+          );
+
+          return {
+            workspace: {
+              handle: handle.id,
+              generation: 1,
+              mode: payload.mode,
+              observedCommit: null,
+            },
+            inputDigest: payload.inputDigest,
+          };
+        } catch (error) {
+          if (newlyAdoptedHandleId) {
+            state.releaseWorkspace(
+              newlyAdoptedHandleId,
+              new Date().toISOString(),
+            );
+          }
+          if (createdCheckout) {
+            logger.warn(
+              { mode: "emptyDirectory", companyScoped: companyId !== undefined },
+              "rolling back uncommitted emptyDirectory preparation after failure",
+            );
+            await rm(targetWorkspacePath, {
+              recursive: true,
+              force: true,
+            }).catch(() => {});
+          }
+          throw error;
+        }
+      },
+    );
+  }
+
   let path = workspacePath;
   let repositoryPath: string | undefined;
   let observedCommit: string | null = null;
   let kind: "directory" | "git_worktree" = "directory";
   let projectSlug = "addressed";
 
-  assertOwner();
-  // Once the physical checkout exists, registration must finish even during Stop.
-  // A replay can only recover this command's own private path.
-  if (payload.mode === "sharedWorktree" || payload.mode === "directory" || !(await realDirectory(workspacePath)))
-    args.assertMayCreate();
-  if (payload.mode === "ownWorktree" || payload.mode === "readOnlyCheckout") {
-    if (!source)
-      throw workspaceRefused(
-        "the repository is not approved on this supervisor",
-      );
-    const prepared = await prepareGitWorktree({
-      source,
-      managedRoot,
-      workspacePath,
-      commit: payload.commit,
-      assertOwner,
-      assertMayCreate: args.assertMayCreate,
-    });
-    repositoryPath = prepared.repositoryPath;
-    observedCommit = prepared.observedCommit;
-    projectSlug = payload.repositoryId;
-    kind = "git_worktree";
-  } else if (payload.mode === "sharedWorktree") {
+  if (payload.mode === "sharedWorktree") {
     const parent = await reuseSharedRoot(
       state,
       payload.parentHandle,
@@ -347,18 +1057,17 @@ export async function prepareOwnedWorkspace(args: {
     if (!source)
       throw workspaceRefused("the directory profile is not approved");
     path = await realpath(source);
-  } else {
-    await privateDirectory(
-      directory,
-      workspacePath.slice(directory.length + 1),
-    );
   }
 
-  const lockDirectory = await privateDirectory(managedRoot, "locks");
-
-  return withSqliteFileLock(
-    join(lockDirectory, workspaceEvidenceDigest(path)),
+  return withOperationalResourceLocks(
+    {
+      managedRoot,
+      storeId: state.storeId,
+      primaryPath: path,
+      logger,
+    },
     async () => {
+      await verifyAncestors();
       assertOwner();
       if (payload.mode === "directory") {
         const existing = state.activeWorkspacePathOwner(path);
@@ -367,30 +1076,42 @@ export async function prepareOwnedWorkspace(args: {
             "the directory already has an active workspace owner",
           );
       }
-      const { handle } = await registry.adopt({
-        runId: owner.runId,
-        projectSlug,
-        kind,
-        path,
-        ...(repositoryPath === undefined ? {} : { repoPath: repositoryPath }),
-      });
-      assertOwner();
-      state.recordWorkspaceInput(
-        handle.id,
-        1,
-        payload.inputDigest,
-        payload.mode,
-      );
+      let newlyAdoptedHandleId: string | null = null;
+      try {
+        const { handle, replayed } = await registry.adopt({
+          runId: owner.runId,
+          projectSlug,
+          kind,
+          path,
+          ...(repositoryPath === undefined ? {} : { repoPath: repositoryPath }),
+        });
+        if (!replayed) newlyAdoptedHandleId = handle.id;
+        assertOwner();
+        state.recordWorkspaceInput(
+          handle.id,
+          1,
+          payload.inputDigest,
+          payload.mode,
+        );
 
-      return {
-        workspace: {
-          handle: handle.id,
-          generation: 1,
-          mode: payload.mode,
-          observedCommit,
-        },
-        inputDigest: payload.inputDigest,
-      };
+        return {
+          workspace: {
+            handle: handle.id,
+            generation: 1,
+            mode: payload.mode,
+            observedCommit,
+          },
+          inputDigest: payload.inputDigest,
+        };
+      } catch (error) {
+        if (newlyAdoptedHandleId) {
+          state.releaseWorkspace(
+            newlyAdoptedHandleId,
+            new Date().toISOString(),
+          );
+        }
+        throw error;
+      }
     },
   );
 }

@@ -3,6 +3,7 @@ import "server-only";
 import { qualificationSource } from "./qualification-source";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type {
   TaskQualificationMode,
   TaskQualificationValue,
@@ -12,7 +13,7 @@ import type {
 
 import { createHash } from "node:crypto";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
@@ -20,6 +21,7 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 import { loadTaskQualificationMaterial } from "@/lib/tasks/launch-input";
 import { taskTriageAutoEnqueuePredicate } from "@/lib/tasks/qualification-predicates";
 import {
+  executionAssignments,
   projects,
   projectTokens,
   runs,
@@ -27,6 +29,7 @@ import {
   type Run,
   tasks,
   taskLaunchIntents,
+  workspaces,
 } from "@/lib/db/schema";
 import { validateVerdictRefs } from "@/lib/services/triage";
 import { recordTaskActivity, actorForUserId } from "@/lib/social/activity";
@@ -720,7 +723,9 @@ export async function prepareQualificationPublication(
     | "taskQualificationSnapshot"
     | "resultContract"
     | "taskId"
-  >,
+  > &
+    Partial<Pick<Run, "executionAssignmentId">>,
+  opts: { transport?: ExecutionHostTransport } = {},
 ): Promise<
   (
     tx: Db,
@@ -764,11 +769,36 @@ export async function prepareQualificationPublication(
       .where(eq(projects.id, projectId));
 
     if (project) {
+      let hostId: string | undefined;
+      if (run.executionAssignmentId) {
+        const [assign] = await db
+          .select({ executionHostId: executionAssignments.executionHostId })
+          .from(executionAssignments)
+          .where(eq(executionAssignments.id, run.executionAssignmentId))
+          .limit(1);
+        hostId = assign?.executionHostId;
+      }
+      if (!hostId) {
+        const [ws] = await db
+          .select({ executionHostId: workspaces.executionHostId })
+          .from(workspaces)
+          .where(
+            and(
+              eq(workspaces.runId, run.id),
+              eq(workspaces.ownershipKind, "host_owned"),
+              isNull(workspaces.removedAt),
+            ),
+          )
+          .limit(1);
+        hostId = ws?.executionHostId ?? undefined;
+      }
       try {
         currentProof = await qualificationSource(db, {
           projectId,
           repoPath: project.repoPath,
           branch: frozen.target,
+          ...(hostId ? { hostId } : {}),
+          ...(opts.transport ? { transport: opts.transport } : {}),
         });
       } catch (error) {
         log.warn(

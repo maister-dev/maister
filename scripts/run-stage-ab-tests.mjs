@@ -20,6 +20,7 @@ export const laneSuites = {
     "wss-workload-control", "workspace-preparation",
     "https-poll-multi-window", "data-plane-capabilities", "workload-project-probes",
     "workspace-file-ref", "non-run-receipts", "local-slot-admission", "host-state-stage-d",
+    "operational-integrity", "operational-integrity-upgrade",
   ].map((name) => `src/__tests__/${name}.integration.test.ts`),
   web: [
     "lib/__tests__/supervisor-client-binary.integration.test.ts",
@@ -93,6 +94,13 @@ export const laneSuites = {
     "lib/execution-host/__tests__/registration-intent.integration.test.ts",
     "lib/execution-host/__tests__/remote-registration.integration.test.ts",
     "lib/execution-host/__tests__/repository-read.integration.test.ts",
+    // Remote operational agent controls (ADR-251) — balanced 2 per shard across 3 shards.
+    "lib/agents/__tests__/remote-operational.integration.test.ts",
+    "lib/agents/__tests__/remote-triager.integration.test.ts",
+    "lib/agents/__tests__/remote-intake.integration.test.ts",
+    "lib/specialist-assignments/__tests__/remote-company.integration.test.ts",
+    "lib/execution-host/__tests__/operational-profiles.integration.test.ts",
+    "lib/db/__tests__/remote-operational-upgrade.integration.test.ts",
   ],
   // AT-16: one real production web (fresh `next build`, `server.ts`) under a
   // kernel isolation driver against a real supervisor — runs alone because

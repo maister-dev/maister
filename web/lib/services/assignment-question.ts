@@ -13,10 +13,17 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { activatePersistedAgentQuestion } from "./agent-question";
+
+import {
+  assertOperationalAdapterResumeSupported,
+  REMOTE_OPERATIONAL_PROFILES,
+} from "@/lib/agents/operational-remote-launch";
+import { workspaces } from "@/lib/db/schema";
+import { evaluateAssignmentCapability } from "@/lib/execution-host/capability-decision";
 
 import { assignmentClarificationInput } from "@/lib/specialist-assignments/question-input";
 import { assertAssignmentQuestionCapacity } from "@/lib/specialist-assignments/question-capacity";
@@ -235,7 +242,11 @@ async function persistAssignmentQuestion(
     };
   }
   const mediaQuestion = isMediaStructuredAsk(input.schema);
-  if (mediaQuestion && (owner.kind !== "project" || process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS !== "1"))
+  if (
+    mediaQuestion &&
+    ((owner.kind !== "project" && owner.kind !== "company") ||
+      process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS !== "1")
+  )
     throw new MaisterError("PRECONDITION", "Structured Ask v2 is unavailable for this assignment owner", {
       details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE },
     });
@@ -325,6 +336,54 @@ async function persistAssignmentQuestion(
           "PRECONDITION",
           "Clarification requires the current owned session",
         );
+      const [hostOwnedWs] = await tx
+        .select({ ownershipKind: workspaces.ownershipKind })
+        .from(workspaces)
+        .where(
+          and(
+            eq(workspaces.runId, runId),
+            eq(workspaces.ownershipKind, "host_owned"),
+          ),
+        )
+        .limit(1);
+      if (hostOwnedWs?.ownershipKind === "host_owned") {
+        if (!REMOTE_OPERATIONAL_PROFILES.interactiveHitl) {
+          throw new MaisterError(
+            "PRECONDITION",
+            "Interactive human questions for remote operational agents are not yet enabled",
+            { details: { reason: "workspace_protocol_unsupported" } },
+          );
+        }
+        const adapterId = session.runnerSnapshot?.adapter;
+        if (adapterId) {
+          assertOperationalAdapterResumeSupported(adapterId);
+        }
+        const checkpointDecision = await evaluateAssignmentCapability(
+          tx as unknown as Db,
+          source.execution_assignment_id,
+          { kind: "session_checkpoint" },
+        );
+        if (!checkpointDecision.allowed) {
+          log.warn(
+            {
+              runId,
+              assignmentId: source.execution_assignment_id,
+              reason: checkpointDecision.reason,
+            },
+            "remote specialist assignment ask_human refused: host lacks session checkpoint capability",
+          );
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "The selected supervisor does not support session checkpointing for human questions",
+            {
+              details: {
+                reason: "host_transport_operations_unavailable",
+                capabilityReason: checkpointDecision.reason,
+              },
+            },
+          );
+        }
+      }
       const captured = await captureAgentPauseSource(tx, {
         runId,
         assignmentId: source.execution_assignment_id,

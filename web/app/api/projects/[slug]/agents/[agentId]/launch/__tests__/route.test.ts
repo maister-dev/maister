@@ -69,9 +69,33 @@ describe("POST /api/projects/[slug]/agents/[agentId]/launch", () => {
     expect(mocks.launchAgentRun).toHaveBeenCalledWith({
       agentId: "core:triager",
       projectId: "project-1",
+      userId: "user-1",
       taskId: null,
       launchOverrideRunnerId: "opencode-default",
       workspace: "repo_read",
+      placement: null,
+      trigger: { source: "manual" },
+    });
+  });
+
+  it("forwards explicit host placement policy to launchAgentRun", async () => {
+    const res = await route.POST(
+      jsonRequest({
+        workspace: "none",
+        placement: { kind: "pinned", executionHostId: "host-remote-1" },
+      }),
+      params("core%3Aops"),
+    );
+
+    expect(res.status).toBe(202);
+    expect(mocks.launchAgentRun).toHaveBeenCalledWith({
+      agentId: "core:ops",
+      projectId: "project-1",
+      userId: "user-1",
+      taskId: null,
+      launchOverrideRunnerId: null,
+      workspace: "none",
+      placement: { kind: "pinned", executionHostId: "host-remote-1" },
       trigger: { source: "manual" },
     });
   });

@@ -13,6 +13,7 @@ BEGIN
       JOIN specialist_owner_claims owner ON owner.assignment_id=subject.id AND owner.run_id=source.id
         AND owner.placement_id=source.execution_assignment_id
       LEFT JOIN run_sessions session ON session.run_id=source.id AND session.session_name='default'
+      LEFT JOIN workspaces ws ON ws.run_id=source.id AND ws.ownership_kind='host_owned'
       WHERE source.id=NEW.source_run_id AND source.company_id=NEW.company_id
         AND source.source_agent_id=NEW.source_agent_id
         AND source.parent_run_id IS NULL AND source.status IN ('Failed','Crashed') AND source.ended_at IS NOT NULL
@@ -41,6 +42,15 @@ BEGIN
             AND EXISTS (SELECT 1 FROM run_sessions slot WHERE slot.run_id=source.id
               AND slot.runner_snapshot=NEW.recipe->'runner' AND slot.runner_id=NEW.selected_runner_id))
         )
+        AND (
+          NOT (witness ? 'hostExecution')
+          OR (
+            ws.id IS NOT NULL
+            AND ws.company_id = source.company_id
+            AND witness->'hostExecution'->>'executionHostId' = ws.execution_host_id
+            AND witness->'hostExecution'->>'workspaceId' = ws.id
+          )
+        )
         AND link.assignment_id=NEW.recipe->'assignment'->>'id'
         AND subject.status='active' AND specialist_current_root_id(subject.id,subject.input_revision)=source.id
         AND NOT specialist_other_unsettled_root(subject.id,source.id)
@@ -54,9 +64,12 @@ BEGIN
         AND NOT EXISTS(SELECT 1 FROM run_sessions bound WHERE bound.run_id=source.id AND bound.acp_session_id IS NOT NULL)
         AND NOT EXISTS(SELECT 1 FROM run_session_incarnations incarnation WHERE incarnation.run_id=source.id AND incarnation.state IN ('created','active'))
         AND NOT EXISTS(SELECT 1 FROM execution_commands command WHERE command.run_id=source.id
-          AND (command.kind IN ('session.prompt','session.steer') OR (command.kind='session.create'
-            AND (command.state='failed' AND command.receipt_evidence->>'phase'='rejected'
-              AND command.receipt_evidence->>'inflight'='false') IS NOT TRUE)))
+          AND (command.kind IN ('session.prompt','session.steer')
+            OR (command.kind='session.create'
+              AND (command.state='failed' AND command.receipt_evidence->>'phase'='rejected'
+                AND command.receipt_evidence->>'inflight'='false') IS NOT TRUE)
+            OR (command.kind IN ('workspace.prepare','workspace.materialize','workspace.integrity.capture','workspace.integrity.advance','workspace.integrity.verify')
+              AND command.state NOT IN ('succeeded','failed','fenced','cancelled'))))
     ) THEN
       RAISE EXCEPTION 'Replacement retry requires the exact settled specialist Run and current owner'
         USING ERRCODE='23514',CONSTRAINT='company_retry_replacement_reference';

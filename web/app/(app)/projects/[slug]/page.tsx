@@ -88,6 +88,7 @@ import { listProjectMcps } from "@/lib/mcp/project-mcp-service";
 import { listProjectMembers } from "@/lib/project-members";
 import { automationListKindSchema } from "@/lib/scheduled-launches/automation-list-selection";
 import { listProjectAutomations } from "@/lib/scheduled-launches/queries";
+import { OPERATIONAL_SAFE_REASONS } from "@/lib/agents/operational-reason-presenter";
 import { listTaskDTOs } from "@/lib/services/tasks";
 import { getPlatformStatus } from "@/lib/execution-host";
 import { listTokenAudit, TOKEN_AUDIT_PAGE_SIZE } from "@/lib/tokens/audit-list";
@@ -298,6 +299,7 @@ export default async function ProjectBoardPage({
   const tLog = await getTranslations("projectLog");
   const tBrain = await getTranslations("brain");
   const tAutomations = await getTranslations("automations");
+  const tOperational = await getTranslations("operationalAgents");
   const displayRepoPath = formatProjectRepoPath(project.repoPath, reposRoot());
 
   const filesLabels = {
@@ -944,6 +946,12 @@ export default async function ProjectBoardPage({
               EXECUTOR_UNAVAILABLE: tAutomations("errors.EXECUTOR_UNAVAILABLE"),
               SPAWN: tAutomations("errors.SPAWN"),
               CRASH: tAutomations("errors.CRASH"),
+              ...Object.fromEntries(
+                Object.entries(OPERATIONAL_SAFE_REASONS).map(([code, spec]) => [
+                  code,
+                  tOperational(`safeReasons.${spec.key}`),
+                ]),
+              ),
             },
             manageAgent: tAutomations("manageAgent"),
             lateByOne: tAutomations("lateByOne"),

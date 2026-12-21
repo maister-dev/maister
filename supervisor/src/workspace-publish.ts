@@ -59,7 +59,8 @@ function publicationRefused(
     | "source_ref_unapproved"
     | "target_ref_changed"
     | "head_changed"
-    | "workspace_writer_active",
+    | "workspace_writer_active"
+    | "operational_delivery_forbidden",
   message: string,
 ): SupervisorError {
   return new SupervisorError(
@@ -92,6 +93,15 @@ export async function ownedWorkspaceSourceGit(
   input: PublicationTargetInput,
 ): Promise<{ workspace: WorkspaceRow; git: readonly string[] }> {
   const { state, source, handle, generation, remoteId } = input;
+  if (
+    state.operationalIntegrity.getWorktreeBranch(handle) !== null ||
+    state.operationalIntegrity.listSnapshotsForWorkspace(handle).length > 0
+  ) {
+    throw publicationRefused(
+      "operational_delivery_forbidden",
+      "Operational workspaces cannot be published, synced, or promoted",
+    );
+  }
   const prepared = loadPreparedWorkspace(state, handle, generation);
   if (
     !prepared ||

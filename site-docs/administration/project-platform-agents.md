@@ -154,7 +154,7 @@ project administrator must inspect and release it.
 
 Verify the execution host in the Run and confirm which workspace the agent requested. After a successful turn, a delivery agent with `none` or `repo_read` can finish as **Done**. Work in a writable worktree follows the project's review process. For a shared workspace, inspect the parent Run's changes. Check the result and Git delivery separately before relying on a commit or pull request.
 
-This workflow covers project delivery agents. Remote operational agents are outside its scope.
+This workflow covers project delivery agents. Operational agents (`kind: operational`) also execute on authorized remote execution hosts according to their declared workspace profile (`none`, explicit-ref `repo_read`, or dedicated `worktree`) with supervisor-owned integrity checks; see [operational agents](/guides/operational-agents) and [execution hosts](/operations/execution-hosts).
 
 ## Deliverable kind
 

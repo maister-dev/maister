@@ -1,7 +1,10 @@
 import type { Db } from "./db";
 import type { ExecutionHostReadiness } from "./types";
 import type { RunStatus } from "@/lib/db/schema";
-import type { CapabilityEvidenceEnvelope } from "../../../runtime/structured-ask-capability";
+import type {
+  CapabilityEvidenceEnvelope,
+  OperationalWorkspaceCapability,
+} from "../../../runtime/structured-ask-capability";
 
 import { randomUUID } from "node:crypto";
 
@@ -66,6 +69,7 @@ export type HostCapabilities = {
   workspaceProtocol?: [1];
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
+  operationalWorkspace?: OperationalWorkspaceCapability;
   multiWindowUploadV2?: boolean;
   workspaceFileRefV1?: boolean;
   structuredAskMediaVersion?: 2;

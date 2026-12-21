@@ -241,7 +241,10 @@ export async function hostForAssignment(
         assignmentId: assignment.id, assignmentHostKey: host.hostKey, observedHostKey: null,
       });
     const result = await ensureAdditionalExecutionHost(peer, {
-      db, now: opts.now, logger: opts.logger,
+      db,
+      now: opts.now,
+      logger: opts.logger,
+      refreshDirectRunners: false,
     });
     if (result.status !== "registered") throw hostUnavailableError(result);
     if (result.host.id !== host.id)
@@ -264,7 +267,11 @@ export async function hostForAssignment(
 
     // A memoized readiness check cannot attest the peer receiving a command
     // or a receipt read. A restart updates the stored boot on the same row.
-    const observed = await ensureLocalExecutionHost({ ...opts, db });
+    const observed = await ensureLocalExecutionHost({
+      ...opts,
+      db,
+      refreshDirectRunners: false,
+    });
 
     if (observed.status !== "registered") throw hostUnavailableError(observed);
     if (observed.host.id !== host.id) {

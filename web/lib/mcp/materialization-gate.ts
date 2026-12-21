@@ -302,3 +302,143 @@ export function assertRequiredMcpServers(
       },
     );
 }
+
+/**
+ * Resolve and validate every declared required MCP ref BEFORE workspace
+ * creation. Never silently withholds a required MCP ref and never substitutes
+ * another transport (e.g., gh CLI) when a binding is missing, untrusted, or
+ * transport-incompatible.
+ */
+export async function resolveAndAssertRequiredOperationalMcps(args: {
+  db: GateDb;
+  projectId: string;
+  requiredMcpRefs: readonly string[];
+  adapter: AdapterId;
+  execTrust: "untrusted" | "trusted";
+}): Promise<{
+  servers: AgentMcpServer[];
+  bindingsByRef: Map<
+    string,
+    Readonly<{
+      refId: string;
+      targetKind: string;
+      targetId: string;
+      configOverlay: Readonly<Record<string, unknown>>;
+    }>
+  >;
+}> {
+  const refs = [...new Set(args.requiredMcpRefs)].filter(Boolean).sort();
+  if (refs.length === 0) {
+    return { servers: [], bindingsByRef: new Map() };
+  }
+
+  const [
+    { loadSelectableCapabilities, resolveCapabilityProfile },
+    { withBoundPlatformMcpRecords },
+    { mapProfileToAgentArtifacts },
+    { loadProjectMcpBindings },
+  ] = await Promise.all([
+    import("@/lib/capabilities/resolver"),
+    import("@/lib/capabilities/bound-platform-mcps"),
+    import("@/lib/capabilities/agent-map"),
+    import("@/lib/mcp/binding-service"),
+  ]);
+
+  const [rawCatalog, mcpBindings, overlays] = await Promise.all([
+    loadSelectableCapabilities(args.projectId, args.db as never),
+    loadProjectMcpBindings(args.projectId, args.db as never),
+    loadProjectMcpOverlays(args.projectId, args.db as never),
+  ]);
+  const catalog = await withBoundPlatformMcpRecords(
+    args.db as never,
+    args.projectId,
+    rawCatalog,
+  );
+
+  const catalogMcpRefs = new Set(
+    catalog
+      .filter((record) => record.kind === "mcp")
+      .map((record) => record.capabilityRefId),
+  );
+  const bindingByRef = new Map(mcpBindings.map((b) => [b.refId, b]));
+  for (const ref of refs) {
+    const binding = bindingByRef.get(ref);
+    if (binding && !binding.enabled) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `Required MCP ${ref} binding is disabled`,
+        { details: { refId: ref, reason: "agent_mcp_target_unavailable" } },
+      );
+    }
+    if (!catalogMcpRefs.has(ref)) {
+      if (binding?.targetKind === "platform") {
+        const trustMap = await loadPlatformTrustByRef(
+          [{ refId: binding.targetId, source: "platform" }],
+          args.db,
+        );
+        if (trustMap.get(binding.targetId) === false) {
+          throw new MaisterError(
+            "PRECONDITION",
+            `Required platform MCP ${ref} is untrusted`,
+            { details: { refId: ref, reason: "platform-untrusted" } },
+          );
+        }
+      }
+      throw new MaisterError(
+        "PRECONDITION",
+        `Required MCP ${ref} has no active executable binding in this project`,
+        { details: { refId: ref, reason: "agent_mcp_target_unavailable" } },
+      );
+    }
+  }
+
+  const profile = resolveCapabilityProfile({
+    projectId: args.projectId,
+    executorAgent: args.adapter as never,
+    mcpBindings,
+    selectedMcpIds: refs,
+    selectedSkillIds: [],
+    selectedRuleIds: [],
+    selectedRestrictionIds: [],
+    planMode: "off",
+    catalog,
+  });
+  const mapped = mapProfileToAgentArtifacts({
+    profile,
+    agent: args.adapter as never,
+  });
+  const mcpEntries = profile.supported
+    .filter((entry) => entry.kind === "mcp")
+    .map((entry) => ({ refId: entry.capabilityRefId, source: entry.source }));
+  const { kept, withheld } = partitionWithheldMcps({
+    mcpServers: mapped.mcpServers,
+    sourceByRef: new Map(mcpEntries.map((entry) => [entry.refId, entry.source])),
+    platformTrustedByRef: await loadPlatformTrustByRef(mcpEntries, args.db),
+    execTrust: args.execTrust,
+    adapter: args.adapter,
+  });
+
+  assertRequiredMcpServers(refs, kept, withheld);
+
+  const servers = overlays.size > 0 ? applyMcpOverlays(kept, overlays) : kept;
+  const bindingsByRef = new Map<
+    string,
+    Readonly<{
+      refId: string;
+      targetKind: string;
+      targetId: string;
+      configOverlay: Readonly<Record<string, unknown>>;
+    }>
+  >();
+  for (const binding of mcpBindings) {
+    if (!refs.includes(binding.refId) || !binding.enabled) continue;
+    bindingsByRef.set(binding.refId, {
+      refId: binding.refId,
+      targetKind: binding.targetKind,
+      targetId: binding.targetId,
+      configOverlay: overlays.get(binding.refId) ?? {},
+    });
+  }
+
+  return { servers, bindingsByRef };
+}

@@ -42,9 +42,32 @@ type Intent = typeof taskLaunchIntents.$inferSelect;
 type Request = typeof taskLaunchRequests.$inferSelect;
 type Reservation = typeof taskLaunchHostReservations.$inferSelect;
 type InteractiveWorkspace =
-  | Readonly<{ flowRevisionId: string; maxUploadBytes?: number; requireWorkspaceFileRef?: boolean; sessionRunners?: Readonly<Record<string, string>>; runnerConfigs?: Readonly<Record<string, string>> }>
-  | Readonly<{ agentId: string; readOnlyCheckout: boolean; maxUploadBytes?: number; requireWorkspaceFileRef?: boolean }>
-  | Readonly<{ readOnlyCheckout: false; maxUploadBytes?: number; requireWorkspaceFileRef?: boolean }>;
+  | Readonly<{
+      flowRevisionId: string;
+      maxUploadBytes?: number;
+      requireWorkspaceFileRef?: boolean;
+      requiresRepositorySource?: boolean;
+      operationalIntegrity?: boolean;
+      sessionRunners?: Readonly<Record<string, string>>;
+      runnerConfigs?: Readonly<Record<string, string>>;
+    }>
+  | Readonly<{
+      agentId: string;
+      readOnlyCheckout: boolean;
+      requiresRepositorySource?: boolean;
+      operationalIntegrity?: boolean;
+      operationalWorktreeBranch?: boolean;
+      requireSessionResume?: boolean;
+      maxUploadBytes?: number;
+      requireWorkspaceFileRef?: boolean;
+    }>
+  | Readonly<{
+      readOnlyCheckout: false;
+      requiresRepositorySource?: boolean;
+      operationalIntegrity?: boolean;
+      maxUploadBytes?: number;
+      requireWorkspaceFileRef?: boolean;
+    }>;
 type Candidate = Readonly<{
   hostId: string;
   occupied: number;
@@ -102,10 +125,32 @@ async function enrolledRunnerScope(
 ) {
   const lease = await readActiveDeliveryLease(db, host.id);
   if (!lease) return { reason: "launch_execution_host_unavailable" } as const;
-  const refusal = runnerTransportRefusal(lease.effectiveOperations);
+  const sourceOpts = {
+    requiresRepositorySource: demand.requiresRepositorySource,
+  };
+  const refusal = runnerTransportRefusal(lease.effectiveOperations, sourceOpts);
   if (refusal) return { reason: refusal } as const;
+  const readSource = () =>
+    readLaunchSourceHost(db, demand.projectId, host.id, sourceOpts).catch(
+      (error: unknown) => {
+        if (
+          isMaisterError(error) &&
+          error.code === "EXECUTOR_UNAVAILABLE" &&
+          error.details?.reason === "launch_source_host_unavailable"
+        )
+          return null;
+        throw error;
+      },
+    );
   const operationDemand = await evaluateOperationDemand(db, host, lease, demand);
-  if (operationDemand.reason) return { reason: operationDemand.reason } as const;
+  if (operationDemand.reason) {
+    if (operationDemand.reason === "operational_integrity_unsupported") {
+      const source = await readSource();
+      if (!source?.binding || source.binding.sessionId !== lease.sessionId)
+        return { reason: "project_binding_required" } as const;
+    }
+    return { reason: operationDemand.reason } as const;
+  }
   const [scoped] = await db.select({ enrollment: executionHostEnrollments, observed: executionHostObservations })
     .from(executionHostEnrollments).innerJoin(executionHostObservations,
       eq(executionHostObservations.hostId, executionHostEnrollments.hostId))
@@ -113,13 +158,30 @@ async function enrolledRunnerScope(
   if (!scoped || scoped.observed.ownerSlots === null) return { reason: "launch_execution_host_unavailable" } as const;
   if (scoped.enrollment.drainRequestedAt) return { reason: "launch_execution_host_draining" } as const;
   const total = Math.min(scoped.observed.ownerSlots, scoped.enrollment.slotCeiling ?? scoped.observed.ownerSlots);
-  const source = await readLaunchSourceHost(db, demand.projectId, host.id).catch((error: unknown) => {
-    if (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE" &&
-        error.details?.reason === "launch_source_host_unavailable") return null;
-    throw error;
-  });
+  const source = await readSource();
   if (!source?.binding || source.binding.sessionId !== lease.sessionId)
     return { reason: "project_binding_required" } as const;
+  for (const siblingProjectId of operationDemand.contextRepositoryIds) {
+    const siblingSource = await readLaunchSourceHost(
+      db,
+      siblingProjectId,
+      host.id,
+      { requiresRepositorySource: true },
+    ).catch((error: unknown) => {
+      if (
+        isMaisterError(error) &&
+        error.code === "EXECUTOR_UNAVAILABLE" &&
+        error.details?.reason === "launch_source_host_unavailable"
+      )
+        return null;
+      throw error;
+    });
+    if (
+      !siblingSource?.binding ||
+      siblingSource.binding.sessionId !== lease.sessionId
+    )
+      return { reason: "project_binding_required" } as const;
+  }
   if (scoped.observed.observationId !== lease.observationId)
     return { reason: "launch_execution_host_unavailable" } as const;
   return { lease, source: source.binding, total, operationDemand } as const;
@@ -467,7 +529,14 @@ async function eligibleCandidate(db: Db, demand: PlacementDemand, host: Executio
         }))
       )
         return { reason: "launch_runner_readiness_required" };
-      await readLaunchSourceHost(db, demand.projectId, hostId);
+      await readLaunchSourceHost(db, demand.projectId, hostId, {
+        requiresRepositorySource: demand.requiresRepositorySource,
+      });
+      for (const siblingProjectId of decision.contextRepositoryIds) {
+        await readLaunchSourceHost(db, siblingProjectId, hostId, {
+          requiresRepositorySource: true,
+        });
+      }
       offered = { total: direct.maxConcurrentRuns, witness: { kind: "local_direct", policyKind: demand.policyKind } };
     }
     const slots = await occupancy(db, hostId, demand.intentId, firstEffect);
@@ -508,11 +577,23 @@ export async function interactiveProjectPlacementPolicy(db: Db, project: Interac
 export async function selectInteractiveProjectHost(
   db: Db, projectId: string, runner: string | readonly string[], policy: TaskLaunchPlacementPolicy, workspace: InteractiveWorkspace = { readOnlyCheckout: false },
 ): Promise<Candidate> {
-  const ids = await launchSourceHostIds(db, projectId, policy);
+  const ids = await launchSourceHostIds(db, projectId, policy, {
+    requiresRepositorySource: workspace.requiresRepositorySource,
+  });
   const runnerIds = typeof runner === "string" ? [runner] : runner;
   const selection = await selectPlacement(db, { projectId, runnerIds, policyKind: policy.kind, ...workspace }, ids);
   if (!selection.candidate) {
     if (selection.reason === "host_ineligible") throw ineligibleHostError();
+    if (
+      selection.reason === "workspace_context_duplicate_alias" ||
+      selection.reason === "workspace_context_unavailable"
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Operational context repository configuration is invalid or unavailable",
+        { details: { reason: selection.reason } },
+      );
+    }
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "No eligible supervisor can start this project Run", {
       details: { reason: selection.reason },
     });
@@ -744,7 +825,7 @@ export async function assertProjectLaunchFirstEffect(db: Db, runId: string, host
   const [row] = await db.select({ reservation: taskLaunchHostReservations, intent: taskLaunchIntents })
     .from(taskLaunchHostReservations).innerJoin(taskLaunchIntents, eq(taskLaunchIntents.id, taskLaunchHostReservations.intentId))
     .where(eq(taskLaunchHostReservations.runId, runId));
-  if (!row) return assertRetainedProjectDemand(db, runId, hostId);
+  if (!row) return assertRetainedProjectDemand(db, runId, hostId, undefined, { isFirstEffect: true });
   const { reservation, intent } = row;
   if (reservation.state !== "transferred" || reservation.hostId !== hostId)
     throw new MaisterError("CONFLICT", "The first effect does not match its reserved supervisor", {

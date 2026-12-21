@@ -28,6 +28,7 @@ import {
 } from "@/lib/agents/chain-depth";
 import { dispatchCompanyAgentEvents } from "@/lib/agents/company-event-dispatch";
 import { launchAgentRun, type LaunchAgentRunResult } from "@/lib/agents/launch";
+import { extractSanitizedAgentTriggerReason } from "@/lib/agents/operational-remote-launch";
 import {
   agentEventMatchFiltersSchema,
   evaluateAgentEventFilter,
@@ -403,16 +404,17 @@ async function executeCronClaim(
     // A refusal (quarantined/disabled/runner unavailable) must not fail
     // the tick — the fire is recorded by the claim; the reason is logged.
     summary.refused += 1;
+    const sanitizedReason = extractSanitizedAgentTriggerReason(
+      err,
+      PROJECT_CRON_REASON_CODES,
+    );
+
     await recordAgentScheduleOutcome({
       db: _db,
       scheduleId: fence.scheduleId,
       fence,
       outcome: isMaisterError(err) ? "refused" : "failed",
-      errorCode: isMaisterError(err)
-        ? (PROJECT_CRON_REASON_CODES.find(
-            (reason) => reason === err.details?.reason,
-          ) ?? err.code)
-        : "CRASH",
+      errorCode: isMaisterError(err) ? (sanitizedReason ?? err.code) : "CRASH",
       errorMessage: "Agent schedule launch was refused",
       now,
     });
@@ -421,6 +423,7 @@ async function executeCronClaim(
         scheduleId: fence.scheduleId,
         agentId: fence.sourceAgentId,
         code: isMaisterError(err) ? err.code : "UNKNOWN",
+        ...(sanitizedReason ? { reason: sanitizedReason } : {}),
         errorType: err instanceof Error ? err.name : typeof err,
         sqlState: pgErrorOf(err)?.code,
         constraint: pgErrorOf(err)?.constraint,
@@ -756,16 +759,17 @@ async function summonMentionedAgents(input: {
         "agent mention summon settled",
       );
     } catch (err) {
+      const sanitizedReason = extractSanitizedAgentTriggerReason(
+        err,
+        PROJECT_COMMENT_REASON_CODES,
+      );
+
       await recordAgentScheduleOutcome({
         db: _db,
         scheduleId: binding.scheduleId,
         fence,
         outcome: isMaisterError(err) ? "refused" : "failed",
-        errorCode: isMaisterError(err)
-          ? (PROJECT_COMMENT_REASON_CODES.find(
-              (reason) => reason === err.details?.reason,
-            ) ?? err.code)
-          : "CRASH",
+        errorCode: isMaisterError(err) ? (sanitizedReason ?? err.code) : "CRASH",
         errorMessage: "Agent mention summon was refused",
         now: new Date(),
       });
@@ -774,6 +778,7 @@ async function summonMentionedAgents(input: {
           eventId: event.id,
           agentId,
           code: isMaisterError(err) ? err.code : "CRASH",
+          ...(sanitizedReason ? { reason: sanitizedReason } : {}),
           err: err instanceof Error ? err.message : String(err),
         },
         "agent mention summon refused",
@@ -1321,12 +1326,10 @@ export function buildAgentTriggersConsumer(
                 if (!isMaisterError(error) || error.code === "CRASH")
                   throw error;
                 const reason =
-                  typeof error.details?.reason === "string" &&
-                  (PROJECT_EVENT_REASON_CODES as readonly string[]).includes(
-                    error.details.reason,
-                  )
-                    ? error.details.reason
-                    : error.code;
+                  extractSanitizedAgentTriggerReason(
+                    error,
+                    PROJECT_EVENT_REASON_CODES,
+                  ) ?? error.code;
 
                 await recordAgentScheduleOutcome({
                   db: _db,
@@ -1442,12 +1445,19 @@ export function buildAgentTriggersConsumer(
                 "event-triggered agent schedule settled",
               );
             } catch (err) {
+              const sanitizedReason = extractSanitizedAgentTriggerReason(
+                err,
+                PROJECT_EVENT_REASON_CODES,
+              );
+
               await recordAgentScheduleOutcome({
                 db: _db,
                 scheduleId: row.scheduleId,
                 fence,
                 outcome: isMaisterError(err) ? "refused" : "failed",
-                errorCode: isMaisterError(err) ? err.code : "CRASH",
+                errorCode: isMaisterError(err)
+                  ? (sanitizedReason ?? err.code)
+                  : "CRASH",
                 errorMessage: "Agent schedule launch was refused",
                 now: new Date(),
               });
@@ -1457,6 +1467,7 @@ export function buildAgentTriggersConsumer(
                   agentId: row.agentId,
                   scheduleId: row.scheduleId,
                   code: isMaisterError(err) ? err.code : "CRASH",
+                  ...(sanitizedReason ? { reason: sanitizedReason } : {}),
                 },
                 "event-triggered agent launch refused",
               );

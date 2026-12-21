@@ -23,7 +23,7 @@ const platformBinding = z.object({
 
 /** Project bindings address the live platform catalog even while its projection is stale. */
 export async function withBoundPlatformMcpRecords(
-  db: SqlTransaction,
+  db: Pick<SqlTransaction, "execute">,
   projectId: string,
   projected: CapabilityCatalogRecord[],
 ): Promise<CapabilityCatalogRecord[]> {

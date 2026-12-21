@@ -10,6 +10,7 @@ import {
   launchAgentRun,
   publicAgentLaunchMessage,
 } from "@/lib/agents/launch";
+import { extractSanitizedAgentTriggerReason } from "@/lib/agents/operational-remote-launch";
 import { handleCompanyAgentWebhook } from "@/lib/agents/company-webhook-http";
 import { handleProjectAgentWebhook } from "@/lib/agents/project-webhook-http";
 import { readBoundedStreamBytes } from "@/lib/auth/http-body";
@@ -282,12 +283,15 @@ export async function POST(
             );
           }
 
+          const safeReason = extractSanitizedAgentTriggerReason(err);
+
           return NextResponse.json(
             {
               code: err.code,
               message: isAgentLaunchError(err)
                 ? publicAgentLaunchMessage(err)
                 : err.message,
+              ...(safeReason ? { details: { reason: safeReason } } : {}),
             },
             { status: statusForCode(err.code) },
           );

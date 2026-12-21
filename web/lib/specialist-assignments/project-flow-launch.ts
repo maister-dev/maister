@@ -4,6 +4,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { LaunchAgentRunInput } from "@/lib/agents/launch";
 import type { InteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
+import type { TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
 import type { ProjectCoordinatorFlowSnapshot } from "./types";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -13,19 +14,33 @@ import { retainProjectSourceHandoff } from "./project-source-handoff";
 import { reserveProjectCoordinatorTask } from "./project-flow-task";
 
 import { createAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
-import { taskLaunchIntents, tasks } from "@/lib/db/schema";
+import {
+  projects,
+  taskLaunchIntents,
+  taskLaunchRequests,
+  taskQualifications,
+  tasks,
+} from "@/lib/db/schema";
+import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { requestTaskRequalificationIfCurrent } from "@/lib/tasks/qualification-requalification";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { assertInteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
   acceptInteractiveSourceTaskLaunch,
   acceptServerTaskLaunch,
+  requiresVersionedTaskLaunchPlacement,
   serverTaskLaunchRequest,
 } from "@/lib/tasks/launch-intent";
+import {
+  acceptVersionedInteractiveSourceTaskLaunch,
+  acceptVersionedServerTaskLaunch,
+  findVersionedServerTaskLaunch,
+} from "@/lib/tasks/launch-v2";
 import { taskLaunchReceipt } from "@/lib/tasks/launch-receipt";
 
 export type ProjectCoordinatorAdmission = Readonly<
   | { kind: "accepted"; receipt: TaskLaunchReceipt }
+  | { kind: "pending_source"; requestId: string; receipt: TaskLaunchV2Receipt }
   | {
       kind: "qualification_wait";
       taskId: string;
@@ -95,13 +110,13 @@ export async function acceptProjectCoordinatorAssignmentLaunch(
     taskId: carrier.taskId,
     specialistAssignment: carrier.admission,
   });
-  const request = await serverTaskLaunchRequest(db, source, {
+  const selection = {
     taskId: carrier.taskId,
     agentId: input.agentId,
     ...(input.launchOverrideRunnerId
       ? { runnerId: input.launchOverrideRunnerId }
       : {}),
-  });
+  };
   const key = `specialist_assignment:${reference.assignmentId}:${reference.inputRevision}`;
   const [qualification] = await db
     .select({
@@ -119,6 +134,118 @@ export async function acceptProjectCoordinatorAssignmentLaunch(
       "The retained qualification task is unavailable",
       { details: { reason: "qualification_task_missing" } },
     );
+
+  const [projectRow] = await db
+    .select()
+    .from(projects)
+    .where(eq(projects.id, input.projectId));
+
+  if (
+    projectRow &&
+    (await requiresVersionedTaskLaunchPlacement(db, projectRow))
+  ) {
+    if (!principal) {
+      const existingV2 = await findVersionedServerTaskLaunch(
+        db,
+        {
+          kind: source.snapshot.kind,
+          id: source.snapshot.id,
+          projectId: source.snapshot.projectId,
+          taskId: source.snapshot.taskId,
+        },
+        key,
+      );
+      if (existingV2 && existingV2.kind === "pendingSource") {
+        return {
+          kind: "pending_source",
+          requestId: existingV2.requestId,
+          receipt: existingV2,
+        };
+      }
+      const qualInput = await loadTaskQualificationInput(
+        db,
+        input.projectId,
+        carrier.taskId,
+      );
+      if (!qualInput.currentQualificationId) {
+        return {
+          kind: "qualification_wait",
+          taskId: carrier.taskId,
+          reason: "qualification_required",
+        };
+      }
+      const [assessment] = await db
+        .select()
+        .from(taskQualifications)
+        .where(
+          and(
+            eq(taskQualifications.id, qualInput.currentQualificationId),
+            eq(taskQualifications.taskId, carrier.taskId),
+            eq(taskQualifications.projectId, input.projectId),
+          ),
+        );
+      if (
+        !assessment ||
+        assessment.publicationState !== "accepted" ||
+        assessment.value.decision !== "ready" ||
+        assessment.revision !== qualInput.currentQualificationRevision ||
+        assessment.inputRevision !== qualInput.inputRevision ||
+        assessment.inputDigest !== qualInput.inputDigest ||
+        assessment.evidenceTarget !== qualInput.target ||
+        !assessment.evidenceSha
+      ) {
+        return {
+          kind: "qualification_wait",
+          taskId: carrier.taskId,
+          reason: "qualification_stale",
+        };
+      }
+    } else {
+      const [existingPending] = await db
+        .select({ id: taskLaunchRequests.id })
+        .from(taskLaunchRequests)
+        .where(
+          and(
+            eq(taskLaunchRequests.projectId, input.projectId),
+            eq(taskLaunchRequests.taskId, carrier.taskId),
+            eq(taskLaunchRequests.principalKind, "session_user"),
+            eq(taskLaunchRequests.principalId, principal.userId),
+            eq(taskLaunchRequests.requestKey, key),
+            eq(taskLaunchRequests.policyVersion, 2),
+          ),
+        );
+      if (existingPending) {
+        const receiptV2 = await acceptVersionedInteractiveSourceTaskLaunch(
+          db,
+          principal,
+          source,
+          selection,
+          key,
+        );
+        return {
+          kind: "pending_source",
+          requestId: receiptV2.requestId,
+          receipt: receiptV2,
+        };
+      }
+    }
+    const receiptV2 = principal
+      ? await acceptVersionedInteractiveSourceTaskLaunch(
+          db,
+          principal,
+          source,
+          selection,
+          key,
+        )
+      : await acceptVersionedServerTaskLaunch(db, source, selection, key);
+    return {
+      kind: "pending_source",
+      requestId: receiptV2.requestId,
+      receipt: receiptV2,
+    };
+  }
+
+  const request = await serverTaskLaunchRequest(db, source, selection);
 
   try {
     const receipt = principal

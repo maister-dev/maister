@@ -21,8 +21,15 @@ BEGIN
   IF NEW.addressed_stop_requested_at IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM runs run JOIN workspaces workspace ON workspace.run_id = run.id
     JOIN execution_assignments preparation ON preparation.id=workspace.preparation_assignment_id
-    WHERE run.id = NEW.run_id AND run.project_id IS NOT NULL AND run.company_id IS NULL
-      AND (run.run_kind IN ('flow','scratch') OR (run.run_kind='agent' AND run.agent_kind='code_delivery'))
+    WHERE run.id = NEW.run_id
+      AND workspace.project_id IS NOT DISTINCT FROM run.project_id
+      AND workspace.company_id IS NOT DISTINCT FROM run.company_id
+      AND (
+        (run.project_id IS NOT NULL AND run.company_id IS NULL
+          AND (run.run_kind IN ('flow','scratch') OR (run.run_kind='agent' AND run.agent_kind IN ('code_delivery','operational'))))
+        OR (run.company_id IS NOT NULL AND run.project_id IS NULL
+          AND (run.run_kind = 'flow' OR (run.run_kind='agent' AND run.agent_kind = 'operational')))
+      )
       AND run.status IN ('Pending', 'Running', 'NeedsInput', 'NeedsInputIdle', 'WaitingOnChildren',
         'Waiting', 'HumanWorking', 'Review', 'Crashed') AND run.execution_assignment_id = NEW.id
       AND NEW.state = 'active' AND workspace.ownership_kind = 'host_owned' AND workspace.removed_at IS NULL
@@ -52,7 +59,7 @@ BEGIN
           AND to_jsonb(root.workspace_generation)=command.payload->'parentGeneration'
       ))
   ) THEN
-    RAISE EXCEPTION 'Addressed Stop requires the current project Flow, Scratch or delivery agent workspace owner'
+    RAISE EXCEPTION 'Addressed Stop requires the current project or company workspace owner'
       USING ERRCODE = '23514', CONSTRAINT = 'addressed_stop_workspace_owner_required';
   END IF;
   RETURN NEW;

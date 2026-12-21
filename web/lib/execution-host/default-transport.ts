@@ -16,11 +16,16 @@ import { applicationLifecycle } from "@/lib/server-lifecycle";
 // (registrar, client factory, recovery). Tests that exercise production paths
 // without an injection seam (state transitions, routes, event consumers) point
 // it at a fake host for the process; production never sets it.
-let override: ExecutionHostTransport | null = null;
+// Stored directly on globalThis without a module-level const/let binding so
+// transitive ESM cycles reaching `defaultTransport()` during evaluation never
+// hit TDZ.
+type GlobalDefaultTransport = typeof globalThis & {
+  __maisterDefaultTransportOverride?: ExecutionHostTransport | null;
+};
 
 export function defaultTransport(): ExecutionHostTransport {
   return (
-    override ??
+    (globalThis as GlobalDefaultTransport).__maisterDefaultTransportOverride ??
     createLocalDirectTransport({ lagAgeMs: configuredEventStreamLagAgeMs() })
   );
 }
@@ -79,5 +84,5 @@ export async function readAssignedHostCommandReceipt(
 export function setDefaultTransportForTests(
   transport: ExecutionHostTransport | null,
 ): void {
-  override = transport;
+  (globalThis as GlobalDefaultTransport).__maisterDefaultTransportOverride = transport;
 }

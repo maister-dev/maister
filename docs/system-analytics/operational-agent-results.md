@@ -164,6 +164,7 @@ Historical `operational_v1` output and digest witnesses remain readable.
 ## Linked artifacts
 
 - [Lifecycle](operational-agent-lifecycle.md), [traceability](operational-agents-traceability.md), [persistence](../db/operational-agents-domain.md).
+- Remote operational execution (Implemented, [ADR-251](../decisions/adr-251.md)): [remote execution](remote-operational-execution.md), [remote company](remote-operational-company.md), [remote traceability](remote-operational-agents-traceability.md).
 - [Web OpenAPI](../api/web.openapi.yaml), [external operations](../api/external/operations.openapi.yaml).
 - Source seams: `web/lib/run-results/`, `web/lib/agents/finalization.ts`, `web/lib/agents/prompt-owner.ts`, `web/lib/runs/run-result-dto.ts`.
 

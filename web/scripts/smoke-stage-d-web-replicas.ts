@@ -7,7 +7,7 @@ import { createServer as httpServer, request as upstreamRequest, type IncomingMe
 import { Agent, createServer as httpsServer, request as httpsRequest } from "node:https";
 import { connect, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -56,6 +56,10 @@ import {
   taskLaunchV2ReceiptSchema,
 } from "@/lib/tasks/launch-v2-receipt";
 import { qualifyInstalledScratch } from "./stage-d-scratch";
+import {
+  qualifyInstalledRemoteOperational,
+  seedInstalledRemoteOperationalFixtures,
+} from "./stage-d-remote-operational";
 import { LOCALE_COOKIE } from "@/lib/i18n";
 import type { Db } from "@/lib/execution-host/db";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -100,6 +104,7 @@ const { values } = parseArgs({ options: {
   "browser-authorization-only": { type: "boolean" },
   "multi-window-transfers": { type: "boolean" },
   "scratch-inputs": { type: "boolean" },
+  "remote-operational": { type: "boolean" },
 } });
 if (values["scratch-inputs"]) {
   assert(values["release-dir"] && Object.keys(values).length === 2,
@@ -182,7 +187,13 @@ assert(!values["control-samples"] || values["release-dir"] && !values["third-hos
 assert(!values["rpe-rewind"] || (values["release-dir"] && !values["third-host"] && !browserAuthorizationOnly && !values["blackhole-wss"]),
   "The RPE entry checkpoint requires a single installed workload without --blackhole-wss");
 assert(!values["third-host"] || values["release-dir"], "The third-supervisor case requires an installed release");
-assert(!values["previous-release-dir"] || values["third-host"] || browserAuthorizationOnly, "An in-place upgrade requires the three-supervisor case");
+assert(
+  !values["previous-release-dir"] ||
+    values["third-host"] ||
+    values["remote-operational"] ||
+    browserAuthorizationOnly,
+  "An in-place upgrade or predecessor check requires --third-host, --remote-operational, or browser authorization mode",
+);
 assert(!values["previous-web-directory"] || browserAuthorizationOnly, "The predecessor Web fixture requires browser authorization mode");
 assert(!values["verify-checkpoint-placement"] || values["previous-release-dir"], "The checkpoint transition requires a previous release without checkpoints");
 assert(!values["lose-https-acceptance"] || values["release-dir"], "An acceptance fault requires an installed release");
@@ -282,7 +293,9 @@ async function startWeb(port: number, env: NodeJS.ProcessEnv, cwd?: string): Pro
     if (chunk.toString().includes("web-listening")) ready.resolve();
     if (browserAuthorizationOnly) return;
     for (const line of chunk.toString().split("\n")) {
-      if (/"msg":"[^"]*(?:launch|reservation|workspace|flow-driver|driver-yielded|Flow driver failed|runGraph top-level error|node action threw|workload output verification|flow-continuation-worker|HTTPS delivery refused|queued resume|node attempt|run-state transition|(?:node|action) failed|auto_retry|prompt-owner-poisoned|execution host relay read failed)[^"]*"/u.test(line))
+      if (
+        /"msg":"[^"]*(?:launch|reservation|workspace|flow-driver|driver-yielded|Flow driver failed|runGraph top-level error|node action threw|workload output verification|flow-continuation-worker|HTTPS delivery refused|queued resume|node attempt|run-state transition|(?:node|action) failed|auto_retry|prompt-owner-poisoned|execution host relay read failed)[^"]*"/u.test(line)
+      )
         process.stdout.write(line + "\n");
     }
   });
@@ -615,7 +628,13 @@ async function qualifyBetweenReplicas(): Promise<string> {
     const control = incoming.headers["sec-websocket-protocol"] === EXECUTION_HOST_CONTROL_PROTOCOL;
     // Only the new control connection needs a refusal when another enrolled
     // peer is still opening WSS data sockets on this proxy.
-    if (denyUpgrade && (control || (!questionRecovery && !values["scratch-inputs"]))) {
+    if (
+      denyUpgrade &&
+      (control ||
+        (!questionRecovery &&
+          !values["scratch-inputs"] &&
+          !values["remote-operational"]))
+    ) {
       firstUpgradeRefusalAt ??= performance.now();
       if (halfOpenSince !== undefined) {
         blackholeUpgradeAttempts += 1;
@@ -1376,6 +1395,107 @@ async function qualifyBetweenReplicas(): Promise<string> {
       evidence: "installed-scratch-inputs", topology: "same-machine", interruptedScratchWindow, artifactBuild: installed.manifest.buildId,
       webBuildId: (await readFile(".next/BUILD_ID", "utf8")).trim(), results,
     });
+  }
+
+  if (values["remote-operational"] && installed && projectId) {
+    const peer = await prepareInstalledHost(join(root, "op-peer"), resolve(values["release-dir"]!),
+      `eh_${randomUUID().replaceAll("-", "")}`, installed.fixture);
+    const connectOpHost = async (
+      host: InstalledHost,
+      mode: "wss" | "httpsPoll",
+      opts?: { runReadOnlySmoke?: boolean },
+    ) => {
+      if (opts?.runReadOnlySmoke !== false) {
+        await exec(
+          process.execPath,
+          [
+            join(dirname(host.main), "smoke-acp-adapter.mjs"),
+            "--read-only-session",
+            "--cache",
+            join(host.env.MAISTER_RUNTIME_ROOT!, "adapter-smoke-cache.json"),
+            "opencode",
+          ],
+          { env: host.env },
+        );
+      }
+      denyUpgrade = mode === "httpsPoll";
+      await startEnrolledHost(`Operational ${mode}`, host);
+      await expect.poll(() => readHostLease(host.hostKey), { timeout: 20_000 }).toMatchObject({ mode });
+      const lease = await readHostLease(host.hostKey);
+      assert(lease);
+      await approveInstalledHost(page, projectId, lease.host_id, origin);
+      return { hostId: lease.host_id, storeId: lease.store_id, bootId: lease.boot_id, mode, artifact: host };
+    };
+    const wssPeer = await connectOpHost(installed, "wss");
+    const [projectRow] = await database.db
+      .select({ slug: projects.slug })
+      .from(projects)
+      .where(eq(projects.id, installed.fixture.projectId));
+    assert(projectRow?.slug, "Expected project slug for remote operational fixture");
+    const adminRow = await database.pool.query<{ id: string }>(
+      `SELECT id FROM users WHERE email = $1 LIMIT 1`,
+      [WORKER_ADMIN.email],
+    );
+    assert(adminRow.rows[0]?.id, "Expected seeded admin user for remote operational fixture");
+    const seeded = await seedInstalledRemoteOperationalFixtures(database, root, {
+      projectId: installed.fixture.projectId,
+      projectSlug: projectRow.slug,
+      runnerId: installed.fixture.runnerId,
+      adminUserId: adminRow.rows[0].id,
+    });
+    let predecessor:
+      | {
+          predecessorHostId: string;
+          predecessorBuildId: string;
+          projectId: string;
+          agentId: string;
+          predecessorArtifact: InstalledHost;
+        }
+      | undefined;
+    if (values["previous-release-dir"]) {
+      const prevHost = await prepareInstalledHost(
+        join(root, "op-predecessor"),
+        resolve(values["previous-release-dir"]),
+        `eh_${randomUUID().replaceAll("-", "")}`,
+        installed.fixture,
+      );
+      const prevPeer = await connectOpHost(prevHost, "wss", {
+        runReadOnlySmoke: false,
+      });
+      predecessor = {
+        predecessorHostId: prevPeer.hostId,
+        predecessorBuildId: prevHost.manifest.buildId,
+        projectId: installed.fixture.projectId,
+        agentId: seeded.projectAgentNoneId,
+        predecessorArtifact: prevHost,
+      };
+    }
+    try {
+      // Connect HTTPS-only peer last and keep denyUpgrade=true throughout repo_read execution
+      // so the HTTPS-only peer cannot silently upgrade to WSS mid-run.
+      const httpsPeer = await connectOpHost(peer, "httpsPoll");
+      const peers = [wssPeer, httpsPeer];
+      const opProof = await qualifyInstalledRemoteOperational({
+        database,
+        page,
+        origin,
+        candidateSha: installed.manifest.revision,
+        webBuildId: (await readFile(".next/BUILD_ID", "utf8")).trim(),
+        artifactBuild: installed.manifest.buildId,
+        projectSlug: projectRow.slug,
+        projectAgentNoneId: process.env.MAISTER_STAGE_D_OP_AGENT_NONE_ID ?? seeded.projectAgentNoneId,
+        projectAgentRepoReadId: process.env.MAISTER_STAGE_D_OP_AGENT_READ_ID ?? seeded.projectAgentRepoReadId,
+        repoReadTaskId: seeded.repoReadTaskId,
+        companyId: process.env.MAISTER_STAGE_D_COMPANY_ID ?? seeded.companyId,
+        companySpecialistBindingId:
+          process.env.MAISTER_STAGE_D_COMPANY_BINDING_ID ?? seeded.companySpecialistBindingId,
+        peers,
+        ...(predecessor ? { predecessor } : {}),
+      });
+      return JSON.stringify(opProof);
+    } finally {
+      denyUpgrade = false;
+    }
   }
 
   const busyRuns: string[] = [];

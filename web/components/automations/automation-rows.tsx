@@ -406,11 +406,15 @@ export function AgentAutomationRow({
         row.latestOutcome,
     );
   }
-  if (row.errorCode) {
-    metaParts.push(
-      localizedValue(labels.errorLabels, row.errorCode) ?? row.errorCode,
-    );
-  } else if (row.errorMessage) {
+  const agentRefusalText =
+    !row.resultingRun && row.errorCode
+      ? labels.errorLabels[row.errorCode] ?? labels.attention
+      : !row.resultingRun && row.errorMessage
+        ? labels.attention
+        : null;
+  if (row.errorCode && row.resultingRun) {
+    metaParts.push(labels.errorLabels[row.errorCode] ?? labels.attention);
+  } else if (row.errorMessage && row.resultingRun) {
     metaParts.push(labels.attention);
   }
 
@@ -485,6 +489,14 @@ export function AgentAutomationRow({
             ) : (
               metaParts.join(" · ")
             )}
+          </p>
+        ) : null}
+        {agentRefusalText ? (
+          <p
+            className="max-w-[480px] break-words font-mono text-[10.5px] text-danger"
+            data-testid="automation-refusal-reason"
+          >
+            {agentRefusalText}
           </p>
         ) : null}
       </div>

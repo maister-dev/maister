@@ -1,6 +1,8 @@
 asyncapi: 2.6.0
 x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
 x-remote-project-scope: "SourceState invalidates the project binding view. Reauthorize before returning the fresh selection."
+x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml
+x-remote-operational-scope: "Invalidates project operational host readiness and workspace-none runner eligibility pointers under current editSettings authority."
 info:
   title: MAIster project execution-host settings
   version: 1.0.0

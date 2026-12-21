@@ -1,6 +1,8 @@
 asyncapi: 2.6.0
 x-designed-remote-project-profile: ../remote-project-execution.schema.yaml
 x-remote-project-scope: "Terminal extends canonical workspace.command.terminal evidence. Apply before acknowledging."
+x-designed-remote-operational-profile: ../remote-operational-execution.schema.yaml
+x-remote-operational-scope: "Carries <=16 KiB workspace.integrity.{capture,advance,verify} workspace.command.terminal receipts and workspacePreserveCommandId source tags on runtime_object.available."
 info:
   title: MAIster execution-host canonical event stream
   version: "1.0.0"
@@ -293,6 +295,10 @@ components:
                 `result.parentCommandId` / `error.details.parentCommandId`.
             stdoutSegment: { $ref: "#/components/schemas/StdoutSegmentMetadata" }
             workspaceWorkloadCommandId: { type: string, format: uuid }
+            workspacePreserveCommandId:
+              type: string
+              format: uuid
+              description: Identifies the `workspace.preserve` (`diagnostic_archive`) command that sealed this diagnostic runtime object (ADR-251).
             mediaCaptureCommandId:
               type: string
               format: uuid

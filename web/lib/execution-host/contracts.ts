@@ -2,8 +2,14 @@ import type { EnvironmentProbe, ModelProbe } from "../../../runtime/project-runn
 import type { RepositoryRead } from "../../../runtime/repository-read";
 import type { ProjectOperationRelay } from "../../../runtime/execution-host-project-operation";
 import type { ProjectRunnerCheckRelay } from "../../../runtime/execution-host-runner-check";
+import type {
+  CompanyBindingRequest,
+  CompanyFacadeProbeRequest,
+  CompanyRunnerCheckRequest,
+} from "../../../runtime/execution-host-company-binding";
 import type { ExecutionHostReadResult } from "../../../runtime/execution-host-reads";
 import type { ExecutionHostCapabilitiesWire } from "../../../runtime/structured-ask-capability";
+import type { WorkspaceIntegrityRequest } from "../../../runtime/operational-workspace";
 import type {
   McpPreparationReceipt,
   McpPreparationRequest,
@@ -332,6 +338,15 @@ export interface ExecutionHostTransport {
   checkProjectRunner?(
     request: ProjectRunnerCheckRelay,
   ): Promise<ExecutionHostReadResult>;
+  applyCompanyBinding?(
+    request: CompanyBindingRequest,
+  ): Promise<ExecutionHostReadResult>;
+  probeCompanyFacade?(
+    request: CompanyFacadeProbeRequest,
+  ): Promise<ExecutionHostReadResult>;
+  checkCompanyRunner?(
+    request: CompanyRunnerCheckRequest,
+  ): Promise<ExecutionHostReadResult>;
   prepareMcp?(
     envelope: CommandEnvelope<McpPreparationRequest>,
     opts: CommandCallOptions,
@@ -404,6 +419,7 @@ export interface ExecutionHostTransport {
   getWorkspaceLog?(handle: string, query: WorkspaceLogQuery): Promise<WorkspaceEvidenceObject>;
   sendWorkspaceGitCommand?(handle: string, request: WorkspaceCheckpointRequest | WorkspaceRestoreRequest): Promise<void>;
   sendRetainedWorkspaceCommand?(request: WorkspaceRetainedRequest): Promise<void>;
+  sendWorkspaceIntegrityCommand?(handle: string, request: WorkspaceIntegrityRequest): Promise<void>;
   getWorkspaceRepositoryFiles?(
     handle: string,
     input: { generation: number; base: string },

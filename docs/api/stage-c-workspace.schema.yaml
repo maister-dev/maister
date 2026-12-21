@@ -262,6 +262,21 @@ definitions:
       workspaceGeneration: &a1 { $ref: "#/definitions/Positive" }
       claimId: *a2
       fence: *a1
+  RetainedOwnerFence:
+    type: object
+    additionalProperties: false
+    required: [ kind, hostKey, runId, workspaceHandle, workspaceGeneration, claimId, fence, releasedAssignmentId, releasedEpoch ]
+    properties:
+      kind:
+        enum: [ retained ]
+      hostKey: { $ref: "#/definitions/HostKey" }
+      runId: *a3
+      workspaceHandle: *a5
+      workspaceGeneration: *a1
+      claimId: *a2
+      fence: *a1
+      releasedAssignmentId: *a2
+      releasedEpoch: { type: integer, minimum: 1, maximum: 2147483647 }
   ProjectHostPreference:
     type: object
     additionalProperties: false
@@ -599,6 +614,18 @@ definitions:
       repositoryId: *a3
       commit: *a4
       inputDigest: &a6 { $ref: "#/definitions/Digest" }
+      branch:
+        type: object
+        additionalProperties: false
+        required: [ ref, exclusive ]
+        properties:
+          ref: { type: string, pattern: "^refs/heads/maister-op/[A-Za-z0-9._-]{1,128}$" }
+          exclusive: { const: true }
+    allOf:
+      - if: { required: [ branch ] }
+        then:
+          properties:
+            mode: { const: ownWorktree }
   SharedWorktree:
     type: object
     additionalProperties: false
@@ -626,6 +653,7 @@ definitions:
       mode:
         enum: [ emptyDirectory ]
       inputDigest: *a6
+      companyId: *a3
   PreparePayload:
     oneOf:
       - { $ref: "#/definitions/GitWorktree" }
@@ -978,7 +1006,7 @@ definitions:
     properties:
       generation: *a1
       disposition:
-        enum: [ archive, clean_verified, empty_verified ]
+        enum: [ archive, clean_verified, empty_verified, diagnostic_archive ]
       quiescenceId: *a3
   ReleasePayload:
     type: object
@@ -989,7 +1017,7 @@ definitions:
       dispositionId: *a2
       quiescenceId: *a3
       disposition:
-        enum: [ archive, clean_verified, empty_verified ]
+        enum: [ archive, clean_verified, empty_verified, diagnostic_archive ]
       proof: { $ref: "#/definitions/Digest" }
   CommandAccepted:
     type: object
@@ -1192,34 +1220,57 @@ definitions:
       quiescenceId: *a3
       dispositionId: *a2
       disposition:
-        enum: [ archive, clean_verified, empty_verified ]
+        enum: [ archive, clean_verified, empty_verified, diagnostic_archive ]
       proof: { $ref: "#/definitions/Digest" }
       retainedCommit: *a4
       retainedRef:
         type: string
         minLength: 1
         maxLength: 512
-        pattern: '^refs/maister/archive/[^\s\x00-\x1f]+$'
+        pattern: '^refs/maister/(?:archive|retained-archives)/[^\s\x00-\x1f]+$'
       baseline: *a4
       empty: { const: true }
+      diagnosticManifestId: *a2
+      evidenceObjectIds:
+        type: array
+        minItems: 1
+        maxItems: 64
+        items: *a2
+      evidenceDigest: { $ref: "#/definitions/Digest" }
     oneOf:
       - properties:
           disposition: { const: archive }
+          retainedRef: { pattern: '^refs/maister/archive/[^\s\x00-\x1f]+$' }
           baseline: false
           empty: false
+          diagnosticManifestId: false
+          evidenceObjectIds: false
+          evidenceDigest: false
         required: [ retainedCommit, retainedRef ]
       - properties:
           disposition: { const: clean_verified }
           retainedCommit: false
           retainedRef: false
           empty: false
+          diagnosticManifestId: false
+          evidenceObjectIds: false
+          evidenceDigest: false
         required: [ baseline ]
       - properties:
           disposition: { const: empty_verified }
           retainedCommit: false
           retainedRef: false
           baseline: false
+          diagnosticManifestId: false
+          evidenceObjectIds: false
+          evidenceDigest: false
         required: [ empty ]
+      - properties:
+          disposition: { const: diagnostic_archive }
+          retainedRef: { pattern: '^refs/maister/retained-archives/[^\s\x00-\x1f]+$' }
+          baseline: false
+          empty: false
+        required: [ diagnosticManifestId, evidenceObjectIds, evidenceDigest ]
   Released:
     type: object
     additionalProperties: false
@@ -1232,11 +1283,109 @@ definitions:
       quiescenceId: *a3
       dispositionId: *a2
       disposition:
-        enum: [ archive, clean_verified, empty_verified ]
+        enum: [ archive, clean_verified, empty_verified, diagnostic_archive ]
       proof: { $ref: "#/definitions/Digest" }
       removed: { const: true }
       gitRegistration:
         enum: [ removed, never_registered ]
+  WorkspaceIntegrityLimitResult:
+    type: object
+    additionalProperties: false
+    required: [ reason, stage, resource, limitAxis, unit, observed, maximum, observedEntries, observedBytes, elapsedMs ]
+    properties:
+      reason: { const: operational_integrity_limit }
+      stage: { enum: [ baseline, materialization, dispatch, final_verification, cleanup, evidence_capture ] }
+      resource: { enum: [ primary, context ] }
+      limitAxis: { enum: [ bytes, entries, time, worktree_config_bytes ] }
+      unit: { enum: [ B, entries, ms ] }
+      observed: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      maximum: { type: integer, minimum: 1, maximum: 2147483647 }
+      observedEntries: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      observedBytes: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      elapsedMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    oneOf:
+      - properties: { limitAxis: { enum: [ bytes, worktree_config_bytes ] }, unit: { const: B } }
+      - properties: { limitAxis: { const: entries }, unit: { const: entries } }
+      - properties: { limitAxis: { const: time }, unit: { const: ms } }
+  IntegrityReceiptResult:
+    type: object
+    additionalProperties: false
+    required:
+      - commandId
+      - runId
+      - hostKey
+      - storeId
+      - bootId
+      - workspaceHandle
+      - workspaceGeneration
+      - requestSha256
+      - stage
+      - generation
+      - verdict
+      - reasonCodes
+      - baselineDigest
+      - sourceDigest
+      - sourceEntryCount
+      - head
+      - branch
+      - gitIdentity
+      - indexDigest
+      - indexContentDigest
+      - historyDigest
+      - gitConfigDigest
+      - worktreeConfigDigest
+      - refs
+      - changedPaths
+      - counters
+      - receiptDigest
+    properties:
+      commandId: *a2
+      runId: *a3
+      hostKey: { $ref: "#/definitions/HostKey" }
+      storeId: *a3
+      bootId: *a3
+      workspaceHandle: *a5
+      workspaceGeneration: *a1
+      requestSha256: *a6
+      stage: { enum: [ capture, advance, verify ] }
+      verifyPhase: { enum: [ pre_create, pre_prompt, post_checkpoint, pre_resume, terminal, cleanup ] }
+      generation: { type: integer, minimum: 0, maximum: 2147483647 }
+      verdict: { enum: [ clean, changed, indeterminate ] }
+      reasonCodes:
+        type: array
+        maxItems: 32
+        items: { type: string, minLength: 1, maxLength: 64 }
+      baselineDigest: *a6
+      sourceDigest: *a6
+      sourceEntryCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      materializationDigest: { anyOf: [ *a6, { type: "null" } ] }
+      contextVectorDigest: { anyOf: [ *a6, { type: "null" } ] }
+      head: { anyOf: [ *a4, { type: "null" } ] }
+      branch: { anyOf: [ { type: string, minLength: 1, maxLength: 256 }, { type: "null" } ] }
+      gitIdentity: { anyOf: [ *a6, { type: "null" } ] }
+      indexDigest: { anyOf: [ *a6, { type: "null" } ] }
+      indexContentDigest: { anyOf: [ *a6, { type: "null" } ] }
+      historyDigest: { anyOf: [ *a6, { type: "null" } ] }
+      gitConfigDigest: { anyOf: [ *a6, { type: "null" } ] }
+      worktreeConfigDigest: { anyOf: [ *a6, { type: "null" } ] }
+      refs:
+        type: object
+        additionalProperties: *a4
+      changedPaths:
+        type: array
+        maxItems: 100
+        items: { type: string, minLength: 1, maxLength: 1024, pattern: '^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[^\\\u0000-\u001f\u007f]+$' }
+      integrityLimit: { anyOf: [ { $ref: "#/definitions/WorkspaceIntegrityLimitResult" }, { type: "null" } ] }
+      counters:
+        type: object
+        additionalProperties: false
+        required: [ entries, bytes, durationMs ]
+        properties:
+          entries: { type: integer, minimum: 0, maximum: 9007199254740991 }
+          bytes: { type: integer, minimum: 0, maximum: 9007199254740991 }
+          durationMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      snapshotId: { anyOf: [ { type: string, minLength: 1, maxLength: 128 }, { type: "null" } ] }
+      receiptDigest: *a6
   RefusalDetails:
     type: object
     additionalProperties: false
@@ -1272,7 +1421,15 @@ definitions:
             host_ineligible,
             launch_settings_changed,
             settings_revision_mismatch,
-            insufficient_project_role
+            insufficient_project_role,
+            operational_delivery_forbidden,
+            operational_integrity_limits_expired,
+            operational_execution_not_quiescent,
+            operational_evidence_limit,
+            operational_evidence_race,
+            operational_preparation_path_unsafe,
+            operation_busy,
+            company_binding_required
           ]
   Refusal:
     type: object
@@ -1314,11 +1471,12 @@ definitions:
       commandId: *a2
       requestSha256: *a6
       operationId: &stageCCommandOperation
-        enum: [stageCPrepare, stageCMaterialize, stageCRunWorkload, stageCCancelWorkload, stageCCheckpoint, stageCRestore, stageCSync, stageCPublish, stageCPreserve, stageCRelease]
+        enum: [stageCPrepare, stageCMaterialize, stageCRunWorkload, stageCCancelWorkload, stageCCheckpoint, stageCRestore, stageCSync, stageCPublish, stageCPreserve, stageCRelease, stageCIntegrityCapture, stageCIntegrityAdvance, stageCIntegrityVerify]
       owner: &stageCOwner
         oneOf:
           - { $ref: "#/definitions/AssignmentOwner" }
           - { $ref: "#/definitions/WorkspaceOperationOwner" }
+          - { $ref: "#/definitions/RetainedOwnerFence" }
       target: { $ref: "#/definitions/CommandTarget" }
       phase: { enum: [ accepted, completed, rejected, indeterminate ] }
       status: { const: 202 }
@@ -1346,6 +1504,9 @@ definitions:
           - properties: { operationId: { const: stageCPublish }, result: { $ref: "#/definitions/PublicationResult" } }
           - properties: { operationId: { const: stageCPreserve }, result: { $ref: "#/definitions/Preserved" } }
           - properties: { operationId: { const: stageCRelease }, result: { $ref: "#/definitions/Released" } }
+          - properties: { operationId: { const: stageCIntegrityCapture }, result: { $ref: "#/definitions/IntegrityReceiptResult" } }
+          - properties: { operationId: { const: stageCIntegrityAdvance }, result: { $ref: "#/definitions/IntegrityReceiptResult" } }
+          - properties: { operationId: { const: stageCIntegrityVerify }, result: { $ref: "#/definitions/IntegrityReceiptResult" } }
       - properties: { phase: { const: rejected }, status: false, acceptance: false, result: false, condition: false }
         required: [ streamId, eventId, outcomeSha256, refusal ]
       - properties: { phase: { const: indeterminate }, status: false, acceptance: false, result: false, refusal: false }

@@ -28,6 +28,7 @@ import {
 import { isCompanyFlowResource } from "@/lib/agents/operational-context";
 import {
   executionAssignments,
+  executionHosts,
   executionRuntimeObjects,
   nodeAttempts,
   projects,
@@ -78,6 +79,9 @@ export function commandReceiptFamily(command: Variant): ReceiptFamily {
         : "ordinary";
     case "workspace.prepare":
     case "workspace.materialize":
+    case "workspace.integrity.capture":
+    case "workspace.integrity.advance":
+    case "workspace.integrity.verify":
     case "workspace.run":
     case "workspace.cancel":
     case "workspace.checkpoint":
@@ -395,7 +399,11 @@ async function admitsRetainedObject(
                 SELECT 1 FROM specialist_assignments subject
                 JOIN specialist_input_revisions witness
                   ON witness.assignment_id=subject.id AND witness.revision=subject.input_revision
-                WHERE subject.id=q.specialist_assignment_id AND subject.project_id=r.project_id
+                WHERE subject.id=q.specialist_assignment_id
+                  AND (
+                    (r.project_id IS NOT NULL AND subject.project_id=r.project_id)
+                    OR (r.company_id IS NOT NULL AND r.project_id IS NULL AND subject.company_id=r.company_id AND subject.project_id IS NULL)
+                  )
                   AND subject.status='waiting_input' AND q.specialist_input_revision=witness.revision
                   AND q.schema->'assignmentQuestion'->>'inputSha256'=witness.digest
                   AND specialist_run_has_input(r.id, subject.id, witness.revision, witness.digest)))) OR
@@ -500,7 +508,9 @@ export async function readCommandAssignment(
       and(
         eq(executionAssignments.id, command.executionAssignmentId),
         eq(executionAssignments.runId, command.runId),
-        eq(executionAssignments.executionHostId, command.executionHostId),
+        ...(command.kind === "stand.dispatch"
+          ? []
+          : [eq(executionAssignments.executionHostId, command.executionHostId)]),
         eq(executionAssignments.epoch, command.assignmentEpoch),
       ),
     );
@@ -542,9 +552,10 @@ export function retainedClaimPredicate(command: ExecutionCommand) {
 
 /** Keep this list aligned with guard_addressed_stop_before_execution. */
 export const addressedStopEffectKinds = [
-  "workspace.prepare", "workspace.materialize", "workspace.run", "workspace.checkpoint",
-  "workspace.restore", "workspace.publication", "workspace.observe_head", "mcp.prepare",
-  "session.create", "session.prompt", "session.input", "session.steer",
+  "workspace.prepare", "workspace.materialize", "workspace.run",
+  "workspace.integrity.capture", "workspace.integrity.advance",
+  "workspace.checkpoint", "workspace.restore", "workspace.publication", "workspace.observe_head",
+  "mcp.prepare", "session.create", "session.prompt", "session.input", "session.steer",
   "runtime_object.reserve", "runtime_object.upload",
 ] as const satisfies readonly CommandKind[];
 
@@ -576,13 +587,21 @@ export async function admitsPreparationStop(
       command.executionHostId !== assignment.executionHostId || command.assignmentEpoch !== assignment.epoch ||
       (command.state !== "delivering" && command.state !== "accepted") || command.attempts < 1 ||
       !command.targetSessionId ||
-      (command.kind !== "workspace.prepare" && command.kind !== "workspace.materialize")) return false;
-  if (command.kind === "workspace.materialize" && command.targetSessionId !== assignment.executionWorkspaceId)
+      (command.kind !== "workspace.prepare" &&
+        command.kind !== "workspace.materialize" &&
+        command.kind !== "workspace.integrity.capture" &&
+        command.kind !== "workspace.integrity.advance")) return false;
+  if (
+    command.kind !== "workspace.prepare" &&
+    command.targetSessionId !== assignment.executionWorkspaceId
+  )
     return false;
   const target = command.kind === "workspace.prepare"
     ? and(eq(workspaces.id, command.targetSessionId), eq(workspaces.workspaceGeneration, 1),
       eq(workspaces.workspaceInputDigest, command.payload.inputDigest as string))
-    : eq(workspaces.workspaceGeneration, command.payload.generation as number);
+    : command.kind === "workspace.materialize"
+      ? eq(workspaces.workspaceGeneration, command.payload.generation as number)
+      : eq(workspaces.workspaceGeneration, command.payload.workspaceGeneration as number);
   const [workspace] = await db.select({ id: workspaces.id }).from(workspaces)
     .innerJoin(runs, eq(runs.id, workspaces.runId))
     .where(and(eq(runs.id, command.runId), eq(runs.executionAssignmentId, assignment.id),
@@ -601,11 +620,25 @@ export async function admitsCommandEffect(
   if (
     !assignment ||
     assignment.id !== command.executionAssignmentId ||
-    assignment.executionHostId !== command.executionHostId ||
     assignment.epoch !== command.assignmentEpoch ||
     assignment.runId !== command.runId
   )
     return false;
+  if (assignment.executionHostId !== command.executionHostId) {
+    if (command.kind !== "stand.dispatch") return false;
+    const [directConnector] = await db
+      .select({ id: executionHosts.id })
+      .from(executionHosts)
+      .where(
+        and(
+          eq(executionHosts.id, command.executionHostId),
+          eq(executionHosts.kind, "local_direct"),
+          isNull(executionHosts.retiredAt),
+        ),
+      )
+      .limit(1);
+    if (!directConnector) return false;
+  }
   const { kind, targetSessionId } = command;
   const input = { assignment, kind, targetSessionId, payload };
   if (stopEffects.has(kind) &&
@@ -621,6 +654,59 @@ export async function admitsCommandEffect(
     return admitsWaitHeadObservation(db, input);
   if (kind === "workspace.publication")
     return admitsWorkspacePublication(db, input);
+  if (
+    kind === "workspace.integrity.verify" &&
+    command.payload.verifyPhase === "cleanup" &&
+    command.payload.owner &&
+    typeof command.payload.owner === "object" &&
+    (command.payload.owner as Record<string, unknown>).kind === "retained"
+  ) {
+    const owner = command.payload.owner as Record<string, unknown>;
+    const workspaceGeneration = command.payload.workspaceGeneration;
+    if (
+      assignment.state !== "released" ||
+      !targetSessionId ||
+      targetSessionId !== assignment.executionWorkspaceId ||
+      typeof workspaceGeneration !== "number" ||
+      !Number.isSafeInteger(workspaceGeneration) ||
+      owner.workspaceHandle !== targetSessionId ||
+      owner.workspaceGeneration !== workspaceGeneration ||
+      owner.releasedAssignmentId !== assignment.id ||
+      owner.releasedEpoch !== assignment.epoch ||
+      typeof owner.claimId !== "string" ||
+      typeof owner.fence !== "number" ||
+      !Number.isSafeInteger(owner.fence)
+    )
+      return false;
+
+    const [claim] = await db
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .innerJoin(runs, eq(runs.id, workspaces.runId))
+      .where(
+        and(
+          eq(workspaces.runId, command.runId),
+          eq(workspaces.ownershipKind, "host_owned"),
+          eq(workspaces.executionHostId, command.executionHostId),
+          eq(workspaces.executionWorkspaceId, targetSessionId),
+          eq(workspaces.workspaceGeneration, workspaceGeneration),
+          isNull(workspaces.removedAt),
+          eq(workspaces.lifecycleOperationState, "claiming"),
+          eq(workspaces.lifecycleOperationAttemptId, owner.claimId),
+          eq(workspaces.retainedFence, owner.fence),
+          eq(runs.executionAssignmentId, assignment.id),
+          inArray(workspaces.lifecycleOperationName, [
+            "archive",
+            "drop",
+            "discard",
+            "retention_gc",
+          ]),
+          sql`(${workspaces.lifecycleOperationExpectedRunStatus} IS NULL OR ${runs.status} = ${workspaces.lifecycleOperationExpectedRunStatus})`,
+        ),
+      );
+
+    return !!claim;
+  }
   if (isAddressedRetainedWorkspaceCommand(command)) {
     if (assignment.state !== "released" || targetSessionId !== assignment.executionWorkspaceId)
       return false;

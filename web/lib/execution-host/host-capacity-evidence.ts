@@ -15,7 +15,7 @@ export function retainedExecutionRisk(
   return sql`(
     EXISTS (SELECT 1 FROM execution_commands c
       WHERE c.execution_assignment_id = ${assignmentId} AND c.attempts > 0
-      AND c.kind IN ('workspace.prepare','workspace.materialize','workspace.run','session.create','session.prompt','runtime_object.reserve','runtime_object.upload')
+      AND c.kind IN ('workspace.prepare','workspace.materialize','workspace.integrity.capture','workspace.integrity.advance','workspace.run','session.create','session.prompt','runtime_object.reserve','runtime_object.upload')
       AND NOT (c.kind='workspace.run' AND (
         (c.state='succeeded' AND coalesce(c.result->>'quiescence' = 'proved' AND c.result ? 'eventId', false)) OR
         (c.state='failed' AND coalesce(c.last_error ? 'eventId', false)) OR

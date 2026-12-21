@@ -51,6 +51,7 @@ import {
   lockAgentPermissionResult,
   acknowledgeAgentPermissionResult,
 } from "./permission-resume";
+import { readAssignedHostCommandReceipt } from "@/lib/execution-host/default-transport";
 
 import {
   assertMemorySessionSources,
@@ -1138,7 +1139,19 @@ export async function waitForHistoricalAgentPrompt(
       db,
       handle: { commandId },
       owners: agentPromptOwners,
-      lookupReceipt: (id) => transport.getCommandReceipt(id),
+      lookupReceipt: async (id) => {
+        const [command] = await db
+          .select({ assignmentId: executionCommands.executionAssignmentId })
+          .from(executionCommands)
+          .where(eq(executionCommands.id, id));
+        if (!command) return transport.getCommandReceipt(id);
+        return readAssignedHostCommandReceipt(
+          db,
+          command.assignmentId,
+          id,
+          transport,
+        );
+      },
       signal,
     }),
   );

@@ -179,7 +179,8 @@ export async function admitsRecovery(
     if (claim.action === "gate_chat_baseline") {
       if (
         command.kind !== "workspace.checkpoint" ||
-        claim.checkpointId !== command.id
+        claim.checkpointId !== command.id ||
+        !w.projectId
       )
         return false;
       await assertTaskLaunchUserAuthority(db, w.projectId, claim.actorId, [
@@ -227,7 +228,7 @@ export async function admitsRecovery(
         AND pause.superseded_at IS NULL AND pause.dirty_resolution IS NULL
         AND n.id=${recorded.attemptId} AND n.status='NeedsInput'
         AND NOT EXISTS (SELECT 1 FROM gate_chat_turns chat WHERE chat.hitl_request_id=pause.id AND chat.state='pending')`);
-    if (!current.rowCount) return false;
+    if (!current.rowCount || !w.projectId) return false;
     await assertTaskLaunchUserAuthority(db, w.projectId, claim.actorId, [
       "answerHitl",
     ]);
@@ -244,7 +245,7 @@ export async function admitsRecovery(
       await db.execute(sql`SELECT 1 FROM node_attempts n WHERE n.run_id=${command.runId} AND n.id=${recorded.attemptId}
     AND n.node_id=${step} AND n.checkpoint_ref=${WORKSPACE_GIT_CHECKPOINT_PREFIX + claim.checkpointId}
     AND (n.status='Failed' OR (n.status='Running' AND n.ended_at IS NULL))`);
-    if (!current.rowCount) return false;
+    if (!current.rowCount || !w.projectId) return false;
     await assertTaskLaunchUserAuthority(db, w.projectId, claim.actorId, [
       "recoverRun",
       "readRepoFiles",

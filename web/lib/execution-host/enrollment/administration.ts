@@ -29,6 +29,21 @@ export function assertEnrollmentHostId(id: string): void {
   if (!/^[A-Za-z0-9_-]{1,128}$/u.test(id)) throw new MaisterError("CONFIG", "Invalid execution host identifier");
 }
 
+export function readOptionalNonNegativeRevisionHeader(request: Request): bigint | null {
+  const ifMatch = request.headers.get("if-match");
+  if (ifMatch === null) return null;
+  if (!/^"(0|[1-9][0-9]{0,9})"$/u.test(ifMatch))
+    throw new MaisterError("CONFLICT", "If-Match must contain a quoted non-negative integer revision", {
+      details: { reason: "revision_mismatch" },
+    });
+  const revision = BigInt(ifMatch.slice(1, -1));
+  if (revision > 2_147_483_647n)
+    throw new MaisterError("CONFLICT", "Revision exceeds the supported range", {
+      details: { reason: "revision_mismatch" },
+    });
+  return revision;
+}
+
 export async function changeHostDrain(
   db: Db, actorId: string, hostId: string, expectedRevision: bigint, decision: HostDrainDecision,
 ): Promise<{ revision: string; draining: boolean }> {

@@ -1943,7 +1943,11 @@ A Space owner can change `ambientCompanyKnowledgeEnabled` in the existing `renam
 
 An inherited environment value must be a decimal integer in range. If a reset exposes invalid configuration, the update rolls back. Correct the environment or supply a platform override. Production host settings belong in `/etc/maister/maister.env`. Keep the environment consistent across web replicas. Project settings and repository files carry no authority over the limits.
 
-The per-file `config.worktree` limit is 1 MiB. See [operational integrity](system-analytics/operational-agent-lifecycle.md#integrity-boundary) for how to interpret failures.
+These three `MAISTER_WORKSPACE_INTEGRITY_*` variables are strictly **Web-only** (never set on enrolled supervisor or connector units). For remote operational runs ([ADR-251](decisions/adr-251.md)), Web reads the fresh committed limits snapshot and freezes it verbatim into each `workspace.integrity.{capture,advance,verify}` command payload sent to the supervisor.
+
+The per-file `config.worktree` limit is 1 MiB. See [operational integrity](system-analytics/operational-agent-lifecycle.md#integrity-boundary) and [remote operational integrity](system-analytics/remote-operational-integrity.md) for how to interpret failures.
+
+On the supervisor workload process, `MAISTER_COMPANY_WORKSPACE_ENABLED=1` optionally advertises `companyWorkspace: true` before the first company binding is applied; once any company binding is installed via `/_workload/company-bindings`, the supervisor advertises `companyWorkspace: true` automatically.
 
 ## External write admission
 
@@ -2066,10 +2070,12 @@ clarifications. The selected supervisor still checks the actual runner
 pair. Leave it unset while qualifying the original operational Run,
 directed successor and triage flows in your deployment.
 
-`MAISTER_R3_SPECIALIST_FILE_QUESTIONS=1` enables v2 for project specialist
-clarifications on a qualified operational agent or Flow-node runner. Company
-appointments continue to use the existing form profile. Uploads and delivery
-check the current appointment and its exact retained input.
+`MAISTER_R3_SPECIALIST_FILE_QUESTIONS=1` enables v2 for specialist
+clarifications on a qualified operational agent or Flow-node runner — including
+both project specialist assignments and company standalone operational
+specialists authorized through an active company execution-host grant
+([ADR-251](decisions/adr-251.md)). Uploads and delivery check the current
+appointment and its exact retained input.
 
 `MAISTER_R3_LIBRARIAN_FILE_QUESTIONS=1` enables v2 in private Librarian owner
 turns. `MAISTER_R3_SPACE_FILE_QUESTIONS=1` independently enables v2 for scoped

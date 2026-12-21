@@ -15,7 +15,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as fullSchema from "@/lib/db/schema";
 import { claimAgentResumeSlot, respondToHitl } from "@/lib/services/hitl";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
-import { getLatestAssignment } from "@/lib/execution-host/assignments";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { getLatestAssignment, mintAssignment } from "@/lib/execution-host/assignments";
+import type { Db } from "@/lib/execution-host/db";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { seedRetainedOutboundOwner } from "@/test-support/retained-outbound-host";
 import {
@@ -293,5 +296,56 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
     }
     expect(await keys()).toEqual(before);
     expect((await rowOf(second.runId)).status).toBe("NeedsInputIdle");
+  });
+
+  it("M-2 / P2-H11: preserves checkpointAt and does not burn an assignment epoch when host capacity refuses resume", async () => {
+    process.env.MAISTER_MAX_CONCURRENT_AGENTS = "5";
+    const projectId = await seedProject();
+    const parkedRunId = await seedAgentRun(projectId, "NeedsInputIdle");
+    const checkpointAt = new Date("2026-09-26T09:00:00.000Z");
+    await db
+      .update(runs)
+      .set({ checkpointAt })
+      .where(eq(runs.id, parkedRunId));
+    const { hostId } = await seedRetainedOutboundOwner(
+      testDatabase.db,
+      parkedRunId,
+    );
+    resetResolverForTests();
+
+    // Limit the enrolled host to 1 slot and occupy it with another active run + slot reservation
+    await pool.query(
+      `UPDATE execution_host_observations SET owner_slots = 1 WHERE host_id = $1`,
+      [hostId],
+    );
+    const occupantRunId = await seedAgentRun(projectId, "Running");
+    await testDatabase.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await mintAssignment(tx, { runId: occupantRunId, hostId, reason: "launch" });
+      const waitReason = await reserveRunHostCapacity(tx as unknown as Db, occupantRunId);
+      expect(waitReason).toBeNull();
+    });
+
+    const claim = await claimAgentResumeSlot(db, parkedRunId, hosts);
+    expect(claim).toEqual({ outcome: "queued" });
+
+    const [afterRow] = await db
+      .select({
+        status: runs.status,
+        checkpointAt: runs.checkpointAt,
+        resumeRequestedAt: runs.resumeRequestedAt,
+      })
+      .from(runs)
+      .where(eq(runs.id, parkedRunId));
+    expect(afterRow?.status).toBe("NeedsInputIdle");
+    expect(afterRow?.checkpointAt?.toISOString()).toBe(
+      checkpointAt.toISOString(),
+    );
+    expect(afterRow?.resumeRequestedAt).not.toBeNull();
+    // Only the original released epoch 1 exists — no burned epoch 2!
+    const assigns = await assignmentsOf(parkedRunId);
+    expect(assigns).toHaveLength(1);
+    expect(assigns[0]?.epoch).toBe(1);
+    expect(assigns[0]?.state).toBe("released");
   });
 });

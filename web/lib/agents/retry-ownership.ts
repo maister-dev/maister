@@ -151,17 +151,19 @@ export async function assertAgentRetryClaim(
     const reason = await retryStrategySafetyReason(db, source, strategy);
 
     if (reason) throw retryRefusal(reason);
-    const evidence = await deliveryRetryEvidence(db, source);
-    const accepted =
-      intent.recipe.version === 2
-        ? intent.recipe.deliveryPreparation
-        : undefined;
-    if (
-      evidence.reason ||
-      retryDigest(evidence.preparation ?? null) !==
-        retryDigest(accepted ?? null)
-    )
-      throw retryRefusal("retry_context_changed");
+    if (strategy !== "fresh_qualification") {
+      const evidence = await deliveryRetryEvidence(db, source);
+      const accepted =
+        intent.recipe.version === 2
+          ? intent.recipe.deliveryPreparation
+          : undefined;
+      if (
+        evidence.reason ||
+        retryDigest(evidence.preparation ?? null) !==
+          retryDigest(accepted ?? null)
+      )
+        throw retryRefusal("retry_context_changed");
+    }
   }
   if (
     intent.recipe.taskId &&
@@ -269,7 +271,8 @@ export async function assertRetryRecipeCurrent(
     !runner?.enabled ||
     (runner.readinessStatus !== "Ready" &&
       !(
-        recipe.definition.parsed.kind === "code_delivery" &&
+        (recipe.definition.parsed.kind === "code_delivery" ||
+          recipe.definition.parsed.kind === "operational") &&
         (await interactiveProjectPlacementPolicy(db, {
           ...project,
           executionHostAutoPlacement: project.executionHostAutoPlacement,

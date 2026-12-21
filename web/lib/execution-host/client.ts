@@ -502,7 +502,8 @@ async function assertSteerDeliverySources(
 export function createExecutionHosts(
   deps: ExecutionHostsDeps = {},
 ): ExecutionHosts {
-  const defaultHostTransport = deps.transport ?? defaultTransport();
+  const resolveDefaultHostTransport = (): ExecutionHostTransport =>
+    deps.transport ?? defaultTransport();
   const logger = deps.logger ?? defaultLog;
   const dbOf = () => deps.db ?? getDb();
 
@@ -510,7 +511,10 @@ export function createExecutionHosts(
     assignment: ExecutionAssignment,
     host: ExecutionHost,
   ): BoundClient {
-    const hostTransport = transportForExecutionHost(host, defaultHostTransport);
+    const hostTransport = transportForExecutionHost(
+      host,
+      resolveDefaultHostTransport(),
+    );
     const transport: ExecutionHostTransport = {
       ...hostTransport,
       async createSession(envelope, options) {
@@ -1808,32 +1812,34 @@ export function createExecutionHosts(
 
   function adminForRun(
     runId?: string,
-    transport = defaultHostTransport,
+    explicitTransport?: ExecutionHostTransport,
   ): HostAdminClient {
+    const transportOf = (): ExecutionHostTransport =>
+      explicitTransport ?? resolveDefaultHostTransport();
     return {
       health(opts) {
-        return transport.health(opts);
+        return transportOf().health(opts);
       },
       diagnostics(opts) {
-        return transport.diagnostics(opts);
+        return transportOf().diagnostics(opts);
       },
       checkEnvRefs(names, opts) {
-        return transport.checkEnvRefs(names, opts);
+        return transportOf().checkEnvRefs(names, opts);
       },
       platformStatus(opts) {
-        return transport.platformStatus(opts);
+        return transportOf().platformStatus(opts);
       },
       resolveModelSuggestions(draft, opts) {
-        return transport.resolveModelSuggestions(draft, opts);
+        return transportOf().resolveModelSuggestions(draft, opts);
       },
       probeMcp(req) {
-        return transport.probeMcp(req);
+        return transportOf().probeMcp(req);
       },
       listSessions() {
-        return transport.listSessions();
+        return transportOf().listSessions();
       },
       listSessionsForRun(runId) {
-        return transport.listSessionsForRun(runId);
+        return transportOf().listSessionsForRun(runId);
       },
       async *streamSession(sessionId, opts) {
         if (runId) {
@@ -1860,19 +1866,19 @@ export function createExecutionHosts(
 
           return;
         }
-        for await (const event of transport.streamSession(sessionId, opts)) {
+        for await (const event of transportOf().streamSession(sessionId, opts)) {
           commandSignals.publishLegacy(event);
           yield event;
         }
       },
       getCommandReceipt(commandId) {
-        return transport.getCommandReceipt(commandId);
+        return transportOf().getCommandReceipt(commandId);
       },
       retireCommand(commandId, request) {
-        return transport.retireCommand(commandId, request);
+        return transportOf().retireCommand(commandId, request);
       },
       getWorkspace(executionWorkspaceId) {
-        return transport.getWorkspace(executionWorkspaceId);
+        return transportOf().getWorkspace(executionWorkspaceId);
       },
     };
   }
@@ -1905,7 +1911,7 @@ export function createExecutionHosts(
       assignment,
       await hostForAssignment(db, assignment, {
         logger,
-        transport: defaultHostTransport,
+        transport: resolveDefaultHostTransport(),
       }),
     );
   }
@@ -1920,20 +1926,22 @@ export function createExecutionHosts(
       (opts?.teardown ? await getLatestAssignment(db, runId) : null) ??
       (await ensureAssignment(db, runId, opts?.reason ?? "legacy_backfill", {
         logger,
-        transport: defaultHostTransport,
+        transport: resolveDefaultHostTransport(),
       }));
 
     return bind(
       assignment,
       await hostForAssignment(db, assignment, {
         logger,
-        transport: defaultHostTransport,
+        transport: resolveDefaultHostTransport(),
       }),
     );
   }
 
   return {
-    transport: defaultHostTransport,
+    get transport() {
+      return resolveDefaultHostTransport();
+    },
     forAssignment,
     forRun,
     async executionFor(runId, opts) {
@@ -1945,7 +1953,7 @@ export function createExecutionHosts(
         client,
         admin: adminForRun(
           runId,
-          transportForExecutionHost(client.host, defaultHostTransport),
+          transportForExecutionHost(client.host, resolveDefaultHostTransport()),
         ),
       };
     },

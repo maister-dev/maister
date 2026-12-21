@@ -9,6 +9,8 @@ import { mkdir, readdir } from "node:fs/promises";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { isOperationalHostBaselineV3 } from "./operational-baseline";
+import { asLocalOperationalBaseline } from "./operational-baseline";
 import { loadCompanyFlowSessionContext } from "./company-flow-session-context";
 import {
   companyAgentRuntimePath,
@@ -18,10 +20,14 @@ import {
   captureOperationalBaseline,
   captureOperationalGeneration,
 } from "./operational-integrity";
-import { inspectOperationalWorkspace } from "./operational-context";
+import {
+  inspectOperationalRun,
+  inspectOperationalWorkspace,
+} from "./operational-context";
 import { agentMaterializationWitnessPathsForRun } from "./materialization-manifest";
 
-import { runs } from "@/lib/db/schema";
+import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
+import { runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 
 const log = pino({
@@ -44,8 +50,73 @@ async function currentCompanyFlowRun(
 export async function prepareCompanyFlowWorkspace(
   db: Db,
   runId: string,
+  options?: Readonly<{
+    transport?: ExecutionHostTransport;
+    signal?: AbortSignal;
+  }>,
 ): Promise<void> {
   const run = await currentCompanyFlowRun(db, runId);
+  const [hostWorkspace] = await db
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(
+      and(
+        eq(workspaces.runId, runId),
+        eq(workspaces.ownershipKind, "host_owned"),
+        isNull(workspaces.removedAt),
+      ),
+    )
+    .limit(1);
+
+  if (hostWorkspace) {
+    if (
+      !isOperationalHostBaselineV3(run.operationalIntegrityBaseline) ||
+      run.operationalIntegrityBaseline.generation < 1
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Remote company Flow dispatch requires a committed clean V3 integrity baseline",
+        {
+          details: {
+            reason: "company_flow_integrity_refused",
+            runId,
+          },
+        },
+      );
+    }
+    const integrity = await inspectOperationalRun(db, run, "dispatch", {
+      verifyPhase: "pre_create",
+      assignmentId: run.executionAssignmentId ?? undefined,
+      transport: options?.transport,
+      signal: options?.signal,
+      hasHostOwnedWorkspace: true,
+    });
+    if (integrity.verdict !== "clean") {
+      throw new MaisterError(
+        "PRECONDITION",
+        integrity.verdict === "changed"
+          ? "Company graph source changed before continuation; inspect its retained evidence before recovery"
+          : "Company graph source integrity could not be verified before continuation",
+        {
+          details: {
+            reason: "company_flow_integrity_refused",
+            reasons: integrity.reasonCodes,
+            integrityLimit: integrity.integrityLimit,
+          },
+        },
+      );
+    }
+    log.debug(
+      {
+        runId,
+        companyId: run.companyId,
+        generation: run.operationalIntegrityBaseline.generation,
+      },
+      "remote company graph V3 workspace integrity verified",
+    );
+    return;
+  }
+
   const cwd = companyAgentWorkdirPath(run.companyId, runId);
 
   if (run.operationalIntegrityBaseline) {
@@ -131,7 +202,10 @@ export async function witnessCompanyFlowMaterialization(
   runId: string,
 ): Promise<void> {
   const run = await currentCompanyFlowRun(db, runId);
-  const baseline = run.operationalIntegrityBaseline;
+  if (isOperationalHostBaselineV3(run.operationalIntegrityBaseline)) {
+    return;
+  }
+  const baseline = asLocalOperationalBaseline(run.operationalIntegrityBaseline);
 
   if (!baseline)
     throw new MaisterError(

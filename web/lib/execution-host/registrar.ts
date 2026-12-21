@@ -130,6 +130,33 @@ export function resetRegistrarStateForTests(): void {
   state.unavailableMarkedAt.clear();
 }
 
+function readPreservedDirectProjectRunners(
+  capabilities: Record<string, unknown> | null | undefined,
+): HostCapabilities["directProjectRunners"] {
+  const candidate = capabilities?.directProjectRunners;
+
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate))
+    return undefined;
+  const record = candidate as Record<string, unknown>;
+
+  if (
+    typeof record.checkedAt !== "string" ||
+    !record.revisions ||
+    typeof record.revisions !== "object" ||
+    Array.isArray(record.revisions)
+  )
+    return undefined;
+  const entries = Object.entries(record.revisions as Record<string, unknown>);
+
+  if (!entries.every(([, value]) => typeof value === "string"))
+    return undefined;
+
+  return {
+    checkedAt: record.checkedAt,
+    revisions: Object.fromEntries(entries as Array<[string, string]>),
+  };
+}
+
 async function observeDirectProjectRunners(
   db: Db,
   transport: ExecutionHostTransport,
@@ -153,6 +180,10 @@ export type EnsureLocalHostOptions = {
   now?: () => Date;
   logger?: Logger;
   healthTimeoutMs?: number;
+  /** Skip forcing `GET /diagnostics?refresh=true` on post-placement attestation
+   * calls (`hostForAssignment`) while preserving existing `directProjectRunners`
+   * across same-boot touches. Defaults to `true`. */
+  refreshDirectRunners?: boolean;
 };
 
 function withinMarkWindow(hostId: string, now: Date): boolean {
@@ -314,8 +345,16 @@ async function registerExecutionHost(
   }
 
   const observedAt = now();
-  const directProjectRunners = selected
-    ? await observeDirectProjectRunners(db, transport, observedAt, opts.healthTimeoutMs) : undefined;
+  const refreshDirectRunners = opts.refreshDirectRunners !== false;
+  const directProjectRunners =
+    selected && refreshDirectRunners
+      ? await observeDirectProjectRunners(
+          db,
+          transport,
+          observedAt,
+          opts.healthTimeoutMs,
+        )
+      : undefined;
   const structuredAsk = parseStructuredAskTuple(
     dataPlane?.structuredAskMediaVersion,
     dataPlane?.structuredAskFileRunners,
@@ -354,6 +393,9 @@ async function registerExecutionHost(
             workspaceProtocol: dataPlane.workspaceProtocol,
             ...(dataPlane.workspaceGitRecovery
               ? { workspaceGitRecovery: dataPlane.workspaceGitRecovery }
+              : {}),
+            ...(dataPlane.operationalWorkspace
+              ? { operationalWorkspace: dataPlane.operationalWorkspace }
               : {}),
             ...(dataPlane.workspaceSyncResolver
               ? { workspaceSyncResolver: dataPlane.workspaceSyncResolver }
@@ -443,13 +485,25 @@ async function registerExecutionHost(
         await declareExecutionHostRegistryWriter(txDb);
         await tx.update(executionHosts).set({ transport: { kind: "local_direct" } })
           .where(eq(executionHosts.id, observedRow.id));
+        const restarted = observedRow.lastBootId !== observed.bootId;
+        const preservedRunners =
+          !restarted && !refreshDirectRunners
+            ? readPreservedDirectProjectRunners(observedRow.capabilities)
+            : undefined;
+        const promotedCapabilities: HostCapabilities = preservedRunners
+          ? {
+              ...observed.capabilities,
+              directProjectRunners: preservedRunners,
+            }
+          : observed.capabilities;
         const host = await touchLocalHost(txDb, observedRow.id, {
-          bootId: observed.bootId, capabilities: observed.capabilities, now: now(),
+          bootId: observed.bootId,
+          capabilities: promotedCapabilities,
+          now: now(),
         });
         if (!host) throw new MaisterError("CONFLICT", "Registered execution host disappeared during promotion", {
           details: { hostId: observedRow.id },
         });
-        const restarted = observedRow.lastBootId !== observed.bootId;
         return { status: "registered", host, action: restarted ? "restart" : "touch", restarted };
       }
       if (peer && activeRow && (activeRow.retiredAt !== null || activeRow.transport.role !== "secondary"))
@@ -488,9 +542,19 @@ async function registerExecutionHost(
         case "touch":
         case "restart": {
           const previousBootId = activeRow!.lastBootId;
+          const preservedRunners =
+            action === "touch" && !refreshDirectRunners
+              ? readPreservedDirectProjectRunners(activeRow!.capabilities)
+              : undefined;
+          const touchedCapabilities: HostCapabilities = preservedRunners
+            ? {
+                ...observed.capabilities,
+                directProjectRunners: preservedRunners,
+              }
+            : observed.capabilities;
           const host = (await touchLocalHost(txDb, activeRow!.id, {
             bootId: observed.bootId,
-            capabilities: observed.capabilities,
+            capabilities: touchedCapabilities,
             now: at,
           }))!;
 

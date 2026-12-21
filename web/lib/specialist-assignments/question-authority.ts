@@ -27,11 +27,16 @@ import { contentDigest } from "@/lib/evaluations/digest";
 import { knowledgeOwner } from "@/lib/brain/knowledge-access";
 import { MaisterError } from "@/lib/errors";
 
-/** Verify that the native answer still names the current project appointment and exact retained input. */
+export type SpecialistQuestionMediaScope =
+  | string
+  | Readonly<{ kind: "project"; projectId: string }>
+  | Readonly<{ kind: "company"; companyId: string }>;
+
+/** Verify that the native answer still names the current project or company appointment and exact retained input. */
 export async function assertSpecialistQuestionMediaInput(
   tx: SqlTransaction,
   question: HitlRequest,
-  projectId: string,
+  scope: SpecialistQuestionMediaScope,
   nodeAttemptId: string | null,
 ) {
   const subject = decodeAssignmentQuestionSubject(question.schema);
@@ -50,10 +55,16 @@ export async function assertSpecialistQuestionMediaInput(
       question.specialistAnswerInputRevision !== answer.data.answeredInputRevision ||
       !canonicalResponse || contentDigest(canonicalResponse) !== answer.data.responseSha256)
     throw assignmentMediaUnavailable();
+  const ownerFilter =
+    typeof scope === "string"
+      ? sql`assignment.project_id=${scope}`
+      : scope.kind === "project"
+        ? sql`assignment.project_id=${scope.projectId}`
+        : sql`assignment.company_id=${scope.companyId} AND assignment.project_id IS NULL`;
   const current = await tx.execute(sql`
     SELECT assignment.id FROM specialist_assignments assignment
     JOIN specialist_input_revisions input ON input.assignment_id=assignment.id AND input.revision=assignment.input_revision
-    WHERE assignment.id=${subject.assignmentId} AND assignment.project_id=${projectId}
+    WHERE assignment.id=${subject.assignmentId} AND ${ownerFilter}
       AND assignment.status='active' AND input.revision=${answer.data.answeredInputRevision}
       AND input.digest=${answer.data.inputSha256}
       AND specialist_run_has_input(${question.runId}, assignment.id, input.revision, input.digest)

@@ -16,7 +16,7 @@ import type { ExecutionHosts } from "@/lib/execution-host";
 import type { CompanyFlowSessionContext } from "@/lib/agents/company-flow-session-context";
 import type { NodeRestartCheckpoint } from "@/lib/runs/node-restart-types";
 
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
 import { taskLaunchFlowAssetsPathForRun } from "@/lib/tasks/launch-flow-assets";
 import { taskLaunchInputForRun } from "@/lib/tasks/launch-execution-input";
@@ -114,7 +114,10 @@ export type LoadedProjectRun = {
   // M42 (ADR-114): the run's session set keyed by session name; the per-node
   // dispatch resolves the node's session runner + resume handle from here.
   sessions: Map<string, LoadedRunSession>;
-  workspace: WorkspaceRow & LegacyWorkspacePaths;
+  workspace: WorkspaceRow & LegacyWorkspacePaths & {
+    projectId: string;
+    branch: string;
+  };
   projectSlug: string;
   flowInstallPath: string;
   // M27/T-C8b: exec-trust of the pinned flow revision; gates stdio-MCP spawn.
@@ -127,10 +130,21 @@ export type LoadedAddressedProjectRun = Omit<LoadedProjectRun, "workspace"> & {
     ownershipKind: "host_owned";
     worktreePath: null;
     parentRepoPath: null;
+    projectId: string;
+    branch: string;
   };
 };
 
 export type LoadedRepositoryRun = LoadedProjectRun | LoadedAddressedProjectRun;
+
+export type HostOwnedCompanyWorkspace = WorkspaceRow & {
+  ownershipKind: "host_owned";
+  worktreePath: null;
+  parentRepoPath: null;
+  projectId: null;
+  companyId: string;
+  branch: null;
+};
 
 export type LoadedCompanyRun = Omit<
   LoadedProjectRun,
@@ -139,8 +153,12 @@ export type LoadedCompanyRun = Omit<
   run: CompanyFlowSessionContext["run"];
   task: null;
   flow: null;
-  workspace: null;
+  workspace: HostOwnedCompanyWorkspace | null;
   companyContext: CompanyFlowSessionContext;
+};
+
+export type LoadedAddressedCompanyRun = Omit<LoadedCompanyRun, "workspace"> & {
+  workspace: HostOwnedCompanyWorkspace;
 };
 
 export type LoadedRun = LoadedRepositoryRun | LoadedCompanyRun;
@@ -160,6 +178,16 @@ export function isCompanyFlowRun(
   loaded: LoadedRun,
 ): loaded is LoadedCompanyRun {
   return loaded.companyContext !== undefined;
+}
+
+export function isAddressedCompanyFlow(
+  loaded: LoadedRun,
+): loaded is LoadedAddressedCompanyRun {
+  return (
+    isCompanyFlowRun(loaded) &&
+    loaded.workspace !== null &&
+    loaded.workspace.ownershipKind === "host_owned"
+  );
 }
 
 export function requireRepositoryFlowRun(
@@ -302,12 +330,35 @@ export async function loadRun(db: Db, runId: string): Promise<LoadedRun> {
         "The company graph has no declared primary session",
       );
     const runner = primary.runnerSnapshot;
+    const companyWorkspaceRows: WorkspaceRow[] = await db
+      .select()
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.runId, runId),
+          eq(workspaces.ownershipKind, "host_owned"),
+          eq(workspaces.companyId, context.run.companyId),
+          isNull(workspaces.removedAt),
+        ),
+      )
+      .limit(1);
+    const hostWorkspaceRow = companyWorkspaceRows[0];
+    const companyWorkspace: HostOwnedCompanyWorkspace | null =
+      hostWorkspaceRow &&
+      hostWorkspaceRow.ownershipKind === "host_owned" &&
+      hostWorkspaceRow.projectId === null &&
+      hostWorkspaceRow.companyId === context.run.companyId &&
+      hostWorkspaceRow.branch === null &&
+      hostWorkspaceRow.worktreePath === null &&
+      hostWorkspaceRow.parentRepoPath === null
+        ? (hostWorkspaceRow as HostOwnedCompanyWorkspace)
+        : null;
 
     return {
       run: context.run,
       task: null,
       flow: null,
-      workspace: null,
+      workspace: companyWorkspace,
       companyContext: context,
       manifest: context.manifest,
       executor: executorFromRunnerSnapshot(runner),
@@ -534,7 +585,13 @@ export async function loadRun(db: Db, runId: string): Promise<LoadedRun> {
     workspaceRow.ownershipKind === "host_owned" &&
     workspaceRow.worktreePath === null &&
     workspaceRow.parentRepoPath === null
-  )
+  ) {
+    if (!workspaceRow.projectId || !workspaceRow.branch) {
+      throw new MaisterError(
+        "PRECONDITION",
+        `project flow workspace ${workspaceRow.id} is missing projectId or branch`,
+      );
+    }
     return {
       ...common,
       workspace: {
@@ -542,8 +599,11 @@ export async function loadRun(db: Db, runId: string): Promise<LoadedRun> {
         ownershipKind: "host_owned",
         worktreePath: null,
         parentRepoPath: null,
+        projectId: workspaceRow.projectId,
+        branch: workspaceRow.branch,
       },
     };
+  }
 
   return { ...common, workspace: requireLegacyWorkspacePaths(workspaceRow) };
 }

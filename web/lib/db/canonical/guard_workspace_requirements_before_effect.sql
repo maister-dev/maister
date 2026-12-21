@@ -34,6 +34,29 @@ BEGIN
     RAISE EXCEPTION 'Execution requires successful selected host dependency setup'
       USING ERRCODE='23514', CONSTRAINT='host_setup_unverified';
   END IF;
+  IF NEW.kind IN ('workspace.run', 'session.create', 'session.prompt', 'mcp.prepare') AND EXISTS (
+    SELECT 1 FROM workspaces workspace
+    JOIN runs run ON run.id = workspace.run_id
+    WHERE workspace.run_id = NEW.run_id
+      AND workspace.ownership_kind = 'host_owned'
+      AND workspace.removed_at IS NULL
+      AND (run.agent_kind = 'operational' OR (run.run_kind = 'flow' AND run.company_id IS NOT NULL))
+      AND NOT (
+        run.operational_integrity_baseline->'version' = '3'::jsonb
+        AND jsonb_typeof(run.operational_integrity_baseline->'generation') = 'number'
+        AND (run.operational_integrity_baseline->>'generation')::bigint >= 1
+        AND EXISTS (
+          SELECT 1 FROM operational_integrity_observations obs
+          WHERE obs.run_id = NEW.run_id
+            AND obs.stage = 'advance'
+            AND obs.verdict = 'clean'
+            AND obs.generation = (run.operational_integrity_baseline->>'generation')::integer
+        )
+      ) IS TRUE
+  ) THEN
+    RAISE EXCEPTION 'Operational workspace effects require capture -> materialize -> advance(>=1)'
+      USING ERRCODE = '23514', CONSTRAINT = 'operational_advance_before_session_required';
+  END IF;
   IF NEW.kind = 'workspace.run' AND NEW.payload->>'workload' = 'setup' THEN
     IF NOT COALESCE(setup_pending, false) OR NEW.payload->>'declarationId' IS DISTINCT FROM 'flow:setup' OR
       NOT EXISTS (

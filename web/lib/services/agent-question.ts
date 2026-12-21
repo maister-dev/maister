@@ -24,6 +24,7 @@ import {
   systemCloseActiveAssignmentsForHitlRequest,
 } from "@/lib/assignments/service";
 import { getDb } from "@/lib/db/client";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import * as schema from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { nodePermissionSourceSchema } from "@/lib/execution-host/flow-permission-source";
@@ -37,6 +38,11 @@ import {
   type ExecutionHosts,
 } from "@/lib/execution-host";
 import { revokeAgentRunTokensForRun } from "@/lib/agents/tokens";
+import {
+  assertOperationalAdapterResumeSupported,
+  REMOTE_OPERATIONAL_PROFILES,
+} from "@/lib/agents/operational-remote-launch";
+import { evaluateAssignmentCapability } from "@/lib/execution-host/capability-decision";
 import { captureAgentPauseSource } from "@/lib/execution-host/agent-pause-source";
 import { markCheckpointed } from "@/lib/runs/state-transitions";
 import { waitForAgentExecutionQuiescence } from "@/lib/agents/execution-quiescence";
@@ -299,6 +305,55 @@ async function persistPendingQuestion(
         details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE },
       });
     if (source.agentKind === "operational") {
+      const [hostOwnedWs] = await tx
+        .select({ ownershipKind: schema.workspaces.ownershipKind })
+        .from(schema.workspaces)
+        .where(
+          and(
+            eq(schema.workspaces.runId, source.id),
+            eq(schema.workspaces.ownershipKind, "host_owned"),
+          ),
+        )
+        .limit(1);
+      if (hostOwnedWs?.ownershipKind === "host_owned") {
+        if (!REMOTE_OPERATIONAL_PROFILES.interactiveHitl) {
+          throw new MaisterError(
+            "PRECONDITION",
+            "Interactive human questions for remote operational agents are not yet enabled",
+            { details: { reason: "workspace_protocol_unsupported" } },
+          );
+        }
+        const sessionForResumeCheck = await loadActiveRunSession(tx, source.id);
+        const adapterId = sessionForResumeCheck?.runnerSnapshot?.adapter;
+        if (adapterId) {
+          assertOperationalAdapterResumeSupported(adapterId);
+        }
+        const checkpointDecision = await evaluateAssignmentCapability(
+          tx,
+          source.executionAssignmentId,
+          { kind: "session_checkpoint" },
+        );
+        if (!checkpointDecision.allowed) {
+          log.warn(
+            {
+              sourceRunId: source.id,
+              assignmentId: source.executionAssignmentId,
+              reason: checkpointDecision.reason,
+            },
+            "remote operational ask_human refused: host lacks session checkpoint capability",
+          );
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "The selected supervisor does not support session checkpointing for human questions",
+            {
+              details: {
+                reason: "host_transport_operations_unavailable",
+                capabilityReason: checkpointDecision.reason,
+              },
+            },
+          );
+        }
+      }
       const session = await loadActiveRunSession(tx, source.id);
 
       if (!source.executionAssignmentId || !session?.hostSessionId)
@@ -476,10 +531,15 @@ async function terminateSourceSession(
         "PRECONDITION",
         "The question checkpoint lost its exact execution assignment",
       );
-    await waitForAgentExecutionQuiescence(db, {
-      id: sourceRunId,
-      executionAssignmentId: source.executionAssignmentId,
-    });
+    await waitForAgentExecutionQuiescence(
+      db,
+      {
+        id: sourceRunId,
+        executionAssignmentId: source.executionAssignmentId,
+      },
+      undefined,
+      deps.hosts,
+    );
     await markCheckpointed(sourceRunId, { db });
 
     return "terminated";
@@ -506,7 +566,7 @@ async function markActivationFailed(
   hitlRequestId: string,
 ): Promise<void> {
   await inTransaction(db, async (tx) => {
-    await tx
+    const [failed] = await tx
       .update(hitlRequests)
       .set({ activationState: "failed" })
       .where(
@@ -514,7 +574,37 @@ async function markActivationFailed(
           eq(hitlRequests.id, hitlRequestId),
           eq(hitlRequests.activationState, "pending_termination"),
         ),
-      );
+      )
+      .returning({
+        runId: hitlRequests.runId,
+        specialistAssignmentId: hitlRequests.specialistAssignmentId,
+      });
+    if (!failed) return;
+    const otherOpen = await tx
+      .select({ id: hitlRequests.id })
+      .from(hitlRequests)
+      .where(
+        and(
+          eq(hitlRequests.runId, failed.runId),
+          isNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.supersededAt),
+          sql`${hitlRequests.activationState} IN ('pending_termination', 'active')`,
+        ),
+      )
+      .limit(1);
+    if (otherOpen.length === 0) {
+      await tx
+        .update(runs)
+        .set({ status: "Running" })
+        .where(and(eq(runs.id, failed.runId), eq(runs.status, "NeedsInput")));
+      if (failed.specialistAssignmentId) {
+        await tx.execute(
+          sql`UPDATE specialist_assignments
+              SET status = 'active', revision = revision + 1, updated_at = clock_timestamp()
+              WHERE id = ${failed.specialistAssignmentId} AND status = 'waiting_input'`,
+        );
+      }
+    }
   });
 }
 
@@ -913,7 +1003,7 @@ export async function recoverPendingAgentQuestions(args: {
 
     try {
       const [source] = await db
-        .select({ status: runs.status })
+        .select({ status: runs.status, runKind: runs.runKind })
         .from(runs)
         .where(eq(runs.id, row.runId));
 
@@ -939,7 +1029,10 @@ export async function recoverPendingAgentQuestions(args: {
 
       if (result === "active") {
         activated += 1;
-        await promoteNextPending({ db, pool: "agent" });
+        await promoteNextPending({
+          db,
+          pool: source.runKind === "flow" ? "flow" : "agent",
+        });
       }
     } catch (error) {
       log.warn(
@@ -947,6 +1040,8 @@ export async function recoverPendingAgentQuestions(args: {
           hitlRequestId: row.id,
           sourceRunId: row.runId,
           code: isMaisterError(error) ? error.code : undefined,
+          reason: isMaisterError(error) ? error.details?.reason : undefined,
+          ...queryErrorDiagnostics(error),
         },
         "pending agent human ask recovery deferred after retryable failure",
       );

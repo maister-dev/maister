@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { verifyRemoteProjectRecord } from "./remote-project-qualification.mjs";
+import { validateRemoteOperationalProof } from "./remote-operational-proof.mjs";
 import { supervisorArchiveName, verifySupervisorArchive } from "../runtime/supervisor-release-verification.mjs";
 
 async function verifyInstalledCompanion(expected, revision, attempt) {
@@ -531,6 +532,44 @@ async function validateScenarioQualification(file, expectedRevision, expectedAtt
     verifyRemoteProjectProbe(sourceLog.get("remote-project-probe.log"), envelope, catalog);
     summary.remoteProjectProbe = "passed";
   }
+  if (expected.requireRemoteOperational) {
+    assert(contract === releaseEvidence && topology === "productionProxy", "Remote operational qualification requires current production evidence");
+    verifyInstalledBuilds(envelope, catalog);
+    const opLog = sourceLog.get("remote-operational.log");
+    assert(opLog, "Evidence is missing remote-operational.log transcript");
+    const opLines = opLog.bytes.toString("utf8").split("\n").filter((line) =>
+      line.startsWith('{"evidence":"installed-remote-operational"'));
+    assert.equal(opLines.length, 1, "remote-operational.log must contain one completed proof bundle");
+    const opProof = JSON.parse(opLines[0]);
+    assert(
+      Array.isArray(opProof.artifacts) && opProof.artifacts.length >= 2,
+      "remote-operational.log must report verified candidate peer artifacts",
+    );
+    for (const art of opProof.artifacts) {
+      requireNonEmpty(art.hostId, "Remote operational artifact hostId is required");
+      requireNonEmpty(art.storeId, "Remote operational artifact storeId is required");
+      assert.equal(
+        art.buildId,
+        envelope.candidateBuildId,
+        "Remote operational artifact must come from the signed candidate build",
+      );
+      assert(catalog.has(art.buildId), "Remote operational artifact buildId must exist in verified catalog");
+    }
+    assert.notEqual(
+      opProof.predecessorRefusal?.predecessorBuildId,
+      envelope.candidateBuildId,
+      "Remote operational predecessor refusal must come from a build distinct from the candidate build",
+    );
+    const verifiedOp = validateRemoteOperationalProof(opProof, {
+      candidateSha: expectedRevision,
+      webBuildId: envelope.webBuildId,
+      artifactBuild: envelope.candidateBuildId,
+      artifacts: opProof.artifacts,
+      requireFullProfiles: true,
+      requirePredecessorRefusal: true,
+    });
+    summary.remoteOperational = verifiedOp;
+  }
   if (!expected.remoteProjectRecord) return summary;
   assert.equal(contract, releaseEvidence, "Archived evidence cannot qualify a remote project");
   const installed = topology === "physical" ? await verifyInstalledCompanion(expected, expectedRevision, expectedAttempt) : undefined;
@@ -552,6 +591,7 @@ if (import.meta.main) {
       repository: { type: "string" }, "run-id": { type: "string" }, "archived-v1": { type: "boolean" },
       "archived-v2": { type: "boolean" }, "remote-project-record": { type: "string" },
       "require-remote-project-probe": { type: "boolean" },
+      "require-remote-operational": { type: "boolean" },
       "image-digest": { type: "string" }, "installed-evidence": { type: "string" },
       "installed-remote-project-record": { type: "string" },
     } });
@@ -559,12 +599,15 @@ if (import.meta.main) {
     assert(!(values["archived-v1"] && values["archived-v2"]), "Choose one historical evidence format");
     if (values["require-remote-project-probe"])
       assert(!values["archived-v1"] && !values["archived-v2"], "Remote project probes require current evidence");
+    if (values["require-remote-operational"])
+      assert(!values["archived-v1"] && !values["archived-v2"], "Remote operational probes require current evidence");
     const remoteProjectRecord = values["remote-project-record"];
     if (remoteProjectRecord !== undefined) assert(remoteProjectRecord && !values["archived-v1"] && !values["archived-v2"],
       "Supply a current remote project record");
     if (values["image-digest"] || values["installed-evidence"] || values["installed-remote-project-record"])
       assert(remoteProjectRecord, "Supply the remote project record for this release");
     const expected = { remoteProjectRecord, requireRemoteProjectProbe: values["require-remote-project-probe"],
+      requireRemoteOperational: values["require-remote-operational"],
       imageDigest: values["image-digest"],
       installedEvidence: values["installed-evidence"], installedRecord: values["installed-remote-project-record"],
       topology: values.topology, verificationKey: values["verification-key"], operatorKey: values["operator-key"],

@@ -5,6 +5,10 @@ export type LegacyWorkspacePaths = {
   parentRepoPath: string;
 };
 
+type NarrowedLegacyFields<T> = LegacyWorkspacePaths &
+  (T extends { projectId: string | null } ? { projectId: string } : unknown) &
+  (T extends { branch: string | null } ? { branch: string } : unknown);
+
 export function requireFlowWorktree(worktreePath: string | undefined): string {
   if (worktreePath) return worktreePath;
 
@@ -19,11 +23,15 @@ export function hasLegacyWorkspacePaths<
   T extends {
     worktreePath: string | null;
     parentRepoPath: string | null;
+    projectId?: string | null;
+    branch?: string | null;
   },
->(workspace: T): workspace is T & LegacyWorkspacePaths {
+>(workspace: T): workspace is T & NarrowedLegacyFields<T> {
   return (
     typeof workspace.worktreePath === "string" &&
-    typeof workspace.parentRepoPath === "string"
+    typeof workspace.parentRepoPath === "string" &&
+    (!("projectId" in workspace) || typeof workspace.projectId === "string") &&
+    (!("branch" in workspace) || typeof workspace.branch === "string")
   );
 }
 
@@ -31,8 +39,10 @@ export function requireLegacyWorkspacePaths<
   T extends {
     worktreePath: string | null;
     parentRepoPath: string | null;
+    projectId?: string | null;
+    branch?: string | null;
   },
->(workspace: T): T & LegacyWorkspacePaths {
+>(workspace: T): T & NarrowedLegacyFields<T> {
   if (!hasLegacyWorkspacePaths(workspace)) {
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",

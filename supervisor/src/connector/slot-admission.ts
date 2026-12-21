@@ -452,7 +452,8 @@ export function createLocalSlotAdmission(
       };
     }
     if (
-      command.operation === "checkProjectRunner" &&
+      (command.operation === "checkProjectRunner" ||
+        command.operation === "checkCompanyRunner") &&
       (await readConnectorState(directory)).paused
     )
       throw new Error("The supervisor owner paused new work");

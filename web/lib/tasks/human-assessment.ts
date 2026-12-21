@@ -265,12 +265,11 @@ export async function recordHumanTaskAssessment(
           throw unavailableEvidence(index);
         const parent = posix.dirname(selection.path);
         const dir = parent === "." ? "" : parent;
-        const tree =
-          project.repoPath !== null
+        const tree = proof?.pin
+          ? await remoteDirectoryPage(db, proof.pin, dir)
+          : project.repoPath !== null
             ? await listTree({ repo: project.repoPath, ref: evidenceSha, dir })
-            : proof?.pin
-              ? await remoteDirectoryPage(db, proof.pin, dir)
-              : null;
+            : null;
 
         if (
           !tree?.entries.some(

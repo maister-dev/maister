@@ -4,12 +4,13 @@ import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 import type { ReactElement, ReactNode } from "react";
 
 import { ArrowPathIcon, CheckIcon } from "@heroicons/react/24/outline";
-import { useState } from "react";
+import { useRef, useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 
 import { WorkspaceIntegrityNotice } from "./workspace-integrity-notice";
 
+import { operationalSafeReasonMessageKey } from "@/lib/agents/operational-reason-presenter";
 import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 
@@ -17,27 +18,42 @@ export function OperationalRunResult({
   runId,
   outcome,
   canAct,
+  canReadEvidence,
   isGlobalAdmin = false,
 }: {
   runId: string;
   outcome: OperationalOutcome;
   canAct: boolean;
+  canReadEvidence?: boolean;
   isGlobalAdmin?: boolean;
 }): ReactElement {
+  const showEvidence = canReadEvidence ?? canAct;
   const t = useTranslations("operationalAgents");
   const router = useRouter();
   const feedback = useFeedback();
   const [busy, setBusy] = useState(false);
+  const [isRefreshing, startRefresh] = useTransition();
+  const inFlightRef = useRef(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const continuationRetryRef = useRef<HTMLButtonElement | null>(null);
+  const ackFailureRef = useRef<HTMLButtonElement | null>(null);
+  const ackCleanupRef = useRef<HTMLButtonElement | null>(null);
+  const retryCleanupRef = useRef<HTMLButtonElement | null>(null);
   const attention = outcome.continuationAttention;
+  const actionsDisabled = busy || isRefreshing;
 
   async function mutate(
     path: "acknowledge" | "cleanup/retry" | "continuation/retry",
     body: Record<string, string | number>,
     successMessage: string,
+    triggerRef?: { current: HTMLButtonElement | null },
   ): Promise<void> {
+    if (inFlightRef.current || actionsDisabled) return;
+    inFlightRef.current = true;
     const mutationId = `operational:${runId}:${path}:${crypto.randomUUID()}`;
 
     setBusy(true);
+    setActionError(null);
     try {
       const response = await fetch(
         `/api/runs/${encodeURIComponent(runId)}/operational/${path}`,
@@ -50,20 +66,27 @@ export function OperationalRunResult({
 
       if (!response.ok) {
         const stale = path === "continuation/retry" && response.status === 409;
+        const msg = t(stale ? "continuationStale" : "actionFailed");
 
+        setActionError(msg);
         feedback.error({
-          message: t(stale ? "continuationStale" : "actionFailed"),
+          message: msg,
           mutationId,
         });
-        if (stale) router.refresh();
+        if (stale) startRefresh(() => router.refresh());
+        requestAnimationFrame(() => triggerRef?.current?.focus());
 
         return;
       }
       feedback.success({ message: successMessage, mutationId });
-      router.refresh();
+      startRefresh(() => router.refresh());
     } catch {
-      feedback.error({ message: t("connectionFailed"), mutationId });
+      const msg = t("connectionFailed");
+      setActionError(msg);
+      feedback.error({ message: msg, mutationId });
+      requestAnimationFrame(() => triggerRef?.current?.focus());
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   }
@@ -95,8 +118,9 @@ export function OperationalRunResult({
       />
       {canAct && attention ? (
         <Button
+          ref={continuationRetryRef}
           className="mt-3"
-          isDisabled={busy}
+          isDisabled={actionsDisabled}
           size="sm"
           variant="secondary"
           onClick={() =>
@@ -104,6 +128,7 @@ export function OperationalRunResult({
               "continuation/retry",
               { observation: attention.observation },
               t("continuationScheduled"),
+              continuationRetryRef,
             )
           }
         >
@@ -111,8 +136,13 @@ export function OperationalRunResult({
           {t("continuationRecheck")}
         </Button>
       ) : null}
-      {outcome.cleanup?.evidenceIds.length ? (
-        <details>
+      {actionError ? (
+        <p className="mt-2 text-sm text-danger" role="alert">
+          {actionError}
+        </p>
+      ) : null}
+      {showEvidence && outcome.cleanup?.evidenceIds.length ? (
+        <details data-testid="operational-diagnostic-evidence">
           <summary>{t("evidence")}</summary>
           <ul>
             {outcome.cleanup.evidenceIds.map((id) => (
@@ -131,7 +161,8 @@ export function OperationalRunResult({
         <div className="mt-3 flex gap-3">
           {!outcome.successful && outcome.effectiveOutcome !== "cancelled" ? (
             <Button
-              isDisabled={busy}
+              ref={ackFailureRef}
+              isDisabled={actionsDisabled}
               size="sm"
               variant="secondary"
               onClick={() =>
@@ -142,6 +173,7 @@ export function OperationalRunResult({
                     revision: 1,
                   },
                   t("operationAcknowledged"),
+                  ackFailureRef,
                 )
               }
             >
@@ -152,7 +184,8 @@ export function OperationalRunResult({
           {outcome.cleanup?.state === "exhausted" ? (
             <>
               <Button
-                isDisabled={busy}
+                ref={ackCleanupRef}
+                isDisabled={actionsDisabled}
                 size="sm"
                 variant="secondary"
                 onClick={() =>
@@ -163,6 +196,7 @@ export function OperationalRunResult({
                       revision: outcome.cleanup!.revision,
                     },
                     t("cleanupAcknowledged"),
+                    ackCleanupRef,
                   )
                 }
               >
@@ -170,7 +204,8 @@ export function OperationalRunResult({
                 {t("acknowledgeCleanup")}
               </Button>
               <Button
-                isDisabled={busy}
+                ref={retryCleanupRef}
+                isDisabled={actionsDisabled}
                 size="sm"
                 variant="secondary"
                 onClick={() =>
@@ -180,6 +215,7 @@ export function OperationalRunResult({
                       expectedRevision: outcome.cleanup!.revision,
                     },
                     t("cleanupScheduled"),
+                    retryCleanupRef,
                   )
                 }
               >
@@ -255,6 +291,29 @@ export function OperationalOutcomeDetails({
             : (outcome.effectiveOutcome ?? "pending"),
         )}
       </p>
+      {outcome.selectedHost || outcome.workspaceProfile ? (
+        <dl className="my-2 flex flex-wrap gap-x-6 gap-y-1 text-sm text-mute">
+          {outcome.selectedHost ? (
+            <div data-testid="operational-execution-host">
+              <dt className="inline font-medium">{t("executionHost")}: </dt>
+              <dd className="inline">{outcome.selectedHost.displayName}</dd>
+            </div>
+          ) : null}
+          {outcome.workspaceProfile ? (
+            <div data-testid="operational-workspace-profile">
+              <dt className="inline font-medium">{t("workspaceProfile")}: </dt>
+              <dd className="inline">
+                {t(`profile.${outcome.workspaceProfile}`)}
+              </dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
+      {outcome.state === "pending" && outcome.preparationStage ? (
+        <p className="text-sm text-mute" data-testid="operational-preparation-stage">
+          {t(`preparationStage.${outcome.preparationStage}`)}
+        </p>
+      ) : null}
       {executionNotices}
       {attention ? (
         <div className="my-3 space-y-2">
@@ -376,18 +435,54 @@ export function OperationalOutcomeDetails({
         </div>
       ) : null}
       {!outcome.successful && outcome.reasonCodes.length ? (
-        <p>
-          {t("reasons")}: {outcome.reasonCodes.join(", ")}
-        </p>
+        <div className="my-2 space-y-1 text-sm">
+          <p>
+            {t("reasons")}: {outcome.reasonCodes.join(", ")}
+          </p>
+          {outcome.reasonCodes.map((code) => {
+            const safeKey = operationalSafeReasonMessageKey(code);
+            return safeKey ? (
+              <p key={code} className="text-mute">
+                {t(safeKey)}
+              </p>
+            ) : null;
+          })}
+        </div>
       ) : null}
-      <p>
+      <p data-testid="operational-integrity-verdict">
         {t("integrity")}: {t(`integrityState.${outcome.integrity}`)}
       </p>
-      {outcome.cleanup ? (
-        <p>
-          {t("cleanup")}: {t(`cleanupState.${outcome.cleanup.state}`)}
-          {outcome.cleanup.errorCode ? ` · ${outcome.cleanup.errorCode}` : ""}
+      {outcome.integrity === "changed" ? (
+        <p className="text-sm text-mute" data-testid="operational-integrity-guidance">
+          {t(
+            outcome.quarantined
+              ? "integrityGuidance.changedQuarantined"
+              : "integrityGuidance.changed",
+          )}
         </p>
+      ) : outcome.integrity === "indeterminate" ? (
+        <p className="text-sm text-mute" data-testid="operational-integrity-guidance">
+          {t("integrityGuidance.indeterminateNoQuarantine")}
+        </p>
+      ) : null}
+      {outcome.cleanup ? (
+        <div className="my-1 space-y-1 text-sm" data-testid="operational-cleanup-status">
+          <p>
+            {t("cleanup")}: {t(`cleanupState.${outcome.cleanup.state}`)}
+            {outcome.cleanup.errorCode ? ` · ${outcome.cleanup.errorCode}` : ""}
+          </p>
+          {outcome.cleanup.errorCode &&
+          outcome.cleanup.errorCode !== "operational_evidence_limit" ? (
+            (() => {
+              const cleanupReasonKey = operationalSafeReasonMessageKey(
+                outcome.cleanup.errorCode,
+              );
+              return cleanupReasonKey ? (
+                <p className="text-mute">{t(cleanupReasonKey)}</p>
+              ) : null;
+            })()
+          ) : null}
+        </div>
       ) : null}
       {outcome.cleanup?.errorCode === "operational_evidence_limit" ? (
         <p>{t("cleanupEvidenceLimit")}</p>

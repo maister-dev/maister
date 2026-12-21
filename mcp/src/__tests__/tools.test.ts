@@ -1695,6 +1695,77 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     expect(parsedBody(init)).toEqual({ body: "see MAI-7" });
   });
 
+  it("triage_set, task_create, task_find_by_source, and task_source_bind URL-encode slug and taskId path segments", async () => {
+    mockOnce({ ok: true }, 200);
+    await dispatchTool({
+      name: "triage_set",
+      args: { slug: "org demo", taskId: "task 1+2", flag: true },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+    expect(lastRequest().url).toBe(
+      `${BASE_URL}/api/v1/ext/projects/org%20demo/tasks/task%201%2B2/triage`,
+    );
+
+    fetchSpy.mockClear();
+    mockOnce({ ok: true }, 201);
+    await dispatchTool({
+      name: "task_create",
+      args: { slug: "org demo", title: "Encoded", prompt: "test" },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+    expect(lastRequest().url).toBe(
+      `${BASE_URL}/api/v1/ext/projects/org%20demo/tasks`,
+    );
+
+    fetchSpy.mockClear();
+    mockOnce({ task: null }, 200);
+    await dispatchTool({
+      name: "task_find_by_source",
+      args: {
+        slug: "org demo",
+        kind: "github_issue",
+        instance: "github.com",
+        externalId: "42",
+      },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+    expect(lastRequest().url).toContain(
+      `${BASE_URL}/api/v1/ext/projects/org%20demo/tasks/by-source?`,
+    );
+
+    fetchSpy.mockClear();
+    mockOnce({ ok: true }, 200);
+    await dispatchTool({
+      name: "task_source_bind",
+      args: {
+        slug: "org demo",
+        taskId: "task 1+2",
+        kind: "github_issue",
+        instance: "github.com",
+        externalId: "42",
+      },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+    expect(lastRequest().url).toBe(
+      `${BASE_URL}/api/v1/ext/projects/org%20demo/tasks/task%201%2B2/source`,
+    );
+
+    // Path delimiters remain rejected before fetch (ADR-247 path-segment guard)
+    fetchSpy.mockClear();
+    const rejected = await dispatchTool({
+      name: "triage_set",
+      args: { slug: "org/demo", taskId: "task/1?x=2", flag: true },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+    expect(rejected.isError).toBe(true);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it("triage_set → POST /api/v1/ext/projects/{slug}/tasks/{taskId}/triage with only provided fields", async () => {
     mockOnce({ ok: true, triageStatus: "triaged" }, 200);
 

@@ -42,13 +42,18 @@ import { launchRun } from "@/lib/services/runs";
 import { completeTaskFromConfirmedMerge } from "@/lib/services/task-completion";
 import {
   acceptServerTaskLaunch,
+  requiresVersionedTaskLaunchPlacement,
   serverTaskLaunchRequest,
 } from "@/lib/tasks/launch-intent";
+import {
+  acceptVersionedServerTaskLaunch,
+  findVersionedServerTaskLaunch,
+} from "@/lib/tasks/launch-v2";
 import { findServerTaskLaunch } from "@/lib/tasks/launch-server-source";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
-const { runs, taskRelations, tasks } = schemaModule as unknown as Record<
+const { projects, runs, taskRelations, tasks } = schemaModule as unknown as Record<
   string,
   any
 >;
@@ -464,6 +469,61 @@ export function buildAutoLaunchRunPlanConsumer(
 
               if (!opts.launchFlow) {
                 const key = `execution_plan:${candidate.taskId}`;
+                const [projectRow] = await _db
+                  .select()
+                  .from(projects)
+                  .where(eq(projects.id, candidate.projectId));
+                const useV2 =
+                  projectRow &&
+                  (await requiresVersionedTaskLaunchPlacement(_db, projectRow));
+                if (useV2) {
+                  const scope = {
+                    kind: "execution_plan" as const,
+                    id: candidate.taskId,
+                    projectId: candidate.projectId,
+                    taskId: candidate.taskId,
+                  };
+                  const existingV2 = await findVersionedServerTaskLaunch(
+                    _db,
+                    scope,
+                    key,
+                  );
+                  const source = existingV2
+                    ? null
+                    : await createPlanFlowTaskLaunchSource(
+                        _db,
+                        candidate.projectId,
+                        candidate.taskId,
+                      );
+                  const receiptV2 =
+                    existingV2 ??
+                    (await acceptVersionedServerTaskLaunch(
+                      _db,
+                      source!,
+                      {
+                        taskId: candidate.taskId,
+                        flowId: resolved.flowId,
+                        ...(flowSpec.runnerOverride
+                          ? { runnerId: flowSpec.runnerOverride }
+                          : {}),
+                      },
+                      key,
+                    ));
+                  log.info(
+                    {
+                      eventId: event.id,
+                      taskId: candidate.taskId,
+                      intentId: receiptV2.requestId,
+                      runId:
+                        receiptV2.kind === "accepted" || receiptV2.kind === "bound"
+                          ? receiptV2.runId
+                          : null,
+                      state: receiptV2.kind,
+                    },
+                    "[delegation.plan] as-plan FLOW child launch accepted (v2)",
+                  );
+                  continue;
+                }
                 const existing = await findServerTaskLaunch(
                   _db,
                   {
@@ -554,6 +614,62 @@ export function buildAutoLaunchRunPlanConsumer(
               ).parsed.kind === "code_delivery"
             ) {
               const key = `execution_plan:${candidate.taskId}`;
+              const [projectRow] = await _db
+                .select()
+                .from(projects)
+                .where(eq(projects.id, candidate.projectId));
+              const useV2 =
+                projectRow &&
+                (await requiresVersionedTaskLaunchPlacement(_db, projectRow));
+              if (useV2) {
+                const scope = {
+                  kind: "execution_plan" as const,
+                  id: candidate.taskId,
+                  projectId: candidate.projectId,
+                  taskId: candidate.taskId,
+                };
+                const existingV2 = await findVersionedServerTaskLaunch(
+                  _db,
+                  scope,
+                  key,
+                );
+                const source = existingV2
+                  ? null
+                  : await createPlanAgentTaskLaunchSource(
+                      _db,
+                      candidate.projectId,
+                      candidate.taskId,
+                    );
+                const receiptV2 =
+                  existingV2 ??
+                  (await acceptVersionedServerTaskLaunch(
+                    _db,
+                    source!,
+                    {
+                      taskId: candidate.taskId,
+                      agentId: spec.agentId,
+                      workspace: source!.snapshot.agentWorkspace!,
+                      ...(spec.runnerOverride
+                        ? { runnerId: spec.runnerOverride }
+                        : {}),
+                    },
+                    key,
+                  ));
+                log.info(
+                  {
+                    eventId: event.id,
+                    taskId: candidate.taskId,
+                    intentId: receiptV2.requestId,
+                    runId:
+                      receiptV2.kind === "accepted" || receiptV2.kind === "bound"
+                        ? receiptV2.runId
+                        : null,
+                    state: receiptV2.kind,
+                  },
+                  "[delegation.plan] as-plan agent child launch accepted (v2)",
+                );
+                continue;
+              }
               const existing = await findServerTaskLaunch(
                 _db,
                 {

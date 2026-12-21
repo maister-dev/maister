@@ -291,6 +291,7 @@ async function loadCandidates(db: Db, now: Date): Promise<CandidateRow[]> {
     .where(
       and(
         sql`coalesce(${runs.agentKind}, 'code_delivery') <> 'operational'`,
+        sql`NOT (${runs.runKind} = 'flow' AND ${runs.companyId} IS NOT NULL)`,
         isNull(workspaces.removedAt),
         or(eq(workspaces.ownershipKind, "host_owned"), localWorkspaceSource(workspaces)),
         sql`NOT EXISTS (SELECT 1 FROM ${schemaModule.executionHosts} h

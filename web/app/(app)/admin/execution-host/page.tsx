@@ -5,8 +5,11 @@ import { getTranslations } from "next-intl/server";
 import { forbidden } from "next/navigation";
 
 import { ExecutionHostStatus } from "@/components/admin/execution-host-status";
+import { ExecutionHostCompanyGrants } from "@/components/admin/execution-host-company-grants";
 import { PersonalRegistrationPolicy } from "@/components/admin/personal-registration-policy";
+import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import { listAdminCompanyHostGrants } from "@/lib/execution-host/admin-company-grants";
 import { readPersonalRegistrationPolicy } from "@/lib/execution-host/enrollment/personal-registration-policy";
 import { listExecutionHostOwnerOptions } from "@/lib/users";
 import { ExecutionHostInvitation } from "@/components/admin/execution-host-invitation";
@@ -30,14 +33,25 @@ export default async function AdminExecutionHostPage({
   const t = await getTranslations("adminExecutionHost");
   let status;
 
+  const resolvedSearchParams = await searchParams;
+  const requestedCompanyId =
+    typeof resolvedSearchParams.company === "string"
+      ? resolvedSearchParams.company
+      : null;
+
   try {
     status = await requireAdminExecutionHostStatus({
-      searchParams: await searchParams,
+      searchParams: resolvedSearchParams,
     });
   } catch (error) {
     if (isMaisterError(error) && error.code === "UNAUTHORIZED") forbidden();
     throw error;
   }
+  const activeUser = await requireActiveSession();
+  const companyGrantsSnapshot = await listAdminCompanyHostGrants(
+    getDb(),
+    activeUser.id,
+  );
 
   return (
     <div className="flex w-full flex-col gap-6">
@@ -92,6 +106,12 @@ export default async function AdminExecutionHostPage({
           poisonCursor={status.poisonCursor ?? undefined}
           status={status}
         />
+        {companyGrantsSnapshot ? (
+          <ExecutionHostCompanyGrants
+            initialCompanyId={requestedCompanyId}
+            snapshot={companyGrantsSnapshot}
+          />
+        ) : null}
       </ExecutionHostInventoryLive>
     </div>
   );

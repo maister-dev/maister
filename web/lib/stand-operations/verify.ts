@@ -27,7 +27,7 @@ import {
   standVerifications,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { defaultTransport } from "@/lib/execution-host/default-transport";
+import { resolveStandTargetTransport } from "./target-registry";
 
 const targetVerification = z
   .object({
@@ -74,8 +74,13 @@ export async function verifyStandHealth(
       "The verification issue time was unavailable",
     );
   const issuedAt = clock.issued_at;
+  const { transport } = await resolveStandTargetTransport(
+    db,
+    operation.targetId,
+    { operationId },
+  );
   const parsed = targetVerification.safeParse(
-    await defaultTransport().verifyStandOperation({
+    await transport.verifyStandOperation({
       operationId,
       targetIncarnation: operation.targetIncarnation,
       componentId: operation.componentId,

@@ -16,7 +16,9 @@ import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 
 const QUEUED_WORKSPACE_COMMAND_KINDS = [
   "workspace.prepare",
+  "workspace.integrity.capture",
   "workspace.materialize",
+  "workspace.integrity.advance",
   "workspace.run",
   "workspace.cancel",
   "workspace.checkpoint",
@@ -86,7 +88,9 @@ export async function advanceAddressedWorkspaceAdmission(
         eq(executionCommands.runId, runId),
         inArray(executionCommands.kind, [
           "workspace.prepare",
+          "workspace.integrity.capture",
           "workspace.materialize",
+          "workspace.integrity.advance",
           "workspace.run",
         ]),
         eq(executionCommands.state, "failed"),
@@ -107,11 +111,11 @@ export async function advanceAddressedWorkspaceAdmission(
     );
 
   // Input capture and preflight queries cannot match until `workspace.prepare`
-  // completes and populates `executionWorkspaceId`; dispatch a queued prepare first.
+  // (and operational `workspace.integrity.capture`) complete; dispatch them first.
   if (
     await dispatchQueuedWorkspaceCommand(db, {
       runId,
-      kinds: ["workspace.prepare"],
+      kinds: ["workspace.prepare", "workspace.integrity.capture"],
     })
   )
     return true;

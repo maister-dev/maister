@@ -6,22 +6,29 @@ import type { DurableWorkerHandle } from "@/lib/workers/health";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
-import { inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { reconcilePendingTaskLaunchSources } from "./launch-v2-source";
 
 import { runWorkerLoop } from "@/lib/workers/loop";
 import {
+  executionAssignments,
+  executionCommands,
+  operationalIntegrityObservations,
   runs,
   scratchRuns,
   scratchTurnInputCaptures,
   taskLaunchIntents,
+  workspaceInputCaptures,
+  workspaceInputPublicationLeases,
   workspaces,
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
+import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
+import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { operationalCauseChain } from "@/lib/agents/operational-diagnostics";
 import { POOL_RUN_KINDS, promoteNextPending } from "@/lib/scheduler";
 import {
@@ -38,13 +45,90 @@ const log = pino({
 const TASK_LAUNCH_POOLS = ["flow", "agent"] as const;
 const MAX_DRAIN_PASS = 25;
 const MAX_RECONCILE_WAIT_MS = 1_000;
+const ADDRESSED_WORKSPACE_PREP_BATCH_LIMIT = 16;
 
 type LaunchPool = (typeof TASK_LAUNCH_POOLS)[number];
 
 type PoolWork = Readonly<{ due: boolean; waitMs: number }>;
 
+/**
+ * Actionable host-owned workspace preparation for Pending Runs that bypass
+ * task_launch_intents and scratch_runs (direct operational/project agents and
+ * company operational/flow Runs). Matches ONLY unattempted queued commands
+ * (attempts = 0) or workspaces ready for initial input-capture publication so
+ * in-flight supervisor work never hot-loops the worker.
+ */
+function pendingAddressedWorkspaceActionableSql(pool: LaunchPool) {
+  const poolScope =
+    pool === "agent"
+      ? sql`${runs.runKind} = 'agent'`
+      : sql`${runs.runKind} = 'flow' AND ${runs.companyId} IS NOT NULL`;
+
+  return sql`${runs.status} = 'Pending'
+    AND ${runs.taskLaunchIntentId} IS NULL
+    AND ${poolScope}
+    AND EXISTS (
+      SELECT 1 FROM ${workspaces} w
+      JOIN ${executionAssignments} ea ON ea.id = ${runs.executionAssignmentId}
+      WHERE w.run_id = ${runs.id}
+        AND w.ownership_kind = 'host_owned'
+        AND w.removed_at IS NULL
+        AND ea.state = 'active'
+        AND ea.addressed_stop_requested_at IS NULL
+        AND (
+          EXISTS (
+            SELECT 1 FROM ${executionCommands} cmd
+            WHERE cmd.run_id = ${runs.id}
+              AND cmd.execution_assignment_id = ea.id
+              AND cmd.kind IN (
+                'workspace.prepare',
+                'workspace.integrity.capture',
+                'workspace.materialize',
+                'workspace.integrity.advance',
+                'workspace.run'
+              )
+              AND cmd.state = 'queued'
+              AND cmd.attempts = 0
+              AND (cmd.next_attempt_at IS NULL OR cmd.next_attempt_at <= clock_timestamp())
+          )
+          OR (
+            w.preparation_assignment_id = ea.id
+            AND ea.execution_workspace_id IS NOT NULL
+            AND w.workspace_materialization_generation IS NULL
+            AND EXISTS (
+              SELECT 1 FROM ${workspaceInputCaptures} cap
+              WHERE cap.workspace_id = w.id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM ${workspaceInputPublicationLeases} lease
+              WHERE lease.workspace_id = w.id
+                AND lease.expires_at > clock_timestamp()
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM ${executionCommands} mat
+              WHERE mat.execution_assignment_id = ea.id
+                AND mat.kind = 'workspace.materialize'
+            )
+            AND (
+              (${runs.agentKind} IS DISTINCT FROM 'operational' AND NOT (${runs.runKind} = 'flow' AND ${runs.companyId} IS NOT NULL))
+              OR (
+                ${runs.operationalIntegrityBaseline}->'version' = '3'::jsonb
+                AND EXISTS (
+                  SELECT 1 FROM ${operationalIntegrityObservations} obs
+                  WHERE obs.run_id = ${runs.id}
+                    AND obs.stage = 'capture'
+                    AND obs.generation = 0
+                    AND obs.verdict = 'clean'
+                )
+              )
+            )
+          )
+        )
+    )`;
+}
+
 /** Deadlines are scheduling hints; only the shared scheduler authorizes a claim. */
-async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
+export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
   const pending = sql`${taskLaunchIntents.dispatchCommittedAt} IS NULL
     AND ${taskLaunchIntents.settingsSnapshot}->>'kind'=${pool}
     AND NOT (${taskLaunchIntents.settingsSnapshot}->>'kind'='agent'
@@ -52,7 +136,7 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
         SELECT 1 FROM ${runs} WHERE ${runs.id}=${taskLaunchIntents.runId}
           AND ${runs.status}='Running'))`;
   const result = await projectionTransaction(db, (tx) =>
-    tx.execute<{ due: boolean; waitMs: number }>(sql`
+    tx.execute<{ due: boolean; waitMs: number; pendingProjectAgent: boolean }>(sql`
       WITH due AS (
         SELECT 1 FROM ${taskLaunchIntents} WHERE ${pending} AND (
           ${taskLaunchIntents.state} IN ('queued','run_bound')
@@ -64,6 +148,21 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
         SELECT 1 FROM ${runs}
         WHERE ${runs.companyId} IS NOT NULL AND ${runs.status}='Pending'
           AND ${runs.runKind}=${pool}
+          AND ${workspacePreparationReadySql(sql`${runs.id}`)}
+        LIMIT 1
+      ), project_agent_work AS (
+        SELECT 1 FROM ${runs}
+        WHERE ${pool} = 'agent'
+          AND ${runs.projectId} IS NOT NULL
+          AND ${runs.companyId} IS NULL
+          AND ${runs.taskLaunchIntentId} IS NULL
+          AND ${runs.status} = 'Pending'
+          AND ${runs.runKind} = 'agent'
+          AND ${workspacePreparationReadySql(sql`${runs.id}`)}
+        LIMIT 1
+      ), addressed_workspace_prep AS (
+        SELECT 1 FROM ${runs}
+        WHERE ${pendingAddressedWorkspaceActionableSql(pool)}
         LIMIT 1
       ), scratch_expiry AS (
         SELECT greatest(${scratchTurnInputCaptures.deadlineAt}, ${scratchTurnInputCaptures.leaseExpiresAt}) AS deadline
@@ -176,8 +275,9 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
             AND ${scratchRuns.preCreateDeadlineAt} > clock_timestamp()
           ORDER BY ${scratchRuns.preCreateDeadlineAt}, ${scratchRuns.runId} LIMIT 1)
       )
-      SELECT (exists(SELECT 1 FROM due) OR exists(SELECT 1 FROM company_work) OR exists(SELECT 1 FROM scratch_work)
+      SELECT (exists(SELECT 1 FROM due) OR exists(SELECT 1 FROM company_work) OR exists(SELECT 1 FROM project_agent_work) OR exists(SELECT 1 FROM addressed_workspace_prep) OR exists(SELECT 1 FROM scratch_work)
         OR exists(SELECT 1 FROM scratch_expiry WHERE deadline <= clock_timestamp()) OR exists(SELECT 1 FROM resumes)) AS due,
+        exists(SELECT 1 FROM project_agent_work) AS "pendingProjectAgent",
         coalesce(least(${MAX_RECONCILE_WAIT_MS},greatest(1,
           ceil(extract(epoch FROM (min(deadline)-clock_timestamp()))*1000)
         )),${MAX_RECONCILE_WAIT_MS})::int AS "waitMs"
@@ -185,11 +285,67 @@ async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
     `),
   );
 
-  return result.rows[0];
+  const row = result.rows[0];
+  if (row.pendingProjectAgent) {
+    log.debug(
+      { pool, wakeCause: "pending_project_agent" },
+      "ready pending project agent run detected",
+    );
+  }
+  return { due: row.due, waitMs: row.waitMs };
 }
 
 async function advancePendingScratchWork(db: Db): Promise<boolean> {
   return advancePendingScratchWorkPass(db);
+}
+
+async function advancePendingAddressedWorkspaces(
+  db: Db,
+  pool: LaunchPool,
+  workerId: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const candidates = await db
+    .select({ id: runs.id })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.status, "Pending"),
+        isNull(runs.taskLaunchIntentId),
+        pendingAddressedWorkspaceActionableSql(pool),
+      ),
+    )
+    .orderBy(asc(runs.launchedAt), asc(runs.id))
+    .limit(ADDRESSED_WORKSPACE_PREP_BATCH_LIMIT);
+
+  let advanced = false;
+
+  for (const candidate of candidates) {
+    if (signal.aborted) break;
+    try {
+      const progressed = await advanceAddressedWorkspaceAdmission(
+        db,
+        candidate.id,
+      );
+
+      if (progressed) advanced = true;
+    } catch (error) {
+      if (!signal.aborted) {
+        log.warn(
+          {
+            workerId,
+            pool,
+            runId: candidate.id,
+            code: isMaisterError(error) ? error.code : "service_failure",
+            reason: isMaisterError(error) ? error.details?.reason : undefined,
+          },
+          "pending addressed workspace admission pass failed; continuing pool",
+        );
+      }
+    }
+  }
+
+  return advanced;
 }
 
 /** Unrelated projection hints must not hot-loop a pool with unchanged ineligible work. */
@@ -265,9 +421,17 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
               }
             }
           }
+          const addressedWorkspaceAdvanced =
+            await advancePendingAddressedWorkspaces(
+              input.db,
+              pool,
+              workerId,
+              controller.signal,
+            );
           const outcome = await promoteNextPending({ db: input.db, pool });
           const progress =
             scratchAdvanced ||
+            addressedWorkspaceAdvanced ||
             (outcome.taskLaunchProgress ?? outcome.promotedRunId !== null);
 
           serviced += 1;

@@ -6,7 +6,14 @@ import type { WaitConditionKind } from "@/lib/waits/contracts";
 import { and, desc, eq, sql } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
-import { gateResults, nodeAttempts, runWaits, runs } from "@/lib/db/schema";
+import {
+  gateResults,
+  nodeAttempts,
+  runWaits,
+  runs,
+  workspaces,
+} from "@/lib/db/schema";
+import { derivePreparationStage } from "@/lib/run-results/operational-projection";
 
 export interface GraphGateStatus {
   blocking: boolean;
@@ -42,6 +49,7 @@ export interface GraphNodeWait {
 export interface RunNodeStatuses {
   currentStepId: string | null;
   runStatus: string;
+  preparationStage?: string | null;
   nodes: Record<string, GraphNodeStatus>;
 }
 
@@ -171,6 +179,10 @@ export async function getRunNodeStatuses(
     .select({
       runStatus: runs.status,
       currentStepId: runs.currentStepId,
+      operationalIntegrityBaseline: runs.operationalIntegrityBaseline,
+      workspaceOwnershipKind: workspaces.ownershipKind,
+      executionWorkspaceId: workspaces.executionWorkspaceId,
+      materializationGeneration: workspaces.workspaceMaterializationGeneration,
       node: {
         nodeId: latest.nodeId,
         status: latest.status,
@@ -187,6 +199,7 @@ export async function getRunNodeStatuses(
       wait: waitFields,
     })
     .from(runs)
+    .leftJoin(workspaces, eq(workspaces.runId, runs.id))
     .leftJoin(latest, eq(latest.runId, runs.id))
     .leftJoin(
       runWaits,
@@ -207,10 +220,22 @@ export async function getRunNodeStatuses(
       nodes[node.nodeId].wait = graphWait(wait.kind, wait.label, wait.deadline);
   }
 
+  const head = rows[0];
+  const preparationStage = head
+    ? derivePreparationStage({
+        status: head.runStatus,
+        workspaceOwnershipKind: head.workspaceOwnershipKind,
+        executionWorkspaceId: head.executionWorkspaceId,
+        materializationGeneration: head.materializationGeneration,
+        baseline: head.operationalIntegrityBaseline,
+      })
+    : null;
+
   return {
     nodes,
-    currentStepId: rows[0]?.currentStepId ?? null,
-    runStatus: rows[0]?.runStatus ?? "",
+    currentStepId: head?.currentStepId ?? null,
+    runStatus: head?.runStatus ?? "",
+    preparationStage,
   };
 }
 
@@ -257,6 +282,7 @@ export async function getRunNodeStatusesFromTimeline(
   return {
     currentStepId: run?.currentStepId ?? null,
     runStatus: run?.status ?? "",
+    preparationStage: null,
     nodes,
   };
 }

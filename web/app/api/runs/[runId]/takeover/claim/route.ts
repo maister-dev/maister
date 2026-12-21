@@ -208,6 +208,11 @@ export async function POST(
         );
       await requireProjectAction(projectId, "readRepoFiles");
     } else {
+      if (!workspace.branch)
+        throw new MaisterError(
+          "PRECONDITION",
+          "Takeover requires a workspace branch",
+        );
       claimHeadSha = await captureClaimHead({
         worktreePath: requireFlowWorktree(workspace.worktreePath),
         branch: workspace.branch,

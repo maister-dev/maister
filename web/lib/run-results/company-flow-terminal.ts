@@ -11,6 +11,7 @@ import type { DomainEventActor } from "@/lib/domain-events/outbox";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
 import {
   isCompanyFlowResource,
   inspectOperationalRun,
@@ -204,7 +205,21 @@ export async function finalizeCompanyFlowRun(
     newestRow: publicResult.newest,
     validRow: publicResult.valid,
   });
-  const integrity = await inspectOperationalRun(args.rootDb, run);
+  const hasHostOwnedWorkspace = isOperationalHostBaselineV3(
+    run.operationalIntegrityBaseline,
+  );
+  const integrity = await inspectOperationalRun(
+    args.rootDb,
+    run,
+    "final_verification",
+    {
+      verifyPhase: "terminal",
+      assignmentId: run.executionAssignmentId ?? undefined,
+      transport: args.hosts?.transport,
+      signal: args.signal,
+      hasHostOwnedWorkspace,
+    },
+  );
   const successful =
     args.requested === "Done" &&
     dispatched &&

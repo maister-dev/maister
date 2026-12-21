@@ -310,3 +310,43 @@ stays unknown.
 
 An agent candidate stays held until a clean, validated terminal result publishes
 it. Failed, partial, cancelled, and dirty Runs cannot publish an assessment.
+
+## Run operational agents on remote execution hosts
+
+Operational agents can run on any authorized remote execution host without a
+repository checkout or workload credentials on Web. Placement follows the
+project's execution-host policy (inherited default, automatic eligible host, or
+explicitly pinned host) and validates the agent's declared workspace profile
+before admitting a Run:
+
+- **Repository-free (`workspace: none`):** Runs in an isolated host-owned
+  directory with no Git checkout required, preserving package skills, scoped
+  platform MCP access, attachments, structured results, human questions, and
+  cleanup.
+- **Pinned read-only repository (`workspace: repo_read`):** Requires an explicit
+  `workspace_ref` (such as `task_target` on `core:triager`). The host resolves
+  and freezes the exact commit SHA before launching the model and verifies the
+  read-only checkout before every turn and before accepting the terminal result.
+  Remote `repo_read` agents that omit `workspace_ref` are refused explicitly
+  rather than substituting a mutable checkout.
+- **Dedicated operational worktree (`workspace: worktree`):** Allocates an
+  exclusive host-private branch for the Run and optional read-only sibling
+  context repositories (each requiring its own project authorization on the
+  host). Operational worktrees never publish or promote branches automatically.
+
+During remote qualification (`core:triager`), answering a clarification question
+resumes the original operational Run on its original host and workspace without
+granting tool permissions implicitly. Once the qualification assessment passes
+integrity verification and is accepted, any resulting delivery Flow receives its
+own independent execution-host placement and can run on the same host or another
+eligible host. Editing the task or advancing the target branch invalidates stale
+assessments automatically.
+
+If supervisor-side integrity checks confirm an unauthorized workspace change,
+the Run fails, quarantines the agent, preserves a bounded diagnostic archive
+locally on the host for authorized readers, and releases the workspace cleanly.
+If an integrity check cannot complete (for example, a limit is exceeded or the
+host is temporarily offline), the outcome is **indeterminate**: result
+acceptance stays blocked, the agent is **not** quarantined, and operators can
+inspect the reported limit or retry cleanup from the Run page once the host
+recovers. See [Execution hosts](/operations/execution-hosts).

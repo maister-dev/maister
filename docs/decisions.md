@@ -290,6 +290,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-248](#adr-248-scoped-claims-for-agent-trigger-events) | Scoped claims for agent trigger events | Implemented | 2026-12-16 |
 | [ADR-249](#adr-249-external-operation-identity-and-recovery) | External operation identity and recovery | Implemented | 2026-12-16 |
 | [ADR-250](#adr-250-personal-notification-destinations-and-delivery-revisions) | Personal notification destinations and delivery revisions | Implemented | 2026-12-16 |
+| [ADR-251](#adr-251-remote-operational-agent-execution-supervisor-owned-integrity-and-company-host-authorization) | Remote operational agent execution, supervisor-owned integrity, and company host authorization | Partially implemented | 2026-12-19 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2821,3 +2822,12 @@ Full record: [`decisions/adr-249.md`](decisions/adr-249.md)
 **Date:** 2026-12-16
 
 Full record: [`decisions/adr-250.md`](decisions/adr-250.md)
+
+---
+
+### ADR-251: Remote operational agent execution, supervisor-owned integrity, and company host authorization
+
+**Status:** Partially implemented (54 of 56 traceability requirements Implemented; 2 physical qualification rows remain `Planned`)
+**Date:** 2026-12-19
+
+Full record: [`decisions/adr-251.md`](decisions/adr-251.md)

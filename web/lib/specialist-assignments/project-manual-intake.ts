@@ -43,7 +43,7 @@ export async function submitProjectManualAssignment(
       idempotencyKey: request.idempotencyKey,
     }),
   };
-  const { idempotencyKey: _key, ...originalRequest } = request;
+  const { idempotencyKey: _key, placement, ...originalRequest } = request;
 
   return submitProjectUserRequest(db, userId, originalRequest, {
     origin,
@@ -51,6 +51,7 @@ export async function submitProjectManualAssignment(
     trigger: { source: "manual" },
     scheduledRequest: null,
     taskId: null,
+    ...(placement ? { placement } : {}),
     ...(launchPrincipal ? { launchPrincipal } : {}),
     ...(attachmentOptions ? { attachmentOptions } : {}),
   });

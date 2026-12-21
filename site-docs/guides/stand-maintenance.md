@@ -25,6 +25,25 @@ In **Settings → Company specialists and coordinators**, pick a reviewed `stand
 
 When target configuration changes, turn off the old schedule and create a reviewed appointment.
 
+## Run stand specialists on a remote execution host
+
+Company specialists (`stand-operations:diagnostic`, `stand-operations:inspector`)
+and the `stand-maintenance` coordinator Flow can execute on an enrolled remote
+supervisor without attaching any project:
+
+1. In **Settings → Execution host** under **Company execution host grants**,
+   authorize an enrolled remote supervisor for the company. For a personal host,
+   its owner must first offer it to the company from **Settings → Personal
+   execution hosts**.
+2. In the **Company placement preferences** section below the grants table,
+   select the company's default execution host or allow automatic placement
+   across company-authorized hosts.
+3. Keep the configured stand target bound to its owning direct stand connector.
+   Stand inspection, logs, verification, and approved restart operations always
+   route to that stand's direct connector—never through the remote specialist's
+   host. If the target's connector route is unavailable, launch is refused
+   before touching the stand.
+
 ## Recover an uncertain effect
 
 If the coordinator stops before dispatching the restart, a user with current recovery access can choose **Recover** on the assignment. MAIster verifies that the earlier session has stopped, then resumes the same Run while keeping its operation intent and earlier accepted work.

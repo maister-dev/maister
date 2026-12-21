@@ -46,6 +46,10 @@ import {
 import { isMaisterErrorCode } from "@/lib/errors-core";
 import { emitDelegatedReviewIfChild } from "@/lib/runs/delegated-review-emit";
 import { mintPlacement, releaseAssignmentForRun } from "@/lib/execution-host";
+import {
+  readHostCapacityWaitReason,
+  reserveRunHostCapacity,
+} from "@/lib/execution-host/host-capacity";
 import { EXECUTION_HOST_PERMANENTLY_LOST } from "@/lib/execution-host/types";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { closeConditionWaitsForRun } from "@/lib/waits/close";
@@ -655,9 +659,11 @@ export async function markResumedFromWait(
 
       if (budget?.allowed !== true)
         return { ok: false, reason: "assignment-budget" };
+      const hostWait = await readHostCapacityWaitReason(tx, host.id);
       if (
+        hostWait ||
         (await countLiveRuns(tx, "flow")) >=
-        (await effectivePoolCap(tx, "flow")).cap
+          (await effectivePoolCap(tx, "flow")).cap
       ) {
         const deferred = await tx
           .update(runs)
@@ -666,6 +672,13 @@ export async function markResumedFromWait(
           })
           .where(and(eq(runs.id, runId), eq(runs.status, "WaitingOnChildren")))
           .returning({ id: runs.id });
+
+        if (hostWait) {
+          log.debug(
+            { runId, hostId: host.id, waitReason: hostWait },
+            "markResumedFromWait deferred by host capacity or availability",
+          );
+        }
 
         return {
           ok: false,
@@ -695,6 +708,7 @@ export async function markResumedFromWait(
         host,
         opts,
       );
+      await reserveRunHostCapacity(tx, runId);
 
       await authorizeOrchestratorActionResume(tx, assignment);
       await opts.recordSuccessAudit?.(tx);

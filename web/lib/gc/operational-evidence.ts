@@ -9,12 +9,17 @@ import { constants } from "node:fs";
 import { open, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 
+import {
+  OPERATIONAL_DIAGNOSIS_BUDGETS,
+  OPERATIONAL_DIAGNOSIS_MANIFEST_NAME,
+  OPERATIONAL_DIAGNOSIS_NDJSON_SCHEMA,
+} from "../../../runtime/operational-workspace";
 import { captureOperationalBaseline } from "@/lib/agents/operational-integrity";
 import { MaisterError } from "@/lib/errors";
 import { publishRuntimeObject } from "@/lib/execution-host/runtime-objects";
 import { executeRepositoryGit } from "@/lib/project-config-persistence/git-process";
-const CHUNK_BYTES = 1024 * 1024;
-const PACK_BYTES = 8 * 1024 * 1024;
+const CHUNK_BYTES = OPERATIONAL_DIAGNOSIS_BUDGETS.maxInlineFileBytes;
+const PACK_BYTES = OPERATIONAL_DIAGNOSIS_BUDGETS.maxPartBytes;
 
 function evidenceId(runId: string, bytes: Uint8Array): string {
   const digest = createHash("sha256").update(runId).update(bytes).digest("hex");
@@ -80,7 +85,7 @@ export async function preserveOperationalEvidence(input: {
     const line = `${JSON.stringify(record)}\n`;
 
     total += Buffer.byteLength(line);
-    if (total > 384 * 1024 * 1024)
+    if (total > OPERATIONAL_DIAGNOSIS_BUDGETS.maxTotalEncodedBytes)
       throw new MaisterError(
         "PRECONDITION",
         "operational diagnosis exceeds the bounded archive limit",
@@ -125,7 +130,7 @@ export async function preserveOperationalEvidence(input: {
             bytes: buffer.subarray(0, read.bytesRead).toString("base64"),
           });
           offset += read.bytesRead;
-          if (offset > 256 * 1024 * 1024)
+          if (offset > OPERATIONAL_DIAGNOSIS_BUDGETS.maxSingleFileBytes)
             throw new MaisterError(
               "PRECONDITION",
               "diagnostic file exceeds preservation limit",
@@ -168,7 +173,7 @@ export async function preserveOperationalEvidence(input: {
     ];
 
     if (
-      heads.length > 64 ||
+      heads.length > OPERATIONAL_DIAGNOSIS_BUDGETS.maxReflogHeads ||
       heads.some((sha) => !/^[a-f0-9]{40,64}$/.test(sha))
     )
       throw new MaisterError(
@@ -225,9 +230,9 @@ export async function preserveOperationalEvidence(input: {
   const { capturedAt: _capturedAt, ...witness } = snapshot;
   const manifest = await publish(
     new TextEncoder().encode(
-      `${JSON.stringify({ version: 1, format: "maister.operational.diagnosis.ndjson.v1", runId: input.runId, witness, parts: objectIds })}\n`,
+      `${JSON.stringify({ version: 1, format: OPERATIONAL_DIAGNOSIS_NDJSON_SCHEMA, runId: input.runId, witness, parts: objectIds })}\n`,
     ),
-    "operational-diagnosis-manifest.ndjson",
+    OPERATIONAL_DIAGNOSIS_MANIFEST_NAME,
   );
 
   return [manifest, ...objectIds];
