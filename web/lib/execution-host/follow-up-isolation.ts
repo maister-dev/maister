@@ -9,6 +9,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   IsolationBindingSchema,
   type IsolationBinding,
+  type IsolationTarget,
 } from "../../../runtime/execution-isolation";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
@@ -18,6 +19,7 @@ import {
   requiresIsolation,
 } from "./operation-demand";
 import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "./session-binding";
+import { readOfflineAdmission } from "./session-isolation";
 
 import {
   executionAssignments,
@@ -47,12 +49,13 @@ export function isFollowUpKind(kind: CommandKind): kind is FollowUpKind {
   );
 }
 
-function refused(): never {
+function refused(cause?: unknown): never {
   throw new MaisterError(
     "PRECONDITION",
     "The session has no matching applied isolation binding",
     {
       details: { reason: "isolation_unavailable", transport: "not_sent" },
+      ...(cause instanceof Error ? { cause } : {}),
     },
   );
 }
@@ -60,7 +63,10 @@ function refused(): never {
 async function readBinding(
   db: Db,
   target: FollowUpTarget,
-): Promise<IsolationBinding | null> {
+): Promise<Readonly<{
+  wire: IsolationBinding;
+  target: IsolationTarget;
+}> | null> {
   const { isolation } = await readRetainedIsolationDemand(db, target.runId);
 
   if (!requiresIsolation(isolation)) return null;
@@ -159,7 +165,7 @@ async function readBinding(
 
   if (!answer.success) return refused();
 
-  return answer.data;
+  return { wire: answer.data, target: intent.target };
 }
 
 function hasIsolationBinding(
@@ -178,9 +184,9 @@ export async function bindFollowUpPayload<T>(
   payload: T,
 ): Promise<T> {
   if (hasIsolationBinding(payload)) return refused();
-  const isolationBinding = await readBinding(db, target);
+  const current = await readBinding(db, target);
 
-  return isolationBinding ? { ...payload, isolationBinding } : payload;
+  return current ? { ...payload, isolationBinding: current.wire } : payload;
 }
 
 export function followUpRequestDigest(
@@ -217,6 +223,29 @@ export function assertFollowUpRequestDigest(
     return refused();
 }
 
+/** Reopen package bytes only at delivery, outside the issue and reattachment transactions. */
+async function readLiveTarget(
+  db: Db,
+  command: ExecutionCommand,
+): Promise<IsolationTarget> {
+  const [assignment] = await db
+    .select()
+    .from(executionAssignments)
+    .where(
+      and(
+        eq(executionAssignments.id, command.executionAssignmentId),
+        eq(executionAssignments.runId, command.runId),
+        eq(executionAssignments.executionHostId, command.executionHostId),
+        eq(executionAssignments.epoch, command.assignmentEpoch),
+      ),
+    );
+
+  if (!assignment) return refused();
+  const admission = await readOfflineAdmission(db, assignment).catch(refused);
+
+  return admission?.target ?? refused();
+}
+
 /** Recheck after claiming each delivery. Retries never obtain a replacement binding. */
 export async function assertFollowUpIsolation(
   db: Db,
@@ -224,6 +253,14 @@ export async function assertFollowUpIsolation(
   envelope: CommandEnvelope<unknown>,
 ): Promise<void> {
   if (!isFollowUpKind(command.kind)) return;
+  const supplied = hasIsolationBinding(envelope.payload)
+    ? IsolationBindingSchema.safeParse(envelope.payload.isolationBinding)
+    : null;
+
+  if (supplied && !supplied.success) return refused();
+  assertFollowUpRequestDigest(command, envelope);
+  const live = supplied ? await readLiveTarget(db, command) : null;
+  // Read assignment, incarnation and expiry after any filesystem work.
   const current = await readBinding(db, {
     runId: command.runId,
     assignmentId: command.executionAssignmentId,
@@ -232,19 +269,17 @@ export async function assertFollowUpIsolation(
     hostKey: envelope.fence.hostKey,
     sessionId: command.targetSessionId,
   });
-  const supplied = hasIsolationBinding(envelope.payload)
-    ? IsolationBindingSchema.safeParse(envelope.payload.isolationBinding)
-    : null;
 
   if (current) {
     if (
-      !supplied?.success ||
-      canonicalCommandJson(supplied.data) !== canonicalCommandJson(current)
+      !supplied ||
+      !live ||
+      canonicalCommandJson(supplied.data) !==
+        canonicalCommandJson(current.wire) ||
+      canonicalCommandJson(live) !== canonicalCommandJson(current.target)
     )
       return refused();
   } else if (supplied) {
     return refused();
   }
-
-  assertFollowUpRequestDigest(command, envelope);
 }

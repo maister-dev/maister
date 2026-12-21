@@ -1,0 +1,284 @@
+import type { Db } from "@/lib/execution-host/db";
+import type { StartedPostgresTestDb } from "@/test-support/pg-container";
+
+import { randomUUID } from "node:crypto";
+
+import { eq } from "drizzle-orm";
+
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import {
+  runnerExecutorInput,
+  runnerSupervisorInput,
+} from "@/lib/acp-runners/spawn-intent";
+import {
+  agentTurns,
+  executionAssignments,
+  executionCommands,
+  executionHosts,
+  platformAcpRunners,
+  platformRuntimeSettings,
+  projects,
+  runs,
+  runSessions,
+  taskLaunchHostReservations,
+  taskLaunchIntents,
+  workspaceInputCaptures,
+  workspaces,
+} from "@/lib/db/schema";
+import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { mintAssignment } from "@/lib/execution-host/assignments";
+import { transferTaskLaunchHostReservation } from "@/lib/execution-host/project-placement";
+import { primeResolverForTests } from "@/lib/execution-host/resolver";
+import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
+import { rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/agent-authority";
+import {
+  seedOfflineAgentProject,
+  seedOfflineAgentRun,
+} from "@/test-support/offline-agent-admission";
+
+export async function seedOwnedCreate(
+  database: StartedPostgresTestDb,
+  root: string,
+) {
+  const db = database.db as unknown as Db;
+  const fixture = await seedOfflineAgentProject(database, root);
+  const { projectId, runnerId } = fixture;
+
+  await db
+    .update(platformRuntimeSettings)
+    .set({ isolationAdmissionState: "active" })
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+  await db
+    .update(projects)
+    .set({
+      isolationRevision: 1n,
+      isolationPolicy: { required: true, network: "none" },
+    })
+    .where(eq(projects.id, projectId));
+  const captured = await fixture.preview();
+  const { runId, host, intentId, baseCommit } = await seedOfflineAgentRun(
+    database,
+    fixture,
+    captured,
+  );
+  const initial = await db.transaction(async (tx) => {
+    await declareStageDPlacementWriter(tx);
+    await tx.insert(taskLaunchHostReservations).values({
+      intentId,
+      runId,
+      hostId: host.id,
+      pool: "agent",
+      state: "provisional",
+      witness: {},
+    });
+    await tx
+      .update(taskLaunchIntents)
+      .set({
+        preparationIdentity: {
+          version: 4,
+          kind: "agent",
+          workspace: "worktree",
+          runId,
+          taskAttemptNumber: 1,
+          executionHostId: host.id,
+          parentRepoPath: null,
+          worktreePath: null,
+          runtimePath: null,
+          branch: "fixture",
+          baseCommit,
+          resourceId: workspaceEvidenceDigest([projectId, host.id, runId]),
+          incarnationId: randomUUID(),
+          inputDigest: captured.rawMetadata,
+          settingsDigest: captured.metadataToken,
+        },
+        preparationPhase: "reserved",
+      })
+      .where(eq(taskLaunchIntents.id, intentId));
+    for (const preparationPhase of [
+      "checkout_ready",
+      "materializing",
+      "materialized",
+    ] as const) {
+      await tx
+        .update(taskLaunchIntents)
+        .set({ preparationPhase })
+        .where(eq(taskLaunchIntents.id, intentId));
+    }
+    const minted = await mintAssignment(tx, {
+      runId,
+      hostId: host.id,
+      reason: "launch",
+    });
+
+    await transferTaskLaunchHostReservation(tx, minted);
+    await tx
+      .update(taskLaunchIntents)
+      .set({
+        preparationPhase: "run_bound",
+        state: "run_bound",
+        stateVersion: 3,
+        runId,
+        originalRunId: runId,
+        leaseToken: null,
+        leaseExpiresAt: null,
+      })
+      .where(eq(taskLaunchIntents.id, intentId));
+
+    return minted;
+  });
+  const authority = await rereadTaskAgentIsolationAuthority(db, {
+    kind: "run",
+    id: runId,
+  });
+
+  if (!authority) throw new Error("Missing offline agent authority");
+
+  // Retained readiness records only. No host process or applied receipt is needed.
+  const [runner] = await db
+    .select()
+    .from(platformAcpRunners)
+    .where(eq(platformAcpRunners.id, runnerId));
+  const [row] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, host.id));
+  const bootId = row.lastBootId!;
+  const storeId = randomUUID();
+  const observedAt = new Date().toISOString();
+  const [observedHost] = await db
+    .update(executionHosts)
+    .set({
+      capabilities: {
+        ...row.capabilities,
+        directProjectRunners: {
+          checkedAt: observedAt,
+          revisions: { [runnerId]: projectRunnerRevision(runner) },
+        },
+        capabilityEvidence: {
+          evidenceVersion: 1,
+          sourceMode: "direct",
+          storeId,
+          bootId,
+          observedAt,
+        },
+        isolation: {
+          version: 1,
+          hostKey: host.hostKey,
+          storeId,
+          bootId,
+          build: "fixture",
+          os: "darwin",
+          osVersion: "26.6.2",
+          arch: "arm64",
+          driver: "darwin_seatbelt",
+          driverVersion: "1",
+          profiles: [
+            {
+              workloadClass: "acp_session",
+              workspace: "worktree",
+              network: "none",
+              hardLimits: [],
+            },
+          ],
+        },
+      },
+    })
+    .where(eq(executionHosts.id, host.id))
+    .returning();
+
+  primeResolverForTests(observedHost);
+
+  const workspaceId = randomUUID();
+  const handle = asExecutionWorkspaceId(
+    `ws_${workspaceId.replaceAll("-", "")}`,
+  );
+  const [assignment] = await db
+    .update(executionAssignments)
+    .set({ executionWorkspaceId: handle })
+    .where(eq(executionAssignments.id, initial.id))
+    .returning();
+  const manifestDigest = "a".repeat(64);
+
+  await db.insert(workspaces).values({
+    id: workspaceId,
+    runId,
+    projectId,
+    branch: "fixture",
+    baseCommit,
+    ownershipKind: "host_owned",
+    executionHostId: host.id,
+    preparationAssignmentId: assignment.id,
+    workspaceGeneration: 1,
+    workspaceInputDigest: manifestDigest,
+  });
+  await db.insert(workspaceInputCaptures).values({
+    workspaceId,
+    files: [],
+    contentDigest: manifestDigest,
+    originUserId: fixture.userId,
+  });
+  await db
+    .update(workspaces)
+    .set({
+      executionWorkspaceId: handle,
+    })
+    .where(eq(workspaces.id, workspaceId));
+  await db.insert(executionCommands).values({
+    id: randomUUID(),
+    runId,
+    executionAssignmentId: assignment.id,
+    executionHostId: host.id,
+    assignmentEpoch: assignment.epoch,
+    kind: "workspace.materialize",
+    targetSessionId: handle,
+    state: "succeeded",
+    maxAttempts: 3,
+    completedAt: new Date(),
+    payload: { generation: 1, manifestDigest, objects: [] },
+    result: { generation: 1, inputGeneration: 1, manifestDigest },
+  });
+  await db
+    .update(workspaces)
+    .set({ workspaceMaterializationGeneration: 1 })
+    .where(eq(workspaces.id, workspaceId));
+  await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
+  const runSessionId = randomUUID();
+  const turnId = assignment.id;
+
+  await db.insert(runSessions).values({
+    id: runSessionId,
+    runId,
+    sessionName: "default",
+    runnerId,
+    runnerSnapshot: authority.runner,
+  });
+  await db.insert(agentTurns).values({
+    id: turnId,
+    runId,
+    runSessionId,
+    ordinal: 0,
+    variant: "initial",
+    logicalKey: "initial",
+    prompt: "offline",
+    state: "claimed",
+    executionAssignmentId: assignment.id,
+    assignmentEpoch: assignment.epoch,
+  });
+
+  return {
+    fixture,
+    host,
+    bootId,
+    storeId,
+    assignment,
+    owner: { variant: "agent", turnId, promptOrdinal: 0 } as const,
+    payload: {
+      stepId: "agent",
+      sessionName: "default",
+      runner: runnerSupervisorInput({ snapshot: authority.runner }),
+      executor: runnerExecutorInput(authority.runner),
+    },
+  };
+}
