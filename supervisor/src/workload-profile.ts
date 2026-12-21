@@ -45,12 +45,14 @@ export type VerifiedIsolationSource = () => IsolationCapability | null;
 
 export function currentIsolationCapability(
   identity: WorkloadIdentity,
+  installed: SupervisorRelease | null,
   source?: VerifiedIsolationSource,
 ): IsolationCapability | undefined {
+  if (!installed) return undefined;
   const observation = source?.();
   if (!observation) return undefined;
   const parsed = IsolationCapabilitySchema.safeParse(observation);
-  if (!parsed.success || parsed.data.hostKey !== identity.hostKey ||
+  if (!parsed.success || parsed.data.build !== installed.buildId || parsed.data.hostKey !== identity.hostKey ||
       parsed.data.storeId !== identity.storeId || parsed.data.bootId !== identity.bootId)
     return undefined;
   return parsed.data;
@@ -64,9 +66,9 @@ export function describeHostProcessWorkload(
 ): WorkloadProfile {
   const shell = workspaceShell();
   const protectedInputs = supportsProtectedWorkspaceInputs();
-  const isolation = currentIsolationCapability(identity, verifiedIsolation);
+  const isolation = currentIsolationCapability(identity, release, verifiedIsolation);
   const methods = artifactExecutionProfile.operations.filter((name) =>
-    (name !== EXECUTION_ISOLATION || (isolation && (!release || isolation.build === release.buildId))) &&
+    (name !== EXECUTION_ISOLATION || isolation !== undefined) &&
     (shell || name !== "sendWorkspaceWorkload") &&
     (protectedInputs || (name !== PROTECTED_WORKSPACE_INPUTS && name !== WORKSPACE_ANSWER_FILES)));
   return workloadProfileShape.parse({

@@ -1,6 +1,9 @@
 import type { MachineCredentialScope } from "../../../runtime/execution-host-enrollment";
 import type { KeyObject } from "node:crypto";
 import type { ConnectorState } from "./state";
+import type { WorkloadProfile } from "../workload-profile";
+import type { SupervisorRelease } from "../release-manifest";
+import type { OperationProfile } from "../../../runtime/execution-host-profile";
 import type {
   ExecutionHostFallback,
   ExecutionHostHello,
@@ -43,6 +46,7 @@ import {
 } from "../../../runtime/execution-host-control";
 import {
   connectorCapabilities,
+  EXECUTION_ISOLATION,
   intersectWorkloadProfile,
   MAX_HOST_OPERATIONS,
   validNegotiation,
@@ -683,6 +687,20 @@ async function waitForConnectorConfigChange(
   return false;
 }
 
+export function pairedWorkloadProfile(
+  profile: WorkloadProfile,
+  release: SupervisorRelease | null,
+): OperationProfile | null {
+  const common = intersectWorkloadProfile(artifactExecutionProfile, profile);
+  if (!common || !common.operations.includes(EXECUTION_ISOLATION)) return common;
+  const workload = profile.supervisor;
+  if (release && workload && workload.buildId === release.buildId &&
+      workload.revision === release.revision && workload.release === release.release)
+    return common;
+  // The hello identifies the connector build. Other methods support mixed releases.
+  return { ...common, operations: common.operations.filter(name => name !== EXECUTION_ISOLATION) };
+}
+
 export async function runConnectorChannel(): Promise<void> {
   const directory = await connectorDirectory();
   const stop = new AbortController();
@@ -755,7 +773,7 @@ export async function runConnectorChannel(): Promise<void> {
         ))
           throw new ConnectorRequestError(409, "workload_store_conflict", "workload profile");
         const common = profile
-          ? intersectWorkloadProfile(artifactExecutionProfile, profile)
+          ? pairedWorkloadProfile(profile, packageRelease)
           : { supportedWireVersions: artifactWireVersions, operations: executionHostPollReadOperations };
         if (!common) {
           log.warn({ hostId: scope.hostId, versions: profile?.supportedWireVersions },

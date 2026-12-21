@@ -13,7 +13,7 @@ import type { RuntimeEventSubscribers } from "../../runtime-event-subscribers";
 import type { DispatchStandRestart } from "../../stand-operations/contracts";
 
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,7 @@ import { openHostState } from "../../host-state";
 import { registerRoutes, type SpawnOverrides } from "../../http-api";
 import { SessionRegistry } from "../../registry";
 import { requestOwnedSessionTermination } from "../../execution-fence";
+import { readSupervisorRelease, type SupervisorRelease } from "../../release-manifest";
 
 export const FIXTURES_DIR = resolve(
   fileURLToPath(import.meta.url),
@@ -35,6 +36,18 @@ export const FIXTURES_DIR = resolve(
 );
 
 export const silentLogger = pino({ level: "silent" });
+
+export async function fixtureSupervisorRelease(
+  runtimeRoot: string,
+  buildId = "fixture-build",
+): Promise<SupervisorRelease> {
+  const file = join(runtimeRoot, `release-${randomUUID()}.json`);
+  await writeFile(file, JSON.stringify({
+    schemaVersion: 1, release: "2.3.4", buildId, revision: "a".repeat(40),
+    target: `${process.platform}-${process.arch}`, backend: { id: "host-process", version: "1" },
+  }));
+  return readSupervisorRelease(file);
+}
 
 /** Wire fixture only. No native driver is started or qualified by bootHost. */
 export function fixtureIsolationCapability(
@@ -110,6 +123,7 @@ export type BootHostOptions = {
   hostState?: HostState;
   enrolledWorkload?: true;
   verifiedIsolation?: VerifiedIsolationSource;
+  installedRelease?: SupervisorRelease | null;
   runtimeEventSubscribers?: RuntimeEventSubscribers;
   // Full override (a custom spawn function without a binary override); wins
   // over `fixture` / `fixtureArgs`.
@@ -177,6 +191,7 @@ export async function bootHost(
       : undefined,
     companyWorkspaceEnabled: Boolean(runnerChecks),
     verifiedIsolation: opts.verifiedIsolation,
+    installedRelease: opts.installedRelease,
     workspaceRoots,
     runtimeEventSubscribers: opts.runtimeEventSubscribers,
     dispatchStandRestart: opts.dispatchStandRestart,

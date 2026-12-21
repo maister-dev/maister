@@ -56,6 +56,7 @@ import {
   createEnvelope,
   envelope,
   fixtureIsolationCapability,
+  fixtureSupervisorRelease,
   waitFor,
 } from "./_fixtures/boot-host";
 
@@ -330,6 +331,7 @@ it("IT-RPW-10 IT-EDGE-RPW-07 IT-RPW-06 IT-EDGE-RPW-04 IT-RPW-03 IT-EDGE-RPW-02 I
     );
     const host = await bootHost({
       runtimeRoot: root,
+      installedRelease: await fixtureSupervisorRelease(root),
       verifiedIsolation: () => hostRef ? fixtureIsolationCapability(hostRef.hostState) : null,
       fixtureArgs: [
         "--hang",

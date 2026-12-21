@@ -1,4 +1,7 @@
 import { readFileSync } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,12 +12,14 @@ import { EXECUTION_ISOLATION } from "../../../runtime/execution-host-profile";
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { parseExecutionHostCapabilities } from "../../../runtime/structured-ask-capability";
 import { describeHostProcessWorkload } from "../workload-profile";
+import { pairedWorkloadProfile } from "../connector/channel";
 import {
   bootHost,
   cleanupRuntimeRoot,
   createEnvelope,
   fenceFor,
   fixtureIsolationCapability,
+  fixtureSupervisorRelease,
   postJson,
   type BootedHost,
 } from "./_fixtures/boot-host";
@@ -87,8 +92,17 @@ describe("Stage B capability discovery", () => {
     expect(host.hostState.getReceipt(command.command.id)).toBeNull();
   });
 
-  it("varies by isolation opt-in and never claims a qualified driver on an unqualified host", async () => {
-    host = await bootHost();
+  it.each([
+    { reason: "unqualified host", options: {} },
+    {
+      reason: "absent installed release",
+      options: {
+        installedRelease: null,
+        verifiedIsolation: () => host ? fixtureIsolationCapability(host.hostState) : null,
+      },
+    },
+  ])("varies by isolation opt-in and omits isolation on $reason", async ({ options }) => {
+    host = await bootHost(options);
     const response = await fetch(`${host.url}/capabilities`, {
       headers: {
         [profileHeader]: "2",
@@ -107,7 +121,9 @@ describe("Stage B capability discovery", () => {
   it("shares only current fixture qualification with explicitly addressed profile-v2 callers", async () => {
     let observation: IsolationCapability | null = null;
     const verifiedIsolation = () => observation;
-    host = await bootHost({ verifiedIsolation });
+    const runtimeRoot = await mkdtemp(join(tmpdir(), "build-pair-"));
+    const installedRelease = await fixtureSupervisorRelease(runtimeRoot);
+    host = await bootHost({ runtimeRoot, installedRelease, verifiedIsolation });
     const { hostKey, storeId, bootId } = host.hostState;
     const identity = { hostKey, storeId, bootId };
     const { url } = host;
@@ -118,7 +134,7 @@ describe("Stage B capability discovery", () => {
       if (!parsed.ok) throw new Error(parsed.reason);
       return parsed.value.isolation;
     };
-    const advertised = () => describeHostProcessWorkload(identity, null, {
+    const advertised = () => describeHostProcessWorkload(identity, installedRelease, {
       streamId: bootId, nextSequence: "1", acknowledgedThrough: null,
     }, verifiedIsolation).operations.includes(EXECUTION_ISOLATION);
     const headers = { [profileHeader]: "2", [isolationHeader]: "1", "x-maister-execution-host-key": hostKey };
@@ -134,12 +150,36 @@ describe("Stage B capability discovery", () => {
     });
     expect(wrongHost.status).toBe(409);
     expect(await wrongHost.json()).toMatchObject({ details: { reason: "host_identity_mismatch" } });
-    observation = { ...observation, bootId: "12345678-0000-4000-8000-000000000001" };
+    observation = { ...observation, build: "other-build" };
+    expect(advertised()).toBe(false);
+    expect(await read(headers)).toBeUndefined();
+    observation = { ...fixtureIsolationCapability(identity), bootId: "12345678-0000-4000-8000-000000000001" };
     expect(advertised()).toBe(false);
     expect(await read(headers)).toBeUndefined();
     observation = null;
     expect(advertised()).toBe(false);
     expect(await read(headers)).toBeUndefined();
+  });
+
+  it("offers the isolation variant only for matching installed workload and connector builds", async () => {
+    host = await bootHost();
+    const { hostKey, storeId, bootId } = host.hostState;
+    const identity = { hostKey, storeId, bootId };
+    const continuity = { streamId: bootId, nextSequence: "1", acknowledgedThrough: null };
+    const verified = () => fixtureIsolationCapability(identity);
+    const installed = await fixtureSupervisorRelease(host.runtimeRoot);
+    const rebuilt = await fixtureSupervisorRelease(host.runtimeRoot, "other-build");
+    const source = describeHostProcessWorkload(identity, installed, continuity, verified);
+    const pair = pairedWorkloadProfile(source, installed);
+    expect(pair?.operations).toContain(EXECUTION_ISOLATION);
+    const legacy = pair?.operations.filter(name => name !== EXECUTION_ISOLATION);
+    expect(legacy).toContain("createSession");
+    expect(pairedWorkloadProfile(source, rebuilt)?.operations).toEqual(legacy);
+    expect(pairedWorkloadProfile(source, { ...installed, release: "2.3.5" })?.operations).toEqual(legacy);
+    expect(pairedWorkloadProfile(source, { ...installed, revision: "b".repeat(40) })?.operations).toEqual(legacy);
+    expect(pairedWorkloadProfile(source, null)?.operations).toEqual(legacy);
+    expect(pairedWorkloadProfile({ ...source, supervisor: undefined }, installed)?.operations).toEqual(legacy);
+    expect(describeHostProcessWorkload(identity, null, continuity, verified).operations).toEqual(legacy);
   });
 
   it("keeps health v1 stable and advertises the durable event transport independently", async () => {

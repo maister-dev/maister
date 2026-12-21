@@ -86,6 +86,7 @@ import { finishProgressTurn } from "./guardrail-progress";
 import { createDiagnosticsCache } from "./diagnostics-cache";
 import { executionHostCapabilities } from "./data-plane-capabilities";
 import { currentIsolationCapability, type VerifiedIsolationSource } from "./workload-profile";
+import { readInstalledSupervisorRelease, type SupervisorRelease } from "./release-manifest";
 import {
   configuredWorkspaceSources,
   listWorkspaceSourceRefs,
@@ -193,6 +194,7 @@ export type RegisterRoutesOptions = {
   workspaceSources?: WorkspaceSources;
   companyWorkspaceEnabled?: boolean;
   verifiedIsolation?: VerifiedIsolationSource;
+  installedRelease?: SupervisorRelease | null;
   killGraceMs?: number;
   // ADR-182: the host's bound on one steer; tests shorten it.
   steerTimeoutMs?: number;
@@ -732,7 +734,14 @@ async function smokeCacheVersion(
 }
 
 export function registerRoutes(opts: RegisterRoutesOptions): void {
-  const ctx = createHttpApiContext(opts);
+  const { app, registry, logger, runtimeRoot } = opts;
+  const softwareRelease = opts.softwareRelease ?? SUPERVISOR_VERSION;
+  const installedRelease = opts.installedRelease === undefined && opts.verifiedIsolation
+    ? readInstalledSupervisorRelease()
+    : opts.installedRelease ?? null;
+  const killGraceMs = opts.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+  const steerTimeoutMs = opts.steerTimeoutMs ?? STEER_ACP_TIMEOUT_MS;
+  const producerPauseMaxMs = opts.producerPauseMaxMs ?? PRODUCER_PAUSE_MAX_MS;
 
   registerRootHooksAndErrorHandler(ctx);
 
@@ -2383,7 +2392,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     const isolation =
       profileV2 && req.headers[EXECUTION_ISOLATION_HEADER] === "1" &&
       req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey
-        ? currentIsolationCapability(hostState, opts.verifiedIsolation)
+        ? currentIsolationCapability(hostState, installedRelease, opts.verifiedIsolation)
         : undefined;
     const companyWorkspaceEnabled =
       Boolean(opts.companyWorkspaceEnabled) ||
