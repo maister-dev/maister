@@ -11,7 +11,7 @@ import type { Db } from "./db";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { canonicalCommandJson } from "../../../runtime/command-json";
@@ -21,7 +21,13 @@ import { readRetainedIsolationDemand, requiresIsolation } from "./operation-dema
 import { readQualifiedIsolationCapability } from "./capability-evidence";
 import { asAssignmentId } from "./types";
 
-import { executionHosts, executionIsolationBindings, runs, workspaces } from "@/lib/db/schema";
+import {
+  executionCommands,
+  executionHosts,
+  executionIsolationBindings,
+  runs,
+  workspaces,
+} from "@/lib/db/schema";
 import { runnerExecutorInput, runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import { MaisterError } from "@/lib/errors";
 import { rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/agent-authority";
@@ -34,6 +40,59 @@ export function isolationCreateUnavailable(): never {
     "This session requires a verified isolation owner",
     { details: { reason: "isolation_unavailable" } },
   );
+}
+
+export type ProtectedSessionSlot = Readonly<{
+  runId: string;
+  sessionName: string;
+  electedCommandId?: string;
+}>;
+
+type ProtectedSessionPredecessor = Readonly<{
+  command: ExecutionCommand;
+  hostKey: string;
+  storeId: string;
+  state: (typeof executionIsolationBindings.$inferSelect)["state"];
+  claimToken: string | null;
+  nextRetryAt: Date | null;
+  retryDeadlineAt: Date;
+}>;
+
+/** A logical slot can be occupied across releases or manager restarts. */
+export async function readProtectedSessionPredecessor(
+  db: Db,
+  slot: ProtectedSessionSlot,
+): Promise<ProtectedSessionPredecessor | undefined> {
+  const [binding] = await db
+    .select({
+      command: executionCommands,
+      hostKey: executionIsolationBindings.hostKey,
+      storeId: executionIsolationBindings.hostStoreId,
+      state: executionIsolationBindings.state,
+      claimToken: executionIsolationBindings.claimToken,
+      nextRetryAt: executionIsolationBindings.nextRetryAt,
+      retryDeadlineAt: executionIsolationBindings.retryDeadlineAt,
+    })
+    .from(executionIsolationBindings)
+    .innerJoin(
+      executionCommands,
+      eq(executionCommands.id, executionIsolationBindings.commandId),
+    )
+    .where(
+      and(
+        eq(executionIsolationBindings.ownerKind, "acp_session"),
+        eq(executionIsolationBindings.runId, slot.runId),
+        eq(executionIsolationBindings.sessionName, slot.sessionName),
+        ne(executionIsolationBindings.state, "retired"),
+        slot.electedCommandId
+          ? ne(executionCommands.id, slot.electedCommandId)
+          : undefined,
+      ),
+    )
+    .orderBy(executionCommands.createdAt, executionCommands.id)
+    .limit(1);
+
+  return binding;
 }
 
 /** The immediate (unowned) path cannot retain a protected request for recovery. */

@@ -12,11 +12,13 @@ import type { ExecutionCommand } from "@/lib/db/schema";
 import type { SessionCreateOwner } from "./create-intent";
 import type { HostSessionId } from "./types";
 import type { Logger } from "pino";
+import type { ProtectedSessionSlot } from "./session-isolation";
 
 import { randomUUID } from "node:crypto";
 
 import { and, eq, isNull } from "drizzle-orm";
 
+import { CommandEvidenceError } from "../../../runtime/command-evidence";
 import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quiescence";
 
 import { assertAgentResumeCreateRequest } from "./agent-permission-handoff";
@@ -55,6 +57,9 @@ import { assertRuntimeObjectsReferenceable } from "./runtime-object-holds";
 import { lockLogicalRunSession, staleSessionBinding } from "./session-binding";
 import { asHostSessionId } from "./types";
 import { projectPrivateCreateFailure } from "./private-create-failure";
+import { transportForExecutionHost } from "./default-transport";
+import { getHostById } from "./hosts";
+import { readIsolationReceiptStore } from "./isolation-retirement";
 import { foldProtectedCreateReceipt } from "./protected-create-receipt";
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
 import {
@@ -65,6 +70,7 @@ import {
   isolationCreateUnavailable,
   persistSessionIsolation,
   readOfflineAdmission,
+  readProtectedSessionPredecessor,
 } from "./session-isolation";
 
 import { executionCommands, gateResults, nodeAttempts } from "@/lib/db/schema";
@@ -263,6 +269,68 @@ async function createOwnedSessionFromIntent(
     await input.options?.assertCommit?.(tx);
     if (!(await lockCreateOwner(tx, authority, "create")))
       throw staleSessionBinding(authority.runId, authority.assignmentId);
+  };
+  const assertSlotVacant = async (
+    reader: Db,
+    slot: ProtectedSessionSlot,
+    cause?: unknown,
+  ): Promise<void> => {
+    const blocking = await readProtectedSessionPredecessor(reader, slot);
+
+    if (blocking)
+      throw new SessionCreatePending(
+        blocking.command.id,
+        cause,
+        createOperationKey(owner),
+      );
+  };
+  const recoverSlotPredecessor = async (
+    slot: ProtectedSessionSlot,
+  ): Promise<void> => {
+    const blocking = await readProtectedSessionPredecessor(db, slot);
+
+    if (!blocking) return;
+    let unavailable: unknown;
+    const now = new Date();
+    try {
+      if (
+        blocking.command.attempts > 0 &&
+        !blocking.claimToken &&
+        (!blocking.nextRetryAt || blocking.nextRetryAt <= now) &&
+        (blocking.state !== "held" || blocking.retryDeadlineAt > now)
+      ) {
+        const origin = await getHostById(db, blocking.command.executionHostId);
+        if (
+          origin?.hostKey === blocking.hostKey &&
+          (await readIsolationReceiptStore(db, origin)) === blocking.storeId
+        ) {
+          const originalTransport =
+            origin.id === client.host.id
+              ? transport
+              : transportForExecutionHost(origin);
+          const receipt = await originalTransport.getCommandReceipt(
+            blocking.command.id,
+          );
+
+          if (receipt?.evidenceV2?.isolationRetirement)
+            await foldProtectedCreateReceipt(
+              db, blocking.command, origin, receipt, { logger, now },
+            );
+        }
+      }
+    } catch (error) {
+      if (
+        !(error instanceof CommandEvidenceError) &&
+        (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE")
+      )
+        throw error;
+      unavailable = error;
+      logger.warn(
+        { commandId: blocking.command.id },
+        "protected-create-predecessor-receipt-unavailable",
+      );
+    }
+    await assertSlotVacant(db, slot, unavailable);
   };
   let original: ExecutionCommand | undefined;
 
@@ -490,6 +558,13 @@ async function createOwnedSessionFromIntent(
       if (offline) {
         assertOfflineCreateOwner(offline.source, owner);
         if (input.options?.bindCredentials || replacement) isolationCreateUnavailable();
+        const elected = await latestOwnedCreate(db, authority);
+
+        await recoverSlotPredecessor({
+          runId: authority.runId,
+          sessionName: offline.slot.slot,
+          electedCommandId: elected?.id,
+        });
       }
       const prepared = replacement ?? await input.preparePayload();
       if ("isolationIntent" in prepared || "isolationBinding" in prepared)
@@ -539,6 +614,11 @@ async function createOwnedSessionFromIntent(
           }
           if (predecessor && (!existing || existing.state !== "failed"))
             throw createIntentError("create_replacement_source");
+          if (protection)
+            await assertSlotVacant(tx, {
+              runId: authority.runId,
+              sessionName: normalized.sessionName,
+            });
           await assertAddressedWorkspaceSessionAuthority(tx, authority.runId);
           if (owner.variant === "gate_chat") {
             const session = payload.sessionName
@@ -790,6 +870,20 @@ async function createOwnedSessionFromIntent(
     ) {
       await holdOutboundCommandForReceipt(db, current, new Date());
       throw new SessionCreatePending(current.id);
+    }
+    if (envelope.payload.isolationIntent) {
+      const slot = {
+        runId: authority.runId,
+        sessionName: envelope.payload.sessionName ?? "default",
+        electedCommandId: current.id,
+      };
+
+      await recoverSlotPredecessor(slot);
+      await db.transaction(async (tx) => {
+        if (!(await lockCreateOwner(tx, authority, "create")))
+          throw staleSessionBinding(authority.runId, authority.assignmentId);
+        await assertSlotVacant(tx, slot);
+      });
     }
     try {
       await assertAddressedWorkspaceSessionAuthority(db, authority.runId);

@@ -1,16 +1,29 @@
 import type { Db } from "@/lib/execution-host/db";
+import type { CommandReceipt } from "@/lib/execution-host/contracts";
 
+import { randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
-import { executionCommands, executionIsolationBindings } from "@/lib/db/schema";
+import {
+  agentTurns,
+  executionCommands,
+  executionIsolationBindings,
+  runSessions,
+} from "@/lib/db/schema";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import {
+  createReceiptRequestDigest,
+  normalizeCommandReceiptV2,
+} from "@/lib/execution-host/command-receipt";
+import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { readOfflineAdmission } from "@/lib/execution-host/session-isolation";
 import { SessionInventoryPending } from "@/lib/execution-host/session-inventory";
+import { MaisterError } from "@/lib/errors";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import {
   declareCurrentTestDatabaseWriter,
@@ -197,6 +210,238 @@ it("IT-ISO-04 serializes concurrent protected creates and refuses changed input 
     ]);
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(createSession.mock.calls[0][0]).toEqual(envelope);
+  } finally {
+    resetResolverForTests();
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 180_000);
+
+it("IT-EDGE-ISO-19 defers the next protected create until the original slot has verified retirement", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "isolation_predecessor",
+  });
+  const root = await mkdtempReal("isolation-predecessor-");
+
+  try {
+    await declareCurrentTestDatabaseWriter(database);
+    const db = database.db as unknown as Db;
+    const { host, bootId, storeId, assignment, owner, payload } =
+      await seedOwnedCreate(database, root);
+    const fake = createFakeExecutionHost({
+      hostKey: host.hostKey,
+      bootId,
+      storeId,
+    });
+    const createSession = vi.fn<typeof fake.transport.createSession>(
+      async () => {
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "Fixture lost the create reply",
+          {
+            details: { transport: UNKNOWN_OUTCOME_DETAIL },
+          },
+        );
+      },
+    );
+    let observed: CommandReceipt | null = null;
+    const getCommandReceipt = vi.fn(async (commandId: string) =>
+      observed?.commandId === commandId ? observed : null,
+    );
+    const client = await createExecutionHosts({
+      db,
+      transport: { ...fake.transport, getCommandReceipt, createSession },
+    }).forAssignment(assignment);
+    const commands = () =>
+      db
+        .select()
+        .from(executionCommands)
+        .where(
+          and(
+            eq(executionCommands.runId, assignment.runId),
+            eq(executionCommands.kind, "session.create"),
+          ),
+        );
+
+    await expect(
+      client.createOwnedSession(owner, async () => payload),
+    ).rejects.toMatchObject({
+      details: { reason: "session_create_pending" },
+    });
+    const [original] = await commands();
+    const { envelope, intent } = readCreateIntent(original, host.hostKey);
+    const admitted = intent.isolationIntent;
+
+    if (!admitted) throw new Error("Expected a protected predecessor");
+    const [logicalSession] = await db
+      .select()
+      .from(runSessions)
+      .where(eq(runSessions.runId, assignment.runId));
+
+    await db
+      .update(agentTurns)
+      .set({ state: "superseded", completedAt: new Date() })
+      .where(eq(agentTurns.id, owner.turnId));
+    const next = {
+      variant: "agent",
+      turnId: randomUUID(),
+      promptOrdinal: 1,
+    } as const;
+
+    await db.insert(agentTurns).values({
+      id: next.turnId,
+      runId: assignment.runId,
+      runSessionId: logicalSession.id,
+      ordinal: next.promptOrdinal,
+      variant: "rework",
+      logicalKey: "predecessor-retirement",
+      prompt: "Continue the permitted work.",
+      state: "claimed",
+      executionAssignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+    });
+    const prepare = vi.fn(async () => payload);
+
+    await expect(
+      client.createOwnedSession(next, prepare),
+    ).rejects.toMatchObject({
+      details: { reason: "session_create_pending", commandId: original.id },
+    });
+    expect(await commands()).toHaveLength(1);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(getCommandReceipt).toHaveBeenCalledWith(original.id);
+
+    const confirmed = {
+      receiptVersion: 2,
+      commandId: original.id,
+      kind: "session.create",
+      hostKey: host.hostKey,
+      runId: assignment.runId,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      hostSessionId: null,
+      requestSchema: "maister.command.request.v2",
+      requestSha256: createReceiptRequestDigest(envelope),
+      phase: "rejected",
+      httpStatus: 409,
+      receivedAt: original.createdAt.toISOString(),
+      terminal: {
+        outcomeVersion: 2,
+        status: "failed",
+        eventId: randomUUID(),
+        streamId: randomUUID(),
+        sequence: "0",
+        result: null,
+        error: { code: "PRECONDITION", message: "Native launch did not start" },
+      },
+      isolationRetirement: {
+        version: 1,
+        owner: admitted.owner,
+        target: admitted.target,
+        policyDigest: admitted.policyDigest,
+        reason: "no_start",
+        evidenceDigest: "a".repeat(64),
+        observedAt: new Date().toISOString(),
+      },
+    } as const;
+
+    observed = normalizeCommandReceiptV2({
+      ...confirmed,
+      isolationRetirement: {
+        ...confirmed.isolationRetirement,
+        target: { ...admitted.target, bootId: randomUUID() },
+      },
+    });
+    await expect(
+      client.createOwnedSession(next, prepare),
+    ).rejects.toMatchObject({
+      details: { reason: "session_create_pending", commandId: original.id },
+    });
+    expect(await commands()).toHaveLength(1);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(prepare).not.toHaveBeenCalled();
+
+    observed = normalizeCommandReceiptV2(confirmed);
+    const [held] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.commandId, original.id));
+
+    expect(held).toMatchObject({
+      state: "held",
+      holdReason: "proof_mismatch",
+      nextRetryAt: expect.any(Date),
+    });
+    const lookups = getCommandReceipt.mock.calls.length;
+
+    await expect(
+      client.createOwnedSession(next, prepare),
+    ).rejects.toMatchObject({
+      details: { reason: "session_create_pending", commandId: original.id },
+    });
+    expect(getCommandReceipt).toHaveBeenCalledTimes(lookups);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(held.nextRetryAt!);
+    try {
+      const claimToken = randomUUID();
+      const priorBinding = eq(
+        executionIsolationBindings.commandId,
+        original.id,
+      );
+
+      await db
+        .update(executionIsolationBindings)
+        .set({
+          claimToken,
+          claimExpiresAt: new Date(Date.now() - 1),
+        })
+        .where(priorBinding);
+      await expect(
+        client.createOwnedSession(next, prepare),
+      ).rejects.toMatchObject({
+        details: { reason: "session_create_pending", commandId: original.id },
+      });
+      expect(getCommandReceipt).toHaveBeenCalledTimes(lookups);
+      const [claimed] = await db
+        .select()
+        .from(executionIsolationBindings)
+        .where(priorBinding);
+
+      expect(claimed).toMatchObject({ state: "held", claimToken });
+      await db
+        .update(executionIsolationBindings)
+        .set({
+          claimToken: null,
+          claimExpiresAt: null,
+        })
+        .where(priorBinding);
+      await expect(
+        client.createOwnedSession(next, prepare),
+      ).rejects.toMatchObject({
+        details: {
+          reason: "session_create_pending",
+          commandId: expect.not.stringContaining(original.id),
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(await commands()).toHaveLength(2);
+    const [retired] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.commandId, original.id));
+
+    expect(retired).toMatchObject({
+      state: "retired",
+      retirementKind: "no_start",
+    });
+    expect(
+      getCommandReceipt.mock.calls.every(([readId]) => readId === original.id),
+    ).toBe(true);
   } finally {
     resetResolverForTests();
     await database.stop();
