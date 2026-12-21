@@ -5,6 +5,10 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  isOperationalDiagnosisLogicalName,
+  OPERATIONAL_DIAGNOSIS_BUDGETS,
+} from "../../../../runtime/operational-workspace";
 import { workspaceArtifactName } from "../../../../runtime/workspace-prepare";
 import { MAX_LOGICAL_OBJECT_BYTES, MAX_OBJECT_RESPONSE_BYTES, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../../runtime/object-integrity";
 import { WORKSPACE_CAPTURE_OBJECT_NAME } from "../../../../runtime/workspace-change-preview";
@@ -53,6 +57,7 @@ export const canonicalRuntimeObjectProjector: ExecutionEventProjector = {
       if (
         carriesWorkspaceGitEvidence(event.payload ?? {}) ||
         event.payload?.workspaceWorkloadCommandId !== undefined ||
+        event.payload?.workspacePreserveCommandId !== undefined ||
         (event.eventType === "runtime_object.available" && event.payload?.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) ||
         event.payload?.mediaCaptureCommandId !== undefined
       )
@@ -348,7 +353,9 @@ async function applyRuntimeObjectEvent(
         metadata.mimeType !== "application/octet-stream" ||
         metadata.sizeBytes === null || metadata.sizeBytes > MAX_OBJECT_RESPONSE_BYTES ||
         carriesWorkspaceGitEvidence(event.payload) ||
-        event.payload.workspaceWorkloadCommandId !== undefined || event.payload.stdoutSegment !== undefined
+        event.payload.workspaceWorkloadCommandId !== undefined ||
+        event.payload.workspacePreserveCommandId !== undefined ||
+        event.payload.stdoutSegment !== undefined
       ) throw permanent("Workspace capture has invalid seal evidence");
       const [publication] = await tx.select({ source: mediaPublications.sourceWitness })
         .from(mediaPublications)
@@ -373,7 +380,8 @@ async function applyRuntimeObjectEvent(
         binding.mimeType !== evidence.mimeType ||
         binding.sizeBytes === null ||
         binding.sizeBytes > evidence.maxBytes ||
-        event.payload?.workspaceWorkloadCommandId !== undefined
+        event.payload?.workspaceWorkloadCommandId !== undefined ||
+        event.payload?.workspacePreserveCommandId !== undefined
       )
         throw permanent("Workspace Git evidence has invalid identity");
       const owned = await hasRetainedWorkspaceGitOwner(tx, {
@@ -396,7 +404,8 @@ async function applyRuntimeObjectEvent(
         .uuid()
         .safeParse(event.payload.workspaceWorkloadCommandId);
       if (!commandId.success || event.hostSessionId || !event.executionHostId ||
-          !event.executionAssignmentId || event.assignmentEpoch === null || event.payload.kind !== "diagnostic")
+          !event.executionAssignmentId || event.assignmentEpoch === null || event.payload.kind !== "diagnostic" ||
+          event.payload.workspacePreserveCommandId !== undefined)
         throw permanent("Workspace workload output has invalid identity");
       const [source] = await tx
         .select({ payload: executionCommands.payload })
@@ -429,6 +438,59 @@ async function applyRuntimeObjectEvent(
           seal.sizeBytes === null || seal.sizeBytes > MAX_LOGICAL_OBJECT_BYTES ||
           !["application/json", "text/plain", "application/octet-stream"].includes(seal.mimeType)))
         throw permanent("Workspace workload output has no matching file declaration");
+      await catalogueContentIntent(tx, event);
+    }
+    if (event.payload?.workspacePreserveCommandId !== undefined) {
+      const commandId = z
+        .string()
+        .uuid()
+        .safeParse(event.payload.workspacePreserveCommandId);
+      const seal = sealForEvent(event);
+      if (
+        !commandId.success ||
+        event.hostSessionId ||
+        !event.executionHostId ||
+        !event.executionAssignmentId ||
+        event.assignmentEpoch === null ||
+        seal.kind !== "diagnostic" ||
+        seal.retentionClass !== "run" ||
+        seal.generation !== 1 ||
+        seal.mimeType !== "application/x-ndjson" ||
+        !isOperationalDiagnosisLogicalName(seal.logicalName) ||
+        seal.sizeBytes === null ||
+        seal.sizeBytes > OPERATIONAL_DIAGNOSIS_BUDGETS.maxPartBytes ||
+        event.payload.mediaCaptureCommandId !== undefined ||
+        carriesWorkspaceGitEvidence(event.payload) ||
+        event.payload.workspaceWorkloadCommandId !== undefined ||
+        event.payload.stdoutSegment !== undefined
+      ) {
+        throw permanent(
+          "Operational diagnostic archive object has invalid seal evidence",
+        );
+      }
+      // Hole 4: Intentionally do NOT require workspaces.removed_at IS NULL so
+      // lagging projection arriving after stageCRelease completes cleanly.
+      const [source] = await tx
+        .select({ payload: executionCommands.payload })
+        .from(executionCommands)
+        .where(
+          and(
+            eq(executionCommands.id, commandId.data),
+            eq(executionCommands.kind, "workspace.preserve"),
+            eq(executionCommands.runId, event.runId),
+            eq(executionCommands.executionHostId, event.executionHostId),
+            eq(
+              executionCommands.executionAssignmentId,
+              event.executionAssignmentId,
+            ),
+            eq(executionCommands.assignmentEpoch, event.assignmentEpoch),
+          ),
+        );
+      if (!source || source.payload.disposition !== "diagnostic_archive") {
+        throw permanent(
+          "Operational diagnostic archive object has no matching workspace.preserve command and assignment",
+        );
+      }
       await catalogueContentIntent(tx, event);
     }
     if (event.payload?.stdoutSegment !== undefined) {

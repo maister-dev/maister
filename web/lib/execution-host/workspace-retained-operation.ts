@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Db } from "./db";
+import type { ExecutionHostTransport } from "./contracts";
 import type { ExecutionCommand } from "@/lib/db/schema";
 
 import { and, eq, isNull } from "drizzle-orm";
@@ -46,6 +47,7 @@ export async function nextRetainedWorkspaceFence(
 export async function settleRetainedWorkspaceCommand(
   db: Db,
   command: ExecutionCommand,
+  transport?: ExecutionHostTransport,
 ): Promise<ExecutionCommand> {
   if (!isAddressedRetainedWorkspaceCommand(command))
     throw new MaisterError(
@@ -57,7 +59,7 @@ export async function settleRetainedWorkspaceCommand(
     await recoverWorkspacePreparation(
       db,
       command,
-      defaultTransport(),
+      transport ?? defaultTransport(),
       new Date(),
     );
 

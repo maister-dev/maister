@@ -4,6 +4,11 @@ import {
   checkpointPayloadSchema,
   restorePayloadSchema,
 } from "../../../runtime/workspace-recovery";
+import {
+  isWorkspaceIntegrityOwner,
+  WorkspaceIntegrityResultSchema,
+  type WorkspaceIntegrityOwner,
+} from "../../../runtime/operational-workspace";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import {
   isLiteralRepositoryPath,
@@ -185,7 +190,12 @@ export const WorkspaceSyncResultSchema = z.object({
   resolverSettlement: z.enum(["verified", "aborted"]).optional(),
   publication: WorkspaceSyncPublicationSchema.optional(),
 }).strict();
-const disposition = z.enum(["archive", "clean_verified", "empty_verified"]);
+const disposition = z.enum([
+  "archive",
+  "clean_verified",
+  "empty_verified",
+  "diagnostic_archive",
+]);
 export const WorkspacePreservePayloadSchema = z.strictObject({ generation, disposition, quiescenceId: opaqueId });
 export const WorkspaceReleasePayloadSchema = WorkspacePreservePayloadSchema.extend({
   dispositionId: z.string().uuid(), proof: digest,
@@ -198,12 +208,46 @@ export const WorkspacePreservationSchema = z.discriminatedUnion("disposition", [
   dispositionResult.extend({ disposition: z.literal("archive"), retainedCommit: gitObject, retainedRef: z.string() }),
   dispositionResult.extend({ disposition: z.literal("clean_verified"), baseline: gitObject }),
   dispositionResult.extend({ disposition: z.literal("empty_verified"), empty: z.literal(true) }),
-]).refine(({ proof, ...result }) => proof === workspaceEvidenceDigest(result) &&
-  (result.disposition !== "archive" ||
-    result.retainedRef === `refs/maister/retained-archives/${result.handle}/${result.generation}/${result.dispositionId}`));
+  dispositionResult.extend({
+    disposition: z.literal("diagnostic_archive"),
+    diagnosticManifestId: z.string().uuid(),
+    evidenceObjectIds: z.array(z.string().uuid()).min(1).max(2048),
+    evidenceDigest: digest,
+    retainedCommit: gitObject.optional(),
+    retainedRef: z.string().optional(),
+  }),
+]).refine(({ proof, ...result }) => {
+  if (proof !== workspaceEvidenceDigest(result)) return false;
+  if (result.disposition === "archive") {
+    return (
+      result.retainedRef ===
+      `refs/maister/retained-archives/${result.handle}/${result.generation}/${result.dispositionId}`
+    );
+  }
+  if (result.disposition === "diagnostic_archive") {
+    if (!result.evidenceObjectIds.includes(result.diagnosticManifestId)) {
+      return false;
+    }
+    const hasCommit = result.retainedCommit !== undefined;
+    const hasRef = result.retainedRef !== undefined;
+    if (hasCommit !== hasRef) return false;
+    if (
+      hasRef &&
+      result.retainedRef !==
+        `refs/maister/retained-archives/${result.handle}/${result.generation}/${result.dispositionId}`
+    ) {
+      return false;
+    }
+  }
+  return true;
+});
 export const WorkspaceRemovalSchema = dispositionResult.extend({
   removed: z.literal(true), gitRegistration: z.enum(["removed", "never_registered"]),
-}).refine((result) => (result.disposition === "empty_verified") === (result.gitRegistration === "never_registered"));
+}).refine((result) =>
+  result.disposition === "diagnostic_archive"
+    ? true
+    : (result.disposition === "empty_verified") === (result.gitRegistration === "never_registered"),
+);
 export const WorkspaceEvidenceObjectSchema = z
   .object({
     generation,
@@ -278,10 +322,28 @@ export const WorkspaceStatusSchema = z
         headState !== "nonGit",
   );
 
+const operationalBranch = z
+  .object({
+    ref: z
+      .string()
+      .regex(/^refs\/heads\/maister-op\/[A-Za-z0-9._-]{1,128}$/u),
+    exclusive: z.literal(true),
+  })
+  .strict();
+
 export const WorkspacePreparePayloadSchema = z.union([
   z
     .object({
-      mode: z.enum(["ownWorktree", "readOnlyCheckout"]),
+      mode: z.literal("ownWorktree"),
+      repositoryId: opaqueId,
+      commit: gitObject,
+      inputDigest: digest,
+      branch: operationalBranch.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      mode: z.literal("readOnlyCheckout"),
       repositoryId: opaqueId,
       commit: gitObject,
       inputDigest: digest,
@@ -302,7 +364,13 @@ export const WorkspacePreparePayloadSchema = z.union([
       inputDigest: digest,
     })
     .strict(),
-  z.object({ mode: z.literal("emptyDirectory"), inputDigest: digest }).strict(),
+  z
+    .object({
+      mode: z.literal("emptyDirectory"),
+      inputDigest: digest,
+      companyId: opaqueId.optional(),
+    })
+    .strict(),
 ]);
 export const WorkspaceMaterializationPayloadSchema = z
   .object({
@@ -500,7 +568,18 @@ const cancellationResult = z
   .strict();
 
 function commandResultReceipt<
-  Op extends "stageCRunWorkload" | "stageCCancelWorkload" | "stageCCheckpoint" | "stageCRestore" | "stageCSync" | "stageCPublish" | "stageCPreserve" | "stageCRelease",
+  Op extends
+    | "stageCRunWorkload"
+    | "stageCCancelWorkload"
+    | "stageCCheckpoint"
+    | "stageCRestore"
+    | "stageCSync"
+    | "stageCPublish"
+    | "stageCPreserve"
+    | "stageCRelease"
+    | "stageCIntegrityCapture"
+    | "stageCIntegrityAdvance"
+    | "stageCIntegrityVerify",
   T extends z.ZodType,
   R extends z.ZodType,
   O extends z.ZodType,
@@ -547,6 +626,7 @@ function commandResultReceipt<
 }
 
 const assignmentOwner = z.custom<WorkspaceAssignmentOwner>(isWorkspaceAssignmentOwner);
+const integrityOwner = z.custom<WorkspaceIntegrityOwner>(isWorkspaceIntegrityOwner);
 const workspaceOperationOwner = z.custom<WorkspaceOperationOwner>(isWorkspaceOperationOwner);
 const workspaceTarget = z.custom<WorkspaceGenerationTarget>(isWorkspaceGenerationTarget);
 export const WorkspaceCommandReceiptSchema = z.union([
@@ -594,6 +674,24 @@ export const WorkspaceCommandReceiptSchema = z.union([
     workspaceTarget,
     WorkspaceRemovalSchema,
     workspaceOperationOwner,
+  ),
+  commandResultReceipt(
+    "stageCIntegrityCapture",
+    workspaceTarget,
+    WorkspaceIntegrityResultSchema,
+    assignmentOwner,
+  ),
+  commandResultReceipt(
+    "stageCIntegrityAdvance",
+    workspaceTarget,
+    WorkspaceIntegrityResultSchema,
+    assignmentOwner,
+  ),
+  commandResultReceipt(
+    "stageCIntegrityVerify",
+    workspaceTarget,
+    WorkspaceIntegrityResultSchema,
+    integrityOwner,
   ),
 ]);
 

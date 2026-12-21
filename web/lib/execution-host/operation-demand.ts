@@ -8,8 +8,14 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { declaredWorkloadArtifacts } from "@/lib/flows/addressed-workload-input";
-import { WORKSPACE_ANSWER_FILES, workloadVariants } from "../../../runtime/execution-host-profile";
+import {
+  WORKSPACE_ANSWER_FILES,
+  WORKSPACE_INTEGRITY,
+  WORKSPACE_PREPARE_BRANCH,
+  workloadVariants,
+} from "../../../runtime/execution-host-profile";
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
+import { OperationalWorkspaceCapabilitySchema } from "../../../runtime/operational-workspace";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
   dependencySetupOperations,
@@ -20,6 +26,7 @@ import { flowFormConsumerKinds } from "@/lib/flows/graph/form-consumers";
 import { placementUploadCapabilityRefusal } from "./project-readiness-predicate";
 
 import { consensusAgentSlots } from "@/lib/flows/graph/consensus/agent-slots";
+import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
 import { compiledRunnerSlots } from "@/lib/acp-runners/runner-slots";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import {
@@ -29,6 +36,7 @@ import {
   flowRevisions,
   platformAcpRunners,
   projectMcpBindings,
+  projects,
   runs,
   runSessions,
 } from "@/lib/db/schema";
@@ -47,6 +55,10 @@ export type PlacementDemand = Readonly<{
   flowRevisionId?: string;
   agentId?: string;
   readOnlyCheckout?: boolean;
+  requiresRepositorySource?: boolean;
+  operationalIntegrity?: boolean;
+  operationalWorktreeBranch?: boolean;
+  requireSessionResume?: boolean;
   policyKind?: "anyEligible" | "pinned";
   maxUploadBytes?: number;
   requireWorkspaceFileRef?: boolean;
@@ -54,11 +66,11 @@ export type PlacementDemand = Readonly<{
   sessionRunners?: Readonly<Record<string, string>>;
 }>;
 
-const ownerOperations = [
+const baseOwnerOperations = [
   "sendWorkspacePreparation", "sendWorkspaceMaterialization", "getWorkspaceCommandReceipt",
   "getCommandReceipt", "retireCommand", "streamRuntimeEvents", "acknowledgeRuntimeEvents",
   "reserveRuntimeObject", "uploadRuntimeObject", "deleteRuntimeObject", "openRuntimeObjectContent",
-  "applyProjectBinding", "resolveWorkspaceRevision", "getWorkspaceStatus",
+  "applyProjectBinding", "getWorkspaceStatus",
 ];
 const sessionOperations = [
   "createSession", "startPrompt", "checkpointSession", "cancelPrompt", "deleteSession",
@@ -131,10 +143,19 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   const setup = await projectNeedsDependencySetup(db, input.projectId);
   const traversal = graph && flowTraversalRequirements(graph);
   const forms = flowFormConsumerKinds(nodes);
-  const operations = new Set(ownerOperations);
+  const operations = new Set(baseOwnerOperations);
   const requireAll = (names: readonly string[]) => {
     for (const name of names) operations.add(name);
   };
+  if (input.requiresRepositorySource !== false) {
+    operations.add("resolveWorkspaceRevision");
+  }
+  if (input.operationalIntegrity) {
+    requireAll(["sendWorkspaceIntegrityCommand", WORKSPACE_INTEGRITY]);
+  }
+  if (input.operationalWorktreeBranch) {
+    operations.add(WORKSPACE_PREPARE_BRANCH);
+  }
   if (setup) requireAll(dependencySetupOperations);
   if (!graph || traversal?.ownedPrompts) requireAll(sessionOperations);
   if (traversal?.cliActions || manifest?.setup || manifest?.requirements?.length)
@@ -207,12 +228,51 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   let protectedInputs = Boolean(
     consensus || input.readOnlyCheckout || forms.hasCliCheckFormAnswers,
   );
+  let contextRepositoryIds: string[] = [];
+  let contextRefusal: string | null = null;
   if (contextMountEnabled()) {
     protectedInputs ||= settings.some((entry) => entry?.context_repos?.length);
     if (input.agentId) {
-      const [link] = await db.select({ contexts: agentProjectLinks.contextRepos }).from(agentProjectLinks)
-        .where(and(eq(agentProjectLinks.projectId, input.projectId), eq(agentProjectLinks.agentId, input.agentId)));
-      protectedInputs ||= Boolean(link?.contexts?.length);
+      const [link] = await db
+        .select({ contexts: agentProjectLinks.contextRepos })
+        .from(agentProjectLinks)
+        .where(
+          and(
+            eq(agentProjectLinks.projectId, input.projectId),
+            eq(agentProjectLinks.agentId, input.agentId),
+            eq(agentProjectLinks.enabled, true),
+          ),
+        );
+      if (link?.contexts?.length) {
+        protectedInputs = true;
+        operations.add("resolveWorkspaceRevision");
+        const seenSlugs = new Set<string>();
+        const uniqueSlugs: string[] = [];
+        for (const entry of link.contexts) {
+          if (seenSlugs.has(entry.project)) {
+            contextRefusal = "workspace_context_duplicate_alias";
+            break;
+          }
+          seenSlugs.add(entry.project);
+          uniqueSlugs.push(entry.project);
+        }
+        if (!contextRefusal) {
+          const siblingRows = await db
+            .select({ id: projects.id, slug: projects.slug })
+            .from(projects)
+            .where(
+              and(
+                inArray(projects.slug, uniqueSlugs),
+                isNull(projects.archivedAt),
+              ),
+            );
+          if (siblingRows.length !== uniqueSlugs.length) {
+            contextRefusal = "workspace_context_unavailable";
+          } else {
+            contextRepositoryIds = [...new Set(siblingRows.map((row) => row.id))].sort();
+          }
+        }
+      }
     }
   }
   if (protectedInputs) operations.add(PROTECTED_WORKSPACE_INPUTS);
@@ -238,8 +298,25 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
     manifest: flow?.digest ?? null, agent: input.agentId ?? null, policy: input.policyKind ?? null,
     operations: [...operations].sort(), roles, runnerIds, requiredMcps, runnerConfigs: input.runnerConfigs ?? {},
     maxUploadBytes: input.maxUploadBytes ?? 0, workspaceFileRef: input.requireWorkspaceFileRef ?? false,
+    ...(input.requiresRepositorySource === false
+      ? { requiresRepositorySource: false }
+      : {}),
+    ...(input.operationalIntegrity ? { operationalIntegrity: true } : {}),
+    ...(input.operationalWorktreeBranch
+      ? { operationalWorktreeBranch: true }
+      : {}),
+    ...(contextRepositoryIds.length > 0 ? { contextRepositoryIds } : {}),
+    ...(input.requireSessionResume ? { requireSessionResume: true } : {}),
   });
-  return { operations: [...operations], digest, roles, missingRole, forms };
+  return {
+    operations: [...operations],
+    digest,
+    roles,
+    missingRole,
+    forms,
+    contextRepositoryIds,
+    contextRefusal,
+  };
 }
 
 type CompiledDemand = NonNullable<Awaited<ReturnType<typeof compileOperationDemand>>>;
@@ -269,11 +346,136 @@ export async function evaluateOperationDemand(
   db: Reader, host: ExecutionHost, lease: ActiveDeliveryLease | null, demand: PlacementDemand,
 ) {
   const compiled = await compileOperationDemand(db, demand);
+  const contextRepositoryIds = compiled?.contextRepositoryIds ?? [];
+  if (compiled?.contextRefusal) {
+    log.warn(
+      {
+        hostId: host.id,
+        digest: compiled.digest,
+        reason: compiled.contextRefusal,
+      },
+      "operational context repository declaration refused during placement",
+    );
+    return {
+      reason: compiled.contextRefusal,
+      digest: compiled.digest,
+      missing: undefined,
+      contextRepositoryIds,
+    };
+  }
+  const parsedOpCap = OperationalWorkspaceCapabilitySchema.safeParse(
+    host.capabilities.operationalWorkspace,
+  );
+  const operationalIntegrityUnsupported =
+    demand.operationalIntegrity === true &&
+    (!parsedOpCap.success ||
+      parsedOpCap.data.version !== 1 ||
+      (lease !== null &&
+        (!lease.effectiveOperations.includes("sendWorkspaceIntegrityCommand") ||
+          !lease.effectiveOperations.includes(WORKSPACE_INTEGRITY))));
+  if (operationalIntegrityUnsupported) {
+    const digest = compiled?.digest;
+    log.debug(
+      {
+        hostId: host.id,
+        digest,
+        missing: WORKSPACE_INTEGRITY,
+        reason: "operational_integrity_unsupported",
+      },
+      "project operation demand evaluated",
+    );
+    return {
+      reason: "operational_integrity_unsupported",
+      digest,
+      missing: WORKSPACE_INTEGRITY,
+      contextRepositoryIds,
+    };
+  }
+  const operationalWorktreeBranchUnsupported =
+    demand.operationalWorktreeBranch === true &&
+    (!parsedOpCap.success ||
+      parsedOpCap.data.version !== 1 ||
+      !parsedOpCap.data.worktreeBranch ||
+      (lease !== null &&
+        !lease.effectiveOperations.includes(WORKSPACE_PREPARE_BRANCH)));
+  if (operationalWorktreeBranchUnsupported) {
+    const digest = compiled?.digest;
+    log.warn(
+      {
+        hostId: host.id,
+        digest,
+        missing: WORKSPACE_PREPARE_BRANCH,
+        reason: "workspace_protocol_unsupported",
+      },
+      "operational worktree placement refused: supervisor lacks workspace.prepare.branch.v1",
+    );
+    return {
+      reason: "workspace_protocol_unsupported",
+      digest,
+      missing: WORKSPACE_PREPARE_BRANCH,
+      contextRepositoryIds,
+    };
+  }
+  if (demand.requireSessionResume === true && demand.runnerIds.length > 0) {
+    const runners = await db
+      .select({
+        id: platformAcpRunners.id,
+        adapter: platformAcpRunners.adapter,
+      })
+      .from(platformAcpRunners)
+      .where(inArray(platformAcpRunners.id, [...new Set(demand.runnerIds)]));
+    const unsupported = runners.find(
+      (runner) =>
+        getAdapterSupportById(runner.adapter)?.resumeStrategy !==
+        "session_resume",
+    );
+    if (unsupported) {
+      const digest = compiled?.digest;
+      log.warn(
+        {
+          hostId: host.id,
+          runnerId: unsupported.id,
+          adapter: unsupported.adapter,
+          digest,
+          reason: "adapter_resume_unsupported",
+        },
+        "interactive operational placement refused: adapter lacks verified session_resume support",
+      );
+      return {
+        reason: "adapter_resume_unsupported",
+        digest,
+        missing: undefined,
+        contextRepositoryIds,
+      };
+    }
+  }
   const missing = lease
     ? compiled?.operations.find(
         (method) => !lease.effectiveOperations.includes(method),
       )
     : undefined;
+  if (
+    missing === PROTECTED_WORKSPACE_INPUTS &&
+    demand.readOnlyCheckout === true &&
+    demand.operationalIntegrity === true
+  ) {
+    const digest = compiled?.digest;
+    log.warn(
+      {
+        hostId: host.id,
+        digest,
+        missing,
+        reason: "read_only_process_unavailable",
+      },
+      "read-only operational placement refused: supervisor lacks protected workspace inputs driver",
+    );
+    return {
+      reason: "read_only_process_unavailable",
+      digest,
+      missing,
+      contextRepositoryIds,
+    };
+  }
   const unsupportedDirectSetup =
     host.kind === "local_direct" &&
     compiled?.operations.includes("runProjectSetup");
@@ -285,7 +487,7 @@ export async function evaluateOperationDemand(
         (compiled.missingRole ? "host_transport_operations_unavailable" : null));
   const digest = compiled?.digest;
   log.debug({ hostId: host.id, digest, missing, reason }, "project operation demand evaluated");
-  return { reason, digest, missing };
+  return { reason, digest, missing, contextRepositoryIds };
 }
 
 /** Retained work uses the immutable Run sessions, independent of the current project defaults. */
@@ -298,6 +500,7 @@ export async function retainedOperationDemand(
       projectId: runs.projectId,
       flowRevisionId: runs.flowRevisionId,
       agentId: runs.agentId,
+      agentKind: runs.agentKind,
       workspace: runs.agentWorkspace,
     })
     .from(runs)
@@ -306,11 +509,62 @@ export async function retainedOperationDemand(
   const sessions = await db.select({ name: runSessions.sessionName, runner: runSessions.runnerId, snapshot: runSessions.runnerSnapshot })
     .from(runSessions).where(eq(runSessions.runId, runId)).orderBy(runSessions.sessionName);
   const entries = sessions.flatMap(({ name, runner }) => runner ? [[name, runner] as const] : []);
+  const isOperational = run.agentKind === "operational";
   return {
     projectId: run.projectId, flowRevisionId: run.flowRevisionId ?? undefined,
     agentId: run.agentId ?? undefined, readOnlyCheckout: run.workspace === "repo_read",
+    ...(isOperational ? { operationalIntegrity: true } : {}),
+    ...(isOperational && run.workspace === "worktree"
+      ? { operationalWorktreeBranch: true }
+      : {}),
+    ...(isOperational && run.workspace === "none"
+      ? { requiresRepositorySource: false }
+      : {}),
     runnerConfigs: Object.fromEntries(sessions.flatMap(({ runner, snapshot }) =>
       runner && snapshot ? [[runner, workspaceEvidenceDigest(snapshot)]] : [])),
     runnerIds: entries.map(([, id]) => id), sessionRunners: Object.fromEntries(entries),
+  };
+}
+
+export type RetainedCompanyDemand = Readonly<{
+  companyId: string;
+  runKind: "flow" | "agent";
+  flowRevisionId?: string;
+  agentId?: string;
+  runnerIds: readonly string[];
+  operationalIntegrity: true;
+}>;
+
+export async function retainedCompanyOperationDemand(
+  db: Reader,
+  runId: string,
+): Promise<RetainedCompanyDemand | null> {
+  const [run] = await db
+    .select({
+      projectId: runs.projectId,
+      companyId: runs.companyId,
+      runKind: runs.runKind,
+      flowRevisionId: runs.flowRevisionId,
+      agentId: runs.agentId,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
+  if (!run || run.projectId !== null || !run.companyId) return null;
+  if (run.runKind !== "flow" && run.runKind !== "agent") return null;
+  const sessions = await db
+    .select({ runner: runSessions.runnerId })
+    .from(runSessions)
+    .where(eq(runSessions.runId, runId))
+    .orderBy(runSessions.sessionName);
+  const runnerIds = [
+    ...new Set(sessions.flatMap(({ runner }) => (runner ? [runner] : []))),
+  ];
+  return {
+    companyId: run.companyId,
+    runKind: run.runKind,
+    flowRevisionId: run.flowRevisionId ?? undefined,
+    agentId: run.agentId ?? undefined,
+    runnerIds,
+    operationalIntegrity: true,
   };
 }

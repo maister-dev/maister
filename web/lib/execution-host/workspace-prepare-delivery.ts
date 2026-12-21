@@ -25,6 +25,12 @@ import { assertProjectLaunchFirstEffect } from "./project-placement";
 import type { ExecutionHostTransport } from "./contracts";
 
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
+import pino from "pino";
+import {
+  parseWorkspaceIntegrityRequest,
+  type WorkspaceIntegrityRequest,
+} from "../../../runtime/operational-workspace";
+import { UNKNOWN_OUTCOME_DETAIL } from "./contracts";
 import { canReconcileWorkspaceCommand, workspaceCommandRequestDigest, workspacePrepareRequestDigest, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import {
@@ -62,9 +68,23 @@ import {
 } from "./workspace-prepare-schema";
 import { z } from "zod";
 
-import { executionCommands, workspaces } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { executionCommands, runs, workspaces } from "@/lib/db/schema";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  operationalLaunchLog,
+  settlePendingOperationalFailureInTx,
+} from "@/lib/agents/operational-remote-launch";
 import { takeSchedulerLock } from "@/lib/scheduler";
+
+const PRE_PREPARE_OPERATIONAL_SETTLEMENT_REASONS = new Set([
+  "launch_execution_host_draining",
+  "project_binding_required",
+  "company_binding_required",
+  "company_host_grant_required",
+  "host_ineligible",
+  "operational_integrity_unsupported",
+  "workspace_protocol_unsupported",
+]);
 
 function retainedOwner(
   command: ExecutionCommand,
@@ -106,10 +126,66 @@ export const matchingCommandKind = {
   stageCSync: "workspace.sync",
   stageCPreserve: "workspace.preserve",
   stageCRelease: "workspace.release",
+  stageCIntegrityCapture: "workspace.integrity.capture",
+  stageCIntegrityAdvance: "workspace.integrity.advance",
+  stageCIntegrityVerify: "workspace.integrity.verify",
 } as const satisfies Record<
   (WorkspaceCommandBinding | WorkspaceRetainedBinding)["operationId"],
   string
 >;
+
+const deliveryLog = pino({
+  name: "execution-host.delivery",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+export function isWorkspaceIntegrityCommandKind(kind: string): boolean {
+  return (
+    kind === "workspace.integrity.capture" ||
+    kind === "workspace.integrity.advance" ||
+    kind === "workspace.integrity.verify"
+  );
+}
+
+export function retainedWorkspaceIntegrityRequest(
+  command: ExecutionCommand,
+  hostKey: string,
+): WorkspaceIntegrityRequest {
+  const {
+    owner: storedOwner,
+    dispatchKey: _dispatchKey,
+    ...rawPayload
+  } = command.payload;
+  const owner =
+    storedOwner && typeof storedOwner === "object"
+      ? {
+          ...(storedOwner as Record<string, unknown>),
+          hostKey,
+          runId: command.runId,
+        }
+      : retainedOwnerFallback(command, hostKey);
+
+  return parseWorkspaceIntegrityRequest({
+    workspaceProtocol: 1,
+    command: {
+      id: command.id,
+      kind: command.kind,
+      issuedAt: command.createdAt.toISOString(),
+    },
+    owner,
+    payload: rawPayload,
+  });
+}
+
+function retainedOwnerFallback(command: ExecutionCommand, hostKey: string) {
+  return {
+    kind: "assignment" as const,
+    hostKey,
+    runId: command.runId,
+    assignmentId: command.executionAssignmentId,
+    assignmentEpoch: command.assignmentEpoch,
+  };
+}
 
 function workspaceRequestDigest(
   command: ExecutionCommand,
@@ -156,6 +232,21 @@ function workspaceRequestDigest(
           commandId: targetCommandId,
         },
       });
+    } else if (
+      operationId === "stageCIntegrityCapture" ||
+      operationId === "stageCIntegrityAdvance" ||
+      operationId === "stageCIntegrityVerify"
+    ) {
+      const request = retainedWorkspaceIntegrityRequest(command, hostKey);
+
+      expectedDigest = workspaceCommandRequestDigest(request, {
+        operationId,
+        target: {
+          kind: "workspace",
+          handle: command.targetSessionId,
+          generation: request.payload.workspaceGeneration,
+        },
+      });
     } else {
       const request =
         operationId === "stageCMaterialize"
@@ -185,7 +276,11 @@ export function assertWorkspaceReceipt(
 ): void {
   const owner = isAddressedRetainedWorkspaceCommand(command)
     ? retainedWorkspaceOperationRequest(command, hostKey).owner
-    : retainedOwner(command, hostKey);
+    : receipt.operationId === "stageCIntegrityCapture" ||
+        receipt.operationId === "stageCIntegrityAdvance" ||
+        receipt.operationId === "stageCIntegrityVerify"
+      ? retainedWorkspaceIntegrityRequest(command, hostKey).owner
+      : retainedOwner(command, hostKey);
 
   if (
     receipt.commandId !== command.id ||
@@ -418,19 +513,114 @@ export async function recoverWorkspacePreparation(
         return false;
       }
     }
-    const reason = await db.transaction(async (tx) => {
-      await takeSchedulerLock(tx);
+    let reason: string | null;
+    try {
+      reason = await db.transaction(async (tx) => {
+        await takeSchedulerLock(tx);
+        if (
+          !(await admitsCommandEffect(
+            tx,
+            command,
+            await readCommandAssignment(tx, command),
+          ))
+        )
+          throw workspaceAssignmentFenced(command.id);
+        await assertProjectLaunchFirstEffect(tx, command.runId, host.id);
+        return reserveRunHostCapacity(tx, command.runId);
+      });
+    } catch (error) {
+      const maisterErr = isMaisterError(error) ? error : null;
+      const refusalReason =
+        maisterErr && typeof maisterErr.details?.reason === "string"
+          ? maisterErr.details.reason
+          : null;
       if (
-        !(await admitsCommandEffect(
-          tx,
-          command,
-          await readCommandAssignment(tx, command),
-        ))
-      )
-        throw workspaceAssignmentFenced(command.id);
-      await assertProjectLaunchFirstEffect(tx, command.runId, host.id);
-      return reserveRunHostCapacity(tx, command.runId);
-    });
+        maisterErr &&
+        refusalReason &&
+        PRE_PREPARE_OPERATIONAL_SETTLEMENT_REASONS.has(refusalReason)
+      ) {
+        let settledPending = false;
+        let settledRunPool: "agent" | "flow" = "agent";
+        await db.transaction(async (tx) => {
+          await takeSchedulerLock(tx);
+          const [runRow] = await tx
+            .select({
+              status: runs.status,
+              runKind: runs.runKind,
+              companyId: runs.companyId,
+              agentKind: runs.agentKind,
+              taskLaunchIntentId: runs.taskLaunchIntentId,
+            })
+            .from(runs)
+            .where(eq(runs.id, command.runId))
+            .for("update");
+          if (
+            (runRow?.agentKind === "operational" ||
+              (runRow?.runKind === "flow" && runRow.companyId !== null)) &&
+            runRow.status === "Pending" &&
+            runRow.taskLaunchIntentId === null
+          ) {
+            await markFailed(
+              tx,
+              command.id,
+              0,
+              {
+                code: maisterErr.code,
+                message: maisterErr.message,
+                details: {
+                  reason: refusalReason,
+                  runId: command.runId,
+                  hostId: host.id,
+                  transport: "not_sent",
+                },
+              },
+              { now: at, transportState: "not_sent" },
+            );
+            const settled = await settlePendingOperationalFailureInTx(tx, {
+              runId: command.runId,
+              status: "Failed",
+              reason: refusalReason,
+              occurredAt: at,
+            });
+            settledPending = settled.settled;
+            settledRunPool = runRow.runKind === "flow" ? "flow" : "agent";
+            operationalLaunchLog.warn(
+              {
+                runId: command.runId,
+                commandId: command.id,
+                hostId: host.id,
+                reason: refusalReason,
+              },
+              "first-effect operational workspace.prepare refused before delivery",
+            );
+          }
+        });
+        if (settledPending) {
+          const [{ runEventWakeBus }, { promoteNextPending }] =
+            await Promise.all([
+              import("./events/run-wake"),
+              import("@/lib/scheduler"),
+            ]);
+          runEventWakeBus.wake(command.runId);
+          runEventWakeBus.wakeLaunchSource();
+          try {
+            await promoteNextPending({ db, pool: settledRunPool });
+          } catch (promoteErr) {
+            operationalLaunchLog.warn(
+              {
+                runId: command.runId,
+                errorType:
+                  promoteErr instanceof Error
+                    ? promoteErr.name
+                    : typeof promoteErr,
+              },
+              "scheduler promotion after first-effect operational workspace.prepare refusal deferred",
+            );
+          }
+        }
+      }
+      throw error;
+    }
     if (reason)
       throw new MaisterError("EXECUTOR_UNAVAILABLE", "Workspace preparation awaits its selected host", {
         details: { reason, runId: command.runId, hostId: host.id },
@@ -518,6 +708,24 @@ export async function recoverWorkspacePreparation(
       );
     if ((command.kind === "workspace.checkpoint" || command.kind === "workspace.restore") && transport.sendWorkspaceGitCommand)
       return transport.sendWorkspaceGitCommand(handle, retainedWorkspaceGitRequest(command, host.hostKey));
+    if (
+      isWorkspaceIntegrityCommandKind(command.kind) &&
+      transport.sendWorkspaceIntegrityCommand
+    ) {
+      deliveryLog.debug(
+        {
+          commandId: command.id,
+          kind: command.kind,
+          hostId: host.id,
+          hostKind: host.kind,
+        },
+        "delivering workspace integrity command",
+      );
+      return transport.sendWorkspaceIntegrityCommand(
+        handle,
+        retainedWorkspaceIntegrityRequest(command, host.hostKey),
+      );
+    }
     if (
       command.kind === "workspace.cancel" &&
       transport.cancelWorkspaceWorkload
@@ -663,6 +871,45 @@ export async function recoverWorkspacePreparation(
   } catch (error) {
     if (error instanceof MaisterError && error.details?.reason === "effect_unconfirmed") {
       await holdOutboundCommandForReceipt(db, delivery, at);
+      return false;
+    }
+    if (
+      isWorkspaceIntegrityCommandKind(delivery.kind) &&
+      error instanceof MaisterError &&
+      error.details?.transport === UNKNOWN_OUTCOME_DETAIL
+    ) {
+      deliveryLog.warn(
+        {
+          commandId: delivery.id,
+          kind: delivery.kind,
+          hostId: host.id,
+          hostKind: host.kind,
+          reason: error.details?.reason ?? "unknown_outcome",
+        },
+        "workspace integrity wait budget exceeded; holding for receipt reconciliation",
+      );
+      if (host.kind === "outbound") {
+        await holdOutboundCommandForReceipt(db, delivery, at);
+      } else {
+        await casTransition(
+          db,
+          delivery.id,
+          [delivery.state],
+          delivery.attempts,
+          {
+            transportState: "reconciliation_required",
+            nextAttemptAt: new Date(at.getTime() + 5_000),
+            lastError: {
+              code: error.code,
+              reason:
+                typeof error.details?.reason === "string"
+                  ? error.details.reason
+                  : "unknown_outcome",
+            },
+          },
+          { now: at },
+        );
+      }
       return false;
     }
     throw error;

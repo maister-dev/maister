@@ -38,6 +38,7 @@ import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
 import {
   retainedWorkspaceCancellation,
   retainedWorkspaceGitRequest,
+  retainedWorkspaceIntegrityRequest,
   retainedWorkspaceOperationRequest,
   retainedWorkspaceMaterializeRequest,
   retainedWorkspacePrepareRequest,
@@ -58,6 +59,9 @@ import {
 import { evaluateAssignmentCapability } from "../capability-decision";
 import { isPrivateCommandKind, readPrivateLedgerRequest } from "../private-command-request";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
+import { requireAppliedCompanyBinding } from "../company-bindings";
+import { findRetryDisposalCommand } from "./retry-disposal-ledger";
+import type { WorkspaceRetainedRequest } from "../../../../runtime/workspace-prepare";
 
 export { readPrivateLedgerRequest };
 
@@ -108,6 +112,7 @@ const ledgerCommandKinds = {
   sendWorkspaceMaterialization: "workspace.materialize",
   sendWorkspaceWorkload: "workspace.run",
   sendRetainedWorkspaceCommand: ["workspace.sync", "workspace.publish", "workspace.preserve", "workspace.release"],
+  sendWorkspaceIntegrityCommand: ["workspace.integrity.capture", "workspace.integrity.advance", "workspace.integrity.verify"],
   sendWorkspaceGitCommand: ["workspace.checkpoint", "workspace.restore"],
   cancelWorkspaceWorkload: "workspace.cancel",
   reserveRuntimeObject: "runtime_object.reserve",
@@ -133,6 +138,7 @@ export async function readLedgerCommandIdentity(
       hostKey: executionHosts.hostKey,
       assignment: executionAssignments,
       projectId: runs.projectId,
+      companyId: runs.companyId,
     })
     .from(executionCommands)
     .innerJoin(
@@ -167,6 +173,18 @@ export async function readLedgerCommandIdentity(
       ),
     );
   if (!owner) {
+    if (request.operation === "sendRetainedWorkspaceCommand") {
+      const retryDisposal = await findRetryDisposalCommand(db, hostId, commandId, {
+        requireActiveLease: true,
+      });
+      if (retryDisposal) {
+        return {
+          owner: null,
+          target: retryDisposal.target,
+          retryDisposalRequest: retryDisposal.request,
+        };
+      }
+    }
     log.debug(
       { hostId, commandId, kind },
       "execution host command has no committed owner",
@@ -184,6 +202,7 @@ export async function readLedgerCommandIdentity(
   return {
     owner: { ...owner, command: { ...owner.command, payload } },
     target,
+    retryDisposalRequest: null as WorkspaceRetainedRequest | null,
   };
 }
 
@@ -197,7 +216,17 @@ export async function readLedgerCommand(
   if (request.operation === "retireCommand")
     throw new Error("Receipt retirement requires a terminal command witness");
   const [commandId] = request.arguments;
-  const { owner, target } = await readLedgerCommandIdentity(db, hostId, request);
+  const identity = await readLedgerCommandIdentity(db, hostId, request);
+  if (identity.retryDisposalRequest) {
+    return identity;
+  }
+  const { owner, target } = identity;
+  if (!owner) {
+    throw unavailable(
+      "execution_host_command_not_owned",
+      "The command has no admissible assignment on this host",
+    );
+  }
   const kind = ledgerCommandKinds[request.operation];
   const payload = owner.command.payload;
   const admitted = (request.operation !== "sendRetainedWorkspaceCommand" ||
@@ -269,6 +298,23 @@ export async function readLedgerCommand(
         "execution_host_command_not_owned",
         "The project or workspace generation changed",
       );
+  }
+  if (
+    request.operation === "workspacePublication" ||
+    (request.operation === "sendRetainedWorkspaceCommand" &&
+      (owner.command.kind === "workspace.publish" ||
+        owner.command.kind === "workspace.sync"))
+  ) {
+    const [runKindRow] = await db
+      .select({ agentKind: runs.agentKind })
+      .from(runs)
+      .where(eq(runs.id, owner.command.runId));
+    if (runKindRow?.agentKind === "operational") {
+      throw unavailable(
+        "operational_delivery_forbidden",
+        "Operational workspaces cannot be published, synced, or promoted",
+      );
+    }
   }
   if (request.operation === "prepareMcp") {
     if (!owner.projectId)
@@ -344,13 +390,71 @@ export async function readLedgerCommand(
       );
     }
   }
+  if (request.operation === "sendWorkspaceIntegrityCommand") {
+    if (!target)
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "No integrity workspace handle",
+      );
+    const integrityReq = retainedWorkspaceIntegrityRequest(
+      owner.command,
+      owner.hostKey,
+    );
+    if (
+      integrityReq.owner.kind === "retained" &&
+      integrityReq.owner.workspaceHandle !== target
+    )
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "Retained integrity workspace handle mismatch",
+      );
+  }
   if (request.operation === "sendWorkspacePreparation") {
-    if (!owner.projectId)
-      throw unavailable("project_binding_required", "An outbound workspace requires an approved project source");
     const { payload } = retainedWorkspacePrepareRequest(owner.command, owner.hostKey);
-    if ("repositoryId" in payload && payload.repositoryId !== owner.projectId)
-      throw unavailable("project_binding_required", "The preparation source must belong to the Run's project");
-    await requireAppliedProjectBinding(db, hostId, owner.projectId);
+    if (owner.companyId !== null && owner.projectId === null) {
+      if (payload.mode !== "emptyDirectory" || payload.companyId !== owner.companyId) {
+        throw unavailable(
+          "company_binding_required",
+          "Company workspace preparation must target the owning company emptyDirectory",
+        );
+      }
+      await requireAppliedCompanyBinding(db, hostId, owner.companyId);
+    } else {
+      if (!owner.projectId) {
+        throw unavailable(
+          "project_binding_required",
+          "An outbound workspace requires an approved project source",
+        );
+      }
+      if ("companyId" in payload && payload.companyId !== undefined) {
+        throw unavailable(
+          "project_binding_required",
+          "Project workspace preparation cannot declare a company owner",
+        );
+      }
+      if ("repositoryId" in payload && payload.repositoryId !== owner.projectId)
+        throw unavailable(
+          "project_binding_required",
+          "The preparation source must belong to the Run's project",
+        );
+      if (
+        "branch" in payload &&
+        payload.branch !== undefined &&
+        payload.branch.ref !== `refs/heads/maister-op/${owner.command.runId}`
+      )
+        throw unavailable(
+          "execution_host_command_not_owned",
+          "Operational worktree branch ref does not match the owning Run",
+        );
+      await requireAppliedProjectBinding(db, hostId, owner.projectId);
+    }
+  }
+  if (
+    request.operation === "sendWorkspaceMaterialization" &&
+    owner.companyId !== null &&
+    owner.projectId === null
+  ) {
+    await requireAppliedCompanyBinding(db, hostId, owner.companyId);
   }
   if (
     request.operation === "reserveRuntimeObject" ||
@@ -390,7 +494,11 @@ export async function readLedgerCommand(
           "The object has no matching deletion claim",
         );
 
-      return { owner, target };
+      return {
+        owner,
+        target,
+        retryDisposalRequest: null as WorkspaceRetainedRequest | null,
+      };
     }
     const expiresAt =
       typeof payload.expiresAt === "string"
@@ -472,14 +580,32 @@ export async function readLedgerCommand(
     }
   }
   const command: typeof owner.command = { ...owner.command, payload };
-  return { owner: { ...owner, command }, target };
+  return {
+    owner: { ...owner, command },
+    target,
+    retryDisposalRequest: null as WorkspaceRetainedRequest | null,
+  };
 }
 
 export function renderLedgerControl(
   request: ExecutionHostLedgerRelay,
   witness: Awaited<ReturnType<typeof readLedgerCommand>>,
 ): ExecutionHostControl {
+  if (
+    request.operation === "sendRetainedWorkspaceCommand" &&
+    witness.retryDisposalRequest
+  ) {
+    return {
+      operation: request.operation,
+      arguments: [witness.retryDisposalRequest],
+    };
+  }
   const { owner, target } = witness;
+  if (!owner)
+    throw unavailable(
+      "execution_host_command_not_owned",
+      "The command has no admissible assignment on this host",
+    );
   const { command, hostKey } = owner;
   const fence = {
     hostKey,
@@ -590,6 +716,11 @@ export function renderLedgerControl(
     return {
       operation: request.operation,
       arguments: [target, retainedWorkspaceGitRequest(command, hostKey)],
+    };
+  if (request.operation === "sendWorkspaceIntegrityCommand")
+    return {
+      operation: request.operation,
+      arguments: [target, retainedWorkspaceIntegrityRequest(command, hostKey)],
     };
   if (request.operation === "sendWorkspaceWorkload")
     return {

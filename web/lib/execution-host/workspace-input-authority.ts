@@ -11,6 +11,8 @@ import { WORKSPACE_FLOW_PERSONAS_FILE } from "../../../runtime/workspace-flow-pe
 import { assertAddressedFlowPersonaAuthority, decodeAddressedFlowPersonas } from "@/lib/agents/addressed-flow-persona";
 
 import { requireAppliedProjectBinding } from "./project-binding-authority";
+import { requireAppliedCompanyBinding } from "./company-bindings";
+import { selectedEndpointAllowsProject } from "./selected-endpoint";
 
 import {
   agentProjectLinks,
@@ -65,8 +67,12 @@ async function assertWorkspacePrincipal(
   const [run] = await db
     .select({
       projectId: runs.projectId,
+      companyId: runs.companyId,
+      workspaceProjectId: workspaces.projectId,
+      workspaceCompanyId: workspaces.companyId,
       hostId: executionHosts.id,
       hostKind: executionHosts.kind,
+      hostKey: executionHosts.hostKey,
       userId: runs.createdByUserId,
       intentId: runs.taskLaunchIntentId,
       originalUserId: workspaceInputCaptures.originUserId,
@@ -127,10 +133,10 @@ async function assertWorkspacePrincipal(
     )
     .where(and(eq(runs.id, runId), isNull(workspaces.removedAt)));
 
-  if (!run?.projectId)
+  if (!run || (!run.projectId && !run.companyId))
     throw new MaisterError(
       "PRECONDITION",
-      "Workspace input dispatch requires an active project launch",
+      "Workspace input dispatch requires an active project or company launch",
       {
         details: { reason: "workspace_preparation_changed" },
       },
@@ -141,6 +147,37 @@ async function assertWorkspacePrincipal(
       "The addressed Run's launch principal is no longer active",
       {
         details: { reason: "launch_authority_revoked" },
+      },
+    );
+  if (run.companyId !== null && run.projectId === null) {
+    if (
+      run.workspaceCompanyId !== run.companyId ||
+      run.workspaceProjectId !== null
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Company workspace input capture does not match the owning company",
+        { details: { reason: "company_binding_required" } },
+      );
+    }
+    if (run.context !== null) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Company workspaces cannot mount project context repositories",
+        { details: { reason: "workspace_preparation_changed" } },
+      );
+    }
+    if (run.hostKind === "outbound") {
+      await requireAppliedCompanyBinding(db, run.hostId, run.companyId);
+    }
+    return;
+  }
+  if (!run.projectId || run.workspaceProjectId !== run.projectId)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Workspace input dispatch requires an active project launch",
+      {
+        details: { reason: "workspace_preparation_changed" },
       },
     );
   if (run.isDraft && run.runKind === "agent")
@@ -176,6 +213,7 @@ async function assertWorkspacePrincipal(
     await assertContextAuthority(db, {
       encoded: run.context,
       outboundHostId: run.hostKind === "outbound" ? run.hostId : null,
+      directHostKey: run.hostKind === "local_direct" ? run.hostKey : null,
       launch: {
         kind: run.runKind,
         projectId: run.projectId,
@@ -233,6 +271,7 @@ async function assertContextAuthority(
   input: Readonly<{
     encoded: string;
     outboundHostId?: string | null;
+    directHostKey?: string | null;
     launch: Readonly<{
       kind: string;
       projectId: string;
@@ -258,6 +297,14 @@ async function assertContextAuthority(
   if (input.outboundHostId)
     for (const repositoryId of repositoryIds)
       await requireAppliedProjectBinding(db, input.outboundHostId, repositoryId);
+  if (input.directHostKey)
+    for (const repositoryId of repositoryIds)
+      if (!selectedEndpointAllowsProject(repositoryId, input.directHostKey))
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "Retained workspace context repository is not eligible on the direct supervisor",
+          { details: { reason: "workspace_context_authority_required" } },
+        );
   const denied = (): MaisterError =>
     new MaisterError(
       "UNAUTHORIZED",

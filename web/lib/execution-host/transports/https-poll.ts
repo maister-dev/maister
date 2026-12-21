@@ -49,6 +49,16 @@ import {
 } from "./https-object-data";
 import { workspaceCaptureControl } from "../workspace-capture-control";
 import { bindingControl } from "../project-binding-delivery";
+import {
+  companyBindingControl,
+  companyFacadeProbeControl,
+  companyRunnerCheckControl,
+} from "../company-bindings";
+import {
+  readCompanyBindingResponse,
+  readCompanyFacadeProbeResponse,
+  readCompanyRunnerCheckResponse,
+} from "../../../../runtime/execution-host-company-binding";
 import { acknowledgeRelayWindow } from "./wss-read-relay";
 
 import {
@@ -243,6 +253,12 @@ export async function receiveHttpsFrames(
                       }
                     : row.request.operation === "applyProjectBinding"
                       ? await bindingControl(tx, lease.hostId, row.request)
+                      : row.request.operation === "applyCompanyBinding"
+                        ? await companyBindingControl(tx, lease.hostId, row.request)
+                        : row.request.operation === "probeCompanyFacade"
+                          ? await companyFacadeProbeControl(tx, lease.hostId, row.request)
+                          : row.request.operation === "checkCompanyRunner"
+                            ? await companyRunnerCheckControl(tx, lease.hostId, row.request)
                       : isProjectRelay(row.request)
                         ? await projectWorkloadControl(tx, await currentProjectLease(tx, lease), row.request, row.id)
                       : row.request.operation === "checkProjectRunner"
@@ -273,6 +289,9 @@ export async function receiveHttpsFrames(
                 !transfer &&
                 control.operation !== "captureWorkspaceAttachment" &&
                 control.operation !== "applyProjectBinding" &&
+                control.operation !== "applyCompanyBinding" &&
+                control.operation !== "probeCompanyFacade" &&
+                control.operation !== "checkCompanyRunner" &&
                 !isProjectControl(control) &&
                 control.operation !== "checkProjectRunner" &&
                 control.operation !== "streamRuntimeEvents"
@@ -707,6 +726,33 @@ export async function acceptHttpsFrames(
           "The ledger disposition does not match its command",
         );
       }
+      if (relay.request.operation === "applyCompanyBinding" && result.status === 200) {
+        if (!readCompanyBindingResponse(result.body)) {
+          throw new EnrollmentProblem(
+            400,
+            "invalid_delivery_reply",
+            "The company binding reply does not match the contract",
+          );
+        }
+      }
+      if (relay.request.operation === "probeCompanyFacade" && result.status === 200) {
+        if (!readCompanyFacadeProbeResponse(result.body)) {
+          throw new EnrollmentProblem(
+            400,
+            "invalid_delivery_reply",
+            "The company facade probe reply does not match the contract",
+          );
+        }
+      }
+      if (relay.request.operation === "checkCompanyRunner" && result.status === 200) {
+        if (!readCompanyRunnerCheckResponse(result.body)) {
+          throw new EnrollmentProblem(
+            400,
+            "invalid_delivery_reply",
+            "The company runner check reply does not match the contract",
+          );
+        }
+      }
       if (relay.request.operation === "checkProjectRunner") {
         try {
           result = readProjectRunnerCheckResult(relay.request, result);
@@ -782,6 +828,9 @@ export async function acceptHttpsFrames(
       } else if (
         relay.request.operation !== "captureWorkspaceAttachment" &&
         relay.request.operation !== "applyProjectBinding" &&
+        relay.request.operation !== "applyCompanyBinding" &&
+        relay.request.operation !== "probeCompanyFacade" &&
+        relay.request.operation !== "checkCompanyRunner" &&
         relay.request.operation !== "checkProjectRunner" &&
         !ledger.success
       ) {

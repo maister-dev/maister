@@ -7,8 +7,12 @@ import type { WorkspaceInputFile } from "@/lib/execution-host/workspace-inputs";
 import type { WorkspaceContextInput } from "../../../runtime/workspace-context-input";
 
 import { and, eq, isNull } from "drizzle-orm";
+import { z } from "zod";
 
 import { WORKSPACE_CONTEXT_INPUT } from "../../../runtime/workspace-context-input";
+import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import type { IntegrityContextMountTarget } from "../../../runtime/operational-workspace";
 
 import { agentProjectLinks, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -93,7 +97,21 @@ async function captureAddressedContexts(
   const captured: WorkspaceContextInput[] = [];
 
   for (const { stepId, repositories } of declarations) {
+    const seenSlugs = new Set<string>();
     for (const repository of repositories ?? []) {
+      if (seenSlugs.has(repository.project)) {
+        throw new MaisterError(
+          "PRECONDITION",
+          `Duplicate context repository alias "${repository.project}"`,
+          {
+            details: {
+              reason: "workspace_context_duplicate_alias",
+              projectSlug: repository.project,
+            },
+          },
+        );
+      }
+      seenSlugs.add(repository.project);
       const [project] = await db
         .select({ id: projects.id, mainBranch: projects.mainBranch })
         .from(projects)
@@ -147,4 +165,51 @@ async function captureAddressedContexts(
       bytes: Buffer.from(JSON.stringify(captured)),
     },
   ];
+}
+
+const storedWorkspaceContextSchema = z.array(
+  z
+    .object({
+      stepId: z.string().min(1).max(128),
+      repositoryId: z.string().min(1).max(128),
+      slug: z.string().min(1).max(64),
+      ref: z.string().min(1).max(255),
+      declaredRef: z.string().min(1).max(255).nullable(),
+      commit: z.string().regex(GIT_OBJECT_ID),
+    })
+    .strict(),
+);
+
+export function parseWorkspaceContextInputFiles(
+  files: readonly WorkspaceInputFile[],
+): readonly WorkspaceContextInput[] {
+  const entry = files.find((file) => file.path === WORKSPACE_CONTEXT_INPUT);
+  if (!entry) return [];
+  return storedWorkspaceContextSchema.parse(
+    JSON.parse(Buffer.from(entry.bytes).toString("utf8")),
+  );
+}
+
+export function decodeWorkspaceContextInputFromCapturedFiles(
+  capturedFiles: readonly { path: string; base64: string }[] | null | undefined,
+): readonly WorkspaceContextInput[] {
+  if (!capturedFiles?.length) return [];
+  const entry = capturedFiles.find(
+    (file) => file.path === WORKSPACE_CONTEXT_INPUT,
+  );
+  if (!entry) return [];
+  return storedWorkspaceContextSchema.parse(
+    JSON.parse(Buffer.from(entry.base64, "base64").toString("utf8")),
+  );
+}
+
+export function buildIntegrityContextMounts(
+  manifestDigest: string,
+  contexts: readonly WorkspaceContextInput[],
+): IntegrityContextMountTarget[] {
+  return contexts.map((context, ordinal) => ({
+    ordinal,
+    digest: workspaceEvidenceDigest([manifestDigest, context]),
+    expectedHead: context.commit,
+  }));
 }

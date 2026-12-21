@@ -200,6 +200,48 @@ async function referenceHold(
   if (artifacts.some((artifact) => artifact.required))
     return "required_evidence";
   if (artifacts.length > 0) return "referenced_artifact";
+  if (object.kind === "diagnostic") {
+    const [opRun] = await tx
+      .select({
+        cleanup: runs.operationalCleanup,
+        terminal: runs.operationalTerminal,
+      })
+      .from(runs)
+      .where(eq(runs.id, object.runId))
+      .limit(1);
+    const cleanupIds = opRun?.cleanup?.evidenceIds ?? [];
+    const terminalIds = opRun?.terminal?.evidenceIds ?? [];
+    if (cleanupIds.includes(object.id) || terminalIds.includes(object.id)) {
+      if (opRun?.cleanup && opRun.cleanup.state !== "released")
+        return "required_evidence";
+      const [activeWorkspace] = await tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(
+          and(
+            eq(workspaces.runId, object.runId),
+            isNull(workspaces.removedAt),
+          ),
+        )
+        .limit(1);
+      if (activeWorkspace) return "required_evidence";
+      const [openDisposal] = await tx
+        .select({ id: executionCommands.id })
+        .from(executionCommands)
+        .where(
+          and(
+            eq(executionCommands.runId, object.runId),
+            inArray(executionCommands.kind, [
+              "workspace.preserve",
+              "workspace.release",
+            ]),
+            inArray(executionCommands.state, [...OPEN_COMMAND_STATES]),
+          ),
+        )
+        .limit(1);
+      if (openDisposal) return "required_evidence";
+    }
+  }
   const [continuation] = await tx
     .select({ id: executionCommands.id })
     .from(executionCommands)

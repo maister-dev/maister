@@ -4,7 +4,7 @@ import type { Db } from "../db";
 import type { ExecutionCommand, ExecutionEvent } from "@/lib/db/schema";
 
 import { dirtyRecoverySchema } from "../../../../runtime/workspace-recovery";
-import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -38,7 +38,25 @@ import {
   retainedWorkspaceMaterializeRequest,
   retainedWorkspaceOperationRequest,
 } from "../workspace-prepare-delivery";
+import {
+  enqueueWorkspaceIntegrityAdvance,
+  enqueueWorkspaceIntegrityCapture,
+  loadFreshIntegrityLimitsSnapshot,
+  projectWorkspaceIntegrityObservation,
+} from "../operational-integrity";
+import { deterministicRuntimeObjectId } from "../runtime-objects";
 import { WorkspaceCommandReceiptSchema } from "../workspace-prepare-schema";
+import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
+import {
+  isOperationalOrCompanyFlowRun,
+  operationalResourceKindForWorkspace,
+  settlePendingOperationalFailureInTx,
+} from "@/lib/agents/operational-remote-launch";
+import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
+import {
+  buildIntegrityContextMounts,
+  decodeWorkspaceContextInputFromCapturedFiles,
+} from "@/lib/context-mounts/addressed-capture";
 
 import { ExecutionEventProjectionError } from "./projector";
 import { abandonActiveScratchCapturesInTx } from "@/lib/scratch-runs/pending-settlement";
@@ -56,11 +74,13 @@ import {
   executionCommands,
   executionEventStreams,
   hitlRequests,
+  operationalWorkspaceResources,
   runSyncAttempts,
   runs,
   scratchRuns,
   scratchTurnInputCaptures,
   scratchTurnInputItems,
+  workspaceInputCaptures,
   workspaces,
 } from "@/lib/db/schema";
 
@@ -342,6 +362,10 @@ export async function applyWorkspaceEvidence(
   const isPreparation =
     receipt.operationId === "stageCPrepare" ||
     receipt.operationId === "stageCMaterialize";
+  const isIntegrity =
+    receipt.operationId === "stageCIntegrityCapture" ||
+    receipt.operationId === "stageCIntegrityAdvance" ||
+    receipt.operationId === "stageCIntegrityVerify";
   const [run] = await tx
     .select()
     .from(runs)
@@ -349,7 +373,10 @@ export async function applyWorkspaceEvidence(
     .for("update");
   if (
     !run ||
-    (!isPreparation && receipt.owner.kind === "assignment" && run.executionAssignmentId !== receipt.owner.assignmentId)
+    (!isPreparation &&
+      !isIntegrity &&
+      receipt.owner.kind === "assignment" &&
+      run.executionAssignmentId !== receipt.owner.assignmentId)
   )
     return;
   const [command] = await tx
@@ -367,6 +394,19 @@ export async function applyWorkspaceEvidence(
   if (receipt.operationId === "stageCPublish" || receipt.operationId === "stageCSync" || receipt.operationId === "stageCPreserve" || receipt.operationId === "stageCRelease") {
     await applyRetainedWorkspaceReceipt(tx, event, command, receipt);
 
+    return;
+  }
+  if (
+    receipt.operationId === "stageCIntegrityCapture" ||
+    receipt.operationId === "stageCIntegrityAdvance" ||
+    receipt.operationId === "stageCIntegrityVerify"
+  ) {
+    await projectWorkspaceIntegrityObservation(tx, {
+      run,
+      command,
+      event,
+      receipt,
+    });
     return;
   }
   const [assignment] = await tx
@@ -593,6 +633,34 @@ export async function applyWorkspaceEvidence(
           .where(eq(scratchRuns.runId, run.id));
       }
     }
+    const isPendingOperationalPrepFailure =
+      assignment.addressedStopRequestedAt === null &&
+      ((run.runKind === "agent" && run.agentKind === "operational") ||
+        (run.runKind === "flow" && run.companyId !== null)) &&
+      run.status === "Pending" &&
+      isPreparation;
+    if (isPendingOperationalPrepFailure) {
+      const refusalReason =
+        typeof receipt.refusal.details?.reason === "string"
+          ? receipt.refusal.details.reason
+          : "workspace_preparation_refused";
+      const settled = await settlePendingOperationalFailureInTx(tx, {
+        runId: run.id,
+        status: "Failed",
+        reason: refusalReason,
+        occurredAt: new Date(event.occurredAt),
+      });
+      gitLog.info(
+        {
+          runId: run.id,
+          fromStage: receipt.operationId,
+          toStage: "failed",
+          cleanupArmed: settled.cleanupArmed,
+          reason: refusalReason,
+        },
+        "pending operational workspace preparation rejected and settled",
+      );
+    }
     return;
   }
   if (receipt.phase === "indeterminate") {
@@ -678,7 +746,7 @@ export async function applyWorkspaceEvidence(
       (receipt.result.processOutcome !== "exited" ||
         receipt.result.exitCode !== 0)
     ) {
-      if (!run.projectId) throw inconsistent();
+      if (!run.projectId && !run.companyId) throw inconsistent();
       const reason = command.payload.workload === "setup"
         ? "workspace_setup_failed"
         : "workspace_requirement_failed";
@@ -719,13 +787,15 @@ export async function applyWorkspaceEvidence(
         await abandonActiveScratchCapturesInTx(tx, run.id, reason, occurredAt);
       }
       await releaseAssignmentForRun(tx, run.id, reason);
-      await emitWebhookEvent({
-        db: tx,
-        type: "run.failed",
-        projectId: run.projectId,
-        runId: run.id,
-        data: { errorCode: "PRECONDITION" },
-      });
+      if (run.projectId) {
+        await emitWebhookEvent({
+          db: tx,
+          type: "run.failed",
+          projectId: run.projectId,
+          runId: run.id,
+          data: { errorCode: "PRECONDITION" },
+        });
+      }
       await emitDomainEvent({
         db: tx,
         kind: "run.failed",
@@ -832,6 +902,102 @@ export async function applyWorkspaceEvidence(
           ),
         );
     }
+    if (
+      assignment.addressedStopRequestedAt === null &&
+      run.status === "Pending" &&
+      (run.agentKind === "operational" ||
+        (run.runKind === "flow" && run.companyId !== null))
+    ) {
+      if (!isOperationalHostBaselineV3(run.operationalIntegrityBaseline)) {
+        throw inconsistent();
+      }
+      const [existingAdvance] = await tx
+        .select({ id: executionCommands.id })
+        .from(executionCommands)
+        .where(
+          and(
+            eq(executionCommands.executionAssignmentId, assignment.id),
+            eq(executionCommands.kind, "workspace.integrity.advance"),
+          ),
+        )
+        .limit(1);
+      if (!existingAdvance) {
+        const [captureRow] = await tx
+          .select({ files: workspaceInputCaptures.files })
+          .from(workspaceInputCaptures)
+          .where(eq(workspaceInputCaptures.workspaceId, applied.id));
+        const capturedContexts = decodeWorkspaceContextInputFromCapturedFiles(
+          captureRow?.files,
+        );
+        const contextMounts = buildIntegrityContextMounts(
+          result.manifestDigest,
+          capturedContexts,
+        );
+        if (capturedContexts.length > 0) {
+          const contextResourceRows = await tx
+            .select({
+              ordinal: operationalWorkspaceResources.ordinal,
+              contextProjectId: operationalWorkspaceResources.contextProjectId,
+              contextSlug: operationalWorkspaceResources.contextSlug,
+              pinnedCommit: operationalWorkspaceResources.pinnedCommit,
+            })
+            .from(operationalWorkspaceResources)
+            .where(
+              and(
+                eq(operationalWorkspaceResources.runId, run.id),
+                eq(operationalWorkspaceResources.role, "context"),
+              ),
+            )
+            .orderBy(asc(operationalWorkspaceResources.ordinal));
+          if (
+            contextResourceRows.length !== capturedContexts.length ||
+            capturedContexts.some(
+              (ctx, idx) =>
+                contextResourceRows[idx]?.ordinal !== idx ||
+                contextResourceRows[idx]?.contextProjectId !== ctx.repositoryId ||
+                contextResourceRows[idx]?.contextSlug !== ctx.slug ||
+                contextResourceRows[idx]?.pinnedCommit !== ctx.commit,
+            )
+          ) {
+            throw inconsistent();
+          }
+        }
+        const limits = await loadFreshIntegrityLimitsSnapshot(tx);
+        const advanceCommandId = deterministicRuntimeObjectId({
+          runId: run.id,
+          sourceKey: `workspace-integrity-advance:${assignment.id}:1`,
+          sha256: result.manifestDigest,
+        });
+        await enqueueWorkspaceIntegrityAdvance(tx, {
+          commandId: advanceCommandId,
+          runId: run.id,
+          executionHostId: assignment.executionHostId,
+          executionAssignmentId: assignment.id,
+          assignmentEpoch: assignment.epoch,
+          workspaceHandle: receipt.target.handle,
+          workspaceGeneration: result.generation,
+          attempt: 1,
+          expectedBaselineGeneration:
+            run.operationalIntegrityBaseline.generation,
+          expectedBaselineDigest:
+            run.operationalIntegrityBaseline.baselineDigest,
+          materializationDigest: result.manifestDigest,
+          ...(contextMounts.length > 0 ? { contextMounts } : {}),
+          limits,
+        });
+        gitLog.info(
+          {
+            runId: run.id,
+            commandId: advanceCommandId,
+            fromStage: "materialize",
+            toStage: "advance",
+            contextCount: contextMounts.length,
+            cleanupArmed: false,
+          },
+          "chained operational integrity advance after materialization",
+        );
+      }
+    }
     return;
   }
 
@@ -874,11 +1040,60 @@ export async function applyWorkspaceEvidence(
       runId: run.id, assignmentId: assignment.id, commandId: command.id, generation: result.workspace.generation,
       originalOwner, shared: candidate.rootWorkspaceId !== null,
     }, "late-workspace-preparation-retained-for-cleanup");
-  if (originalOwner && candidate.rootWorkspaceId === null)
+  if (originalOwner && candidate.rootWorkspaceId === null) {
     await tx
       .update(workspaces)
       .set({ executionWorkspaceId: result.workspace.handle })
       .where(eq(workspaces.id, candidate.id));
+    await tx
+      .update(operationalWorkspaceResources)
+      .set({
+        executionWorkspaceId: result.workspace.handle,
+        updatedAt: new Date(),
+      })
+      .where(eq(operationalWorkspaceResources.workspaceId, candidate.id));
+    if (
+      cleanupOnly &&
+      isOperationalOrCompanyFlowRun(run) &&
+      isSettledRunStatus(run.status) &&
+      run.operationalCleanup === null
+    ) {
+      const armedAt = new Date(event.occurredAt);
+      const agentWorkspace = (run.agentWorkspace ?? "none") as
+        | "none"
+        | "repo_read"
+        | "worktree";
+      await tx
+        .update(runs)
+        .set({
+          operationalCleanup: {
+            version: 1,
+            resourceKind: operationalResourceKindForWorkspace(agentWorkspace),
+            workspace: agentWorkspace,
+            state: "armed",
+            revision: 1,
+            armedAt: armedAt.toISOString(),
+            attempts: 0,
+            dueAt: armedAt.toISOString(),
+            errorCode: null,
+            evidenceIds: [],
+            removedAt: null,
+            releasedAt: null,
+            lease: null,
+            rearmReceipt: null,
+          },
+        })
+        .where(and(eq(runs.id, run.id), isNull(runs.operationalCleanup)));
+      gitLog.info(
+        {
+          runId: run.id,
+          assignmentId: assignment.id,
+          workspaceHandle: result.workspace.handle,
+        },
+        "armed operational cleanup for late workspace.prepare completion on settled run",
+      );
+    }
+  }
   if (assignment.executionWorkspaceId && assignment.executionWorkspaceId !== result.workspace.handle) throw inconsistent();
   await setAssignmentWorkspace(tx, assignment.id, result.workspace.handle);
   const transition = await markSucceeded(tx, command.id, null, {
@@ -888,4 +1103,66 @@ export async function applyWorkspaceEvidence(
     outcomeSha256: receipt.outcomeSha256,
   });
   if (!transition.changed) throw inconsistent();
+  if (
+    !cleanupOnly &&
+    assignment.addressedStopRequestedAt === null &&
+    run.status === "Pending" &&
+    isOperationalOrCompanyFlowRun(run)
+  ) {
+    const [primaryResource] = await tx
+      .select({
+        id: operationalWorkspaceResources.id,
+        pinnedCommit: operationalWorkspaceResources.pinnedCommit,
+        ownedBranchRef: operationalWorkspaceResources.ownedBranchRef,
+      })
+      .from(operationalWorkspaceResources)
+      .where(
+        and(
+          eq(operationalWorkspaceResources.workspaceId, candidate.id),
+          eq(operationalWorkspaceResources.role, "primary"),
+          eq(operationalWorkspaceResources.ordinal, 0),
+        ),
+      );
+    const [existingCapture] = await tx
+      .select({ id: executionCommands.id })
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.executionAssignmentId, assignment.id),
+          eq(executionCommands.kind, "workspace.integrity.capture"),
+        ),
+      )
+      .limit(1);
+    if (primaryResource && !existingCapture) {
+      const limits = await loadFreshIntegrityLimitsSnapshot(tx);
+      const captureCommandId = deterministicRuntimeObjectId({
+        runId: run.id,
+        sourceKey: `workspace-integrity-capture:${assignment.id}:1`,
+        sha256: result.inputDigest,
+      });
+      await enqueueWorkspaceIntegrityCapture(tx, {
+        commandId: captureCommandId,
+        runId: run.id,
+        executionHostId: assignment.executionHostId,
+        executionAssignmentId: assignment.id,
+        assignmentEpoch: assignment.epoch,
+        workspaceHandle: result.workspace.handle,
+        workspaceGeneration: result.workspace.generation,
+        attempt: 1,
+        expectedHead: primaryResource.pinnedCommit,
+        ownedBranchRef: primaryResource.ownedBranchRef,
+        limits,
+      });
+      gitLog.info(
+        {
+          runId: run.id,
+          commandId: captureCommandId,
+          fromStage: "prepare",
+          toStage: "capture",
+          cleanupArmed: false,
+        },
+        "chained operational integrity capture after preparation",
+      );
+    }
+  }
 }

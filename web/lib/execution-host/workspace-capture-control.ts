@@ -118,7 +118,10 @@ async function rehydrateCapture(
   } else staleCapture();
   // Retained owner validation checks the binding on outbound hosts and
   // checks store identity on both outbound and direct transports.
-  if (!retained) await requireAppliedProjectBinding(db, hostId, owner.projectId);
+  if (!retained) {
+    if (!owner.projectId) staleCapture();
+    await requireAppliedProjectBinding(db, hostId, owner.projectId);
+  }
   return { operation: request.operation, arguments: [owner.handle, {
     ...(retained && { retained }), ...(receiptOnly && { receiptOnly: true as const }),
     commandId, runId: publication.runId, assignmentId, assignmentEpoch,

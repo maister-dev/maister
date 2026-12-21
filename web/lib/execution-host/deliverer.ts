@@ -132,6 +132,24 @@ export const COMMAND_POLICY = {
     driverless: true,
     timeoutMs: 10_000,
   },
+  "workspace.integrity.capture": {
+    maxAttempts: 3,
+    backoffBaseMs: 500,
+    driverless: true,
+    timeoutMs: 30_000,
+  },
+  "workspace.integrity.advance": {
+    maxAttempts: 3,
+    backoffBaseMs: 500,
+    driverless: true,
+    timeoutMs: 30_000,
+  },
+  "workspace.integrity.verify": {
+    maxAttempts: 3,
+    backoffBaseMs: 500,
+    driverless: true,
+    timeoutMs: 30_000,
+  },
   "mcp.prepare": {
     maxAttempts: 3,
     backoffBaseMs: 500,

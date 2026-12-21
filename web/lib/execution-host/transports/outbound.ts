@@ -35,6 +35,9 @@ type OutboundGateway = Pick<
   | "read"
   | "projectOperation"
   | "checkProjectRunner"
+  | "applyCompanyBinding"
+  | "probeCompanyFacade"
+  | "checkCompanyRunner"
   | "captureWorkspaceAttachment"
   | "openObject"
   | "createSession"
@@ -52,6 +55,7 @@ type OutboundGateway = Pick<
   | "sendWorkspacePreparation"
   | "sendWorkspaceMaterialization"
   | "sendRetainedWorkspaceCommand"
+  | "sendWorkspaceIntegrityCommand"
   | "sendWorkspaceGitCommand"
   | "sendWorkspaceWorkload"
   | "cancelWorkspaceWorkload"
@@ -144,6 +148,12 @@ export function createOutboundExecutionHostTransport(
     retireProjectOperation: (request) => gateway.projectOperation(hostId, request),
     checkProjectRunner: (request) =>
       gateway.checkProjectRunner(hostId, request),
+    applyCompanyBinding: (request) =>
+      gateway.applyCompanyBinding(hostId, request),
+    probeCompanyFacade: (request) =>
+      gateway.probeCompanyFacade(hostId, request),
+    checkCompanyRunner: (request) =>
+      gateway.checkCompanyRunner(hostId, request),
     async health() {
       const status = await platformStatus();
 
@@ -399,6 +409,8 @@ export function createOutboundExecutionHostTransport(
       gateway.sendWorkspaceMaterialization(hostId, request.command.id),
     sendRetainedWorkspaceCommand: (request) =>
       gateway.sendRetainedWorkspaceCommand(hostId, request.command.id),
+    sendWorkspaceIntegrityCommand: (_handle, request) =>
+      gateway.sendWorkspaceIntegrityCommand(hostId, request.command.id),
     sendWorkspaceGitCommand: (_handle, request) =>
       gateway.sendWorkspaceGitCommand(hostId, request.command.id),
     sendWorkspaceWorkload: (_handle, request) =>

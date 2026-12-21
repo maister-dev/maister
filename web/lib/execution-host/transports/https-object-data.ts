@@ -449,6 +449,12 @@ export async function downloadHttpsInputRange(
               commandAttempts?: number;
             })
           : null;
+      if (!witness.owner)
+        throw new EnrollmentProblem(
+          403,
+          "resource_forbidden",
+          "The upload command has no committed owner",
+        );
       if (
         (mwMeta?.commandAttempts !== undefined &&
           witness.owner.command.attempts !== mwMeta.commandAttempts) ||

@@ -329,6 +329,9 @@ export function createLocalDirectTransport(
     sendRetainedWorkspaceCommand(...args) {
       return call(wire.sendRetainedWorkspaceCommand, ...args);
     },
+    sendWorkspaceIntegrityCommand(...args) {
+      return call(wire.sendWorkspaceIntegrityCommand, ...args);
+    },
     getWorkspacePublicationTarget(...args) {
       return call(wire.getWorkspacePublicationTarget, ...args);
     },

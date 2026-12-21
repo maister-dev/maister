@@ -10,6 +10,7 @@ import {
 } from "@/lib/agents/company-run-credential-owner";
 import { requireInstallationRunAuthority } from "@/lib/agents/installation-authority";
 import { isMaisterError } from "@/lib/errors";
+import { companyRunHostGrantStillApplies } from "@/lib/execution-host/company-run-credentials";
 import { runHostGrantStillApplies } from "@/lib/execution-host/project-run-credentials";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
@@ -207,6 +208,24 @@ export async function verifyToken(
       tokenId: row.id,
       projectId: row.project_id,
     });
+
+  if (
+    row.company_run_id &&
+    row.company_id &&
+    !(await companyRunHostGrantStillApplies(d, {
+      tokenId: row.id,
+      runId: row.company_run_id,
+      companyId: row.company_id,
+    }))
+  )
+    throw new TokenAuthError(
+      "revoked",
+      "The company Run's host grant has changed",
+      {
+        tokenId: row.id,
+        projectId: null,
+      },
+    );
 
   // ADR-186 / ADR-229: librarian and space_librarian tokens act for their
   // owner, so they inherit the user token's per-request owner checks —

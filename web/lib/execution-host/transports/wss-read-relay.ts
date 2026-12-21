@@ -3,6 +3,11 @@ import "server-only";
 import { isProjectRelay, type ProjectOperationRelay } from "../../../../runtime/execution-host-project-operation";
 
 import type { ProjectRunnerCheckRelay } from "../../../../runtime/execution-host-runner-check";
+import type {
+  CompanyBindingRelay,
+  CompanyFacadeProbeRelay,
+  CompanyRunnerCheckRelay,
+} from "../../../../runtime/execution-host-company-binding";
 import type { Client } from "pg";
 import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import type { ActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -469,6 +474,15 @@ export function createWssReadRelay(
     dispatchRunnerCheckLocal?: (
       lease: ActiveDeliveryLease, request: ProjectRunnerCheckRelay,
     ) => Promise<ExecutionHostReadResult>;
+    dispatchCompanyBindingLocal?: (
+      lease: ActiveDeliveryLease, request: CompanyBindingRelay,
+    ) => Promise<ExecutionHostReadResult>;
+    dispatchCompanyFacadeLocal?: (
+      lease: ActiveDeliveryLease, request: CompanyFacadeProbeRelay,
+    ) => Promise<ExecutionHostReadResult>;
+    dispatchCompanyRunnerCheckLocal?: (
+      lease: ActiveDeliveryLease, request: CompanyRunnerCheckRelay,
+    ) => Promise<ExecutionHostReadResult>;
     dispatchObjectReadLocal: (
       lease: ActiveDeliveryLease,
       request: ObjectDataCommand,
@@ -760,6 +774,33 @@ export function createWssReadRelay(
       }
       if (row.request.operation === "applyProjectBinding") {
         await report(row, await input.dispatchBindingLocal(lease, row.request));
+        return;
+      }
+      if (row.request.operation === "applyCompanyBinding") {
+        await report(
+          row,
+          input.dispatchCompanyBindingLocal
+            ? await input.dispatchCompanyBindingLocal(lease, row.request)
+            : null,
+        );
+        return;
+      }
+      if (row.request.operation === "probeCompanyFacade") {
+        await report(
+          row,
+          input.dispatchCompanyFacadeLocal
+            ? await input.dispatchCompanyFacadeLocal(lease, row.request)
+            : null,
+        );
+        return;
+      }
+      if (row.request.operation === "checkCompanyRunner") {
+        await report(
+          row,
+          input.dispatchCompanyRunnerCheckLocal
+            ? await input.dispatchCompanyRunnerCheckLocal(lease, row.request)
+            : null,
+        );
         return;
       }
       if (row.request.operation === "openRuntimeObjectContent") {

@@ -32,8 +32,16 @@ export async function projectProbeSettings(db: Db, projectId: string) {
   return row;
 }
 
-export async function projectMcpPlacement(db: Db, projectId: string) {
-  const { project, runnerId } = await projectProbeSettings(db, projectId);
+export async function projectMcpPlacement(
+  db: Db,
+  projectId: string,
+  options?: Readonly<{ runnerId?: string | null }>,
+) {
+  const { project, runnerId: defaultRunnerId } = await projectProbeSettings(
+    db,
+    projectId,
+  );
+  const runnerId = options?.runnerId ?? defaultRunnerId;
   const policy = await interactiveProjectPlacementPolicy(db, project);
   if (!policy) {
     if (project.sourceKind === "remote") {

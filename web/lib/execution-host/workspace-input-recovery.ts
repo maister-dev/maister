@@ -163,6 +163,19 @@ export async function recoverWorkspaceInputCaptures(
         isNull(workspaces.workspaceMaterializationGeneration),
         isNull(workspaces.removedAt),
         sql`(${workspaceInputPublicationLeases.workspaceId} IS NULL OR ${publicationExpired})`,
+        sql`(
+          (${runs.agentKind} IS DISTINCT FROM 'operational' AND NOT (${runs.runKind} = 'flow' AND ${runs.companyId} IS NOT NULL))
+          OR (
+            ${runs.operationalIntegrityBaseline}->'version' = '3'::jsonb
+            AND EXISTS (
+              SELECT 1 FROM operational_integrity_observations obs
+              WHERE obs.run_id = ${runs.id}
+                AND obs.stage = 'capture'
+                AND obs.generation = 0
+                AND obs.verdict = 'clean'
+            )
+          )
+        )`,
         sql`NOT EXISTS (SELECT 1 FROM ${executionCommands} command
         WHERE command.execution_assignment_id = ${executionAssignments.id}
         AND command.kind = 'workspace.materialize')`,

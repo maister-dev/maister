@@ -101,7 +101,12 @@ export const canonicalLifecycleProjector: ExecutionEventProjector = {
         event.eventType === "workspace.command.terminal",
     );
 
-    if (lifecycle) runEventWakeBus.wake(lifecycle.runId);
+    if (lifecycle) {
+      runEventWakeBus.wake(lifecycle.runId);
+      if (lifecycle.eventType === "workspace.command.terminal") {
+        runEventWakeBus.wakeLaunchSource();
+      }
+    }
   },
 };
 

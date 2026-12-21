@@ -1,6 +1,15 @@
 import type { ProjectOperationRelay } from "../../../../runtime/execution-host-project-operation";
 import { projectWorkloadControl, checkedProjectRelayReply } from "../project-operations";
 import type { ProjectRunnerCheckRelay } from "../../../../runtime/execution-host-runner-check";
+import type {
+  CompanyBindingRelay,
+  CompanyBindingRequest,
+  CompanyFacadeProbeRelay,
+  CompanyFacadeProbeRequest,
+  CompanyRunnerCheckRelay,
+  CompanyRunnerCheckRequest,
+} from "../../../../runtime/execution-host-company-binding";
+import { COMPANY_EXECUTION_CAPABILITY } from "../../../../runtime/execution-host-company-binding";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { ExecutionCommand } from "@/lib/db/schema";
@@ -41,6 +50,15 @@ import {
   bindingControl,
   pendingBindings,
 } from "../project-binding-delivery";
+import {
+  acknowledgeCompanyBinding,
+  companyBindingControl,
+  companyFacadeProbeControl,
+  companyRunnerCheckControl,
+  pendingCompanyBindings,
+  pendingCompanyRunnerReadiness,
+  refreshCompanyRunnerReadiness,
+} from "../company-bindings";
 import { workspaceCaptureControl } from "../workspace-capture-control";
 import { GIT_OBJECT_ID } from "../../../../runtime/wait-head";
 import {
@@ -736,9 +754,10 @@ export function createExecutionHostWssGateway(
     request: ExecutionHostLedgerRelay,
   ) {
     const identity = await readLedgerCommandIdentity(db, hostId, request);
-    const recovered = requiresOrdinaryReceipt(identity.owner.command)
-      ? await recoverLedgerReply(hostId, request, identity)
-      : undefined;
+    const recovered =
+      identity.owner && requiresOrdinaryReceipt(identity.owner.command)
+        ? await recoverLedgerReply(hostId, request, identity)
+        : undefined;
     let witness = identity;
     let control: ExecutionHostControl;
     let result: ExecutionHostReadResult;
@@ -752,7 +771,7 @@ export function createExecutionHostWssGateway(
       result = await deliverLedgerCommand(
         hostId,
         request,
-        witness.owner.command,
+        witness.owner?.command,
         control,
       );
     }
@@ -791,6 +810,7 @@ export function createExecutionHostWssGateway(
     request: ExecutionHostLedgerRelay,
     witness: Awaited<ReturnType<typeof readLedgerCommand>>,
   ): Promise<ExecutionHostReadResult | undefined> {
+    if (!witness.owner) return;
     const { command, hostKey } = witness.owner;
 
     if (!requiresOrdinaryReceipt(command)) return;
@@ -1162,6 +1182,11 @@ export function createExecutionHostWssGateway(
     opts?: { multiWindowV2?: boolean },
   ) {
     const { owner, target } = witness;
+    if (!owner)
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The upload command has no committed owner",
+      );
     const { command } = owner;
     const { generation, sizeBytes, sha256 } = command.payload;
 
@@ -1202,6 +1227,8 @@ export function createExecutionHostWssGateway(
   ): Promise<void> {
     const observed = await readLedgerCommand(db, hostId, upload);
     if (
+      !observed.owner ||
+      !expected.owner ||
       observed.owner.command.attempts !== expected.owner.command.attempts ||
       observed.owner.command.executionAssignmentId !==
         expected.owner.command.executionAssignmentId ||
@@ -1476,6 +1503,11 @@ export function createExecutionHostWssGateway(
       arguments: [commandId],
     } satisfies ExecutionHostLedgerRelay;
     const identity = await readLedgerCommandIdentity(db, hostId, upload);
+    if (!identity.owner)
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The upload command has no committed owner",
+      );
     const recovered = requiresOrdinaryReceipt(identity.owner.command)
       ? await (async () => {
           try {
@@ -1526,6 +1558,11 @@ export function createExecutionHostWssGateway(
       result = recovered;
     } else {
       const witness = await readLedgerCommand(db, hostId, upload);
+      if (!witness.owner)
+        throw unavailable(
+          "execution_host_command_not_owned",
+          "The upload command has no committed owner",
+        );
       const lease = await readActiveDeliveryLease(db, hostId);
 
       if (!lease || !lease.effectiveOperations.includes("uploadRuntimeObject")) {
@@ -1824,6 +1861,7 @@ export function createExecutionHostWssGateway(
       | "sendWorkspacePreparation"
       | "sendWorkspaceMaterialization"
       | "sendRetainedWorkspaceCommand"
+      | "sendWorkspaceIntegrityCommand"
       | "sendWorkspaceGitCommand"
       | "sendWorkspaceWorkload"
       | "cancelWorkspaceWorkload",
@@ -1881,6 +1919,108 @@ export function createExecutionHostWssGateway(
       : relay.request(hostId, lease, request);
   }
 
+  async function dispatchCompanyBindingLocal(
+    lease: ActiveDeliveryLease,
+    request: CompanyBindingRelay,
+  ): Promise<ExecutionHostReadResult> {
+    return dispatchLocal(
+      lease,
+      await companyBindingControl(db, lease.hostId, request),
+    );
+  }
+
+  async function dispatchCompanyFacadeLocal(
+    lease: ActiveDeliveryLease,
+    request: CompanyFacadeProbeRelay,
+  ): Promise<ExecutionHostReadResult> {
+    return dispatchLocal(
+      lease,
+      await companyFacadeProbeControl(db, lease.hostId, request),
+    );
+  }
+
+  async function dispatchCompanyRunnerCheckLocal(
+    lease: ActiveDeliveryLease,
+    request: CompanyRunnerCheckRelay,
+  ): Promise<ExecutionHostReadResult> {
+    return dispatchLocal(
+      lease,
+      await companyRunnerCheckControl(db, lease.hostId, request),
+    );
+  }
+
+  async function applyCompanyBinding(
+    hostId: string,
+    request: CompanyBindingRequest,
+  ): Promise<ExecutionHostReadResult> {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      !lease ||
+      !lease.effectiveOperations.includes("applyCompanyBinding") ||
+      !lease.effectiveOperations.includes(COMPANY_EXECUTION_CAPABILITY)
+    ) {
+      throw unavailable(
+        "workspace_protocol_unsupported",
+        "The execution host does not support company bindings",
+      );
+    }
+    const relayReq: CompanyBindingRelay = {
+      operation: "applyCompanyBinding",
+      arguments: [request.companyId, request.grantRevision],
+    };
+    return lease.mode === "wss" && lease.gatewayId === gatewayId
+      ? dispatchCompanyBindingLocal(lease, relayReq)
+      : relay.request(hostId, lease, relayReq);
+  }
+
+  async function probeCompanyFacade(
+    hostId: string,
+    request: CompanyFacadeProbeRequest,
+  ): Promise<ExecutionHostReadResult> {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      !lease ||
+      !lease.effectiveOperations.includes("probeCompanyFacade") ||
+      !lease.effectiveOperations.includes(COMPANY_EXECUTION_CAPABILITY)
+    ) {
+      throw unavailable(
+        "workspace_protocol_unsupported",
+        "The execution host does not support company facade probes",
+      );
+    }
+    const relayReq: CompanyFacadeProbeRelay = {
+      operation: "probeCompanyFacade",
+      arguments: [request],
+    };
+    return lease.mode === "wss" && lease.gatewayId === gatewayId
+      ? dispatchCompanyFacadeLocal(lease, relayReq)
+      : relay.request(hostId, lease, relayReq);
+  }
+
+  async function checkCompanyRunner(
+    hostId: string,
+    request: CompanyRunnerCheckRequest,
+  ): Promise<ExecutionHostReadResult> {
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      !lease ||
+      !lease.effectiveOperations.includes("checkCompanyRunner") ||
+      !lease.effectiveOperations.includes(COMPANY_EXECUTION_CAPABILITY)
+    ) {
+      throw unavailable(
+        "workspace_protocol_unsupported",
+        "The execution host does not support company runner checks",
+      );
+    }
+    const relayReq: CompanyRunnerCheckRelay = {
+      operation: "checkCompanyRunner",
+      arguments: [request],
+    };
+    return lease.mode === "wss" && lease.gatewayId === gatewayId
+      ? dispatchCompanyRunnerCheckLocal(lease, relayReq)
+      : relay.request(hostId, lease, relayReq);
+  }
+
   async function dispatchCaptureLocal(lease: ActiveDeliveryLease, request: WorkspaceCaptureRelay) {
     const current = await revalidateLedgerLease(lease);
     const control = await workspaceCaptureControl(db, current.hostId, request);
@@ -1910,6 +2050,9 @@ export function createExecutionHostWssGateway(
     dispatchLedgerCommandLocal,
     dispatchProjectLocal,
     dispatchRunnerCheckLocal,
+    dispatchCompanyBindingLocal,
+    dispatchCompanyFacadeLocal,
+    dispatchCompanyRunnerCheckLocal,
     dispatchBindingLocal: async (lease, request) =>
       dispatchLocal(lease, await bindingControl(db, lease.hostId, request)),
     dispatchObjectReadLocal: async (lease, request, expectedReference) => {
@@ -1931,6 +2074,11 @@ export function createExecutionHostWssGateway(
         arguments: row.request.arguments,
       };
       const witness = await readLedgerCommand(db, lease.hostId, upload);
+      if (!witness.owner)
+        throw unavailable(
+          "execution_host_command_not_owned",
+          "The upload command has no committed owner",
+        );
       const { attemptId, assignmentId, commandAttempts } =
         row.request.multiWindow;
       if (
@@ -1968,29 +2116,59 @@ export function createExecutionHostWssGateway(
   });
 
   function reconcileBindings(lease: ActiveDeliveryLease): void {
+    const supportsProjectBindings =
+      lease.effectiveOperations.includes("applyProjectBinding");
+    const supportsCompanyBindings =
+      lease.effectiveOperations.includes("applyCompanyBinding") &&
+      lease.effectiveOperations.includes(COMPANY_EXECUTION_CAPABILITY);
     if (
       draining ||
-      !lease.effectiveOperations.includes("applyProjectBinding") ||
+      (!supportsProjectBindings && !supportsCompanyBindings) ||
       reconcilingBindings.has(lease.hostId) ||
       reconcilingBindings.size >= 8
     ) return;
     reconcilingBindings.add(lease.hostId);
     void (async () => {
-      for (const request of await pendingBindings(db, lease)) {
-        if (draining) return;
-        const result = lease.mode === "wss"
-          ? await dispatchLocal(lease, await bindingControl(db, lease.hostId, request))
-          : await relay.request(lease.hostId, lease, request);
-        await acknowledgeBinding(db, lease, request, result);
+      if (supportsProjectBindings) {
+        for (const request of await pendingBindings(db, lease)) {
+          if (draining) return;
+          const result = lease.mode === "wss"
+            ? await dispatchLocal(lease, await bindingControl(db, lease.hostId, request))
+            : await relay.request(lease.hostId, lease, request);
+          await acknowledgeBinding(db, lease, request, result);
+        }
+      }
+      if (supportsCompanyBindings) {
+        for (const request of await pendingCompanyBindings(db, lease)) {
+          if (draining) return;
+          const result = lease.mode === "wss"
+            ? await dispatchCompanyBindingLocal(lease, request)
+            : await relay.request(lease.hostId, lease, request);
+          await acknowledgeCompanyBinding(db, lease, request, result);
+        }
       }
       if (draining) return;
-      const candidate = await pendingProjectRunnerReadiness(db, lease);
-      if (candidate)
-        await refreshProjectRunnerReadiness(db, lease, candidate, (request) => read(lease.hostId, request));
+      if (supportsProjectBindings) {
+        const candidate = await pendingProjectRunnerReadiness(db, lease);
+        if (candidate)
+          await refreshProjectRunnerReadiness(db, lease, candidate, (request) => read(lease.hostId, request));
+      }
+      if (draining) return;
+      if (
+        supportsCompanyBindings &&
+        lease.effectiveOperations.includes("checkCompanyRunner")
+      ) {
+        for (const candidate of await pendingCompanyRunnerReadiness(db, lease)) {
+          if (draining) return;
+          await refreshCompanyRunnerReadiness(db, lease, candidate, (request) =>
+            checkCompanyRunner(lease.hostId, request),
+          );
+        }
+      }
     })().catch((error: unknown) => {
       log.warn(
         { hostId: lease.hostId, ...queryErrorDiagnostics(error) },
-        "execution host project binding reconciliation deferred",
+        "execution host binding reconciliation deferred",
       );
     }).finally(() => reconcilingBindings.delete(lease.hostId));
   }
@@ -2340,6 +2518,9 @@ export function createExecutionHostWssGateway(
     read,
     projectOperation,
     checkProjectRunner,
+    applyCompanyBinding,
+    probeCompanyFacade,
+    checkCompanyRunner,
     captureWorkspaceAttachment,
     openObject,
     cancelPrompt,
@@ -2371,6 +2552,8 @@ export function createExecutionHostWssGateway(
       ),
     sendRetainedWorkspaceCommand: (hostId: string, commandId: string) =>
       sendAddressedWorkspaceCommand(hostId, commandId, "sendRetainedWorkspaceCommand"),
+    sendWorkspaceIntegrityCommand: (hostId: string, commandId: string) =>
+      sendAddressedWorkspaceCommand(hostId, commandId, "sendWorkspaceIntegrityCommand"),
     sendWorkspaceGitCommand: (hostId: string, commandId: string) =>
       sendAddressedWorkspaceCommand(hostId, commandId, "sendWorkspaceGitCommand"),
     sendWorkspaceWorkload: (hostId: string, commandId: string) =>

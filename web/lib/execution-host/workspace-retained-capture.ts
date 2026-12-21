@@ -56,10 +56,10 @@ async function lockSource(tx: ExecutionDbTransaction, publication: MediaPublicat
       isNull(workspaces.removedAt), isNull(executionHosts.retiredAt),
       sql`${workspaces.promotionState} <> 'claiming' and ${workspaces.lifecycleOperationState} <> 'claiming'`,
     )).for("update", { of: workspaces });
-  if (!row?.storeId || !row.handle || !row.generation || row.generation !== source.workspaceGeneration ||
+  if (!row?.storeId || !row.handle || !row.generation || !row.projectId || row.generation !== source.workspaceGeneration ||
       row.base !== source.base || row.epoch !== source.assignmentEpoch || row.assignmentId !== source.assignmentId ||
       row.hostId !== source.executionHostId) stale();
-  return { ...row, handle: row.handle, generation: row.generation, storeId: row.storeId };
+  return { ...row, projectId: row.projectId, handle: row.handle, generation: row.generation, storeId: row.storeId };
 }
 
 async function requireLivePublisher(
