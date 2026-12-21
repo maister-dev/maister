@@ -1,7 +1,10 @@
 import "server-only";
 
 import { requiresIsolation, taskIsolationCapture } from "@/lib/execution-host/operation-demand";
-import { requireLegacyLaunchToPermitProbes, requireProtectedRunnerReadiness } from "@/lib/execution-isolation/preflight";
+import {
+  assertLaunchIsolationBeforePreparation,
+  requireProtectedRunnerReadiness,
+} from "@/lib/execution-isolation/preflight";
 
 import type { ReserveMessage } from "@/lib/tokens/operator-admission";
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
@@ -1349,10 +1352,23 @@ async function launchAgentRunWithAdmission(
 
   if (eventClaim?.runId && !replacementEvent) return eventWinner(eventClaim);
 
+  const acceptedIsolation = acceptedExecution
+    ? taskIsolationCapture(
+        acceptedExecution.intent.isolationCaptureVersion,
+        acceptedExecution.intent.settingsSnapshot,
+      )
+    : undefined;
+  const protectedLaunch = requiresIsolation(acceptedIsolation);
+  const hostObservation = protectedLaunch ? { refreshDirectRunners: false } : {};
+
   // M39 (ADR-106): branch on the flow_ref discriminant BEFORE the standalone
   // routing — an agent that declares a same-package flow drives that flow
   // (run_kind='flow', persona on every ai_coding node), not a standalone session.
   if (ctx.effective.parsed.flow) {
+    await assertLaunchIsolationBeforePreparation(_db, {
+      projectId: input.projectId,
+      capture: acceptedIsolation,
+    });
     if (input.consensusDispatchDb)
       throw new MaisterError(
         "PRECONDITION",
@@ -1478,6 +1494,13 @@ async function launchAgentRunWithAdmission(
       "Consensus participant runner or target changed",
       { details: { reason: "consensus_participant_changed" } },
     );
+  const runnerIds = [resolution.runnerId];
+
+  await assertLaunchIsolationBeforePreparation(hostDb, {
+    projectId: input.projectId,
+    runnerIds,
+    capture: acceptedIsolation,
+  });
   const consensusAdmission = input.consensusAdmission;
   const taskAdmission =
     acceptedExecution?.admission ??
@@ -1599,7 +1622,6 @@ async function launchAgentRunWithAdmission(
     }
   }
 
-  const runnerIds = [resolution.runnerId];
   const previewExecutionPolicy =
     acceptedExecution?.settings.executionPolicy ??
     retryIntent?.recipe.policy ??
@@ -1677,10 +1699,10 @@ async function launchAgentRunWithAdmission(
       },
     );
   const selectedHost = selectedHostId
-    ? await hostForSelection(hostDb, selectedHostId)
+    ? await hostForSelection(hostDb, selectedHostId, hostObservation)
     : configuredSelectedExecutionEndpoint() &&
         selectedEndpointAllowsProject(input.projectId)
-      ? await localHost({ db: hostDb, force: true })
+      ? await localHost({ db: hostDb, force: true, ...hostObservation })
       : null;
 
   if (
@@ -1794,7 +1816,7 @@ async function launchAgentRunWithAdmission(
   // unreachable/refused surfaces as EXECUTOR_UNAVAILABLE before any worktree
   // or row exists. The host row is what the launch tx places the run on.
   const placementHost =
-    selectedHost ?? (await localHost({ db: _db as unknown as ExecutionDb }));
+    selectedHost ?? (await localHost({ db: hostDb, ...hostObservation }));
 
   assertBoundTaskLaunchHost(
     acceptedExecution
@@ -1804,17 +1826,13 @@ async function launchAgentRunWithAdmission(
   );
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
   const placementTransport = transportForExecutionHost(placementHost);
-  const acceptedIsolation = acceptedExecution
-    ? taskIsolationCapture(acceptedExecution.intent.isolationCaptureVersion, acceptedExecution.intent.settingsSnapshot)
-    : undefined;
 
-  if (requiresIsolation(acceptedIsolation)) {
+  if (protectedLaunch) {
     await requireProtectedRunnerReadiness(hostDb, placementHost, {
       runnerIds: [resolution.runnerId],
       isolation: acceptedIsolation,
     });
   } else {
-    if (!acceptedExecution) await requireLegacyLaunchToPermitProbes(hostDb, input.projectId, [resolution.runnerId]);
     await assertReadOnlySessionEvidence({
       checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
       adapterId: resolution.runnerSnapshot.adapter,

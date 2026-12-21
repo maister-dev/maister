@@ -21,7 +21,10 @@ import { contentDigest } from "@/lib/evaluations/digest";
 import { admitDelegatedChild } from "@/lib/orchestrator/admission";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 import { readAuthorizedAssignmentInput } from "@/lib/specialist-assignments/context";
-import { retainDelegatedWorkInTransaction } from "@/lib/specialist-assignments/delegated-intake";
+import {
+  hasBoundDelegatedWork,
+  retainDelegatedWorkInTransaction,
+} from "@/lib/specialist-assignments/delegated-intake";
 
 type CompanyWorkTarget = Extract<
   AssignmentWorkTarget,
@@ -39,6 +42,24 @@ type CompanyWorkAdmission =
       target: CompanyWorkTarget;
       context: CompanySpecialistExecutionIdentityInput;
     }>;
+
+/** A bound child can replay without refreshing host placement or diagnostics. */
+export async function replayBoundCompanyDelegatedRun(
+  db: Db,
+  request: DelegatedWorkRequest,
+): Promise<Extract<CompanyWorkAdmission, { kind: "bound" }> | null> {
+  return db.transaction(async (tx) => {
+    if (!(await hasBoundDelegatedWork(tx, request))) return null;
+
+    const admission = await prepareCompanyDelegatedReservation(tx, request);
+    if (admission.kind !== "bound")
+      throw new MaisterError(
+        "CONFLICT",
+        "Bound delegated work changed during replay",
+      );
+    return admission;
+  });
+}
 
 /** Recheck the current origin, exact receiving role and assignment budget on the Run allocation transaction. */
 export async function prepareCompanyDelegatedReservation(

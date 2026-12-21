@@ -43,7 +43,10 @@ import {
   loadReviewedCompanyCoordinator,
   resolveReviewedCompanyFlowSource,
 } from "./company-flow-context";
-import { prepareCompanyDelegatedReservation } from "./company-delegated-reservation";
+import {
+  prepareCompanyDelegatedReservation,
+  replayBoundCompanyDelegatedRun,
+} from "./company-delegated-reservation";
 import {
   buildAgentActivitySnapshot,
   withAgentComparisonScopes,
@@ -281,6 +284,10 @@ export async function reserveCompanyDelegatedFlowRun(
 ): Promise<{ childRunId: string; status: string }> {
   assertUpgradeMaintenanceAllows("run_admission");
   const target = request.prepared.target;
+  if (target.kind === "company_flow") {
+    const replay = await replayBoundCompanyDelegatedRun(db, request);
+    if (replay?.target.kind === target.kind) return replay.receipt;
+  }
   const companyId =
     target.kind === "company_flow"
       ? target.companyId

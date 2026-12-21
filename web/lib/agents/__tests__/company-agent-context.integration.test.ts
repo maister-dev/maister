@@ -13581,6 +13581,20 @@ async function qualifyCompanyCooperation(
         status: "Pending",
       });
       await expect(dispatch()).resolves.toEqual(first);
+      const diagnosticsBeforeReplay = fake.callsOf("diagnostics").length;
+      const rollbackAdmission = new Error("Discard fixture activation");
+      await expect(db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.isolation_writer='v1'`);
+        await tx
+          .update(platformRuntimeSettings)
+          .set({ isolationAdmissionState: "active" })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+        await expect(
+          reserveCompanyDelegatedAgentRun(tx, workRequest, hosts),
+        ).resolves.toEqual(first);
+        expect(fake.callsOf("diagnostics")).toHaveLength(diagnosticsBeforeReplay);
+        throw rollbackAdmission;
+      })).rejects.toBe(rollbackAdmission);
       const headers = {
         "Content-Type": "application/json",
         Authorization: `Bearer ${appointment.credential.secret}`,

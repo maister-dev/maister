@@ -13,8 +13,11 @@ import { expect, it } from "vitest";
 import { isolationPolicyDigest } from "../../../../runtime/isolation-access-policy";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { resolveCompanyExecutionHost } from "@/lib/agents/company-remote-workspace";
+import { launchAgentRun } from "@/lib/agents/launch";
 import {
   capabilityImports,
+  companies,
   executionCommands,
   executionHosts,
   flowRevisions,
@@ -27,9 +30,15 @@ import {
 import { mintPlacement } from "@/lib/execution-host/placement";
 import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import {
+  prepareTaskLaunchRequest,
+  schedulerTaskLaunchAuthority,
+} from "@/lib/tasks/launch-intent";
+import {
   seedLocalHost,
   seedProjectRow,
 } from "@/test-support/execution-host-seed";
+import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
 import {
   declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
@@ -37,6 +46,119 @@ import {
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 const execute = promisify(execFile);
+
+it("blocks uncaptured active and draining launches before host diagnostics", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "protected_new_admission",
+  });
+  const root = await mkdtempReal("protected-new-admission-");
+
+  try {
+    await declareCurrentTestDatabaseWriter(database);
+    const { db } = database;
+    const fixture = await seedOfflineAgentProject(database, root);
+    const preview = await fixture.preview();
+    const [company] = await db.select({ id: companies.id }).from(companies);
+    const { fake } = await fakeExecutionHosts(db);
+    const script = join(root, "diagnostics.sh");
+    const marker = join(root, "probe-started");
+
+    if (!company) throw new Error("Expected the installation company");
+    await writeFile(script, 'printf started > "$1"\n');
+    const unhook = fake.onCall("diagnostics", async () => {
+      await execute("/bin/sh", [script, marker]);
+    });
+
+    try {
+      const companyLaunch = () =>
+        resolveCompanyExecutionHost(db, {
+          companyId: company.id,
+          transport: fake.transport,
+        });
+      const standalone = () =>
+        launchAgentRun({
+          db,
+          projectId: fixture.projectId,
+          agentId: fixture.agentId,
+          trigger: { source: "manual" },
+        });
+      const v1 = () =>
+        prepareTaskLaunchRequest(
+          db,
+          schedulerTaskLaunchAuthority(),
+          {
+            ...fixture.selection,
+            taskId: fixture.taskId,
+            expectedTaskRevision: preview.task.revision,
+            expectedSettingsToken: preview.metadataToken,
+          },
+          "uncaptured",
+        );
+
+      await companyLaunch();
+      await expect(access(marker)).resolves.toBeUndefined();
+      await rm(marker);
+
+      // Flow resolves runners after package selection. The prepare writer floor
+      // must exclude a required policy on even a single runner before then.
+      const runnerPolicy = { required: true, network: "none" } as const;
+      const runnerSetting = {
+        isolationRevision: 1n,
+        isolationPolicy: runnerPolicy,
+      };
+      const databaseRefusal = {
+        cause: { code: "23514", constraint: "isolation_admission_disabled" },
+      };
+      await expect(
+        db.insert(platformAcpRunners).values({
+          ...testPlatformRunnerRow(randomUUID(), "codex"),
+          ...runnerSetting,
+        }),
+      ).rejects.toMatchObject(databaseRefusal);
+      const requireRunnerIsolation = () =>
+        db
+          .update(platformAcpRunners)
+          .set(runnerSetting)
+          .where(eq(platformAcpRunners.id, fixture.runnerId));
+
+      await expect(requireRunnerIsolation()).rejects.toMatchObject(
+        databaseRefusal,
+      );
+
+      const before = fake.callsOf("diagnostics").length;
+      const refusal = {
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      };
+
+      for (const isolationAdmissionState of ["active", "drain"] as const) {
+        await db
+          .update(platformRuntimeSettings)
+          .set({ isolationAdmissionState })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+        if (isolationAdmissionState === "active") await requireRunnerIsolation();
+        await expect(
+          db
+            .update(platformRuntimeSettings)
+            .set({ isolationAdmissionState: "prepare" })
+            .where(eq(platformRuntimeSettings.id, "singleton")),
+        ).rejects.toMatchObject({
+          cause: { code: "23514", constraint: "isolation_settings_immutable" },
+        });
+        await expect.soft(companyLaunch()).rejects.toMatchObject(refusal);
+        await expect.soft(standalone()).rejects.toMatchObject(refusal);
+        await expect.soft(v1()).rejects.toMatchObject(refusal);
+      }
+      expect(fake.callsOf("diagnostics")).toHaveLength(before);
+      await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      unhook();
+    }
+  } finally {
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it("IT-EDGE-ISO-17 blocks required unqualified setup before reserving or starting a workspace effect", async () => {
   const database = await startMainPostgresTestDb({

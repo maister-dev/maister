@@ -190,24 +190,39 @@ export async function requireProtectedRunnerReadiness(
   }
 }
 
-/** A new launch with a required class needs an admission capture before it can probe. */
-export async function requireLegacyLaunchToPermitProbes(
+/** Gate new allocation before host diagnostics, Git preparation or package effects. */
+export async function assertLaunchIsolationBeforePreparation(
   db: Pick<Db, "select">,
-  projectId: string,
-  runnerIds: readonly string[],
+  input: Readonly<{
+    projectId: string | null;
+    runnerIds?: readonly string[];
+    capture?: PlacementDemand["isolation"];
+  }>,
 ): Promise<void> {
+  const { projectId, runnerIds = [], capture } = input;
   const settings = await readRunnerIsolationSettings(
     { projectId, runnerIds },
     db,
   );
 
-  if (
-    settings.platform.policy?.required ||
-    settings.project?.policy?.required ||
-    [...settings.runners.values()].some(({ policy }) => policy?.required)
+  if (capture) {
+    if (!requiresIsolation(capture) || settings.admissionState === "active")
+      return;
+  } else if (
+    capture === undefined &&
+    settings.admissionState === "prepare" &&
+    !settings.platform.policy?.required &&
+    !settings.project?.policy?.required &&
+    ![...settings.runners.values()].some(({ policy }) => policy?.required)
   ) {
-    refuseUnqualifiedCompanion("inventory");
+    return;
   }
+
+  throw new MaisterError(
+    "PRECONDITION",
+    "Execution isolation is unavailable for this launch",
+    { details: { reason: "launch_isolation_unavailable" } },
+  );
 }
 
 async function assertOfflineFlowCompanions(

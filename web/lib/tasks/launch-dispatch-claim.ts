@@ -30,6 +30,8 @@ import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { isManualTriageHold } from "./manual-launch-hold";
 
 import { isMaisterError } from "@/lib/errors";
+import { assertLaunchIsolationBeforePreparation } from "@/lib/execution-isolation/preflight";
+import { taskIsolationCapture } from "@/lib/execution-host/operation-demand";
 import { admitDelegatedChild } from "@/lib/orchestrator/admission";
 import {
   projects,
@@ -217,6 +219,7 @@ export async function claimTaskLaunchIntent(
     if (isManualTriageHold(task))
       throw launchRefusal("launch_task_held", "PRECONDITION");
     const settings = intent.settingsSnapshot;
+    await assertTaskLaunchIsolationBeforePreparation(tx, intent);
     const [placementRequest] = await tx.select().from(taskLaunchRequests).where(and(
       eq(taskLaunchRequests.id, intent.id), eq(taskLaunchRequests.policyVersion, 2),
     ));
@@ -551,6 +554,24 @@ export async function claimTaskLaunchIntent(
       leaseToken,
       identity,
     } satisfies TaskLaunchClaim;
+  });
+}
+
+/** Recheck the new-allocation floor while allowing an already-bound Run to recover. */
+export async function assertTaskLaunchIsolationBeforePreparation(
+  db: Db,
+  intent: Pick<
+    typeof taskLaunchIntents.$inferSelect,
+    "runId" | "projectId" | "isolationCaptureVersion" | "settingsSnapshot"
+  >,
+): Promise<void> {
+  if (intent.runId !== null) return;
+  const settings = intent.settingsSnapshot;
+
+  await assertLaunchIsolationBeforePreparation(db, {
+    projectId: intent.projectId,
+    runnerIds: settings.sessions.map(({ runnerId }) => runnerId),
+    capture: taskIsolationCapture(intent.isolationCaptureVersion, settings),
   });
 }
 

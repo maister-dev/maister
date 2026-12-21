@@ -33,7 +33,10 @@ import {
 } from "./activity-snapshot";
 import { assertReadOnlySessionEvidence } from "./runner-readonly-evidence";
 import { buildOperationalContract } from "./launch-contract";
-import { prepareCompanyDelegatedReservation } from "./company-delegated-reservation";
+import {
+  prepareCompanyDelegatedReservation,
+  replayBoundCompanyDelegatedRun,
+} from "./company-delegated-reservation";
 import { assertStandaloneCompanyAgentDefinition } from "./company-agent-definition";
 import { retainInstallationRunAuthority } from "./installation-authority";
 import {
@@ -310,6 +313,10 @@ export async function reserveCompanyDelegatedAgentRun(
 ): Promise<{ childRunId: string; status: string }> {
   assertUpgradeMaintenanceAllows("run_admission");
   const target = request.prepared.target;
+  if (target.kind === "company_agent") {
+    const replay = await replayBoundCompanyDelegatedRun(db, request);
+    if (replay?.target.kind === target.kind) return replay.receipt;
+  }
   const companyId =
     target.kind === "company_agent"
       ? target.companyId

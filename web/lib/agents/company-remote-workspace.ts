@@ -42,6 +42,7 @@ import { inspectFlowRunners } from "@/lib/acp-runners/flow-preflight";
 import type { ParsedAgentDefinition } from "@/lib/agents/definition";
 import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { MaisterError } from "@/lib/errors";
+import { assertLaunchIsolationBeforePreparation } from "@/lib/execution-isolation/preflight";
 import { requireCompanyExecutionHost } from "@/lib/execution-host/company-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -127,6 +128,10 @@ export async function resolveCompanyExecutionHost(
     transport?: ExecutionHostTransport;
   }>,
 ): Promise<ResolvedCompanyExecutionHost> {
+  await assertLaunchIsolationBeforePreparation(db, {
+    projectId: null,
+    runnerIds: input.runnerIds,
+  });
   const selected = await requireCompanyExecutionHost(db, {
     companyId: input.companyId,
     placement: input.placement ?? { kind: "inherit" },
@@ -370,7 +375,7 @@ export async function lookupAssignmentCompanyId(
 }
 
 /**
- * Prefetch local supervisor read-only diagnostics OUTSIDE any SQL transaction.
+ * Prefetch local supervisor diagnostics OUTSIDE any SQL transaction.
  * Outbound hosts validate per-host runner readiness through
  * `execution_host_company_readiness` and never invoke `/diagnostics`.
  */

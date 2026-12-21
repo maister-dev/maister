@@ -1992,18 +1992,35 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         adminWithGrantId,
       );
       expect(specRetryOpts.eligible).toBe(true);
+      const retryRequest = {
+        requestKey: `retry-spec-${randomUUID()}`,
+        runnerId: specRetryOpts.selectedRunnerId!,
+        previewFingerprint: specRetryOpts.previewFingerprint,
+      };
       const specRetryIntent = await acceptCompanyAgentRetry(
         db as never,
         failedSpecRow!,
         adminWithGrantId,
-        {
-          requestKey: `retry-spec-${randomUUID()}`,
-          runnerId: specRetryOpts.selectedRunnerId!,
-          previewFingerprint: specRetryOpts.previewFingerprint,
-        },
+        retryRequest,
         "d".repeat(64),
       );
       expect(specRetryIntent.createdRunId).toBeTruthy();
+      const rollbackAdmission = new Error("Discard fixture activation");
+      await expect(db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.isolation_writer='v1'`);
+        await tx
+          .update(platformRuntimeSettings)
+          .set({ isolationAdmissionState: "active" })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+        await expect(acceptCompanyAgentRetry(
+          tx,
+          failedSpecRow!,
+          adminWithGrantId,
+          retryRequest,
+          "d".repeat(64),
+        )).resolves.toEqual(specRetryIntent);
+        throw rollbackAdmission;
+      })).rejects.toBe(rollbackAdmission);
 
       // 3. Coordinator Flow pre-prompt failure -> pre-work replacement retry verifies company_flow_retry_has_dispatch_witness excludes pre-prompt workspace.*!
       const flowAssignment = await coPkg.createFlowAssignment!();

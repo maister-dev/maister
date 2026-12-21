@@ -82,6 +82,7 @@ import { recordTaskAgentTriggerIntentAccepted } from "@/lib/agents/task-trigger-
 import { resolveAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { executionHosts, tasks, projects, taskLaunchIntents, taskLaunchRequests, runs } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { assertLaunchIsolationBeforePreparation } from "@/lib/execution-isolation/preflight";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { MaisterError, isMaisterError } from "@/lib/errors";
@@ -621,6 +622,11 @@ export async function prepareTaskLaunchRequest(
       projectId: initial.project.id,
       payloadDigest,
     };
+  if (!verifiedSource?.isolation)
+    await assertLaunchIsolationBeforePreparation(db, {
+      projectId: initial.project.id,
+      runnerIds: request.runnerId ? [request.runnerId] : [],
+    });
   if (!verifiedSource && authority.reservationLane === "ordinary")
     await assertLegacyTaskLaunchPlacement(db, initial.project, request.executionHostId);
   const derivedSource =

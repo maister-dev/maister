@@ -1,7 +1,12 @@
 import "server-only";
 
 import { requiresIsolation, taskIsolationCapture } from "@/lib/execution-host/operation-demand";
-import { flowCompanionRefusal, refuseUnqualifiedCompanion, requireLegacyLaunchToPermitProbes, requireProtectedRunnerReadiness } from "@/lib/execution-isolation/preflight";
+import {
+  assertLaunchIsolationBeforePreparation,
+  flowCompanionRefusal,
+  refuseUnqualifiedCompanion,
+  requireProtectedRunnerReadiness,
+} from "@/lib/execution-isolation/preflight";
 
 import type { PoolCapFence } from "@/lib/scheduler";
 import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-launch-authority";
@@ -724,20 +729,6 @@ async function* executeFlowLaunch(
   }
   const agentId = inheritedRequest?.agentId ?? input.agentId;
 
-  const taskAdmission =
-    accepted?.admission ??
-    carrier?.admission ??
-    (await prepareTaskDeliveryAdmission(
-      _db as unknown as import("@/lib/execution-host/db").Db,
-      {
-        projectId: project.id,
-        taskId: task.id,
-        baseBranch: input.baseBranch,
-        baseCommit: input.baseCommit,
-        targetBranch:
-          input.targetBranch ?? input.deliveryPolicy?.targetBranch ?? undefined,
-      },
-    ));
   const agentActivity = agentId
     ? (input.agentActivity ??
       buildAgentActivitySnapshot(
@@ -828,6 +819,35 @@ async function* executeFlowLaunch(
       "CONFIG",
       "Scheduled request requires an authorized invocation source",
     );
+
+  const hostDb = _db as unknown as ExecutionDb;
+  const acceptedIsolation = accepted
+    ? taskIsolationCapture(
+        accepted.intent.isolationCaptureVersion,
+        accepted.intent.settingsSnapshot,
+      )
+    : undefined;
+  const protectedLaunch = requiresIsolation(acceptedIsolation);
+  const hostObservation = protectedLaunch ? { refreshDirectRunners: false } : {};
+
+  // guard_isolation_settings forbids required runner policies in prepare and
+  // forbids returning to prepare. Check the writer floor before any effects,
+  // then check the resolved slots after selecting the effective package version.
+  await assertLaunchIsolationBeforePreparation(hostDb, {
+    projectId: project.id,
+    capture: acceptedIsolation,
+  });
+  const taskAdmission =
+    accepted?.admission ??
+    carrier?.admission ??
+    (await prepareTaskDeliveryAdmission(hostDb, {
+      projectId: project.id,
+      taskId: task.id,
+      baseBranch: input.baseBranch,
+      baseCommit: input.baseCommit,
+      targetBranch:
+        input.targetBranch ?? input.deliveryPolicy?.targetBranch ?? undefined,
+    }));
 
   // ADR-146 D15: a relaunch/budget-restart of a LAUNCHED evaluation participant
   // mints a
@@ -987,7 +1007,6 @@ async function* executeFlowLaunch(
   // unreachable, refused (identity changed under live runs), or pre-ADR-166
   // supervisors all surface as EXECUTOR_UNAVAILABLE here. The host row is what
   // the launch tx places the run on.
-  const hostDb = _db as unknown as ExecutionDb;
   const placementHostId = accepted
     ? effectiveTaskLaunchHostId(accepted.intent)
     : project.defaultExecutionHostId;
@@ -998,10 +1017,11 @@ async function* executeFlowLaunch(
   const initialPlacementHost = placementPolicy
     ? null
     : placementHostId
-      ? await hostForSelection(hostDb, placementHostId)
+      ? await hostForSelection(hostDb, placementHostId, hostObservation)
       : await localHost({
           db: hostDb,
           force: configuredSelectedExecutionEndpoint() !== null,
+          ...hostObservation,
         });
 
   if (initialPlacementHost) {
@@ -1524,11 +1544,12 @@ async function* executeFlowLaunch(
       ),
     ];
     const runnerIds = roles.map(({ runnerId }) => runnerId);
-    const acceptedIsolation = accepted
-      ? taskIsolationCapture(accepted.intent.isolationCaptureVersion, accepted.intent.settingsSnapshot)
-      : undefined;
-    const protectedLaunch = requiresIsolation(acceptedIsolation);
-    if (!accepted) await requireLegacyLaunchToPermitProbes(hostDb, project.id, runnerIds);
+    if (!acceptedIsolation) {
+      await assertLaunchIsolationBeforePreparation(hostDb, {
+        projectId: project.id,
+        runnerIds,
+      });
+    }
     if (protectedLaunch) {
       const companion = flowCompanionRefusal(manifest, false);
       if (companion) refuseUnqualifiedCompanion(companion);
@@ -1557,7 +1578,7 @@ async function* executeFlowLaunch(
       : null;
     const selectedHostId = interactivePlacement?.hostId ?? placementHostId;
     const placementHost = selectedHostId
-      ? await hostForSelection(hostDb, selectedHostId)
+      ? await hostForSelection(hostDb, selectedHostId, hostObservation)
       : initialPlacementHost;
 
     if (!placementHost)
