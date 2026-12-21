@@ -5,9 +5,9 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   access,
-  mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -20,23 +20,36 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import {
+  captureDarwinExecutableIdentity,
+  launchDarwinIsolationProbe,
+} from "../../scripts/isolation/darwin-launch";
 import { HOST_STATE_FILE, openHostState } from "../../src/host-state";
 import {
   deterministicRevisionObjectId,
   RuntimeObjectRegistry,
 } from "../../src/runtime-objects";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import {
+  createDarwinOfflineWorktree,
+  offlineEditPath,
+} from "../fixtures/darwin-offline-acp";
 
 const execute = promisify(execFile);
 const source = fileURLToPath(
   new URL("../fixtures/darwin-output-producers.c", import.meta.url),
 );
+const gateSource = fileURLToPath(
+  new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+);
 
 type Binding = NonNullable<StartSessionRequest["outputObjects"]>[number];
+type ProducerPhase = "initial" | "repair" | "replacement" | "verify";
 const reviewV1 = '{"draft":true}\n';
 const reviewV2 = '{"fixed":true}\n';
 const plan = "# Assigned plan\n";
 const siblingBytes = "Other session's output\n";
+const checkoutEdit = "Native producer checkout edit\n";
 
 function producerBinding(envName: Binding["envName"]): Binding {
   const document = envName === "MAISTER_PLAN_DOCUMENT_FILE";
@@ -89,7 +102,7 @@ async function verifiedBytes(
 }
 
 test(
-  "EDGE-ISO-19 Darwin workload writes only its two producer names and the host seals independent revisions",
+  "EDGE-ISO-19 gated Darwin workload edits its linked checkout and writes only its two assigned outputs",
   { timeout: 15_000 },
   async (t) => {
     assert.equal(process.platform, "darwin");
@@ -97,17 +110,34 @@ test(
       await mkdtemp(join("/private/tmp", "maister-output-producers-")),
     );
     const hostDir = join(root, "host-state");
-    const workspace = join(root, "workspace");
     const storeDir = join(hostDir, "runtime-objects");
     const control = join(hostDir, HOST_STATE_FILE);
     const probe = join(root, "producer-probe");
+    const gatePath = join(root, "seatbelt-gate");
 
-    await mkdir(workspace, { mode: 0o700 });
+    const worktree = await createDarwinOfflineWorktree(root);
+    const workspace = worktree.checkout;
+    const checkoutSource = join(workspace, offlineEditPath);
+    const gitPointer = join(workspace, ".git");
+    const originalPointer = await readFile(gitPointer, "utf8");
+    const gitDirectory = /^gitdir: (.+)\n$/u.exec(originalPointer)?.[1];
+
+    assert.ok(gitDirectory);
+    const gitHead = join(gitDirectory, "HEAD");
+    const originalHead = await readFile(gitHead, "utf8");
+    const neighborCheckout = join(worktree.repo, offlineEditPath);
     const state = openHostState({ stateDir: hostDir });
     const objects = new RuntimeObjectRegistry(state, storeDir);
 
     t.after(async () => {
       state.close();
+      if ((await readdir(root)).some((name) => name.startsWith("scope."))) {
+        t.diagnostic(
+          `Retained Darwin fixture for retirement inspection: ${root}`,
+        );
+
+        return;
+      }
       await rm(root, { recursive: true });
     });
 
@@ -178,7 +208,7 @@ test(
       readOnlyRoots: [],
       readFiles: [],
       writableRoots: [workspace],
-      protectedFiles: [control],
+      protectedFiles: [gitPointer, control],
       producerFiles: { root: storeDir, paths: [documentFile, reviewFile] },
     };
     const env = {
@@ -186,15 +216,29 @@ test(
       MAISTER_PLAN_REVIEW_FILE: reviewFile,
     };
 
-    await execute("/usr/bin/clang", [
-      "-Wall",
-      "-Wextra",
-      "-Werror",
-      source,
-      "-o",
-      probe,
+    await Promise.all([
+      execute("/usr/bin/clang", [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        source,
+        "-o",
+        probe,
+      ]),
+      execute("/usr/bin/clang", [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        gateSource,
+        "-o",
+        gatePath,
+      ]),
     ]);
+    const executableIdentity = await captureDarwinExecutableIdentity(probe);
     const { source: profile } = await prepareSeatbeltProfile(grant);
+    const profilePath = join(root, "producer.sb");
+
+    await writeFile(profilePath, profile, { flag: "wx", mode: 0o600 });
 
     for (const rejected of [
       {
@@ -213,26 +257,39 @@ test(
       });
     }
     const run = async (
-      phase: string,
+      phase: ProducerPhase,
       sealed: string = unrelatedRow.privatePath,
     ) => {
-      const { stdout } = await execute(
-        "/usr/bin/sandbox-exec",
-        [
-          "-p",
-          profile,
-          probe,
+      const result = await launchDarwinIsolationProbe({
+        fixtureRoot: root,
+        workingDirectory: workspace,
+        gatePath,
+        profilePath,
+        executable: probe,
+        executableIdentity,
+        env,
+        mode: { kind: "developer" },
+        timeoutMs: 8_000,
+        args: [
           phase,
           siblingFile,
           sealed,
           control,
           storeDir,
           unassigned,
+          checkoutSource,
+          gitPointer,
+          gitHead,
+          neighborCheckout,
         ],
-        { env, cwd: workspace, timeout: 5_000 },
-      );
-      const results = measurements(stdout);
+      });
 
+      assert.equal(result.applied, true);
+      assert.equal(result.retired, true);
+      assert.equal(result.exitCode, 0, result.stderr);
+      const results = measurements(result.stdout);
+
+      assert.equal(results.checkoutRead, 0, "the pinned checkout is readable");
       denied(
         results,
         "siblingRead",
@@ -243,6 +300,12 @@ test(
         "controlWrite",
         "storeList",
         "unassignedCreate",
+        "gitPointerWrite",
+        "gitPointerRead",
+        "gitHeadRead",
+        "gitHeadWrite",
+        "neighborRead",
+        "neighborWrite",
       );
 
       return results;
@@ -256,6 +319,7 @@ test(
       "the assigned absent review producer can be created",
     );
     assert.equal(initial.reviewRead, 0);
+    assert.equal(await worktree.diff(), "");
     denied(initial, "symlink", "hardlink", "rename", "unlink");
     await assert.rejects(access(documentFile), { code: "ENOENT" });
     await assert.rejects(access(unassigned), { code: "ENOENT" });
@@ -314,6 +378,12 @@ test(
 
     assert.equal(repair.documentWrite, 0);
     assert.equal(repair.reviewWrite, 0);
+    assert.equal(repair.checkoutWrite, 0);
+    assert.equal(await readFile(checkoutSource, "utf8"), checkoutEdit);
+    assert.equal(await readFile(neighborCheckout, "utf8"), "original\n");
+    assert.equal(await readFile(gitPointer, "utf8"), originalPointer);
+    assert.equal(await readFile(gitHead, "utf8"), originalHead);
+    assert.match(await worktree.diff(), /^\+Native producer checkout edit$/mu);
     const repairCommand = randomUUID();
     const revision = deterministicRevisionObjectId(
       review.objectId,
