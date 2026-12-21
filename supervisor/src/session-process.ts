@@ -5,7 +5,9 @@ import type { DarwinOwnedSessionTransport } from "./session-process-transport";
 import type { SessionRecord } from "./types";
 
 import { EventEmitter } from "node:events";
+import { Writable } from "node:stream";
 
+import { canonicalCommandJson } from "../../runtime/command-json";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 
 import { SupervisorError } from "./types";
@@ -24,12 +26,19 @@ type DarwinSessionOwner = Readonly<{
   workspaceGeneration: number;
   executionId: string;
   nativeScopeKey: string;
+  nativeWitnessJson: string;
+  physicalKey: string;
+  physicalGeneration: number;
+  requestDigest: string;
+  capabilityDigest: string;
+  policyDigest: string;
+  authorityDigest: string;
 }>;
 
 export type OwnedDarwinSessionProcess = Readonly<{
   kind: "darwin_owned";
   owner: DarwinSessionOwner;
-  stdin: Socket;
+  stdin: Writable;
   stdout: Socket;
   stderr: Socket;
   pid: number;
@@ -73,11 +82,13 @@ export function createOwnedDarwinSessionProcess(
   logger: Logger,
 ): OwnedDarwinSessionProcess {
   const { reservation, registration, workerPid } = transport.registration;
-  const { owner: accepted, workspace } = reservation;
+  const { owner: accepted, workspace, physical } = reservation;
 
   if (
     accepted.kind !== "acp_session" ||
+    reservation.driver !== "darwin_seatbelt" ||
     !workspace ||
+    !physical ||
     reservation.executionId !== registration.executionId ||
     reservation.capabilityDigest !== registration.capabilityDigest ||
     reservation.policyDigest !== registration.policyDigest ||
@@ -98,6 +109,13 @@ export function createOwnedDarwinSessionProcess(
     workspaceGeneration: workspace.generation,
     executionId: registration.executionId,
     nativeScopeKey: registration.witness.scopeKey,
+    nativeWitnessJson: canonicalCommandJson(registration.witness),
+    physicalKey: physical.key,
+    physicalGeneration: physical.generation,
+    requestDigest: registration.requestDigest,
+    capabilityDigest: registration.capabilityDigest,
+    policyDigest: registration.policyDigest,
+    authorityDigest: reservation.authorityDigest,
   });
   const events = new EventEmitter<{ exit: Parameters<ExitListener> }>();
   let exitCode: number | null = null;
@@ -133,11 +151,22 @@ export function createOwnedDarwinSessionProcess(
       );
     });
 
+  // ACP owns this write endpoint. Destroying it must leave the shared socket
+  // readable until the native retirement observer has seen stdout EOF.
+  const stdin = new Writable({
+    write(chunk: Buffer, _encoding: BufferEncoding, callback): void {
+      transport.io.write(chunk, callback);
+    },
+    final(callback): void {
+      transport.io.end(callback);
+    },
+  });
+
   return {
     kind: "darwin_owned",
     owner,
     pid: workerPid,
-    stdin: transport.io,
+    stdin,
     stdout: transport.io,
     stderr: transport.stderr,
     get exitCode() {

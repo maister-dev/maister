@@ -1,6 +1,7 @@
 import type { IsolationApplied } from "../../../runtime/execution-isolation";
 import type { CommandReceiptRow } from "../host-state";
 import type { RegistryEntry } from "../registry";
+import type { DarwinOwnedScopeRegistration } from "../session-process-transport";
 import type { SessionRecord } from "../types";
 
 import { ChildProcess } from "node:child_process";
@@ -18,6 +19,8 @@ import { openHostState } from "../host-state";
 import { workspaceIsolationKey } from "../isolation-store";
 import { SessionRegistry } from "../registry";
 import { assertSessionIsolationEffect } from "../session-isolation-authority";
+
+import { fixtureOwnedDarwinSession } from "./_fixtures/owned-darwin-session";
 
 it("requires a current committed isolation application before a protected ACP effect", () => {
   const root = mkdtempSync(join(tmpdir(), "maister-session-isolation-"));
@@ -106,6 +109,29 @@ it("requires a current committed isolation application before a protected ACP ef
     class: "isolated",
     appliedAt: at,
   };
+  const registered: DarwinOwnedScopeRegistration = {
+    reservation: {
+      ...proof,
+      owner: { kind: "acp_session", commandId, runId, assignmentId, epoch },
+      driver: "darwin_seatbelt",
+      authorityDigest,
+      workspace: { handle: workspaceId, generation: workspaceGeneration },
+      physical: {
+        key: workspaceIsolationKey(root),
+        generation: workspaceGeneration,
+      },
+      nextRetryAt: at,
+    },
+    registration: {
+      ...proof,
+      witness: {
+        driver: "darwin_seatbelt",
+        scopeKey: "12345",
+        monitorPid: 123,
+      },
+    },
+    workerPid: 123,
+  };
 
   try {
     state.setFence(runId, assignmentId, epoch);
@@ -122,7 +148,8 @@ it("requires a current committed isolation application before a protected ACP ef
       releasedAt: null,
       contextMounts: null,
     });
-    const registry = new SessionRegistry(pino({ level: "silent" }));
+    const logger = pino({ level: "silent" });
+    const registry = new SessionRegistry(logger);
 
     registry.register(record, new ChildProcess(), new EventEmitter(), {
       acpSessionId,
@@ -152,18 +179,7 @@ it("requires a current committed isolation application before a protected ACP ef
     expect(() => effect(legacy, binding)).toThrow(
       expect.objectContaining(refusal),
     );
-    state.putReceipt(receipt, admission, {
-      ...proof,
-      owner: { kind: "acp_session", commandId, runId, assignmentId, epoch },
-      driver: "darwin_seatbelt",
-      authorityDigest,
-      workspace: { handle: workspaceId, generation: workspaceGeneration },
-      physical: {
-        key: workspaceIsolationKey(root),
-        generation: workspaceGeneration,
-      },
-      nextRetryAt: at,
-    });
+    state.putReceipt(receipt, admission, registered.reservation);
     expect(state.isolation.get(executionId)?.phase).toBe("pending");
     expect(() => effect(legacy, undefined)).toThrow(
       expect.objectContaining(refusal),
@@ -177,16 +193,11 @@ it("requires a current committed isolation application before a protected ACP ef
       assignmentId,
       epoch,
       hostSessionId,
-      processGroup: 123,
-      isolation: {
-        ...proof,
-        witness: {
-          driver: "darwin_seatbelt",
-          scopeKey: "12345",
-          monitorPid: 123,
-        },
-      },
+      processGroup: registered.workerPid,
+      isolation: registered.registration,
     });
+    const child = fixtureOwnedDarwinSession(registered, hostSessionId, logger);
+    const protectedEntry: RegistryEntry = { ...entry, child };
     const response = {
       sessionId: hostSessionId,
       acpSessionId,
@@ -235,7 +246,7 @@ it("requires a current committed isolation application before a protected ACP ef
     expect(state.nextRuntimeEventPosition()).toEqual(before);
     expect(state.isolation.get(executionId)?.phase).toBe("registered");
     expect(state.getReceipt(commandId)?.phase).toBe("accepted");
-    expect(() => effect(entry, binding)).toThrow(
+    expect(() => effect(protectedEntry, binding)).toThrow(
       expect.objectContaining(refusal),
     );
     expect(effects).toBe(1);
@@ -246,13 +257,13 @@ it("requires a current committed isolation application before a protected ACP ef
       undefined,
       applicationCommit,
     );
-    expect(() => effect(entry, undefined)).toThrow(
+    expect(() => effect(protectedEntry, undefined)).toThrow(
       expect.objectContaining(refusal),
     );
     expect(() =>
-      effect(entry, { ...binding, executionId: randomUUID() }),
+      effect(protectedEntry, { ...binding, executionId: randomUUID() }),
     ).toThrow(expect.objectContaining(refusal));
-    expect(() => effect(legacy, binding)).toThrow(
+    expect(() => effect({ ...legacy, child }, binding)).toThrow(
       expect.objectContaining(refusal),
     );
     expect(() =>
@@ -263,26 +274,49 @@ it("requires a current committed isolation application before a protected ACP ef
     ).toThrow(expect.objectContaining(refusal));
     expect(() =>
       effect(
-        { ...entry, record: { ...entry.record, workspaceGeneration: 2 } },
+        {
+          ...protectedEntry,
+          record: { ...entry.record, workspaceGeneration: 2 },
+        },
         binding,
       ),
     ).toThrow(expect.objectContaining(refusal));
     expect(() =>
       effect(
-        { ...entry, record: { ...entry.record, sessionName: "another" } },
+        {
+          ...protectedEntry,
+          record: { ...entry.record, sessionName: "another" },
+        },
         binding,
       ),
     ).toThrow(expect.objectContaining(refusal));
     expect(() =>
       effect(
-        { ...entry, record: { ...entry.record, isolationExpiresAt: at } },
+        {
+          ...protectedEntry,
+          record: { ...entry.record, isolationExpiresAt: at },
+        },
         binding,
       ),
     ).toThrow(expect.objectContaining(refusal));
-    expect(() => effect(entry, binding)).not.toThrow();
+    expect(() => effect(entry, binding)).toThrow(
+      expect.objectContaining(refusal),
+    );
+    expect(() => effect(protectedEntry, binding)).not.toThrow();
+    const stoppedChild = fixtureOwnedDarwinSession(
+      registered,
+      hostSessionId,
+      logger,
+    );
+
+    stoppedChild.requestStop();
+    expect(state.isolation.get(executionId)?.phase).toBe("applied");
+    expect(() =>
+      effect({ ...protectedEntry, child: stoppedChild }, binding),
+    ).toThrow(expect.objectContaining(refusal));
 
     state.isolation.requestRetirement(proof);
-    expect(() => effect(entry, binding)).toThrow(
+    expect(() => effect(protectedEntry, binding)).toThrow(
       expect.objectContaining(refusal),
     );
     state.isolation.hold({
@@ -290,7 +324,7 @@ it("requires a current committed isolation application before a protected ACP ef
       reason: "scope_unverified",
       nextRetryAt: at,
     });
-    expect(() => effect(entry, binding)).toThrow(
+    expect(() => effect(protectedEntry, binding)).toThrow(
       expect.objectContaining(refusal),
     );
     state.isolation.retire({
@@ -299,11 +333,11 @@ it("requires a current committed isolation application before a protected ACP ef
       nativeScopeKey: "12345",
       retirementDigest: "e".repeat(64),
     });
-    expect(() => effect(entry, binding)).toThrow(
+    expect(() => effect(protectedEntry, binding)).toThrow(
       expect.objectContaining(refusal),
     );
     state.setFence(runId, randomUUID(), epoch + 1);
-    expect(() => effect(entry, binding)).toThrow(
+    expect(() => effect(protectedEntry, binding)).toThrow(
       expect.objectContaining({
         code: "FENCED",
         details: { reason: "assignment_fenced", runId },

@@ -19,6 +19,7 @@ import {
   type ProtectedSessionCreateResult,
   type RuntimeEventDraft,
 } from "./runtime-events";
+import { matchesNativeOwner } from "./session-process-ownership";
 import { sessionSteeringSupported, StartSessionRequestSchema } from "./types";
 
 export type PreparedProtectedSessionCreated = Readonly<{
@@ -66,6 +67,7 @@ function liveInitializedEntry(
 }
 
 export function prepareProtectedSessionCreated(
+  state: HostState,
   registry: SessionRegistry,
   envelope: CommandEnvelope,
   evidence: IsolationApplied,
@@ -79,7 +81,7 @@ export function prepareProtectedSessionCreated(
     invalidProtectedCreate(
       "Protected create evidence does not identify a live initialized ACP session",
     );
-  const { record } = entry;
+  const { child, record } = entry;
   const { isolationIntent: originalIntent, ...createPayload } =
     envelope.payload;
   const intent = readOriginalIntent(originalIntent);
@@ -165,6 +167,7 @@ export function prepareProtectedSessionCreated(
       invalidProtectedCreate("The original isolation intent has expired");
     if (
       registry.get(response.sessionId) !== entry ||
+      entry.child !== child ||
       !liveInitializedEntry(entry) ||
       entry.record.runId !== draft.runId ||
       entry.record.assignmentId !== draft.assignmentId ||
@@ -180,6 +183,36 @@ export function prepareProtectedSessionCreated(
     )
       invalidProtectedCreate(
         "Protected create evidence does not identify a live initialized ACP session",
+      );
+
+    const scope = state.isolation.getCommand(envelope.command.id);
+    const process = state
+      .sessionProcessesForRun(record.runId)
+      .find(({ commandId }) => commandId === envelope.command.id);
+    const fence = state.getFence(record.runId);
+
+    if (
+      !scope ||
+      scope.phase !== "registered" ||
+      process?.phase !== "registered" ||
+      !matchesNativeOwner(state, scope, process, entry) ||
+      entry.child.killed ||
+      entry.child.exitCode !== null ||
+      entry.child.signalCode !== null ||
+      fence?.assignmentId !== record.assignmentId ||
+      fence.epoch !== record.assignmentEpoch ||
+      scope.execution_id !== evidence.executionId ||
+      scope.request_digest !== requestDigest ||
+      scope.driver !== evidence.driver ||
+      scope.policy_digest !== evidence.policyDigest ||
+      scope.authority_digest !== evidence.authorityDigest ||
+      scope.capability_digest !== evidence.target.capabilityDigest ||
+      scope.host_key !== evidence.target.hostKey ||
+      scope.store_id !== evidence.target.storeId ||
+      scope.supervisor_boot_id !== evidence.target.bootId
+    )
+      invalidProtectedCreate(
+        "Protected ACP creation requires its matching live native isolation scope",
       );
   };
 

@@ -296,7 +296,7 @@ function processOwnershipRefusal(
   );
 }
 
-function matchesNativeOwner(
+export function matchesNativeOwner(
   state: HostState,
   scope: IsolationProcessScope,
   obligation: SessionProcessObligation,
@@ -309,6 +309,7 @@ function matchesNativeOwner(
     ownsDarwinSession(child, record) &&
     child.owner.executionId === scope.execution_id &&
     child.owner.nativeScopeKey === scope.native_scope_key &&
+    child.owner.nativeWitnessJson === scope.native_witness_json &&
     child.owner.hostSessionId === obligation.hostSessionId &&
     child.owner.commandId === obligation.commandId &&
     child.owner.runId === obligation.runId &&
@@ -316,9 +317,21 @@ function matchesNativeOwner(
     child.owner.epoch === obligation.epoch &&
     scope.owner_kind === "acp_session" &&
     scope.driver === "darwin_seatbelt" &&
+    scope.command_id === obligation.commandId &&
     scope.session_process_command_id === obligation.commandId &&
+    scope.run_id === obligation.runId &&
+    scope.assignment_id === obligation.assignmentId &&
+    scope.epoch === obligation.epoch &&
+    scope.os_boot_identity === obligation.osBootIdentity &&
+    scope.pid_namespace === obligation.pidNamespace &&
     scope.workspace_handle === child.owner.workspaceId &&
     scope.workspace_generation === child.owner.workspaceGeneration &&
+    scope.physical_key === child.owner.physicalKey &&
+    scope.physical_generation === child.owner.physicalGeneration &&
+    scope.request_digest === child.owner.requestDigest &&
+    scope.capability_digest === child.owner.capabilityDigest &&
+    scope.policy_digest === child.owner.policyDigest &&
+    scope.authority_digest === child.owner.authorityDigest &&
     scope.host_key === state.hostKey &&
     scope.store_id === state.storeId &&
     scope.supervisor_boot_id === state.bootId

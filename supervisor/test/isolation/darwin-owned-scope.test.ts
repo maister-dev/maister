@@ -585,7 +585,9 @@ test(
 
                 assert.equal(stream.waitForRetirement(), retired);
                 if (outcome === "session-stop") {
-                  assert.ok(entry);
+                  assert.ok(entry && child);
+                  child.stdin.destroy();
+                  assert.equal(child.stdout.destroyed, false);
                   registry.markIntentionalShutdown(hostSessionId);
                   stopping = terminateSessionProcess(entry, 3500, logger);
                   assert.equal(

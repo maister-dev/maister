@@ -1,4 +1,3 @@
-import type { ChildProcess } from "node:child_process";
 import type {
   IsolationApplied,
   IsolationIntent,
@@ -7,7 +6,9 @@ import type { EffectiveIsolationPolicy } from "../../../runtime/isolation-access
 import type { AcpConnection } from "../acp-connection";
 import type { CommandEnvelope, SessionRecord } from "../types";
 import type { PreparedProtectedSessionCreated } from "../protected-session-created";
+import type { DarwinOwnedScopeRegistration } from "../session-process-transport";
 
+import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +28,8 @@ import {
 import { SessionRegistry } from "../registry";
 import { RuntimeEventEnvelopeSchema } from "../runtime-events";
 import { assertSessionIsolationEffect } from "../session-isolation-authority";
+
+import { fixtureOwnedDarwinSession } from "./_fixtures/owned-darwin-session";
 
 it("IT-EDGE-ISO-15 joins two protected creates and replays the one v2 creation after reopening SQLite", async () => {
   const root = mkdtempSync(join(tmpdir(), "maister-protected-created-"));
@@ -111,6 +114,38 @@ it("IT-EDGE-ISO-15 joins two protected creates and replays the one v2 creation a
     owner: intent.owner,
     target: intent.target,
   } as const satisfies IsolationApplied;
+  const registered: DarwinOwnedScopeRegistration = {
+    reservation: {
+      executionId,
+      owner: {
+        kind: "acp_session",
+        commandId,
+        runId,
+        assignmentId,
+        epoch: assignmentEpoch,
+      },
+      driver: proof.driver,
+      capabilityDigest,
+      policyDigest,
+      authorityDigest,
+      requestDigest,
+      workspace: { handle: workspaceId, generation: 1 },
+      physical: { key: workspaceIsolationKey(root), generation: 1 },
+      nextRetryAt: at,
+    },
+    registration: {
+      executionId,
+      capabilityDigest,
+      policyDigest,
+      requestDigest,
+      witness: {
+        driver: "darwin_seatbelt",
+        scopeKey: "12345",
+        monitorPid: 123,
+      },
+    },
+    workerPid: 123,
+  };
   let prepared: PreparedProtectedSessionCreated | undefined;
   let effects = 0;
 
@@ -138,27 +173,11 @@ it("IT-EDGE-ISO-15 joins two protected creates and replays the one v2 creation a
         transition: Parameters<typeof persistProtectedSessionCreated>[1],
       ) {
         if (transition.phase === "accepted") {
-          state.putReceipt(transition.row, transition.admission, {
-            executionId,
-            owner: {
-              kind: intent.owner.kind,
-              commandId: intent.owner.commandId,
-              runId: intent.owner.runId,
-              assignmentId: intent.owner.assignmentId,
-              epoch: intent.owner.assignmentEpoch,
-            },
-            driver: proof.driver,
-            capabilityDigest: intent.target.capabilityDigest,
-            policyDigest: intent.policyDigest,
-            authorityDigest: intent.authorityDigest,
-            requestDigest,
-            workspace: {
-              handle: intent.target.workspace.id,
-              generation: intent.target.workspace.generation,
-            },
-            physical: { key: workspaceIsolationKey(root), generation: 1 },
-            nextRetryAt: at,
-          });
+          state.putReceipt(
+            transition.row,
+            transition.admission,
+            registered.reservation,
+          );
 
           return;
         }
@@ -210,18 +229,8 @@ it("IT-EDGE-ISO-15 joins two protected creates and replays the one v2 creation a
           assignmentId,
           epoch: assignmentEpoch,
           hostSessionId,
-          processGroup: 123,
-          isolation: {
-            executionId,
-            capabilityDigest,
-            policyDigest,
-            requestDigest,
-            witness: {
-              driver: "darwin_seatbelt",
-              scopeKey: "12345",
-              monitorPid: 123,
-            },
-          },
+          processGroup: registered.workerPid,
+          isolation: registered.registration,
         });
         const record: SessionRecord = {
           sessionId: hostSessionId,
@@ -244,13 +253,9 @@ it("IT-EDGE-ISO-15 joins two protected creates and replays the one v2 creation a
           isolationExpiresAt: intent.expiresAt,
         };
 
-        registry.register(
-          record,
-          new EventEmitter() as unknown as ChildProcess,
-          new EventEmitter(),
-        );
+        registry.register(record, new ChildProcess(), new EventEmitter());
         expect(() =>
-          prepareProtectedSessionCreated(registry, envelope, proof, at),
+          prepareProtectedSessionCreated(state, registry, envelope, proof, at),
         ).toThrow(/initialized ACP session/u);
         record.acpSessionId = "fixture-acp";
         registry.attachAcp(
@@ -265,11 +270,12 @@ it("IT-EDGE-ISO-15 joins two protected creates and replays the one v2 creation a
           throw new Error("Expected the initialized session fixture");
         initialized.record = { ...record, isolationExpiresAt: undefined };
         expect(() =>
-          prepareProtectedSessionCreated(registry, envelope, proof, at),
+          prepareProtectedSessionCreated(state, registry, envelope, proof, at),
         ).toThrow(/original isolation deadline/u);
         initialized.record = record;
         expect(() =>
           prepareProtectedSessionCreated(
+            state,
             registry,
             envelope,
             {
@@ -281,6 +287,7 @@ it("IT-EDGE-ISO-15 joins two protected creates and replays the one v2 creation a
         ).toThrow(/initialized ACP session/u);
         expect(() =>
           prepareProtectedSessionCreated(
+            state,
             registry,
             {
               ...envelope,
@@ -295,10 +302,33 @@ it("IT-EDGE-ISO-15 joins two protected creates and replays the one v2 creation a
         ).toThrow(/original intent/u);
         record.terminalPublished = true;
         expect(() =>
-          prepareProtectedSessionCreated(registry, envelope, proof, at),
+          prepareProtectedSessionCreated(state, registry, envelope, proof, at),
         ).toThrow(/live initialized ACP session/u);
         record.terminalPublished = false;
+        expect(() =>
+          prepareProtectedSessionCreated(state, registry, envelope, proof, at),
+        ).toThrow(/native isolation scope/u);
+        initialized.child = fixtureOwnedDarwinSession(
+          {
+            ...registered,
+            registration: {
+              ...registered.registration,
+              witness: { ...registered.registration.witness, monitorPid: 124 },
+            },
+          },
+          hostSessionId,
+          logger,
+        );
+        expect(() =>
+          prepareProtectedSessionCreated(state, registry, envelope, proof, at),
+        ).toThrow(/native isolation scope/u);
+        initialized.child = fixtureOwnedDarwinSession(
+          registered,
+          hostSessionId,
+          logger,
+        );
         prepared = prepareProtectedSessionCreated(
+          state,
           registry,
           envelope,
           proof,

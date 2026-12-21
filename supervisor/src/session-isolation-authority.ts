@@ -8,6 +8,8 @@ import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { workspaceIsolationKey } from "./isolation-store";
 import { ProtectedSessionCreateResultSchema } from "./runtime-events";
+import { isOwnedDarwinSessionProcess } from "./session-process";
+import { matchesNativeOwner } from "./session-process-ownership";
 import { SupervisorError } from "./types";
 
 function unavailable(): never {
@@ -56,6 +58,7 @@ export function assertSessionIsolationEffect(
   if (
     binding === undefined &&
     record.isolationExpiresAt === undefined &&
+    !isOwnedDarwinSessionProcess(entry.child) &&
     !scope &&
     !carriesApplication(receipt?.body) &&
     !processes.some(
@@ -95,25 +98,15 @@ export function assertSessionIsolationEffect(
     record.outputTerminal ||
     record.outputTeardownStarted ||
     entry.intentionalShutdown ||
+    entry.child.killed ||
+    entry.child.exitCode !== null ||
+    entry.child.signalCode !== null ||
     scope.phase !== "applied" ||
-    scope.owner_kind !== "acp_session" ||
-    scope.command_id !== createdByCommandId ||
-    scope.session_process_command_id !== createdByCommandId ||
-    scope.run_id !== runId ||
-    scope.assignment_id !== assignmentId ||
-    scope.epoch !== assignmentEpoch ||
-    scope.host_key !== state.hostKey ||
-    scope.store_id !== state.storeId ||
-    scope.supervisor_boot_id !== state.bootId ||
     effect.createCommandId !== createdByCommandId ||
     effect.executionId !== scope.execution_id ||
     effect.policyDigest !== scope.policy_digest ||
     process?.phase !== "registered" ||
-    process.hostSessionId !== sessionId ||
-    process.assignmentId !== assignmentId ||
-    process.epoch !== assignmentEpoch ||
-    process.osBootIdentity !== scope.os_boot_identity ||
-    process.pidNamespace !== scope.pid_namespace ||
+    !matchesNativeOwner(state, scope, process, entry) ||
     receipt?.phase !== "completed" ||
     receipt.kind !== "session.create" ||
     receipt.httpStatus !== 201 ||
