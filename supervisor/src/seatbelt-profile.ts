@@ -2,7 +2,15 @@ import type { Stats } from "node:fs";
 
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, normalize, relative, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  relative,
+  sep,
+} from "node:path";
 import { geteuid } from "node:process";
 
 export const SEATBELT_POLICY_VERSION = 1;
@@ -13,6 +21,13 @@ const SYSTEM_READ_ROOTS: readonly string[] = [
   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld",
 ];
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/u;
+const PRODUCER_BASENAME =
+  /^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\.([1-9][0-9]{0,9})\.producer$/u;
+
+type ProducerFiles = Readonly<{
+  root: string;
+  paths: readonly string[];
+}>;
 
 export type SeatbeltGrants = Readonly<{
   executables: readonly string[];
@@ -21,6 +36,7 @@ export type SeatbeltGrants = Readonly<{
   writableRoots: readonly string[];
   protectedFiles?: readonly string[];
   protectedRoots?: readonly string[];
+  producerFiles?: ProducerFiles;
 }>;
 
 export type SeatbeltProfile = Readonly<{
@@ -98,11 +114,71 @@ function filters(
   ];
 }
 
+async function validateProducerFiles(
+  { root, paths }: ProducerFiles,
+  uid: number,
+): Promise<void> {
+  await validatePaths(
+    [root],
+    (metadata) =>
+      metadata.isDirectory() &&
+      metadata.uid === uid &&
+      (metadata.mode & 0o022) === 0,
+    "runtime object producer root",
+  );
+  if (
+    paths.length < 1 ||
+    paths.length > 2 ||
+    new Set(paths).size !== paths.length
+  )
+    throw new SeatbeltProfileError(
+      "Seatbelt requires distinct assigned output producer files",
+    );
+
+  for (const path of paths) {
+    const name = PRODUCER_BASENAME.exec(basename(path));
+
+    if (
+      path !== join(root, basename(path)) ||
+      !name ||
+      Number(name[1]) > 2_147_483_647
+    )
+      throw new SeatbeltProfileError(
+        "Invalid Seatbelt output producer file grant",
+      );
+    try {
+      await lstat(path);
+    } catch (cause) {
+      // An allocated output does not exist until the producer emits it.
+      if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new SeatbeltProfileError(
+        "Unavailable Seatbelt output producer file",
+        { cause },
+      );
+    }
+    await validatePaths(
+      [path],
+      (metadata) =>
+        metadata.isFile() &&
+        metadata.nlink === 1 &&
+        metadata.uid === uid &&
+        (metadata.mode & 0o022) === 0,
+      "output producer file",
+    );
+  }
+}
+
 /** Revalidate and compile host-reviewed grants for an offline Darwin workload. */
 export async function prepareSeatbeltProfile(
   grants: SeatbeltGrants,
 ): Promise<SeatbeltProfile> {
-  const { executables, readFiles, readOnlyRoots, writableRoots } = grants;
+  const {
+    executables,
+    readFiles,
+    readOnlyRoots,
+    writableRoots,
+    producerFiles,
+  } = grants;
   const protectedFiles = grants.protectedFiles ?? [];
   const protectedRoots = grants.protectedRoots ?? [];
   const uid = geteuid?.();
@@ -138,10 +214,32 @@ export async function prepareSeatbeltProfile(
     ),
     validatePaths(protectedFiles, singleFile, "protected file"),
     validatePaths(protectedRoots, directory, "protected root"),
+    producerFiles && validateProducerFiles(producerFiles, uid),
   ]);
 
   const trustedReadRoots = [...SYSTEM_READ_ROOTS, ...readOnlyRoots];
   const protectedDirectories = [...trustedReadRoots, ...protectedRoots];
+  const producerPaths = producerFiles?.paths ?? [];
+
+  if (
+    producerFiles &&
+    ([...trustedReadRoots, ...writableRoots].some(
+      (root) =>
+        contains(root, producerFiles.root) ||
+        contains(producerFiles.root, root),
+    ) ||
+      [...readFiles, ...executables].some((path) =>
+        contains(producerFiles.root, path),
+      ) ||
+      producerPaths.some(
+        (path) =>
+          protectedFiles.includes(path) ||
+          protectedRoots.some((root) => contains(root, path)),
+      ))
+  )
+    throw new SeatbeltProfileError(
+      "Seatbelt output producer grants overlap incompatible file access",
+    );
 
   for (const [index, root] of writableRoots.entries()) {
     if (
@@ -175,7 +273,7 @@ export async function prepareSeatbeltProfile(
   const readableRoots = [...trustedReadRoots, ...writableRoots];
   const read = filters(readPaths, readableRoots);
   const metadata = filters(
-    [...readPaths, ...readableRoots].flatMap(ancestors),
+    [...readPaths, ...readableRoots, ...producerPaths].flatMap(ancestors),
     [],
   );
   const hidden = filters(protectedFiles, protectedRoots);
@@ -196,6 +294,7 @@ export async function prepareSeatbeltProfile(
     return `(allow file-write* (require-all ${subpath(root)} (require-not (require-any ${exclusions.join(" ")}))))`;
   });
 
+  const producerLiterals = filters(producerPaths, []).join(" ");
   const source = [
     "(version 1)",
     "(deny default)",
@@ -207,6 +306,14 @@ export async function prepareSeatbeltProfile(
     `(allow file-read* file-test-existence ${read.join(" ")})`,
     `(allow file-map-executable ${filters(executables, trustedReadRoots).join(" ")})`,
     ...writes,
+    ...(producerPaths.length
+      ? [
+          `(allow file-read-metadata file-test-existence ${producerLiterals})`,
+          // New regular output is allowed at the literal name. Directory and
+          // link creation, rename, unlink and permission changes stay denied.
+          `(allow file-read-data file-write-data file-write-create (require-all (vnode-type REGULAR-FILE) (require-any ${producerLiterals})))`,
+        ]
+      : []),
     ...(hidden.length === 0
       ? []
       : [
