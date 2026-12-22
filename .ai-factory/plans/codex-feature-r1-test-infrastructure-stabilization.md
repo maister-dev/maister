@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C1a upstream verification and C3 controlled DB experiment before changing the command wrapper. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 pilot under unchanged runner. Hosted CI is not authorized.
 
 ## Settings
 
@@ -130,7 +130,7 @@ pnpm --filter maister-web test:integration test-support/__tests__/pg-template.in
 
 **Gate C1.** Every tracked entry has one disposition, every discrepancy and first failure has an owner, denominator and evidence. Replay produces the same inventory and recognized calibration events. No missing sample reads as zero. Failed baselines can establish failure frequency, never successful throughput. If a lane cannot finish, freeze successful subspans, repair the blocker and rebaseline before optimizing it. Risk is observer distortion. Roll back sampler wiring independently and keep immutable raw evidence.
 
-- [ ] **T04a M — separate blocker checkpoint after C1.** Reproduce the exact C-09 title below before using inherited-workspace in C3. Compare [RWS-02/03 and EDGE-RWS-04](../../docs/system-analytics/rework-session-selection.md), Web OpenAPI, `web/components/board/run-hitl-response.tsx`, `web/lib/services/hitl.ts` and the preview/respond routes. For fresh-attempt carry each preview's own `response.confirmationFingerprint` alongside the two top-level source and feedback guards. Verify initial stale checkout rejection without persisting an answer, isolate an invalid confirmation with current source and feedback, then accept the refreshed triple exactly once. Verify stored response strips confirmation, correct workspace effect and idempotent replay. Log guard presence, status and reason only. Keep production guards. If already repaired upstream verify the witness instead of editing it.
+- [x] **T04a M — separate blocker checkpoint after C1.** Reproduce the exact C-09 title below before using inherited-workspace in C3. Compare [RWS-02/03 and EDGE-RWS-04](../../docs/system-analytics/rework-session-selection.md), Web OpenAPI, `web/components/board/run-hitl-response.tsx`, `web/lib/services/hitl.ts` and the preview/respond routes. For fresh-attempt carry each preview's own `response.confirmationFingerprint` alongside the two top-level source and feedback guards. Verify initial stale checkout rejection without persisting an answer, isolate an invalid confirmation with current source and feedback, then accept the refreshed triple exactly once. Verify stored response strips confirmation, correct workspace effect and idempotent replay. Log guard presence, status and reason only. Keep production guards. If already repaired upstream verify the witness instead of editing it.
 
 ```sh
 pnpm --filter maister-web test:integration lib/execution-host/__tests__/inherited-workspace.integration.test.ts -t 'C-09 rejects stale rework feedback'
@@ -444,6 +444,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - T01–T02 initial join at `177e92cda`: 2,280 tracked tests/specs, 2,131 macOS Vitest files verified via actual project discovery. First inventory RED on scripts/validate-external-collection.test.mjs resolved with package owner. Full per-case browser and result reconciliation remains open. T02 uses the two attempt ledger above plus the 177e92cda lock-order fix. Keep IT-EXSG-01 under observation until both real packaged transports pass.
 
 - C1 partial. Real template calibration passed 4/4, 14 process samples without loss. Second observation recorded 12 process samples, 1 successful Docker poll and 2 failed polls during short container lifetimes. Container peaks remain incomplete. Six single-worker fresh-process runs on Node 26.13.1, preinstalled Docker image, 6 selected each, elapsed seconds 64.14, 57.54, 57.73, 52.17, 52.66, 55.17. Median 56.355 s, range 11.97 s, maximum individual RSS 520683520 bytes. Freeze the pilot screening rule before the wrapper changes. Require identical six witnesses on every run, 6 → 3 container starts, median time gain larger than this observed range and peak RSS within the observed maximum. No broad adoption from this warm-image screen. Full cold/warm, hosted and other lane measurements remain open.
+
+- C1a. Master’s C-09 repair verified against the UI, service and Web schema. The selected checkout case rejected stale feedback without an answer, applied the refreshed guard triple and restored the captured base. The two rework-session suites passed 13/13 including isolated stale confirmation and same-payload replay. No production edit needed.
 
 ## Commit Plan
 
