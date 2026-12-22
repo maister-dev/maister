@@ -23,8 +23,17 @@ import * as acp from "@agentclientprotocol/sdk/unstable";
 import { z } from "zod";
 
 import { processGroupAbsent } from "../../../runtime/process-group";
+import {
+  captureDarwinExecutableIdentity,
+  startDarwinIsolationProbe,
+} from "../../scripts/isolation/darwin-launch";
+import { createDeveloperDarwinLaunchControl } from "../../scripts/isolation/darwin-launch-control";
 import { connectAcpClient } from "../../src/acp-connection";
 import { clientCapabilitiesForAdapter } from "../../src/adapter-registry";
+import {
+  bindDarwinScopePeers,
+  type DarwinScopePeers,
+} from "../../src/darwin-peer-proof";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
 import { openCodexConnectProbe } from "../fixtures/darwin-codex-connect";
 
@@ -462,24 +471,41 @@ socket.on("error", error => {
 });
 `;
 
-const refusedAuthority = `
+const refusedConnect = `
 const assert = require("node:assert/strict");
 const { request } = require("node:http");
-const authority = process.argv[2];
-const req = request({
-  host: "127.0.0.1",
-  port: Number(process.argv[1]),
-  method: "CONNECT",
-  path: authority,
-  headers: { Host: authority },
-});
-req.on("connect", (response, socket) => {
-  socket.destroy();
-  assert.equal(response.statusCode, 403);
-});
-req.end();
+async function expectDenied(port, authority) {
+  await new Promise((resolve, reject) => {
+    const req = request({
+      host: "127.0.0.1", port, method: "CONNECT", path: authority, headers: { Host: authority },
+    });
+    req.once("connect", (response, socket) => {
+      socket.destroy();
+      reject(new Error("Unexpected CONNECT status " + response.statusCode));
+    });
+    req.once("error", error => error.code === "ECONNRESET" ? resolve() : reject(error));
+    req.end();
+  });
+}
 `;
 
+const siblingConnect =
+  refusedConnect + `expectDenied(Number(process.argv[1]), process.argv[2]);`;
+
+const routedBootstrap =
+  refusedConnect +
+  `
+const [adapter, environment, port, host] = process.argv.slice(1);
+process.stdin.once("data", async data => {
+  process.stdin.pause();
+  assert.equal(data.toString(), "start\\n");
+  await expectDenied(Number(port), "other.maister.invalid:443");
+  await expectDenied(Number(port), host + ":" + port);
+  process.stdout.write("route-ready\\n", () =>
+    process.execve(process.execPath, [process.execPath, adapter], JSON.parse(environment))
+  );
+});
+`;
 const ambientTrustDenied = `
 const assert = require("node:assert/strict");
 const { connect } = require("node:tls");
@@ -501,9 +527,12 @@ socket.once("error", error => {
 });
 `;
 
+const routedScopeTimeoutMs = 20_000;
+
 test(
   "T17/T18 pinned Codex cancels an unfinished HTTPS turn, closes its tunnel, and reconnects after restart",
-  { timeout: 30_000 },
+  // Two sequential launchd jobs, with separate native deadlines, plus fixture and retirement.
+  { timeout: 2 * routedScopeTimeoutMs + 20_000 },
   async (t) => {
     assert.equal(process.platform, "darwin");
     const root = await realpath(
@@ -531,13 +560,20 @@ enabled = false
         probe.caPath,
       ]);
       const { gate, node, cwd, adapterFile } = fixture;
-      const profile = `${fixture.profileSource}\n(allow network-outbound (remote tcp "localhost:${probe.proxyPort}"))`;
-      const env = {
-        ...fixture.env,
-        HTTPS_PROXY: "http://127.0.0.1:" + probe.proxyPort,
-        NO_PROXY: "",
-        CODEX_CA_CERTIFICATE: probe.caPath,
-      };
+      const peerPath = join(root, "maister-darwin-egress-peer");
+
+      await execute("/usr/bin/clang", [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-function",
+        "-lbsm",
+        source("../../native/maister-darwin-egress-peer.c"),
+        "-o",
+        peerPath,
+      ]);
+      const verifier = await captureDarwinExecutableIdentity(peerPath);
+      const executableIdentity = await captureDarwinExecutableIdentity(node);
 
       await execute(
         node,
@@ -549,45 +585,11 @@ enabled = false
         ],
         { cwd, env: fixture.env, timeout: 3_000 },
       );
-      await execute(
-        gate,
-        [
-          fixture.profileSource,
-          node,
-          "-e",
-          directDenied,
-          String(probe.proxyPort),
-        ],
-        { cwd, env, timeout: 3_000 },
-      );
-      await execute(
-        gate,
-        [profile, node, "-e", directDenied, String(probe.originPort)],
-        { cwd, env, timeout: 3_000 },
-      );
-      for (const authority of [
-        "other.maister.invalid:443",
-        `${new URL(probe.baseUrl).hostname}:${probe.proxyPort}`,
-      ]) {
-        await execute(
-          gate,
-          [
-            profile,
-            node,
-            "-e",
-            refusedAuthority,
-            String(probe.proxyPort),
-            authority,
-          ],
-          { cwd, env, timeout: 3_000 },
-        );
-      }
       assert.deepEqual(probe.evidence(), {
-        egress: [],
         tunnels: 0,
         requests: 0,
         completedResponses: 0,
-        refused: 2,
+        refused: 0,
         tlsErrors: 1,
       });
       type RoutedSession = Readonly<{
@@ -600,28 +602,108 @@ enabled = false
       const withClient = async (
         run: (session: RoutedSession) => Promise<void>,
       ) => {
-        const child = spawn(gate, [profile, node, adapterFile], {
-          cwd,
-          env,
-          detached: true,
-          stdio: ["pipe", "pipe", "pipe"],
-          timeout: 15_000,
-          killSignal: "SIGKILL",
-        });
-        const closed = once(child, "close");
+        let peers: DarwinScopePeers | undefined;
+        let corroborated = 0,
+          deniedPeer = 0;
+        const listener = await probe.openRoute(async (socket, signal) => {
+          if (!peers) return false;
+          const accepted = await peers.tcp(socket, signal);
 
-        void closed.catch(() => {});
+          if (accepted) corroborated++;
+          else deniedPeer++;
+
+          return accepted;
+        });
+        const { port } = listener;
+        const profile = `${fixture.profileSource}\n(allow network-outbound (remote tcp "localhost:${port}"))`;
+        const profilePath = join(root, "routed.sb");
+        const env = {
+          ...fixture.env,
+          HTTPS_PROXY: "http://127.0.0.1:" + port,
+          NO_PROXY: "",
+          CODEX_CA_CERTIFICATE: probe.caPath,
+        };
+
+        await writeFile(profilePath, profile, { mode: 0o600 });
+        await execute(
+          gate,
+          [fixture.profileSource, node, "-e", directDenied, String(port)],
+          { cwd, env, timeout: 3000 },
+        );
+        await execute(
+          gate,
+          [profile, node, "-e", directDenied, String(probe.originPort)],
+          { cwd, env, timeout: 3000 },
+        );
         verified = false;
-        child.stderr.resume();
+        const before = probe.evidence();
+        const launchedAt = performance.now();
+        const child = await startDarwinIsolationProbe({
+          fixtureRoot: root,
+          workingDirectory: cwd,
+          gatePath: gate,
+          profilePath,
+          executable: node,
+          executableIdentity,
+          args: [
+            "-e",
+            routedBootstrap,
+            adapterFile,
+            JSON.stringify(env),
+            String(port),
+            new URL(probe.baseUrl).hostname,
+          ],
+          mode: { kind: "developer" },
+          timeoutMs: routedScopeTimeoutMs,
+        });
+        let stopRequested = false;
+        let failure: unknown;
+
         try {
-          const pid = child.pid;
-          assert.ok(pid !== undefined && pid > 1);
+          const pid = child.gatePid;
+
+          assert.ok(pid && pid > 1);
+          const control = createDeveloperDarwinLaunchControl(
+            child.uid,
+            child.channelRoot,
+          );
+          const inspectMonitor = async () =>
+            (await control.inspect(child.label)).pid;
+
+          peers = await bindDarwinScopePeers({
+            verifier,
+            monitorPid: pid,
+            inspectMonitor,
+            signal: listener.signal,
+          });
+          await execute(
+            gate,
+            [
+              profile,
+              node,
+              "-e",
+              siblingConnect,
+              String(port),
+              new URL(probe.baseUrl).host,
+            ],
+            { cwd, env, timeout: 3000 },
+          );
+          assert.equal(deniedPeer, 1);
+          child.io.write("start\n");
+          await child.waitForOutput(/^route-ready\n/u);
+          assert.equal(corroborated, 2);
+          assert.equal(listener.refusals(), 3);
+          assert.deepEqual(listener.counts(), []);
+          assert.deepEqual(probe.evidence(), {
+            ...before,
+            refused: before.refused + 3,
+          });
           const updates: string[] = [];
           const partialSeen = Promise.withResolvers<void>();
           const connection = connectAcpClient(
             acp.ndJsonStream(
-              Writable.toWeb(child.stdin),
-              Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+              Writable.toWeb(child.io),
+              Readable.toWeb(child.io) as ReadableStream<Uint8Array>,
             ),
             {
               async sessionUpdate({ update }) {
@@ -654,24 +736,42 @@ enabled = false
             partialSeen: partialSeen.promise,
           });
           await probe.waitForTurnSocketsClosed();
-          assert.equal(child.exitCode, null);
-          assert.equal(child.signalCode, null);
-          child.stdin.end();
-          assert.deepEqual(await waitForClose(closed, 3_000), [0, null]);
+          assert.equal(corroborated, 3);
+          assert.equal(listener.signal.aborted, false);
+          assert.equal(await inspectMonitor(), pid);
+          assert.deepEqual(listener.counts(), [
+            { kind: "service", destinationId: "codex-probe", count: 1 },
+          ]);
+          await listener.close();
+          // A connected ACP session is long-lived. Exercise the same control-channel
+          // Stop as the owned offline adapter instead of waiting for stdin EOF.
+          step = "verified launchd Stop";
+          child.stop();
+          stopRequested = true;
+          const receipt = await child.waitForRetirement(137);
 
-          return { pid, sessionId };
+          assert.equal(receipt.retired, true);
+          assert.ok(
+            performance.now() - launchedAt < routedScopeTimeoutMs,
+            "Stop must retire the adapter independently of the native deadline",
+          );
+
+          return { pid, sessionId, coalition: peers.coalitionId };
+        } catch (error) {
+          failure = error;
+          throw error;
         } finally {
-          if (!child.stdin.writableEnded) child.stdin.end();
-          await waitForClose(closed, 2_000).catch(async (error: unknown) => {
-            if (!child.kill("SIGKILL")) throw error;
-            await waitForClose(closed, 2_000);
-          });
-          if (child.pid !== undefined) {
-            const deadline = AbortSignal.timeout(2_000);
-
-            while (processGroupAbsent(child.pid) === false)
-              await delay(25, undefined, { signal: deadline });
-            assert.equal(processGroupAbsent(child.pid), true);
+          await listener.close();
+          if (!stopRequested) child.stop();
+          try {
+            await child.dispose();
+          } catch (cleanup) {
+            if (failure)
+              throw new AggregateError(
+                [failure, cleanup],
+                "Codex scope verification and cleanup failed",
+              );
+            throw cleanup;
           }
           verified = true;
         }
@@ -693,13 +793,10 @@ enabled = false
             assert.equal(first, "partial received");
             probe.assertTurnSocketsOpen();
             assert.deepEqual(probe.evidence(), {
-              egress: [
-                { kind: "service", destinationId: "codex-probe", count: 1 },
-              ],
               tunnels: 1,
               requests: 1,
               completedResponses: 0,
-              refused: 2,
+              refused: 3,
               tlsErrors: 1,
             });
             step = "cancellation and socket closure";
@@ -732,13 +829,10 @@ enabled = false
                 ),
             );
             assert.deepEqual(probe.evidence(), {
-              egress: [
-                { kind: "service", destinationId: "codex-probe", count: 2 },
-              ],
               tunnels: 2,
               requests: 2,
               completedResponses: 1,
-              refused: 2,
+              refused: 6,
               tlsErrors: 1,
             });
             step = "reconnected turn socket cleanup";
@@ -747,11 +841,7 @@ enabled = false
 
         assert.notEqual(restarted.pid, cancelled.pid);
         assert.notEqual(restarted.sessionId, cancelled.sessionId);
-        step = "lease shutdown";
-        probe.shutdownLease();
-        assert.deepEqual(probe.evidence().egress, [
-          { kind: "service", destinationId: "codex-probe", count: 2 },
-        ]);
+        assert.notEqual(restarted.coalition, cancelled.coalition);
         assert.equal(await readFile(fixture.config, "utf8"), configText);
       } finally {
         t.diagnostic(JSON.stringify({ step, ...probe.evidence() }));

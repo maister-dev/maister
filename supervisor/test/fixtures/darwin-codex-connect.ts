@@ -1,15 +1,12 @@
 import type { Server } from "node:net";
-import type {
-  HostEgressLease,
-  HostEgressOwner,
-} from "../../src/host-egress-lease";
+import type { HostEgressLeaseInput } from "../../src/host-egress-lease";
+import type { DarwinPeerProof } from "../../src/darwin-peer-proof";
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFile, unlink, writeFile } from "node:fs/promises";
-import { createServer as createProxy } from "node:http";
 import { createServer as createOrigin } from "node:https";
 import { Socket } from "node:net";
 import { join } from "node:path";
@@ -22,7 +19,10 @@ import {
   parseEffectiveIsolationPolicy,
 } from "../../../runtime/isolation-access-policy";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
-import { createHostEgressLease } from "../../src/host-egress-lease";
+import {
+  type HostEgressListener,
+  openHostEgressListener,
+} from "../../src/host-egress-listener";
 
 const execute = promisify(execFile);
 const host = "codex-probe.maister.invalid";
@@ -185,14 +185,13 @@ async function listen(server: Server): Promise<number> {
 export type CodexConnectProbe = Readonly<{
   baseUrl: string;
   caPath: string;
-  proxyPort: number;
+  openRoute: (prove: DarwinPeerProof) => Promise<HostEgressListener>;
   originPort: number;
   prompt: string;
   answer: string;
   cancelPrompt: string;
   partialAnswer: string;
   evidence: () => Readonly<{
-    egress: ReturnType<HostEgressLease["counts"]>;
     tunnels: number;
     requests: number;
     completedResponses: number;
@@ -201,21 +200,19 @@ export type CodexConnectProbe = Readonly<{
   }>;
   assertTurnSocketsOpen: () => void;
   waitForTurnSocketsClosed: () => Promise<void>;
-  shutdownLease: () => void;
   close: () => Promise<void>;
 }>;
 
 function issueTestLease(
   authority: string,
-  proxyPort: number,
   signal: AbortSignal,
-): Readonly<{ owner: HostEgressOwner; lease: HostEgressLease }> {
+): HostEgressLeaseInput {
   const catalogue = {
     services: [{ id: serviceId, authority, address: loopback }],
     destinations: [],
-    protectedEndpoints: [{ address: loopback, port: proxyPort }],
+    protectedEndpoints: [{ address: loopback, port: 1 }],
     protectedAuthorities: [],
-    reservedLocalPorts: [proxyPort],
+    reservedLocalPorts: [1],
   } as const;
   const policy = parseEffectiveIsolationPolicy({
     version: 1,
@@ -260,7 +257,8 @@ function issueTestLease(
       expiresAt: new Date(Date.now() + policy.limits.timeoutMs).toISOString(),
     }),
   });
-  const lease = createHostEgressLease({
+
+  return {
     owner,
     ownerSignal: signal,
     isCurrent: (candidate) => candidate.executionId === owner.executionId,
@@ -268,9 +266,7 @@ function issueTestLease(
     async resolve() {
       throw new Error("The test-only local service must never resolve DNS");
     },
-  });
-
-  return { owner, lease };
+  };
 }
 
 /** A private test origin. No DNS lookup and no connection to a caller-supplied address. */
@@ -358,101 +354,65 @@ export async function openCodexConnectProbe(
   origin.on("tlsClientError", () => {
     tlsErrors++;
   });
-  const proxy = createProxy((_request, response) => {
-    refused++;
-    response.writeHead(405).end();
+  origin.on("secureConnection", () => {
+    tunnels++;
   });
-  const servers = [origin, proxy];
+  const routes = new Set<HostEgressListener>();
   const ownerSignal = new AbortController();
 
-  for (const server of servers) server.on("connection", track);
+  origin.on("connection", track);
   const close = async (): Promise<void> => {
     ownerSignal.abort();
-    const closing = servers
-      .filter((server) => server.listening)
-      .map(
-        (server) =>
-          new Promise<void>((resolve, reject) => {
-            server.close((error) => (error ? reject(error) : resolve()));
-          }),
-      );
+    await Promise.all([...routes].map((route) => route.close()));
+    if (!origin.listening) return;
+    const stopped = new Promise<void>((resolve, reject) => {
+      origin.close((error) => (error ? reject(error) : resolve()));
+    });
 
-    for (const socket of sockets) {
-      closing.push(
-        new Promise<void>((resolve) => {
-          socket.once("close", () => resolve());
-          socket.destroy();
-        }),
-      );
-    }
-    await Promise.all(closing);
-    assert.equal(sockets.size, 0);
-    assert.ok(servers.every((server) => !server.listening));
+    for (const socket of sockets) socket.destroy();
+    await stopped;
   };
 
   try {
     const originPort = await listen(origin);
-    const proxyPort = await listen(proxy);
-
     const authority = `${host}:${originPort}`;
-    const { owner, lease } = issueTestLease(
-      authority,
-      proxyPort,
-      ownerSignal.signal,
-    );
-
-    // This private fixture supplies the known owner for a single launched test.
-    proxy.on("connect", (request, inbound, head) => {
-      if (
-        !(inbound instanceof Socket) ||
-        request.url !== authority ||
-        request.headers.host !== request.url ||
-        request.headers.authorization !== undefined ||
-        request.headers["proxy-authorization"] !== undefined
-      ) {
-        refused++;
-        inbound.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-
-        return;
-      }
-      inbound.pause();
-      if (head.length > 0) inbound.unshift(head);
-      void lease
-        .connect({
-          owner,
-          authority,
-          client: inbound,
-          accept() {
-            tunnels++;
-            tunnelSocket = inbound;
-            inbound.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-          },
-        })
-        .catch(() => {
-          refused++;
-        });
-    });
 
     return {
       baseUrl: `https://${authority}/v1`,
-      proxyPort,
       originPort,
+      async openRoute(prove) {
+        const listener = await openHostEgressListener({
+          ...issueTestLease(authority, ownerSignal.signal),
+          async provePeer(socket, _owner, signal) {
+            const allowed = await prove(socket, signal);
+
+            if (allowed) tunnelSocket = socket;
+
+            return allowed;
+          },
+        });
+
+        routes.add(listener);
+
+        return listener;
+      },
       caPath,
       prompt,
       answer,
       cancelPrompt,
       partialAnswer,
       evidence: () => ({
-        egress: lease.counts(),
         tunnels,
         requests,
         completedResponses,
-        refused,
+        refused: [...routes].reduce(
+          (count, route) => count + route.refusals(),
+          refused,
+        ),
         tlsErrors,
       }),
       assertTurnSocketsOpen() {
         assert.ok(tunnelSocket && originSocket);
-        assert.equal(lease.signal.aborted, false);
         assert.equal(tunnelSocket.destroyed, false);
         assert.equal(originSocket.destroyed, false);
       },
@@ -468,14 +428,9 @@ export async function openCodexConnectProbe(
             .filter((socket) => !socket.closed)
             .map((socket) => once(socket, "close", { signal })),
         );
-        assert.equal(lease.signal.aborted, false);
         assert.equal(tunnelSocket.closed, true);
         assert.equal(originSocket.closed, true);
         assert.equal(sockets.size, 0);
-      },
-      shutdownLease() {
-        ownerSignal.abort();
-        assert.equal(lease.signal.aborted, true);
       },
       close,
     };
