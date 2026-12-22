@@ -238,9 +238,21 @@ function workflowInventory() {
 
 const { values } = parseArgs({ options: {
   report: { type: "string", multiple: true }, reference: { type: "string", multiple: true },
+  "reference-root": { type: "string" }, "report-root": { type: "string" },
 } });
 
-function reportCases(report, execution) {
+// A retained report may name a detached worktree that no longer exists.
+// Require an explicit root for that side. Never match by path suffix.
+function vitestOwner(checkout, filename) {
+  assert(isAbsolute(checkout) && isAbsolute(filename), "Vitest requires absolute checkout and file paths");
+  const file = relative(checkout, filename).replaceAll("\\", "/");
+  const row = byPath.get(file);
+  assert(/^(web|supervisor|mcp)\//.test(file) && row && row.project !== "browser",
+    "Wrong Vitest owner: " + file);
+  return row;
+}
+
+function reportCases(report, execution, checkout) {
   if (execution) {
     if (report.testResults || report.nodeTests) assert.equal(report.success, true, "Failed test execution");
     else assert.equal(report.errors.length, 0, "Playwright reported errors");
@@ -289,9 +301,8 @@ function reportCases(report, execution) {
       "Node pass count differs from runner summary");
   } else if (report.testResults) {
     for (const suite of report.testResults) {
-      const file = relative(root, suite.name).replaceAll("\\", "/");
-      const row = byPath.get(file);
-      assert(row && row.project !== "browser", "Wrong Vitest owner: " + file);
+      const row = vitestOwner(checkout, suite.name);
+      const file = row.path;
       for (const item of suite.assertionResults)
         record(file, row.project, [...item.ancestorTitles, item.title], item.status, item.duration);
     }
@@ -301,10 +312,12 @@ function reportCases(report, execution) {
   return cases;
 }
 
+const referenceRoot = values["reference-root"] ?? root;
+const reportRoot = values["report-root"] ?? root;
 const references = values.reference ?? [];
 const paths = values.report ?? [];
 if (references.length) assert.equal(references.length, paths.length, "Provide one reference per report");
-const reports = paths.map(file => reportCases(JSON.parse(readFileSync(file, "utf8")), references.length > 0));
+const reports = paths.map(file => reportCases(JSON.parse(readFileSync(file, "utf8")), references.length > 0, reportRoot));
 // Use the setup and project names actually selected by Playwright. A whole
 // live configuration can contain mutually exclusive native specialists.
 // Describe the per-owner provisioning for a focused selection here.
@@ -330,13 +343,11 @@ const browserProfiles = reports.flatMap((cases, index) => {
 });
 const comparisons = references.map((file, i) => {
   const reference = JSON.parse(readFileSync(file, "utf8"));
-  if (!Array.isArray(reference)) return compareTestCases(reportCases(reference, false), reports[i]);
+  if (!Array.isArray(reference)) return compareTestCases(reportCases(reference, false, referenceRoot), reports[i]);
   const discovery = reference.map(item => {
-    assert(isAbsolute(item.file), "Expected an absolute Vitest discovery path");
-    const file = relative(root, item.file).replaceAll("\\", "/");
-    assert(/^(web|supervisor|mcp)\//.test(file) && byPath.get(file)?.project === item.projectName &&
-      item.projectName !== "browser" && item.projectName, "Unknown Vitest file or project: " + file);
-    return { file, project: item.projectName, name: item.name };
+    const row = vitestOwner(referenceRoot, item.file);
+    assert(row.project === item.projectName, "Wrong Vitest project: " + row.path);
+    return { file: row.path, project: row.project, name: item.name };
   });
   return compareVitestList(discovery, reports[i]);
 });

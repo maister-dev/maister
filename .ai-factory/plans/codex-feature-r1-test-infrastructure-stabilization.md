@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 pinned reference and C6 unfiltered prompt verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 exact Node 24 reference, C6 unfiltered verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -449,6 +449,7 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Reject missing, duplicate, skipped, wrong-owner and renamed cases, including unnumbered and repeated parameters. Verify 23 requirement groups.
   - [x] Reject empty focused runs under custom reporters and verify project, files, filtered parameters, digest, first-attempt success and invocation identity.
   - [x] Accept runtime Vitest list references and reject materialized parameter, count, skip and flattened hierarchy collisions.
+  - [x] Compare retained evidence from different worktree roots with explicit path ownership. Accept 183 exact reference cases, and reject the wrong worktree.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -764,6 +765,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C6 · T24. Share the real fork, IPC and 16 KiB output capture across Agent, Flow and consensus. Keep target IDs, recovery steps, gate predicates and launcher acknowledgments in the owner. Stop retaining completed Agent handles. Four selected drivers passed, including physical death and native recovery. Flow's Pino interception hid the migration event. Forward fixture observations while retaining privacy assertions and clearing captured fields per case. Both request-bearing refusal cases and the live driver passed 3/3 with a visible migration. Web types passed. Repeat the unfiltered set before closure.
 
 - C4/C5 · T13/T15/T17. Original 29/29 concealed 3/4 failures on `ingest.integration.test.ts -t 'advances stale epochs|ACKs only after commit|degrades a host|steps over an event'`. The missing contiguous prefix changed stale classification, ACK count and skip count. Recreate the prefix through the real ingestor with epoch 2 released. Node 24.24.0 selected 4/4, standard and shuffled 29/29. Node 24.22.3 arm64 then passed ten focused runs (seeds 7130–7139), and 29/29 each ordinary, 1729 shuffled and 1779 shuffled with two workers. Each full manifest matched its independently collected pre-change reference. Three containers and migration passes, 28 clones dropped and the single 10,000-row walk kept dedicated. All sweeps clean. This corrects fixture coupling without any throughput claim.
+
+- C8 · T34. Original runtime discovery from the detached master peer failed the absolute-path join. Explicitly identify the original root for each side without altering the reports. The retained reference passed against 183/183 prompt-owner executions. Passing another worktree as the source still rejects the foreign path. No suffix matching or changed count policy.
 
 ## Commit Plan
 
