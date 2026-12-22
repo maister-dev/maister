@@ -175,13 +175,23 @@ test("E2E-ASK-03 races one human assignment across Inbox and Run and replays its
     expect(events.map((item) => item.eventId)).toEqual(
       receipts?.map((item) => item.id),
     );
-    const replay = await request.post(path, {
-      headers: { Origin: origin },
-      data: { response: { journey: winningAnswer } },
-    });
+    // Replay as the same signed-in browser user after the stream catches up.
+    // The launch API client has been idle throughout the human interaction.
+    const replay = await detail.evaluate(
+      async ({ path, winningAnswer }) => {
+        const response = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ response: { journey: winningAnswer } }),
+        });
 
-    expect(replay.status(), await replay.text()).toBe(200);
-    expect(await replay.json()).toMatchObject({
+        return { status: response.status, body: await response.text() };
+      },
+      { path, winningAnswer },
+    );
+
+    expect(replay.status, replay.body).toBe(200);
+    expect(JSON.parse(replay.body)).toMatchObject({
       ok: true,
       runStatus: expect.any(String),
       questionId: question.id,
