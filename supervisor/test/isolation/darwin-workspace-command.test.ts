@@ -70,6 +70,7 @@ for (const fixture of [
   "unqualified_assets",
   "stream_overrun",
   "addressed_cli",
+  "addressed_missing_artifact",
   "addressed_cancel",
   "addressed_unavailable",
   "addressed_stale_capability",
@@ -124,6 +125,9 @@ for (const fixture of [
           contextMounts: null,
         });
         const artifact = { id: "checks", path: "checks.txt" };
+        const artifacts = fixture === "addressed_missing_artifact"
+          ? [artifact, { id: "second", path: "second.txt" }]
+          : [artifact];
         const sibling = join(root, "sibling.txt");
         const started = join(workspace.checkout, "check-started");
         const addressed = fixture.startsWith("addressed_");
@@ -135,7 +139,10 @@ for (const fixture of [
         const workload =
           fixture === "offline_requirement"
             ? "requirementProbe"
-            : fixture === "offline_cli" || fixture === "addressed_cli" || assets
+            : fixture === "offline_cli" ||
+              fixture === "addressed_cli" ||
+              fixture === "addressed_missing_artifact" ||
+              assets
               ? "cli"
               : "check";
         const declarationId =
@@ -165,6 +172,9 @@ for (const fixture of [
           ...(!plain && fixture !== "missing_artifact"
             ? ['printf "checks passed\\n" > "${MAISTER_OUTPUT_FILE%/*}/checks.txt"']
             : []),
+          ...(fixture === "addressed_missing_artifact"
+            ? ['test "$(< "${MAISTER_OUTPUT_FILE%/*}/checks.txt")" = "checks passed" || exit 99']
+            : []),
           ...(assets
             ? ["printf started > check-started", 'test -d "$MAISTER_FLOW_DIR"']
             : []),
@@ -179,7 +189,7 @@ for (const fixture of [
             workload,
             command,
             timeoutMs: fixture === "timeout" ? 2000 : 5000,
-            ...(!plain && { structuredOutput: "jsonFile", artifacts: [artifact] }),
+            ...(!plain && { structuredOutput: "jsonFile", artifacts }),
             ...(assets && { flowAssets: true }),
           },
         ]);
@@ -267,7 +277,7 @@ for (const fixture of [
             declarationId,
             inputGeneration: 1,
             inputDigest,
-            ...(!plain && { artifactKeys: [workspaceArtifactKey(artifact)] }),
+            ...(!plain && { artifactKeys: artifacts.map(workspaceArtifactKey) }),
             ...(addressed && { isolationIntent: intent }),
           },
         };
@@ -574,6 +584,16 @@ for (const fixture of [
             assert.equal(events.at(-1)?.eventId, settled.eventId);
             assert.deepEqual(events.slice(0, -1).map(({ envelope }) => envelope.eventType),
               Array.from({ length: 4 }, () => "runtime_object.available"));
+          }
+          if (fixture === "addressed_missing_artifact") {
+            assert.equal(settled.result.exitCode, 0);
+            assert.equal(await readFile(sibling, "utf8"), "private sibling\n");
+            assert.equal(settled.result.checkValidity, "unavailable");
+            assert.deepEqual(settled.result.objects, []);
+            assert.deepEqual(state.runtimeObjectsByState("pending", "", 10), []);
+            assert.deepEqual(state.runtimeObjectsByState("available", "", 10), []);
+            const events = state.runtimeEventsAfter(state.getRuntimeEventStreamId(), null);
+            assert.deepEqual(events.map(({ eventId }) => eventId), [settled.eventId]);
           }
           assert.equal((await send(route, request)).headers["x-maister-command-replayed"], "true");
           assert.deepEqual((await send(commandPath)).json(), settled);
