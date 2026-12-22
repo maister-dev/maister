@@ -578,6 +578,9 @@ it("IT-CBX-01 company migration preserves existing project data and identity acr
     knowledge_actor: null,
     error_reason: null,
     completion_git_anchor: null,
+    // 0544 must leave pre-existing attempts without repair authority or state.
+    output_repair: null,
+    output_repair_snapshot: null,
   });
   expect(
     (

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 historical readbacks and C5 owner checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 retirement controls and C5 owner checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -271,6 +271,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
   - [x] Separate graph runtime and worktree allocations from the production scan root and Supervisor redirects. Check both Node lines for ledger ownership and retirement without touching the foreign directory.
   - [x] Keep sibling task numbers unique within one project and explicitly reuse across projects. Pass all nine wait-resolver cases and the real HITL host-pressure owner.
+  - [x] Isolate 0406 HITL and attempt writes from the current Drizzle model and assert the exact 0544 null defaults after the Company upgrade.
   - [ ] Confirm the affected graph consumers, named invalid states and explicit clock and namespace handling across domains.
 - [ ] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
@@ -876,6 +877,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T18. The 33-case owner originally observed a still-open stream after disconnect on d4dbd8fed. The entire owner now passes 33/33 on Node 24.22.3 after 01fcaa0b4, alongside the forced-GC and precedence controls. One full pass is not the stability streak.
 
 - T09. Before correction 10 clone-ready but only nine terminal records despite a successful catalog check. Rechecked 21/21 cases on 24.22.3. All ten allocations match by container and name. Deliberate early pool closure records dropped=true with failed retirement. Pending allocation and unclosed case both report template failure. The three failure assertions remain intact. No changes to migration SQL or storage.
+
+- T09/T14. IT-EDGE-ASK-05 failed on columns absent at 0406. IT-CBX-01 rejected the two nullable 0544 additions after the upgrade. Explicit historical SQL now targets the actual predecessor while the full post-upgrade object check includes both nulls. The owning files passed 8/8 and 7/7 on Node 24.22.3.
 
 ## Commit Plan
 

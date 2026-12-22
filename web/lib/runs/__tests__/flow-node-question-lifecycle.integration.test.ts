@@ -73,9 +73,49 @@ const seedLegacyWorkspace: typeof seedWorkspace = async (db, input) => {
   return id;
 };
 
+type QuestionRows = Readonly<{
+  attempt: typeof nodeAttempts.$inferInsert;
+  question: typeof hitlRequests.$inferInsert;
+}>;
+
+async function insertCurrentQuestion(
+  db: Db,
+  { attempt, question }: QuestionRows,
+): Promise<void> {
+  await db.insert(nodeAttempts).values(attempt);
+  await db.insert(hitlRequests).values(question);
+}
+
+// A current Drizzle insert names columns introduced after the 0406 cutoff,
+// including the two output-repair fields added by 0544.
+async function insert0406Question(
+  db: Db,
+  { attempt, question }: QuestionRows,
+): Promise<void> {
+  await db.execute(sql`
+    INSERT INTO node_attempts(id,run_id,node_id,node_type,status,attempt,execution_assignment_id,action_prompt_ordinal,action_resume)
+    VALUES(${attempt.id},${attempt.runId},${attempt.nodeId},${attempt.nodeType},${attempt.status},${attempt.attempt},
+      ${attempt.executionAssignmentId},${attempt.actionPromptOrdinal},${JSON.stringify(attempt.actionResume)}::jsonb)
+  `);
+  await db.execute(sql`
+    INSERT INTO hitl_requests(id,run_id,step_id,kind,prompt,activation_state,flow_node_attempt_id,flow_request_key,schema)
+    VALUES(${question.id},${question.runId},${question.stepId},${question.kind},${question.prompt},${question.activationState},
+      ${question.flowNodeAttemptId},${question.flowRequestKey},${JSON.stringify(question.schema)}::jsonb)
+  `);
+}
+
+const currentSchema = {
+  writeWorkspace: seedWorkspace,
+  writeQuestion: insertCurrentQuestion,
+};
+const schema0406 = {
+  writeWorkspace: seedLegacyWorkspace,
+  writeQuestion: insert0406Question,
+};
+
 async function seedParkedQuestion(
   db: StartedPostgresTestDb["db"],
-  writeWorkspace: typeof seedWorkspace = seedWorkspace,
+  { writeWorkspace, writeQuestion } = currentSchema,
 ) {
   const projectId = await seedProject(db);
   const runId = await seedRun(db, {
@@ -95,7 +135,7 @@ async function seedParkedQuestion(
   const questionId = randomUUID();
   const assignmentId = assignment!.id;
 
-  await db.insert(nodeAttempts).values({
+  const attempt: typeof nodeAttempts.$inferInsert = {
     id: attemptId,
     runId,
     nodeId: "design",
@@ -116,7 +156,7 @@ async function seedParkedQuestion(
       promptOrdinal: 1,
       resumeSessionId: "fixture-acp-session",
     },
-  });
+  };
   const question: typeof hitlRequests.$inferInsert = {
     id: questionId,
     runId,
@@ -141,15 +181,8 @@ async function seedParkedQuestion(
       requestDigest: "a".repeat(64),
     },
   };
-  if (writeWorkspace === seedLegacyWorkspace) {
-    await db.execute(sql`
-      INSERT INTO hitl_requests(id,run_id,step_id,kind,prompt,activation_state,flow_node_attempt_id,flow_request_key,schema)
-      VALUES(${question.id},${question.runId},${question.stepId},${question.kind},${question.prompt},${question.activationState},
-        ${question.flowNodeAttemptId},${question.flowRequestKey},${JSON.stringify(question.schema)}::jsonb)
-    `);
-  } else {
-    await db.insert(hitlRequests).values(question);
-  }
+
+  await writeQuestion(db, { attempt, question });
   const work = await createHitlAssignmentForRun({
     db,
     runId,
@@ -340,7 +373,7 @@ it("IT-EDGE-ASK-05 repairs a pre-upgrade orphan while retaining the task-questio
     await declareCurrentTestDatabaseWriter(prior);
     const { projectId, runId, questionId, workId } = await seedParkedQuestion(
       prior.db,
-      seedLegacyWorkspace,
+      schema0406,
     );
     const taskId = randomUUID();
     const legacyQuestionId = randomUUID();
