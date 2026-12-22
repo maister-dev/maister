@@ -92,10 +92,9 @@ async function seedRunWithNodeAttempt(): Promise<{
     },
     {
       flowRefId: "bugfix",
-      runnerOnRun: true,
+      session: "absent",
       workspace: false,
       task: { title: "Test task", prompt: "do the thing" },
-      run: { runnerSnapshot: null },
     },
   );
   const nodeAttemptId = randomUUID();

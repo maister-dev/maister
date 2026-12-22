@@ -52,7 +52,7 @@ async function seedRun(): Promise<string> {
     { schemaVersion: 1, name: "aif", nodes: [] },
     {
       flowRefId: "aif",
-      runnerOnRun: true,
+      session: "absent",
       workspace: false,
       run: { status: "Pending" },
     },

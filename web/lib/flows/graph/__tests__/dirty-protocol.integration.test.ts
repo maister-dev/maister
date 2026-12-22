@@ -24,6 +24,7 @@ import {
   vi,
 } from "vitest";
 
+import { flowYamlV1Schema } from "@/lib/config.schema";
 import { captureCheckpoint } from "@/lib/flows/graph/workspace-checkpoint";
 import {
   computeDirtySummary,
@@ -217,16 +218,17 @@ describe("runReviewHuman stamps review_tip_sha (ADR-082)", () => {
               commentsVar: "review_comments",
             },
           },
-          transitions: { approve: null, rework: "implement" },
+          transitions: { approve: "done", rework: "implement" },
           rework: {
             allowedTargets: ["implement"],
+            workspacePolicies: ["keep"],
             maxLoops: 2,
             commentsVar: "review_comments",
           },
         },
       ],
     };
-    const graph = compileManifest(manifest as never);
+    const graph = compileManifest(flowYamlV1Schema.parse(manifest));
     const node = graph.nodes.get("review");
 
     expect(node).toBeDefined();
@@ -362,7 +364,7 @@ describe("resolveDirtyWorktree (service, X-2PC/X-ATOMIC)", () => {
       {
         flowRefId: "bugfix",
         repoPath: args.parentRepoPath,
-        runnerOnRun: true,
+        session: "absent",
         task: { title: "Test task", prompt: "do" },
         run: { status: "NeedsInput", currentStepId: "review" },
         workspace: {

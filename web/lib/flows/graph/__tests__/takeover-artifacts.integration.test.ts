@@ -73,7 +73,7 @@ async function seedRun(): Promise<string> {
     },
     {
       flowRefId: "test",
-      runnerOnRun: true,
+      session: "absent",
       run: { status: "HumanWorking" },
     },
   );
@@ -85,7 +85,7 @@ async function seedRun(): Promise<string> {
     nodeId: "work",
     nodeType: "cli",
     attempt: 1,
-    status: "Complete",
+    status: "Succeeded",
   });
 
   await db.insert(schema.nodeAttempts).values({

@@ -3,11 +3,11 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { seedProjectRow } from "./execution-host-seed";
 import { fakeExecutionHosts } from "./fake-execution-host";
+import { resolveTestWorktreesRoot } from "./worktree-test-root";
 
 import * as fullSchema from "@/lib/db/schema";
 import {
@@ -16,10 +16,46 @@ import {
   type TestRunnerAgent,
 } from "@/lib/__tests__/runner-fixtures";
 
-// FIXME(any): the graph-runner suites write seed rows through an untyped
-// schema view because the typed insert builders reject the loose fixture
-// literals. This is the single shared declaration of that cast.
-export const schema = fullSchema as unknown as Record<string, any>;
+export const schema = fullSchema;
+
+type GraphTask = typeof schema.tasks.$inferInsert;
+type GraphRun = typeof schema.runs.$inferInsert;
+type GraphIdentity = Readonly<{
+  taskId: string;
+  runId: string;
+  projectId: string;
+  flowId: string;
+}>;
+
+function graphTask(
+  { taskId, projectId, flowId }: GraphIdentity,
+  overrides: SeedGraphRunOptions["task"],
+): GraphTask {
+  return {
+    number: 1,
+    title: "t",
+    prompt: "p",
+    ...overrides,
+    id: taskId,
+    projectId,
+    flowId,
+  };
+}
+
+function graphRun(
+  { runId, taskId, projectId, flowId }: GraphIdentity,
+  overrides: SeedGraphRunOptions["run"],
+): GraphRun {
+  return {
+    flowVersion: "v1.0.0",
+    status: "Running",
+    ...overrides,
+    id: runId,
+    taskId,
+    projectId,
+    flowId,
+  };
+}
 
 export type SeedFlowRevisionOptions = {
   execTrust?: FlowRevisionExecTrust;
@@ -45,15 +81,17 @@ export type SeedGraphRunOptions = {
   /** Seed a flow_revisions row and set runs.flow_revision_id to it. */
   flowRevision?: boolean | SeedFlowRevisionOptions;
   /** Extra/override columns for the tasks row. */
-  task?: Record<string, unknown>;
+  task?: Readonly<Partial<Omit<GraphTask, "id" | "projectId" | "flowId">>>;
   /** Extra/override columns for the runs row. */
-  run?: Record<string, unknown>;
+  run?: Readonly<
+    Partial<Omit<GraphRun, "id" | "taskId" | "projectId" | "flowId">>
+  >;
   /** Supply the historical INSERT for task schemas predating the current writer. */
   insertTask?: (task: typeof schema.tasks.$inferInsert) => Promise<void>;
   /** Supply the historical INSERT when seeding a Run before current schema migrations. */
   insertRun?: (run: typeof schema.runs.$inferInsert) => Promise<void>;
-  /** Legacy pre-M42 shape: runner triplet on the runs row, no run_sessions. */
-  runnerOnRun?: boolean;
+  /** Session-less fixtures must install their own launch placement when needed. */
+  session?: "default" | "absent";
   /** false skips the workspaces row. */
   workspace?: false | SeedWorkspaceOptions;
 };
@@ -93,10 +131,14 @@ export async function seedGraphRun(
   const installedPath = options.installedPath ?? `/tmp/flows/${flowRefId}`;
   const repoPath = options.repoPath ?? `/tmp/${slug}`;
   const workspace = options.workspace ?? {};
+
+  if (!process.env.MAISTER_WORKTREES_ROOT)
+    throw new Error("Graph fixtures require the owned Vitest worktree root");
+  const root = resolveTestWorktreesRoot("vitest", process.env);
   const worktreePath =
     (workspace === false ? undefined : workspace.worktreePath) ??
-    (await mkdtemp(join(tmpdir(), "wt-")));
-  const runtimeRoot = await mkdtemp(join(tmpdir(), "rt-"));
+    (await mkdtemp(join(root, "wt-")));
+  const runtimeRoot = await mkdtemp(join(root, "rt-"));
   const flowRevision =
     options.flowRevision === true ? {} : options.flowRevision || undefined;
   const flowRevisionId = flowRevision === undefined ? undefined : randomUUID();
@@ -114,7 +156,7 @@ export async function seedGraphRun(
 
   // flows.enabled_revision_id references flow_revisions, so the revision row
   // goes first whenever it is seeded.
-  if (flowRevision !== undefined) {
+  if (flowRevision !== undefined && flowRevisionId !== undefined) {
     await db.insert(schema.flowRevisions).values({
       id: flowRevisionId,
       flowRefId,
@@ -144,39 +186,19 @@ export async function seedGraphRun(
       ? { enabledRevisionId: flowRevisionId }
       : {}),
   });
-  const task = {
-    number: Math.trunc(Math.random() * 1e9) + 1,
-    id: taskId,
-    projectId,
-    title: "t",
-    prompt: "p",
-    flowId,
-    ...options.task,
-  } satisfies typeof schema.tasks.$inferInsert;
+  const identity = { taskId, runId, projectId, flowId };
+  const task = graphTask(identity, options.task);
 
   if (options.insertTask) await options.insertTask(task);
   else await db.insert(schema.tasks).values(task);
-  const run = {
-    id: runId,
-    taskId,
-    projectId,
-    flowId,
+  const run = graphRun(identity, {
     ...(flowRevisionId === undefined ? {} : { flowRevisionId }),
-    flowVersion: "v1.0.0",
-    status: "Running",
-    ...(options.runnerOnRun
-      ? {
-          runnerId: executorId,
-          capabilityAgent: agent,
-          runnerSnapshot: testRunnerSnapshot(executorId, agent),
-        }
-      : {}),
     ...options.run,
-  } satisfies typeof schema.runs.$inferInsert;
+  });
 
   if (options.insertRun) await options.insertRun(run);
   else await db.insert(schema.runs).values(run);
-  if (!options.runnerOnRun) {
+  if (options.session !== "absent") {
     await db.insert(schema.runSessions).values({
       id: randomUUID(),
       runId,

@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C4 graph fixture migration. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C5 asynchronous observations. Hosted CI is not authorized.
 
 ## Settings
 
@@ -452,6 +452,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - C3 experiment only. Paired title selector K02|K04|K10|K11|IT-HPL-03. Each arm passed 36/36 selected, with eight intentionally filtered per invocation. Candidate seconds 45.33, 44.01, 44.88, 49.31, 48.59, 51.88, median 46.96 s. Three template containers and six clone closures per run versus six starts. Saving 9.395 s (16.7%) missed the 11.97 s screening floor. Peak individual RSS 565510144 bytes exceeded 520683520. Concurrent checks and warm images limit attribution. Reject adoption, keep the candidate commit for reproducibility. T11 open for isolated cold/warm and full resource measurements.
 
 - C2 shared owner. The focused CLI ran a real template control, reported one passed and three filtered, and released its own invocation. 51/51 runner checks passed outside the socket-restricted sandbox. Package switch is coupled to C9 to avoid breaking External build identity.
+
+- C4 partial. Removed the loose graph schema, made case identity immutable in typed task and Run builders, confined generated paths to Vitest ownership and migrated session-less call sites. Typed conversion caught stale fields. Initial eight consumers passed 63/63. Extended cohort 119/120 exposed an invalid unparsed ADR-082 manifest. RED missing workspacePolicies and null transition, GREEN 11/11 in dirty-protocol with schema parsing and explicit keep policy. Broader domain and historical classification remains open.
 
 ## Commit Plan
 
