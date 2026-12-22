@@ -2,12 +2,13 @@ import type { FlowRevisionExecTrust } from "@/lib/db/schema";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 
 import { seedProjectRow } from "./execution-host-seed";
 import { fakeExecutionHosts } from "./fake-execution-host";
-import { resolveTestWorktreesRoot } from "./worktree-test-root";
+import { invocationFromEnvironment, registerRoot } from "./process-invocation";
+import { vitestGraphRoot } from "./worktree-test-root";
 
 import * as fullSchema from "@/lib/db/schema";
 import {
@@ -132,9 +133,12 @@ export async function seedGraphRun(
   const repoPath = options.repoPath ?? `/tmp/${slug}`;
   const workspace = options.workspace ?? {};
 
-  if (!process.env.MAISTER_WORKTREES_ROOT)
-    throw new Error("Graph fixtures require the owned Vitest worktree root");
-  const root = resolveTestWorktreesRoot("vitest", process.env);
+  const root = vitestGraphRoot();
+  const created = await mkdir(root, { recursive: true, mode: 0o700 });
+  const invocation = invocationFromEnvironment();
+
+  if (created && invocation) await registerRoot(invocation, root, "worktrees");
+
   const worktreePath =
     (workspace === false ? undefined : workspace.worktreePath) ??
     (await mkdtemp(join(root, "wt-")));

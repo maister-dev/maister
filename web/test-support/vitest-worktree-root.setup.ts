@@ -8,10 +8,12 @@ import { invocationFromEnvironment, registerRoot } from "./process-invocation";
 import {
   cleanupTestWorktrees,
   createTestWorktreesRoot,
+  vitestGraphRoot,
 } from "./worktree-test-root";
 
 const invocationId = `${process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID ?? "vitest"}-${process.pid}`;
 const worktreesRoot = createTestWorktreesRoot("vitest", invocationId);
+const graphRoot = vitestGraphRoot();
 const originalWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
 const originalCaseName = process.env.MAISTER_TEST_CASE_NAME;
 
@@ -59,6 +61,9 @@ if (invocation) {
   await mkdir(worktreesRoot, { recursive: true });
   await registerRoot(invocation, worktreesRoot, "worktrees");
 }
+
+// Separate hooks ensure either root is still retired if the other fails.
+afterAll(() => cleanupTestWorktrees(graphRoot));
 
 afterAll(async () => {
   try {

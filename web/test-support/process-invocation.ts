@@ -1042,6 +1042,7 @@ export async function invocationRootPresent(
     throw new InvocationOwnershipError(
       `root ownership changed: ${record.rootRole}`,
     );
+
   return true;
 }
 

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: Web integration failure attribution and fixture verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: owner checks and local regression. Hosted CI is not authorized.
 
 ## Settings
 
@@ -264,7 +264,8 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
-  - [ ] Prove named invalid states and explicit clock and namespace handling across domains.
+  - [x] Separate graph runtime and worktree allocations from the production scan root and Supervisor redirects. Check both Node lines for ledger ownership and retirement without touching the foreign directory.
+  - [ ] Confirm the affected graph consumers, named invalid states and explicit clock and namespace handling across domains.
 - [ ] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
   - [x] Reuse the typed event Run shape in all three suites, including the independent transaction. Verify consumer readback, stale epochs, duplicate refusal, receipts and recovery.
@@ -842,6 +843,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C9 · T39. The integration job had no recognized attempt owner in the summarizer (RED). On Node 24.22.3 the lane, workflow and isolation evidence checks now pass 66/66 including tracked vs discovered selection and changed upload paths. Node 26.13.1 passed the preceding observer checkpoint 66/66. The integration label, Chromium provisioning and heavy-check entry point are unchanged. These controls do not verify hosted publication.
 
 - C5 · T18. The unmodified Attention stream disconnect regression failed on d4dbd8fed after GC. An isolated Request and the original streamAbortSignal reproduced a lost listener on 24.22.3 and 24.24.0, but not 26.13.1. Retaining the Request fixed both Node 24 controls. A NextRequest, real ReadableStream and inspector GC passed 10/10 on each Node plus both already-aborted input orders. Preserve all 13 callers’ original precedence, no new listeners or public API changes. Web typecheck passed. Targeted lint had zero errors and 336 warnings. Owner replay pending.
+
+- C4 · T14. The d4dbd8fed remainder exposed the context-mount confinement regression and failures in two Supervisor owners. The previous path resolver rejects a Supervisor-owned worktree directory. Even a sibling sharing the scan root string prefix fails the existing context-mount witness. On 24.22.3 and 26.13.1 a graph-prefixed sibling satisfied both controls. Its invocation marker was checked, removal left the unrelated supervisor root intact. The existing worktree validator and Git retirement checks remain. Web types and targeted lint passed. Verify all affected integration cases separately.
 
 ## Commit Plan
 
