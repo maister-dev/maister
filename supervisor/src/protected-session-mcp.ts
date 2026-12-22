@@ -14,6 +14,7 @@ import {
   retireUnstartedProtectedMcpFacade,
 } from "./darwin-durable-mcp-facade";
 import { openDarwinOwnedMcp } from "./darwin-owned-mcp";
+import { workspaceProjectBindingDigest } from "./host-state";
 import {
   protectedMcpUnavailable,
   resolveProtectedMcpAuthority,
@@ -77,24 +78,38 @@ export function requireProtectedMcpSelection(
 function currentBinding(
   state: HostState,
   workspaceId: string,
+  generation: number,
 ): ProtectedMcpGrant["binding"] {
   const workspace = state.getWorkspace(workspaceId);
   if (!workspace || workspace.companyId != null || workspace.projectSlug === "_company")
     throw protectedMcpUnavailable();
   const binding = state.getActiveProjectBinding(workspace.projectSlug);
-  if (!binding) throw protectedMcpUnavailable();
-  return { kind: "project", repositoryId: workspace.projectSlug, ...binding };
+  if (
+    !binding ||
+    state.workspacePreparationProjectBindingDigest(workspaceId, generation) !==
+      workspaceProjectBindingDigest(workspace.projectSlug, binding)
+  )
+    throw protectedMcpUnavailable();
+  return {
+    kind: "project",
+    repositoryId: workspace.projectSlug,
+    grantRevision: binding.grantRevision,
+    sourceRevision: binding.sourceRevision,
+  };
 }
 
 export function protectedSessionMcpAuthority(input: Readonly<{
   state: HostState;
   request: StartSessionRequest;
   admission: QualifiedProtectedCreateLaunch;
-  driver: OfflineMcpDriver;
+  driver: Pick<OfflineMcpDriver, "webOrigin" | "installedFacade">;
   facade: McpServerInput;
 }>) {
   const { state, request, admission, driver, facade } = input;
   const { intent, reservation, hostSessionId, signal } = admission;
+  const workspace = intent.target.workspace;
+  if (!workspace || workspace.id !== request.executionWorkspaceId)
+    throw protectedMcpUnavailable();
 
   return resolveProtectedMcpAuthority({
     state,
@@ -108,7 +123,7 @@ export function protectedSessionMcpAuthority(input: Readonly<{
       hostSessionId,
       authorityDigest: intent.authorityDigest,
       mcpId: "maister",
-      binding: currentBinding(state, request.executionWorkspaceId),
+      binding: currentBinding(state, workspace.id, workspace.generation),
       webOrigin: driver.webOrigin,
       facade,
       stepId: request.stepId,

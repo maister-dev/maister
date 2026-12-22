@@ -111,7 +111,7 @@ import { isSupervisorError, SupervisorError } from "./types";
 import { prepareOwnedWorkspace } from "./prepare-owned-workspace";
 import { applyFence } from "./execution-fence";
 import { REPLAYED_HEADER } from "./command-receipts";
-import { isUnconfirmedWorkspaceReceipt } from "./host-state";
+import { isUnconfirmedWorkspaceReceipt, workspaceProjectBindingDigest } from "./host-state";
 import { materializeWorkspaceInputs } from "./workspace-input-materialization";
 import { inspectWorkspace, loadPreparedWorkspace } from "./workspace-status";
 import {
@@ -362,6 +362,7 @@ type WorkspaceEffect = (
   | { request: WorkspaceIntegrityRequest; binding: WorkspaceIntegrityBinding }
 ) & Readonly<{
   sourceDigest: string | null;
+  projectBindingDigest?: string;
   preparationStop?: true;
   run: (
     assertOwner: () => void,
@@ -804,6 +805,9 @@ export function registerWorkspacePreparation(args: {
             | { removalProof?: string }
             | undefined)
         : undefined;
+    const projectBindingDigest = request.command.kind === "workspace.prepare"
+      ? (row.body as { projectBindingDigest?: string }).projectBindingDigest
+      : undefined;
     const retirement = qualification?.terminalRetirement();
     const applied = phase === "completed" ? qualification?.applied() : undefined;
     const application = applied && qualification ? {
@@ -820,6 +824,7 @@ export function registerWorkspacePreparation(args: {
         body: {
           ...outcome,
           sourceDigest: effect.sourceDigest,
+          ...(projectBindingDigest && { projectBindingDigest }),
           ...(checkpoint?.checkpointCommit
             ? { checkpointCommit: checkpoint.checkpointCommit }
             : {}),
@@ -904,7 +909,11 @@ export function registerWorkspacePreparation(args: {
     const { command, owner } = request;
     const requestDigest = workspaceCommandRequestDigest(request, binding);
     const existing = state.getReceipt(command.id);
-    const historical = existing?.body as { workspacePhase?: string; sourceDigest?: string | null } | undefined;
+    const historical = existing?.body as {
+      workspacePhase?: string;
+      sourceDigest?: string | null;
+      projectBindingDigest?: string;
+    } | undefined;
     const reconcile = existing && isUnconfirmedWorkspaceReceipt(existing) &&
       retainsReconciliationOwner(existing, effect);
     if (
@@ -944,7 +953,9 @@ export function registerWorkspacePreparation(args: {
       existing &&
       !effect.preparationStop &&
       (!reconcile || historical?.sourceDigest !== undefined) &&
-      historical?.sourceDigest !== sourceDigest
+      (historical?.sourceDigest !== sourceDigest ||
+        (historical?.projectBindingDigest !== undefined &&
+          historical.projectBindingDigest !== effect.projectBindingDigest))
     )
       return reply
         .status(409)
@@ -1062,6 +1073,7 @@ export function registerWorkspacePreparation(args: {
       httpStatus: 202,
       body: {
         sourceDigest,
+        ...(effect.projectBindingDigest && { projectBindingDigest: effect.projectBindingDigest }),
         ...(effect.preparationStop && { preparationStopped: true }),
         ...(command.kind === "workspace.materialize" && { inputStagingId: randomUUID() }),
         workspaceTarget: binding.target,
@@ -1550,6 +1562,11 @@ export function registerWorkspacePreparation(args: {
         );
     const request = parsed.data;
     const source = getSource(sources, directories, request);
+    const repositoryId = request.payload.mode === "ownWorktree" || request.payload.mode === "readOnlyCheckout"
+      ? request.payload.repositoryId : undefined;
+    const projectBinding = repositoryId === undefined ? undefined : state.getActiveProjectBinding(repositoryId);
+    const projectBindingDigest = repositoryId && projectBinding && projectBinding.locator === source
+      ? workspaceProjectBindingDigest(repositoryId, projectBinding) : undefined;
     return admit(reply, {
       request,
       binding: {
@@ -1557,6 +1574,7 @@ export function registerWorkspacePreparation(args: {
         target: WORKSPACE_PREPARE_TARGET,
       },
       sourceDigest: source === null ? null : workspaceEvidenceDigest(source),
+      ...(projectBindingDigest && { projectBindingDigest }),
       ...(route.endsWith("/stop") && { preparationStop: true as const }),
       run: (assertOwner, assertMayCreate) =>
         prepareOwnedWorkspace({
@@ -2270,6 +2288,7 @@ export function registerWorkspacePreparation(args: {
         workspaceProcess: _workspaceProcess,
         workspaceProcessRetired: _workspaceProcessRetired,
         sourceDigest: _sourceDigest,
+        projectBindingDigest: _projectBindingDigest,
         priorWorkspaceReceipt: _priorWorkspaceReceipt,
         workspaceOwner: _workspaceOwner,
         integrityRetainedOwner: _integrityRetainedOwner,

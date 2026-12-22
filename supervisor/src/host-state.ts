@@ -665,10 +665,7 @@ export type HostState = {
   applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
   getProjectRepository(repositoryId: string): string | undefined;
   getProjectRepositoryRevision(repositoryId: string): string | undefined;
-  getActiveProjectBinding(repositoryId: string): Readonly<{
-    grantRevision: string;
-    sourceRevision: string;
-  }> | undefined;
+  getActiveProjectBinding(repositoryId: string): ActiveProjectBinding | undefined;
   boundRepository(
     projectId: string,
     grant: string,
@@ -740,6 +737,7 @@ export type HostState = {
   getWorkspace(id: string): WorkspaceRow | null;
   getWorkspaceExecutionState(id: string): WorkspaceExecutionState | null;
   workspacePreparationBaseline(handle: string, generation: number): string | null;
+  workspacePreparationProjectBindingDigest(handle: string, generation: number): string | null;
   journalWorkspaceRemoval(commandId: string, dispositionId: string, proof: string): void;
   recordWorkspaceInput(id: string, generation: number, digest: string, mode: WorkspacePrepareInput["mode"]): void;
   recordWorkspaceMaterialization(id: string, generation: number, digest: string): void;
@@ -1819,6 +1817,27 @@ function applyHostCompanyBinding(
   }
 }
 
+type ActiveProjectBinding = Readonly<{
+  grantRevision: string;
+  sourceRevision: string;
+  locator: string;
+  digest: string;
+}>;
+
+export function workspaceProjectBindingDigest(
+  repositoryId: string,
+  binding: ActiveProjectBinding,
+): string {
+  return workspaceEvidenceDigest({
+    version: 1,
+    repositoryId,
+    grantRevision: binding.grantRevision,
+    sourceRevision: binding.sourceRevision,
+    locator: binding.locator,
+    digest: binding.digest,
+  });
+}
+
 type StoredProjectBinding = {
   project_id: string;
   revision: string;
@@ -2520,22 +2539,20 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     });
   }
 
-  const operationalIntegrity = createOperationalIntegrityStore({
-    db,
-    storage,
-    stateDirReal,
-    now,
-    logger: opts.logger,
-  });
-  const outbox = createOutboxStore(ctx, () => {
-    void operationalIntegrity
-      .reclaimAllReleasedWorkspaceSnapshots()
-      .catch(() => {});
-  });
-  const receipts = createReceiptsStore(ctx, {
-    getHostState: () => state,
-    appendRuntimeEvent: outbox.appendRuntimeEvent,
-  });
+  function completedWorkspacePreparation(handle: string, generation: number) {
+    return db.prepare(`
+      SELECT min(json_extract(r.body_json,'$.result.workspace.observedCommit')) AS baseline,
+        min(json_extract(r.body_json,'$.projectBindingDigest')) AS bindingDigest
+      FROM command_receipts r JOIN workspaces w ON w.run_id=r.run_id
+      JOIN workspace_execution_state x ON x.workspace_id=w.id
+      WHERE w.id=? AND x.generation=? AND r.kind='workspace.prepare' AND r.phase='completed'
+        AND json_extract(r.body_json,'$.result.workspace.handle')=w.id
+        AND json_extract(r.body_json,'$.result.workspace.generation')=x.generation
+        AND json_extract(r.body_json,'$.result.workspace.mode')=x.preparation_mode
+        AND json_extract(r.body_json,'$.result.inputDigest')=x.input_digest
+      HAVING count(*)=1`).get(handle, generation);
+  }
+
   const state: HostState = {
     limits,
     hostKey,
@@ -2575,10 +2592,11 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     },
     getActiveProjectBinding(repositoryId) {
       const row = db.prepare(
-        "SELECT CAST(revision AS TEXT) AS revision, source_revision FROM host_project_bindings WHERE project_id=? AND repository_id=? AND locator IS NOT NULL",
+        "SELECT CAST(revision AS TEXT) AS revision, source_revision, locator, digest FROM host_project_bindings WHERE project_id=? AND repository_id=? AND locator IS NOT NULL",
       ).get(repositoryId, repositoryId);
-      return typeof row?.revision === "string" && typeof row.source_revision === "string"
-        ? { grantRevision: row.revision, sourceRevision: row.source_revision }
+      return typeof row?.revision === "string" && typeof row.source_revision === "string" &&
+        typeof row.locator === "string" && typeof row.digest === "string"
+        ? { grantRevision: row.revision, sourceRevision: row.source_revision, locator: row.locator, digest: row.digest }
         : undefined;
     },
     getProjectRepositoryRevision(repositoryId) {
@@ -3555,17 +3573,12 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
       return row ?? null;
     },
     workspacePreparationBaseline(handle, generation) {
-      const row = db.prepare(`
-        SELECT min(json_extract(r.body_json,'$.result.workspace.observedCommit')) AS baseline
-        FROM command_receipts r JOIN workspaces w ON w.run_id=r.run_id
-        JOIN workspace_execution_state x ON x.workspace_id=w.id
-        WHERE w.id=? AND x.generation=? AND r.kind='workspace.prepare' AND r.phase='completed'
-          AND json_extract(r.body_json,'$.result.workspace.handle')=w.id
-          AND json_extract(r.body_json,'$.result.workspace.generation')=x.generation
-          AND json_extract(r.body_json,'$.result.workspace.mode')=x.preparation_mode
-          AND json_extract(r.body_json,'$.result.inputDigest')=x.input_digest
-        HAVING count(*)=1`).get(handle, generation);
+      const row = completedWorkspacePreparation(handle, generation);
       return typeof row?.baseline === "string" ? row.baseline : null;
+    },
+    workspacePreparationProjectBindingDigest(handle, generation) {
+      const row = completedWorkspacePreparation(handle, generation);
+      return typeof row?.bindingDigest === "string" ? row.bindingDigest : null;
     },
     journalWorkspaceRemoval(commandId, dispositionId, proof) {
       storage.write(() => {
