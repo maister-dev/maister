@@ -1,3 +1,5 @@
+import type { SelectedBrowserSet } from "./browser-fixture-profiles.ts";
+
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -12,7 +14,7 @@ const selection = z.object({
 });
 
 type Selection = z.infer<typeof selection>;
-type BrowserSeed = "native" | "spaces" | "standard" | "base";
+type BrowserSeed = "native" | "selected" | "spaces" | "standard" | "base";
 
 const setup = "setup/auth.setup.ts";
 
@@ -32,7 +34,31 @@ export function selectBrowserSeed(owners: readonly string[]): BrowserSeed {
   if (!owners.includes(setup) || scenarios.length === 0) return "standard";
   if (sets.includes("standard")) return "standard";
 
+  if (sets.includes("selected")) return "selected";
+
   return sets.includes("spaces") ? "spaces" : "base";
+}
+
+export function selectedBrowserSets(
+  owners: readonly string[],
+): SelectedBrowserSet[] {
+  const seed = selectBrowserSeed(owners);
+
+  if (seed === "standard" || seed === "native")
+    throw new Error(`Cannot provision selected sets for ${seed} installation`);
+
+  const selected = new Set<SelectedBrowserSet>();
+
+  for (const owner of owners) {
+    if (owner === setup) continue;
+    const profile = browserFixtureProfile(owner);
+
+    if (profile.seed === "selected" || profile.seed === "spaces") {
+      for (const key of profile.reads) selected.add(key);
+    }
+  }
+
+  return [...selected].sort();
 }
 
 const reporter = "./e2e/selection-reporter.ts";
@@ -64,6 +90,14 @@ export function selectionArguments(args: readonly string[]): {
 async function readSelection(root: string, name: string): Promise<Selection> {
   return selection.parse(
     JSON.parse(await readFile(path.join(root, name), "utf8")),
+  );
+}
+
+export async function readPlannedSets(
+  root: string,
+): Promise<SelectedBrowserSet[]> {
+  return selectedBrowserSets(
+    (await readSelection(root, "planned.json")).owners,
   );
 }
 

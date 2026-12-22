@@ -11,29 +11,16 @@ import path from "node:path";
 
 import { test, expect } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
 import { singleValue, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import {
+  loadScratchDetailFixture,
+  loadScratchFixtures,
+} from "./_seed/fixtures";
 import { stopScratchFixture } from "./_seed/scratch";
 import {
   E2E_HOLD_TURN_MARKER,
   STUB_SESSIONS_DIR,
 } from "./_seed/stub-supervisor";
-
-type ScratchDetailFixture = {
-  projectSlug: string;
-  repoPath: string;
-  scratchRunId: string;
-  branch: string;
-};
-
-function loadScratchDetailFixture(): ScratchDetailFixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { scratchDetail: ScratchDetailFixture } };
-
-  return all.byKey.scratchDetail;
-}
 
 test("scratch detail lands on the conversation with an enabled composer", async ({
   browserName,
@@ -971,7 +958,7 @@ test("E2E-SID-17 enforces private scratch run 404 for another user and real-serv
   request,
 }) => {
   const origin = new URL(baseURL!).origin;
-  const fixtures = loadFixtures();
+  const fixtures = loadScratchFixtures();
   const fx = fixtures.byKey.scratch;
   const member = fixtures.users.member;
   const secretPrompt = `Private scratch marker ${randomUUID()}`;

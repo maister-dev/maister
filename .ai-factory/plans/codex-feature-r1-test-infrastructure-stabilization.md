@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 selected browser provisioning and C9 attempt verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C7 real selected browser runs and C9 build-bound diagnostics. Hosted CI is not authorized.
 
 ## Settings
 
@@ -463,7 +463,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Verify mixed minimal sets in a real browser. The auth setup, rework and four Spaces journeys pass together on the admin, platform and Spaces sets.
   - [x] Register all 135 wrapper-owned pairs with their seed and known shared fixture reads. Preserve the separate Stage D TLS owner and reject unknown pairs before database startup.
   - [x] Select admin and platform only for scheduler, MCP catalog and model suggestions. Confirm setup and five journeys on real Chromium with the minimal database.
-  - [ ] Extract remaining domain-specific sets, account for indirect runtime dependencies and validate the narrow readbacks.
+  - [x] Register the four External Chromium cases by collecting spec and compose the union from Playwright’s private plan. Select Scratch detail for Structured Ask, bind its source Run by ID and the schedule task by project, task and Flow. Verify selection controls and Web types.
+  - [ ] Verify the selected External, base and Spaces sets in real browsers after the shared dispatch change. Extract remaining domains and verify their indirect dependencies and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -487,7 +488,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Require the actual package RSC response after revocation and separate stale operational revision feedback into the inline alert and the notification. Confirm both denial outcomes, 409, rearm and acknowledgement.
   - [x] Drive the unified new-file diff through its numbered row and hover control, verifying the submitted file, new side, line and body before the reply, resolution and rework sequence.
   - [x] Check active-board emptiness and focus through rapid close after delayed RSC delivery. Preserve the global absence assertion for revoked access. Replay the 11 affected specs together, 47/47 without retries or skips.
-  - [ ] Complete broad browser acceptance, failure and parallel execution checks.
+  - [x] Run all 421 default Chromium results on ee52c770a, including the seven earlier failures and five previously blocked cases. Match the independent project and full-title multiset with zero retries, skips, flaky outcomes or process leaks.
+  - [ ] Verify real setup and browser exit failures and remaining parallel profiles on the new selection paths.
 - [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
 
 ```sh
@@ -526,6 +528,7 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Reconcile the full scripts, runtime and stand connector reports across both Node versions, including 18 nested cases.
   - [x] Compare all 742 remainder file paths and 5,999 expanded title occurrences with independent runtime discovery at d4dbd8fed. Keep the failed result separate from coverage approval.
   - [x] Match all 421 default Chromium project and title paths including multiplicities at 71c97eb42. Keep seven failed and five serially blocked results out of acceptance. Verify all three External witnesses in that report.
+  - [x] Match the corrected default Chromium report to all 421 independently listed project/title paths and pass the three External requirement checks.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -588,6 +591,7 @@ pnpm test:runtime:compatibility
   - [x] Run the entire remainder at d4dbd8fed on Darwin arm64. Record all 18 failed owners, the setup skip and five unhandled rejections before targeted repair.
   - [x] Recheck all 18 failing remainder owners in focused runs after diagnosis. Preserve the original failed attempt and require a fresh complete run.
   - [x] Complete one unmodified default Chromium selection at 71c97eb42 on Darwin arm64. Retain traces and all seven first failures before replaying affected owners.
+  - [x] Recheck the entire Chromium owner on ee52c770a after corrections. The wrapper and sweep succeeded, with all 421 first-attempt passes on Node 24.22.3.
   - [ ] Run the entire local matrix at the final candidate including all shards, remainder and mandatory native profiles.
 - [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
   - [x] Compare the six-run PostgreSQL arms and retain the rejected result without claiming savings.
@@ -1009,6 +1013,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C9 T39. Node 24 and 26 each passed 66 selector and coverage controls, including a five-owner synthetic Playwright report. The public artifact excludes private titles, errors and paths. validate:docs and validate:requirements passed. A real local browser receipt and hosted upload verification remain separate gates.
 
 - C8 T31–33. In web/lib/local-packages/__tests__/{composition,bom}.test.ts the unnumbered ADR-116 §D6 direct-child title remains in each file. Composition retains github.yaml, github.yml, nested and README checks. BOM retains its re-export negative and now reads github.yaml and linear.yml from disk, excluding nested, README and foreign paths. A consumer losing .yml after classification now fails independently. Changing only the predicate to reject .yml in a detached checkout failed both originals, the new test and inline lookup. Restored code passed 48/48 together. All 40 permanent titles matched the reference and passed on 24 and shuffled 26. Only six BOM tests now need a directory.
+
+- C7 and C10. ee52c770a Darwin arm64 Chromium passed all 421, runtime 963.4 s, command 1041.42 s with a clean sweep. The independent inventory and External validator passed. This precedes the next selection change. Structured Ask originally chose the full installation and copied a Scratch row by name. The new selected-set control passed in the 26-case wrapper suite, Web types passed and lint had no errors. Runtime verification of the new union remains open.
 
 ## Commit Plan
 

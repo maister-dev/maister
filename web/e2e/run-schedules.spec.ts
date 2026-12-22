@@ -5,7 +5,7 @@ import { test, expect } from "@playwright/test";
 import { connectCompiledMcp } from "../../mcp/test-support/compiled-client";
 
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadScheduleBoard } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
 
 // Member-level manage flows run as the seeded admin (global admin ≥ member —
@@ -19,7 +19,7 @@ test("E2E-UIB-05 schedules tab: create via modal, pause/resume, trigger-now outc
 
   page.on("pageerror", (err) => pageErrors.push(err));
 
-  const fx = loadFixtures().byKey.board;
+  const fx = loadScheduleBoard();
   const scheduleName = `e2e nightly ${Date.now()}`;
 
   // A dedicated task whose latest run is ACTIVE: trigger-now then takes the
@@ -244,7 +244,7 @@ test("E2E-EXAS-08 compares clock changes in the browser, REST and packaged MCP",
   request,
   baseURL,
 }) => {
-  const fx = loadFixtures().byKey.board;
+  const fx = loadScheduleBoard();
   const slug = fx.projectSlug;
   const url = "/api/projects/" + slug + "/tokens";
   const issued = await request.post(url, {
@@ -268,11 +268,13 @@ test("E2E-EXAS-08 compares clock changes in the browser, REST and packaged MCP",
       async (pool) =>
         (
           await pool.query<{ id: string; revision: number }>(
-            "SELECT id,revision FROM tasks WHERE project_id=$1 AND flow_id IS NOT NULL ORDER BY number LIMIT 1",
-            [fx.projectId],
+            "SELECT id,revision FROM tasks WHERE project_id=$1 AND id=$2 AND flow_id=$3",
+            [fx.projectId, fx.taskId, fx.flowId],
           )
         ).rows[0],
     );
+
+    if (!task) throw new Error("Seeded board task and Flow did not match");
     const timezone = "America/New_York";
 
     await page.goto("/projects/" + slug + "?tab=automations");

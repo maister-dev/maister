@@ -1,12 +1,9 @@
 /* eslint-disable no-console */
 // Standalone e2e fixture seeder. Deliberately uses raw `pg` SQL and avoids
 // importing `@/lib/db/schema` (and anything `server-only`) so it runs in the
-// plain tsx/Playwright context without the register shim. Invoked by
-// e2e/global-setup.ts against the DEDICATED e2e database (never the dev DB).
-//
-// It plants ONE fixture PER authed spec, each on its OWN project/run/worktree
-// (distinct ids + a `.worktrees/<slug>` path) so the `fullyParallel` authed
-// specs claim/return against their own run and never race a shared fixture:
+// plain tsx/Playwright context without the register shim. The invocation
+// wrapper runs this file for the standard installation. Smaller selections
+// compose the same writers from seed-selected.ts.
 //
 //   • `e2e-m11a` — a run parked in `NeedsInput` with a graph `human` review
 //     HITL whose schema declares the approve/rework allow-list. The M11a
@@ -4178,7 +4175,7 @@ type M16FixtureRecord = ProjectFixture & {
   gateId: string;
 };
 
-async function seedM16Fixture(
+export async function seedM16Fixture(
   pool: Pool,
   userId: string,
 ): Promise<M16FixtureRecord> {
@@ -5975,7 +5972,7 @@ type ScratchDetailFixtureRecord = {
   branch: string;
 };
 
-async function seedScratchDetailFixture(
+export async function seedScratchDetailFixture(
   pool: Pool,
   userId: string,
 ): Promise<ScratchDetailFixtureRecord> {
@@ -8274,7 +8271,10 @@ function seedAdmin(pool: Pool): Promise<UserFixture> {
   });
 }
 
-async function writeSeedFixtures(pool: Pool, fixtures: object): Promise<void> {
+export async function writeSeedFixtures(
+  pool: Pool,
+  fixtures: object,
+): Promise<void> {
   const outDir = browserStatePath("auth");
 
   // ADR-078 D1: raw-SQL task fixtures above do not advance the per-project
@@ -8296,7 +8296,7 @@ async function writeSeedFixtures(pool: Pool, fixtures: object): Promise<void> {
   );
 }
 
-async function seedBrowserBase(pool: Pool): Promise<BrowserBase> {
+export async function seedBrowserBase(pool: Pool): Promise<BrowserBase> {
   const admin = await seedAdmin(pool);
 
   await seedPlatformRuntime(pool);
@@ -8308,50 +8308,83 @@ async function seedBrowserBase(pool: Pool): Promise<BrowserBase> {
   };
 }
 
-export async function seedBaseDatabase(): Promise<void> {
-  const url = process.env.DB_URL;
-
-  if (!url) throw new Error("Base seed requires the isolated test database");
-  const pool = createE2EDbPool(url);
-
-  try {
-    await writeSeedFixtures(pool, await seedBrowserBase(pool));
-    console.info(
-      JSON.stringify({ event: "browser-seed", sets: ["admin", "platform"] }),
-    );
-  } finally {
-    await pool.end();
-  }
+export function seedMember(pool: Pool): Promise<UserFixture> {
+  return insertUser(pool, {
+    email: MEMBER_EMAIL,
+    password: MEMBER_PASSWORD,
+    name: "E2E Member",
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
 }
 
-export async function seedSpacesDatabase(): Promise<void> {
-  const url = process.env.DB_URL;
+export async function seedReviewProject(
+  pool: Pool,
+  userId: string,
+): Promise<M22FixtureRecord> {
+  // Global-role `viewer` so it does NOT bypass project RBAC: it proves the
+  // readRepoFiles `member` floor (viewer project member → 403).
+  const m22Viewer = await insertUser(pool, {
+    email: M22_VIEWER_EMAIL,
+    password: M22_VIEWER_PASSWORD,
+    name: "E2E M22 Viewer",
+    role: "viewer",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
 
-  if (!url) throw new Error("Spaces seed requires the isolated test database");
-  const pool = createE2EDbPool(url);
+  const m22Reader = await insertUser(pool, {
+    email: M22_READER_EMAIL,
+    password: randomUUID(),
+    name: "E2E M22 Reader",
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
 
-  try {
-    const base = await seedBrowserBase(pool);
-    const spaces = await seedSpacesFixture(
-      pool,
-      base.users.admin.id,
-      RUNTIME_ROOT,
-      seedLaunchableProjectFixture,
-    );
+  return seedM22Fixture(pool, userId, m22Viewer, m22Reader);
+}
 
-    await writeSeedFixtures(pool, {
-      ...base,
-      byKey: { spaces },
-    } satisfies SpacesFixtures);
-    console.info(
-      JSON.stringify({
-        event: "browser-seed",
-        sets: ["admin", "platform", "spaces"],
-      }),
-    );
-  } finally {
-    await pool.end();
-  }
+export function seedBoard(pool: Pool, userId: string): Promise<ProjectFixture> {
+  return seedLaunchableProjectFixture(pool, {
+    slug: BOARD_SLUG,
+    projectName: "E2E Acceptance Board",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", BOARD_SLUG),
+    task: {
+      title: "Acceptance backlog launch",
+      prompt: "Exercise supervisor readiness gating.",
+      status: "Backlog",
+      stage: "Backlog",
+    },
+    hitl: true,
+  });
+}
+
+export function seedScratchProject(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  return seedLaunchableProjectFixture(pool, {
+    slug: SCRATCH_SLUG,
+    projectName: "E2E Acceptance Scratch",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", SCRATCH_SLUG),
+    defaultRunnerId: CODEX_RUNNER_ID,
+  });
+}
+
+export function seedBrowserSpaces(
+  pool: Pool,
+  userId: string,
+): Promise<SpacesFixtures["byKey"]["spaces"]> {
+  return seedSpacesFixture(
+    pool,
+    userId,
+    RUNTIME_ROOT,
+    seedLaunchableProjectFixture,
+  );
 }
 
 async function main(): Promise<void> {
@@ -8441,14 +8474,7 @@ async function main(): Promise<void> {
       accountStatus: "disabled",
       mustChangePassword: false,
     });
-    const member = await insertUser(pool, {
-      email: MEMBER_EMAIL,
-      password: MEMBER_PASSWORD,
-      name: "E2E Member",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
+    const member = await seedMember(pool);
     const editTarget = await insertUser(pool, {
       email: EDIT_TARGET_EMAIL,
       password: EDIT_TARGET_PASSWORD,
@@ -8466,16 +8492,6 @@ async function main(): Promise<void> {
       accountStatus: "active",
       mustChangePassword: false,
     });
-    // Global-role `viewer` so it does NOT bypass project RBAC: it proves the
-    // readRepoFiles `member` floor (viewer project member → 403).
-    const m22Viewer = await insertUser(pool, {
-      email: M22_VIEWER_EMAIL,
-      password: M22_VIEWER_PASSWORD,
-      name: "E2E M22 Viewer",
-      role: "viewer",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
 
     await seedPlatformRuntime(pool);
 
@@ -8487,19 +8503,7 @@ async function main(): Promise<void> {
     const prReopen = await seedReopenFixture(pool, admin.id);
     const workbenchGit = await seedWorkbenchGitFixture(pool, admin.id);
     const m12 = await seedM12EvidenceFixture(pool, admin.id);
-    const board = await seedLaunchableProjectFixture(pool, {
-      slug: BOARD_SLUG,
-      projectName: "E2E Acceptance Board",
-      userId: admin.id,
-      repoPath: path.join(RUNTIME_ROOT, "repos", BOARD_SLUG),
-      task: {
-        title: "Acceptance backlog launch",
-        prompt: "Exercise supervisor readiness gating.",
-        status: "Backlog",
-        stage: "Backlog",
-      },
-      hitl: true,
-    });
+    const board = await seedBoard(pool, admin.id);
     const boardDeferralSlug = "e2e-product-board-deferral";
     const productBoardDeferral = await seedLaunchableProjectFixture(pool, {
       slug: boardDeferralSlug,
@@ -8547,13 +8551,7 @@ async function main(): Promise<void> {
       [randomUUID(), BOARD_SLUG],
     );
 
-    const scratch = await seedLaunchableProjectFixture(pool, {
-      slug: SCRATCH_SLUG,
-      projectName: "E2E Acceptance Scratch",
-      userId: admin.id,
-      repoPath: path.join(RUNTIME_ROOT, "repos", SCRATCH_SLUG),
-      defaultRunnerId: CODEX_RUNNER_ID,
-    });
+    const scratch = await seedScratchProject(pool, admin.id);
 
     // FR-D: a project skill so the launcher's CapabilityComposer autocomplete
     // has a `/`-triggerable entry (scratch-composer.spec).
@@ -8576,15 +8574,7 @@ async function main(): Promise<void> {
     const budgetFork = await seedBudgetForkFixture(pool, admin.id);
     const m18 = await seedM18Fixture(pool, admin.id);
     const m27 = await seedM27Fixture(pool, admin.id);
-    const m22Reader = await insertUser(pool, {
-      email: M22_READER_EMAIL,
-      password: randomUUID(),
-      name: "E2E M22 Reader",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
-    const m22 = await seedM22Fixture(pool, admin.id, m22Viewer, m22Reader);
+    const m22 = await seedReviewProject(pool, admin.id);
     const m43Cutover = await seedM43CutoverFixture(pool, m22);
     const scratchDetail = await seedScratchDetailFixture(pool, admin.id);
     const m23 = await seedM23Fixture(pool, admin.id);
@@ -8721,12 +8711,7 @@ You answer when summoned by an @mention.
     const workTable = await seedWorkTableFixture(pool, admin.id);
     const activityFeed = await seedActivityFeedFixture(pool, admin.id);
     const desk = await seedDeskFixture(pool);
-    const spaces = await seedSpacesFixture(
-      pool,
-      admin.id,
-      RUNTIME_ROOT,
-      seedLaunchableProjectFixture,
-    );
+    const spaces = await seedBrowserSpaces(pool, admin.id);
     const m40 = await seedM40Fixture(pool, admin.id);
     const capabilityEnforcement = await seedCapabilityEnforcementFixture(
       pool,

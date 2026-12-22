@@ -14,7 +14,7 @@ import { generateToken } from "../lib/tokens/secret";
 
 import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadAskFixtures } from "./_seed/fixtures";
 
 async function selectLookupResult(
   input: Locator,
@@ -98,7 +98,7 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
     browser,
   }) => {
     test.setTimeout(90_000);
-    const fixtures = loadFixtures();
+    const fixtures = loadAskFixtures();
     const runId = randomUUID();
     const questionId = randomUUID();
     const attemptId = randomUUID();
@@ -602,7 +602,7 @@ test("R1-11 answers the Space assistant question at its original message", async
   page,
 }) => {
   const title = "Review the Space rollout";
-  const requester = loadFixtures().adminEmail;
+  const requester = loadAskFixtures().adminEmail;
   const created = await page.request.post("/api/space-discussions", {
     headers: { "Idempotency-Key": randomUUID() },
     data: { scopeKind: "unbound", title: "R1 rollout discussion" },
@@ -707,7 +707,7 @@ test("R1-11 answers the Space assistant question at its original message", async
 test("R1-11 renders retained answers in the Agent and Scratch conversation entry points", async ({
   page,
 }) => {
-  const source = loadFixtures().byKey.m22.runId;
+  const { m22, scratchDetail } = loadAskFixtures().byKey;
   const agent = randomUUID();
   const scratch = randomUUID();
   const answers = {
@@ -721,15 +721,15 @@ test("R1-11 renders retained answers in the Agent and Scratch conversation entry
   await withE2EDb(async (pool) => {
     await pool.query(
       "INSERT INTO runs(id,project_id,run_kind,status,flow_version,agent_workspace) SELECT $1,project_id,'agent','Done','v1','none' FROM runs WHERE id=$2",
-      [agent, source],
+      [agent, m22.runId],
     );
     await pool.query(
-      "INSERT INTO runs(id,project_id,run_kind,status,flow_version,created_by_user_id) SELECT $1,project_id,'scratch','Running','scratch',created_by_user_id FROM scratch_runs WHERE name='Scratch detail fixture'",
-      [scratch],
+      "INSERT INTO runs(id,project_id,run_kind,status,flow_version,created_by_user_id) SELECT $1,project_id,'scratch','Running','scratch',created_by_user_id FROM scratch_runs WHERE run_id=$2",
+      [scratch, scratchDetail.scratchRunId],
     );
     await pool.query(
-      "INSERT INTO scratch_runs(run_id,project_id,name,initial_prompt,work_mode,reasoning_effort,plan_mode,base_branch,base_commit,target_branch,dialog_status,created_by_user_id) SELECT $1,project_id,'R1 Scratch history',initial_prompt,work_mode,reasoning_effort,plan_mode,base_branch,base_commit,target_branch,'WaitingForUser',created_by_user_id FROM scratch_runs WHERE name='Scratch detail fixture'",
-      [scratch],
+      "INSERT INTO scratch_runs(run_id,project_id,name,initial_prompt,work_mode,reasoning_effort,plan_mode,base_branch,base_commit,target_branch,dialog_status,created_by_user_id) SELECT $1,project_id,'R1 Scratch history',initial_prompt,work_mode,reasoning_effort,plan_mode,base_branch,base_commit,target_branch,'WaitingForUser',created_by_user_id FROM scratch_runs WHERE run_id=$2",
+      [scratch, scratchDetail.scratchRunId],
     );
     for (const [runId, title] of [
       [agent, "Agent rollout answer"],

@@ -8,10 +8,9 @@ import { fileURLToPath } from "node:url";
 import pino from "pino";
 
 import {
-  prepareBaseDatabase,
   prepareE2eDatabase,
   prepareNativeCompanyBrainDatabase,
-  prepareSpacesDatabase,
+  prepareSelectedDatabase,
 } from "./_seed/prepare-db";
 import {
   plannedSelection,
@@ -474,11 +473,9 @@ export async function runE2eInvocation(
       const prepareDatabase =
         seed === "native"
           ? prepareNativeCompanyBrainDatabase
-          : seed === "spaces"
-            ? prepareSpacesDatabase
-            : seed === "base"
-              ? prepareBaseDatabase
-              : prepareE2eDatabase;
+          : seed === "standard"
+            ? prepareE2eDatabase
+            : prepareSelectedDatabase;
 
       const migrationEnvironment = buildE2eMigrationEnvironment(
         { ...environment, ...e2eInvocation.environment },

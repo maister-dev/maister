@@ -57,7 +57,10 @@ const profiles = {
   "authed/m12-evidence-graph.spec.ts": standard("m12"),
   "authed/m13-assignments.spec.ts": standard("users"),
   "authed/m15-readiness.spec.ts": standard("m15"),
-  "authed/m16-external-operations.spec.ts": standard("m16"),
+  "authed/m16-external-operations.spec.ts": {
+    seed: "selected",
+    reads: ["m16"],
+  },
   "authed/m17-hitl-hybrid.spec.ts": standard("m17"),
   "authed/m18-branch-promotion.spec.ts": standard("m18"),
   "authed/m19-reconcile-gc.spec.ts": standard("m19"),
@@ -109,20 +112,22 @@ const profiles = {
   "authed/project-onboarding.spec.ts": standard(),
   "authed/project-registration.spec.ts": standard("users", "registration"),
   "authed/push-notifications.spec.ts": standard("activityFeed"),
-  "authed/r1-structured-ask.spec.ts": standard("users", "m22"),
+  "authed/r1-structured-ask.spec.ts": {
+    seed: "selected",
+    reads: ["users", "m22", "scratchDetail"],
+  },
   "authed/recursive-harness.spec.ts": standard("orchestrator", "rah"),
   "authed/review-comments.spec.ts": standard("reviewComments"),
   "authed/review-diff-scopes.spec.ts": standard("reviewDiffScopes"),
-  "authed/run-schedules.spec.ts": standard("board"),
+  "authed/run-schedules.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/run-sync.spec.ts": standard("runSync"),
   "authed/run-task-context.spec.ts": standard("m22"),
   "authed/run-transcript-history.spec.ts": standard("m22"),
   "authed/scratch-composer.spec.ts": standard("scratch"),
-  "authed/scratch-detail.spec.ts": standard(
-    "users",
-    "scratch",
-    "scratchDetail",
-  ),
+  "authed/scratch-detail.spec.ts": {
+    seed: "selected",
+    reads: ["users", "scratch", "scratchDetail"],
+  },
   "authed/scratch-launch.spec.ts": standard("scratch"),
   "authed/social-board.spec.ts": standard(),
   "authed/spaces-delivery.spec.ts": { seed: "spaces", reads: ["spaces"] },
@@ -197,6 +202,10 @@ const profiles = {
 } as const;
 
 type Profile = (typeof profiles)[keyof typeof profiles];
+export type SelectedBrowserSet = Extract<
+  Profile,
+  { seed: "selected" | "spaces" }
+>["reads"][number];
 export type BrowserFixtureKey = Exclude<Profile["reads"][number], "users">;
 
 const byOwner: ReadonlyMap<string, Profile> = new Map(Object.entries(profiles));

@@ -104,8 +104,7 @@ export type E2ERegistrationFixture = {
 //     BLOCKING external_check gate seeded `pending` (gate_results) — the vehicle
 //     for the readiness / gate-report / re-stale / evidence steps with no agent.
 export type E2EM16Fixture = E2EProjectFixture & {
-  // The launchable Backlog task (token-auth task-create + run-launch targets).
-  launchTaskId: string;
+  launchFlowId: string;
   // The seeded parked-review run + its external_check gate.
   runId: string;
   hitlRequestId: string;
@@ -369,6 +368,41 @@ export const browserBase = z.object({
   adminPassword: z.string().min(1),
   users: z.object({ admin: user }),
 });
+const project = z.object({
+  projectId: z.string().uuid(),
+  projectSlug: z.string().min(1),
+});
+const scratchDetail = z.object({
+  projectSlug: z.string().min(1),
+  scratchRunId: z.string().uuid(),
+});
+const memberBase = browserBase.extend({
+  users: browserBase.shape.users.extend({ member: user }),
+});
+const scratchFixtures = memberBase.extend({
+  byKey: z.object({ scratch: project.extend({ runnerId: z.string().min(1) }) }),
+});
+const askFixtures = memberBase.extend({
+  byKey: z.object({
+    m22: z.object({
+      runId: z.string().uuid(),
+      viewerEmail: z.string().email(),
+      viewerPassword: z.string().min(1),
+    }),
+    scratchDetail,
+  }),
+});
+const scheduleBoard = project.extend({
+  flowId: z.string().uuid(),
+  taskId: z.string().uuid(),
+});
+const externalProject = project.extend({
+  flowId: z.string().uuid(),
+  launchFlowId: z.string().uuid(),
+  runId: z.string().uuid(),
+  hitlRequestId: z.string().uuid(),
+  gateId: z.string().min(1),
+});
 const spacesFixtures = browserBase.extend({ byKey: z.object({ spaces }) });
 
 export type BrowserBase = z.infer<typeof browserBase>;
@@ -386,6 +420,32 @@ export function loadBrowserBase(): BrowserBase {
 
 export function loadSpacesFixtures(): SpacesFixtures {
   return spacesFixtures.parse(readBrowserFixtureData());
+}
+
+export function loadScheduleBoard(): z.infer<typeof scheduleBoard> {
+  return z
+    .object({ byKey: z.object({ board: scheduleBoard }) })
+    .parse(readBrowserFixtureData()).byKey.board;
+}
+
+export function loadExternalProject(): z.infer<typeof externalProject> {
+  return z
+    .object({ byKey: z.object({ m16: externalProject }) })
+    .parse(readBrowserFixtureData()).byKey.m16;
+}
+
+export function loadScratchDetailFixture(): z.infer<typeof scratchDetail> {
+  return z
+    .object({ byKey: z.object({ scratchDetail }) })
+    .parse(readBrowserFixtureData()).byKey.scratchDetail;
+}
+
+export function loadScratchFixtures(): z.infer<typeof scratchFixtures> {
+  return scratchFixtures.parse(readBrowserFixtureData());
+}
+
+export function loadAskFixtures(): z.infer<typeof askFixtures> {
+  return askFixtures.parse(readBrowserFixtureData());
 }
 
 export function loadFixtures(): E2EFixtures {

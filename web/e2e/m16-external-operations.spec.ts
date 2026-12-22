@@ -46,23 +46,13 @@
 // readiness and gate report steps use the separate parked review Run, which
 // needs no worktree or agent.
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 
 import { test, expect } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
+import { loadExternalProject } from "./_seed/fixtures";
 
 import { qualificationFixture } from "@/test-support/task-qualification";
-
-type M16Fixture = {
-  projectSlug: string;
-  launchFlowId: string;
-  flowId: string;
-  runId: string;
-  hitlRequestId: string;
-  gateId: string;
-};
 
 type TokenCreateBody = {
   id: string;
@@ -71,14 +61,6 @@ type TokenCreateBody = {
   ownerLabel: string | null;
   scopes: string[];
 };
-
-function loadM16Fixture(): M16Fixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m16: M16Fixture } };
-
-  return all.byKey.m16;
-}
 
 for (const locale of ["en", "ru"] as const) {
   test(`E2E-EXTI-07 keyboard consent in ${locale}`, async ({
@@ -133,7 +115,7 @@ test("external-operations API: token → task → qualified launch receipt → r
   page,
   request,
 }) => {
-  const fx = loadM16Fixture();
+  const fx = loadExternalProject();
   const tokenSuffix = randomUUID();
   const userTokenName = `e2e-personal-webhook-${tokenSuffix}`;
 

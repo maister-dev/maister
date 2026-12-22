@@ -110,7 +110,7 @@ vi.mock("../_seed/prepare-db", () => ({
   prepareNativeCompanyBrainDatabase: mocks.prepareNativeCompanyBrainDatabase,
 }));
 
-import { selectBrowserSeed } from "../browser-selection";
+import { selectedBrowserSets, selectBrowserSeed } from "../browser-selection";
 import {
   buildE2eMigrationEnvironment,
   buildE2ePlaywrightEnvironment,
@@ -746,6 +746,23 @@ it("unions the verified browser sets without sharing mutable review data", () =>
     "authed/plan-review-decisions.spec.ts",
   ];
 
+  const ask = "authed/r1-structured-ask.spec.ts";
+  const scratch = "authed/scratch-detail.spec.ts";
+  const schedules = "authed/run-schedules.spec.ts";
+
+  expect(selectBrowserSeed([setup, ask, scratch])).toBe("selected");
+  expect(selectedBrowserSets([setup, ask])).toEqual([
+    "m22",
+    "scratchDetail",
+    "users",
+  ]);
+  expect(selectedBrowserSets([setup, scratch, ask, schedules, spaces])).toEqual(
+    ["board", "m22", "scratch", "scratchDetail", "spaces", "users"],
+  );
+  expect(selectedBrowserSets([setup, schedules])).toEqual(["board"]);
+  expect(() =>
+    selectedBrowserSets([setup, ask, "authed/workbench-git.spec.ts"]),
+  ).toThrow(/standard/);
   expect(selectBrowserSeed([setup, ...platform])).toBe("base");
   expect(selectBrowserSeed([setup, ...platform, spaces])).toBe("spaces");
   expect(selectBrowserSeed([setup, rail])).toBe("base");

@@ -320,8 +320,17 @@ TLS journey runs under its own installed harness. The inventory's `reads`
 lists known shared fixture keys and additional users. An empty list can
 still depend on initial SQL, Git state or runtime configuration. Keep the
 standard seed until the actual browser journey passes with a narrower set.
-Auth setup plus only the authenticated Spaces delivery spec gets admin,
-platform and Spaces records. A focused output-repair selection receives
+For base, Spaces and selected profiles, `_seed/seed-selected.ts` reads
+the wrapper's private Playwright plan before opening its pool. It creates
+admin and platform records once and composes each requested set once.
+An authenticated Spaces delivery selection adds only Spaces. The External
+Chromium owner adds the schedule board, token and gate project, review
+project with its reader and viewer, Scratch project and detail Run, and
+member. Structured Ask uses the detail Run ID for its retained history.
+Schedule previews read the exact seeded task and Flow. Register new writers
+and narrow readers together. The standard installation must supply the
+same records for mixed selections.
+A focused output-repair selection receives
 just admin and platform state.
 Each execution creates a separate project, Git worktree, Run and review
 request. A focused `admin-users.spec.ts` run uses the same base. Account
