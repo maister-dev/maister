@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 graph and Scratch verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 owned journals and C5 Scratch repairs. Hosted CI is not authorized.
 
 ## Settings
 
@@ -273,7 +273,8 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Separate graph runtime and worktree allocations from the production scan root and Supervisor redirects. Check both Node lines for ledger ownership and retirement without touching the foreign directory.
   - [x] Keep sibling task numbers unique within one project and explicitly reuse across projects. Pass all nine wait-resolver cases and the real HITL host-pressure owner.
   - [x] Isolate 0406 HITL and attempt writes from the current Drizzle model and assert the exact 0544 null defaults after the Company upgrade.
-  - [ ] Confirm the affected graph consumers, named invalid states and explicit clock and namespace handling across domains.
+  - [x] Verify the graph storage correction across the 26 permission deadline, host pressure, context mount and worktree cases.
+  - [ ] Verify named invalid states and explicit clock and namespace handling across domains.
 - [ ] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
   - [x] Reuse the typed event Run shape in all three suites, including the independent transaction. Verify consumer readback, stale epochs, duplicate refusal, receipts and recovery.
@@ -888,6 +889,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T07. Real group with one unverified member refused signalling, kept the original startup cause before the ownership error and exited through stdin without a retry. Supervisor owner 6/6 and fault payload controls 4/4 on both Node lines. Escaped and oversized metadata and logs remain within the envelope with OOM and status retained.
 
 - T15. Default Fetch text/plain produced four unexpected 422 responses and three false-positive denials. Both owners now send application/json and Origin. Invalid Git sources and shared package ID collisions require distinct validation messages and retain the disclosure check. All seven pass on Node 24.22.3.
+
+- T14. Original graph roots rejected eight permission and four host pressure cases and placed context mounts inside the scanned root. Permission deadline 10/10, host pressure 4/4, context mounts 8/8 and worktree controls 4/4 on Darwin arm64, Node 24.22.3, prior to replacing the remaining unmanaged ACP journals.
 
 ## Commit Plan
 
