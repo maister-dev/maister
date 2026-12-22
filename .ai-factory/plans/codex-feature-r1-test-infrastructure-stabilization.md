@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 independent portfolio data and C7 complete Chromium verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C7 full Chromium and independent inventory reconciliation. Hosted CI is not authorized.
 
 ## Settings
 
@@ -294,12 +294,14 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Seed a real Scratch member, project and runner in one transaction. Preserve permission, pressure and redrive controls with production launch and scoped Supervisor resources.
   - [x] Create durable Flow tasks through production admission. Verify two concurrent creations allocate 1 and 2, advance the counter to 3 and have zero attempts before dispatch.
   - [x] Verify deferred R18 acceptance reaches first attempt 1 with an advanced project counter and exactly one create and prompt after a real Web death.
+  - [x] Compose Portfolio and Inbox users, memberships, runner sessions, installed Flow references and production task creation. Verify the six previous fixture-only readbacks through getPortfolio for actual members, excluded projects, roles and counts.
   - [ ] Complete remaining domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
   - [x] Replace 17 delegation SQL sites with typed coordinator and agent positions. Confirm all 65 cases including routing, promotion, messaging and child ID contracts.
   - [x] Reuse the graph writer in node status, timeline and evidence projections. Keep graph relationships and explicit state, exclude workspaces and sessions, and verify the one-query guard.
   - [x] Replace eight random task number writes across six Run route owners. Verify five sibling numbers and cross-project reuse in 45 cases, retaining legacy attempt baselines.
+  - [x] Retire untyped schema casts, invalid node kind, random task numbers and bulk deletion in the two Portfolio owners. Compare all 49 original titles and check distinct databases, pool closure and the real Inbox denial on both Node lines.
   - [ ] Complete current-state migrations, two-namespace and denial controls and review raw exceptions.
 
 | Existing seam | Explicit composition and witnesses |
@@ -993,6 +995,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1 T03 and C9 T39. The rejected pilot had eleven failed polls. Both controls initially lacked an attribution counter. Node 24 and 26 each pass 2/2 with a missing stats row and a departing container. Keep the failed sample, publish zero partial peaks, check signed counters and withhold raw IDs. Historical samples remain unattributed.
 
 - C2 T06. A zero byte in a supplied environment value makes Node throw ERR_INVALID_ARG_VALUE before a child exists. RED left the log inode open. Both Node lines pass 8/8 real-supervisor controls after closing parent descriptors on launch and on throw. Previous log bytes survive. Web typecheck passed. ESLint reported existing formatting warnings in real-supervisor.ts.
+
+- C4 T15/T16. Clean dc1c75611 49/49. Strengthened counter witness alone 48/49, random numbers 412941520 and 759117377. The previous membership tests checked their own inserts. Production admission restores 1 and 2. Keep all database assertions and call the actual query. Removed the invalid agent node type on the CLI attempt. First draft also failed discovery with an unsupported Vitest method. GREEN default and seed 91241 on Node 24, default Node 26, 49/49 each. Reference join digest fc27a3df8068, 2 containers and migrations both sides, 49 distinct drops and 53 clean pool retirements each. Uninstrumented RED 8.35 s vs instrumented GREEN 12.41 s, diagnostic only. The shuffled command recorded one stats loss with one confirmed container departure and no recheck errors.
 
 ## Commit Plan
 

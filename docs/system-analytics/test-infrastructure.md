@@ -219,9 +219,13 @@ Web uses the same bind event with a unique preload ID and port before
 probing `/login`. A Linux launcher and the isolated Node process can see
 different PIDs. Keep the launcher handshake and the bind check independent.
 
-The two remote suites, Scratch lifecycle, event ingest and batch ingest use one frozen template per
-serial suite and clone it for each case. Remote Company applies both main
-and Brain migrations. The other two apply main only. Keep writable caches,
+Both remote suites, Scratch lifecycle, event ingest, batch ingest, Portfolio
+and its Inbox clone a frozen template for each case in a serial suite.
+Remote Company applies main and Brain migrations. The others use main.
+Use `portfolio-seed.ts` to create users, projects, installed Flow identities,
+tasks and runner sessions for read projections. Call the actual query with
+the intended viewer after seeding. Keep gate status, the live attempt and
+the Run's links explicit in the test. Keep writable caches,
 Git roots and application connections scoped to the case. Verify the default
 runner or Run ledger starts clean before seeding. Never simulate cleanup by
 rewriting surviving Runs, commands or grants. Dropping the clone protects

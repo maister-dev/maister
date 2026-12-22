@@ -1,26 +1,35 @@
-import type { Db } from "@/lib/execution-host/db";
-
 import { randomUUID } from "node:crypto";
 
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
-import * as schemaModule from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 import { gcAgeDays } from "@/lib/instance-config";
+import { addProjectMember } from "@/test-support/librarian-seed";
 import {
-  testPlatformRunnerRow,
-  testRunnerSnapshot,
-} from "@/lib/__tests__/runner-fixtures";
+  createPortfolioUser,
+  createPortfolioProject,
+  createPortfolioFlow,
+  createPortfolioTask,
+  createPortfolioRunner,
+  portfolioSession,
+} from "@/test-support/portfolio-seed";
 import {
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
-const schema = schemaModule as unknown as Record<string, any>;
-
-let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let template: PostgresTestDbTemplate;
+let db: StartedPostgresTestDb["db"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
@@ -29,130 +38,37 @@ let getRailWorkspaceGroups: typeof import("@/lib/queries/portfolio").getRailWork
 let getRailWorkspaces: typeof import("@/lib/queries/portfolio").getRailWorkspaces;
 
 beforeAll(async () => {
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "portfolio_test",
   });
-
-  db = testDatabase.db;
 
   ({ getPortfolio, getRailWorkspaceGroups, getRailWorkspaces } =
     await import("@/lib/queries/portfolio"));
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
+});
+
+beforeEach(async () => {
+  const database = await template.createDatabase();
+
+  db = database.db;
+
+  return () => database.stop();
 });
 
 describe("portfolio queries (integration)", () => {
-  async function createUser(email: string): Promise<string> {
-    const id = randomUUID();
+  it("user sees only projects they are a member of", async () => {
+    const user = await createPortfolioUser(db, "member@test.com", "member");
+    const memberProj = await createPortfolioProject(db, "Member Project");
+    const otherProj = await createPortfolioProject(db, "Other Project");
 
-    await db.insert(schema.users).values({
-      id,
-      name: `User ${email}`,
-      email,
-      passwordHash: null,
+    await addProjectMember(db, {
+      userId: user,
+      projectId: memberProj,
       role: "member",
     });
-
-    return id;
-  }
-
-  async function createProject(name: string): Promise<string> {
-    const id = randomUUID();
-    const slug = `proj-${id.slice(0, 8)}`;
-
-    await db.insert(schema.projects).values({
-      taskKey: `T${crypto.randomUUID().slice(0, 8)}`.toUpperCase(),
-      id,
-      slug,
-      name,
-      repoPath: `/repos/${slug}`,
-      maisterYamlPath: `/repos/${slug}/maister.yaml`,
-    });
-
-    return id;
-  }
-
-  async function createTask(
-    projectId: string,
-    flowId: string,
-    title: string,
-  ): Promise<string> {
-    const id = randomUUID();
-
-    await db.insert(schema.tasks).values({
-      number: Math.trunc(Math.random() * 1e9) + 1,
-      id,
-      projectId,
-      title,
-      prompt: `Prompt for ${title}`,
-      flowId,
-      status: "Backlog",
-      stage: "Backlog",
-    });
-
-    return id;
-  }
-
-  async function createFlow(projectId: string): Promise<string> {
-    const id = randomUUID();
-
-    await db.insert(schema.flows).values({
-      id,
-      projectId,
-      flowRefId: `flow-${id.slice(0, 8)}`,
-      source: "github.com/x/y",
-      version: "v1.0.0",
-      revision: "abc123",
-      installedPath: "/tmp/flows/test",
-      manifest: {
-        schemaVersion: 1,
-        name: "Test Flow",
-        nodes: [
-          {
-            id: "run",
-            type: "cli",
-            action: { command: "true" },
-            transitions: { success: "done" },
-          },
-        ],
-      },
-      schemaVersion: 1,
-    });
-
-    return id;
-  }
-
-  async function createExecutor(_projectId: string): Promise<string> {
-    const id = randomUUID();
-
-    await db
-      .insert(schema.platformAcpRunners)
-      .values(testPlatformRunnerRow(id, "claude"));
-
-    return id;
-  }
-
-  async function addProjectMember(
-    userId: string,
-    projectId: string,
-    role: "owner" | "admin" | "member" | "viewer",
-  ): Promise<void> {
-    await db.insert(schema.projectMembers).values({
-      id: randomUUID(),
-      userId,
-      projectId,
-      role,
-    });
-  }
-
-  it("user sees only projects they are a member of", async () => {
-    const user = await createUser("member@test.com");
-    const memberProj = await createProject("Member Project");
-    const otherProj = await createProject("Other Project");
-
-    await addProjectMember(user, memberProj, "member");
 
     const memberProjects = await db
       .select()
@@ -163,17 +79,32 @@ describe("portfolio queries (integration)", () => {
 
     expect(projectIds).toContain(memberProj);
     expect(projectIds).not.toContain(otherProj);
+    const portfolio = await getPortfolio(user, "member");
+
+    expect(portfolio.projects.map((p) => p.id)).toEqual([memberProj]);
   });
 
   it("user with multiple project memberships sees all of them", async () => {
-    const user = await createUser("multiproj@test.com");
-    const proj1 = await createProject("Project 1");
-    const proj2 = await createProject("Project 2");
-    const proj3 = await createProject("Project 3");
+    const user = await createPortfolioUser(db, "multiproj@test.com", "member");
+    const proj1 = await createPortfolioProject(db, "Project 1");
+    const proj2 = await createPortfolioProject(db, "Project 2");
+    const proj3 = await createPortfolioProject(db, "Project 3");
 
-    await addProjectMember(user, proj1, "member");
-    await addProjectMember(user, proj2, "admin");
-    await addProjectMember(user, proj3, "viewer");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: proj1,
+      role: "member",
+    });
+    await addProjectMember(db, {
+      userId: user,
+      projectId: proj2,
+      role: "admin",
+    });
+    await addProjectMember(db, {
+      userId: user,
+      projectId: proj3,
+      role: "viewer",
+    });
 
     const memberProjects = await db
       .select()
@@ -186,19 +117,40 @@ describe("portfolio queries (integration)", () => {
     expect(projectIds).toContain(proj2);
     expect(projectIds).toContain(proj3);
     expect(projectIds).toHaveLength(3);
+    const portfolio = await getPortfolio(user, "member");
+
+    expect(portfolio.projects.map((p) => p.id).sort()).toEqual(
+      [proj1, proj2, proj3].sort(),
+    );
   });
 
   it("user sees projects with different role assignments", async () => {
-    const user = await createUser("roles@test.com");
-    const ownerProj = await createProject("Owner Project");
-    const adminProj = await createProject("Admin Project");
-    const memberProj = await createProject("Member Project");
-    const viewerProj = await createProject("Viewer Project");
+    const user = await createPortfolioUser(db, "roles@test.com", "member");
+    const ownerProj = await createPortfolioProject(db, "Owner Project");
+    const adminProj = await createPortfolioProject(db, "Admin Project");
+    const memberProj = await createPortfolioProject(db, "Member Project");
+    const viewerProj = await createPortfolioProject(db, "Viewer Project");
 
-    await addProjectMember(user, ownerProj, "owner");
-    await addProjectMember(user, adminProj, "admin");
-    await addProjectMember(user, memberProj, "member");
-    await addProjectMember(user, viewerProj, "viewer");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: ownerProj,
+      role: "owner",
+    });
+    await addProjectMember(db, {
+      userId: user,
+      projectId: adminProj,
+      role: "admin",
+    });
+    await addProjectMember(db, {
+      userId: user,
+      projectId: memberProj,
+      role: "member",
+    });
+    await addProjectMember(db, {
+      userId: user,
+      projectId: viewerProj,
+      role: "viewer",
+    });
 
     const memberships = await db
       .select()
@@ -213,17 +165,29 @@ describe("portfolio queries (integration)", () => {
     expect(roleMap[adminProj]).toBe("admin");
     expect(roleMap[memberProj]).toBe("member");
     expect(roleMap[viewerProj]).toBe("viewer");
+    const portfolio = await getPortfolio(user, "member");
+
+    expect(portfolio.projects).toHaveLength(4);
+    for (const project of portfolio.projects) {
+      expect(project.members).toEqual([
+        expect.objectContaining({ role: roleMap[project.id] }),
+      ]);
+    }
   });
 
   it("task backlog count reflects tasks in Backlog status", async () => {
-    const user = await createUser("backlog@test.com");
-    const project = await createProject("Backlog Test");
-    const flow = await createFlow(project);
+    const user = await createPortfolioUser(db, "backlog@test.com", "member");
+    const project = await createPortfolioProject(db, "Backlog Test");
+    const flow = await createPortfolioFlow(db, project);
 
-    await addProjectMember(user, project, "member");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: project,
+      role: "member",
+    });
 
-    await createTask(project, flow, "Task 1");
-    await createTask(project, flow, "Task 2");
+    await createPortfolioTask(db, project, flow, "Task 1");
+    await createPortfolioTask(db, project, flow, "Task 2");
 
     const backlogTasks = await db
       .select()
@@ -231,17 +195,47 @@ describe("portfolio queries (integration)", () => {
       .where(eq(schema.tasks.projectId, project));
 
     expect(backlogTasks).toHaveLength(2);
+    expect(backlogTasks.map((task) => task.number).sort()).toEqual([1, 2]);
+    const portfolio = await getPortfolio(user, "member");
+
+    expect(portfolio.projects).toEqual([
+      expect.objectContaining({ id: project, backlogCount: 2 }),
+    ]);
   });
 
   it("multiple users can be members of the same project", async () => {
-    const user1 = await createUser("proj-user1@test.com");
-    const user2 = await createUser("proj-user2@test.com");
-    const user3 = await createUser("proj-user3@test.com");
-    const sharedProject = await createProject("Shared Project");
+    const user1 = await createPortfolioUser(
+      db,
+      "proj-user1@test.com",
+      "member",
+    );
+    const user2 = await createPortfolioUser(
+      db,
+      "proj-user2@test.com",
+      "member",
+    );
+    const user3 = await createPortfolioUser(
+      db,
+      "proj-user3@test.com",
+      "member",
+    );
+    const sharedProject = await createPortfolioProject(db, "Shared Project");
 
-    await addProjectMember(user1, sharedProject, "owner");
-    await addProjectMember(user2, sharedProject, "admin");
-    await addProjectMember(user3, sharedProject, "member");
+    await addProjectMember(db, {
+      userId: user1,
+      projectId: sharedProject,
+      role: "owner",
+    });
+    await addProjectMember(db, {
+      userId: user2,
+      projectId: sharedProject,
+      role: "admin",
+    });
+    await addProjectMember(db, {
+      userId: user3,
+      projectId: sharedProject,
+      role: "member",
+    });
 
     const members = await db
       .select()
@@ -252,10 +246,17 @@ describe("portfolio queries (integration)", () => {
     expect(members.map((m) => m.userId)).toContain(user1);
     expect(members.map((m) => m.userId)).toContain(user2);
     expect(members.map((m) => m.userId)).toContain(user3);
+    for (const viewer of [user1, user2, user3]) {
+      const portfolio = await getPortfolio(viewer, "member");
+
+      expect(portfolio.projects).toEqual([
+        expect.objectContaining({ id: sharedProject, humansCount: 3 }),
+      ]);
+    }
   });
 
   it("user with no project memberships sees empty list", async () => {
-    const user = await createUser("loner@test.com");
+    const user = await createPortfolioUser(db, "loner@test.com", "member");
 
     const memberships = await db
       .select()
@@ -263,18 +264,23 @@ describe("portfolio queries (integration)", () => {
       .where(eq(schema.projectMembers.userId, user));
 
     expect(memberships).toHaveLength(0);
+    expect((await getPortfolio(user, "member")).projects).toEqual([]);
   });
 
   it("getPortfolio exposes the real run id on the Needs-You item (not the slug)", async () => {
-    const user = await createUser("needs@test.com");
-    const project = await createProject("Needs Project");
-    const flow = await createFlow(project);
+    const user = await createPortfolioUser(db, "needs@test.com", "member");
+    const project = await createPortfolioProject(db, "Needs Project");
+    const flow = await createPortfolioFlow(db, project);
 
-    await addProjectMember(user, project, "member");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: project,
+      role: "member",
+    });
 
-    const executorId = await createExecutor(project);
+    const executorId = await createPortfolioRunner(db);
 
-    const taskId = await createTask(project, flow, "Needs Task");
+    const taskId = await createPortfolioTask(db, project, flow, "Needs Task");
     const runId = randomUUID();
 
     await db.insert(schema.runs).values({
@@ -285,14 +291,9 @@ describe("portfolio queries (integration)", () => {
       status: "NeedsInput",
       flowVersion: "v1.0.0",
     });
-    await db.insert(schema.runSessions).values({
-      id: randomUUID(),
-      runId,
-      sessionName: "default",
-      runnerId: executorId,
-      capabilityAgent: "claude",
-      runnerSnapshot: testRunnerSnapshot(executorId),
-    });
+    await db
+      .insert(schema.runSessions)
+      .values(portfolioSession(randomUUID(), runId, executorId));
     await db.insert(schema.workspaces).values({
       id: randomUUID(),
       runId,
@@ -317,7 +318,7 @@ describe("portfolio queries (integration)", () => {
   });
 
   it("marks portfolio configuration status unverified independently of manifest path in both role branches", async () => {
-    const user = await createUser("persist@test.com");
+    const user = await createPortfolioUser(db, "persist@test.com", "member");
 
     // A DB-only project (registered with no maister.yaml → column null).
     const dbOnlyId = randomUUID();
@@ -332,10 +333,18 @@ describe("portfolio queries (integration)", () => {
       maisterYamlPath: null,
     });
     // createProject() sets a non-null maisterYamlPath.
-    const persistedId = await createProject("Persisted");
+    const persistedId = await createPortfolioProject(db, "Persisted");
 
-    await addProjectMember(user, dbOnlyId, "owner");
-    await addProjectMember(user, persistedId, "owner");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: dbOnlyId,
+      role: "owner",
+    });
+    await addProjectMember(db, {
+      userId: user,
+      projectId: persistedId,
+      role: "owner",
+    });
 
     const memberView = await getPortfolio(user, "member");
 
@@ -374,14 +383,22 @@ describe("portfolio queries (integration)", () => {
   });
 
   it("counts a HumanWorking (claimed takeover) run as an active workspace", async () => {
-    const user = await createUser("humanworking@test.com");
-    const project = await createProject("HumanWorking Project");
-    const flow = await createFlow(project);
-    const executorId = await createExecutor(project);
+    const user = await createPortfolioUser(
+      db,
+      "humanworking@test.com",
+      "member",
+    );
+    const project = await createPortfolioProject(db, "HumanWorking Project");
+    const flow = await createPortfolioFlow(db, project);
+    const executorId = await createPortfolioRunner(db);
 
-    await addProjectMember(user, project, "member");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: project,
+      role: "member",
+    });
 
-    const taskId = await createTask(project, flow, "Claimed Task");
+    const taskId = await createPortfolioTask(db, project, flow, "Claimed Task");
     const runId = randomUUID();
 
     await db.insert(schema.runs).values({
@@ -394,14 +411,9 @@ describe("portfolio queries (integration)", () => {
       currentStepId: "review",
       startedAt: new Date(),
     });
-    await db.insert(schema.runSessions).values({
-      id: randomUUID(),
-      runId,
-      sessionName: "default",
-      runnerId: executorId,
-      capabilityAgent: "claude",
-      runnerSnapshot: testRunnerSnapshot(executorId),
-    });
+    await db
+      .insert(schema.runSessions)
+      .values(portfolioSession(randomUUID(), runId, executorId));
     await db.insert(schema.workspaces).values({
       id: randomUUID(),
       runId,
@@ -428,14 +440,22 @@ describe("portfolio queries (integration)", () => {
   // ADR-181 D2 (RED 3): a Failed run owes a git decision, so it is listed
   // wherever a Crashed one is — but it is NOT an attention item.
   it("lists a Failed run as an active workspace on the portfolio, rail and project page, never as a decision", async () => {
-    const user = await createUser("failed-parked@test.com");
-    const project = await createProject("Failed Project");
-    const flow = await createFlow(project);
-    const executorId = await createExecutor(project);
+    const user = await createPortfolioUser(
+      db,
+      "failed-parked@test.com",
+      "member",
+    );
+    const project = await createPortfolioProject(db, "Failed Project");
+    const flow = await createPortfolioFlow(db, project);
+    const executorId = await createPortfolioRunner(db);
 
-    await addProjectMember(user, project, "member");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: project,
+      role: "member",
+    });
 
-    const taskId = await createTask(project, flow, "Failed Task");
+    const taskId = await createPortfolioTask(db, project, flow, "Failed Task");
     const runId = randomUUID();
 
     const endedAt = new Date();
@@ -450,14 +470,9 @@ describe("portfolio queries (integration)", () => {
       startedAt: new Date(),
       endedAt,
     });
-    await db.insert(schema.runSessions).values({
-      id: randomUUID(),
-      runId,
-      sessionName: "default",
-      runnerId: executorId,
-      capabilityAgent: "claude",
-      runnerSnapshot: testRunnerSnapshot(executorId),
-    });
+    await db
+      .insert(schema.runSessions)
+      .values(portfolioSession(randomUUID(), runId, executorId));
     await db.insert(schema.workspaces).values({
       id: randomUUID(),
       runId,
@@ -493,10 +508,13 @@ describe("portfolio queries (integration)", () => {
 
     const executingWithoutWorkspace = randomUUID();
 
-    await testDatabase.pool.query(
-      "INSERT INTO runs (id,project_id,run_kind,status,flow_version) VALUES ($1,$2,'flow','Running','v1')",
-      [executingWithoutWorkspace, project],
-    );
+    await db.insert(schema.runs).values({
+      id: executingWithoutWorkspace,
+      projectId: project,
+      runKind: "flow",
+      status: "Running",
+      flowVersion: "v1",
+    });
     const { getProjectBySlug, getProjectPageData } =
       await import("@/lib/queries/project");
     const projectRow = await getProjectBySlug(`proj-${project.slice(0, 8)}`);
@@ -528,26 +546,32 @@ describe("portfolio queries (integration)", () => {
 
   // R-1/R-2/R-3 (ADR-209): rail rows AND counter follow one attention predicate.
   it("keeps only runs that need attention in the rail, with their reason, and leaves the rest reachable", async () => {
-    const user = await createUser(
+    const user = await createPortfolioUser(
+      db,
       `attention-${randomUUID().slice(0, 8)}@test.com`,
+      "member",
     );
-    const project = await createProject("Attention Project");
-    const flow = await createFlow(project);
+    const project = await createPortfolioProject(db, "Attention Project");
+    const flow = await createPortfolioFlow(db, project);
 
-    await addProjectMember(user, project, "member");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: project,
+      role: "member",
+    });
 
     let minute = 0;
     const seedRun = async (opts: {
       taskStatus?: "Backlog" | "InFlight" | "Done" | "Abandoned" | null;
       taskId?: string;
-      status: string;
+      status: schema.RunStatus;
       runKind?: "flow" | "scratch";
       ttl?: boolean;
     }): Promise<{ runId: string; taskId: string | null }> => {
       let taskId = opts.taskId ?? null;
 
       if (!taskId && opts.taskStatus) {
-        taskId = await createTask(project, flow, `Task ${minute}`);
+        taskId = await createPortfolioTask(db, project, flow, `Task ${minute}`);
         await db
           .update(schema.tasks)
           .set({ status: opts.taskStatus })
@@ -698,11 +722,15 @@ describe("portfolio queries (integration)", () => {
   });
 
   it("shows scratch runs as active workspaces linked to the scratch dialog", async () => {
-    const user = await createUser("scratch@test.com");
-    const project = await createProject("Scratch Project");
-    const executorId = await createExecutor(project);
+    const user = await createPortfolioUser(db, "scratch@test.com", "member");
+    const project = await createPortfolioProject(db, "Scratch Project");
+    const executorId = await createPortfolioRunner(db);
 
-    await addProjectMember(user, project, "member");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: project,
+      role: "member",
+    });
 
     const runId = randomUUID();
 
@@ -715,12 +743,7 @@ describe("portfolio queries (integration)", () => {
       flowRevision: "manual",
     });
     await db.insert(schema.runSessions).values({
-      id: randomUUID(),
-      runId,
-      sessionName: "default",
-      runnerId: executorId,
-      capabilityAgent: "claude",
-      runnerSnapshot: testRunnerSnapshot(executorId),
+      ...portfolioSession(randomUUID(), runId, executorId),
       acpSessionId: "acp-resume-1",
     });
     await db.insert(schema.workspaces).values({
@@ -791,14 +814,27 @@ describe("portfolio queries (integration)", () => {
       "pending" | "failed" | "stale" | "passed" | "overridden" | "skipped";
     gateMode?: "blocking" | "advisory";
   }): Promise<{ userId: string; projectId: string; runId: string }> {
-    const user = await createUser(`ext-${randomUUID().slice(0, 8)}@test.com`);
-    const project = await createProject("External Gate Project");
-    const flow = await createFlow(project);
-    const executorId = await createExecutor(project);
+    const user = await createPortfolioUser(
+      db,
+      `ext-${randomUUID().slice(0, 8)}@test.com`,
+      "member",
+    );
+    const project = await createPortfolioProject(db, "External Gate Project");
+    const flow = await createPortfolioFlow(db, project);
+    const executorId = await createPortfolioRunner(db);
 
-    await addProjectMember(user, project, "member");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: project,
+      role: "member",
+    });
 
-    const taskId = await createTask(project, flow, "External Gate Task");
+    const taskId = await createPortfolioTask(
+      db,
+      project,
+      flow,
+      "External Gate Task",
+    );
     const runId = randomUUID();
     const attemptId = randomUUID();
 
@@ -813,14 +849,9 @@ describe("portfolio queries (integration)", () => {
       startedAt: new Date(),
       endedAt: opts.runStatus === "Review" ? undefined : new Date(),
     });
-    await db.insert(schema.runSessions).values({
-      id: randomUUID(),
-      runId,
-      sessionName: "default",
-      runnerId: executorId,
-      capabilityAgent: "claude",
-      runnerSnapshot: testRunnerSnapshot(executorId),
-    });
+    await db
+      .insert(schema.runSessions)
+      .values(portfolioSession(randomUUID(), runId, executorId));
     await db.insert(schema.workspaces).values({
       id: randomUUID(),
       runId,
@@ -960,16 +991,27 @@ describe("portfolio queries (integration)", () => {
     olderStatus: "passed" | "stale";
     newerStatus: "passed" | "stale";
   }): Promise<{ userId: string; projectId: string; runId: string }> {
-    const user = await createUser(
+    const user = await createPortfolioUser(
+      db,
       `supersede-${randomUUID().slice(0, 8)}@test.com`,
+      "member",
     );
-    const project = await createProject("Supersede Gate Project");
-    const flow = await createFlow(project);
-    const executorId = await createExecutor(project);
+    const project = await createPortfolioProject(db, "Supersede Gate Project");
+    const flow = await createPortfolioFlow(db, project);
+    const executorId = await createPortfolioRunner(db);
 
-    await addProjectMember(user, project, "member");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: project,
+      role: "member",
+    });
 
-    const taskId = await createTask(project, flow, "Supersede Gate Task");
+    const taskId = await createPortfolioTask(
+      db,
+      project,
+      flow,
+      "Supersede Gate Task",
+    );
     const runId = randomUUID();
     const attemptId = randomUUID();
 
@@ -983,14 +1025,9 @@ describe("portfolio queries (integration)", () => {
       currentStepId: "review",
       startedAt: new Date(),
     });
-    await db.insert(schema.runSessions).values({
-      id: randomUUID(),
-      runId,
-      sessionName: "default",
-      runnerId: executorId,
-      capabilityAgent: "claude",
-      runnerSnapshot: testRunnerSnapshot(executorId),
-    });
+    await db
+      .insert(schema.runSessions)
+      .values(portfolioSession(randomUUID(), runId, executorId));
     await db.insert(schema.workspaces).values({
       id: randomUUID(),
       runId,
@@ -1066,16 +1103,30 @@ describe("portfolio queries (integration)", () => {
   // attempt must not contribute. Seeds two attempts on the same node; the
   // gate row sits on attempt 1 (stale) while attempt 2 is live.
   it("readiness='ready' when the pending external gate sits on a stale (non-live) attempt", async () => {
-    const user = await createUser(
+    const user = await createPortfolioUser(
+      db,
       `stale-attempt-${randomUUID().slice(0, 8)}@test.com`,
+      "member",
     );
-    const project = await createProject("Stale Attempt Gate Project");
-    const flow = await createFlow(project);
-    const executorId = await createExecutor(project);
+    const project = await createPortfolioProject(
+      db,
+      "Stale Attempt Gate Project",
+    );
+    const flow = await createPortfolioFlow(db, project);
+    const executorId = await createPortfolioRunner(db);
 
-    await addProjectMember(user, project, "member");
+    await addProjectMember(db, {
+      userId: user,
+      projectId: project,
+      role: "member",
+    });
 
-    const taskId = await createTask(project, flow, "Stale Attempt Gate Task");
+    const taskId = await createPortfolioTask(
+      db,
+      project,
+      flow,
+      "Stale Attempt Gate Task",
+    );
     const runId = randomUUID();
     const staleAttemptId = randomUUID();
     const liveAttemptId = randomUUID();
@@ -1090,14 +1141,9 @@ describe("portfolio queries (integration)", () => {
       currentStepId: "review",
       startedAt: new Date(),
     });
-    await db.insert(schema.runSessions).values({
-      id: randomUUID(),
-      runId,
-      sessionName: "default",
-      runnerId: executorId,
-      capabilityAgent: "claude",
-      runnerSnapshot: testRunnerSnapshot(executorId),
-    });
+    await db
+      .insert(schema.runSessions)
+      .values(portfolioSession(randomUUID(), runId, executorId));
     await db.insert(schema.workspaces).values({
       id: randomUUID(),
       runId,
@@ -1162,23 +1208,37 @@ describe("portfolio queries (integration)", () => {
   // - rollup priority: failed > stale > blocked > waiting > overridden > ready.
   describe("portfolio readiness (T16)", () => {
     async function seedReviewRun(opts: {
-      runStatus: string;
+      runStatus: schema.RunStatus;
       gates?: Array<{
-        kind: string;
+        kind: schema.GateKind;
         mode: "blocking" | "advisory";
-        status: string;
+        status: schema.GateResultStatus;
       }>;
     }): Promise<{ userId: string; projectId: string; runId: string }> {
       const uniqueId = randomUUID().slice(0, 8);
-      const user = await createUser(`portfolio-readiness-${uniqueId}@test.com`);
-      const project = await createProject(
+      const user = await createPortfolioUser(
+        db,
+        `portfolio-readiness-${uniqueId}@test.com`,
+        "member",
+      );
+      const project = await createPortfolioProject(
+        db,
         `Portfolio Readiness Test ${uniqueId}`,
       );
-      const executor = await createExecutor(project);
-      const flow = await createFlow(project);
-      const task = await createTask(project, flow, "Readiness Test");
+      const executor = await createPortfolioRunner(db);
+      const flow = await createPortfolioFlow(db, project);
+      const task = await createPortfolioTask(
+        db,
+        project,
+        flow,
+        "Readiness Test",
+      );
 
-      await addProjectMember(user, project, "member");
+      await addProjectMember(db, {
+        userId: user,
+        projectId: project,
+        role: "member",
+      });
 
       const runId = randomUUID();
       const workspaceId = randomUUID();
@@ -1194,14 +1254,9 @@ describe("portfolio queries (integration)", () => {
         flowVersion: "v1.0.0",
         startedAt: new Date(),
       });
-      await db.insert(schema.runSessions).values({
-        id: randomUUID(),
-        runId,
-        sessionName: "default",
-        runnerId: executor,
-        capabilityAgent: "claude",
-        runnerSnapshot: testRunnerSnapshot(executor),
-      });
+      await db
+        .insert(schema.runSessions)
+        .values(portfolioSession(randomUUID(), runId, executor));
 
       await db.insert(schema.workspaces).values({
         id: workspaceId,
@@ -1215,8 +1270,8 @@ describe("portfolio queries (integration)", () => {
       await db.insert(schema.nodeAttempts).values({
         id: nodeAttemptId,
         runId,
-        nodeId: "test-node",
-        nodeType: "agent",
+        nodeId: "run",
+        nodeType: "cli",
         attempt: 1,
         status: "Running",
         startedAt: new Date(),
@@ -1483,16 +1538,27 @@ describe("portfolio queries (integration)", () => {
     }
 
     it("flow run surfaces flowRefLabel, ticket-derived name, and KEY-N issue link", async () => {
-      const user = await createUser(
+      const user = await createPortfolioUser(
+        db,
         `rail-flow-${randomUUID().slice(0, 8)}@test.com`,
+        "member",
       );
-      const project = await createProject("Rail Flow Project");
-      const flow = await createFlow(project);
-      const executor = await createExecutor(project);
+      const project = await createPortfolioProject(db, "Rail Flow Project");
+      const flow = await createPortfolioFlow(db, project);
+      const executor = await createPortfolioRunner(db);
 
-      await addProjectMember(user, project, "member");
+      await addProjectMember(db, {
+        userId: user,
+        projectId: project,
+        role: "member",
+      });
 
-      const taskId = await createTask(project, flow, "Fix the thing");
+      const taskId = await createPortfolioTask(
+        db,
+        project,
+        flow,
+        "Fix the thing",
+      );
       const runId = randomUUID();
 
       await db.insert(schema.runs).values({
@@ -1505,14 +1571,9 @@ describe("portfolio queries (integration)", () => {
         flowVersion: "v1.0.0",
         startedAt: new Date(),
       });
-      await db.insert(schema.runSessions).values({
-        id: randomUUID(),
-        runId,
-        sessionName: "default",
-        runnerId: executor,
-        capabilityAgent: "claude",
-        runnerSnapshot: testRunnerSnapshot(executor),
-      });
+      await db
+        .insert(schema.runSessions)
+        .values(portfolioSession(randomUUID(), runId, executor));
       await db.insert(schema.workspaces).values({
         id: randomUUID(),
         runId,
@@ -1545,16 +1606,27 @@ describe("portfolio queries (integration)", () => {
     });
 
     it("runnerDetail is parsed null-safe from the runner snapshot", async () => {
-      const user = await createUser(
+      const user = await createPortfolioUser(
+        db,
         `rail-runner-${randomUUID().slice(0, 8)}@test.com`,
+        "member",
       );
-      const project = await createProject("Rail Runner Project");
-      const flow = await createFlow(project);
-      const executor = await createExecutor(project);
+      const project = await createPortfolioProject(db, "Rail Runner Project");
+      const flow = await createPortfolioFlow(db, project);
+      const executor = await createPortfolioRunner(db);
 
-      await addProjectMember(user, project, "member");
+      await addProjectMember(db, {
+        userId: user,
+        projectId: project,
+        role: "member",
+      });
 
-      const taskId = await createTask(project, flow, "Runner Task");
+      const taskId = await createPortfolioTask(
+        db,
+        project,
+        flow,
+        "Runner Task",
+      );
       const runId = randomUUID();
 
       await db.insert(schema.runs).values({
@@ -1567,14 +1639,9 @@ describe("portfolio queries (integration)", () => {
         flowVersion: "v1.0.0",
         startedAt: new Date(),
       });
-      await db.insert(schema.runSessions).values({
-        id: randomUUID(),
-        runId,
-        sessionName: "default",
-        runnerId: executor,
-        capabilityAgent: "claude",
-        runnerSnapshot: testRunnerSnapshot(executor),
-      });
+      await db
+        .insert(schema.runSessions)
+        .values(portfolioSession(randomUUID(), runId, executor));
       await db.insert(schema.workspaces).values({
         id: randomUUID(),
         runId,
@@ -1595,16 +1662,27 @@ describe("portfolio queries (integration)", () => {
     });
 
     it("scratch run linked to a task surfaces the KEY-N issue link; scratch name wins; no flow chip", async () => {
-      const user = await createUser(
+      const user = await createPortfolioUser(
+        db,
         `rail-scratch-${randomUUID().slice(0, 8)}@test.com`,
+        "member",
       );
-      const project = await createProject("Rail Scratch Linked");
-      const flow = await createFlow(project);
-      const executor = await createExecutor(project);
+      const project = await createPortfolioProject(db, "Rail Scratch Linked");
+      const flow = await createPortfolioFlow(db, project);
+      const executor = await createPortfolioRunner(db);
 
-      await addProjectMember(user, project, "member");
+      await addProjectMember(db, {
+        userId: user,
+        projectId: project,
+        role: "member",
+      });
 
-      const taskId = await createTask(project, flow, "Linked Task");
+      const taskId = await createPortfolioTask(
+        db,
+        project,
+        flow,
+        "Linked Task",
+      );
       const runId = randomUUID();
 
       await db.insert(schema.runs).values({
@@ -1616,14 +1694,9 @@ describe("portfolio queries (integration)", () => {
         flowRevision: "manual",
         startedAt: new Date(),
       });
-      await db.insert(schema.runSessions).values({
-        id: randomUUID(),
-        runId,
-        sessionName: "default",
-        runnerId: executor,
-        capabilityAgent: "claude",
-        runnerSnapshot: testRunnerSnapshot(executor),
-      });
+      await db
+        .insert(schema.runSessions)
+        .values(portfolioSession(randomUUID(), runId, executor));
       await db.insert(schema.workspaces).values({
         id: randomUUID(),
         runId,
@@ -1668,13 +1741,19 @@ describe("portfolio queries (integration)", () => {
     });
 
     it("active agent execution leaves the workspace rail and remains available through the execution population", async () => {
-      const user = await createUser(
+      const user = await createPortfolioUser(
+        db,
         `rail-agent-${randomUUID().slice(0, 8)}@test.com`,
+        "member",
       );
-      const project = await createProject("Rail Agent Project");
-      const executor = await createExecutor(project);
+      const project = await createPortfolioProject(db, "Rail Agent Project");
+      const executor = await createPortfolioRunner(db);
 
-      await addProjectMember(user, project, "member");
+      await addProjectMember(db, {
+        userId: user,
+        projectId: project,
+        role: "member",
+      });
 
       const runId = randomUUID();
 
@@ -1686,14 +1765,9 @@ describe("portfolio queries (integration)", () => {
         flowVersion: "agent",
         startedAt: new Date(),
       });
-      await db.insert(schema.runSessions).values({
-        id: randomUUID(),
-        runId,
-        sessionName: "default",
-        runnerId: executor,
-        capabilityAgent: "claude",
-        runnerSnapshot: testRunnerSnapshot(executor),
-      });
+      await db
+        .insert(schema.runSessions)
+        .values(portfolioSession(randomUUID(), runId, executor));
       await db.insert(schema.workspaces).values({
         id: randomUUID(),
         runId,
@@ -1707,11 +1781,7 @@ describe("portfolio queries (integration)", () => {
       const { getActiveAgentExecutions } =
         await import("@/lib/agents/activity-queries");
 
-      expect(
-        await getActiveAgentExecutions(testDatabase.db as unknown as Db, [
-          project,
-        ]),
-      ).toContainEqual(
+      expect(await getActiveAgentExecutions(db, [project])).toContainEqual(
         expect.objectContaining({
           runId,
           status: "Running",
