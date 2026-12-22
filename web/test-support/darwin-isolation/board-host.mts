@@ -4,6 +4,7 @@ import type { RegistrationResult } from "@/lib/execution-host/registrar";
 import type { ProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 import type { TaskLaunchFixture } from "@/test-support/task-launch-admission";
+import type { MockInstance } from "vitest";
 
 import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -31,6 +32,7 @@ import { startProjectionWorker } from "@/lib/execution-host/events/projection-wo
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import * as flowRunner from "@/lib/flows/runner";
 import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { git } from "@/test-support/git-fixture";
@@ -123,6 +125,28 @@ async function runUntilReview(
   return runId;
 }
 
+async function drainFlowDrivers(
+  drivers: MockInstance<typeof flowRunner.runFlow>,
+): Promise<void> {
+  const failures: unknown[] = [];
+
+  // A driver can promote another launch before returning, appending its call
+  // to this live array. Review status alone does not account for either call.
+  for (const result of drivers.mock.results) {
+    try {
+      if (result.type === "throw") throw result.value;
+      if (result.type === "incomplete")
+        throw new Error("Native board Flow driver returned no completion promise");
+      await result.value;
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+
+  if (failures.length)
+    throw new AggregateError(failures, "Native board Flow driver failed");
+}
+
 export async function withNativeBoardHost<T extends NativeProject>(
   databaseName: string,
   seed: (database: StartedPostgresTestDb, root: string) => Promise<T>,
@@ -140,6 +164,7 @@ export async function withNativeBoardHost<T extends NativeProject>(
   const root = await realpath(await mkdtemp("/tmp/ms-board."));
   let host: NativeHost | undefined;
   let projection: ProjectionWorker | undefined;
+  let flowDrivers: MockInstance<typeof flowRunner.runFlow> | undefined;
 
   try {
     await declareCurrentTestDatabaseWriter(database);
@@ -198,6 +223,7 @@ export async function withNativeBoardHost<T extends NativeProject>(
       })
       .where(eq(projects.id, projectId));
     projection = startProjectionWorker({ db, projectors: canonicalProjectors });
+    flowDrivers = vi.spyOn(flowRunner, "runFlow");
 
     await verify({
       db,
@@ -219,10 +245,15 @@ export async function withNativeBoardHost<T extends NativeProject>(
   } finally {
     try {
       try {
-        await stopRuntimeEventConsumers();
-        await projection?.stop();
+        if (flowDrivers) await drainFlowDrivers(flowDrivers);
       } finally {
-        await host?.stop();
+        flowDrivers?.mockRestore();
+        try {
+          await stopRuntimeEventConsumers();
+          await projection?.stop();
+        } finally {
+          await host?.stop();
+        }
       }
     } finally {
       resetRegistrarStateForTests();
