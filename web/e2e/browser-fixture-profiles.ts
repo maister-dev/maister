@@ -13,7 +13,7 @@ function standard<const T extends readonly string[]>(
 }
 
 const profiles = {
-  "authed/active-workspaces.spec.ts": standard(),
+  "authed/active-workspaces.spec.ts": { seed: "base", reads: [] },
   "authed/activity-feed.spec.ts": standard("activityFeed"),
   "authed/admin-execution-host.spec.ts": standard("users", "scratch"),
   "authed/admin-scheduler.spec.ts": standard(),

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 scoped active workspaces, default Chromium and C10 matrix. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C7 full Chromium and C10 matrix. Hosted CI is not authorized.
 
 ## Settings
 
@@ -459,6 +459,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
   - [x] Separate the admin edit, filter and hard-delete accounts from the M13 assignment actor and M22 viewer. Verify the base, mixed Spaces and standard selectors.
   - [x] Verify auth setup and six independent account mutations and lookups in Chromium. Both fully parallel workers executed three cases each with no skips or retries.
+  - [x] Move all seven rail cases off the shared serial project. Create only the requested Flow or Scratch state with project-local teardown. Confirm both repeats on two Chromium workers.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -468,6 +469,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Verify metadata-only lists, rejected empty selection, Spaces, Flow in Chromium and Firefox, and six Structured Ask results including RU.
   - [x] Exercise the full Knowledge Firefox selection including authored drafts, Inbox badge isolation and real clipboard reads. Match all 40 outcomes to the independent list.
   - [x] Repeat Knowledge Firefox from a fresh database and run K07, AV-04 and Scratch copy in Chromium with two workers. Match both reports including the authentication dependency.
+  - [x] Verify an actual revision change during a Next build prevents browser startup, then run the same title inventory on a stable revision with only admin and platform data.
   - [ ] Complete broad browser acceptance, failure and parallel execution checks.
 - [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
 
@@ -948,6 +950,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T15/T16. A two-writer real PostgreSQL probe reproduced random numbers, a stale project counter of 1 and unlaunched attempts of 1. Using createTask yields numbers [1,2], counter 3, attempts [0,0]. Keep server-only imports separate from CLI login helpers. Check the first launched attempt after R18 recovery. Explicit existing rows retain attempt 1 for race and refusal witnesses. All six route suites 45/45, validate:docs:all, changed-file lint and Web typecheck passed. Native production boot and installed split-user acceptance remain separate.
 
 - C4 T15. eabef4d08 on Darwin arm64, Node 24.22.3. Preflight 1/1 and isolation part 3/6 passed 14/14. The recovered deferred launch bound the original intent, attempted once and issued exactly one create and one prompt. The split-user script imports the same fixture through its registered shim. Installed and other native profiles remain unverified at this checkpoint.
+
+- C7 T26/T27/T29. The first wrapper built at eabef4d08 while the unrelated native verification note advanced HEAD to 7a75341dd. The build stamp rejected the mismatch before serving. The next stable invocation selected base [admin, platform]. Setup and all seven original rail titles twice, --workers=2 --fully-parallel --repeat-each=2. 15/15 Chromium in 16.993 s after provisioning, no retry or skip. E2E wrapper 26/26, Web types, lint and docs passed. Full standard seed composition remains a separate check.
 
 ## Commit Plan
 

@@ -1,166 +1,19 @@
-import { randomUUID } from "node:crypto";
+import { expect, type Page, type Locator } from "@playwright/test";
 
-import { test, expect } from "@playwright/test";
+import { test } from "./_seed/active-workspaces";
+import { singleValue } from "./_seed/db";
 
-import {
-  e2eClaudeRunnerSnapshot,
-  seedDefaultRunSession,
-  singleValue,
-  withE2EDb,
-} from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
-
-// One shared self-seeded project for the whole file → run serially so the
-// single beforeAll seeds once (parallel workers would race the unique slug).
-test.describe.configure({ mode: "serial" });
-
-// Self-seeded, isolated fixture (its own project + slug) so the active-workspaces
-// rail rows are deterministic and never collide with the shared acceptance seed.
-// Fixed slug + delete-first is idempotent across retries; afterAll cascades it.
-const SLUG = "e2e-active-ws";
-const TASK_KEY = "AWSE2E";
-const ids = {
-  project: randomUUID(),
-  runner: randomUUID(),
-  flow: randomUUID(),
-  task: randomUUID(),
-  flowRun: randomUUID(),
-  flowWorkspace: randomUUID(),
-  scratchRun: randomUUID(),
-  scratchWorkspace: randomUUID(),
-};
-
-test.beforeAll(async () => {
-  const adminId = loadFixtures().users.admin.id;
-
-  await withE2EDb(async (pool) => {
-    await pool.query("DELETE FROM projects WHERE slug = $1", [SLUG]);
-    await pool.query("DELETE FROM platform_acp_runners WHERE id = $1", [
-      ids.runner,
-    ]);
-
-    await pool.query(
-      `INSERT INTO projects (id, slug, name, repo_path, main_branch, maister_yaml_path, task_key)
-       VALUES ($1, $2, 'E2E Active Workspaces', $3, 'main', $4, $5)`,
-      [
-        ids.project,
-        SLUG,
-        `/tmp/maister-e2e/${ids.project}`,
-        `/tmp/maister-e2e/${ids.project}/maister.yaml`,
-        TASK_KEY,
-      ],
-    );
-    await pool.query(
-      `INSERT INTO platform_acp_runners
-         (id, adapter, capability_agent, model, provider, permission_policy,
-          readiness_status, readiness_reasons, enabled)
-       VALUES ($1, 'claude', 'claude', 'claude-sonnet-4-6',
-          '{"kind":"anthropic"}'::jsonb, 'default', 'Ready', '[]'::jsonb, true)`,
-      [ids.runner],
-    );
-    await pool.query(
-      `INSERT INTO flows (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)
-       VALUES ($1, $2, 'aif', 'github.com/maister/maister-flow-aif', 'v1.0.0', $3, $4, 1)`,
-      [
-        ids.flow,
-        ids.project,
-        `/tmp/maister-e2e/flows/aif@v1.0.0`,
-        JSON.stringify({
-          schemaVersion: 1,
-          name: "AIF",
-          nodes: [
-            {
-              id: "run",
-              type: "cli",
-              action: { command: "true" },
-              transitions: { success: "done" },
-            },
-          ],
-        }),
-      ],
-    );
-    await pool.query(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
-       VALUES ($1, $2, 1, 'Rail redesign task', 'do the thing', $3, 'InFlight', 'Backlog')`,
-      [ids.task, ids.project, ids.flow],
-    );
-
-    // Flow run linked to the task → a ticket-derived name + KEY-N issue chip.
-    await pool.query(
-      `INSERT INTO runs (id, task_id, project_id, flow_id, run_kind, status, current_step_id, flow_version, started_at)
-       VALUES ($1, $2, $3, $4, 'flow', 'Running', 'implement', 'v1.0.0', now())`,
-      [ids.flowRun, ids.task, ids.project, ids.flow],
-    );
-    await seedDefaultRunSession(pool, {
-      runId: ids.flowRun,
-      runnerId: ids.runner,
-      capabilityAgent: "claude",
-      runnerSnapshot: e2eClaudeRunnerSnapshot(ids.runner),
-    });
-    await pool.query(
-      `INSERT INTO workspaces (id, run_id, project_id, branch, worktree_path, parent_repo_path, base_branch, base_commit, target_branch)
-       VALUES ($1, $2, $3, 'maister/rail-flow', $4, $5, 'main', '0000000', 'main')`,
-      [
-        ids.flowWorkspace,
-        ids.flowRun,
-        ids.project,
-        `/tmp/maister-e2e/${ids.project}/.worktrees/flow`,
-        `/tmp/maister-e2e/${ids.project}`,
-      ],
-    );
-
-    // Scratch run owned by admin → renamable rail row.
-    await pool.query(
-      `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision, created_by_user_id, started_at)
-       VALUES ($1, $2, 'scratch', 'Running', 'scratch', 'manual', $3, now())`,
-      [ids.scratchRun, ids.project, adminId],
-    );
-    await seedDefaultRunSession(pool, {
-      runId: ids.scratchRun,
-      runnerId: ids.runner,
-      capabilityAgent: "claude",
-      runnerSnapshot: e2eClaudeRunnerSnapshot(ids.runner),
-    });
-    await pool.query(
-      `INSERT INTO workspaces (id, run_id, project_id, branch, worktree_path, parent_repo_path, base_branch, base_commit, target_branch)
-       VALUES ($1, $2, $3, 'maister/rail-scratch', $4, $5, 'main', '0000000', 'main')`,
-      [
-        ids.scratchWorkspace,
-        ids.scratchRun,
-        ids.project,
-        `/tmp/maister-e2e/${ids.project}/.worktrees/scratch`,
-        `/tmp/maister-e2e/${ids.project}`,
-      ],
-    );
-    await pool.query(
-      `INSERT INTO scratch_runs (run_id, project_id, name, initial_prompt, base_branch, base_commit, dialog_status, created_by_user_id)
-       VALUES ($1, $2, 'Scratch to rename', 'investigate', 'main', '0000000', 'Running', $3)`,
-      [ids.scratchRun, ids.project, adminId],
-    );
-  });
-});
-
-test.afterAll(async () => {
-  await withE2EDb(async (pool) => {
-    await pool.query("DELETE FROM projects WHERE slug = $1", [SLUG]);
-    await pool.query("DELETE FROM platform_acp_runners WHERE id = $1", [
-      ids.runner,
-    ]);
-  });
-});
-
-function scratchRow(page: import("@playwright/test").Page) {
-  return page
-    .getByTestId("active-workspace-row")
-    .filter({ hasText: "Scratch to rename" });
+function scratchRow(page: Page, name: string): Locator {
+  return page.getByTestId("active-workspace-row").filter({ hasText: name });
 }
 
 test("a running rail row renders the colour-coded state dot", async ({
   page,
+  scratch,
 }) => {
   await page.goto("/");
 
-  const row = scratchRow(page);
+  const row = scratchRow(page, scratch.name);
 
   await expect(row).toBeVisible();
   await expect(row.locator('[data-status-tone="running"]')).toBeVisible();
@@ -168,10 +21,11 @@ test("a running rail row renders the colour-coded state dot", async ({
 
 test("hovering a live row reveals the ⋯ overflow and hides the timestamp", async ({
   page,
+  scratch,
 }) => {
   await page.goto("/");
 
-  const row = scratchRow(page);
+  const row = scratchRow(page, scratch.name);
 
   await expect(row).toBeVisible();
   // Idle: timestamp shown, action cluster collapsed.
@@ -191,10 +45,13 @@ test("hovering a live row reveals the ⋯ overflow and hides the timestamp", asy
   await expect(row.getByTestId("row-time")).toBeHidden();
 });
 
-test("the ⋯ overflow opens the live action-sheet", async ({ page }) => {
+test("the ⋯ overflow opens the live action-sheet", async ({
+  page,
+  scratch,
+}) => {
   await page.goto("/");
 
-  const row = scratchRow(page);
+  const row = scratchRow(page, scratch.name);
 
   await expect(row).toBeVisible();
   await row.hover();
@@ -210,10 +67,11 @@ test("the ⋯ overflow opens the live action-sheet", async ({ page }) => {
 
 test("a row keeps a stable height between rest and hover (no jump)", async ({
   page,
+  scratch,
 }) => {
   await page.goto("/");
 
-  const row = scratchRow(page);
+  const row = scratchRow(page, scratch.name);
 
   await expect(row).toBeVisible();
 
@@ -231,14 +89,15 @@ test("a row keeps a stable height between rest and hover (no jump)", async ({
 
 test("the run name link stays reachable while the row is hovered", async ({
   page,
+  scratch,
 }) => {
   await page.goto("/");
 
-  const row = scratchRow(page);
+  const row = scratchRow(page, scratch.name);
 
   await expect(row).toBeVisible();
 
-  const nameLink = row.getByRole("link", { name: "Scratch to rename" });
+  const nameLink = row.getByRole("link", { name: scratch.name });
 
   await expect(nameLink).toBeVisible();
 
@@ -249,12 +108,15 @@ test("the run name link stays reachable while the row is hovered", async ({
   await expect(nameLink).toHaveAttribute("href", /\/(runs|scratch-runs)\//);
 });
 
-test("the KEY-N issue chip navigates to the task detail", async ({ page }) => {
+test("the KEY-N issue chip navigates to the task detail", async ({
+  page,
+  ticket,
+}) => {
   await page.goto("/");
 
   const flowRow = page
     .getByTestId("active-workspace-row")
-    .filter({ hasText: `${TASK_KEY}-1` });
+    .filter({ hasText: `${ticket.taskKey}-1` });
 
   await expect(flowRow).toBeVisible();
   await flowRow.getByTestId("issue-chip").click();
@@ -262,15 +124,16 @@ test("the KEY-N issue chip navigates to the task detail", async ({ page }) => {
   // The chip is a link to the task-detail route, so the destination URL is the
   // navigation contract under test. (The detail page's run/diff panels need a
   // real worktree, which this synthetic rail-only seed deliberately omits.)
-  await expect(page).toHaveURL(new RegExp(`/projects/${SLUG}/tasks/1$`));
+  await expect(page).toHaveURL(new RegExp(`/projects/${ticket.slug}/tasks/1$`));
 });
 
 test("renaming a scratch run through the ⋯ modal round-trips and persists", async ({
   page,
+  scratch,
 }) => {
   await page.goto("/");
 
-  const row = scratchRow(page);
+  const row = scratchRow(page, scratch.name);
 
   await expect(row).toBeVisible();
   await row.hover();
@@ -281,11 +144,11 @@ test("renaming a scratch run through the ⋯ modal round-trips and persists", as
   const input = page.getByTestId("rename-input");
 
   await expect(input).toBeVisible();
-  await input.fill("Renamed by e2e");
+  await input.fill(scratch.renamed);
 
   const patch = page.waitForResponse(
     (res) =>
-      res.url().includes(`/api/scratch-runs/${ids.scratchRun}`) &&
+      res.url().includes(`/api/scratch-runs/${scratch.runId}`) &&
       res.request().method() === "PATCH",
   );
 
@@ -295,15 +158,15 @@ test("renaming a scratch run through the ⋯ modal round-trips and persists", as
   // Persisted in the DB…
   const stored = await singleValue<string>(
     "SELECT name AS value FROM scratch_runs WHERE run_id = $1",
-    [ids.scratchRun],
+    [scratch.runId],
   );
 
-  expect(stored).toBe("Renamed by e2e");
+  expect(stored).toBe(scratch.renamed);
 
   // …and reflected in the rail after the row refreshes.
   await expect(
     page
       .getByTestId("active-workspace-row")
-      .filter({ hasText: "Renamed by e2e" }),
+      .filter({ hasText: scratch.renamed }),
   ).toBeVisible();
 });

@@ -279,6 +279,9 @@ request. A focused `admin-users.spec.ts` run uses the same base. Account
 edits and deletions target case-owned users created by `insertUser`.
 Use `scenarioNamespace(testInfo)` for mutable identities so different
 projects, tests and repeat indices cannot overwrite each other's data.
+The active workspace rail also uses the base installation. Each case owns
+a project and a runner. Only the task-link case provisions a Flow and task.
+Other rail cases create a private Scratch session. Delete by owned ID.
 Other standard selections receive the full seed.
 Run each native specialist spec separately with its setup dependency and an
 empty Run ledger. A mixed native selection fails before database startup.

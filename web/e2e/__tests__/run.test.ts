@@ -737,6 +737,10 @@ it("unions the verified browser sets without sharing mutable review data", () =>
 
   const admin = "authed/admin-users.spec.ts";
 
+  const rail = "authed/active-workspaces.spec.ts";
+
+  expect(selectBrowserSeed([setup, rail])).toBe("base");
+  expect(selectBrowserSeed([setup, admin, rail])).toBe("base");
   expect(selectBrowserSeed([setup, admin])).toBe("base");
   expect(selectBrowserSeed([setup, admin, spaces])).toBe("spaces");
   expect(
