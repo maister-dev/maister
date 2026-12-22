@@ -75,6 +75,21 @@ Claude Code, Gemini CLI, or Antigravity CLI (`agy`) login without copying a prov
 The supervisor preserves each adapter's native home directory and login files
 according to its launch contract.
 
+## Review execution isolation restrictions
+
+Instance administrators manage the **Platform execution isolation ceiling** in
+**Settings** and the **Runner execution isolation policy** on the runner form.
+Project administrators and owners can set **Project execution isolation
+restrictions** in their project's **Settings** tab.
+
+Choose **Inherit** to clear a policy, or **Set restrictions** to choose network
+and workspace access. **Advanced grants and limits** opens the policy JSON.
+An omitted field inherits its value. An empty grant list denies every grant in
+that list. If a revision conflict appears, reload the saved policy and apply
+your edits again. Required isolation is disabled by default. If the form
+refuses a required setting, omit the `required` field. Installed protection
+requires separate qualification.
+
 ## Understand readiness
 
 Readiness combines saved configuration with live host diagnostics. A row shows

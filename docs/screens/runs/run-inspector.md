@@ -175,6 +175,21 @@ Disabled actions display one-line reasons:
 | Environment-gated | Push remote or provider token is missing. |
 | Safety-gated | Target branch advanced since review. |
 
+## Execution isolation evidence (Implemented)
+
+The **Overview** tab can show **Execution isolation** when the viewer is
+authorized to read the Run and the complete applicable source and knowledge
+scope. Each recorded slot shows its class and evidence status. A protected
+slot can be requested, applied and verified, unavailable or unverified. When
+recorded, the inspector shows the host OS, workspace access, limiting host and
+corrective action. It reports scope retirement separately, including a hold
+pending proof. Legacy execution has its own class.
+
+The initial view loads authorized evidence for the selected Run. The existing
+Run stream signals evidence changes and triggers an authorized refresh.
+The inspector clears stale evidence if the authorized refresh fails. Installed
+qualification is a separate release gate. [Execution isolation contract](../../system-analytics/execution-isolation.md)
+
 ## Context usage
 
 The live session inspector shows the latest physical session reading. The selected attempt’s transcript shows its own context and compaction marker. Details include the source, last observation and completed count. See [ACP context observations](../../system-analytics/acp-context.md).

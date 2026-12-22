@@ -193,7 +193,7 @@ flowchart TD
 | [`chrome/active-workspaces.md`](chrome/active-workspaces.md) | Active-workspaces block (per-project live-run rows in the rail) | shell | Implemented (grouping/TTL/actions/compact rows) |
 | [`chrome/status-bar.md`](chrome/status-bar.md) | Footer status bar (supervisor, single source) | shell | Implemented (WI-3) |
 | [`chrome/top-nav.md`](chrome/top-nav.md) | Top nav (breadcrumb, locale, theme, user) | shell | Implemented (WI-3) |
-| [`chrome/launch-dialog.md`](chrome/launch-dialog.md) | Launch dialog (scratch/launch popover + Cmd/Ctrl+K) | shell | Implemented (WI-4/WI-5) |
+| [`chrome/launch-dialog.md`](chrome/launch-dialog.md) | Launch dialog (scratch/launch popover, Cmd/Ctrl+K, isolation preview) | shell | Implemented (WI-4/WI-5) |
 | [`chrome/librarian-panel.md`](chrome/librarian-panel.md) | Librarian panel (top-nav entry + personal right-side conversation panel) | shell | Implemented (ADR-191) |
 | [`desk.md`](desk.md) | Desk (home: Now strip, work in flight with expandable decision panels, Held, activity) | `/` | Implemented (ADR-172, ADR-174) |
 | [`work.md`](work.md) | Cross-project work table | `/work` | Implemented (ADR-170, ADR-174) |
@@ -205,7 +205,7 @@ flowchart TD
 | [`observatory.md`](observatory.md) | Observatory (delivery attribution, cost/budget, flow-ledger process metrics) | `/observatory`, `/projects/{slug}/observatory` | Existing panels and ADR-134 additions Implemented |
 | [`settings-personal-execution-hosts.md`](settings-personal-execution-hosts.md) | Personal hosts, offers and connection status | `/settings` | Implemented (ADR-243) |
 | [`connect-computer.md`](connect-computer.md) | Confirm a personal computer and continue to a project offer | `/connect-computer` | Implemented. Native release qualification is pending. |
-| [`settings-acp-runners.md`](settings-acp-runners.md) | Settings → ACP runners catalog (admin) | `/settings` | Implemented |
+| [`settings-acp-runners.md`](settings-acp-runners.md) | Settings → ACP runner catalog and platform isolation policy (admin) | `/settings` | Implemented |
 | [`company-brain.md`](company-brain.md)                                       | Native knowledge, evidence, proposal review, agent memory and company authority                                | `/knowledge`, `/knowledge/reviews`, `/knowledge/memory`, `/settings/company-grants`          | Implemented locally                                                |
 | [`my-memory.md`](my-memory.md) | My Memory | `/knowledge/memory/personal` | Implemented locally |
 | [`my-memory-note.md`](my-memory-note.md) | Personal memory note | `/knowledge/memory/personal/{itemId}` | Implemented locally |
@@ -230,7 +230,7 @@ flowchart TD
 | [`projects/add-project.md`](projects/add-project.md) | Add-project form (modes, prefill, bootstrap, classified clone errors) | `/projects/new` | Implemented |
 | [`projects/project-settings-execution-hosts.md`](projects/project-settings-execution-hosts.md) | Repository approval and runner checks | `/projects/{slug}?tab=settings` | Implemented (ADR-243) |
 | [`projects/project-settings-git.md`](projects/project-settings-git.md) | Project Settings → Git (remotes and reviewed configuration commits) | `/projects/{slug}?tab=settings` | Implemented (ADR-194) |
-| [`projects/project-settings-agents.md`](projects/project-settings-agents.md) | Project Settings → Agents (attach/enable, triggers, runner + autonomy policy) | `/projects/{slug}?tab=settings` | Implemented (ADR-106) |
+| [`projects/project-settings-agents.md`](projects/project-settings-agents.md) | Project Settings → Agents (attach/enable, triggers, runner, autonomy and isolation policies) | `/projects/{slug}?tab=settings` | Implemented (ADR-106) |
 | [`projects/project-settings-brain.md`](projects/project-settings-brain.md) | Project Settings → Brain (enablement, home resolution, projection flow) | `/projects/{slug}?tab=settings` | Implemented (ADR-127/128) |
 | [`projects/project-brain.md`](projects/project-brain.md) | Project Brain (memory search, sources, proposals) | `/projects/{slug}?tab=brain` when Brain schema is applied (ADR-234 Implemented) | Implemented (ADR-127/128) |
 | [`studio/README.md`](studio/README.md) | Flow Studio redesign (area design: overview · sources · packages · package detail · editor · local workspace) | `/studio/*` | Implemented; standalone artifact pickers / move-to-package planned |
@@ -241,7 +241,7 @@ flowchart TD
 | [`runs/list.md`](runs/list.md) | Runs ledger | `/runs` | Implemented |
 | [`runs/flow-run.md`](runs/flow-run.md) | Flow run detail | `/runs/{runId}` | Implemented (refinement ongoing) |
 | [`runs/scratch-run.md`](runs/scratch-run.md) | Scratch run detail | `/scratch-runs/{runId}` | Implemented |
-| [`runs/run-inspector.md`](runs/run-inspector.md) | Run inspector block | shared | Implemented |
+| [`runs/run-inspector.md`](runs/run-inspector.md) | Run inspector and isolation evidence | shared | Implemented |
 | [`runs/git-panel.md`](runs/git-panel.md) | Run git panel block (commit, discard, publish under a public name, update, PR, reattach) | shared (`?git=<section>`) | Implemented (ADR-181) |
 | [`runs/workbench.md`](runs/workbench.md) | Run workbench block | shared | Implemented (Timeline/Evidence tabs + collapsible Files/Diff) |
 | [`components.md`](components.md) | Shared UI primitives (`primitives.ts`, form wrappers, `FilterBar`, `Tabs`, `CursorPager`, `StatusChip`, `ModalSurface`, `PageHeader`, card shells) | shared | Implemented |

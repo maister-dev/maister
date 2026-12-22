@@ -132,6 +132,14 @@ a second time to check whether the first worked. Repeated clicks on the regular
 button point to existing accepted work. Use the separate concurrent-launch
 action only when you intend to run a second attempt alongside the first.
 
+### Review the isolation preview
+
+When **Execution isolation** appears in the launch dialog, review eligibility
+for each execution slot. An unavailable slot blocks launch. Follow the
+displayed action to review the requested access, choose an eligible host, or
+wait for the selected host to become ready. To check the protection actually
+applied, open **Execution isolation** in the Run inspector after launch.
+
 ## Relations
 
 | Relation | When to use it |

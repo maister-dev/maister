@@ -92,6 +92,22 @@ control now backs the platform MCP modal ([`mcps.md`](mcps.md)), the project MCP
 modal, the MCP overlay dialog, and the Studio MCP template editor — and those
 surfaces use the same `literal | env:NAME` grammar this one has always used.
 
+### Execution isolation settings (Implemented)
+
+Platform administrators edit **Platform execution isolation ceiling** on Settings
+and **Runner execution isolation policy** when creating or editing an ACP
+runner. Choose **Inherit** to clear the policy or **Set restrictions** to
+configure network and workspace access. **Advanced grants and limits** exposes
+the policy JSON. An omitted field inherits its value. An explicit empty grant
+list denies all grants in that list.
+
+The editor shows the saved revision. An isolation change on the runner form
+commits with the other runner changes. A revision conflict asks the administrator
+to reload before saving again. Required isolation is disabled by default.
+The settings service refuses a write that requires it and the editor asks the
+administrator to omit `required`. Development tests and installed qualification
+are separate release evidence. [Execution isolation contract](../system-analytics/execution-isolation.md)
+
 ### Librarian card (Implemented — ADR-185)
 
 A separate card on the same admin surface configures the personal librarian for

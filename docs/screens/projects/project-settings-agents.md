@@ -167,6 +167,18 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
 
 The agent attachment editor uses the shared large modal. Its controls have labeled fields and selections, and the action row remains visible while the settings scroll.
 
+### Project execution isolation restrictions (Implemented)
+
+Project administrators and owners can edit **Project execution isolation
+restrictions** in the Settings tab. The editor shows the saved revision. Choose
+**Inherit** to clear the project policy or **Set restrictions** to narrow
+network and workspace access. Omitted fields inherit and explicit empty grant
+lists deny all entries. The project settings mutation rechecks current edit
+authority and the expected revision. After a conflict, reload the committed
+policy before making a new edit. Required isolation stays disabled and the
+editor asks the user to omit `required` until the installation is qualified.
+[Platform and runner settings](../settings-acp-runners.md#execution-isolation-settings-implemented) · [Execution isolation contract](../../system-analytics/execution-isolation.md)
+
 ## States
 
 ```mermaid
