@@ -597,18 +597,28 @@ test("a live-demoted admin session loses access before diagnostic reads", async 
         user.id,
       ]);
     });
-    // EventSource can close before Playwright emits a response on rejected streams.
-    const reconnect = page.waitForRequest(streamPath);
+    // Rejected EventSource connections can close without a Playwright request event.
+    // Verify the browser's authorization decision and both authenticated endpoints.
     await page.unroute(streamPath);
     await page.getByRole("button", { name: "Reconnect inventory" }).click();
-    const request = await reconnect;
+    await expect(
+      page.getByRole("heading", { name: "Admin access required" }),
+    ).toBeVisible();
     await expect(page.getByRole("heading", { name: "Hosts" })).toHaveCount(0);
-    expect((await page.request.get(request.url(), { timeout: 5_000 })).status()).toBe(403);
-    expect((await page.request.get("/api/admin/execution-hosts?limit=1")).status()).toBe(403);
-  } finally {
-    await page.context().close();
-    await withE2EDb(async (pool) => {
-      await pool.query("DELETE FROM users WHERE id = $1", [user.id]);
+    const stream = await page.request.get("/api/admin/execution-hosts/stream", {
+      timeout: 5_000,
     });
+    const inventory = await page.request.get("/api/admin/execution-hosts?limit=1");
+
+    expect(stream.status()).toBe(403);
+    expect(inventory.status()).toBe(403);
+  } finally {
+    try {
+      await page.context().close();
+    } finally {
+      await withE2EDb(async (pool) => {
+        await pool.query("DELETE FROM users WHERE id = $1", [user.id]);
+      });
+    }
   }
 });
