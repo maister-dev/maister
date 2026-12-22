@@ -19,7 +19,7 @@ import path from "node:path";
 
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReview } from "./_seed/review-fixtures";
 
 // Mutating spec (dirty file + recorded resolution) — keep the steps ordered.
 test.describe.configure({ mode: "serial" });
@@ -27,7 +27,7 @@ test.describe.configure({ mode: "serial" });
 test("Review Workspace starts with complete current-review diff; secondary scopes degrade safely", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.reviewDiffScopes;
+  const fx = loadReview("reviewDiffScopes");
 
   writeFileSync(
     path.join(fx.worktreePath, "dirty-e2e.txt"),
@@ -85,7 +85,7 @@ test("Review Workspace starts with complete current-review diff; secondary scope
 test("dirty banner: lists the file, Proceed as-is records and the badge persists", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.reviewDiffScopes;
+  const fx = loadReview("reviewDiffScopes");
 
   await page.goto(`/runs/${fx.runId}`);
 

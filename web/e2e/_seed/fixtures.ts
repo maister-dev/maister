@@ -1,3 +1,5 @@
+import type { ReviewRecords } from "./review-fixtures";
+
 import { readFileSync } from "node:fs";
 
 import { z } from "zod";
@@ -326,12 +328,7 @@ export type E2EFixtures = {
     editTarget: E2EUserFixture;
     memberCandidate: E2EUserFixture;
   };
-  byKey: {
-    m11a: E2EProjectFixture;
-    m11b: E2EProjectFixture;
-    // ADR-141: Review run behind its target / Done run with a conflicted PR.
-    runSync: E2EProjectFixture;
-    prReopen: E2EProjectFixture;
+  byKey: ReviewRecords & {
     workbenchGit: E2EWorkbenchGitFixture;
     board: E2EProjectFixture;
     productBoardDeferral: E2EProjectFixture;
@@ -340,11 +337,6 @@ export type E2EFixtures = {
     scratchDetail: { scratchRunId: string };
     registration: E2ERegistrationFixture;
     m17: E2EM17Fixture;
-    reviewDiffScopes: {
-      runId: string;
-      hitlRequestId: string;
-      worktreePath: string;
-    };
     m19: E2EM19Fixture;
     m16: E2EM16Fixture;
     m22: E2EM22Fixture;

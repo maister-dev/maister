@@ -30,33 +30,10 @@
 //
 // ONE test, sequenced: the scenarios mutate one shared fixture run (counts,
 // gate state), and `fullyParallel` would race them across workers otherwise.
-import { readFileSync } from "node:fs";
 
 import { test, expect, type Page } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
-
-type ReviewCommentsFixture = {
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-  branch: string;
-  filePath: string;
-  inline: { line: number; body: string; reply: string };
-  second: { line: number; body: string };
-  outdated: { line: number; body: string; staleContent: string };
-  composeLine: number;
-  maxLoops: number;
-  gateAttempt: number;
-};
-
-function loadFixture(): ReviewCommentsFixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { reviewComments: ReviewCommentsFixture } };
-
-  return all.byKey.reviewComments;
-}
+import { loadReview } from "./_seed/review-fixtures";
 
 // Keep the review rail and the diff visible together for the pointer interaction.
 test.use({ viewport: { width: 1920, height: 1080 } });
@@ -85,7 +62,7 @@ test("review gate: seeded threads render; add root + reply; resolve; rework deci
   page,
 }) => {
   test.slow();
-  const fx = loadFixture();
+  const fx = loadReview("reviewComments");
 
   await page.goto(`/runs/${fx.runId}?wb=review&scope=review`);
 

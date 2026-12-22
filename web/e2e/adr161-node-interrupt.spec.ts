@@ -12,25 +12,9 @@
 // `restart_from` eligible: targets are ledger-derived, never topological).
 import type { Page } from "@playwright/test";
 
-import { readFileSync } from "node:fs";
-
 import { test, expect } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
-
-type FixtureRecord = {
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-};
-
-function loadFixture(): FixtureRecord {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { adr161: FixtureRecord } };
-
-  return all.byKey.adr161;
-}
+import { loadReview } from "./_seed/review-fixtures";
 
 async function reloadUntilGone(page: Page, runId: string): Promise<void> {
   await expect(async () => {
@@ -44,7 +28,7 @@ async function reloadUntilGone(page: Page, runId: string): Promise<void> {
 test("E2E-UIB-17 node interrupt: parked card → four options → restart with a correction", async ({
   page,
 }) => {
-  const fx = loadFixture();
+  const fx = loadReview("adr161");
 
   await page.goto(`/runs/${fx.runId}`);
 

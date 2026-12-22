@@ -342,6 +342,11 @@ cutover writer targets its default session explicitly. Task context
 allocates its case number from the project counter inside the Run creation
 transaction. Task context and transcript cases retire their own Runs after
 closing the page, including when assertions fail.
+Review projects use the validated records in `review-fixtures.ts`. The
+rework decision owns a different Run from the pending review used by
+child navigation. Gate Chat, comment submission and diff scopes each
+target their own pending request. Sync, reopen and rework claims have
+no pending request ID. Do not substitute an attempt ID for an open gate.
 A focused output-repair selection receives
 just admin and platform state.
 Each execution creates a separate project, Git worktree, Run and review

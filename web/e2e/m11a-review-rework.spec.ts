@@ -13,30 +13,16 @@
 // graph after a valid decision, so this spec asserts the decision is accepted
 // (which sets responded_at + the decision columns synchronously), NOT that the
 // run leaves NeedsInput. The full loop traversal needs a live supervisor (M11b).
-import { readFileSync } from "node:fs";
 
 import { test, expect } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
-
-type Fixtures = {
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-  branch: string;
-};
-
-function loadFixtures(): Fixtures {
-  return JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as Fixtures;
-}
+import { loadReview } from "./_seed/review-fixtures";
 
 test("review HITL: off-list decision is rejected, then a UI rework request is accepted", async ({
   page,
   request,
 }) => {
-  const fx = loadFixtures();
+  const fx = loadReview("rework");
 
   // (1) Server-state allow-list: a decision outside allowedDecisions is
   // refused with 422 NEEDS_INPUT and leaves the row pending (no mutation).

@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import type { SelectedBrowserSet } from "../browser-fixture-profiles";
-import type { E2EFixtures, E2EM22Fixture } from "./fixtures";
+import type { E2EFixtures, E2EM22Fixture, E2EUserFixture } from "./fixtures";
 
 import { readPlannedSets } from "../browser-selection";
 
@@ -8,6 +8,7 @@ import { seedM43CutoverFixture } from "./cutover-history";
 import { createE2EDbPool } from "./db";
 import {
   orchestratorWriters,
+  reviewWriters,
   seedBoard,
   seedBrowserBase,
   seedBrowserSpaces,
@@ -25,7 +26,8 @@ type Writers = {
   [K in ProjectSet]: () => Promise<E2EFixtures["byKey"][K]>;
 };
 
-function selectedWriters(pool: Pool, adminId: string): Writers {
+function selectedWriters(pool: Pool, admin: E2EUserFixture): Writers {
+  const adminId = admin.id;
   let review: Promise<E2EM22Fixture> | undefined;
   const workbench = (): Promise<E2EM22Fixture> =>
     (review ??= seedReviewProject(pool, adminId));
@@ -39,6 +41,7 @@ function selectedWriters(pool: Pool, adminId: string): Writers {
     scratch: () => seedScratchProject(pool, adminId),
     scratchDetail: () => seedScratchDetailFixture(pool, adminId),
     spaces: () => seedBrowserSpaces(pool, adminId),
+    ...reviewWriters(pool, admin),
     ...orchestratorWriters(pool, adminId),
   };
 }
@@ -58,7 +61,7 @@ async function seedSelectedDatabase(): Promise<void> {
     const users = sets.includes("users")
       ? { ...base.users, member: await seedMember(pool) }
       : base.users;
-    const writers = selectedWriters(pool, base.users.admin.id);
+    const writers = selectedWriters(pool, base.users.admin);
     const byKey: Partial<Pick<E2EFixtures["byKey"], ProjectSet>> = {};
 
     for (const key of sets) {

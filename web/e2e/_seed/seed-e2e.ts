@@ -27,7 +27,7 @@ import type {
   SpacesFixtures,
 } from "./fixtures";
 import type { OrchestratorPackage } from "./agent-package";
-import type { FixtureRecord } from "./output-repair";
+import type { ReviewRecords } from "./review-fixtures";
 
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -209,18 +209,6 @@ const RC_MANIFEST = {
       },
     },
   ],
-};
-
-type ReviewCommentsFixtureRecord = FixtureRecord & {
-  filePath: string;
-  // Seeded threads (anchor line on the NEW side + body text the spec asserts).
-  inline: { line: number; body: string; reply: string };
-  second: { line: number; body: string };
-  outdated: { line: number; body: string; staleContent: string };
-  // A diff line with NO seeded thread — free for the spec's UI-added root.
-  composeLine: number;
-  maxLoops: number;
-  gateAttempt: number;
 };
 
 // --- M12 fixture: evidence-graph surface on a parked review run --------------
@@ -432,32 +420,6 @@ const M11B_REVIEW_SCHEMA = {
 // The M12 evidence fixture additionally carries the impl-diff artifact id and
 // the artifact_required gate id so the e2e spec can flip them in-DB (stale /
 // failed → and back) to drive the board mergeBlocked/evidenceStale pills.
-type M12FixtureRecord = FixtureRecord & {
-  implDiffArtifactId: string;
-  gateResultId: string;
-};
-
-// The M15 readiness fixture carries two run IDs (failed + overridden) to test
-// the readiness badge and panel with different gate statuses.
-type M15FixtureRecord = {
-  projectSlug: string;
-  failedRunId: string;
-  failedHitlRequestId: string;
-  overriddenRunId: string;
-  overriddenHitlRequestId: string;
-  gateId: string;
-};
-
-// The M11c refusal fixture has no run yet (the whole point is that launching it
-// is refused before a run exists), so it carries the task id and the node/class
-// the refusal message must name instead of a runId.
-type RefuseFixtureRecord = {
-  projectSlug: string;
-  taskId: string;
-  nodeId: string;
-  refusedClass: string;
-};
-
 type ProjectFixture = {
   projectId: string;
   projectSlug: string;
@@ -1737,7 +1699,7 @@ async function provisionDivergedWorktree(
 async function seedSyncFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["runSync"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -1829,7 +1791,6 @@ async function seedSyncFixture(
 
   return {
     runId: ids.run,
-    hitlRequestId: "",
     projectSlug: SYNC_SLUG,
     branch: SYNC_BRANCH,
     worktreePath,
@@ -1840,7 +1801,7 @@ async function seedSyncFixture(
 async function seedReopenFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["prReopen"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -1937,7 +1898,6 @@ async function seedReopenFixture(
 
   return {
     runId: ids.run,
-    hitlRequestId: "",
     projectSlug: REOPEN_SLUG,
     branch: REOPEN_BRANCH,
     worktreePath,
@@ -2128,7 +2088,8 @@ async function seedWorkbenchGitFixture(
 async function seedM11aFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+  projectSlug: string,
+): Promise<ReviewRecords["m11a"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2142,7 +2103,6 @@ async function seedM11aFixture(
   const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
   const worktreePath = `${repoPath}/.worktrees/e2e-review`;
 
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [M11A_SLUG]);
   await provisionWorktree(repoPath, worktreePath, M11A_BRANCH);
 
   await pool.query(
@@ -2150,7 +2110,7 @@ async function seedM11aFixture(
      VALUES ($1, $2, $3, $4, $5, 'E' || upper(substr(md5(random()::text), 1, 8)))`,
     [
       ids.project,
-      M11A_SLUG,
+      projectSlug,
       "MAIster E2E",
       repoPath,
       `${repoPath}/maister.yaml`,
@@ -2216,7 +2176,7 @@ async function seedM11aFixture(
   return {
     runId: ids.run,
     hitlRequestId: ids.hitl,
-    projectSlug: M11A_SLUG,
+    projectSlug,
     branch: M11A_BRANCH,
     worktreePath,
   };
@@ -2225,7 +2185,7 @@ async function seedM11aFixture(
 async function seedM12EvidenceFixture(
   pool: Pool,
   userId: string,
-): Promise<M12FixtureRecord> {
+): Promise<ReviewRecords["m12"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2442,7 +2402,7 @@ async function seedM12EvidenceFixture(
 async function seedM11bFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["m11b"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2574,7 +2534,7 @@ async function seedM11bFixture(
 async function seedAdr159ReworkClaimFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["adr160"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2690,8 +2650,6 @@ async function seedAdr159ReworkClaimFixture(
 
   return {
     runId: ids.run,
-    // No open HITL in this fixture; the field is part of the shared record shape.
-    hitlRequestId: ids.reviewAttempt,
     projectSlug: ADR159_SLUG,
     branch: ADR159_BRANCH,
     worktreePath,
@@ -2702,7 +2660,7 @@ async function seedAdr159ReworkClaimFixture(
 async function seedAdr160NodeInterruptFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["adr161"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2880,7 +2838,7 @@ async function seedReviewCommentsFixture(
   pool: Pool,
   user: UserFixture,
   projectSlug: string,
-): Promise<ReviewCommentsFixtureRecord> {
+): Promise<ReviewRecords["reviewComments"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2902,8 +2860,6 @@ async function seedReviewCommentsFixture(
   };
   const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
   const worktreePath = `${repoPath}/.worktrees/e2e-review-comments`;
-
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [projectSlug]);
 
   const { baseCommit } = await provisionReviewCommentsRepo(
     repoPath,
@@ -3481,7 +3437,7 @@ async function createRegistrationFixture(): Promise<RegistrationFixture> {
 async function seedM11cVisibleFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["m11cVisible"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -3584,7 +3540,7 @@ async function seedM11cVisibleFixture(
 async function seedM11cRefuseFixture(
   pool: Pool,
   userId: string,
-): Promise<RefuseFixtureRecord> {
+): Promise<ReviewRecords["m11cRefuse"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -3974,7 +3930,7 @@ async function seedM19Fixture(
 async function seedM15Fixture(
   pool: Pool,
   userId: string,
-): Promise<M15FixtureRecord> {
+): Promise<ReviewRecords["m15"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -8184,6 +8140,31 @@ export function seedBrowserSpaces(
   );
 }
 
+export function reviewWriters(
+  pool: Pool,
+  admin: UserFixture,
+): {
+  [K in keyof ReviewRecords]: () => Promise<ReviewRecords[K]>;
+} {
+  return {
+    runSync: () => seedSyncFixture(pool, admin.id),
+    prReopen: () => seedReopenFixture(pool, admin.id),
+    m11a: () => seedM11aFixture(pool, admin.id, M11A_SLUG),
+    m12: () => seedM12EvidenceFixture(pool, admin.id),
+    m11b: () => seedM11bFixture(pool, admin.id),
+    adr160: () => seedAdr159ReworkClaimFixture(pool, admin.id),
+    adr161: () => seedAdr160NodeInterruptFixture(pool, admin.id),
+    reviewComments: () => seedReviewCommentsFixture(pool, admin, RC_SLUG),
+    m11cVisible: () => seedM11cVisibleFixture(pool, admin.id),
+    m11cRefuse: () => seedM11cRefuseFixture(pool, admin.id),
+    m15: () => seedM15Fixture(pool, admin.id),
+    rework: () => seedM11aFixture(pool, admin.id, "e2e-review-rework"),
+    gateChat: () => seedReviewCommentsFixture(pool, admin, "e2e-gate-chat"),
+    reviewDiffScopes: () =>
+      seedReviewCommentsFixture(pool, admin, "e2e-review-diff-scopes"),
+  };
+}
+
 async function main(): Promise<void> {
   const url = process.env.DB_URL;
 
@@ -8292,14 +8273,17 @@ async function main(): Promise<void> {
 
     await seedPlatformRuntime(pool);
 
-    const m11a = await seedM11aFixture(pool, admin.id);
-    const m11b = await seedM11bFixture(pool, admin.id);
-    const adr160 = await seedAdr159ReworkClaimFixture(pool, admin.id);
-    const adr161 = await seedAdr160NodeInterruptFixture(pool, admin.id);
-    const runSync = await seedSyncFixture(pool, admin.id);
-    const prReopen = await seedReopenFixture(pool, admin.id);
+    const reviews = reviewWriters(pool, admin);
+    const m11a = await reviews.m11a();
+    const rework = await reviews.rework();
+    const gateChat = await reviews.gateChat();
+    const m11b = await reviews.m11b();
+    const adr160 = await reviews.adr160();
+    const adr161 = await reviews.adr161();
+    const runSync = await reviews.runSync();
+    const prReopen = await reviews.prReopen();
     const workbenchGit = await seedWorkbenchGitFixture(pool, admin.id);
-    const m12 = await seedM12EvidenceFixture(pool, admin.id);
+    const m12 = await reviews.m12();
     const board = await seedBoard(pool, admin.id);
     const boardDeferralSlug = "e2e-product-board-deferral";
     const productBoardDeferral = await seedLaunchableProjectFixture(pool, {
@@ -8362,10 +8346,10 @@ async function main(): Promise<void> {
       [randomUUID(), SCRATCH_SLUG],
     );
     const registration = await createRegistrationFixture();
-    const m11cVisible = await seedM11cVisibleFixture(pool, admin.id);
-    const m11cRefuse = await seedM11cRefuseFixture(pool, admin.id);
+    const m11cVisible = await reviews.m11cVisible();
+    const m11cRefuse = await reviews.m11cRefuse();
     const m19 = await seedM19Fixture(pool, admin.id);
-    const m15 = await seedM15Fixture(pool, admin.id);
+    const m15 = await reviews.m15();
     const m16 = await seedM16Fixture(pool, admin.id);
     const m17 = await seedM17Fixture(pool, admin.id);
     const budgetFork = await seedBudgetForkFixture(pool, admin.id);
@@ -8377,16 +8361,8 @@ async function main(): Promise<void> {
     const m23 = await seedM23Fixture(pool, admin.id);
     const m27Editor = await seedM27FlowEditorFixture(pool, admin.id);
     const flowsAuthoring = await seedFlowsAuthoringFixture(pool, admin.id);
-    const reviewComments = await seedReviewCommentsFixture(
-      pool,
-      admin,
-      RC_SLUG,
-    );
-    const reviewDiffScopes = await seedReviewCommentsFixture(
-      pool,
-      admin,
-      "e2e-review-diff-scopes",
-    );
+    const reviewComments = await reviews.reviewComments();
+    const reviewDiffScopes = await reviews.reviewDiffScopes();
     const flowStudioArtifacts = await seedFlowStudioArtifactsFixture(
       pool,
       admin.id,
@@ -8533,6 +8509,8 @@ You answer when summoned by an @mention.
       },
       byKey: {
         m11a,
+        rework,
+        gateChat,
         m11b,
         adr160,
         adr161,

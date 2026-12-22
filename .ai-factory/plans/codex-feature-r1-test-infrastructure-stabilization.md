@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 fixture audit and C10 remainder replay. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 browser worktree isolation and C10 remainder replay. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -469,7 +469,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Verify both the base and Spaces paths after consolidation. Give three delegation owners one invocation-scoped worker installation and link the exact revision and installation IDs. Verify independent selection without seeding sibling projects in the wrapper controls.
   - [x] Verify the three coordinator writers independently and together with execution host placement against actual Chromium collection.
   - [x] Replay all 37 Workbench, cutover, task context and transcript cases together and both cutover cases alone with exact collection, M22 and history only.
-  - [ ] Complete remaining domain extractions and narrow readbacks.
+  - [x] Wire twelve review and worktree owners to their selected writers and validate record shapes by key. Exclude placeholder HITL IDs from Sync, Reopen and ADR-160.
+  - [ ] Verify selected review and Git owners in real browsers. Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -1033,6 +1034,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T26/T27. 1e1b5ba31 coordinator and placement selected Chromium 2+5+2+2 including setup match the full list, first attempt, clean ledgers. Wrapper 28/28, Web types and requirements/docs pass. History browser verification pending.
 
 - C7/C9. 7ea4b170e two-worker history group 37/37, standalone cutover 2/2 matching complete Chromium titles with clean sweeps. Librarian receipt RED before wiring. Stage A/B controls 70/70 then targeted workflow tests 39/39 on 24.22.3 and 26.13.1. Real prior Chromium report and discovery digest match (107 owners, 421 results) with synthetic CI metadata only. Requirements and docs green. Actual uploads pending.
+
+- C7 T26/T27. At 077bab770 the rework and peek owners intersected on m11a, Gate Chat and comment submission on reviewComments. Both intersections are empty after separating project and Run owners. Wrapper 28/28, focused ESLint, Web types after fixing the generic key lookup, requirements and docs pass. Real browsers pending.
 
 ## Commit Plan
 

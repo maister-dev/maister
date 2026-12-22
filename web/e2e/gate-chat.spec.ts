@@ -8,28 +8,15 @@
 // mechanics (L1/L2/L3, resume cost, revert notice) are covered by
 // lib/services/__tests__/gate-chat.integration.test.ts and the supervisor
 // readonly-turn suite.
-import { readFileSync } from "node:fs";
 
 import { test, expect } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
-
-type Fixtures = {
-  byKey: {
-    reviewComments: { runId: string; hitlRequestId: string };
-  };
-};
-
-function loadFixtures(): Fixtures {
-  return JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as Fixtures;
-}
+import { loadReview } from "./_seed/review-fixtures";
 
 test("gate-chat renders the DD2 explanatory empty state when no agent session exists", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.reviewComments;
+  const fx = loadReview("gateChat");
 
   await page.goto(`/runs/${fx.runId}`);
 
@@ -45,7 +32,7 @@ test("gate-chat renders the DD2 explanatory empty state when no agent session ex
 test("the chat GET reports availability with a reason (API contract)", async ({
   request,
 }) => {
-  const fx = loadFixtures().byKey.reviewComments;
+  const fx = loadReview("gateChat");
 
   const res = await request.get(
     `/api/runs/${fx.runId}/hitl/${fx.hitlRequestId}/chat`,

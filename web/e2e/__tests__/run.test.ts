@@ -746,6 +746,16 @@ it("unions the verified browser sets without sharing mutable review data", () =>
     "authed/plan-review-decisions.spec.ts",
   ];
 
+  expect(
+    selectedBrowserSets([
+      setup,
+      "authed/m11a-review-rework.spec.ts",
+      "authed/gate-chat.spec.ts",
+      "authed/review-comments.spec.ts",
+      "authed/review-diff-scopes.spec.ts",
+    ]),
+  ).toEqual(["gateChat", "reviewComments", "reviewDiffScopes", "rework"]);
+
   const ask = "authed/r1-structured-ask.spec.ts";
   const scratch = "authed/scratch-detail.spec.ts";
   const schedules = "authed/run-schedules.spec.ts";

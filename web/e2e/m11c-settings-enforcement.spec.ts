@@ -17,43 +17,15 @@
 //     browser case checks actionable node/class copy and the zero-effect path.
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 
-import { readFileSync } from "node:fs";
-
 import { test, expect } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
+import { loadReview } from "./_seed/review-fixtures";
 import { singleValue } from "./_seed/db";
-
-type VisibleFixture = {
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-  branch: string;
-  worktreePath: string;
-};
-
-type RefuseFixture = {
-  projectSlug: string;
-  taskId: string;
-  nodeId: string;
-  refusedClass: string;
-};
-
-function loadFixtures(): {
-  m11cVisible: VisibleFixture;
-  m11cRefuse: RefuseFixture;
-} {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m11cVisible: VisibleFixture; m11cRefuse: RefuseFixture } };
-
-  return all.byKey;
-}
 
 test("scenario A — node settings are visible on the run-detail panel", async ({
   page,
 }) => {
-  const { m11cVisible: fx } = loadFixtures();
+  const fx = loadReview("m11cVisible");
 
   await page.goto(`/runs/${fx.runId}?inspector=open`);
 
@@ -92,7 +64,7 @@ test("scenario A — node settings are visible on the run-detail panel", async (
 test("scenario B — strict enforcement refuses the launch with CONFIG (no run created)", async ({
   page,
 }) => {
-  const { m11cRefuse: fx } = loadFixtures();
+  const fx = loadReview("m11cRefuse");
 
   await page.goto(`/projects/${fx.projectSlug}`);
 
