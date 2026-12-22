@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import path from "node:path";
 
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import {
   afterAll,
@@ -38,6 +39,7 @@ import {
 import { createSpace } from "@/lib/spaces/store";
 import { releaseObservationFixture } from "@/test-support/release-observation";
 import { issueOrchestratorRunToken } from "@/lib/agents/tokens";
+import { readAcrossWriters } from "@/test-support/fault-barriers";
 import { seedRun, seedProject } from "@/test-support/execution-host-seed";
 import { tasks } from "@/lib/db/schema";
 import { createExecutionHosts } from "@/lib/execution-host";
@@ -644,7 +646,16 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       }),
     );
 
-    await call(reader, "scratch_get", { slug, runId });
+    const read = () => call(reader, "scratch_get", { slug, runId });
+    const current = await readAcrossWriters(
+      stack.database.db,
+      "IT-EXTH-08",
+      [sql`UPDATE projects SET name=name WHERE id=${stack.projectId}`],
+      read,
+    );
+
+    expect(current).toMatchObject({ runId, visibility: "private" });
+    expect(await read()).toMatchObject({ runId, visibility: "private" });
     await publishScratchQuestion(runId);
     const inbox = await personal("hitl:inbox:read", "hitl:read");
     const pending = async () =>

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: Scratch conflict and stream lifecycle controls. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: fake host stream retirement and browser ordering. Hosted CI is not authorized.
 
 ## Settings
 
@@ -290,7 +290,8 @@ pnpm validate:spaces-coverage
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
   - [x] Hold both user and service agent prompts, verify authorized and denied updates, then settle the user prompt between preview and mutation. Verify the work set shrinks, the stale write fails and its revision remains unchanged on both packaged transports.
-  - [ ] Exercise the Scratch writer conflict window, gallery ordering and authorized live recovery.
+  - [x] Hold a real writer across the first Scratch GET on both packaged transports and distinguish transaction conflicts from an invalid cursor at the route.
+  - [ ] Exercise gallery ordering and authorized live recovery.
 - [ ] **T20 M** Verify master’s new real HTTP controls in `supervisor/src/__tests__/workload-company-runner-check.test.ts` under the unit project. Compare against parent code with the same witness supplied in an isolated reproduction. Distinguish completed POST, disconnect before reply and already-destroyed response. Exercise A/B and installed Stage D separately. A passing control needs no new product change. Force two eligible runners, one stale or refused, an unapplied grant, then revocation and regrant while a probe is in flight. Observe demand, dispatch, response and fenced write on direct, WSS and HTTPS polling where supported. Compare fresh suite vs singleton-contaminated order. Keep manual and user-request denial and actual installed-peer evidence.
   - [x] Pass the two real HTTP disconnect controls and P2-C1 with the binding revision predicate.
   - [ ] Complete stale-runner, revocation and installed transport experiments.
@@ -660,6 +661,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T19. Packaged stdio and Streamable HTTP passed 26/26. Verified two distinct U and S Runs, original duplicate IDs, denied reader and authorized update with work=2. The controlled user terminal changed work to 1 with the service Run still Running. The old digest returned 409 agent_binding_changed with no mutation on both transports. This proves the conflict mechanism, not the original hosted cause. Both Scratch releases also verify Run, session, adapter PID and process ownership. Web types, docs, contracts, 23 groups and 62 runner checks passed.
 
 - T16. A disposable TypeScript compiler host added `r1MandatoryProbe: string` to the fixture’s `GraphRun` insert type in memory. RED produced TS2322 only at `graph-run-seed.ts:49`. GREEN supplied the field in `graphRun` and passed semantic diagnostics for the same 79 sources. No caller, schema, SQL or production migration changed. This checks typed propagation only.
+
+- T19. IT-EXPW-01 on Node 24 passed with all 11 route cases. A single tuple rewrite recovered within the read, three staged writers yielded 409 external_resync_required, a new uninterrupted read succeeded and a foreign cursor had pageExpired. IT-EXTH-08 recorded two PostgreSQL lock barriers across packaged stdio and HTTP. With shuffle seed 1729 all 26 cases passed in 270.79 s including the cold Web build, no pending cases and a clean sweep. This distinguishes mechanisms without attributing the old hosted failure.
 
 ## Commit Plan
 
