@@ -151,6 +151,25 @@ function asSafeCause(cause: unknown): string {
 export function createTestPool(options: PoolConfig): ReturnType<typeof createPostgresPool> {
   const pool = createPostgresPool(options);
 
+  if (process.env.MAISTER_TEST_RESOURCE_METRICS === "1") {
+    let connects = 0;
+    let peakClients = 0;
+    let peakWaiting = 0;
+
+    pool.on("connect", () => { connects++; });
+    pool.on("acquire", () => {
+      peakClients = Math.max(peakClients, pool.totalCount);
+      peakWaiting = Math.max(peakWaiting, pool.waitingCount);
+    });
+    pool.on("remove", () => {
+      if (pool.totalCount !== 0) return;
+      logger.info({
+        phase: "pool-drained", connects, peakClients, peakWaiting,
+        heapUsed: process.memoryUsage().heapUsed,
+        invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
+      }, "PostgreSQL fixture pool drained");
+    });
+  }
   // pg-pool has already removed the idle client when it reports this event.
   pool.on("error", (error: Error) => {
     logger.warn(
@@ -366,6 +385,9 @@ async function allocatePostgresContainer(
       ])
       .withLabels({
         [DATABASE_ALLOCATION_LABEL]: allocationId,
+        ...(process.env.MAISTER_TEST_OBSERVATION_ID
+          ? { "maister.test.observation": process.env.MAISTER_TEST_OBSERVATION_ID }
+          : {}),
         ...(invocation ? { [INVOCATION_CONTAINER_LABEL]: invocation.id } : {}),
       })
       .start();
@@ -655,6 +677,8 @@ export async function startMainPostgresTestDb(
   const database = await startBarePostgresTestDb(options);
 
   database.pool.options.onConnect = declareFixtureWriter;
+  const startedAt = performance.now();
+
   try {
     await migrate(database.db, { migrationsFolder: "./lib/db/migrations" });
     logger.info(
@@ -662,6 +686,7 @@ export async function startMainPostgresTestDb(
         lane: options.lane ?? "integration",
         lineage: "main",
         phase: "migrate",
+        durationMs: performance.now() - startedAt,
         endpoint: maskedEndpoint(database.databaseUrl),
       },
       "applied main test database migrations",
@@ -809,10 +834,10 @@ export async function startMainAndBrainPostgresTestDb(
 
   try {
     await declareCurrentTestDatabaseWriter(database);
-    await migrateTestDatabase(database.pool, {
+    const main = await migrateTestDatabase(database.pool, {
       migrationsFolder: join(schemaDirectory, "migrations"),
     });
-    await migrateTestDatabase(database.pool, {
+    const brain = await migrateTestDatabase(database.pool, {
       migrationsFolder: join(schemaDirectory, "brain-migrations"),
       migrationsTable: "__drizzle_brain_migrations",
     });
@@ -822,6 +847,8 @@ export async function startMainAndBrainPostgresTestDb(
         lane: options.lane ?? "integration",
         lineage: "main+brain",
         phase: "migrate",
+        main,
+        brain,
         endpoint: maskedEndpoint(database.databaseUrl),
       },
       "applied Brain test database migrations",

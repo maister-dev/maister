@@ -1,0 +1,464 @@
+# Implementation Plan: R1 — Test Infrastructure Stabilization, Fixture Architecture and Regression Suite Optimization
+
+Branch: codex/feature-r1-test-infrastructure-stabilization
+Created: 2026-12-21
+Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
+Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
+Scope: 47 tasks, ten phase gates plus test-support agent guides.
+Status: Local implementation in progress. Current work: C1a upstream verification and C3 controlled DB experiment before changing the command wrapper. Hosted CI is not authorized.
+
+## Settings
+
+- Testing: yes. Prefer real integration, browser and fault controls. Use small pure tests for selectors, report rejection and deterministic transformations.
+- Logging: verbose, structured, resource-aware and bounded, following the evidence protocol below.
+- Docs: yes. Update [test infrastructure](../../docs/system-analytics/test-infrastructure.md) and [CONTRIBUTING](../../CONTRIBUTING.md) with each changed command, ownership rule or qualification boundary. Follow [engineering rules](../../docs/CLAUDE.md), preserve historical evidence and link to owners. No parallel handbook.
+- English. One reviewable checkpoint per phase, with smaller independent fixes where needed. Nothing here authorizes implementation, a push, PR, label change, workflow dispatch, rerun or infrastructure mutation.
+
+## Roadmap Linkage
+
+Milestone: "none"
+Rationale: "Skipped by user"
+
+## Audit at planning time
+
+### Inventory and evidence limits
+
+All paths below are repository-relative unless a package subtree is named. The inventory counts tracked files. Runner collection requires a separate comparison. Compared `git ls-tree -r --name-only` at `2c128eb92` and the planning branch base, then checked the two-file master delta, classified the more specific suffixes first, counted physical lines including comments with splitlines, and inspected project globs, selectors, setup and scripts. The planning worktree lacks installed Testcontainers. No dependencies were installed or suites collected for planning. Recalculate for the implementation base before setting denominators.
+
+| Owner / boundary | Preliminary revision → current | Mechanism, dependency and responsibility |
+|---|---:|---|
+| Web unit | 1,100 → 1,106 | `web/vitest.config.ts` imports `vitest.workspace.ts`. Node, aliases including server-only, scoped worktree setup, scheduler timer off. Includes DOM, scripts, support and E2E helper tests. Docker unavailable in the main unit gate. |
+| Web integration | 866 → 876 | Vitest, 60 s default test and hook timeouts, real migrations, HTTP, Git, host and recovery. Linux-only driver excluded elsewhere. `scripts/test-integration-with-mcp.sh` builds MCP and execs Vitest. A/B has additional invocation ownership. |
+| Web browser | 118 → 119 specs | Playwright, nine configs, separate auth setup and dedicated lanes, ephemeral pgvector, production Next, stub or real Supervisor by journey. Project/browser/title counts exceed simple spec counts. |
+| Web qualification | 15 → 15 | Separate Vitest project, 600 s test / 300 s hook defaults. Assigned-host MCP selected by image CI. Other suites require explicit profiles. |
+| Supervisor | 57 → 58 unit, 67 → 69 integration | `supervisor/vitest.workspace.ts`, `scripts/run-supervisor-integration.mjs`, SQLite outbox, real Fastify, ACP processes, host identity, runtime files, install and recovery. Full inventory plus 21 A/B files. |
+| MCP | 6 unit, 2 integration | `mcp/vitest.workspace.ts`, esbuild, stdio contract and real wire checks. Web packaged stdio and HTTP exercise downstream operations and distinct authorization. |
+| Stand connector | 6 integration | `stand-connector/test/*.integration.test.ts` via Node test runner, target administration, receipt and service controls. Node 24 only. Keep actual Linux/systemd installation evidence separate. |
+| Shared runtime and scripts | 6 → 7 runtime, 16 scripts | Explicit `test:runtime` list incl. new workspace-output-verification, Node tests for CI, local reset, onboarding, contracts, evidence and validators. Root scripts own shared code, no extra workspace package. |
+| Site and site-docs | No matching test/spec suffixes | `site/package.json` lint, typecheck, Next build. `site-docs/package.json` Mintlify validation and links. Site build is distinct from production Web. |
+| Root contracts | Source and runtime gates | `scripts/validate-requirement-coverage.mjs` links declared requirements, matrices, plan tasks and test IDs including special UI handling. `validate-external-collection.mjs` checks actual results against `external-case-inventory.json`, required IDs, multiplicity, transport parity and authenticated browser project. `run-stage-ab-tests.mjs` and `isolation-ci-evidence.mjs` enforce file and frozen case ownership. Keep OpenAPI/AsyncAPI, generated schemas, ERD, adapter mirrors, indexes and ADR anchors. |
+
+Web files above total **909,298 → 919,729 lines** excluding support outside those suffixes. Both trees have 45 integration files over 2,000 lines. Current lengths are company-agent-context 19,294 (IT-CBA-02 lines 4,681–8,987), seed-e2e 9,561 (was 9,294), remote-operational 7,579, company-flow-context 7,261, Flow prompt-owners 5,812, scratch-phase5-lifecycle 5,423, Agent prompt-owners 4,552, remote-company 4,201 and fake-execution-host 3,456 (was 3,361). A long scenario can be a single temporal guarantee.
+
+Direct call pattern per Web integration file (identifier plus optional whitespace and opening parenthesis) gives main **675 → 683**, main+Brain **59 → 59**, main up to cutoff **82 → 83**, bare **17 → 17**, migrated template helpers **5 → 5**. Categories overlap. Five more callers use `startProductionFaultSuite` indirectly (partitions, checkpoint fencing, process death, Scratch dispatch window, packaged MCP). Direct template owners include the two PG controls, agent triggers, brain-launch-axes and inherited-workspace. Case-insensitive multiline SQL with optional identifier quotes finds inserts into runs in 152 → 153 files, projects in 139 and users in 123 at reviewed master. These counts measure coupling, not containers started or unsafe writes.
+
+**Planning scan.** Among 876 Web integration files, 90 contain `setTimeout(`, 69 mention TRUNCATE, 211 match environment assignment/deletion patterns, 63 reference startRealSupervisor, 48 createServer and 15 spawn. Among 119 browser specs 42 contain setTimeout. The planning branch had timer matches in 22 Supervisor files. The new master HTTP control also uses promise delays, which a literal setTimeout scan misses. Review uses in context. A negative deadline, deliberate invalid seed or bounded poll can be essential. `graph-run-seed.ts` mixes loose overrides, historical callbacks and filesystem work. Remote operational and remote company have suite-wide mutable state. The risks are change fan-out, accidental cross-case effects and hidden work multiplied per file. Resource cost and causality remain unmeasured.
+
+### Collection and orchestration
+
+- [CI](../../.github/workflows/ci.yml) runs on master pushes and PRs to master (opened, synchronize, reopened, labeled), cancels superseded runs. The `integration` label adds remainder and full browser. Count cancelled, skipped and failed separately.
+- Evaluating the selector definitions against tracked paths yields **84 Web A/B + 781 remainder + 10 Linux isolation + one independent preflight = 876**. Darwin excludes the Linux-only file. Web shards take index modulo three, 28 files each. The six Darwin parts contain **15, 8, 14, 10, 5, 5** cases, 57 total across nine files, plus I-CI per part. Linux has 61 across ten plus I-CI, serial. Older counts, part layouts and Node pairs in historical sections of the analytics and ADR-193 require explicit current-state clarification.
+- Normalizing shell escapes in CI lines 141–180 puts **39/39 External files in remainder**. Remainder calls `assertExternalCollection("integration", …)` itself. Exclusion alone breaks the guarantee. Stage D replicas select 12 Web files, ten in remainder (including External's flow-node-question), two in Web A/B (launch-intent, command-retirement). Both Supervisor files (host-state-stage-d, local-slot-admission) also appear in A/B and full Supervisor integration. Installed Stage D uses an additional filtered invitation case and signed peers. Distinguish shared paths from equivalent execution.
+- The Node 26 compatibility selector runs registrar, consumer-batching, clock-boot and real-supervisor, then execution-ab browser. Node 26 unit and two runtime/Supervisor versions are compatibility obligations. Default browser overlaps mandatory subsets on labelled PRs. Product Firefox, real Studio delivery and installed TLS exercise distinct boundaries.
+- Workflow ceilings are one test worker and one Next page-data worker, 4 GiB old space per Node by default, Web typecheck override 8 GiB. `scripts/heavy-check.sh` delegates to Python locking only when configured. `validation-resources.mjs` parses positive worker counts. A/B takes the minimum with its own concurrency and serializes isolation. None measures aggregate RSS or caps all Turbopack threads. CI repeats frozen installs, MCP builds, Web builds, browser installs and Intel Colima setup on separate hosts.
+- Preserve [ADR-135](../../docs/decisions/adr-135.md), [ADR-193](../../docs/decisions/adr-193.md), ADR-167/175–177 event, prompt and recovery witnesses, ADR-219 preparation ownership and ADR-251 operational controls. Follow `.ai-factory/rules/{base,backend,database,frontend}.md`. Recheck history at `126f4c4f6` (Colima/pools), `b2b9a3b33` (External/Studio), `aaf7e39da` (shards/browser cancellation), `fcc9676db` (watchdog batching), `74599ca46` (timing), `3a032e4f4` (Intel partition/Stage D), `de7bd0220` (remote operational witnesses). Existing cold-build globalSetup and watchdog controls are regression requirements.
+
+### Incident ledger and discriminating experiments
+
+[Run 50830484116](https://github.com/maister-dev/maister/actions/runs/50830484116) was a master push at `2c128eb92d45e66e290c7467e042baf93669ab01`. Reviewed both attempt job lists, failed job logs and both Stage D transcripts. [Current tree run](https://github.com/maister-dev/maister/actions/runs/50886488239) was cancelled. Several adjacent runs were cancelled, including 50880884035. Neither cancellation nor a rerun pass proves a repair. The merge added output repair cases, migration and fixtures. Recheck current HEAD. Attribution of each hosted failure remains open.
+
+#### Current master evidence
+
+[Run 50889339433, attempt 1](https://github.com/maister-dev/maister/actions/runs/50889339433) on the reviewed master failed. Of 34 job instances, 28 passed, four failed and two were label-gated. Treat the three primary failures separately from the downstream aggregate. Preserve these controls **before** refactoring their owners.
+
+| Job and source | Evidence and next decision |
+|---|---|
+| [Web 3/3](https://github.com/maister-dev/maister/actions/runs/50889339433/job/157081648157) | New failure relative to both prior attempts. C-09 in `web/lib/execution-host/__tests__/inherited-workspace.integration.test.ts:2337` received 409 instead of 200 on the refreshed response. The helper copies source and feedback fingerprints but omits the destructive action's nested confirmation. This is a concrete scenario contract mismatch. The earlier 409 alone can pass for the wrong reason. T04a precedes the C3 control. |
+| [External](https://github.com/maister-dev/maister/actions/runs/50889339433/job/157081647998) | Packaged HTTP IT-EXSG-01 again returned 409 agent_binding_changed. Compare two accepted webhook Runs settling between preview and update. `web/lib/agents/binding-review.ts` includes unsettled attempts, active work, schedules and related links. `external-binding.ts` recomputes the digest including token identity, proposal and definition. Distinguish genuine impact drift from wrong agent selection or guard mismatch. No evidence that IT-EXTH-08 failed again here. |
+| [Intel 2/6](https://github.com/maister-dev/maister/actions/runs/50889339433/job/157081648325) and [aggregate](https://github.com/maister-dev/maister/actions/runs/50889339433/job/157171783597) | Diagnostics artifact 17484967753, timing.txt and next-build.log. Runtime ready at 585 s, preflight complete at 843 s, part started at 844 s with the full 2,340 s allowance. Next reported 21.4 min compilation. Exit 124 at 3,188 s during L1. Two processes and one container were reaped after SIGTERM. Runtime cleanup exited 0 at 3,197 s. No full part report. Aggregate explicitly rejected unsuccessful parts. Compare time to reach L1 vs time inside it, separately from historical W06/W08. Neither an OOM nor an L1 hang is established. |
+| [Web 1/3](https://github.com/maister-dev/maister/actions/runs/50889339433/job/157081648251) and [signed Stage D](https://github.com/maister-dev/maister/actions/runs/50889339433/job/157081648201) | Both passed after master changed `supervisor/src/workload-company-bindings.ts` to observe response disconnect instead of request-body completion. Artifact 17479588274 confirms all three IT-ROC-10 transports and P2-C1/H8/H13/H17. Installed job passed and published artifact 17487616149. This is one hosted observation, with no independent archive revalidation here. Keep these as regression controls. Do not reimplement the upstream change or count its benefit toward R1. |
+| Node 26 compatibility 157081647841 and Intel 4/6 157081648309 | Both passed once on this SHA. Retain adverse-order gallery and parked permission probes below. A previous failure still needs classification. |
+
+#### Historical comparison at 2c128eb92
+
+| Job IDs, attempts 1 → 2 | Observed evidence | First discriminating experiment and owner |
+|---|---|---|
+| External `156876237400 → 157005421878` fail → pass | Packaged HTTP IT-EXTH-08 `scratch_get` 409 external_resync_required and IT-EXSG-01 `agent_update` 409 agent_binding_changed. An earlier activity_feed log alone does not identify a failing assertion. | In `web/app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts` hold a writer between start and first read, separately between preview, denied reader and authorized update. Distinguish `scratch-runs/external-view.ts` repeatable-read 40001 exhaustion from `tokens/snapshot-cursor.ts` invalidation. Compare `agents/binding-review.ts` impact inputs, revisions and actual writers with and without concurrent reconciliation. Run both packaged transports, stale and stable controls. |
+| Node 26 `156876237884 → 157005422987` fail → pass | `execution-ab-content.spec.ts:538` E2E-MRV-04/05 could not see image “Alternative layout.png” after Gallery was visible. | Capture trace, attachment IDs, selected baseline, keyboard focus, preview requests, status/decode and accessible tree across navigation. Delay just one response, reverse completion, compare Node 24/26 with identical Chromium. Distinguish lost selection, server refusal and rendering latency. Preserve no eager preview and both images. |
+| Intel part 2 `156876237735 → 157005422745` fail → pass | W06/W08 parked Flow diagnostics then clone cleanup AggregateError at 16:23:40 UTC, later queued condition case and exit 124 at 16:39:32. | Inspect earliest worker, lease, replay and PG log before clone drop, nested SQLSTATE, backend owners, Colima health, build and remaining budget. Reproduce each W06/W08 then whole `execution-ab-process-death` with real death. Keep the cleanup error separately even if an assertion failed first. |
+| Intel part 4 `156876237654 → 157005422711` fail → fail | First exit 124, SIGTERM then three processes and one container reaped. Second S1 D-A8 timed out at 60 s in `dispatch-window.integration.test.ts` after admission waiting for applied completion. | Reconstruct outer gtimeout timeline separately. At the parked permission cut trace generation, answer, logical key, prior command IDs, actual admitted command, lease, receipt, replay cursor and `completion_applied_at`. Compare identity against current ORDER BY created_at + slice(previousCount) under ties. Distinguish missing effect, unapplied outcome, wrong observer and slow execution. |
+| Web 1/3 `156876237179 → 157005422547` fail → fail | Both IT-ROC-10 runner unavailable and P2-C1/H8/H13/H17 false readiness in `lib/specialist-assignments/__tests__/remote-company.integration.test.ts`. | Contrast helper-seeded and genuine grants. Record requested runners, enabled profile, active revision, capabilities, lease and applied time through `transports/wss-gateway.ts` reconcileBindings, `company-bindings.ts` demand/probe/write, `company-placement.ts` TTL and every required runner. P2-C1 must acquire readiness without a manual Ready row. |
+| Stage D `156876237503 → 157005422374` fail → fail | `stage-d-installed-run-evidence` artifacts `17457712237` and `17473752443`, `remote-operational.log` both show false after 45 s at `web/scripts/stage-d-remote-operational.ts:410`. | Trace grant PUT 200 vs 409 and exact active revision. Current predicate needs applied grant and any ready runner on that revision. Compare demanded runner and age, signed peer build, actual WSS mode, binding ACK, deferred errors, probe reason and profile against A/B. Reproduce via installed production TLS path. Shared cause remains a hypothesis. |
+| Intel aggregate `156939353248 → 157039342331` | Both failed validation. Remainder and full browser skipped by policy. | Join six receipts by attempt. Distinguish missing upstream evidence from an aggregator defect. Never splice attempts. |
+
+## Execution and evidence protocol
+
+**Mandatory throughout.** Keep Vitest, Playwright, Drizzle, real PostgreSQL, real transports, public contracts and user behavior. No blanket rewrites, extra libraries by default, timeout/heap/runner increases, disabled guards, skip, quarantine, hidden retry, synthetic readiness for real probes or weakened assertions. Preserve both positive and negative witnesses. A confirmed product defect gets a separate small fix and regression commit only within its existing contract. A needed new invariant, schema, API or mandatory gate change requires separate review and authorization. Never change production code merely to ease seeding.
+
+**Dependency and logging convention for every task.** Follow numbered order within a phase except for the explicit prerequisites below. The phase lists prerequisites across phases. Mandatory tasks carry `M`. `C` means measure and decide, implement only on the stated evidence. Record a rejected experiment and keep the proven path. Every task emits through its named runner or existing structured logger into a private per-invocation evidence directory. For document and review tasks use the associated validator results and decision record, no product logging. DEBUG records transitions, resource deltas and bounded samples. INFO records selection, fingerprint, durations, counts, comparison and outcome. WARN identifies justified transient operations, missing telemetry or near-budget pressure. ERROR preserves first failure and explicit secondary failures. Include schema version, SHA/tree, run/attempt, lane, shard, project, case ID, seed, worker, invocation, parent, resource ID, monotonic elapsed time, UTC correlation and stage. Omit secrets, env dumps, prompts, bytes, signed URLs and private paths. Finalize atomically. Restrict raw artifacts and retention.
+
+**Dependency exceptions.** T01–T04 collect the untouched reference first, including all C8 validation groups. Gate C1 may record a failing lane with its receipt. T04a is a separate follow-up checkpoint before using C-09 for timing. Start the T17–T21 diagnostic cases immediately after T02 and preserve RED before T05, T11, T15 or T23 changes a relevant owner. Pull forward only the repair needed to unblock that owner. Record it once against its original task. Require C2 before clone or browser resource changes. T13 inventory and T26 selection analysis can start after T01. C6 and C7 can proceed independently on stable C4/C5 contracts. Apply T32 mapping and T34 loss-detection controls before the first case move, even in C6. C8 signs off both migrations before C9 changes scheduling. A later hosted requirement cannot block collecting the local baseline or be marked passed by a local substitute.
+
+**Regression proof.** For each defect record first divergent observable, expected contract, failing base and current behavior, controlling barrier/seed, exact command and environment, then RED → GREEN on the same scenario plus a negative control and sibling consumers. Keep an unresolved category when reproduction fails. Distinguish production (valid input breaks contract), scenario (wrong action or assertion), fixture (invalid prestate), infrastructure (runner or lifecycle), environment (runtime/platform prerequisite), resource (measured saturation), CI orchestration (selection, scheduling, deadline) and secondary teardown. Assign owner, confidence, counterevidence and next probe. Multiple causes can coexist.
+
+**Measurement rule.** Freeze source, lockfile, install, inputs, image digests, kernel/architecture, Node/pnpm, machine class, limits, concurrency, test set/order, transport, DB lineage, profile and browser version per cohort. Separate local/hosted, Linux/macOS, native/VM, Node 24.22.3/26.13.1. Separate queue, install, setup, execution, teardown, upload, total wall and summed compute. Cold means fresh private outputs, empty test caches and new DB with documented image/cache state. Warm means same inputs and permitted caches with fresh mutable state. Never prune shared caches. Pair alternating base/candidate runs on matched hosts. Compare identical logical coverage even when placement changes.
+
+Start with three successful cold and three warm samples for focused pilots per stratum, retain failures and censored timings separately. For expensive full lanes take one cold/warm pair initially, use matching historical samples only with comparable provenance. Repeat noisy pairs until direction is reproducible. Report raw values, median, range, dispersion, worst shard, headroom and p95 only with sufficient samples. Track cost per successful run including failed attempts. Before **each** optimization freeze primary metric, units, paired sample count, normal variation from base/base repeats, smallest worthwhile improvement above that noise, allowed secondary variation, hard caps and stop rule in checkpoint evidence. Require consistent paired benefit beyond the recorded band with no regression outside guardrails. Inconclusive data blocks adoption or a savings claim. No numerical savings quota.
+
+## Tasks
+
+Commands are run separately from the repository root after `pnpm install --frozen-lockfile` using pnpm 11.3.0 on the matching supported Node. Use configured Docker, Git and Playwright dependencies where required. Use the sequential environment in Phase 10 for heavy checks. Commands target the reviewed master. The Supervisor HTTP test requires that revision. The future External script is explicitly marked at T35. Proposed tooling is identified as new and must be wired into the named checks before relying on it. A focused file invocation never certifies a whole lane.
+
+### Phase 1 — Inventory, failure classification and baseline
+
+**Objective and owners.** Establish reproducible denominators and cost before changing behavior. Depends only on the audited base. The counts above omit runtime multiplicity, cold build overhead and unsuccessful attempts. Root manifests, `scripts/run-stage-ab-tests.mjs`, `scripts/validate-*.mjs`, package projects and CI own selection.
+
+- [ ] **T01 M** Build an inventory join in `scripts/` using existing selectors, manifests and coverage groups. Map package, file, fully qualified title, parameter, requirement/test ID or explicit unnumbered behavior, domain owner, project, boundary, dependency, transport, platform, profile, gate and reason for repetition. Compare tracked paths with Vitest list/JSON, Playwright project lists/JSON, Node TAP and actual receipts. Include setup files, generated cases, nested commands and existing skips with disposition. Capture both ancestor and leaf titles (IT-ROC-10 is a describe, C-09 names multiple cases). Compare per-project multisets, including repetitions, with independent source expectations. A green nonempty file is insufficient. Enumerate all 23 COVERAGE_GROUPS, including three groups without package aliases listed in C8. Reconcile actual owner commands for QL IDs in ordinary integration or Playwright too. Identify uncollected and stale entries.
+- [ ] **T02 M** Populate the incident ledger above from run/attempt metadata and first logs. Compare recent completed and cancelled runs by exact SHA, workflow version, runner image and step, with rerun denominator. Reproduce current vs historical selections in separate fixed checkouts. Retain actual outcomes and differentiate incomplete reproduction from clearance.
+- [ ] **T03 M** Add a passive opt-in sampler in `scripts/` at existing command boundaries. Join report timings, invocation ledger, build and PG logs to OS and Docker samples. Implement the metric table below. Measure observer-on vs off, record sampling interval, dropped samples and overhead, and run a short-lived child and known clone as calibration. No scheduling, setup or cleanup changes. Keep a durable first-error record outside disposable roots and flush progress before a timeout. Exercise sampler loss, report truncation, cancelled jobs and partial artifacts. Never infer zero usage from a missing process. Define byte and retention bounds at C1. Test redaction on URLs, headers, SQL parameters and trace attachments before enabling uploads.
+- [ ] **T04 M** Capture raw baseline for representative unit, PG, A/B, isolation and browser cases and run the complete current local partitions specified in Phase 10 now. Use authorized historical installed receipts only for the values they actually supply. Record two baselines when blocked, one as-found for failure and one corrected reference with only proven repairs for performance. Use identical instrumentation on both arms. Never compare a shortened failed run with a full passing run. Publish the frozen comparison recipe in the existing analytics. Record incomplete hosted strata for the first separately authorized instrumented base. Do not apply optimizations to a stratum before the relevant baseline and thresholds exist.
+
+| Metric | Source and interpretation |
+|---|---|
+| Time and variability | Monotonic spans around install, build, migrations, seed, readiness, test, shutdown and release. Preserve overlapping intervals. Join per-case/suite timing, slowest shard, shard spread, job wall, queue, rerun count and inconsistent pass/fail pairs per comparable SHA/selection. |
+| Memory and CPU | Sample PID + kernel start, parent, process group, role, RSS and user/system CPU via Linux proc/cgroup or Darwin native data. Record per-process peaks and max simultaneous owned tree sum, shared-page caveat, CPU seconds and throttling. Sample V8 heap used/total, external and buffers in participating Node processes via test hooks. Unavailable measurements are explicit. |
+| Process and storage | Register births, exits, signal, lifetime and peak children, including short-lived processes from ledger. Attribute Vitest controller/forks, Next/Turbopack, Supervisor, adapters, Playwright and browser subprocesses. Track private root high-water bytes, files, Git worktrees, sockets and survivors before/after teardown and containment. |
+| Containers and DB | Label/ledger-based start, stop, count, simultaneous peak and stats by container, PG separately from Ryuk and other services. Capture Docker daemon or Colima VM separately from guest usage, avoid double counting. Count database allocations, template builds, clones, migration passes and statements per lineage, seed rows, pools, connects, checked-out/idle/waiting, peak pg_stat_activity by DB and sessions after close. |
+| Builds and failures | Count production and MCP builds, cache hits, build ID/profile and artifact bytes. Preserve first exception, exit code/signal, step, last observed value and sanitized cause chain before cleanup. Capture leak and diagnostic failures independently. |
+
+**Verify.** Run these controls and the Phase 10 baseline selections, with missing/duplicate report mutations and a controlled setup failure. Compare sampled counts with known allocations.
+
+```sh
+pnpm runtime:check
+pnpm test:stage-ab-lane
+node --test scripts/validate-external-collection.test.mjs scripts/validate-requirement-coverage.test.mjs
+pnpm --filter maister-web exec vitest list --project unit --filesOnly
+pnpm --filter maister-web exec vitest list --project integration --filesOnly
+pnpm --filter maister-web test:e2e --list
+pnpm --filter maister-web test:integration test-support/__tests__/pg-template.integration.test.ts
+```
+
+**Gate C1.** Every tracked entry has one disposition, every discrepancy and first failure has an owner, denominator and evidence. Replay produces the same inventory and recognized calibration events. No missing sample reads as zero. Failed baselines can establish failure frequency, never successful throughput. If a lane cannot finish, freeze successful subspans, repair the blocker and rebaseline before optimizing it. Risk is observer distortion. Roll back sampler wiring independently and keep immutable raw evidence.
+
+- [ ] **T04a M — separate blocker checkpoint after C1.** Reproduce the exact C-09 title below before using inherited-workspace in C3. Compare [RWS-02/03 and EDGE-RWS-04](../../docs/system-analytics/rework-session-selection.md), Web OpenAPI, `web/components/board/run-hitl-response.tsx`, `web/lib/services/hitl.ts` and the preview/respond routes. For fresh-attempt carry each preview's own `response.confirmationFingerprint` alongside the two top-level source and feedback guards. Verify initial stale checkout rejection without persisting an answer, isolate an invalid confirmation with current source and feedback, then accept the refreshed triple exactly once. Verify stored response strips confirmation, correct workspace effect and idempotent replay. Log guard presence, status and reason only. Keep production guards. If already repaired upstream verify the witness instead of editing it.
+
+```sh
+pnpm --filter maister-web test:integration lib/execution-host/__tests__/inherited-workspace.integration.test.ts -t 'C-09 rejects stale rework feedback'
+pnpm --filter maister-web test:integration lib/flows/graph/__tests__/hitl-rework-session.integration.test.ts lib/runs/__tests__/rework-session-eligibility.integration.test.ts
+pnpm --filter maister-web test:integration:ab --shard 3/3
+pnpm validate:ai-output-repair-coverage
+```
+
+**C1a proof.** Keep the old 409-on-fresh RED, distinct refusal and successful acceptance GREEN, and full owning shard result. Revert only the test correction if its premise fails. The original C1 observation is immutable.
+
+### Phase 2 — Observability and resource lifecycle
+
+**Objective and owners.** After C1 ensure one verified owner from acquisition through physical release. `web/test-support/{process-invocation,owned-fixture,real-web,real-supervisor,production-fault-fixture,lane-reaper}.ts` already implement most primitives. Direct Web integration execs Vitest, while `vitest-worktree-root.setup.ts` cleans worker worktrees and the A/B outer runner performs broader terminal release. Prove the difference with actual survivors.
+
+- [ ] **T05 M** Extract the shared invocation scope from `run-stage-ab-tests.mjs` for standalone Web commands and External prebuild, preserving existing `run-supervisor-integration.mjs` and `web/e2e/run.ts` ownership. Distinguish fresh root, verified inherited lease and worker. Keep selection/report policies separate, forward focused arguments, retain Ryuk through worker turnover, release exactly once. Change Web wiring in `web/package.json` without forcing Docker into `mcp/package.json` or unit/build. The shared shell script also serves MCP. Preserve standalone filters and reporter options. Full `validateLaneReport` rejects skipped siblings, so a focused `-t` run needs an explicit expected-case receipt and can never satisfy a full lane. Keep `test:qualification` profile-specific and cover its direct Vitest lifecycle too.
+- [ ] **T06 M** Register each acquired disposer immediately, including setup children. Stop intake, abort workers and timers, drain SSE/HTTP/WebSocket/ACP, close browser contexts, browser and servers, verify process groups, close pools before DB/container, detach Git worktrees before roots. Continue independent cleanup after errors, aggregate in causal order. Preserve numeric child failure when cleanup also fails. Test failed Web/Supervisor startup and `web/e2e/global-setup.ts` pool release.
+- [ ] **T07 M** Exercise `retryFixtureStart` (currently broad restart retries) against non-bind failures and failed retirement. Restrict retries to proven transient bind races after retirement, preserve fixed ports, explicit 3-attempt allocation policy and original causes. Correlate /login and /health with boot identity and early exit. Keep watchdog, reaper and verified signal checks. Record 16 KiB fixture tails and existing PG 200-line/64 KiB/3 s bounds, cap total diagnostic bytes and record truncation without losing the first failure.
+- [ ] **T08 M** Extend existing lifecycle controls with success, failed assertion, failed/partial setup, timeout, cancellation, child death, worker death, parent death and interrupted cleanup. Test concurrent sibling worktree and unrelated sentinel PID, directory and container. Verify external guardian/terminal finalizer with the owner dead. Log registrations, survivor snapshots, reclamation and failed inspections. Use existing fault barriers, no blanket signals or Docker prune.
+- [ ] **T08a M** Trace the real E2E parent from `web/e2e/run.ts` through `_seed/prepare-db.ts`, native and standard seed subprocesses, Playwright, teardown and the parent-owned bare PG. The current wrapper calls releaseInvocation before testDatabase.stop(). Prove the DB is stopped once by its rightful owner, even when setup dies before child env propagation. Inspect `scripts/qualify-librarian.mjs`, which defaults TESTCONTAINERS_RYUK_DISABLED to true. Remove that exception from the planned lifecycle or prove the required reaper stays active, without relaxing any guard. Test real termination before migration, during seed and under a live browser in addition to the mocked wrapper unit suite. Inspect private roots, linked Git metadata, volumes, actual container IDs and parent exit independently. Log release order and duplicate disposals.
+
+```sh
+pnpm test:stage-ab-lane
+pnpm --filter maister-web test:unit test-support/__tests__/invocation-release.test.ts test-support/__tests__/process-invocation-retry.test.ts test-support/__tests__/production-fault-fixture.test.ts e2e/__tests__/run.test.ts
+pnpm --filter maister-web test:integration test-support/__tests__/real-supervisor.integration.test.ts test-support/__tests__/worktree-test-root.integration.test.ts
+pnpm --filter @maister/supervisor test:integration
+```
+
+**Gate C2.** Run `pnpm --filter maister-web test:e2e --project=authed e2e/workbench-git.spec.ts` normally and through the new controlled interruption harness, validating both outer exit and the surviving parent's ledger. Keep real live-provider calls separately gated. Run Phase 10 preflight and isolation on each affected kernel. RED leaked sentinel or swallowed original error must turn GREEN. Deliberately abandoned resources must fail the inner lane even when reaped. Ordinary runs have zero unexpected survivors before containment and none afterward. No unrelated effect. Preserve PID, UID, start, PGID, tag, canonical root and actual namespace verification. Risk is double cleanup or signaling a reused PID. Revert consumer adapters first, retain original ownership controls and RED witnesses.
+
+### Phase 3 — PostgreSQL lifecycle and pilot
+
+**Objective and owners.** After C2 and C1a reduce measured repeated startup and migration work while keeping every independent scenario writable only in its own DB. `web/test-support/pg-container.ts:836–1040` already freezes a migrated template, serializes admin DDL through one control connection, creates unique clones and tracks pending/active allocations. Five direct consumers do not imply 683 profitable conversions.
+
+| Option | Cost and complexity | Isolation decision |
+|---|---|---|
+| Dedicated container and migrations | Highest repeated setup, simple ownership | Required for container/server lifecycle, historical, restart, destructive and incompatible cases. Control arm. |
+| Suite-owned migrated template, clone per case | One cold migration, clone I/O, WAL, connections and storage per case, existing helper | Preferred pilot for multiple compatible cases. Separate DBs share server settings and capacity. |
+| Invocation-owned server with per-worker template leases | Can amortize across small files, more contention, orphan handling and coordination | Consider only after measured suite pilot. Require explicit broker ownership in the existing runner, bounded leases and verified crash cleanup. No cross-invocation daemon. |
+| Shared mutable DB, resets or rollback-only wrapper | Low initial cost, breaks multi-client visibility, sequences, commits and death evidence | Reject as general isolation. No mutable sharing across independent tests. |
+
+- [ ] **T09 M** Classify call sites by lineage, migration cutoff, storage, writer capability, global DDL, external processes, transaction shape, fixture cardinality and actual pool use. Preserve bare, UpTo, upgrade, restart, real concurrent transactions, multiple clients, cross-process, physical isolation, process-death and independent Docker modes. Keep existing qualified fault templates with their storage policy. Preserve main then Brain, journals, 512 MiB tmpfs vs volume, WAL settings and current writer declaration on every required connection.
+- [ ] **T10 M** Exercise the existing main and main+Brain template contracts. Verify frozen source, independent writes of identical keys, clone URL propagation, committed visibility on a second connection, two workers/worktrees, template shutdown during allocation, connection leak refusal, failed migration and death. Close every pool before ordinary DROP, keep leak evidence and explicit errors. No FORCE drops or reuse of a failed template. Keep prepared data immutable, deterministic and independent of paths, clocks, authority or live sessions.
+- [ ] **T11 M** Run matched original vs suite-template pilots in `web/lib/brain/__tests__/knowledge-review-queue.integration.test.ts` and `web/app/api/v1/ext/inbox/reviews/__tests__/route.integration.test.ts`. Confirm compatible repeated starts first. Isolate the IT-HPL-03 pair in `lib/execution-host/__tests__/selected-host-pair.integration.test.ts` as a multi-client comparison, retain dedicated controls for actual death/transport. Compare each pilot with its own original version under the same case count, seeds and pool cap. Both review suites use main+Brain. The two IT-HPL-03 cases supply the main-only arm. Compare startup, clone, migrations, connections, peak RSS, WAL/disk, elapsed and teardown. Existing triggers, brain-launch-axes and inherited-workspace are regression controls only. Exercise a single-start negative cost control. Avoid changing pool size, domain setup and DB lifecycle in the same experiment.
+- [ ] **T12 C** Expand only winning cohorts, first multiple-start main, then compatible main+Brain. Migrate one domain batch at a time. For single-start files compare no change against invocation-local leases only if migration time dominates. Key by invocation, image, storage and ordered lineage hashes. Limit outstanding clones by measured connection/storage headroom. Record a reason for every retained specialized owner.
+
+```sh
+pnpm --filter maister-web test:unit lib/db/__tests__/migration-journal-integrity.test.ts test-support/__tests__/pg-container-lifecycle.test.ts
+pnpm --filter maister-web test:integration test-support/__tests__/pg-container.integration.test.ts test-support/__tests__/pg-template.integration.test.ts
+pnpm --filter maister-web test:integration lib/brain/__tests__/knowledge-review-queue.integration.test.ts app/api/v1/ext/inbox/reviews/__tests__/route.integration.test.ts lib/execution-host/__tests__/selected-host-pair.integration.test.ts
+pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integration.test.ts lib/agents/__tests__/brain-launch-axes.integration.test.ts lib/execution-host/__tests__/inherited-workspace.integration.test.ts
+```
+
+**Gate C3.** RED cross-clone read, retained connection and interrupted allocation controls detect their seeded faults. GREEN has zero cross-case visibility, unowned sessions or dangling clones. One migration pass per selected lineage/template, one writable clone per case. Adopt only with predeclared benefit and no new contention, leaks, flake or storage overrun. Risk is server-global interference or slower one-case suites. Revert each pilot independently to dedicated containers, keep the ownership tests.
+
+### Phase 4 — Typed domain fixtures
+
+**Objective and owners.** After C2 and the C3 lifecycle decision reduce schema fan-out and make invalid setup visible. Use `web/test-support/`, `web/lib/__tests__/runner-fixtures`, domain services and Drizzle schema. Avoid a second product model.
+
+- [ ] **T13 M** Trace all direct Run inserts and repeated parent inserts to current-valid, historical, intentionally invalid, recovery cut or performance seed. Compare a valid example to production admission and readback. Flag missing sessions, pins, assignment fences, disabled or stale readiness, role/grant drift and fake credentials. Index remaining direct SQL by purpose and affected requirement.
+- [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
+- [ ] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
+- [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
+
+| Existing seam | Explicit composition and witnesses |
+|---|---|
+| runner-fixtures, execution-host-seed, specialist-assignment-seed | Users, accounts, roles, permissions, projects, memberships, company specialists, independent Space membership and per-source access, host registration, runner profile, grants, revision, readiness and credential **references**. Real probe where readiness is tested. |
+| agent-run-seed, graph-run-seed, delegation-seed | Package revision, trust, install, attachment, agent definition/binding, task, Flow graph, Run, session, node attempt, assignment epoch and workspace generation. Separate real repository/worktree creation from rows. Isolate legacy runnerOnRun and raw predecessor inserts. |
+| durable-workers-seed, turn-lost-seed, seed-token-run-owner and fault-barriers | Scratch turn, HITL incarnation and saved answer, command ID and payload identity, events, receipts, projection, checkpoint and recovery state. Distinguish valid intent, accepted effect, applied outcome and release. |
+| knowledge-review-seed, librarian-seed, E2E specialist/knowledge helpers | Brain lineage, provenance, company vs project scope, revocation, disclosure and Space source grants. Keep content creation and viewer-authorized assertions independent. |
+
+```sh
+pnpm --filter maister-web typecheck
+pnpm --filter maister-web test:integration lib/agents/__tests__/prompt-owners.integration.test.ts lib/flows/graph/__tests__/prompt-owners.integration.test.ts
+pnpm --filter maister-web test:integration lib/specialist-assignments/__tests__/remote-company.integration.test.ts lib/agents/__tests__/company-flow-context.integration.test.ts
+pnpm validate:cb-coverage
+pnpm validate:spaces-coverage
+```
+
+**Gate C4.** Every audited direct insert has a disposition. Migrated ordinary cases use a shared typed owner and reproduce production-visible relationships. Invalid and historical cases still fail or upgrade for the specified reason. Modified field knowledge is localized and setup counts do not regress. Risk is valid-looking synthetic state that conceals a product defect. Roll back one domain consumer group at a time and retain parity controls.
+
+### Phase 5 — Systemic instability and incident closure
+
+**Objective and owners.** Start evidence collection at T02. Close repairs after C2 and use C3/C4 controls for affected fixture changes. Preserve the original RED before migrating any affected fixture. The incident ledger, `web/test-support/{durable-workers-ledger,fault-barriers}.ts`, `supervisor-fault-proxy` and relevant domain owners define the probes.
+
+- [ ] **T17 M** Classify timer, timeout, polling and cleanup sites from C1 by observable completion. Trace env mutations, singleton caches, timers, listeners, shared project/user IDs, global paths and background tasks through teardown. Run permuted orders, tied timestamps and second pages. Verify stable tie-breakers, explicit pagination and scoped reset. Test `remote-company` around line 2769 for a swallowed media-session error racing a 10 s timer. Preserve actual parked-session behavior.
+- [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
+- [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
+- [ ] **T20 M** Verify master’s new real HTTP controls in `supervisor/src/__tests__/workload-company-runner-check.test.ts` under the unit project. Compare against parent code with the same witness supplied in an isolated reproduction. Distinguish completed POST, disconnect before reply and already-destroyed response. Exercise A/B and installed Stage D separately. A passing control needs no new product change. Force two eligible runners, one stale or refused, an unapplied grant, then revocation and regrant while a probe is in flight. Observe demand, dispatch, response and fenced write on direct, WSS and HTTPS polling where supported. Compare fresh suite vs singleton-contaminated order. Keep manual and user-request denial and actual installed-peer evidence.
+- [ ] **T21 M** Execute Intel W06/W08, L1 and S1 D-A8 experiments. For L1 log elapsed and remaining budget at entry, interrupt acceptance, cancelled terminal receipt, single application, stray adapter signal and same-session next prompt. Compare focused L1 against the preceding five cases plus L1 and all eight in original order. Keep the complete part as the qualifying command. Inspect whether compilation, cumulative suite work or a blocked transition exhausts the ceiling. Place two-owner barriers at durable intent, host effect, replay and completion. Exercise death during recovery and verify one logical effect, idempotent same-payload replay, changed-payload refusal and successor authority. Reconcile job budget and PG errors separately. For each confirmed defect commit a focused repair at its owning layer with the RED record, no unrelated production edits.
+
+```sh
+pnpm --filter @maister/supervisor test:unit src/__tests__/workload-company-runner-check.test.ts
+pnpm --filter maister-web test:integration app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts
+pnpm --filter maister-web test:integration app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts --sequence.shuffle --sequence.seed=1729
+pnpm --filter maister-web test:integration lib/specialist-assignments/__tests__/remote-company.integration.test.ts
+pnpm --filter maister-web test:integration:ab --shard 1/3
+pnpm --filter maister-web test:e2e:execution-ab --grep 'E2E-MRV-04'
+pnpm test:stage-d-evidence
+pnpm --filter maister-web test:integration:isolation --part 2/6
+pnpm --filter maister-web test:integration:isolation --part 4/6
+```
+
+The Supervisor control requires the reviewed master base. Run the shuffle diagnostic after confirming the installed CLI's sequence flags. Record actual case order. For filtered process-death diagnostics use the C2 owned harness including production global setup, never a fabricated CI receipt. The last two commands require Darwin after preflight. The Stage D script tests evidence validation only. Use the signed job for installed proof.
+
+**Gate C5.** Each confirmed defect has RED → GREEN and causal classification. Validate in isolation, owning suite, reversed and shuffled order with recorded seeds, supported worker counts, controlled load and native platform per the stability policy. Full regression and final hosted repetitions are C10 obligations. Unreproduced required failures remain open. Risk is waiting past a real defect. Reverse the offending change alone, keep the discriminator and restore prior deadline.
+
+### Phase 6 — Large integration suites and support
+
+**Objective and owners.** After C3–C5 reduce coupling without multiplying collection-time work. Scope `web/lib/**/__tests__/` and `web/test-support/fake-execution-host.ts`. Rank all 45 files by repeated SQL, acquired resources, shared state, historical guarantees and change frequency. File length alone cannot justify a split.
+
+- [ ] **T22 M** Map each title and setup/cleanup span in `agents/company-agent-context` and `company-flow-context` to authorization, context selection, capability disclosure, launch, continuation or upgrade. Extract named arrange/action/assert steps for IT-CBA-02. Split only independently constructible histories. Keep company-flow's 0247 predecessor, early 0360, 0248–54 row snapshots and remaining journal order as one dedicated proof.
+- [ ] **T23 M** Separate `agents/remote-operational` and `specialist-assignments/remote-company` by profile, transport, grant, refusal, recovery and governance. Replace suite-wide mutable DB/cache and default-runner coupling with case-owned state. Keep real probe cases distinct from synthetic preconditions. Extract setup for `execution-host/selected-host-pair` and `command-recovery` without losing host identity, physical death or receipt ordering.
+- [ ] **T24 M** Factor shared intent/session constructors from Agent and Flow `prompt-owners`, consensus, Scratch `scratch-phase5-lifecycle` and `dispatch-window`. Keep graph revision, node attempts, turn, permission incarnation and crash windows visible at each call. Preserve long real-adapter sequences and fixed isolation titles. Use the single collecting file with imported helpers first. Keep traceability IDs discoverable in the files scanned by the validator.
+- [ ] **T25 M** Separate fake host wire errors, replay/command receipts, stream queues, canonical event sink and memory clients behind existing exports. Compare equivalent observable outcomes against real Supervisor controls. Do not migrate transport tests to the fake. Apply proven extractions to remaining high-cost files in reviewed batches, or document why atomic. E2E seed decomposition belongs to C7.
+
+```sh
+pnpm --filter maister-web test:integration lib/agents/__tests__/company-agent-context.integration.test.ts lib/agents/__tests__/company-flow-context.integration.test.ts
+pnpm --filter maister-web test:integration lib/agents/__tests__/remote-operational.integration.test.ts lib/specialist-assignments/__tests__/remote-company.integration.test.ts
+pnpm --filter maister-web test:integration lib/scratch-runs/__tests__/scratch-phase5-lifecycle.integration.test.ts lib/execution-host/__tests__/command-recovery.integration.test.ts
+pnpm --filter maister-web test:integration:ab
+pnpm validate:remote-operational-coverage
+pnpm validate:cb-coverage
+pnpm validate:ai-output-repair-coverage
+```
+
+**Gate C6.** Rerun C4 prompt owners and C5 dispatch plus full isolation for changed controls. Diff title/ID sets, ordering witnesses, setup spans and resource counts before and after each extraction. No extra container, migration, build, boot or other expensive setup due to splitting. Confirm removed preconditions fail the expected assertion. Risk is accidental loss of transaction scope or registration. Rejoin the entry file and revert one extraction without changing its fixture contract.
+
+### Phase 7 — E2E fixture architecture
+
+**Objective and owners.** After C2–C5, provision only selected journeys. `web/e2e/run.ts` mints a fresh invocation and starts bare PG even for listing. `_seed/prepare-db.ts` runs main, Brain and synchronous seed before production startup. `_seed/seed-e2e.ts` eagerly constructs unrelated domains. Auth, runtime, stub and fake Git state have checkout-local readers. Default fullyParallel execution can overlap mutations.
+
+- [ ] **T26 M** Build a typed project/spec-to-fixture dependency map using all nine `web/playwright*.config.ts` selectors, grep, setup dependencies and actual Playwright collection. Keep minimal migration-compatible installation, auth users and required references. Split `_seed/fixtures.ts` into validated narrow result shapes. Extract existing Scratch, knowledge, specialist, Studio and task helpers, then packages/Git, graph, agent, Run, media and recovery sets. Encode m43 → m22 and recursive harness → shared package prerequisites. Fail unmapped selections explicitly.
+- [ ] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
+- [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
+- [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
+- [ ] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
+- [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
+
+```sh
+pnpm --filter maister-web test:unit e2e/__tests__/run.test.ts
+pnpm --filter maister-web test:e2e --project=authed e2e/output-repair-rework.spec.ts e2e/workbench-git.spec.ts
+pnpm --filter maister-web test:e2e:flow
+pnpm --filter maister-web test:e2e --config playwright.product.config.ts e2e/product-artifact-review.spec.ts --workers=1
+pnpm --filter maister-web test:e2e --config playwright.knowledge.config.ts --project=knowledge-firefox
+pnpm --filter maister-web test:e2e:execution-ab
+pnpm --filter maister-web test:e2e:studio-catalog
+pnpm --filter maister-web test:e2e:librarian
+```
+
+**Gate C7.** Verify E2E-RWS-06 actually executes in both Flow projects. Test project selection against the original nine configs, including the dedicated host-authorization config launched by Stage D. The ordinary Librarian browser command covers its acceptance peer only. Where separately authorized, run `node scripts/qualify-librarian.mjs --adapter claude --grep QL-SPACES-01` and applicable personal Claude/Codex scenarios with reaping enabled and verify actual browser case results. The launcher prints requested scenarios, which cannot alone establish collection. Same project/case inventory and critical journey outcomes with zero cross-scenario writes, leaked sessions or background effects. Unselected datasets have zero provisioning. A missing dependency and changed build fingerprint must fail controls. Record row, build and wall deltas. Risk is an implicit seed dependency or stale build. Revert one domain with its readers, or restore fresh builds independently.
+
+### Phase 8 — Semantic deduplication and coverage preservation
+
+**Objective and owners.** After C6/C7 distinguish cost duplication from necessary layered evidence. Root requirement groups, domain matrices, `scripts/external-case-inventory.json`, package collectors and frozen isolation titles own the regression contract. No deletion quota.
+
+- [ ] **T31 M** Join C1 records by requirement, precondition, actor, stimulus, observable outcome, boundary, transport, runtime, fault window and unique historical risk. Compare unit/service/route/packaged/browser/qualification and cross-package cases. Start with graph vs agent ownership, External service/route/wire, native vs fixture install, browser defaults vs specialized projects. Classify keep, parameterize, share setup, split, move, obsolete or identical.
+- [ ] **T32 M** For every proposed deletion or move record original path/title/test and requirement IDs, guarantee, surviving or replacement path/title/IDs, owner, equivalence rationale, distinguishing fault and before/after collected result. Keep in the existing traceability matrix or checkpoint diff record for unnumbered tests. For obsolete behavior cite the retired requirement, removal revision and surviving current guard. If evidence is incomplete retain the original.
+- [ ] **T33 C** Parameterize equivalent data, move pure computations only after proving the original boundary has no additional failure mode, and replace incidental implementation assertions with user-visible or durable outcomes. Run old and replacement together against the same induced fault, require both to fail then pass. Preserve negative authorization, migration, concurrency, real transport, idempotency, process-death, recovery and platform witnesses. Keep historical artifacts immutable.
+- [ ] **T34 M** Extend collector rejection controls for missing, wrong-project, duplicate, skipped, renamed and partially parameterized cases. Keep requirement, reverse mapping, path, multiplicity, packaged parity and isolation checks independent. Compare actual executed JSON/TAP sets with approved mappings. Record declared vs collected vs passed counts. Coverage percentages cannot substitute. The title scanner in `validate-requirement-coverage.mjs` reads test/spec suffixes, so imported scenario modules can silently lose static anchors. Keep titles in collecting files or prove both directions with the new collector. The commands below include the three unaliased groups missing from both umbrella gates. Compare failures against C1, with no silently dropped groups.
+
+```sh
+node --test scripts/validate-requirement-coverage.test.mjs scripts/validate-external-collection.test.mjs scripts/run-stage-ab-tests.test.mjs
+pnpm validate:docs:all
+pnpm validate:contracts
+pnpm validate:m51-coverage
+pnpm validate:librarian-coverage
+pnpm validate:agent-activity-coverage
+node scripts/validate-requirement-coverage.mjs --group run-peek
+node scripts/validate-requirement-coverage.mjs --group project-config
+node scripts/validate-requirement-coverage.mjs --group operational-preparation-recovery
+```
+
+**Gate C8.** Every original observable maps to passing evidence or documented retirement. Zero unexplained losses, skips, duplicate identities or missing requirements. Execute each changed owning lane in addition to validators. Risk is a false equivalence hidden by a shared ID. Restore the old case and inventory atomically on any discrepancy.
+
+### Phase 9 — CI orchestration and resource optimization
+
+**Objective and owners.** After C1–C8 remove confirmed duplicate work without reducing mandatory evidence. `.github/workflows/ci.yml`, package scripts, `scripts/{run-stage-ab-tests,run-web-integration-remainder,run-supervisor-integration,run-node-compatibility,validate-external-collection}.mjs` and their tests govern the partition.
+
+- [ ] **T35 M** Use existing `scripts/external-case-inventory.json` as the selector input. Its 39 Web integration keys exactly equal the 39 normalized YAML paths at reviewed master. Keep an independent drift check against source discovery and the reviewed ownership set, so deleting a key cannot silently transfer a mandatory case to the optional remainder. Introduce `pnpm --filter maister-web test:integration:external` in this task only, shared by local and CI. Run it with the same prebuild, full JSON plus default reporter and collection validator. Update the remainder exclusion, independent remainder completeness validator, partition tests, CI and contributor recipe atomically. Prove a missing External case fails the mandatory owner and missing routine file fails remainder. With unchanged paths expect 742 + 39 instead of 781 + 39 on labelled runs. Recalculate after migrations. Preserve the full unfiltered integration command.
+- [ ] **T35a M** Protect the ownership transfer with negative controls in `scripts/run-stage-ab-tests.test.mjs` and `scripts/validate-external-collection.test.mjs`. T35 and T35a ship together. Exercise literal bracketed route paths, out-of-tree keys, one removed suite, an omitted unnumbered sibling, missing transport, stale result, duplicate and partial JSON, interrupted prebuild and failed outer cleanup. Compare actual files, titles, statuses and attempt identity with each independent selection. Require the same invocation and build stamp from the External cold prebuild through packaged MCP beforeAll. Preserve the full report validator on both commands and the External-specific assertion at its new owner. Log the exact delta and expected vs observed counts.
+- [ ] **T36 M** Build an execution matrix for T31 equivalences across both PR modes and master. Compare Stage D replica prechecks and A/B, Supervisor full vs A/B Node 24, identical requirement validators inside docs and contracts, and overlapping default/mandatory browser projects including Structured Ask and Scratch detail. Remove proven redundant scheduling only with equal or stricter visibility and mandatory coverage. Reuse validated same-SHA receipts only across equivalent environments with explicit dependency failure propagation. Keep standalone commands complete. Preserve Node 26, installed qualification, signed artifact, platform, negative and transport differences. Obtain separate approval before changing any mandatory obligation.
+- [ ] **T37 C** Benchmark a deterministic three-way longest-processing-time allocation against index modulo. Freeze reviewed per-file cost from comparable successful medians including setup and teardown, record sample provenance and profile. Sort descending with canonical path tie-break, assign to least total cost then lowest shard number, respect inseparable groups and fixed constraints. Require explicit estimates for new paths and reject stale/duplicate entries. Retain stable within-shard order. Update the existing modulo-specific assertions in `scripts/run-stage-ab-tests.test.mjs` together with the selector. Preserve deterministic membership, disjointness, explicit control ownership, no-argument behavior and full union. Recompute diagnostic shard commands from the final manifest. Replay historical runs and validate worst-shard time, variance, peak RSS and total compute on real shards before switching. Keep six Darwin parts fixed.
+- [ ] **T38 C** Attribute install/build/download costs and memory by lane. Trial reuse of matching pnpm store and browser binaries by OS, architecture, runtime, version and lockfile. Keep frozen install and native dependency verification. Use C7 build proof only for compatible owners. Compare worker ceilings against aggregate CPU, RSS, VM and PG headroom. Separate queue time from work. `scripts/heavy-check.py` holds an inherited descriptor through exec. Never nest another lock-taking command in the same one-slot owner. Count child jobs launched outside that guard, including MCP prebuilds and direct Node invocations. Verify lock release after child termination across two worktrees. Preserve heavy-check locking, serial production work and Intel compile cache, Colima profile, private daemon cleanup and projection concurrency. No reuse of mutable databases, node_modules or running daemons across jobs.
+- [ ] **T39 M** Integrate the C1 sampler and inventory receipts per job/attempt including selection, source SHA, build identity, first failure, exit and cleanup even after cancellation where possible. Test wrong SHA, partial uploads, mixed attempts, unexpected skips and empty selection. Separate diagnostic retention from required signed evidence. Write sidecar receipts outside existing strict isolation and Stage D payloads, upload even on failure where possible, and test name/path changes against `scripts/isolation-ci-workflow.test.mjs`, `scripts/isolation-ci-evidence.test.mjs` and `scripts/stage-d-qualification.test.mjs`. Do not upload unreviewed auth state, raw cores, environment, private logs or per-sample traces. Keep a sanitized, bounded summary on unexpected interruption. Update `CONTRIBUTING.md` and the analytics with exact partition commands and current budgets.
+
+```sh
+pnpm test:stage-ab-lane
+node --test scripts/validate-external-collection.test.mjs
+pnpm --filter maister-web test:integration:ab --shard 1/3
+pnpm --filter maister-web test:integration:ab --shard 2/3
+pnpm --filter maister-web test:integration:ab --shard 3/3
+pnpm --filter maister-web test:integration:remainder
+pnpm --filter @maister/supervisor test:integration:ab
+pnpm test:runtime:compatibility
+```
+
+**Gate C9.** Compare the original External block in `ci.yml` lines 131–182 with its C1 receipt under the same cold-no-maps profile and Turbopack parallelism 2. Run the new T35 command after it exists. Compare each event mode against its own baseline. For an ordinary push or unlabelled PR require every existing mandatory case, including External. For a labelled PR also require the complete remainder and default browser. In both modes check 13 distinct packaged journeys on each transport and coverage of every new file. Verify no unexplained intersections and no missing jobs. Show totals including installations, wall critical path and compute. Reject improvements from lost tests or shifted cost. Risk is a false green from a moved validator. Restore old partition, assertions and commands together, revert shard weights and caches independently.
+
+### Phase 10 — Full regression qualification and final comparison
+
+**Objective and owners.** After C9 freeze one candidate. C1 provides the baseline, C8 the equivalence record, C9 the exact lane contracts. Local success does not establish hosted acceptance.
+
+- [ ] **T40 M** Reconcile the current analytics and contributor guide with actual owners, cold/warm protocol, incident reproduction, supported runtimes, platform counts and resource controls. Preserve historical snapshots, resolve stale current guidance and include new commands in existing validation. Commit documentation and acceptance wiring before final SHA qualification.
+- [ ] **T41 M** Run the complete local matrix below from clean pinned sources, with the final partition and all changed specialized profiles. Verify actual collection and stable counts against the mapping, inventory after teardown, RED witnesses and incremental upgrade plus clean bootstrap. Recheck exact host, Node, DB, browser and role identity. Keep a failed attempt visible.
+- [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
+- [ ] **T43 M** After independent owner authorization, verify all hosted jobs and artifacts below on the same final tested SHA. Inspect run ID, attempt, conclusion, platform, evidence and job steps. Re-run affected qualification after any fix, then qualify the complete new final SHA. Keep final receipts outside the frozen checkout. If authorization or infrastructure is absent leave hosted acceptance open.
+
+#### Stability policy
+
+- For each previously inconsistent failure require **10 consecutive focused passes** after deterministic RED, including adversarial ordering, then **3 consecutive owning-suite passes** (ordinary, reversed or seeded shuffle, and supported concurrent load). Record seeds, worker limits and actual order. Expensive installed, real-death or browser cases use **3 focused passes** including the adverse schedule and **2 complete owner passes**. Use isolated controls to vary ordering without splitting atomic histories.
+- Require **two consecutive complete local regression passes**, one cold and one warm, including platform owners. For full native Linux isolation use both exact Nodes. Require **two consecutive complete hosted attempts** on the same final tested PR merge SHA, each including all mandatory legs and both label-gated legs on the qualifying PR. This is a proposed R1 acceptance policy. A single master push cannot supply the two labelled PR checks. These attempts require owner authorization. These count toward heavy owner repetitions when identical. Each must be a full passing attempt, no stitched partial reruns. Keep implementation and diagnostic reruns separate.
+- These are minimum observations scaled by cost, not a statistical guarantee. Compare observed flake rates to baseline. For a high-risk intermittent case estimate the runs needed for a 95% chance of seeing its historical failure rate p under independent trials as `ceil(log(0.05)/log(1-p))` for 0 < p < 1. Prefer controlled interleavings where trials are correlated. Report residual uncertainty. A failed case resets its streak after diagnosis. Cancellation or absent output cannot count.
+
+#### Local command matrix
+
+Run sequentially. Use clean isolated build roots and matching install per Node. Keep sources fixed while browsers or production fixtures run. Set separate free ports in concurrent worktrees. Install Chromium and Firefox where required. Run Docker-free portions with CI's unreachable Docker endpoint in their own environment. Use read-only lint equivalents where package lint auto-fixes. Check `git status --short` after each group.
+
+```sh
+export MAISTER_MAX_CONCURRENT_HEAVY_CHECKS=1
+export MAISTER_TEST_MAX_WORKERS=1
+export MAISTER_BUILD_MAX_WORKERS=1
+export NODE_OPTIONS=--max-old-space-size=4096
+pnpm runtime:check
+pnpm validate:docs:all
+pnpm validate:contracts
+pnpm validate:m51-coverage
+pnpm validate:librarian-coverage
+pnpm validate:agent-activity-coverage
+node scripts/validate-requirement-coverage.mjs --group run-peek
+node scripts/validate-requirement-coverage.mjs --group project-config
+node scripts/validate-requirement-coverage.mjs --group operational-preparation-recovery
+pnpm site-docs:validate
+pnpm --filter @maister/site-docs links
+pnpm --filter @maister/site lint
+pnpm --filter @maister/site typecheck
+pnpm site:build
+pnpm --filter maister-web exec eslint .
+NODE_OPTIONS=--max-old-space-size=8192 pnpm --filter maister-web typecheck
+pnpm --filter @maister/supervisor exec eslint .
+pnpm --filter @maister/supervisor typecheck
+pnpm --filter @maister/mcp exec eslint .
+pnpm --filter @maister/mcp typecheck
+pnpm --filter @maister/mcp build
+pnpm --filter @maister/mcp verify:stdio-contract
+pnpm --filter @maister/stand-connector typecheck
+pnpm --filter @maister/stand-connector test:integration
+pnpm test:runtime
+pnpm test:stage-ab-lane
+pnpm test:supervisor-onboarding
+pnpm test:local-reset
+node --test scripts/validate-external-collection.test.mjs
+pnpm --filter @maister/supervisor test:unit
+pnpm --filter @maister/supervisor test:integration
+RUNNER_TEMP="$(mktemp -d)"
+export RUNNER_TEMP
+pnpm --filter maister-web test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-unit.json"
+node scripts/validate-external-collection.mjs unit "$RUNNER_TEMP/external-unit.json"
+pnpm --filter @maister/mcp test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-mcp.json"
+node scripts/validate-external-collection.mjs mcp "$RUNNER_TEMP/external-mcp.json"
+pnpm --filter @maister/mcp test:integration --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-wire.json"
+node scripts/validate-external-collection.mjs wire "$RUNNER_TEMP/external-wire.json"
+```
+
+Use a private, lifecycle-owned RUNNER_TEMP for each matrix execution and dispose after evidence retention. The local-reset command above runs Node test files only. Restore Docker access in the integration environment. The current full partition is A/B + remainder + separate preflight and native isolation. After T35 add `pnpm --filter maister-web test:integration:external` exactly once alongside the new remainder. Before T35 the current remainder already runs those 39 files. Do not count a repeated standalone focused run as part of the aggregate savings. Do not also run the monolithic integration command. Run each separate line with fail-fast handling.
+
+```sh
+pnpm --filter maister-web build
+pnpm --filter maister-web test:integration:ab
+pnpm --filter maister-web test:integration:remainder
+node --input-type=module -e 'import {runStageAbLane} from "./scripts/run-stage-ab-tests.mjs"; import {isolationPreflightFiles} from "./scripts/isolation-ci-evidence.mjs"; await runStageAbLane({slice:"isolation",files:isolationPreflightFiles})'
+pnpm --filter maister-web test:integration:isolation
+pnpm --filter maister-web exec playwright install chromium firefox
+PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/external-browser.json" pnpm --filter maister-web test:e2e --reporter=list,json
+node scripts/validate-external-collection.mjs browser "$RUNNER_TEMP/external-browser.json"
+pnpm --filter maister-web test:e2e --config playwright.product.config.ts --project=product-firefox
+```
+
+Include C7's Flow, knowledge, execution-ab, Studio and Librarian commands. Use default acceptance for overlapping Chromium journeys. Repeat `pnpm test:runtime`, `pnpm test:stage-ab-lane`, `pnpm --filter @maister/supervisor test:integration:ab` on both versions. On 26.13.1 also run `pnpm --filter maister-web test:unit`, `pnpm test:runtime:compatibility` and `pnpm --filter maister-web test:e2e:execution-ab`. Do not run stand-connector on 26.
+
+**Platform qualification.** Run preflight before each full native isolation selection. Use the explicit Node preflight command above in a separate invocation. The current unsharded `test:integration:isolation` command alone does not select it. Keep the operator-provided private evidence directory per invocation. Include compile, test and teardown in the part budget even when individual cases finish below their deadlines. Ubuntu 24.04 amd64 nonroot native/VM, approved pinned Bubblewrap, allowed user/mount/PID namespaces, AppArmor, proc identity and Docker PostgreSQL, both exact Node versions, serial 10/61 plus I-CI. Darwin sandbox-exec 9/57 plus I-CI, retain Intel hosted proof separately. Record namespace outcome, actual app signals, denied private access and permitted mounts. Never substitute LinuxKit, ARM or browser split-users for these gates. Current CI has no hosted Linux isolation job. Any adoption needs a separate hosting decision. Retain applicable Linux budget and capability controls in the analytics.
+
+**Specialized profiles.** Inventory all 15 `*.qualification.test.ts` files individually with prerequisite, actual selected case and evidence owner. Assigned-host MCP is mandatory in execution-image. Map event-plane-load, host-span-load, stream-load, workspace-integrity, recording-mp4, chunked-recording, shared-media, pdf-page, live-preview, spaces-compatibility, catalog-sources, native-stand-package, flow-waits-reference and context-provider separately. Execute affected profiles on provisioned hosts with their own inputs. For example `MAISTER_EVENT_PLANE_LOAD=1 pnpm --filter maister-web test:qualification lib/execution-host/__tests__/event-plane-load.qualification.test.ts`. Live provider, deployment and external package effects require their own authorization. Use `E2E_LIVE_SUPERVISOR=1 pnpm --filter maister-web test:e2e:live e2e/live-remote-operational.spec.ts` only with the required live flags, credentials and reviewed targets. Set `E2E_LIVE_REMOTE_OPERATIONAL=1` for that selected profile. Record selected subcases. A gated-off profile is unqualified. The host authorization config belongs to Stage D with current and previous releases.
+
+#### Hosted acceptance manifest
+
+Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.22.3, pnpm 11.3.0. Require successful executions, actual reports and C9 receipts. Existing log-only jobs require their successful step evidence. Failure-only uploads aid diagnosis. For PRs record both head and the actual checked-out merge SHA. Require exact final tested source, not only the branch head. If a merge changes the SHA, verify the master push separately and identify any unexercised conditional gates. Record `head_sha`, actual `git rev-parse HEAD`, `GITHUB_SHA` and artifact source separately. Validate the master source with its own mandatory jobs. When the tested PR merge SHA differs, scope conditional acceptance to that PR revision and keep final-source conditional qualification open until equivalent same-source evidence exists. Never combine artifacts across SHA/run/attempt.
+
+| Job ID and matrix | Required observations and existing artifacts |
+|---|---|
+| `lint-typecheck-unit` | Docker-free docs, Mintlify links, contracts, onboarding, lint/typechecks, Web unit, Supervisor unit/full integration, MCP build/stdio/unit/wire, connector. External collection checks in logs. |
+| `external-api-integration`, `external-browser-acceptance` | 39 baseline paths, both packaged transports, migration tests, authed external operations, Structured Ask, schedules and Scratch detail. Verify JSON collection. `external-integration-diagnostics` on failure. |
+| `integration` and `browser-acceptance` | Conditional `integration` PR label. Full remainder and full default browser with collection checks. Required for R1 broad proof. A policy skip on push cannot prove these legs. |
+| `librarian-acceptance`, `remote-project-browser-acceptance` (ProjectUI, ReviewUI), `company-brain-specialist-acceptance` | Dedicated Librarian, remote management and review, company and specialist browser steps. Verify both UI matrix entries and complete selected project lists. |
+| `studio-catalog-acceptance`, `structured-ask-artifact-acceptance` | Authed filtered keyboard/adoption and studio-delivery. Structured Ask plus static artifact Chromium and Firefox. `structured-ask-browser-diagnostics` on Ask failure. |
+| `execution-data-plane` shards 1–3, `execution-runtime-supervisor` 24.22.3 and 26.13.1 | `execution-data-plane-node-24.22.3-shard-{1,2,3}-of-3` and `execution-runtime-supervisor-node-{version}` with vitest.json. Check disjoint union, runtime tests and lane controls. |
+| `node26-web-unit`, `node26-compatibility` on 26.13.1 | Unit logs, native dependency check, four integration selections, execution-ab real browser. `node-26-web-compatibility` with Vitest JSON and available browser results. |
+| `execution-isolation` parts 1–6, macos-15-intel x64, `execution-isolation-complete` on Ubuntu | Pinned Colima profile, projection concurrency 1, private compile cache, setup ≤15 min, preflight ≤10 min, job ≤60 min, part step ≤40 min with positive `min(2340, 3240 - elapsed)` seconds and 30 s kill reserve. Verify `execution-isolation-part-{i}-of-6-reports`, diagnostics, raw-reports where produced, and `execution-isolation-combined/combined.json`. Six preflights, exact 57 cases, matching receipts, cleanup and zero survivors. |
+| `execution-image` | Pinned production Docker image, packaged MCP schema, binary HTTP, real SIGTERM and PG session drain, separate users, addressed two-host and assigned-host MCP B/C. Verify image and smoke logs. |
+| `execution-stage-d-replicas` | Ownership, capacity, migrations, two production replicas, multi-window 25 MiB transfers, recovery and HTTPS fallback. `stage-d-replica-evidence` with stage-d-replicas.log. |
+| `execution-supervisor-native-install` | darwin-arm64/macos-15, darwin-x64/macos-15-intel, linux-x64/ubuntu-24.04, linux-arm64/ubuntu-24.04-arm, win32-x64/windows-2025, win32-arm64/windows-11-arm. Six `supervisor-native-install-{target}` native-install.jsonl files tied to platform, SHA, signature and service outcome. |
+| `execution-stage-d-artifacts` | Actual signed candidate/predecessor, upgrade refusals, service and Compose, enrollment, Scratch WSS/HTTPS, production TLS, remote project and operational peers. `stage-d-installed-run-evidence` must contain verified archives, scratch-inputs.json, remote-operational.log with one completed proof, evidence.json and production-proxy-summary.json. Check build IDs, topology, revision, attempt and cleanup using `scripts/stage-d-qualification.mjs`. |
+
+**Final evidence reconciliation.** At reviewed master the workflow has **20 job definitions and 34 instances** including the two Node 26 jobs and both conditional jobs. Expect 34 successes on the labelled PR and 32 successes plus two explained policy skips for an ordinary master push, subject to explicit approved matrix changes. Reject a missing leg even if the workflow conclusion is green. For each observed scenario preserve origin, exact invocation, selection fingerprint, terminal result and cleanup. Cross-check all preflight and part receipts using the workflow's aggregate command. Keep overall qualification open for missing platform, coverage or resource evidence.
+
+**Gate C10 and Definition of Done.** All ten gates have attributable evidence. Every suite has an owner and actual collection disposition. Every changed guarantee has a surviving witness, all required inconsistent cases pass the stability policy and no unexplained skip or leak remains. Isolation and physical death are proven on applicable kernels. Repeated provisioning, builds, migrations and equivalent CI executions are reduced. Matched time, resource and cost improvements clear the predeclared bands. All applicable local, hosted, production, contract and documentation checks pass on the final source. Label optional unexecuted profiles precisely. Risk is invalid comparison or receipt mixing. Invalidate affected claims, revert the responsible batch and repeat qualification on the new SHA. Never move the measured revision just to record its outcome.
+
+## Local checkpoint evidence
+
+- Rebased onto `177e92cda` (2026-12-22). Upstream includes C-09 and AV-02b. Both focused cases passed on Darwin arm64 Node 26.13.1 with real Docker (2 selected, 59 filtered). Historical C-09 RED is the reviewed master run above. Keep the upstream repair in both comparison arms.
+
+- T01–T02 initial join at `177e92cda`: 2,280 tracked tests/specs, 2,131 macOS Vitest files verified via actual project discovery. First inventory RED on scripts/validate-external-collection.test.mjs resolved with package owner. Full per-case browser and result reconciliation remains open. T02 uses the two attempt ledger above plus the 177e92cda lock-order fix. Keep IT-EXSG-01 under observation until both real packaged transports pass.
+
+- C1 partial. Real template calibration passed 4/4, 14 process samples without loss. Second observation recorded 12 process samples, 1 successful Docker poll and 2 failed polls during short container lifetimes. Container peaks remain incomplete. Six single-worker fresh-process runs on Node 26.13.1, preinstalled Docker image, 6 selected each, elapsed seconds 64.14, 57.54, 57.73, 52.17, 52.66, 55.17. Median 56.355 s, range 11.97 s, maximum individual RSS 520683520 bytes. Freeze the pilot screening rule before the wrapper changes. Require identical six witnesses on every run, 6 → 3 container starts, median time gain larger than this observed range and peak RSS within the observed maximum. No broad adoption from this warm-image screen. Full cold/warm, hosted and other lane measurements remain open.
+
+## Commit Plan
+
+Ranges include lettered subtasks. C1a is the separate conditional repair checkpoint after measurement. Each checkpoint includes its changed tests, collector mappings and current-state engineering documentation. Review per-domain batches separately when a task repeats. Keep a product repair isolated from fixture refactoring. Revert dependent consumers before their providers. Preserve evidence outside disposable resources.
+
+| Checkpoint | Tasks | Proposed commit |
+|---|---|---|
+| C1 | T01–T04 | `test(infra): inventory execution owners and capture reproducible baselines` |
+| C1a | T04a | `test(execution-host): bind destructive rework to its refreshed preview` if still required |
+| C2 | T05–T08a | `test(infra): unify verified invocation cleanup and failure evidence` |
+| C3 | T09–T12 | `test(db): qualify isolated template clones in measured pilot suites` |
+| C4 | T13–T16 | `test(fixtures): compose typed domain seeds and isolate predecessor writers` |
+| C5 | T17–T21 | `test(stability): bind asynchronous checks to observable outcomes` |
+| C6 | T22–T25 | `test(integration): separate domain scenarios without multiplying setup` |
+| C7 | T26–T30 | `test(e2e): provision selected journeys with owned mutable state` |
+| C8 | T31–T34 | `test(coverage): enforce semantic equivalence and collected witnesses` |
+| C9 | T35–T39 | `ci: partition verified suites and balance measured execution costs` |
+| C10 | T40–T43 | `docs(testing): finalize regression and qualification contracts` before the SHA freeze, then verify that commit without changing it |

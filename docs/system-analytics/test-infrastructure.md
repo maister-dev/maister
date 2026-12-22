@@ -9,6 +9,31 @@ owns real-process isolation, deterministic fault placement and invocation-scoped
 cleanup. S5.2 close-out controls below are implemented; qualification remains open until their named evidence
 is recorded; the existing denied-root and durable-worker core is Implemented.
 
+## Local inventory and measurements
+
+Run `pnpm --silent test:inventory` from the root after installation to reconcile
+tracked tests with Vitest project discovery on the current platform. The JSON
+reports file owners and source markers. Use the case reports from each owner
+to verify actual execution, parameterized titles, skips and browser projects.
+
+For local measurements use
+`node scripts/observe-tests.mjs warm pnpm --filter maister-web test:integration test-support/__tests__/pg-template.integration.test.ts`.
+The first argument labels the cache state you prepared. Record the commit and
+dirty changes, image, host, Node, Docker VM, worker and heap limits, selected
+cases and cache state. Compare three fresh and three warm runs per focused
+arm under identical conditions. Retain failed runs separately. Record the
+median, range, setup and teardown, and freeze the required improvement and
+allowable noise before changing a cohort.
+
+The observer prints a private directory containing resources.json with
+one-second process-tree RSS and CPU observations and three-second samples of
+only PostgreSQL containers labeled for this observation. Each list is limited
+to 4096 entries. RSS sums may count shared pages more than once. Short-lived
+processes and containers can escape sampling. Treat missing observations and
+failed samples as incomplete evidence. Correlate with pool and migration logs,
+compare against uninstrumented timings and keep raw logs local. Remove private
+evidence after review. The observation label never authorizes cleanup.
+
 ## Domain entities
 
 - **Test database helper** — owner of a Testcontainers lifecycle.

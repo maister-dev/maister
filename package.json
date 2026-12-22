@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "pnpm --parallel --filter @maister/supervisor --filter maister-web dev",
     "local:blast-maister-state": "node scripts/blast-maister-local-state.mjs",
+    "test:inventory": "node scripts/test-inventory.mjs",
+    "test:external-collection": "node --test scripts/validate-external-collection.test.mjs",
     "test:local-reset": "node --test scripts/blast-maister-local-state.test.mjs",
     "validate:docs": "node scripts/validate-docs-mermaid.mjs && node scripts/validate-docs-adr-anchors.mjs && node scripts/validate-docs-links.mjs && node scripts/validate-docs-indexes.mjs && pnpm --filter maister-web db:erd --check",
     "validate:contracts": "node scripts/validate-contracts.mjs && node --test scripts/validate-contracts.test.mjs scripts/execution-host-stage-d-contracts.test.mjs && pnpm test:stage-d-evidence && pnpm validate:adapter-mirrors && pnpm --filter maister-web validate:ask-human-schema && pnpm --filter maister-web validate:task-launch-schema && pnpm --filter maister-web validate:knowledge-tool-schema && pnpm --filter maister-web validate:qualification-schema && pnpm validate:cb-coverage && pnpm validate:studio-catalog-coverage && pnpm validate:spaces-coverage && pnpm validate:oidc-coverage && pnpm validate:stage-d-coverage && pnpm validate:supervisor-onboarding-coverage && pnpm validate:host-browser-auth-coverage && pnpm validate:external-api-mcp-coverage && pnpm validate:knowledge-workspace-coverage && pnpm validate:scratch-input-delivery-coverage && pnpm validate:rpe-coverage && pnpm validate:remote-operational-coverage && pnpm validate:ai-output-repair-coverage",
