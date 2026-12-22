@@ -114,7 +114,7 @@ export async function assertUnownedCreateAllowed(
 type OfflineAdmission = Readonly<{
   webOrigin?: string;
   agentId?: string;
-  source: { kind: "agent"; operational?: "none" | "worktree" } | { kind: "flow"; stepId: string };
+  source: { kind: "agent"; operational?: "none" | "repo_read" | "worktree" } | { kind: "flow"; stepId: string };
   slot: StoredIsolationDecision;
   runner: RunnerSnapshot;
   target: IsolationTarget;
@@ -141,7 +141,7 @@ export function buildOfflineSessionIntent(
   const { request, slot, issuedAt, authorityDigest, target, fence } = input;
   const { policy, policyDigest } = slot;
   const operational = input.source.kind === "agent" ? input.source.operational : undefined;
-  const requiresReadOnly = operational === "none";
+  const requiresReadOnly = operational === "none" || operational === "repo_read";
   if (operational && (
     request.agentKind !== "operational" || request.resumeSessionId || request.stepId !== "agent"
   )) isolationCreateUnavailable();
@@ -212,7 +212,7 @@ export async function readOfflineAdmission(
     isolationCreateUnavailable();
   if (demand.isolation.workspace && run.kind !== "flow") isolationCreateUnavailable();
   const operational = run.kind === "agent" && run.agentKind === "operational" ? run.agentWorkspace : undefined;
-  if (operational === "repo_read" || operational === null) isolationCreateUnavailable();
+  if (operational === null) isolationCreateUnavailable();
   const source = run.kind === "agent" ? { kind: "agent", ...(operational && { operational }) } as const
     : run.kind === "flow" && run.stepId ? { kind: "flow", stepId: run.stepId } as const
       : isolationCreateUnavailable();
@@ -248,13 +248,16 @@ export async function readOfflineAdmission(
     isolationCreateUnavailable();
   if (operational) {
     const { baseline } = run;
+    const resourceKind =
+      operational === "none" ? "plain_directory" :
+        operational === "repo_read" ? "ephemeral_checkout" : "worktree";
     if (
       assignment.placementReason !== "launch" ||
       slot.policy.workspace !== operational ||
       workspace.materializationGeneration !== workspace.generation ||
       !isOperationalHostBaselineV3(baseline) ||
       baseline.generation !== 1 ||
-      baseline.resourceKind !== (operational === "none" ? "plain_directory" : "worktree") ||
+      baseline.resourceKind !== resourceKind ||
       baseline.owner.scopeKind !== "project" ||
       baseline.owner.scopeId !== run.projectId ||
       baseline.owner.executionHostId !== host.id ||
@@ -263,9 +266,9 @@ export async function readOfflineAdmission(
       baseline.owner.workspaceHandle !== workspace.id ||
       baseline.owner.workspaceGeneration !== workspace.generation
     ) isolationCreateUnavailable();
-    if (operational === "worktree") {
-      const branch = `maister-op/${assignment.runId}`;
-      const ownedBranchRef = `refs/heads/${branch}`;
+    if (operational !== "none") {
+      const branch = operational === "worktree" ? `maister-op/${assignment.runId}` : "HEAD";
+      const ownedBranchRef = operational === "worktree" ? `refs/heads/${branch}` : null;
       const [resource] = await db.select({ pinnedCommit: operationalWorkspaceResources.pinnedCommit })
         .from(operationalWorkspaceResources).where(and(
           eq(operationalWorkspaceResources.id, baseline.owner.resourceId),
@@ -278,15 +281,19 @@ export async function readOfflineAdmission(
           eq(operationalWorkspaceResources.hostStoreId, evidence.capability.storeId),
           eq(operationalWorkspaceResources.executionWorkspaceId, workspace.id),
           eq(operationalWorkspaceResources.workspaceGeneration, workspace.generation),
-          eq(operationalWorkspaceResources.resourceKind, "worktree"),
-          eq(operationalWorkspaceResources.ownedBranchRef, ownedBranchRef),
+          eq(operationalWorkspaceResources.resourceKind, resourceKind),
+          ownedBranchRef
+            ? eq(operationalWorkspaceResources.ownedBranchRef, ownedBranchRef)
+            : isNull(operationalWorkspaceResources.ownedBranchRef),
           isNull(operationalWorkspaceResources.removedAt),
         ));
       if (
-        !resource?.pinnedCommit || workspace.branch !== branch ||
+        !resource?.pinnedCommit ||
         workspace.baseCommit !== resource.pinnedCommit ||
         baseline.branch !== branch || baseline.head !== resource.pinnedCommit ||
-        baseline.refs[ownedBranchRef] !== resource.pinnedCommit
+        (ownedBranchRef !== null && (
+          workspace.branch !== branch || baseline.refs[ownedBranchRef] !== resource.pinnedCommit
+        ))
       ) isolationCreateUnavailable();
     }
   }

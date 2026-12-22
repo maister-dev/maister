@@ -66,11 +66,7 @@ export function resolveOfflineAgentAuthority(
 export function resolveOfflineOperationalAgentAuthority(
   input: OfflineAgentInputs,
 ): OfflineAgentAuthority | null {
-  if (
-    input.effective.parsed.kind !== "operational" ||
-    (input.workspace !== "none" && input.workspace !== "worktree")
-  )
-    return null;
+  if (input.effective.parsed.kind !== "operational") return null;
   return resolveOfflineAuthority(input);
 }
 

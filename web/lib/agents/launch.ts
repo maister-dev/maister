@@ -1963,7 +1963,6 @@ async function launchAgentRunWithAdmission(
       : null;
   const operationalIsolation =
     ctx.effective.parsed.kind === "operational" &&
-    (workspace === "none" || workspace === "worktree") &&
     ctx.effective.parsed.workspace === workspace &&
     input.trigger.source === "manual" && input.trigger.eventId == null &&
     !input.trigger.issuer && !input.trigger.payload && input.userId &&

@@ -120,6 +120,7 @@ describe("protected session.create private journal", () => {
 
   it.each([
     ["none", true],
+    ["repo_read", true],
     ["worktree", false],
   ] as const)("T35 preserves ACP permission arbitration for a protected %s operational agent", (workspace, readOnlySession) => {
     const policy = { ...frozen.policy, workspace, toolIds: [] } as const;

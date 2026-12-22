@@ -5,9 +5,12 @@ import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 import type { LoadedAgentContext } from "./launch";
+import type { IsolationWorkspace } from "../../../runtime/isolation-access-policy";
 
 import { isDeepStrictEqual } from "node:util";
 import { and, eq } from "drizzle-orm";
+
+import { isWorkspaceSourceRef } from "../../../runtime/workspace-prepare";
 
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
 import { loadRunnerIsolationSettings, readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
@@ -18,14 +21,14 @@ import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-
 import { offlineAgentIsolationDecision, resolveOfflineOperationalAgentAuthority } from "@/lib/execution-isolation/agent-authority";
 
 import { resolveAgentConfig } from "./config";
-import { operationalRequiresSessionResume } from "./operational-remote-launch";
+import { assertRemoteOperationalProfileSupported, operationalRequiresSessionResume } from "./operational-remote-launch";
 import { retryDigest } from "./retry-guards";
 
 type OperationalOwner = Readonly<{
   context: LoadedAgentContext;
   runner: RunnerSnapshot;
   executionPolicy: ExecutionPolicy;
-  workspace: "none" | "worktree";
+  workspace: IsolationWorkspace;
 }>;
 
 function isolationUnavailable(): never {
@@ -77,6 +80,17 @@ export async function preflightOperationalIsolation(db: Db, owner: OperationalOw
     settings.runners.get(owner.runner.id)?.policy?.required;
   if (!required) return null;
   if (settings.admissionState !== "active") isolationUnavailable();
+  if (owner.workspace === "repo_read") {
+    const { parsed: definition } = owner.context.effective;
+    assertRemoteOperationalProfileSupported({ agentId: definition.id, workspace: "repo_read", definition });
+    const ref = definition.workspaceRef?.trim() ?? "";
+    const sourceRef = ref.startsWith("refs/") ? ref : `refs/heads/${ref}`;
+    if (ref === "trigger" || ref === "task_target" || !isWorkspaceSourceRef(sourceRef)) {
+      throw new MaisterError("PRECONDITION", "A protected read-only checkout requires a literal branch ref", {
+        details: { reason: "source_ref_unapproved" },
+      });
+    }
+  }
   const authorization = await operationalAuthority(db, owner);
   const slot = offlineAgentIsolationDecision(settings, {
     slotKey: "default",
@@ -110,7 +124,7 @@ export async function rereadOperationalIsolationAuthority(db: Db, runId: string)
   if (
     !run?.agentId || !run.projectId || !run.createdByUserId ||
     run.runKind !== "agent" || run.agentKind !== "operational" ||
-    (run.agentWorkspace !== "none" && run.agentWorkspace !== "worktree") || !slot?.runnerId ||
+    !run.agentWorkspace || !slot?.runnerId ||
     !run.executionPolicy || run.isolationCaptureVersion !== 1 || run.persistent ||
     run.triggerSource !== "manual" || run.triggerEventId !== null ||
     run.taskId || run.taskLaunchIntentId || run.parentRunId || run.rootRunId
