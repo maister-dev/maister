@@ -4,6 +4,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 import { testMaxWorkers } from "../scripts/validation-resources.mjs";
 
+import { serverShutdown } from "./e2e/shutdown";
 import { browserStatePath } from "./e2e/_seed/state";
 import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import { FAKE_GH_BIN_DIR, FAKE_GH_STATE } from "./e2e/_seed/fake-gh";
@@ -109,7 +110,7 @@ export default defineConfig({
     // The E2E wrapper builds Web before this readiness deadline starts.
     timeout: Number(process.env.E2E_WEB_SERVER_TIMEOUT_MS ?? 180_000),
     reuseExistingServer: false,
-    gracefulShutdown: { signal: "SIGTERM", timeout: 35_000 },
+    gracefulShutdown: serverShutdown,
     env: {
       PORT: String(PORT),
       DB_URL: databaseUrl,

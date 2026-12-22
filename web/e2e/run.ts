@@ -19,6 +19,7 @@ import {
   verifySelection,
 } from "./browser-selection";
 import { createBrowserState } from "./owned-state";
+import { childGraceMs, controllerGraceMs } from "./shutdown";
 
 import {
   cleanupTestWorktrees,
@@ -44,7 +45,6 @@ import {
 } from "@/test-support/process-invocation";
 
 const E2E_SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM"] as const;
-const PLAYWRIGHT_SHUTDOWN_GRACE_MS = 5_000;
 const E2E_INTERRUPTION_EXIT_CODES: Record<E2eShutdownSignal, number> = {
   SIGINT: 130,
   SIGTERM: 143,
@@ -130,7 +130,7 @@ function waitForChildExit(
 export async function terminatePlaywrightChild(
   child: ChildProcess,
   signal: E2eShutdownSignal,
-  graceMs = PLAYWRIGHT_SHUTDOWN_GRACE_MS,
+  graceMs = childGraceMs,
   requestStop = signalPlaywrightProcessTree,
 ): Promise<void> {
   if (childHasExited(child)) return;
@@ -212,6 +212,9 @@ export function buildE2ePlaywrightEnvironment(
   const childEnvironment = {
     ...environment,
     DB_URL: databaseUrl,
+    // Browser journeys add their own package sources. Avoid an unrelated
+    // remote Git refresh on boot that would also block application drain.
+    MAISTER_DEFAULT_PACKAGE_SOURCES: "",
     MAISTER_WORKTREES_ROOT: worktreesRoot,
   };
 
@@ -325,7 +328,7 @@ function runE2eChild(
       void terminatePlaywrightChild(
         child,
         interruption,
-        PLAYWRIGHT_SHUTDOWN_GRACE_MS,
+        command.requestStop ? controllerGraceMs : childGraceMs,
         command.requestStop,
       ).catch((error: unknown) => {
         logger.error(

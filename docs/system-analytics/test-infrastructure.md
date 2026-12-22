@@ -531,8 +531,14 @@ node scripts/check-e2e-interruption.mjs browser
 The wrapper starts the installed Playwright CLI directly under Node. On
 interruption it forwards SIGINT to the controller so Playwright can shut
 down workers, global fixtures and its Web server. The original wrapper
-signal determines its status. The process group escalation deadline and
-the final independent sweep remain in force.
+signal determines its status. Preparation children have five seconds to
+exit. The controller also owns Playwright's 35-second Web shutdown
+window, which contains the fixture's 30-second stop and the application's
+25-second deadline. The wrapper escalates after that window plus the
+five-second child grace. The final independent sweep still fails on leaks.
+Browser servers opt out of built-in remote package discovery with
+`MAISTER_DEFAULT_PACKAGE_SOURCES=""`. Package journeys provision their
+own sources and exercise discovery and installation explicitly.
 
 The harness sends SIGTERM to its own wrapper during allocation, immediately
 after seed registration or after authenticated setup. It requires exit 143,
@@ -558,7 +564,7 @@ sequenceDiagram
   alt Playwright exits normally
     Playwright-->>Wrapper: exit observed
   else SIGINT or SIGTERM
-    Wrapper->>Playwright: forward signal to the process group, then SIGKILL after grace if needed
+    Wrapper->>Playwright: request controller SIGINT, then SIGKILL the group if the shutdown deadline expires
     Playwright-->>Wrapper: process-group exit observed
   end
   Wrapper->>Wrapper: release invocation processes and containers

@@ -192,6 +192,7 @@ describe("E2E wrapper environment", () => {
       KEEP: "value",
     });
     expect(environment.NODE_ENV).toBeUndefined();
+    expect(environment.MAISTER_DEFAULT_PACKAGE_SOURCES).toBe("");
   });
 
   it("replaces a caller worktree root with an invocation-scoped test root", () => {
@@ -583,17 +584,25 @@ describe("E2E wrapper environment", () => {
         expect.objectContaining({ detached: process.platform !== "win32" }),
       );
 
-      controller.abort(shutdownSignal);
-
-      await vi.waitFor(() => expect(child.kill).toHaveBeenCalledWith("SIGINT"));
-      expect(killProcess).not.toHaveBeenCalled();
-      expect(stop).not.toHaveBeenCalled();
-
-      emitChildExit(child, null, shutdownSignal);
-
-      await expect(invocation).rejects.toThrow(
+      const stopped = expect(invocation).rejects.toThrow(
         `interrupted by ${shutdownSignal}`,
       );
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        controller.abort(shutdownSignal);
+        expect(child.kill).toHaveBeenCalledWith("SIGINT");
+        // A real authenticated cancellation took 5,010 ms to drain Web alone.
+        await vi.advanceTimersByTimeAsync(5_010);
+        expect(killProcess).not.toHaveBeenCalled();
+        expect(child.kill).toHaveBeenCalledTimes(1);
+        expect(stop).not.toHaveBeenCalled();
+      } finally {
+        emitChildExit(child, null, shutdownSignal);
+        vi.useRealTimers();
+      }
+
+      await stopped;
       expect(stop).toHaveBeenCalledOnce();
       expect(mocks.cleanupTestWorktrees).toHaveBeenCalledWith(
         "/tmp/maister-test-worktrees/e2e/invocation",

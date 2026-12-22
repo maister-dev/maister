@@ -4,6 +4,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 import { testMaxWorkers } from "../scripts/validation-resources.mjs";
 
+import { serverShutdown } from "./e2e/shutdown";
 import { browserStatePath } from "./e2e/_seed/state";
 import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import { resolveTestWorktreesRoot } from "./test-support/worktree-test-root";
@@ -20,7 +21,8 @@ const AUTH_SECRET =
   process.env.AUTH_SECRET ?? "e2e-insecure-test-secret-change-me";
 const databaseUrl = resolvePostgresDbUrl();
 const qualifyR3Media = process.env.E2E_R3_MEDIA_QUALIFICATION === "1";
-const qualifyVisual = qualifyR3Media && process.env.E2E_R3_VISUAL_QUALIFICATION === "1";
+const qualifyVisual =
+  qualifyR3Media && process.env.E2E_R3_VISUAL_QUALIFICATION === "1";
 const worktreesRoot = resolveTestWorktreesRoot("e2e-live", process.env);
 const webRuntimeRoot = path.join(worktreesRoot, "runtime", "web");
 
@@ -58,13 +60,15 @@ export default defineConfig({
     {
       command: [
         "exec node --import tsx",
-        ...(qualifyVisual ? ["--import ./e2e/_fixtures/live-acp-proof.mjs"] : []),
+        ...(qualifyVisual
+          ? ["--import ./e2e/_fixtures/live-acp-proof.mjs"]
+          : []),
         "--env-file-if-exists=../supervisor/.env ../supervisor/src/main.ts",
       ].join(" "),
       url: `${SUPERVISOR_URL}/health`,
       timeout: 180_000,
       reuseExistingServer: false,
-      gracefulShutdown: { signal: "SIGTERM", timeout: 35_000 },
+      gracefulShutdown: serverShutdown,
       env: {
         MAISTER_SUPERVISOR_PORT: String(SUPERVISOR_PORT),
         ...(qualifyVisual ? { LOG_LEVEL: "info" } : {}),
@@ -95,7 +99,7 @@ export default defineConfig({
       url: BASE_URL,
       timeout: 180_000,
       reuseExistingServer: false,
-      gracefulShutdown: { signal: "SIGTERM", timeout: 35_000 },
+      gracefulShutdown: serverShutdown,
       env: {
         PORT: String(WEB_PORT),
         DB_URL: databaseUrl,

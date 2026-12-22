@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
+import { serverShutdown } from "./e2e/shutdown";
 import { browserStatePath } from "./e2e/_seed/state";
 import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import {
@@ -53,7 +54,7 @@ export default defineConfig({
     url: BASE_URL,
     timeout: 180_000,
     reuseExistingServer: false,
-    gracefulShutdown: { signal: "SIGTERM", timeout: 35_000 },
+    gracefulShutdown: serverShutdown,
     env: {
       PORT: String(PORT),
       DB_URL: databaseUrl,
