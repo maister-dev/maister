@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import YAML from "yaml";
 
 import { databaseSites } from "./test-database-sites.mjs";
-import { compareTestCases } from "./compare-test-cases.mjs";
+import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { isolationFiles, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { COVERAGE_GROUPS, matrixRows, testIdPattern, testIdsInSource } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
@@ -273,8 +273,18 @@ const references = values.reference ?? [];
 const paths = values.report ?? [];
 if (references.length) assert.equal(references.length, paths.length, "Provide one reference per report");
 const reports = paths.map(file => reportCases(JSON.parse(readFileSync(file, "utf8")), references.length > 0));
-const comparisons = references.map((file, i) =>
-  compareTestCases(reportCases(JSON.parse(readFileSync(file, "utf8")), false), reports[i]));
+const comparisons = references.map((file, i) => {
+  const reference = JSON.parse(readFileSync(file, "utf8"));
+  if (!Array.isArray(reference)) return compareTestCases(reportCases(reference, false), reports[i]);
+  const discovery = reference.map(item => {
+    assert(isAbsolute(item.file), "Expected an absolute Vitest discovery path");
+    const file = relative(root, item.file).replaceAll("\\", "/");
+    assert(/^(web|supervisor|mcp)\//.test(file) && byPath.get(file)?.project === item.projectName &&
+      item.projectName !== "browser" && item.projectName, "Unknown Vitest file or project: " + file);
+    return { file, project: item.projectName, name: item.name };
+  });
+  return compareVitestList(discovery, reports[i]);
+});
 console.log(JSON.stringify({
   revision: git("rev-parse", "HEAD").trim(), platform: process.platform, node: process.version,
   files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), rows, reports, comparisons,

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { validateStandaloneReceipt, assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
 import { databaseSites } from "./test-database-sites.mjs";
-import { compareTestCases } from "./compare-test-cases.mjs";
+import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { COVERAGE_GROUPS } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
 import { buildMaxWorkers, testMaxWorkers } from "./validation-resources.mjs";
@@ -78,6 +78,17 @@ test("receipt comparison retains duplicate parameters and rejects lost siblings,
   assert.equal(compareTestCases([browser], [browser]).passed, 1);
   for (const attempts of [[], ["skipped"], ["failed", "passed"], ["failed"]])
     assert.throws(() => compareTestCases([browser], [{ ...browser, attempts }]), /did not pass/);
+});
+
+test("Vitest discovery includes generated titles and refuses ambiguous flattened names", () => {
+  const row = { file: "web/a.test.ts", project: "unit", name: "suite > row 42" };
+  const run = { file: row.file, project: row.project, title: ["suite", "row 42"], status: "passed" };
+
+  assert.equal(compareVitestList([row, row], [run, run]).passed, 2);
+  assert.throws(() => compareVitestList([row], [run, run]), /count/);
+  assert.throws(() => compareVitestList([{ ...row, name: "suite > row %i" }], [run]), /Changed suite/);
+  assert.throws(() => compareVitestList([row], [{ ...run, status: "skipped" }]), /did not pass/);
+  assert.throws(() => compareVitestList([row, row], [run, { ...run, title: [row.name] }]), /Ambiguous/);
 });
 
 test("CI keeps both validation surfaces and executes registered requirement groups once", () => {

@@ -8,6 +8,22 @@ function identities(cases) {
   }).sort();
 }
 
+// Vitest list flattens the hierarchy. Keep execution-to-execution comparisons
+// structured and reject collisions where a rendered name loses information.
+export function compareVitestList(discovery, actual) {
+  const names = new Map();
+  const rendered = actual.map(item => {
+    const name = item.title.join(" > ");
+    const key = JSON.stringify([item.file, item.project, name]);
+    const hierarchy = JSON.stringify(item.title);
+    assert(!names.has(key) || names.get(key) === hierarchy, "Ambiguous Vitest title in " + item.file);
+    names.set(key, hierarchy);
+    return { ...item, title: [name] };
+  });
+  const declared = discovery.map(({ file, project, name }) => ({ file, project, title: [name] }));
+  return compareTestCases(declared, rendered);
+}
+
 // A reference may be discovery output. Only a real successful execution can
 // satisfy it. Repeated titles are intentionally counted, never deduplicated.
 export function compareTestCases(expected, actual) {

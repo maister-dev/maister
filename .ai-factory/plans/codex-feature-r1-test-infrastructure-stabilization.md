@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 10 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 11 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -16,13 +16,13 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 3 — PostgreSQL lifecycle and pilot | T10 | T09, T11 | T12 | — |
 | 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
-| 6 — Large integration suites and support | — | T22, T23, T24, T25 | — | — |
+| 6 — Large integration suites and support | T25 | T22, T23, T24 | — | — |
 | 7 — E2E fixture architecture | T26a | T26, T27, T28, T29 | T30 | — |
 | 8 — Semantic deduplication and coverage preservation | T32 | T31, T34 | T33 | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: adverse browser ordering on Node 24 and 26. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: Company and prompt-owner runtime controls, browser qualification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -133,6 +133,7 @@ Commands are run separately from the repository root after `pnpm install --froze
 
 - [ ] **T01 M** Build an inventory join in `scripts/` using existing selectors, manifests and coverage groups. Map package, file, fully qualified title, parameter, requirement/test ID or explicit unnumbered behavior, domain owner, project, boundary, dependency, transport, platform, profile, gate and reason for repetition. Compare tracked paths with Vitest list/JSON, Playwright project lists/JSON, Node TAP and actual receipts. Include setup files, generated cases, nested commands and existing skips with disposition. Capture both ancestor and leaf titles (IT-ROC-10 is a describe, C-09 names multiple cases). Compare per-project multisets, including repetitions, with independent source expectations. A green nonempty file is insufficient. Enumerate all 23 COVERAGE_GROUPS, including three groups without package aliases listed in C8. Reconcile actual owner commands for QL IDs in ordinary integration or Playwright too. Identify uncollected and stale entries.
   - [x] Reconcile 2,280 tracked files with 2,131 Darwin Vitest entries and identify 15 qualification profiles. Join Web unit, External and Spaces reports. Match Node TAP totals including nested cases.
+  - [x] Compare all 300 dynamically registered Company and prompt-owner titles in five files against clean master. Verify real MCP discovery against its 26 executed cases.
   - [ ] Reconcile the remaining cases, generated titles and skip dispositions on all platforms.
 - [ ] **T02 M** Populate the incident ledger above from run/attempt metadata and first logs. Compare recent completed and cancelled runs by exact SHA, workflow version, runner image and step, with rerun denominator. Reproduce current vs historical selections in separate fixed checkouts. Retain actual outcomes and differentiate incomplete reproduction from clearance.
   - [x] Compare both attempts on 2c128eb92 and the two newer master runs. Record the 20-run denominator and inspect six primary failures on 177e92cda.
@@ -321,17 +322,18 @@ The Supervisor control requires the reviewed master base. Run the shuffle diagno
 
 - [ ] **T22 M** Map each title and setup/cleanup span in `agents/company-agent-context` and `company-flow-context` to authorization, context selection, capability disclosure, launch, continuation or upgrade. Extract named arrange/action/assert steps for IT-CBA-02. Split only independently constructible histories. Keep company-flow's 0247 predecessor, early 0360, 0248–54 row snapshots and remaining journal order as one dedicated proof.
   - [x] Extract four coordinator operations without splitting the IT-CBA-02 sequence. Verify the selected title.
-  - [ ] Complete the Company Agent and Flow responsibility maps and measure the resulting setup counts.
+  - [x] Map all 69 Agent and 48 Flow titles with their setup and teardown intervals. Compare dynamic title multisets against master.
+  - [ ] Confirm the resulting setup counts and execution reports.
 - [ ] **T23 M** Separate `agents/remote-operational` and `specialist-assignments/remote-company` by profile, transport, grant, refusal, recovery and governance. Replace suite-wide mutable DB/cache and default-runner coupling with case-owned state. Keep real probe cases distinct from synthetic preconditions. Extract setup for `execution-host/selected-host-pair` and `command-recovery` without losing host identity, physical death or receipt ordering.
   - [x] Isolate the remote-company parked driver and scheduler handoff while preserving IT-ROC-07 traversal.
   - [ ] Complete transport-specific separation and compare both full remote owner inventories.
 - [ ] **T24 M** Factor shared intent/session constructors from Agent and Flow `prompt-owners`, consensus, Scratch `scratch-phase5-lifecycle` and `dispatch-window`. Keep graph revision, node attempts, turn, permission incarnation and crash windows visible at each call. Preserve long real-adapter sequences and fixed isolation titles. Use the single collecting file with imported helpers first. Keep traceability IDs discoverable in the files scanned by the validator.
   - [x] Move compatible graph consumers to typed Run and task creation.
   - [ ] Complete prompt ownership, consensus and Scratch fixture decomposition and cost checks.
-- [ ] **T25 M** Separate fake host wire errors, replay/command receipts, stream queues, canonical event sink and memory clients behind existing exports. Compare equivalent observable outcomes against real Supervisor controls. Do not migrate transport tests to the fake. Apply proven extractions to remaining high-cost files in reviewed batches, or document why atomic. E2E seed decomposition belongs to C7.
+- [x] **T25 M** Separate fake host wire errors, replay/command receipts, stream queues, canonical event sink and memory clients behind existing exports. Compare equivalent observable outcomes against real Supervisor controls. Do not migrate transport tests to the fake. Apply proven extractions to remaining high-cost files in reviewed batches, or document why atomic. E2E seed decomposition belongs to C7.
   - [x] Extract wire refusals, replay and receipts, event sink and memory client behind existing exports.
   - [x] Verify stream queues and parity with real Supervisor controls.
-  - [ ] Review the remaining high-cost file cohorts for extraction or documented atomicity.
+  - [x] Review all 45 large files by boundary. Preserve historical and physical controls and apply the extracted queues through the existing fake host interface.
 
 ```sh
 pnpm --filter maister-web test:integration lib/agents/__tests__/company-agent-context.integration.test.ts lib/agents/__tests__/company-flow-context.integration.test.ts
@@ -344,6 +346,46 @@ pnpm validate:ai-output-repair-coverage
 ```
 
 **Gate C6.** Rerun C4 prompt owners and C5 dispatch plus full isolation for changed controls. Diff title/ID sets, ordering witnesses, setup spans and resource counts before and after each extraction. No extra container, migration, build, boot or other expensive setup due to splitting. Confirm removed preconditions fail the expected assertion. Risk is accidental loss of transaction scope or registration. Rejoin the entry file and revert one extraction without changing its fixture contract.
+
+#### Company ownership map and extraction limits
+
+The declaration lines below use the C6 cleanup checkpoint. Each inclusive range includes all runtime expansions of the declarations in it. The independent Vitest lists from `177e92cda` and this checkout used `--no-staticParse --includeTaskLocation --maxWorkers=1`. The file, project and expanded name multisets match. Keep those names when the lines move.
+
+| Owner and lines | Cases | Behavior and reason for retaining a shared history |
+| --- | ---: | --- |
+| Agent 461–891 | setup | One main+Brain database, private home, grants, reviewed installs and specialist. Register the home in the process ledger. Dispose the DB before the home and restore spies and environment even on failed setup. |
+| Agent 894 | 1 | Source and context identity after catalog removal |
+| Agent 1106–2360 | 4 | Launch preflight, real directory adoption, HTTP, cron and webhook intake |
+| Agent 2795 | 3 | Working context projection with explicit reader, disabled and denied authorities |
+| Agent 2969–4659 | 6 | Clarification checkpoints, cancellation, exact resumed input and sealed file. Keep the 32-answer boundary on the same assignment. |
+| Agent 4662 | 1 | IT-CBA-02 retains project attachment, original admission, queue and delegation witnesses through the extracted coordinator steps |
+| Agent 8877 | 3 | Human permission on live, checkpointed and cancelled delivery |
+| Agent 9415–10044 | 6 | Admission contention, cancellation ownership, binding and real dispatch |
+| Agent 10339–10768 | 11 | Authority, trust, stale revisions, role, configuration and kill-switch refusals |
+| Agent 10943–11569 | 5 | Immutable assignment, scoped credentials, human work, rotation and input authority |
+| Agent 11771–12957 | 11 | Observation prerequisites, retry sources, placement, epoch and handoff |
+| Agent 13182 | 3 | Delegation grants and results through budget, parent and child interruption |
+| Agent 15137–16610 | 8 | Disclosure, attribution, pagination, revocation, Brain access and directory reads |
+| Agent 16764–17189 | 4 | Terminal effects, failed bytes, acknowledgement and cleanup |
+| Agent 17237–17255 and 17813 | 3 | Explicit admission, project child continuation and installation-scoped MCP disclosure |
+| Flow 361–779 | setup | One database at 0247. Apply 0360 before 0248–0254, retain before/after rows and skip only that already applied 0360 in the remaining journal. Same disposal order as Agent. |
+| Flow 958 | 1 | Historical standalone, Project, private Run and credential bytes |
+| Flow 1028–1150 | 10 | Host range, reviewed authority, schema identity and configuration |
+| Flow 1248–1556 | 17 | Reservation, graph provenance, routing and immutable coordinator links at commit |
+| Flow 1573–1948 | 3 | Frozen sessions, placement, adoption and directory ownership |
+| Flow 2056–2179 | 2 | Crash outcome and cancellation before launch |
+| Flow 2363 and 3573 | 2 | Real driver execution and resuming the same node after clarification |
+| Flow 4457–4887 | 3 | Stop race, published output recovery and retained failure evidence |
+| Flow 5038–5704 | 3 | Human and permission waits, revocation and host restart |
+| Flow 6266–6775 | 5 | Persona, disclosure limits, node authority, token rotation and configuration fencing |
+| Flow 7051–7218 | 2 | Pre-traversal retry evidence and current authority after revocation |
+
+**Large-file review.** At this checkpoint 45 Web integration files exceed 2,000 lines. Classify by the first matching boundary, then inspect the scenario before moving code. These counts describe source dependencies, not runtime costs.
+
+- Six use predecessor, bare or explicit migration paths. Keep Company Flow, remote operational upgrade, inherited workspace, event ingest, specialist store and stand intent in their journal or transaction boundaries. Moving them to a current-state fake would remove the historical witness.
+- Thirteen additional suites reference real server, gateway or physical isolation startup. Keep their original transport, stop order and process witnesses. Share the projection lifetime for the three prompt owners. Keep boot and restart options at the call site.
+- Fifteen more directly use the in-memory host family. The shared wire, stream, receipt and event changes apply behind the same exports to the three Run routes, reconcile, triggers, injected disclosure, orchestrator park, budget watchdog, five Scratch files and two task launch files. Preserve per-case scripts, authority and command order.
+- The other eleven include invitations, Knowledge, remote intake, remote triage, WSS relay, attach, Scratch lessons, sync target, assignment delivery, remote Company and the cleanup control. Preserve their retained peer, grant, repository or cleanup boundaries. They have no direct fake host construction to extract. Review domain SQL and remote setup separately under T13–16 and T23.
 
 ### Phase 7 — E2E fixture architecture
 
@@ -389,6 +431,7 @@ pnpm --filter maister-web test:e2e:librarian
 - [ ] **T34 M** Extend collector rejection controls for missing, wrong-project, duplicate, skipped, renamed and partially parameterized cases. Keep requirement, reverse mapping, path, multiplicity, packaged parity and isolation checks independent. Compare actual executed JSON/TAP sets with approved mappings. Record declared vs collected vs passed counts. Coverage percentages cannot substitute. The title scanner in `validate-requirement-coverage.mjs` reads test/spec suffixes, so imported scenario modules can silently lose static anchors. Keep titles in collecting files or prove both directions with the new collector. The commands below include the three unaliased groups missing from both umbrella gates. Compare failures against C1, with no silently dropped groups.
   - [x] Reject missing, duplicate, skipped, wrong-owner and renamed cases, including unnumbered and repeated parameters. Verify 23 requirement groups.
   - [x] Reject empty focused runs under custom reporters and verify project, files, filtered parameters, digest, first-attempt success and invocation identity.
+  - [x] Accept runtime Vitest list references and reject materialized parameter, count, skip and flattened hierarchy collisions.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -666,6 +709,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T19. IT-EXPW-01 on Node 24 passed with all 11 route cases. A single tuple rewrite recovered within the read, three staged writers yielded 409 external_resync_required, a new uninterrupted read succeeded and a foreign cursor had pageExpired. IT-EXTH-08 recorded two PostgreSQL lock barriers across packaged stdio and HTTP. With shuffle seed 1729 all 26 cases passed in 270.79 s including the cold Web build, no pending cases and a clean sweep. This distinguishes mechanisms without attributing the old hosted failure.
 
 - T25. RED left one abort listener after consuming session.exited. GREEN removed each wait on delivery, close and cancellation while preserving another session on the same signal. The focused stream test passed and host-parity (19 real vs fake cases) plus prompt-host-span-fake (21 cases) passed 40/40. One new support unit file, no additional host or DB setup.
+
+- T01/T34 and T25 review. Default static parsing found 188 records in the two Company and three prompt-owner files, including call expressions that were not tests. Runtime discovery found 300 on both clean master and the candidate with identical multiplicity. The new list comparison rejected incomplete, renamed, skipped and ambiguous rows. Actual packaged discovery matched 26/26 executed cases. The C6 table records the declaration intervals, setup ownership and the 45-file boundary review. Runtime lists do not establish execution success.
 
 ## Commit Plan
 
