@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: specialist and operational browser repetitions. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: Scratch and browser validation. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -393,6 +393,7 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] Pass native macOS arm64 preflight and all three isolation part 3 owners with typed prompt ledger rows, including process death and two competing Web instances.
   - [x] Observe accepted batch retries by retry intent and matching source, require a single Done successor per source and fail on typed refusal or terminal failure with the two receipt states.
   - [x] Trace the Studio assignment race through the 401, 202, 409 and both matching persisted and SSE receipts. The idle launch client reset exactly 6,000 ms after the initial response. Exercise the replay through the authenticated Run page, still requiring 200 and the exact delivered question.
+  - [x] Reproduce two unhandled pool rejections after 399 passing A/B cases. Drain all five Scratch fake host paths before the database stack closes and verify the epoch 2 session.prompt command is durably succeeded with a completion time. Six focused runs passed without a late rejection.
   - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
@@ -1239,6 +1240,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T26/T28. Settings reported the missing Codex executable and WI-03 received 503 instead of 202. Keep production reconciliation and verify the requested ambient runner before launch. Both shared port settings and browser assertions typecheck. Recheck specialist profiles on distinct assigned ports before closing.
 
 - C5/C7 E2E-ASK-03. The recorded API context reset before receiving headers. The real page now owns the final POST. No transport retry or change to the race or receipt assertions. Typecheck and lint passed. Repetitions remain pending.
+
+- C5 T18. At 838a2894f the C3 prompt capture preceded asynchronous canonical event persistence. Two attempts to use a closed Pool failed the first shard despite all assertions passing. Retain both failed and accepted prompt states, require the exact resumed command and drain before teardown. Typecheck and focused tests passed. Streak, owner and shard requalification remain separate.
 
 ## Commit Plan
 

@@ -134,6 +134,18 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
   let baseCommit: string;
   const hostTransports = new Map<string, FakeExecutionHost["transport"]>();
 
+  // Vitest finishes these registrations in reverse order, before the
+  // per-case stack closes the consumer, application pool and database.
+  function createScratchHost(
+    options?: Parameters<typeof createFakeExecutionHost>[0],
+  ): FakeExecutionHost {
+    const fake = createFakeExecutionHost(options);
+
+    onTestFinished(() => fake.waitForCanonicalEvents());
+
+    return fake;
+  }
+
   beforeAll(async () => {
     template = await startMainPostgresTestDbTemplate({
       databaseName: "scratch_phase5_lifecycle",
@@ -192,7 +204,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       else resetApplicationLifecycleForTests();
     });
     resources.defer(stopRuntimeEventConsumers);
-    await fakeExecutionHosts(db, { fake: createFakeExecutionHost() });
+    await fakeExecutionHosts(db, { fake: createScratchHost() });
     const transportFor = (
       targetHostId: string,
     ): FakeExecutionHost["transport"] => {
@@ -303,7 +315,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
     });
 
     const delivery = await readActiveDeliveryLease(db, hostId);
-    const hostFake: FakeExecutionHost = createFakeExecutionHost({
+    const hostFake: FakeExecutionHost = createScratchHost({
       hostKey: seeded.hostKey,
       bootId: seeded.bootId,
     });
@@ -1731,6 +1743,25 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         { timeout: 5_000 },
       );
 
+      // Prompt capture precedes the host's asynchronous terminal event.
+      await env.fake.waitForCanonicalEvents();
+      const commands = schema.executionCommands;
+      const resumed = await db
+        .select({ state: commands.state, completedAt: commands.completedAt })
+        .from(commands)
+        .where(
+          and(
+            eq(commands.runId, env.runId),
+            eq(commands.executionAssignmentId, claimed.assignmentId),
+            eq(commands.assignmentEpoch, 2),
+            eq(commands.kind, "session.prompt"),
+          ),
+        );
+
+      expect(resumed).toEqual([
+        { state: "succeeded", completedAt: expect.any(Date) },
+      ]);
+
       // 1. Session create carried rehydrated capabilityProfileObjectId & capabilityInstructionsObjectId
       const creates = env.fake.callsOf("createSession");
 
@@ -2112,7 +2143,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       });
       const hostId = seeded.hostId;
       const delivery = await readActiveDeliveryLease(db, hostId);
-      const hostFake = createFakeExecutionHost({
+      const hostFake = createScratchHost({
         hostKey: seeded.hostKey,
         bootId: seeded.bootId,
       });
@@ -2809,7 +2840,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
       const legacyWsId = randomUUID();
       const legacyUploadCmdId = randomUUID();
       const now = new Date();
-      const legacyFake = createFakeExecutionHost({
+      const legacyFake = createScratchHost({
         hostKey: localHostRow!.hostKey,
       });
       const legacyHosts = createExecutionHosts({
@@ -3979,7 +4010,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         });
         const hostId = seeded.hostId;
         const delivery = await readActiveDeliveryLease(db, hostId);
-        const hostFake = createFakeExecutionHost({
+        const hostFake = createScratchHost({
           hostKey: seeded.hostKey,
           bootId: seeded.bootId,
         });
