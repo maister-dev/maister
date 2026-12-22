@@ -639,32 +639,38 @@ export function setupMaterialKey(
   ]);
 }
 
-export function setupOperationDigest(
-  input: Omit<ProjectSetup, "requestDigest"> & { requestDigest?: string },
-): string {
-  const { requestDigest: _, ...payload } = input;
-  return workspaceEvidenceDigest([
-    "project-operation.v1",
-    "dependency_setup",
-    payload,
-  ]);
-}
-
 export type ProjectSetupRequest = ProjectSetup & {
   isolationIntent?: IsolationIntent;
 };
 
+export function setupOperationDigest(
+  input: Omit<ProjectSetupRequest, "requestDigest"> & { requestDigest?: string },
+): string {
+  const { requestDigest: _, isolationIntent, ...payload } = input;
+  return workspaceEvidenceDigest(isolationIntent === undefined
+    ? ["project-operation.v1", "dependency_setup", payload]
+    : ["project-operation.v1", "protected_dependency_setup", payload, isolationIntent]);
+}
+
 export function readProjectSetupRequest(value: unknown): ProjectSetupRequest {
   if (typeof value !== "object" || value === null || !Object.hasOwn(value, "isolationIntent"))
     return readProjectSetup(value);
-  const { isolationIntent, ...claim } = value as Record<string, unknown>;
-  return {
-    ...readProjectSetup(claim),
-    isolationIntent: parseIsolationIntent(isolationIntent),
-  };
+
+  const { isolationIntent, ...fields } = value as Record<string, unknown>;
+  const claim = { ...readProjectSetupFields(fields), isolationIntent: parseIsolationIntent(isolationIntent) };
+  if (claim.requestDigest !== setupOperationDigest(claim))
+    throw new Error("Invalid protected dependency setup digest");
+  return claim;
 }
 
 export function readProjectSetup(input: unknown): ProjectSetup {
+  const claim = readProjectSetupFields(input);
+  if (claim.requestDigest !== setupOperationDigest(claim))
+    throw new Error("Invalid dependency setup proof");
+  return claim;
+}
+
+function readProjectSetupFields(input: unknown): ProjectSetup {
   const r = exactRecord(input, [
     ...lookupFields,
     "authorityDigest",
@@ -727,8 +733,7 @@ export function readProjectSetup(input: unknown): ProjectSetup {
     !command.projection.byteLength ||
     command.physicalKey !==
       setupResourceKey(command.projectId, command.memberRef) ||
-    command.materialKey !== setupMaterialKey(command) ||
-    command.requestDigest !== setupOperationDigest(command)
+    command.materialKey !== setupMaterialKey(command)
   )
     throw new Error("Invalid dependency setup proof");
   return command;

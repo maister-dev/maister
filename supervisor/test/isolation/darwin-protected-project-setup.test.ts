@@ -108,6 +108,37 @@ test(
           },
         ],
       };
+      const node = await captureDarwinExecutableIdentity(process.execPath);
+
+      await Promise.all([
+        writeFile(entry, waitForApproval, { mode: 0o600 }),
+        writeFile(barrier, "", { mode: 0o600 }),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          fileURLToPath(
+            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+          ),
+          "-o",
+          gate,
+        ]),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-Wno-unused-function",
+          "-lbsm",
+          fileURLToPath(
+            new URL(
+              "../../native/maister-darwin-egress-peer.c",
+              import.meta.url,
+            ),
+          ),
+          "-o",
+          verifier,
+        ]),
+      ]);
       const script = `#!/bin/sh\nif (printf escaped > '${forbidden}') 2>/dev/null; then exit 1; fi\nprintf installed >> installed.txt\n`;
       const content = Buffer.from(
         JSON.stringify([
@@ -144,13 +175,12 @@ test(
         },
       };
       const material = { ...setup, materialKey: setupMaterialKey(setup) };
-      const claim: ProjectSetup = {
+      const ordinaryClaim: ProjectSetup = {
         ...material,
         requestDigest: setupOperationDigest(material),
       };
 
-      activeClaim = claim;
-      await stageProjectInput(state.stateDirReal!, claim.projection, content);
+      await stageProjectInput(state.stateDirReal!, ordinaryClaim.projection, content);
       const policy: EffectiveIsolationPolicy = {
         version: 1,
         workspace: "none",
@@ -177,7 +207,7 @@ test(
         owner: {
           kind: "project_setup",
           operationId,
-          scope: { kind: "project", projectId: claim.projectId },
+          scope: { kind: "project", projectId: ordinaryClaim.projectId },
         },
         target: {
           hostKey: state.hostKey,
@@ -188,6 +218,13 @@ test(
         },
         expiresAt: deadline,
       };
+
+      const claim: ProjectSetup = {
+        ...material,
+        requestDigest: setupOperationDigest({ ...material, isolationIntent: intent }),
+      };
+      assert.notEqual(claim.requestDigest, ordinaryClaim.requestDigest);
+      activeClaim = claim;
 
       await assert.rejects(
         applyProtectedProjectSetup(state, claim, intent, undefined),
@@ -202,37 +239,6 @@ test(
       } as IsolationIntent;
       let runs = 0;
       let materialDirectory = "";
-      const node = await captureDarwinExecutableIdentity(process.execPath);
-
-      await Promise.all([
-        writeFile(entry, waitForApproval, { mode: 0o600 }),
-        writeFile(barrier, "", { mode: 0o600 }),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
-          ),
-          "-o",
-          gate,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          fileURLToPath(
-            new URL(
-              "../../native/maister-darwin-egress-peer.c",
-              import.meta.url,
-            ),
-          ),
-          "-o",
-          verifier,
-        ]),
-      ]);
       const driver: ProtectedProjectSetupDriver = {
         readCurrentCapability: () => capability,
         async run({
@@ -336,7 +342,10 @@ test(
       };
 
       await assert.rejects(
-        applyProtectedProjectSetup(state, claim, foreign, driver),
+        applyProtectedProjectSetup(state, {
+          ...claim,
+          requestDigest: setupOperationDigest({ ...claim, isolationIntent: foreign }),
+        }, foreign, driver),
         /is unavailable/,
       );
       assert.equal(runs, 0);
@@ -344,7 +353,8 @@ test(
 
       const sendSetup = async (
         routeDriver?: ProtectedProjectSetupDriver,
-        requestIntent = intent,
+        requestIntent: IsolationIntent | null = intent,
+        requestDigest = claim.requestDigest,
       ) => {
         const app = Fastify();
         registerWorkloadProjectBindings(app, state, () => undefined, root, routeDriver);
@@ -353,20 +363,30 @@ test(
             method: "POST",
             url: "/v1/projects/project-a/setup",
             headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
-            payload: { ...claim, isolationIntent: requestIntent },
+            payload: {
+              ...claim,
+              requestDigest,
+              ...(requestIntent && { isolationIntent: requestIntent }),
+            },
           });
         } finally {
           await app.close();
         }
       };
 
+      const legacyProtected = await sendSetup(driver, intent, ordinaryClaim.requestDigest);
+      assert.equal(legacyProtected.statusCode, 400, legacyProtected.body);
+      assert.equal(state.projectOperations.lookup(claim), null);
       const unavailable = await sendSetup();
       assert.equal(unavailable.statusCode, 409, unavailable.body);
       assert.equal(unavailable.json().reason, "isolation_unavailable");
       assert.equal(state.projectOperations.lookup(claim), null);
       const lostReply = await sendSetup(driver);
       assert.equal(lostReply.statusCode, 202, lostReply.body);
-
+      const stripped = await sendSetup(undefined, null);
+      assert.equal(stripped.statusCode, 400, stripped.body);
+      const downgrade = await sendSetup(undefined, null, ordinaryClaim.requestDigest);
+      assert.equal(downgrade.statusCode, 409, downgrade.body);
       const receipt = state.projectOperations.lookup(claim);
       const retiredScope = state.isolation.getOperation(operationId);
       assert.equal(receipt?.phase, "completed");
@@ -397,12 +417,15 @@ test(
       const replay = await sendSetup();
       assert.equal(replay.statusCode, 202, replay.body);
       assert.deepEqual(replay.json(), receipt);
-      const changedExpiry = await sendSetup(undefined, {
-        ...intent,
-        expiresAt: new Date(Date.parse(deadline) + 1).toISOString(),
-      });
-      assert.equal(changedExpiry.statusCode, 409, changedExpiry.body);
-      assert.equal(changedExpiry.json().reason, "isolation_unavailable");
+      const changedIntent = { ...intent, expiresAt: new Date(Date.parse(deadline) + 1).toISOString() };
+      const changedExpiry = await sendSetup(undefined, changedIntent);
+      assert.equal(changedExpiry.statusCode, 400, changedExpiry.body);
+      const rehashed = await sendSetup(
+        undefined,
+        changedIntent,
+        setupOperationDigest({ ...material, isolationIntent: changedIntent }),
+      );
+      assert.equal(rehashed.statusCode, 409, rehashed.body);
       assert.equal(runs, 1);
       assert.equal(await readFile(installedPath, "utf8"), "installed");
 
@@ -421,10 +444,6 @@ test(
           ...interruptedClaim,
           materialKey: setupMaterialKey(interruptedClaim),
         };
-        const nextClaim = {
-          ...nextMaterial,
-          requestDigest: setupOperationDigest(nextMaterial),
-        };
         const nextIntent: IsolationIntent = {
           ...intent,
           target: {
@@ -441,7 +460,7 @@ test(
 
         await stageProjectInput(
           state.stateDirReal!,
-          nextClaim.projection,
+          nextMaterial.projection,
           content,
         );
         const shortPolicy = {
@@ -452,6 +471,10 @@ test(
           ...nextIntent,
           policy: shortPolicy,
           policyDigest: isolationPolicyDigest(shortPolicy),
+        };
+        const nextClaim = {
+          ...nextMaterial,
+          requestDigest: setupOperationDigest({ ...nextMaterial, isolationIntent: shortIntent }),
         };
         await writeFile(barrier, "waiting");
         activeClaim = nextClaim;

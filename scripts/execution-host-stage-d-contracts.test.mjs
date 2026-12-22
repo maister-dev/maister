@@ -131,6 +131,8 @@ test("remote project design keeps one closed profile separate from live Stage D 
   }
   const spec = YAML.parse(read("docs/api/" + profile));
   const ajv = addFormats(new Ajv({ strict: false }));
+  const isolation = YAML.parse(read("docs/api/execution-isolation.schema.yaml"));
+  ajv.addSchema(isolation, new URL("execution-isolation.schema.yaml", spec.$id).href);
   ajv.addSchema(spec);
   const check = (name, value) => ajv.validate(spec.$id + "#/definitions/" + name, value);
   const operationsByName = spec["x-operations"];

@@ -547,7 +547,12 @@ definitions:
       runnerDigest: {"$ref":"#/definitions/Digest"}
       projection: {"$ref":"#/definitions/ProjectObject"}
       isolationIntent:
-        description: The protected intent expires at the sealed setup deadline.
+        description: >
+          The protected intent expires at the sealed setup deadline. Protected
+          request identity binds the full intent under a separate digest domain
+          from ordinary setup. The material key continues to identify the same
+          installation inputs. A retained receipt lookup uses the original
+          request digest.
         allOf:
           - $ref: "execution-isolation.schema.yaml#/definitions/IsolationIntent"
           - properties:

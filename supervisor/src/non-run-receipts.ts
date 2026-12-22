@@ -7,6 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type {
   ProjectMutation,
   ProjectSetup,
+  ProjectSetupRequest,
   ProjectMcpProbe,
   ProjectConfigCommand,
   ProjectDisposal,
@@ -30,7 +31,7 @@ import { join } from "node:path";
 import {
   configDestinationDigest,
   readConfigCommit,
-  readProjectSetup,
+  readProjectSetupRequest,
   readProjectMcpProbe,
   readConfigPush,
   projectRemoteTargetDigest,
@@ -441,8 +442,13 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       ctx.isolation.hasOtherWorkspaceHold(claim.physicalKey, reservation.executionId)
     ) conflict();
   }
-  function acceptSetup(input: ProjectSetup, isolation?: IsolationReservation): ProjectReceipt | null {
-    return acceptBoundInput(readProjectSetup(input), isolation);
+  function acceptSetup(input: ProjectSetupRequest, isolation?: IsolationReservation): ProjectReceipt | null {
+    const claim = readProjectSetupRequest(input);
+    if (
+      Boolean(claim.isolationIntent) !== Boolean(isolation) ||
+      (isolation && isolation.requestDigest !== claim.requestDigest)
+    ) conflict();
+    return acceptBoundInput(claim, isolation);
   }
   function acceptMcpProbe(input: ProjectMcpProbe, isolation?: IsolationReservation): ProjectReceipt | null {
     return acceptBoundInput(readProjectMcpProbe(input), isolation);

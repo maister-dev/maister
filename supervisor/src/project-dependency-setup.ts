@@ -1,5 +1,6 @@
 import type {
   ProjectSetup,
+  ProjectSetupRequest,
   ProjectReceipt,
 } from "../../runtime/execution-host-project-operation";
 import type { IsolationIntent } from "../../runtime/execution-isolation";
@@ -19,7 +20,7 @@ import {
 import { dirname, join } from "node:path";
 
 import { parseIsolationIntent } from "../../runtime/execution-isolation";
-import { readProjectSetup } from "../../runtime/execution-host-project-operation";
+import { readProjectSetup, readProjectSetupRequest } from "../../runtime/execution-host-project-operation";
 import { exactRecord } from "../../runtime/execution-host-reads";
 import {
   isWorkspaceInputPath,
@@ -96,7 +97,7 @@ async function reconcileSetupWriter(
   if (metadata.startsWith("{")) {
     let writer: ProjectSetup | undefined;
     try {
-      writer = readProjectSetup(JSON.parse(metadata));
+      writer = readProjectSetupRequest(JSON.parse(metadata));
     } catch {
       throw new SupervisorError("PRECONDITION", "Unresolved dependency setup");
     }
@@ -122,7 +123,7 @@ export async function applyProjectSetup(
   state: HostState,
   claim: ProjectSetup,
 ): Promise<ProjectReceipt> {
-  return applySetup(state, claim);
+  return applySetup(state, readProjectSetup(claim));
 }
 
 export async function applyProtectedProjectSetup(
@@ -131,7 +132,8 @@ export async function applyProtectedProjectSetup(
   intent: IsolationIntent,
   driver: ProtectedProjectSetupDriver | undefined,
 ): Promise<ProjectReceipt> {
-  const prior = state.projectOperations.lookup(claim);
+  const request = readProjectSetupRequest({ ...claim, isolationIntent: intent });
+  const prior = state.projectOperations.lookup(request);
 
   if (prior) return protectedSetupReplay(state, claim, intent, prior);
   if (!driver)
@@ -143,7 +145,7 @@ export async function applyProtectedProjectSetup(
       },
     );
 
-  return applySetup(state, claim, {
+  return applySetup(state, request, {
     intent,
     qualification: qualifyProtectedProjectSetup({
       state,
@@ -195,17 +197,23 @@ function protectedSetupReplay(
 
 async function applySetup(
   state: HostState,
-  claim: ProjectSetup,
+  claim: ProjectSetupRequest,
   protection?: {
     intent: IsolationIntent;
     qualification: ReturnType<typeof qualifyProtectedProjectSetup>;
   },
 ): Promise<ProjectReceipt> {
   const isolation = protection?.qualification;
-  const replayReceipt = (receipt: ProjectReceipt) =>
-    protection
-      ? protectedSetupReplay(state, claim, protection.intent, receipt)
-      : receipt;
+  const replayReceipt = (receipt: ProjectReceipt): ProjectReceipt => {
+    if (protection) return protectedSetupReplay(state, claim, protection.intent, receipt);
+    if (state.isolation.getOperation(claim.operationId))
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Protected setup requires its original isolation request",
+        { details: { reason: "isolation_unavailable" } },
+      );
+    return receipt;
+  };
 
   if (!state.stateDirReal) invalid();
   const root = state.stateDirReal;
