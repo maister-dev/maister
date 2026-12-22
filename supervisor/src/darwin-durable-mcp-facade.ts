@@ -9,6 +9,8 @@ import type { ProtectedMcpAuthority } from "./protected-mcp-authority";
 
 import { randomUUID } from "node:crypto";
 
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+
 import { protectedMcpUnavailable } from "./protected-mcp-authority";
 
 type NativeWitness = IsolationMcpFacadeRegistration["witness"];
@@ -30,6 +32,8 @@ export type NativeProtectedFacadeStart = (
         | { kind: "no_start"; retirementDigest: string }
       >,
     ) => void;
+    /** Only before handing control to the native launcher. */
+    recordPreflightNoStart: () => void;
     hold: () => void;
     assertReleaseAuthority: () => void;
   }>,
@@ -124,8 +128,28 @@ export function durableDarwinFacadeLauncher(
       throw cause;
     }
 
+    function recordNoStart(
+      reason: "launch-not-called" | "native-preflight-refused",
+    ): void {
+      if (registered || exactCompanion(state, authority).phase !== "pending")
+        throw protectedMcpUnavailable();
+      state.isolationMcpFacades.retire({
+        ...proof,
+        kind: "no_start",
+        retirementDigest: workspaceEvidenceDigest({
+          protocol: "darwin-native-mcp-facade-preflight.v1",
+          ...proof,
+          target: authority.intent.target,
+          reason,
+        }),
+      });
+    }
+
     try {
-      signal.throwIfAborted();
+      if (signal.aborted) {
+        recordNoStart("launch-not-called");
+        signal.throwIfAborted();
+      }
       const native = await startNative({
         executionId: child.execution_id,
         authority,
@@ -142,6 +166,7 @@ export function durableDarwinFacadeLauncher(
           registered = Object.freeze({ ...witness });
         },
         assertReleaseAuthority,
+        recordPreflightNoStart: () => recordNoStart("native-preflight-refused"),
         recordRetirement(evidence) {
           state.isolationMcpFacades.retire({ ...proof, ...evidence });
         },

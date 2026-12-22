@@ -30,17 +30,32 @@ export function createNativeDeveloperFacadeStarter(
     const reservation = { ...authority.reservation, executionId };
     const args = authority.facade.args;
 
-    if (
-      authority.facade.command !== options.node.path ||
-      args.length !== 2 ||
-      args[0] !== options.entry.path ||
-      args[1] !== "--stdio" ||
-      parent.reservation.executionId !== authority.reservation.executionId ||
-      parent.hostSessionId !== authority.hostSessionId
-    )
-      throw protectedMcpUnavailable();
+    try {
+      if (
+        authority.facade.command !== options.node.path ||
+        args.length !== 2 ||
+        args[0] !== options.entry.path ||
+        args[1] !== "--stdio" ||
+        parent.reservation.executionId !== authority.reservation.executionId ||
+        parent.hostSessionId !== authority.hostSessionId
+      )
+        throw protectedMcpUnavailable();
 
-    await verifyDarwinMcpShim(options.entry);
+      await verifyDarwinMcpShim(options.entry);
+      signal.throwIfAborted();
+    } catch (cause) {
+      // No launchd call has been attempted. Once the native starter is called,
+      // only its verified lifecycle may settle the original child.
+      try {
+        input.recordPreflightNoStart();
+      } catch (retirementError) {
+        throw new AggregateError(
+          [cause, retirementError],
+          "Protected MCP preflight and retirement failed",
+        );
+      }
+      throw cause;
+    }
     let registered = false;
     const transport = await startOwnedDarwinSessionProbe({
       gatePath: options.gate.path,
