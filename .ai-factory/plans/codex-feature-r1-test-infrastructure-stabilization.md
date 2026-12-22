@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 real Scratch restart and C10 local checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 bounded evidence and C6 Darwin Scratch isolation. Hosted CI is not authorized.
 
 ## Settings
 
@@ -193,6 +193,7 @@ pnpm validate:ai-output-repair-coverage
 - [ ] **T07 M** Exercise `retryFixtureStart` (currently broad restart retries) against non-bind failures and failed retirement. Restrict retries to proven transient bind races after retirement, preserve fixed ports, explicit 3-attempt allocation policy and original causes. Correlate /login and /health with boot identity and early exit. Keep watchdog, reaper and verified signal checks. Record 16 KiB fixture tails and existing PG 200-line/64 KiB/3 s bounds, cap total diagnostic bytes and record truncation without losing the first failure.
   - [x] Reproduce 20 non-bind retries and a competing valid health response. Pass the three real Supervisor cases on both Node versions.
   - [x] Reject a foreign login page, a stale bind receipt and the wrong boot ID on both Node lines.
+  - [x] Preserve the primary readiness error when log archival and the final tail read both fail. Verify no restart with incomplete evidence on Node 24 and 26.
   - [ ] Verify positive Web listener identity under both isolation drivers, failed retirement and aggregate diagnostic limits.
 - [ ] **T08 M** Extend existing lifecycle controls with success, failed assertion, failed/partial setup, timeout, cancellation, child death, worker death, parent death and interrupted cleanup. Test concurrent sibling worktree and unrelated sentinel PID, directory and container. Verify external guardian/terminal finalizer with the owner dead. Log registrations, survivor snapshots, reclamation and failed inspections. Use existing fault barriers, no blanket signals or Docker prune.
   - [x] Run the real Darwin arm64 isolation preflight and the process and reaper controls.
@@ -493,6 +494,7 @@ pnpm test:runtime:compatibility
 - [x] **T40 M** Reconcile the current analytics and contributor guide with actual owners, cold/warm protocol, incident reproduction, supported runtimes, platform counts and resource controls. Preserve historical snapshots, resolve stale current guidance and include new commands in existing validation. Commit documentation and acceptance wiring before final SHA qualification.
 - [ ] **T41 M** Run the complete local matrix below from clean pinned sources, with the final partition and all changed specialized profiles. Verify actual collection and stable counts against the mapping, inventory after teardown, RED witnesses and incremental upgrade plus clean bootstrap. Recheck exact host, Node, DB, browser and role identity. Keep a failed attempt visible.
   - [x] Run local lint, types, Web units, Supervisor unit and integration, MCP, runtime, connector, contract validators, selected browsers and WI-08 at recorded checkpoints.
+  - [x] Recheck 1,107 Web unit files, 10,709 cases including stream and browser selection controls.
   - [ ] Run the entire local matrix at the final candidate including all shards, remainder and mandatory native profiles.
 - [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
   - [x] Compare the six-run PostgreSQL arms and retain the rejected result without claiming savings.
@@ -743,6 +745,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4/C6 · T15/T24. Original 36/36 in 16.473 s masked inherited Runs. The new empty-ledger check failed in the second of the first two cases. Isolated cases pass 36/36 in 23.432 s and 36/36 shuffled (1729) in 58.504 s with clean sweeps, 36 clone pairs, one migrated template and one migration sequence each. The shuffled run includes a 32.407 s port-binding failure, verified removal of the unbound container, then a successful fresh allocation before SQL. Count both attempts. Retain the extra isolation cost, with no speed claim.
 
 - C6 · T24. All 183/183 declared prompt cases passed on Node 24 arm64. Flow 80 in 1,603.448 s, Agent 76 in 979.766 s, consensus 27 in 323.346 s. One invocation, clean sweep. Only two of the three expected migration sequences are visible in the retained log. Leave resource equivalence unproven. Preserve separate drivers and fault boundaries.
+
+- C2 · T07. A missing log masked the real child startup failure with ENOENT. Both diagnostic failures now follow the first cause. The first post-fix run expired acquiring the testcontainers reaper before collection. An observed Ryuk container had no published port. Separate diagnostics on Node 24.24.0 and 26.13.1 each passed 5/5. Keep the acquisition interruption open. Web unit checkpoint 10,709/10,709, docs, requirements and contract checks passed before this change.
 
 ## Commit Plan
 

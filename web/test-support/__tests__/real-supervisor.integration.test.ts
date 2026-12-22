@@ -3,6 +3,7 @@
 // the inherited environment is scrubbed of every execution-host setting so a
 // developer/CI pin cannot give every child one identity.
 
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -18,12 +19,16 @@ import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
 import { waitForLogin } from "@/test-support/real-web";
 import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
 import {
+  createInvocation,
+  fixtureProcessEnvironment,
+  sweepInvocation,
   invocationFromEnvironment,
   readProcessSnapshot,
 } from "@/test-support/process-invocation";
 import {
   retryFixturePortAllocation,
   retryFixtureStart,
+  startOwnedFixture,
 } from "@/test-support/owned-fixture";
 import {
   startRealSupervisor,
@@ -96,6 +101,52 @@ describe("real Web readiness", () => {
 });
 
 describe("real-supervisor harness", () => {
+  it("retains the first startup failure and refuses a retry when the fixture log disappears", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "failed-start-"));
+    const invocation = await createInvocation(root);
+    const first = new Error("EADDRINUSE during startup");
+    let starts = 0;
+
+    try {
+      await expect(
+        retryFixtureStart(async () => {
+          starts += 1;
+          const child = spawn(
+            process.execPath,
+            ["-e", "setInterval(() => {}, 1000)"],
+            {
+              detached: true,
+              env: {
+                ...process.env,
+                ...(await fixtureProcessEnvironment(invocation)),
+              },
+              stdio: "ignore",
+            },
+          );
+
+          return startOwnedFixture({
+            child,
+            invocation,
+            role: "supervisor",
+            root,
+            logFile: path.join(root, "missing.log"),
+            bootId: "startup-failure",
+            killGraceMs: 5_000,
+            ready: async () => {
+              throw first;
+            },
+          });
+        }),
+      ).rejects.toMatchObject({
+        cause: { errors: [first, { code: "ENOENT" }, { code: "ENOENT" }] },
+      });
+      expect(starts).toBe(1);
+    } finally {
+      await sweepInvocation(invocation);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("reallocates a raced port after retiring the failed owned supervisor and preserves the competing listener", async () => {
     const peer = {
       source: "competing-listener",

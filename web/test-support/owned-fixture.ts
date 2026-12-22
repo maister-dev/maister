@@ -130,7 +130,13 @@ export async function startOwnedFixture(
     } catch (archiveError) {
       failures.push(archiveError);
     }
-    const tail = await readLogTail(logFile, 16 * 1024, input.logStart);
+    let tail = "";
+
+    try {
+      tail = await readLogTail(logFile, 16 * 1024, input.logStart);
+    } catch (diagnosticError) {
+      failures.push(diagnosticError);
+    }
     const Failure =
       failures.length === 1 && pid > 0 && /\bEADDRINUSE\b/.test(tail)
         ? RetiredBindFailure
