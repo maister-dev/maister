@@ -446,6 +446,7 @@ appendFileSync(process.env.EVENTS_PATH, JSON.stringify({ command: "docker", args
       const packed = spawnSync("tar", ["-czf", join(archives, asset), "-C", tools, member]);
       assert.equal(packed.status, 0, packed.stderr.toString());
     }
+    const started = performance.now();
     const result = spawnSync("bash", [setupPath], {
       encoding: "utf8",
       timeout: 15_000,
@@ -468,7 +469,24 @@ appendFileSync(process.env.EVENTS_PATH, JSON.stringify({ command: "docker", args
       },
     });
 
-    assert.ifError(result.error);
+    if (result.error) {
+      // Capture only recognized fixture phases before the private root is removed.
+      // A killed writer may have left an incomplete last line.
+      const events = existsSync(eventsPath) ? readFileSync(eventsPath, "utf8") : "";
+      const commands = [...events.matchAll(/"command":"(curl|gtimeout|colima|docker)"/gu)];
+      const diagnostic = {
+        event: "isolation-setup-child-error",
+        reportedSocket,
+        startup,
+        code: result.error.code,
+        signal: result.signal,
+        durationMs: Math.round(performance.now() - started),
+        commandCount: commands.length,
+        recentCommands: commands.slice(-8).map(match => match[1]),
+        publishedSocket: /^DOCKER_HOST=/mu.test(readFileSync(githubEnv, "utf8")),
+      };
+      throw new Error(JSON.stringify(diagnostic), { cause: result.error });
+    }
 
     return {
       status: result.status,

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: Company scheduler saturation and prompt-owner lifecycle. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 Company and prompt owner qualification, C10 local controls. Hosted CI is not authorized.
 
 ## Settings
 
@@ -714,6 +714,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T01/T34 and T25 review. Default static parsing found 188 records in the two Company and three prompt-owner files, including call expressions that were not tests. Runtime discovery found 300 on both clean master and the candidate with identical multiplicity. The new list comparison rejected incomplete, renamed, skipped and ambiguous rows. Actual packaged discovery matched 26/26 executed cases. The C6 table records the declaration intervals, setup ownership and the 45-file boundary review. Runtime lists do not establish execution success.
 
 - T19. The diagnostic initially raced unroute against the outstanding continuation. Its failure trace showed an aborted baseline and a successful alternate. A one-shot route now forwards the original request exactly once. E2E-MRV-04/05 and auth passed 2/2 in real Chromium on Node 24.24.0 and 26.13.1, both with clean sweeps. Enter, aria-pressed, both real preview IDs, HTTP status, raster decode, feedback delivery and the no-eager-preview assertion remain visible. This does not identify the historical CI cause.
+
+- C9 diagnostic control — Stage A/B failed 61/63 under concurrent build load. The linked-foreign fixture reached the existing 15 s spawn limit. Preserve code, signal, timing, recent allowlisted command names and publication flag with the original cause. Both targeted fixtures then passed and the complete Stage A/B lane passed 63/63. Stage D evidence 13/13 and requirements passed. The timing correlation does not identify a cause or establish Intel acceptance.
 
 ## Commit Plan
 
