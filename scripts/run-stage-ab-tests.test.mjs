@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { validateStandaloneReceipt, assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
 import { ciTestReceipt } from "./ci-test-receipt.mjs";
-import { databaseSites, databaseWrapperCalls } from "./test-database-sites.mjs";
+import { databaseSites, databaseWrapperCalls, fixtureWrites } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { COVERAGE_GROUPS } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
@@ -27,6 +27,30 @@ test("custom reporter receipts cannot pass empty, drifted, stale or retried stan
     { requested: [file, "missing"] }, { files: [], requested: [] }, { passed: 0 },
     { executed: "b".repeat(64) }, { files: [file, file], requested: [file, file] }, { retries: 1 },
   ]) assert.throws(() => verify({ ...receipt, ...change }), assert.AssertionError);
+});
+
+test("fixture writes keep case and shared setup separate without logging SQL or values", () => {
+  const writes = fixtureWrites("case.ts", [
+    'import { runs as history } from "@/lib/db/schema";',
+    '// db.insert(runs); INSERT INTO tasks',
+    'function shared() { return db.insert(history).values(secret); }',
+    'beforeAll(() => tx.insert(schema.projectMembers as any).values(secret));',
+    'it.each([1, 2])("IT-DB-01 secret %s", async () => {',
+    '  await tx.execute(sql`INSERT INTO',
+    '    "public"."runs" (id) VALUES (${secret}); INSERT INTO users (id) VALUES (${secret})`);',
+    '  await db.insert(schema.nodeAttempts).values(secret);',
+    '  await db.insert(schema.runs as unknown as Table).values(secret);',
+    '});',
+  ].join("\n"), /IT-DB-\d+/g);
+  assert.deepEqual(writes.map(({ table, syntax, line, scope, ids }) => [table, syntax, line, scope, ids]), [
+    ["runs", "drizzle", 3, "shared", []],
+    ["project_members", "drizzle", 4, "beforeAll", []],
+    ["runs", "sql", 6, "case", ["IT-DB-01"]],
+    ["users", "sql", 7, "case", ["IT-DB-01"]],
+    ["node_attempts", "drizzle", 8, "case", ["IT-DB-01"]],
+    ["runs", "drizzle", 9, "case", ["IT-DB-01"]],
+  ]);
+  assert(!JSON.stringify(writes).includes("secret"));
 });
 
 test("fixture inventory distinguishes historical, template and dynamic ownership without copying database arguments", () => {

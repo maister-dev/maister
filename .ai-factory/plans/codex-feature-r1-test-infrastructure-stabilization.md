@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: browser isolation and integration owner checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: Scratch lifecycle and integration regression checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -261,6 +261,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
 - [ ] **T13 M** Trace all direct Run inserts and repeated parent inserts to current-valid, historical, intentionally invalid, recovery cut or performance seed. Compare a valid example to production admission and readback. Flag missing sessions, pins, assignment fences, disabled or stale readiness, role/grant drift and fake credentials. Index remaining direct SQL by purpose and affected requirement.
   - [x] Index raw Run inserts in 153 integration files, typed inserts in 230 and direct parent inserts in 254.
   - [x] Classify the 13 current Scratch ledger inserts in the event ingestion, batch and walk suites. Keep the distinct Flow crash reconciliation witness, migration replay and assignment epochs local.
+  - [x] Trace 18 Run and related tables to SQL and Drizzle sites, hooks, shared writers and enclosing case IDs. Verify both Node lines including casts and comments.
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
@@ -848,6 +849,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 · T14. The d4dbd8fed remainder exposed the context-mount confinement regression and failures in two Supervisor owners. The previous path resolver rejects a Supervisor-owned worktree directory. Even a sibling sharing the scan root string prefix fails the existing context-mount witness. On 24.22.3 and 26.13.1 a graph-prefixed sibling satisfied both controls. Its invocation marker was checked, removal left the unrelated supervisor root intact. The existing worktree validator and Git retirement checks remain. Web types and targeted lint passed. Verify all affected integration cases separately.
 
 - C7 · T26/T27. The former admin edit changed the M13 actor and deletion consumed a global seed row. C16 depended on an unrelated viewer. Each now owns its target, including repeated selections. Retain the original reset-password precondition and verify the specific viewer. The admin-only selector was standard before and now chooses base on 24.22.3. Mixed Spaces and M13 selections retain their sets. Lint and Web typecheck pass. Real browser verification pending.
+
+- C4 · T13. The cast control initially missed two writes. Both Node lines now pass all 67 stage and observer controls. Identical inventory on 24.22.3 and 26.13.1 across 2,281 suites, 36 tracked fixture writer modules and 15 database owner modules. Working tree snapshot including pending fixture edits counted 4,448 Web integration insert candidates, 770 with scoped IDs. All earlier Run leads accounted for including eight casts and two historical comments. Static sites are not execution counts or proof of intent. Documentation checks passed.
 
 ## Commit Plan
 

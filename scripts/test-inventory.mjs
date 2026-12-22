@@ -9,7 +9,7 @@ import YAML from "yaml";
 
 import { browserFixtureProfile } from "../web/e2e/browser-fixture-profiles.ts";
 import { selectBrowserSeed } from "../web/e2e/browser-selection.ts";
-import { databaseSites, databaseWrapperCalls } from "./test-database-sites.mjs";
+import { databaseSites, databaseWrapperCalls, fixtureWrites } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { isolationFiles, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { COVERAGE_GROUPS, matrixRows, testIdPattern, testIdsInSource } from "./validate-requirement-coverage.mjs";
@@ -143,6 +143,13 @@ const databaseOwners = git("grep", "-lz", "-e", "pg-container", "-e", "PostgresT
     return [{ path, databaseSites: databaseCalls, independentContainers, sites: fixtureSites(source) }];
   });
 
+const fixtureOwners = git("ls-files", "-z", "--", "web/test-support/", "web/e2e/_seed/", "web/**/__tests__/*")
+  .split("\0").filter(path => /\.m?[jt]sx?$/.test(path) && !suiteFiles.has(path))
+  .flatMap(path => {
+    const writes = fixtureWrites(path, read(path), testIdPattern(prefixes));
+    return writes.length ? [{ path, writes }] : [];
+  });
+
 const rows = tracked.map(path => {
   const source = read(path);
   const project = path.endsWith(".spec.ts") ? "browser"
@@ -155,6 +162,7 @@ const rows = tracked.map(path => {
   return {
     path, project, platform, owners: selected, ids, primaryFor: ids.flatMap(id => requirements.get(id) ?? []),
     qualification: project === "qualification" ? qualification(path, source) : undefined,
+    writes: fixtureWrites(path, source, testIdPattern(prefixes)),
     sites: fixtureSites(source), databaseSites: databaseSites(path, source),
     databaseWrappers: databaseWrapperCalls(path, source), databaseChild: databaseChildren.get(path),
     setup: [...new Set(source.match(/\b(?:start\w*PostgresTestDb\w*|startProductionFaultSuite|startRealSupervisor|startRealWeb|buildProductionWeb)(?=\s*\()/g) ?? [])],
@@ -355,5 +363,5 @@ const comparisons = references.map((file, i) => {
 });
 console.log(JSON.stringify({
   revision: git("rev-parse", "HEAD").trim(), platform: process.platform, node: process.version,
-  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), databaseOwners, rows, reports, browserProfiles, comparisons,
+  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), databaseOwners, fixtureOwners, rows, reports, browserProfiles, comparisons,
 }));

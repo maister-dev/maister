@@ -16,6 +16,14 @@ tracked tests with Vitest project discovery on the current platform. The JSON
 reports file owners, primary requirement links and source line numbers
 for likely setup, SQL, lifecycle and timing work. Review those candidates
 in context. A line count cannot measure execution frequency.
+Use each suite's `writes` and the shared `fixtureOwners` list to review Run
+and related table inserts in Web tests, support modules and browser seeds.
+These entries identify SQL literals and Drizzle calls by table and line.
+The scope distinguishes hooks, individual cases and shared helpers. IDs
+come from enclosing literal titles. Trace callers to establish ownership of
+shared and parameterized data. Dynamic SQL and indirect writes require
+manual review. Check the migration cutoff and the intended state before
+converting a writer. The inventory omits statement text and values.
 For direct PostgreSQL helpers, `databaseSites` records the migration
 lineage, journal cutoff, storage, pool cap and expected writer policy.
 Literal and locally bound tags must exist in the journal. Parameter tables

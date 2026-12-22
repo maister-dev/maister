@@ -29,6 +29,80 @@ function option(options, name, defaultValue) {
   return defaultValue;
 }
 
+// These are lexical leads. An enclosing case is evidence for a title ID,
+// whereas a shared writer must be traced through its callers before migration.
+const fixtureTables = new Map([
+  "runs", "tasks", "users", "projects", "projectMembers", "platformAcpRunners",
+  "executionAssignments", "executionHosts", "runSessions", "nodeAttempts",
+  "scratchRuns", "workspaces", "hitlRequests", "agents", "packageInstalls",
+  "projectPackageAttachments", "flowRevisions", "flows",
+].map(name => [name, name.replace(/[A-Z]/g, char => "_" + char.toLowerCase())]));
+const sqlTables = new Set(fixtureTables.values());
+const insertTable = /\binsert\s+into\s+(?:"?public"?\s*\.\s*)?"?(\w+)"?(?=\s|\(|$)/gi;
+
+function writeOwner(node, idPattern) {
+  let scope = "shared";
+  const ids = new Set();
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (!ts.isCallExpression(parent)) continue;
+    let fn = parent.expression;
+    while (ts.isCallExpression(fn) || ts.isPropertyAccessExpression(fn)) {
+      if (ts.isPropertyAccessExpression(fn) && ts.isIdentifier(fn.expression) &&
+          fn.expression.text === "test" && ["beforeEach", "beforeAll", "afterEach", "afterAll", "describe"].includes(fn.name.text)) {
+        fn = fn.name;
+        break;
+      }
+      fn = fn.expression;
+    }
+    if (!ts.isIdentifier(fn)) continue;
+    const callee = fn.text;
+    if (["beforeEach", "beforeAll", "afterEach", "afterAll"].includes(callee))
+      return { scope: callee, ids: [] };
+    if (!["it", "test", "describe"].includes(callee)) continue;
+    const title = parent.arguments[0];
+    if (!title || !ts.isStringLiteralLike(title)) continue;
+    if (callee !== "describe") scope = "case";
+    for (const id of title.text.match(idPattern) ?? []) ids.add(id);
+  }
+  return { scope, ids: [...ids].sort() };
+}
+
+export function fixtureWrites(file, source, idPattern) {
+  if (!/\binsert\s*(?:\(|into\b)/i.test(source)) return [];
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const writes = [];
+  let checker;
+
+  function record(node, table, syntax, offset = 0) {
+    const position = node.getStart(tree) + offset;
+    const line = tree.getLineAndCharacterOfPosition(position).line + 1;
+    writes.push({ table, syntax, line, ...writeOwner(node, idPattern) });
+  }
+  function visit(node) {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "insert") {
+      const target = node.arguments[0] && ts.skipOuterExpressions(node.arguments[0]);
+      let name;
+      if (target && ts.isIdentifier(target)) {
+        checker ??= localChecker(tree);
+        const binding = checker.getSymbolAtLocation(target)?.declarations?.[0];
+        name = binding && ts.isImportSpecifier(binding) ? (binding.propertyName ?? binding.name).text : target.text;
+      } else if (target && ts.isPropertyAccessExpression(target)) name = target.name.text;
+      if (fixtureTables.has(name)) record(node.expression.name, fixtureTables.get(name), "drizzle");
+    }
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      for (const match of node.getText(tree).matchAll(insertTable)) {
+        const table = match[1].toLowerCase();
+        if (sqlTables.has(table)) record(node, table, "sql", match.index);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+  return writes;
+}
+
 // Bind one local file only. A textual search can select a different test's
 // same-named predecessor or mistake a shadowing parameter for a constant.
 function localChecker(tree) {
