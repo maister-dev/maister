@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C8 title controls. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C9 External partition. Hosted CI is not authorized.
 
 ## Settings
 
@@ -464,6 +464,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - C5 new evidence. In the original 39-file command, Docker Desktop returned a running healthy bridge container with requested port 5432/tcp and empty published bindings. The existing bounded retry could exhaust before SQL. Captured requested and effective binding counts, health, state and OOM flag on verified owned cleanup. Do not restart shared Docker or loosen retry bounds. MCP discovery now verifies the owned project and follows catalog cursors to the seeded agent.
 
 - C7 selection pilot. All nine Playwright configurations listed on Node 24.24.0. Flow metadata includes E2E-RWS-06 on Chromium and Firefox. Full-seed SPC-08 failed preflight on occupied 3100, then passed admin setup and browser on E2E_PORT=43191 E2E_SUPERVISOR_PORT=43192. Focused Spaces-only provisioning requires setup/auth.setup.ts and authed/spaces-delivery.spec.ts in actual collection. Narrow selection uses the existing admin, platform runtime, Spaces projects and task number reconciliation. Typecheck and 30 wrapper, migration and lifecycle controls passed. Pending real pilot.
+
+- C8 partial. Static list returned 572 External declarations versus 550 actual cases across the same 39 files. Added ancestor and leaf title multiset controls, 4/4 collection tests passed. No scenario deleted or moved. pnpm validate:requirements initially exposed APR-03 and APR-04 outside Expectations. Relocated the existing declarations without edits and all 23 groups passed. Docs and contract validations passed under Node 24.24.0 after sandbox socket errors were resolved.
 
 ## Commit Plan
 

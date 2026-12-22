@@ -723,6 +723,10 @@ export function checkGroupCoverage(group) {
 }
 
 function main(argv) {
+  if (argv.length === 1 && argv[0] === "--all") {
+    const outcomes = Object.keys(COVERAGE_GROUPS).map(name => main(["--group", name]));
+    return Math.max(...outcomes);
+  }
   const index = argv.indexOf("--group");
   const name = index === -1 ? undefined : argv[index + 1];
   const group = name ? COVERAGE_GROUPS[name] : undefined;

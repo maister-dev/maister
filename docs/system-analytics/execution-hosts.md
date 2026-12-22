@@ -1433,12 +1433,6 @@ MAISTER_MCP_QUALIFICATION_PUBLIC_FILTER_IMAGE=maister-mcp-qualification-filter \
 pnpm --filter maister-web exec vitest run --project qualification lib/execution-host/__tests__/assigned-host-mcp.qualification.test.ts
 ```
 
-### Operational preparation recovery (Designed, [ADR-214](../decisions/adr-214.md))
-
-- **APR-03:** Negative dispatch proof is scoped to Run, host, assignment and epoch. Under the same Run and assignment locks as command admission, a current create or prompt command, incarnation or ambiguous current handle requires the dispatched execution path. Command retirement does not remove the dispatch witness. A teardown command is admitted under the exact current owner and settlement claim when applicable.
-- **APR-04:** Historical incarnation repair joins retained canonical terminal evidence by exact Run, host, assignment, epoch and host session. A successful checkpoint completion also matches the command ledger and reported session ID. An exact receipt projects a current active incarnation to checkpointed. Replay after projection cursor advance can settle a stale active or lost predecessor. A lost predecessor with checkpoint proof remains outside the open incarnation set and retains the checkpoint reason.
-
-
 ### Host ledger invariants
 
 - **E-EH-01** — At most one non-retired `local_direct` execution host MUST
@@ -1545,6 +1539,11 @@ Persist the [operation identity](../db/integrations-domain.md) and stable native
 - **HST-01:** A session requiring evidence may dispatch only when its exact assigned host passes the applicable checks in `assertEnforcementEvidence` or `assertReadOnlySessionCreateEvidence`.
 - **HST-02:** `prepareMcpDistribution` must prepare an npm stdio distribution only when the assigned supervisor verifies the approved descriptor, artifact and host runtime.
 - **C18:** With an unchanged poison population, Previous from a continuation must restore the prior slice in `(run_id, consumer_name)` order, and an exhausted continuation must still give an authorized administrator a First link.
+
+### Operational preparation recovery (Designed, [ADR-214](../decisions/adr-214.md))
+
+- **APR-03:** Negative dispatch proof is scoped to Run, host, assignment and epoch. Under the same Run and assignment locks as command admission, a current create or prompt command, incarnation or ambiguous current handle requires the dispatched execution path. Command retirement does not remove the dispatch witness. A teardown command is admitted under the exact current owner and settlement claim when applicable.
+- **APR-04:** Historical incarnation repair joins retained canonical terminal evidence by exact Run, host, assignment, epoch and host session. A successful checkpoint completion also matches the command ledger and reported session ID. An exact receipt projects a current active incarnation to checkpointed. Replay after projection cursor advance can settle a stale active or lost predecessor. A lost predecessor with checkpoint proof remains outside the open incarnation set and retains the checkpoint reason.
 
 ## Edge cases
 

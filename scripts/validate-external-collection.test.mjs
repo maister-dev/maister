@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { caseInventory, assertCaseInventory } from "./vitest-case-inventory.mjs";
 import { assertExternalCollection } from "./validate-external-collection.mjs";
 
 const required = ["IT-EDGE-EXTM-04"];
@@ -60,4 +61,37 @@ test("a repeated ID in one suite cannot cover a missing sibling or filtered para
   assert.throws(check, /board.test.ts/);
   filtered.testResults[1].assertionResults.push({ ...passed, title: title + " second" });
   check();
+});
+
+test("reviewed execution inventory includes unnumbered and parameterized siblings", () => {
+  const file = "app/api/[slug]/route.integration.test.ts";
+  const result = {
+    success: true,
+    testResults: [{
+      name: "/web/" + file,
+      assertionResults: ["case 1", "case 2", "unnumbered"].map(title => ({
+        title, status: "passed", ancestorTitles: ["owner"],
+      })),
+    }],
+  };
+  const expected = caseInventory(result, "/web", "integration");
+  const check = report => assertCaseInventory(expected, report, "/web", "integration");
+  check(result);
+  for (const change of [
+    suite => suite.assertionResults.pop(),
+    suite => suite.assertionResults.splice(1, 1),
+    suite => suite.assertionResults.push(suite.assertionResults[0]),
+    suite => { suite.assertionResults[0].title = "renamed"; },
+    suite => { suite.assertionResults[0].ancestorTitles = ["different"]; },
+    suite => { suite.assertionResults[0].status = "pending"; },
+    suite => { suite.name = "/other/web/" + file; },
+  ]) {
+    const altered = structuredClone(result);
+    change(altered.testResults[0]);
+    assert.throws(() => check(altered));
+  }
+  assert.throws(() => check({ ...result, testResults: [] }));
+  assert.throws(() => check({ ...result, testResults: [...result.testResults, ...result.testResults] }));
+  assert.throws(() => check({ ...result, success: false }));
+  assert.throws(() => assertCaseInventory(expected, result, "/web", "qualification"));
 });
