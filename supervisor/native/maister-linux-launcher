@@ -27,7 +27,7 @@ from maister_linux_scope import (
     verify_retired,
     verify_scope_limits,
 )
-from maister_linux_workspace import WorkspaceView, require, verify_generation, verify_view
+from maister_linux_workspace import EGRESS_MOUNT, WorkspaceView, require, verify_generation, verify_view
 
 
 NAMESPACES = ("user", "mnt", "pid", "net", "uts", "ipc", "cgroup")
@@ -40,6 +40,7 @@ GATE = """
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 
 namespaces, mounts, uid, gid = json.loads(sys.argv[1])
@@ -50,13 +51,22 @@ if (os.getpid() != 1 or os.getuid() != uid or os.getgid() != gid or
     any(os.readlink('/proc/self/ns/'+name) == original for name, original in namespaces.items()) or
     any(os.path.lexists(path) for path in ('/usr/bin/bwrap','/sys/fs/cgroup','/var/lib/maister-supervisor-workload'))):
     raise SystemExit(125)
-for path, device, inode, writable in mounts:
+mount_paths = {entry[0] for entry in mounts}
+for path, device, inode, ctime_ns, mode, writable in mounts:
     entry = os.stat(path, follow_symlinks=False)
-    if (entry.st_dev, entry.st_ino) != (device, inode) or bool(os.statvfs(path).f_flag & os.ST_RDONLY) == writable:
+    if ((entry.st_dev, entry.st_ino, entry.st_ctime_ns, entry.st_mode) != (device, inode, ctime_ns, mode) or
+        bool(os.statvfs(path).f_flag & os.ST_RDONLY) == writable):
         raise SystemExit(125)
+    if path == '/run/maister-egress/egress.sock' and (not stat.S_ISSOCK(entry.st_mode) or entry.st_mode & 0o077):
+        raise SystemExit(125)
+if '/run/maister-egress/egress.sock' in mount_paths:
+    if os.listdir('/run/maister-egress') != ['egress.sock']:
+        raise SystemExit(125)
+elif os.path.lexists('/run/maister-egress'):
+    raise SystemExit(125)
 home = os.environ['HOME']
 if (os.getcwd() != '/workspace' or os.listdir(home) or os.stat(home).st_mode & 0o077 or
-    ('/workspace' not in [entry[0] for entry in mounts] and os.listdir('.'))):
+    ('/workspace' not in mount_paths and os.listdir('.'))):
     raise SystemExit(125)
 os.write(1,b'R')
 if os.read(0,1) != b'1':
@@ -70,6 +80,14 @@ os.execve('/usr/bin/python3', ['/usr/bin/python3','-I','-S','-B','-c',*sys.argv[
 
 def sandbox_command(view: WorkspaceView, namespaces: dict[str, str],
                     program: str, args: tuple[str, ...]) -> list[str]:
+    egress_mounts = [mount for mount in view.mounts if mount.destination == EGRESS_MOUNT]
+    require((view.grant.egress_socket is None) == (len(egress_mounts) == 0),
+            "Egress mount does not match the admitted workspace grant")
+    if view.grant.egress_socket is not None:
+        require(len(egress_mounts) == 1
+                and egress_mounts[0].source == view.grant.egress_socket
+                and egress_mounts[0].writable,
+                "Egress mount does not match the admitted egress socket")
     command = [
         BWRAP, "--unshare-user", "--unshare-pid", "--unshare-uts", "--unshare-ipc",
         "--unshare-net", "--unshare-cgroup", "--disable-userns", "--assert-userns-disabled",
@@ -85,11 +103,16 @@ def sandbox_command(view: WorkspaceView, namespaces: dict[str, str],
         command.extend(["--ro-bind", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib64", "/lib64"])
     if view.grant.mode == "none":
         command.extend(["--dir", "/workspace"])
+    if view.grant.egress_socket is not None:
+        command.extend(["--perms", "0700", "--tmpfs", "/run/maister-egress"])
     evidence = []
     for mount in view.mounts:
         command.extend(["--bind" if mount.writable else "--ro-bind",
                         str(mount.source), mount.destination])
-        evidence.append((mount.destination, mount.device, mount.inode, mount.writable))
+        evidence.append((mount.destination, mount.device, mount.inode,
+                         mount.ctime_ns, mount.mode, mount.writable))
+    if view.grant.egress_socket is not None:
+        command.extend(["--remount-ro", "/run/maister-egress"])
     header = json.dumps([namespaces, evidence, os.getuid(), os.getgid()], separators=(",", ":"))
     return [*command, "--remount-ro", "/", "--chdir", "/workspace", "--",
             PYTHON, "-I", "-S", "-B", "-c", GATE, header, program, *args]

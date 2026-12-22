@@ -10,6 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 
 MODULE = runpy.run_path(str(Path(__file__).with_name("qualify-ubuntu-isolation.py")))
@@ -144,6 +145,9 @@ class UbuntuIsolationLayoutTest(unittest.TestCase):
         for snapshot in (
             replace(self.layout, parent_processes="110\n"),
             replace(self.layout, controllers="cpu memory"),
+            replace(self.layout, controllers="cpu pids"),
+            replace(self.layout, controllers="memory pids"),
+            replace(self.layout, controllers=""),
             replace(self.layout, parent_type="threaded"),
             replace(self.layout, supervisor_cgroup=f"0::{self.parent}\n"),
             replace(self.layout, control_cgroup=self.layout.supervisor_cgroup),
@@ -153,6 +157,132 @@ class UbuntuIsolationLayoutTest(unittest.TestCase):
         ):
             with self.subTest(snapshot=snapshot), self.assertRaises(Refused):
                 validate(snapshot)
+
+    def test_connector_must_live_outside_delegated_workload_subtree(self):
+        nested_connector = f"{self.parent}/{CONNECTOR}"
+        subgroup_connector = f"{self.parent}/supervisor/{CONNECTOR}"
+        nested_workload = f"{self.connector}/{WORKLOAD}"
+        for snapshot in (
+            replace(
+                self.layout,
+                connector={**self.layout.connector, "ControlGroup": nested_connector},
+                connector_cgroup=f"0::{nested_connector}\n",
+            ),
+            replace(
+                self.layout,
+                connector={**self.layout.connector, "ControlGroup": subgroup_connector},
+                connector_cgroup=f"0::{subgroup_connector}\n",
+            ),
+            replace(
+                self.layout,
+                workload={**self.layout.workload, "ControlGroup": nested_workload},
+                supervisor_cgroup=f"0::{nested_workload}/supervisor\n",
+                control_cgroup=f"0::{nested_workload}/.control\n",
+            ),
+            replace(
+                self.layout,
+                connector={**self.layout.connector, "User": "maister-workload"},
+            ),
+            replace(
+                self.layout,
+                connector={**self.layout.connector, "ActiveState": "inactive"},
+            ),
+            replace(
+                self.layout,
+                connector={**self.layout.connector, "MainPID": self.layout.workload["MainPID"]},
+            ),
+            replace(
+                self.layout,
+                connector={**self.layout.connector, "MainPID": self.layout.workload["ControlPID"]},
+            ),
+        ):
+            with self.subTest(snapshot=snapshot), self.assertRaises(Refused):
+                validate(snapshot)
+
+    def test_upgrade_preserves_dropin_and_operator_workload_env(self):
+        repo = Path(__file__).resolve().parent.parent
+        unit = ConfigParser(strict=False)
+        unit.read(repo / "deploy/maister-supervisor-workload.service")
+        connector_unit = ConfigParser(strict=False)
+        connector_unit.read(repo / "deploy/maister-supervisor-connector.service")
+        overlay = ConfigParser(strict=False)
+        overlay.read(Path(__file__).with_name("fixtures") / "ubuntu-isolation/qualification.conf")
+
+        service = unit["Service"]
+        self.assertEqual(service["NoNewPrivileges"], "true")
+        self.assertEqual(service["UMask"], "0077")
+        self.assertEqual(service["ProtectSystem"], "strict")
+        self.assertEqual(service["ProtectHome"], "true")
+        self.assertEqual(service["PrivateTmp"], "true")
+        self.assertEqual(service["WorkingDirectory"], "/var/lib/maister-supervisor-workload")
+        self.assertEqual(service["EnvironmentFile"], "-/etc/maister-supervisor/workload.env")
+        for key in ("delegate", "delegatesubgroup", "execreload"):
+            self.assertNotIn(key, service)
+
+        # Operator workload.env stays isolated from the connector unit.
+        self.assertNotIn("workload.env", connector_unit["Service"].get("EnvironmentFile", ""))
+
+        # Simulate systemd drop-in overlay merge over the upgraded base unit:
+        # base hardening and EnvironmentFile are preserved across upgrades.
+        merged = {**dict(service), **dict(overlay["Service"])}
+        self.assertEqual(merged["nonewprivileges"], "true")
+        self.assertEqual(merged["umask"], "0077")
+        self.assertEqual(merged["environmentfile"], "-/etc/maister-supervisor/workload.env")
+        self.assertEqual(merged["delegate"], "cpu memory pids")
+        self.assertEqual(merged["delegatesubgroup"], "supervisor")
+
+        # Installer writes unit files in /etc/systemd/system without removing .d/ drop-ins.
+        installer = (repo / "deploy/maister-supervisor.mjs").read_text(encoding="utf8")
+        self.assertIn("workload.service.d" not in installer and "managedUnits", installer)
+        self.assertIn('const workloadEnvironmentFile = "/etc/maister-supervisor/workload.env"', installer)
+
+    def test_delegated_controllers_and_idle_parent_refusals(self):
+        require_idle = MODULE["require_idle_qualification_parent"]
+        delegated_controllers = MODULE["delegated_controllers"]
+        populated = MODULE["populated"]
+
+        with TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            (parent / "supervisor").mkdir()
+            (parent / ".control").mkdir()
+            (parent / "cgroup.procs").write_text("\n", encoding="ascii")
+            (parent / "cgroup.subtree_control").write_text("", encoding="ascii")
+
+            with self.assertRaisesRegex(Refused, "unrelated or retained child"):
+                (parent / "retained-scope").mkdir()
+                try:
+                    require_idle(parent, {"supervisor", ".control"})
+                finally:
+                    (parent / "retained-scope").rmdir()
+
+            (parent / "cgroup.procs").write_text("4242\n", encoding="ascii")
+            with self.assertRaisesRegex(Refused, "populated"):
+                require_idle(parent, {"supervisor", ".control"})
+            (parent / "cgroup.procs").write_text("\n", encoding="ascii")
+
+            # Missing cpu/memory/pids controller in cgroup.subtree_control fails closed.
+            for partial in ("cpu memory\n", "cpu pids\n", "memory pids\n", "\n"):
+                (parent / "cgroup.subtree_control").write_text(partial, encoding="ascii")
+                with (
+                    self.subTest(partial=partial),
+                    mock.patch.dict(delegated_controllers.__wrapped__.__globals__, {"write_control": lambda *_args: None}),
+                    self.assertRaisesRegex(Refused, "could not be enabled"),
+                ):
+                    with delegated_controllers(parent, {"supervisor", ".control"}):
+                        self.fail("Missing delegated controllers must be refused")
+
+            # Already-enabled controllers pass when parent is idle.
+            (parent / "cgroup.subtree_control").write_text("cpu memory pids\n", encoding="ascii")
+            with delegated_controllers(parent, {"supervisor", ".control"}):
+                pass
+
+            (parent / "cgroup.events").write_text("populated 1\nfrozen 0\n", encoding="ascii")
+            self.assertTrue(populated(parent))
+            (parent / "cgroup.events").write_text("populated 0\nfrozen 0\n", encoding="ascii")
+            self.assertFalse(populated(parent))
+            (parent / "cgroup.events").write_text("frozen 0\n", encoding="ascii")
+            with self.assertRaisesRegex(Refused, "population is unavailable"):
+                populated(parent)
 
 
 if __name__ == "__main__":

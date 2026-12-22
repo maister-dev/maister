@@ -1,5 +1,6 @@
 """Host-side compiler for a bounded, offline Linux execution view."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 import os
@@ -12,6 +13,25 @@ from typing import Literal
 MAX_ENTRIES = 20_000
 MAX_BYTES = 128 * 1024 * 1024
 OUTPUT = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[1-9][0-9]{0,9}\.producer")
+EGRESS_MOUNT = "/run/maister-egress/egress.sock"
+UNSUPPORTED_GRANTS = (
+    "toolIds",
+    "mcpIds",
+    "destinationIds",
+    "serviceIds",
+    "readOnlyRootIds",
+    "writableRootIds",
+    "hardLimits",
+)
+FORBIDDEN_EGRESS_PREFIXES = (
+    Path("/proc"),
+    Path("/sys"),
+    Path("/dev"),
+    Path("/var/lib/maister-supervisor-workload"),
+    Path("/var/lib/maister-supervisor-connector"),
+    Path("/opt/maister-supervisor"),
+    Path("/run/maister-egress"),
+)
 
 
 class Refused(ValueError):
@@ -26,6 +46,8 @@ class WorkspaceGrant:
     protected: tuple[Path, ...] = ()
     inputs: tuple[Path, ...] = ()
     producers: tuple[Path, ...] = ()
+    egress_socket: Path | None = None
+    network: Literal["none", "allowlist"] | None = None
 
 
 @dataclass(frozen=True)
@@ -34,6 +56,8 @@ class Mount:
     destination: str
     device: int
     inode: int
+    ctime_ns: int
+    mode: int
     writable: bool
 
 
@@ -49,7 +73,7 @@ def require(condition: bool, reason: str) -> None:
         raise Refused(reason)
 
 
-def identity(path: Path) -> os.stat_result:
+def identity(path: Path, *, allow_socket: bool = False) -> os.stat_result:
     require(path.is_absolute() and path != Path("/") and ".." not in path.parts
             and not re.search(r"[\x00-\x1f\x7f]", str(path)), "Invalid workload path")
     try:
@@ -60,8 +84,14 @@ def identity(path: Path) -> os.stat_result:
         raise Refused("Missing or inaccessible workload path") from cause
     require(info.st_uid == os.geteuid() and not info.st_mode & 0o022,
             "Workload object is not private to its owner")
-    require(stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
-            "Shared or special workload object")
+    if allow_socket:
+        require(stat.S_ISSOCK(info.st_mode) and info.st_nlink == 1,
+                "Expected a private Unix egress socket")
+        require(not info.st_mode & 0o077,
+                "Egress socket must not be group or world accessible")
+    else:
+        require(stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+                "Shared or special workload object")
     return info
 
 
@@ -132,10 +162,67 @@ def check_checkout(root: Path) -> bytes:
     return sha256(b"".join(sorted(files))).digest()
 
 
+def _opt_path(value: object, label: str) -> Path | None:
+    if value is None:
+        return None
+    if isinstance(value, Path):
+        return value
+    require(type(value) is str and bool(value), f"Invalid {label} path")
+    return Path(value)
+
+
+def _path_tuple(value: object, label: str) -> tuple[Path, ...]:
+    if value is None:
+        return ()
+    require(isinstance(value, (list, tuple)), f"Invalid {label} sequence")
+    paths: list[Path] = []
+    for item in value:
+        path = _opt_path(item, label)
+        require(path is not None, f"Invalid {label} entry")
+        paths.append(path)
+    return tuple(paths)
+
+
+def grant_from_spec(spec: Mapping[str, object]) -> WorkspaceGrant:
+    require(isinstance(spec, Mapping), "Invalid workspace grant specification")
+    allowed_keys = {
+        "mode", "generation", "checkout", "protected", "inputs", "producers",
+        "egress_socket", "network", *UNSUPPORTED_GRANTS,
+    }
+    unknown = set(spec) - allowed_keys
+    require(not unknown, f"Unsupported grant fields: {', '.join(sorted(unknown))}")
+    for field in UNSUPPORTED_GRANTS:
+        if field in spec and spec[field] is not None:
+            value = spec[field]
+            require(isinstance(value, (list, tuple)) and len(value) == 0,
+                    f"Unsupported grant shape: {field}")
+    mode = spec.get("mode")
+    generation = spec.get("generation")
+    require(mode in ("none", "repo_read", "worktree"), "Unrecognized workspace mode")
+    require(type(generation) is int, "Invalid workspace generation")
+    network = spec.get("network")
+    require(network in (None, "none", "allowlist"), "Unsupported network mode")
+    return WorkspaceGrant(
+        mode=mode,
+        generation=generation,
+        checkout=_opt_path(spec.get("checkout"), "checkout"),
+        protected=_path_tuple(spec.get("protected"), "protected"),
+        inputs=_path_tuple(spec.get("inputs"), "inputs"),
+        producers=_path_tuple(spec.get("producers"), "producers"),
+        egress_socket=_opt_path(spec.get("egress_socket"), "egress_socket"),
+        network=network,
+    )
+
+
 def capture_view(grant: WorkspaceGrant) -> WorkspaceView:
     require(grant.mode in ("none", "repo_read", "worktree")
             and type(grant.generation) is int and 1 <= grant.generation <= 2_147_483_647,
             "Unrecognized mode or workspace generation")
+    require(grant.network in (None, "none", "allowlist"), "Unsupported network mode")
+    require(not (grant.network == "none" and grant.egress_socket is not None),
+            "Offline network mode cannot mount an egress socket")
+    require(not (grant.network == "allowlist" and grant.egress_socket is None),
+            "Allowlist network mode requires an egress socket")
     root = grant.checkout
     require((grant.mode == "none") == (root is None) and (root is not None or not grant.protected),
             "Checkout does not match the admitted workspace mode")
@@ -144,12 +231,13 @@ def capture_view(grant: WorkspaceGrant) -> WorkspaceView:
     mounts: list[Mount] = []
     content = sha256()
 
-    def add(source: Path, destination: str, writable: bool) -> None:
-        info = identity(source)
+    def add(source: Path, destination: str, writable: bool, *, allow_socket: bool = False) -> None:
+        info = identity(source, allow_socket=allow_socket)
         require(all((info.st_dev, info.st_ino) != (known.device, known.inode)
                     and destination != known.destination for known in mounts),
                 "Duplicate physical or logical grant")
-        mounts.append(Mount(source, destination, info.st_dev, info.st_ino, writable))
+        mounts.append(Mount(source, destination, info.st_dev, info.st_ino,
+                            info.st_ctime_ns, info.st_mode, writable))
 
     if root is not None:
         content.update(check_checkout(root))
@@ -173,6 +261,22 @@ def capture_view(grant: WorkspaceGrant) -> WorkspaceView:
                 and stat.S_ISREG(identity(path).st_mode) and not path.stat().st_mode & 0o077,
                 "Expected a separate private producer")
         add(path, "/outputs/" + path.name, True)
+    if grant.egress_socket is not None:
+        egress = grant.egress_socket
+        require(isinstance(egress, Path), "Invalid egress socket path")
+        require(not any(egress == prefix or prefix in egress.parents
+                        for prefix in FORBIDDEN_EGRESS_PREFIXES),
+                "Egress socket uses a forbidden system or state path")
+        require(root is None or (egress != root and root not in egress.parents
+                                 and egress not in root.parents),
+                "Egress socket must be distinct from workspace checkout")
+        require(all(egress != path and path not in egress.parents and egress not in path.parents
+                    for path in (*grant.protected, *grant.inputs, *grant.producers)),
+                "Egress socket must be distinct from workspace grants")
+        parent_info = identity(egress.parent)
+        require(stat.S_ISDIR(parent_info.st_mode) and not parent_info.st_mode & 0o077,
+                "Egress socket parent must be a private directory")
+        add(egress, EGRESS_MOUNT, True, allow_socket=True)
     return WorkspaceView(grant, tuple(mounts), content.hexdigest())
 
 

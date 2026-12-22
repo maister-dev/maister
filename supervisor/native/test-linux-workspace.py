@@ -1,10 +1,13 @@
 """Portable controls for the real Linux view builder. These do not run Bubblewrap."""
 
+import json
 import os
 from pathlib import Path
 import runpy
+import socket
 import subprocess
 import tempfile
+import time
 import unittest
 from uuid import uuid4
 
@@ -13,6 +16,7 @@ from maister_linux_workspace import (
     WorkspaceGrant,
     capture_view,
     check_mounts,
+    grant_from_spec,
     verify_view,
 )
 
@@ -45,6 +49,15 @@ class WorkspaceControls(unittest.TestCase):
         subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args],
                        cwd=self.repository, check=True, capture_output=True,
                        env={"HOME": str(self.root), "PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1"})
+
+    def bind_egress_socket(self, path: Path, mode: int = 0o600) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.chmod(0o700)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(sock.close)
+        sock.bind(str(path))
+        path.chmod(mode)
+        return path
 
     def test_failed_reap_preserves_the_retirement_refusal(self) -> None:
         launcher = runpy.run_path(str(Path(__file__).with_name("maister-linux-launcher")))
@@ -156,6 +169,270 @@ class WorkspaceControls(unittest.TestCase):
         self.context.mkdir()
         with self.assertRaises(Refused):
             verify_view(next_view, 1)
+
+    def test_unsupported_grant_shapes_and_disallowed_combinations_are_refused(self) -> None:
+        egress = self.bind_egress_socket(self.root / "egress" / "egress.sock")
+        base_spec: dict[str, object] = {
+            "mode": "worktree",
+            "generation": 1,
+            "checkout": str(self.checkout),
+            "protected": [str(self.context)],
+            "inputs": [str(self.sealed)],
+            "producers": [str(self.output)],
+            "network": "none",
+            "toolIds": [],
+            "mcpIds": [],
+            "destinationIds": [],
+            "serviceIds": [],
+            "readOnlyRootIds": [],
+            "writableRootIds": [],
+            "hardLimits": [],
+        }
+        empty_view = capture_view(grant_from_spec(base_spec))
+        verify_view(empty_view, 1)
+
+        for field in (
+            "toolIds",
+            "mcpIds",
+            "destinationIds",
+            "serviceIds",
+            "readOnlyRootIds",
+            "writableRootIds",
+            "hardLimits",
+        ):
+            with self.subTest(unsupported_field=field):
+                with self.assertRaises(Refused):
+                    grant_from_spec({**base_spec, field: ["unexpected"]})
+                with self.assertRaises(Refused):
+                    grant_from_spec({**base_spec, field: "unexpected"})
+
+        for bad_spec in (
+            {**base_spec, "unknownGrant": ["x"]},
+            {**base_spec, "network": "public"},
+            {**base_spec, "network": "none", "egress_socket": str(egress)},
+            {**base_spec, "network": "allowlist"},
+            {**base_spec, "mode": "none", "checkout": None, "protected": [str(self.context)]},
+            {**base_spec, "mode": "repo_read", "checkout": None, "protected": []},
+            {**base_spec, "mode": "worktree", "checkout": None, "protected": []},
+        ):
+            with self.subTest(bad_spec=bad_spec), self.assertRaises(Refused):
+                capture_view(grant_from_spec(bad_spec))
+
+        for bad_grant in (
+            WorkspaceGrant("none", 1, protected=(self.context,)),
+            WorkspaceGrant("repo_read", 1, checkout=None),
+            WorkspaceGrant("worktree", 1, checkout=None),
+            WorkspaceGrant("worktree", 1, self.checkout, network="none", egress_socket=egress),
+            WorkspaceGrant("worktree", 1, self.checkout, network="allowlist", egress_socket=None),
+            WorkspaceGrant("worktree", 1, self.checkout, network="public"),  # type: ignore[arg-type]
+        ):
+            with self.subTest(bad_grant=bad_grant), self.assertRaises(Refused):
+                capture_view(bad_grant)
+
+    def test_valid_egress_socket_mounts_without_exposing_host_parent_directory(self) -> None:
+        launcher = runpy.run_path(str(Path(__file__).with_name("maister-linux-launcher")))
+        egress_dir = self.root / "egress"
+        egress = self.bind_egress_socket(egress_dir / "egress.sock", mode=0o600)
+        (egress_dir / "host-secret").write_text("do-not-expose")
+
+        grant = grant_from_spec({
+            "mode": "worktree",
+            "generation": 2,
+            "checkout": str(self.checkout),
+            "protected": [str(self.context)],
+            "inputs": [str(self.sealed)],
+            "producers": [str(self.output)],
+            "network": "allowlist",
+            "egress_socket": str(egress),
+        })
+        view = capture_view(grant)
+        verify_view(view, 2)
+
+        command = launcher["sandbox_command"](view, {}, "pass", ())
+        args = command[:command.index("--")]
+        mounts = {args[i + 2]: (arg, args[i + 1]) for i, arg in enumerate(args)
+                  if arg in ("--bind", "--ro-bind")}
+        self.assertEqual(mounts["/run/maister-egress/egress.sock"], ("--bind", str(egress)))
+        self.assertNotIn(str(egress_dir), args)
+        self.assertNotIn(str(self.root), args)
+
+        # Verify tmpfs parent /run/maister-egress is mounted with 0700 perms and remounted ro.
+        tmpfs_indices = [i for i, arg in enumerate(args) if arg == "--tmpfs" and args[i + 1] == "/run/maister-egress"]
+        self.assertEqual(len(tmpfs_indices), 1)
+        idx = tmpfs_indices[0]
+        self.assertEqual(args[idx - 2:idx], ["--perms", "0700"])
+        self.assertIn("/run/maister-egress", [args[i + 1] for i, a in enumerate(args) if a == "--remount-ro"])
+
+        # Offline view without egress_socket must not create /run/maister-egress at all.
+        offline_view = capture_view(WorkspaceGrant("none", 1))
+        offline_args = launcher["sandbox_command"](offline_view, {}, "pass", ())
+        self.assertNotIn("/run/maister-egress", offline_args)
+
+    def test_egress_socket_refuses_non_socket_permissive_symlink_missing_and_tamper(self) -> None:
+        egress_dir = self.root / "egress-bad"
+        egress_dir.mkdir(mode=0o700)
+
+        regular = egress_dir / "regular.sock"
+        regular.write_text("not a socket")
+        regular.chmod(0o600)
+
+        sock_660 = self.bind_egress_socket(egress_dir / "group.sock", mode=0o660)
+        sock_666 = self.bind_egress_socket(egress_dir / "world.sock", mode=0o666)
+        sock_644 = self.bind_egress_socket(egress_dir / "readable.sock", mode=0o644)
+        sock_777 = self.bind_egress_socket(egress_dir / "exec.sock", mode=0o777)
+
+        valid = self.bind_egress_socket(egress_dir / "valid.sock", mode=0o600)
+        symlink_sock = egress_dir / "link.sock"
+        symlink_sock.symlink_to(valid)
+
+        symlink_parent = self.root / "egress-link"
+        symlink_parent.symlink_to(egress_dir)
+        via_symlink_parent = symlink_parent / "valid.sock"
+
+        missing = egress_dir / "missing.sock"
+
+        in_checkout = self.bind_egress_socket(self.checkout / "inside.sock", mode=0o600)
+
+        public_parent = self.root / "egress-public-parent"
+        public_parent.mkdir(mode=0o755)
+        public_parent.chmod(0o755)
+        sock_in_public_parent = self.bind_egress_socket(public_parent / "egress.sock", mode=0o600)
+        public_parent.chmod(0o755)
+
+        for bad_path in (
+            regular,
+            egress_dir,
+            sock_660,
+            sock_666,
+            sock_644,
+            sock_777,
+            symlink_sock,
+            via_symlink_parent,
+            missing,
+            sock_in_public_parent,
+            self.sealed,
+            self.output,
+            Path("/run/maister-egress/egress.sock"),
+            Path("/var/lib/maister-supervisor-workload/egress.sock"),
+        ):
+            with self.subTest(bad_path=bad_path), self.assertRaises(Refused):
+                capture_view(WorkspaceGrant("none", 1, egress_socket=bad_path))
+        with self.assertRaises(Refused):
+            capture_view(WorkspaceGrant("worktree", 1, self.checkout, egress_socket=in_checkout))
+        in_checkout.unlink()
+
+        # Post-capture chmod or replacement invalidates verify_view before release.
+        tampered = self.bind_egress_socket(egress_dir / "tamper.sock", mode=0o600)
+        view = capture_view(WorkspaceGrant("none", 1, egress_socket=tampered))
+        tampered.chmod(0o660)
+        with self.assertRaises(Refused):
+            verify_view(view, 1)
+
+        tampered.chmod(0o600)
+        view = capture_view(WorkspaceGrant("none", 1, egress_socket=tampered))
+        tampered.unlink()
+        with self.assertRaises(Refused):
+            verify_view(view, 1)
+
+        self.bind_egress_socket(tampered, mode=0o600)
+        with self.assertRaises(Refused):
+            verify_view(view, 1)
+
+    def test_launcher_enforces_namespaces_caps_no_new_privs_and_private_state(self) -> None:
+        launcher = runpy.run_path(str(Path(__file__).with_name("maister-linux-launcher")))
+        view = capture_view(WorkspaceGrant("none", 1))
+        command = launcher["sandbox_command"](view, {}, "pass", ())
+        args = command[:command.index("--")]
+
+        for flag in (
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-uts",
+            "--unshare-ipc",
+            "--unshare-net",
+            "--unshare-cgroup",
+            "--disable-userns",
+            "--assert-userns-disabled",
+            "--new-session",
+            "--die-with-parent",
+            "--as-pid-1",
+            "--clearenv",
+        ):
+            self.assertIn(flag, args)
+
+        pairs = {(args[i], args[i + 1]) for i in range(len(args) - 1)}
+        for pair in (
+            ("--cap-drop", "ALL"),
+            ("--proc", "/proc"),
+            ("--dev", "/dev"),
+            ("--tmpfs", "/tmp"),
+            ("--dir", "/tmp/home"),
+            ("--remount-ro", "/"),
+            ("--setenv", "HOME"),
+            ("--setenv", "TMPDIR"),
+            ("--setenv", "PATH"),
+            ("--setenv", "LC_ALL"),
+        ):
+            self.assertIn(pair, pairs)
+
+        gate = launcher["GATE"]
+        self.assertIn("NoNewPrivs", gate)
+        self.assertIn("CapEff", gate)
+        self.assertIn("S_ISSOCK", gate)
+        self.assertIn("/run/maister-egress", gate)
+        self.assertIn("st_ctime_ns", gate)
+        self.assertIn("st_mode", gate)
+
+        # Verify evidence entries carry the 6-tuple (destination, device, inode, ctime_ns, mode, writable).
+        egress = self.bind_egress_socket(self.root / "egress-evidence" / "egress.sock", mode=0o600)
+        egress_view = capture_view(WorkspaceGrant("none", 1, egress_socket=egress))
+        egress_command = launcher["sandbox_command"](egress_view, {}, "pass", ())
+        header = json.loads(egress_command[egress_command.index(gate) + 1])
+        self.assertEqual(len(header[1]), 1)
+        self.assertEqual(len(header[1][0]), 6)
+
+        # Forged view claiming an egress_socket without the corresponding mount must fail.
+        forged_view = type(view)(
+            WorkspaceGrant("none", 1, egress_socket=egress),
+            view.mounts,
+            view.content,
+        )
+        with self.assertRaises(Refused):
+            launcher["sandbox_command"](forged_view, {}, "pass", ())
+
+    def test_egress_socket_and_producer_refuse_same_inode_recreation_after_capture(self) -> None:
+        egress_dir = self.root / "egress-reuse"
+        egress_dir.mkdir(mode=0o700)
+        sock_path = egress_dir / "egress.sock"
+
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.bind(str(sock_path))
+        sock_path.chmod(0o600)
+        sock.close()
+
+        view = capture_view(WorkspaceGrant("none", 1, egress_socket=sock_path, producers=(self.output,)))
+
+        # Close/unlink/recreate socket and unlink/recreate producer at the same paths.
+        # On overlayfs/tmpfs this reuses st_dev + st_ino while advancing st_ctime_ns
+        # (pause past one coarse kernel timer tick on tmpfs).
+        time.sleep(0.02)
+        sock_path.unlink()
+        replacement = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(replacement.close)
+        replacement.bind(str(sock_path))
+        sock_path.chmod(0o600)
+        with self.assertRaises(Refused):
+            verify_view(view, 1)
+
+        # Restore socket view on fresh capture, then unlink and recreate producer at the same path.
+        view_with_producer = capture_view(
+            WorkspaceGrant("none", 1, egress_socket=sock_path, producers=(self.output,))
+        )
+        time.sleep(0.02)
+        self.output.unlink()
+        self.output.touch(mode=0o600)
+        with self.assertRaises(Refused):
+            verify_view(view_with_producer, 1)
 
 
 if __name__ == "__main__":

@@ -11,8 +11,10 @@ import sys
 import tempfile
 import unittest
 from dataclasses import asdict, replace
+from unittest import mock
 from uuid import uuid4
 
+import maister_linux_scope as scope_mod
 from maister_linux_scope import (
     DirectoryIdentity,
     ScopeError,
@@ -68,6 +70,135 @@ class PortableScopeTests(unittest.TestCase):
             with self.assertRaises(ScopeError):
                 with open_workload_parent(Path(temporary), self.witness.boot_id):
                     self.fail("A regular directory must never be a delegation")
+
+    def _prepare_fake_delegation(
+        self,
+        root: Path,
+        *,
+        controllers: str = "cpu memory pids\n",
+        parent_procs: str = "\n",
+        parent_type: str = "domain\n",
+    ) -> tuple[Path, Path, str]:
+        boot = str(uuid4())
+        service = root / "system.slice/maister-supervisor-workload.service"
+        workloads = service / "workloads"
+        workloads.mkdir(parents=True, mode=0o700)
+        (workloads / "cgroup.type").write_text(parent_type, encoding="ascii")
+        (workloads / "cgroup.procs").write_text(parent_procs, encoding="ascii")
+        (workloads / "cgroup.subtree_control").write_text(controllers, encoding="ascii")
+        return root, workloads, boot
+
+    def test_open_workload_parent_rejects_missing_controllers_and_non_empty_parent(self) -> None:
+        resident = "/system.slice/maister-supervisor-workload.service/supervisor"
+        for label, kwargs in (
+            ("missing_cpu", {"controllers": "memory pids\n"}),
+            ("missing_memory", {"controllers": "cpu pids\n"}),
+            ("missing_pids", {"controllers": "cpu memory\n"}),
+            ("no_controllers", {"controllers": "\n"}),
+            ("populated_parent", {"parent_procs": "4242\n"}),
+            ("threaded_parent", {"parent_type": "threaded\n"}),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temporary:
+                mount, workloads, boot = self._prepare_fake_delegation(Path(temporary), **kwargs)
+                with (
+                    mock.patch.object(scope_mod, "CGROUP_MOUNT", mount),
+                    mock.patch.object(scope_mod, "read_boot_id", return_value=boot),
+                    mock.patch.object(scope_mod, "_membership", return_value=resident),
+                    mock.patch.object(scope_mod, "_mount_is_cgroup2", return_value=True),
+                    mock.patch.object(os, "getuid", return_value=1000),
+                    mock.patch.object(os, "geteuid", return_value=1000),
+                    self.assertRaises(ScopeError),
+                ):
+                    with open_workload_parent(workloads, boot):
+                        self.fail(f"Invalid delegation ({label}) must be refused")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            mount, workloads, boot = self._prepare_fake_delegation(Path(temporary))
+            for outside in (
+                "/system.slice/maister-supervisor-connector.service",
+                "/system.slice/maister-supervisor-workload.service",
+                "/system.slice/maister-supervisor-workload.service/workloads",
+            ):
+                with (
+                    self.subTest(membership=outside),
+                    mock.patch.object(scope_mod, "CGROUP_MOUNT", mount),
+                    mock.patch.object(scope_mod, "read_boot_id", return_value=boot),
+                    mock.patch.object(scope_mod, "_membership", return_value=outside),
+                    mock.patch.object(scope_mod, "_mount_is_cgroup2", return_value=True),
+                    mock.patch.object(os, "getuid", return_value=1000),
+                    mock.patch.object(os, "geteuid", return_value=1000),
+                    self.assertRaises(ScopeError),
+                ):
+                    with open_workload_parent(workloads, boot):
+                        self.fail("Launcher outside workload service leaves must be refused")
+
+    def test_verify_retired_and_retire_scope_refuse_non_empty_or_surviving_descendant(self) -> None:
+        resident = "/system.slice/maister-supervisor-workload.service/supervisor"
+        with tempfile.TemporaryDirectory() as temporary:
+            mount, workloads, boot = self._prepare_fake_delegation(Path(temporary))
+            execution_id = str(uuid4())
+            leaf = workloads / execution_id
+            leaf.mkdir(mode=0o700)
+            (leaf / "cgroup.events").write_text("populated 1\nfrozen 0\n", encoding="ascii")
+            (leaf / "cgroup.kill").write_text("", encoding="ascii")
+
+            leaf_stat = leaf.stat()
+            parent_stat = workloads.stat()
+
+            with (
+                mock.patch.object(scope_mod, "CGROUP_MOUNT", mount),
+                mock.patch.object(scope_mod, "read_boot_id", return_value=boot),
+                mock.patch.object(scope_mod, "_membership", return_value=resident),
+                mock.patch.object(scope_mod, "_mount_is_cgroup2", return_value=True),
+                mock.patch.object(os, "getuid", return_value=1000),
+                mock.patch.object(os, "geteuid", return_value=1000),
+            ):
+                with open_workload_parent(workloads, boot) as parent:
+                    witness = ScopeWitness(
+                        execution_id=execution_id,
+                        boot_id=boot,
+                        parent=DirectoryIdentity(parent_stat.st_dev, parent_stat.st_ino),
+                        scope=DirectoryIdentity(leaf_stat.st_dev, leaf_stat.st_ino),
+                        limits=LIMITS,
+                    )
+                    # Populated cgroup with surviving descendant is unretired.
+                    self.assertFalse(verify_retired(parent, witness))
+                    with self.assertRaisesRegex(ScopeError, "Linux scope remains populated"):
+                        retire_scope(parent, witness, timeout_ms=20)
+                    self.assertTrue(leaf.is_dir())
+                    self.assertEqual((leaf / "cgroup.kill").read_text(encoding="ascii"), "1")
+                    self.assertFalse(verify_retired(parent, witness))
+
+                    # Even if cgroup.events reads populated 0 while directory still exists,
+                    # verify_retired must report False until the cgroup is removed.
+                    (leaf / "cgroup.events").write_text("populated 0\nfrozen 0\n", encoding="ascii")
+                    self.assertFalse(verify_retired(parent, witness))
+
+                    # Repopulation before rmdir is also refused.
+                    with mock.patch.object(scope_mod, "_populated", side_effect=[False, False, True]):
+                        with self.assertRaisesRegex(ScopeError, "Linux scope repopulated"):
+                            retire_scope(parent, witness, timeout_ms=20)
+                    self.assertTrue(leaf.is_dir())
+
+                    # Replacement inode at the same cgroup name must raise ScopeError.
+                    (leaf / "cgroup.events").unlink()
+                    (leaf / "cgroup.kill").unlink()
+                    leaf.rmdir()
+                    self.assertTrue(verify_retired(parent, witness))
+
+                    replacement = workloads / execution_id
+                    replacement.mkdir(mode=0o700)
+                    if replacement.stat().st_ino == leaf_stat.st_ino:
+                        placeholder = workloads / str(uuid4())
+                        placeholder.mkdir(mode=0o700)
+                        replacement.rmdir()
+                        replacement.mkdir(mode=0o700)
+                        placeholder.rmdir()
+                    if replacement.stat().st_ino != leaf_stat.st_ino:
+                        with self.assertRaisesRegex(ScopeError, "replacement inode"):
+                            verify_retired(parent, witness)
+                    replacement.rmdir()
+                    self.assertTrue(verify_retired(parent, witness))
 
 
 def start_scope_child(parent: WorkloadParent, witness: ScopeWitness) -> int:
