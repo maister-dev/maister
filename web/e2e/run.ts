@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { readFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +9,7 @@ import pino from "pino";
 import {
   prepareE2eDatabase,
   prepareNativeCompanyBrainDatabase,
+  prepareSpacesDatabase,
 } from "./_seed/prepare-db";
 
 import {
@@ -331,6 +333,67 @@ function runE2eChild(
   });
 }
 
+// Only the reviewed setup + authed Spaces combination has a narrow seed.
+// A file argument is a regex in Playwright, so confirm what actually matched.
+async function collectSpacesSelection(
+  args: readonly string[],
+  environment: NodeJS.ProcessEnv,
+  invocation: Invocation,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const file = path.join(invocation.directory, "spaces-selection.json");
+  const code = await runE2eChild(
+    {
+      program: "pnpm",
+      args: [
+        "exec",
+        "playwright",
+        "test",
+        ...args,
+        "--list",
+        "--reporter=json",
+      ],
+      label: "Spaces collection",
+    },
+    { ...environment, PLAYWRIGHT_JSON_OUTPUT_FILE: file },
+    signal,
+    (child) =>
+      registerSpawnedProcess(
+        invocation,
+        e2eProcessRecord(invocation, "e2e", "playwright"),
+        child,
+      ),
+  );
+
+  if (code !== 0) throw new Error(`Spaces collection exited with code ${code}`);
+  const report: {
+    suites: Array<{
+      file: string;
+      specs: Array<{ tests: Array<{ projectName: string }> }>;
+      suites?: unknown[];
+    }>;
+  } = JSON.parse(await readFile(file, "utf8"));
+
+  await unlink(file);
+  const owners = new Set<string>();
+
+  for (const suite of report.suites) {
+    if (suite.suites?.length) throw new Error("Unmapped nested Spaces suite");
+    for (const spec of suite.specs) {
+      for (const test of spec.tests)
+        owners.add(`${test.projectName}/${suite.file}`);
+    }
+  }
+  if (
+    owners.size !== 2 ||
+    !owners.has("setup/auth.setup.ts") ||
+    !owners.has("authed/spaces-delivery.spec.ts")
+  )
+    throw new Error(
+      "Unexpected Playwright selection for the Spaces fixture set",
+    );
+}
+
 export async function runE2eInvocation(
   arguments_: readonly string[],
   environment: NodeJS.ProcessEnv = process.env,
@@ -359,6 +422,24 @@ export async function runE2eInvocation(
     let databaseUrl = "postgresql://collection.invalid/metadata";
 
     if (!discovery) {
+      const spacesOnly =
+        arguments_[0] === "e2e/spaces-delivery.spec.ts" &&
+        (arguments_.length === 1 ||
+          (arguments_.length === 3 && arguments_[1] === "--grep"));
+
+      if (spacesOnly) {
+        await collectSpacesSelection(
+          arguments_,
+          buildE2ePlaywrightEnvironment(
+            { ...environment, ...e2eInvocation.environment },
+            databaseUrl,
+            worktreesRoot,
+          ),
+          invocation,
+          signal,
+        );
+        throwIfE2eInvocationInterrupted(signal);
+      }
       testDatabase = await startBarePostgresTestDb({
         databaseName: "maister_e2e",
         lane: "e2e",
@@ -369,7 +450,9 @@ export async function runE2eInvocation(
 
       const prepareDatabase = nativeCompanyBrain
         ? prepareNativeCompanyBrainDatabase
-        : prepareE2eDatabase;
+        : spacesOnly
+          ? prepareSpacesDatabase
+          : prepareE2eDatabase;
 
       const migrationEnvironment = buildE2eMigrationEnvironment(
         { ...environment, ...e2eInvocation.environment },

@@ -18,7 +18,7 @@ import { seedScratchRun } from "../test-support/execution-host-seed";
 
 import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadSpacesFixtures } from "./_seed/fixtures";
 
 const execFileAsync = promisify(execFile);
 
@@ -46,7 +46,7 @@ async function seedSpaceDraft(
   siblingProjectId?: string,
   coverageKind: "deliverable_only" | "release_coupled" = "deliverable_only",
 ) {
-  const { adminEmail } = loadFixtures();
+  const { adminEmail } = loadSpacesFixtures();
   const spaceId = randomUUID();
   const discussionId = randomUUID();
   const proposalId = randomUUID();
@@ -147,7 +147,7 @@ async function seedSpaceDraft(
 test("SPC-08 confirms a pinned Space draft and navigates to the linked project task @product-browser", async ({
   page,
 }) => {
-  const { projAlpha, projBeta } = loadFixtures().byKey.spaces;
+  const { projAlpha, projBeta } = loadSpacesFixtures().byKey.spaces;
   const title = "Make package compatibility visible";
   const { spaceId, spaceName, discussionId, messageId, tasks } =
     await seedSpaceDraft(
@@ -395,7 +395,7 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
   await expect(
     review.getByText("Outcome accepted", { exact: true }),
   ).toBeVisible();
-  const viewer = loadFixtures().byKey.spaces.restrictedMember;
+  const viewer = loadSpacesFixtures().byKey.spaces.restrictedMember;
   const grantId = randomUUID();
 
   await withE2EDb(async (pool) => {
@@ -448,7 +448,7 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
 test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product-browser", async ({
   page,
 }) => {
-  const { projAlpha, projBeta } = loadFixtures().byKey.spaces;
+  const { projAlpha, projBeta } = loadSpacesFixtures().byKey.spaces;
   const title = "Coordinate a compatible launch stack";
   const { spaceId, spaceName, discussionId, tasks } = await seedSpaceDraft(
     projAlpha.id,
@@ -591,7 +591,7 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
         "./scripts/_register-shim.mjs",
         "scripts/record-space-qualification.ts",
         releaseSetId,
-        loadFixtures().users.admin.id,
+        loadSpacesFixtures().users.admin.id,
         reportPath,
       ],
       { timeout: 15_000 },
@@ -655,7 +655,7 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
 test("E2E-SDS-06 binds an unbound discussion through the scoped preview", async ({
   page,
 }) => {
-  const { spaceA } = loadFixtures().byKey.spaces;
+  const { spaceA } = loadSpacesFixtures().byKey.spaces;
   const created = await page.request.post("/api/space-discussions", {
     headers: { "Idempotency-Key": randomUUID() },
     data: {

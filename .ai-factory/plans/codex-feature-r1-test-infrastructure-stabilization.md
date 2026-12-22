@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C7 selection pilot. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C8 title controls. Hosted CI is not authorized.
 
 ## Settings
 
@@ -462,6 +462,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - C7 partial. List RED acquired a DB. GREEN default list 421 cases across 108 files, no DB or Next build. Wrapper and migration contracts 25/25. Both migration lineages and native or standard seed now run as registered children. Extracted typed user and Spaces sets. Full scenario provisioning still uses the existing complete seed. Web typecheck passed. Browser execution remains to be qualified.
 
 - C5 new evidence. In the original 39-file command, Docker Desktop returned a running healthy bridge container with requested port 5432/tcp and empty published bindings. The existing bounded retry could exhaust before SQL. Captured requested and effective binding counts, health, state and OOM flag on verified owned cleanup. Do not restart shared Docker or loosen retry bounds. MCP discovery now verifies the owned project and follows catalog cursors to the seeded agent.
+
+- C7 selection pilot. All nine Playwright configurations listed on Node 24.24.0. Flow metadata includes E2E-RWS-06 on Chromium and Firefox. Full-seed SPC-08 failed preflight on occupied 3100, then passed admin setup and browser on E2E_PORT=43191 E2E_SUPERVISOR_PORT=43192. Focused Spaces-only provisioning requires setup/auth.setup.ts and authed/spaces-delivery.spec.ts in actual collection. Narrow selection uses the existing admin, platform runtime, Spaces projects and task number reconciliation. Typecheck and 30 wrapper, migration and lifecycle controls passed. Pending real pilot.
 
 ## Commit Plan
 

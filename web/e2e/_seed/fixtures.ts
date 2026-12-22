@@ -361,6 +361,29 @@ export type E2EFixtures = {
   };
 };
 
+export type SpacesFixtures = Pick<
+  E2EFixtures,
+  "adminEmail" | "adminPassword"
+> & {
+  users: Pick<E2EFixtures["users"], "admin">;
+  byKey: Pick<E2EFixtures["byKey"], "spaces">;
+};
+
+export function loadSpacesFixtures(): SpacesFixtures {
+  const fixtures: SpacesFixtures = JSON.parse(
+    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+  );
+
+  if (
+    !fixtures.users?.admin?.id ||
+    !fixtures.adminEmail ||
+    !fixtures.byKey?.spaces?.spaceA?.id
+  )
+    throw new Error("Spaces requires seeded admin and Space records");
+
+  return fixtures;
+}
+
 export function loadFixtures(): E2EFixtures {
   return JSON.parse(
     readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),

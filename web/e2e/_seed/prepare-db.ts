@@ -7,6 +7,13 @@ async function migrateE2eDatabase(run: RunPreparation): Promise<void> {
   }
 }
 
+export async function prepareSpacesDatabase(
+  run: RunPreparation,
+): Promise<void> {
+  await migrateE2eDatabase(run);
+  await run(["e2e/_seed/seed-spaces.ts"], "Spaces seed");
+}
+
 export async function prepareE2eDatabase(run: RunPreparation): Promise<void> {
   await migrateE2eDatabase(run);
   await run(["e2e/_seed/seed-e2e.ts"], "E2E seed");

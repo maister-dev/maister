@@ -22,7 +22,7 @@
 //     gate reruns to a fresh review — so the return route's
 //     resolveBaseRef/logRange/diffRange operate on real git state.
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
-import type { E2EUserFixture as UserFixture } from "./fixtures";
+import type { E2EUserFixture as UserFixture, SpacesFixtures } from "./fixtures";
 
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -8771,6 +8771,73 @@ async function seedM38DecideFixture(
   };
 }
 
+function seedAdmin(pool: Pool): Promise<UserFixture> {
+  return insertUser(pool, {
+    email: ADMIN_EMAIL,
+    password: ADMIN_PASSWORD,
+    name: "E2E Admin",
+    role: "admin",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+}
+
+async function writeSeedFixtures(pool: Pool, fixtures: object): Promise<void> {
+  const outDir = path.resolve("e2e/.auth");
+
+  // ADR-078 D1: raw-SQL task fixtures above do not advance the per-project
+  // allocation counter — reconcile every project so runtime createTask
+  // never collides with a seeded number.
+  await pool.query(
+    `UPDATE projects p
+       SET next_task_number = GREATEST(
+         p.next_task_number,
+         COALESCE((SELECT MAX(t.number) + 1 FROM tasks t WHERE t.project_id = p.id), 1)
+       )`,
+  );
+
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(
+    path.join(outDir, "fixtures.json"),
+    `${JSON.stringify(fixtures, null, 2)}\n`,
+    "utf8",
+  );
+}
+
+export async function seedSpacesDatabase(): Promise<void> {
+  const url = process.env.DB_URL;
+
+  if (!url) throw new Error("Spaces seed requires the isolated test database");
+  const pool = createE2EDbPool(url);
+
+  try {
+    const admin = await seedAdmin(pool);
+
+    await seedPlatformRuntime(pool);
+    const spaces = await seedSpacesFixture(
+      pool,
+      admin.id,
+      RUNTIME_ROOT,
+      seedLaunchableProjectFixture,
+    );
+
+    await writeSeedFixtures(pool, {
+      adminEmail: admin.email,
+      adminPassword: admin.password,
+      users: { admin },
+      byKey: { spaces },
+    } satisfies SpacesFixtures);
+    console.info(
+      JSON.stringify({
+        event: "browser-seed",
+        sets: ["admin", "platform", "spaces"],
+      }),
+    );
+  } finally {
+    await pool.end();
+  }
+}
+
 async function main(): Promise<void> {
   const url = process.env.DB_URL;
 
@@ -8826,14 +8893,7 @@ async function main(): Promise<void> {
       ],
     ]);
 
-    const admin = await insertUser(pool, {
-      email: ADMIN_EMAIL,
-      password: ADMIN_PASSWORD,
-      name: "E2E Admin",
-      role: "admin",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
+    const admin = await seedAdmin(pool);
     const mustChange = await insertUser(pool, {
       email: MUST_CHANGE_EMAIL,
       password: MUST_CHANGE_PASSWORD,
@@ -9249,25 +9309,8 @@ You answer when summoned by an @mention.
         spaces,
       },
     };
-    const outDir = path.resolve("e2e/.auth");
 
-    // ADR-078 D1: raw-SQL task fixtures above do not advance the per-project
-    // allocation counter — reconcile every project so runtime createTask
-    // never collides with a seeded number.
-    await pool.query(
-      `UPDATE projects p
-       SET next_task_number = GREATEST(
-         p.next_task_number,
-         COALESCE((SELECT MAX(t.number) + 1 FROM tasks t WHERE t.project_id = p.id), 1)
-       )`,
-    );
-
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(
-      path.join(outDir, "fixtures.json"),
-      `${JSON.stringify(fixtures, null, 2)}\n`,
-      "utf8",
-    );
+    await writeSeedFixtures(pool, fixtures);
     console.log(
       `seed-e2e: seeded m11a ${m11a.runId}, m11b ${m11b.runId}, m12 ${m12.runId} (${M12_SLUG}), board ${board.projectSlug}, scratch ${scratch.projectSlug}` +
         `, m11c-visible ${m11cVisible.runId} (${M11C_VISIBLE_SLUG}), m11c-refuse ${m11cRefuse.taskId} (${M11C_REFUSE_SLUG})` +
