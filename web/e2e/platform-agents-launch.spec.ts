@@ -11,7 +11,7 @@ import path from "node:path";
 import { test, expect } from "@playwright/test";
 
 import { withE2EDb, singleValue } from "./_seed/db";
-import { accountForCase } from "./_seed/account";
+import { activeMemberForCase } from "./_seed/account";
 import { loadPlatformAgents } from "./_seed/fixtures";
 import {
   E2E_HOLD_TURN_MARKER,
@@ -248,11 +248,7 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
         { timeout: 30_000 },
       )
       .toBe("Done");
-    const viewer = await accountForCase(test.info(), {
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
+    const viewer = await activeMemberForCase(test.info());
 
     await withE2EDb((pool) =>
       pool.query(

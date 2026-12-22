@@ -402,6 +402,10 @@ export function loadRegistration(): E2ERegistrationFixture {
   return registration.parse(readBrowserFixtureRecord("registration"));
 }
 
+export function loadMember(): E2EUserFixture {
+  return memberBase.parse(readBrowserFixtureData()).users.member;
+}
+
 export function loadHumanAsk(): E2EHumanAskFixture {
   return humanAsk.parse(readBrowserFixtureRecord("humanAsk"));
 }

@@ -1,28 +1,44 @@
+import { randomUUID } from "node:crypto";
+
 import { test, expect } from "@playwright/test";
 
 import { chooseSelectOption } from "./_seed/select-field";
 import { singleValue, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadBrowserBase, loadReviewBoard } from "./_seed/fixtures";
+import { createScenarioMember } from "./_seed/scenario-member";
+import { scenarioNamespace } from "./_seed/scenario-namespace";
 
-const SLUG = "e2e-acceptance-board";
+async function establishMembership(
+  projectId: string,
+  userId: string,
+  role: "admin" | "member",
+): Promise<void> {
+  const admin = loadBrowserBase().users.admin;
+
+  await withE2EDb((pool) =>
+    pool.query(
+      "INSERT INTO project_members(id,project_id,user_id,role,added_by) VALUES($1,$2,$3,$4,$5)",
+      [randomUUID(), projectId, userId, role, admin.id],
+    ),
+  );
+}
 
 test("members panel renders on the members tab", async ({ page }) => {
-  await page.goto(`/projects/${SLUG}?tab=members`);
+  await page.goto(`/projects/${loadReviewBoard().projectSlug}?tab=members`);
   await expect(
     page.getByRole("heading", { name: "Team members" }),
   ).toBeVisible();
 });
 
-// add → change role → remove must run in order: each step depends on the
-// previous one having written state to the shared e2e DB.
 test.describe("member lifecycle", () => {
-  test.describe.configure({ mode: "serial" });
-
   test("add an existing user as a member", async ({ page }) => {
-    const { users, byKey } = loadFixtures();
-    const { projectId } = byKey.board;
+    const { projectId } = loadReviewBoard();
 
-    await page.goto(`/projects/${SLUG}?tab=members`);
+    await using member = await createScenarioMember(
+      "project-" + scenarioNamespace(test.info()),
+    );
+
+    await page.goto(`/projects/${loadReviewBoard().projectSlug}?tab=members`);
     await expect(
       page.getByRole("heading", { name: "Team members" }),
     ).toBeVisible();
@@ -39,11 +55,11 @@ test.describe("member lifecycle", () => {
     // Search for the candidate.
     await dialog
       .getByPlaceholder("Search by name or email…")
-      .fill(users.memberCandidate.email);
+      .fill(member.email);
 
     // Wait for the candidate to appear and click it.
-    await expect(dialog.getByText(users.memberCandidate.email)).toBeVisible();
-    await dialog.getByText(users.memberCandidate.email).click();
+    await expect(dialog.getByText(member.email)).toBeVisible();
+    await dialog.getByText(member.email).click();
 
     // Choose role member.
     await chooseSelectOption(dialog, /Role$/u, { value: "member" });
@@ -58,33 +74,38 @@ test.describe("member lifecycle", () => {
        FROM project_members pm
        JOIN users u ON u.id = pm.user_id
        WHERE pm.project_id = $1 AND u.email = $2`,
-      [projectId, users.memberCandidate.email],
+      [projectId, member.email],
     );
     const addedBy = await singleValue<string>(
       `SELECT pm.added_by AS value
        FROM project_members pm
        JOIN users u ON u.id = pm.user_id
        WHERE pm.project_id = $1 AND u.email = $2`,
-      [projectId, users.memberCandidate.email],
+      [projectId, member.email],
     );
 
     expect(role).toBe("member");
-    expect(addedBy).not.toBeNull();
+    expect(addedBy).toBe(loadBrowserBase().users.admin.id);
   });
 
   test("change a member's role", async ({ page }) => {
-    const { users, byKey } = loadFixtures();
-    const { projectId } = byKey.board;
+    const { projectId } = loadReviewBoard();
 
-    await page.goto(`/projects/${SLUG}?tab=members`);
+    await using member = await createScenarioMember(
+      "project-" + scenarioNamespace(test.info()),
+    );
+
+    await establishMembership(projectId, member.id, "member");
+
+    await page.goto(`/projects/${loadReviewBoard().projectSlug}?tab=members`);
     await expect(
       page.getByRole("heading", { name: "Team members" }),
     ).toBeVisible();
 
-    // Open the Change role dialog for the memberCandidate.
+    // Open the Change role dialog for this member.
     await page
       .getByRole("button", {
-        name: `Change role · ${users.memberCandidate.name}`,
+        name: `Change role · ${member.name}`,
       })
       .click();
 
@@ -108,33 +129,38 @@ test.describe("member lifecycle", () => {
        FROM project_members pm
        JOIN users u ON u.id = pm.user_id
        WHERE pm.project_id = $1 AND u.email = $2`,
-      [projectId, users.memberCandidate.email],
+      [projectId, member.email],
     );
     const updatedBy = await singleValue<string>(
       `SELECT pm.updated_by AS value
        FROM project_members pm
        JOIN users u ON u.id = pm.user_id
        WHERE pm.project_id = $1 AND u.email = $2`,
-      [projectId, users.memberCandidate.email],
+      [projectId, member.email],
     );
 
     expect(role).toBe("admin");
-    expect(updatedBy).not.toBeNull();
+    expect(updatedBy).toBe(loadBrowserBase().users.admin.id);
   });
 
   test("remove a member", async ({ page }) => {
-    const { users, byKey } = loadFixtures();
-    const { projectId } = byKey.board;
+    const { projectId } = loadReviewBoard();
 
-    await page.goto(`/projects/${SLUG}?tab=members`);
+    await using member = await createScenarioMember(
+      "project-" + scenarioNamespace(test.info()),
+    );
+
+    await establishMembership(projectId, member.id, "admin");
+
+    await page.goto(`/projects/${loadReviewBoard().projectSlug}?tab=members`);
     await expect(
       page.getByRole("heading", { name: "Team members" }),
     ).toBeVisible();
 
-    // Open the Remove dialog for the memberCandidate.
+    // Open the Remove dialog for this member.
     await page
       .getByRole("button", {
-        name: `Remove · ${users.memberCandidate.name}`,
+        name: `Remove · ${member.name}`,
       })
       .click();
 
@@ -147,17 +173,10 @@ test.describe("member lifecycle", () => {
     await expect(dialog).toBeHidden();
 
     // DB assertion: no project_members row.
-    const count = await withE2EDb(async (pool) => {
-      const res = await pool.query<{ value: string }>(
-        `SELECT count(*)::text AS value
-         FROM project_members pm
-         JOIN users u ON u.id = pm.user_id
-         WHERE pm.project_id = $1 AND u.email = $2`,
-        [projectId, users.memberCandidate.email],
-      );
-
-      return Number(res.rows[0]?.value ?? 0);
-    });
+    const count = await singleValue<number>(
+      "SELECT count(*)::integer AS value FROM project_members WHERE project_id=$1 AND user_id=$2",
+      [projectId, member.id],
+    );
 
     expect(count).toBe(0);
   });

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 verify catalog readers and isolate project membership transitions.. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 scoped browser writers and independent membership checks. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -511,6 +511,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Pass all 33 Work, Desk, Activity and Push titles on two workers, including 52 distinct rows across two pages. Match the Incoming page locator to the explicit Russian locale before validating its href and current state.
   - [x] Give E2E-CLR-03 a scenario-owned recipient and server-allocated task number. Verify the recipient answers through Inbox, the answer persists, and concurrent Work and Push scopes remain intact.
   - [x] Move password reset, pending and disabled login, assignment actor and admin-account lifecycle rows into their owning cases. Delete five unneeded shared users and the cross-project viewer grant from full setup. Verify type safety on Node 24.
+  - [x] Verify the scoped authorization cohort against the original 20 collected cases on two Chromium workers, including OIDC, lifecycle and administration.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1120,6 +1121,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 shared accounts removed from aggregate setup. C5 E2E-UX-03 replay 35/35 on 4bba8cdff including the previously blocked E2E-UIB-15. This single successful group is diagnostic.
 
 - C7 first typecheck found Studio catalog depended on the platformAgents runner field. Use the same seeded platform default directly. Include M22 for disclosure in both browser engines. Account wrapper 26/26 and task-launch selection 19/19 passed at their respective checkpoints.
+
+- C7 T26/T27. Real focused authorization 20/20 at 149d83a58. Inbox/Scratch 20/21 exposed E2E-UIB-17 opening a different project's dialog. The case now uses the same Scratch project for the dialog, repository and refusal. Typecheck also exposed the foreign-run read in AT-12, now an explicit M11a dependency. Web typecheck, focused ESLint (legacy warnings), wrapper and requirements passed. Browser rerun pending.
 
 ## Commit Plan
 

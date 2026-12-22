@@ -4,7 +4,7 @@ import { writeFile, unlink } from "node:fs/promises";
 import { test, expect, type Browser, type Page } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadBrowserBase, loadReviewBoard, loadMember } from "./_seed/fixtures";
 import {
   LIBRARIAN_SUPERVISOR_CONTROL_PORT,
   LIBRARIAN_WEB_CONTROL_PORT,
@@ -22,7 +22,7 @@ function latestReply(page: Page) {
 }
 
 async function sendNatural(page: Page, prompt: string): Promise<string> {
-  const ownerId = loadFixtures().users.admin.id;
+  const ownerId = loadBrowserBase().users.admin.id;
   const replyCount = async () =>
     withE2EDb(async (pool) => {
       const result = await pool.query<{ count: number }>(
@@ -61,7 +61,7 @@ async function sendNatural(page: Page, prompt: string): Promise<string> {
 }
 
 async function loginAsMember(browser: Browser): Promise<Page> {
-  const member = loadFixtures().users.member;
+  const member = loadMember();
   const context = await browser.newContext({
     storageState: { cookies: [], origins: [] },
   });
@@ -121,8 +121,8 @@ async function createQuestion(
   number: number;
   clarificationId: string;
 }> {
-  const project = loadFixtures().byKey.board;
-  const member = loadFixtures().users.member;
+  const project = loadReviewBoard();
+  const member = loadMember();
 
   await tickDomainEvents(page);
   await withE2EDb(async (pool) => {
@@ -180,7 +180,7 @@ async function answerQuestion(
   answer: string,
 ): Promise<void> {
   const memberPage = await loginAsMember(browser);
-  const slug = loadFixtures().byKey.board.projectSlug;
+  const slug = loadReviewBoard().projectSlug;
   const response = await memberPage.request.post(
     `/api/projects/${slug}/tasks/${taskNumber}/clarifications/${clarificationId}/answer`,
     { data: { answer } },
@@ -231,7 +231,7 @@ test.beforeEach(async ({ page }) => {
 test("QL-L-01: real adapter lists visible projects in the personal conversation", async ({
   page,
 }) => {
-  const slug = loadFixtures().byKey.board.projectSlug;
+  const slug = loadReviewBoard().projectSlug;
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
@@ -252,7 +252,7 @@ test("QL-L-01: real adapter lists visible projects in the personal conversation"
 test("AV-07-live: real adapter prepares a governed Brain confirmation", async ({
   page,
 }) => {
-  const slug = loadFixtures().byKey.board.projectSlug;
+  const slug = loadReviewBoard().projectSlug;
   const title = `Fixture release order ${randomUUID().slice(0, 8)}`;
 
   await withE2EDb(async (pool) => {
@@ -288,13 +288,13 @@ test("AV-07-live: real adapter prepares a governed Brain confirmation", async ({
   await card.getByRole("button", { name: /confirm|accept/i }).click();
   await expect
     .poll(proposed)
-    .toEqual([{ status: "pending", actor: loadFixtures().users.admin.id }]);
+    .toEqual([{ status: "pending", actor: loadBrowserBase().users.admin.id }]);
 });
 
 test("QL-L-02: real adapter finds a duplicate before creating two task statements", async ({
   page,
 }) => {
-  const slug = loadFixtures().byKey.board.projectSlug;
+  const slug = loadReviewBoard().projectSlug;
   const marker = randomUUID().slice(0, 8);
   const existingTitle = `Invoice existing ${marker}`;
   const titles = [`Invoice discovery ${marker}`, `Invoice receipt ${marker}`];
@@ -335,8 +335,8 @@ test("QL-L-02: real adapter finds a duplicate before creating two task statement
 test("QL-L-03: real adapter separates create, automatic refusal, owner launch and triage-only", async ({
   page,
 }) => {
-  const project = loadFixtures().byKey.board;
-  const owner = loadFixtures().users.admin;
+  const project = loadReviewBoard();
+  const owner = loadBrowserBase().users.admin;
   const marker = randomUUID().slice(0, 8);
   const operationKey = `l03-auto-${marker}`;
   const titles = [

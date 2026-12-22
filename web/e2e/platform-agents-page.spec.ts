@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 // (ADR-094). The admin spec runs as the seeded admin via AUTHED_SPEC
 // (`platform-agents-.*`); the member spec opens its own unauthenticated context
 // and signs in as a separate non-admin member.
-import { accountForCase } from "./_seed/account";
+import { activeMemberForCase } from "./_seed/account";
 
 test("admin reaches /agents from the nav and sees the platform-agents panel", async ({
   page,
@@ -31,11 +31,7 @@ test("a non-admin member has no /agents nav link and is forbidden on the route",
   // straight to the portfolio, the email input never renders and the fill()
   // below eats the whole test budget. Opt out explicitly to get a signed-out
   // context this spec can sign in as the member.
-  const member = await accountForCase(test.info(), {
-    role: "member",
-    accountStatus: "active",
-    mustChangePassword: false,
-  });
+  const member = await activeMemberForCase(test.info());
   const context = await browser.newContext({ storageState: undefined });
   const page = await context.newPage();
 

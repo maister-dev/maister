@@ -845,9 +845,9 @@ it("unions the verified browser sets without sharing mutable review data", () =>
   expect(
     selectedBrowserSets([setup, ask, "authed/i18n-client-messages.spec.ts"]),
   ).toEqual(["m11a", "m22", "m23", "scratchDetail", "spaces", "users"]);
-  expect(() =>
+  expect(
     selectedBrowserSets([setup, ask, "authed/project-members.spec.ts"]),
-  ).toThrow(/standard/);
+  ).toEqual(["board", "m22", "scratchDetail", "users"]);
   expect(selectBrowserSeed([setup, ...platform])).toBe("base");
   expect(selectBrowserSeed([setup, ...platform, spaces])).toBe("spaces");
   expect(selectBrowserSeed([setup, rail])).toBe("base");

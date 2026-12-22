@@ -7,7 +7,8 @@ import { expect, test } from "@playwright/test";
 import { git } from "@/test-support/git-fixture";
 
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import { loadBrowserBase } from "./_seed/fixtures";
 import { seedManualTaskLaunchFixture } from "./_seed/manual-task-launch";
 import { seedOperationalStopAgent } from "./_seed/operational-stop-agent";
 
@@ -30,7 +31,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
     "Seed workspace integrity threshold fixture",
   );
   await git(fixture.repo, "push", "origin", "main");
-  const { memberCandidate: member } = loadFixtures().users;
+  const member = await activeMemberForCase(test.info());
   await withE2EDb(async (pool) => {
     await pool.query(
       "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($1,$2,$3,'owner')",
@@ -258,7 +259,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
     await memberContext.close();
   }
   await withE2EDb(async (pool) => {
-    const admin = loadFixtures().users.admin;
+    const admin = loadBrowserBase().users.admin;
     await pool.query("UPDATE users SET role='member' WHERE id=$1", [admin.id]);
     try {
       expect((await page.request.get(url)).status()).toBe(403);

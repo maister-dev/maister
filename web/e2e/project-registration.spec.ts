@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "@playwright/test";
 
 import { countRows } from "./_seed/db";
-import { accountForCase } from "./_seed/account";
+import { activeMemberForCase } from "./_seed/account";
 import { loadRegistration, type E2EUserFixture } from "./_seed/fixtures";
 
 async function loginAs(page: Page, user: E2EUserFixture): Promise<void> {
@@ -83,11 +83,7 @@ test("non-admin users cannot register projects", async ({
   // round-trip alone can eat the default 30s budget.
   test.slow();
   if (!baseURL) throw new Error("Playwright baseURL is required");
-  const member = await accountForCase(test.info(), {
-    role: "member",
-    accountStatus: "active",
-    mustChangePassword: false,
-  });
+  const member = await activeMemberForCase(test.info());
   const context = await browser.newContext({
     baseURL,
     storageState: { cookies: [], origins: [] },

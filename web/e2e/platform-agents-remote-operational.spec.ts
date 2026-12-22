@@ -9,7 +9,8 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { withE2EDb, seedDefaultRunSession } from "./_seed/db";
-import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import { loadBrowserBase, type E2EUserFixture } from "./_seed/fixtures";
 import { insertUser } from "./_seed/users";
 import { chooseSelectOption } from "./_seed/select-field";
 import contract from "./_seed/operational-contract.json" with { type: "json" };
@@ -84,10 +85,12 @@ const REVOKED_HOST_NAME = "Secret Unowned Host Z";
 test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redaction, and cleanup rearm", () => {
   test.describe.configure({ mode: "serial" });
 
+  let viewer: E2EUserFixture;
+
   test.beforeAll(async () => {
-    const fixtures = loadFixtures();
-    const adminId = fixtures.users.admin.id;
-    const viewerId = fixtures.users.member.id;
+    viewer = await activeMemberForCase(test.info());
+    const adminId = loadBrowserBase().users.admin.id;
+    const viewerId = viewer.id;
     const remoteLocator = "https://example.org/org/remote-op-ui.git";
     const locatorDigest = createHash("sha256").update(remoteLocator).digest("hex");
     const digest = "a".repeat(64);
@@ -645,10 +648,8 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
     context,
     baseURL,
   }) => {
-    const fixtures = loadFixtures();
-
     // 1. Unauthorized viewer (project role = 'viewer', no readRepoFiles) cannot see diagnostic evidence links or download bytes
-    const viewerPage = await loginAs(browser, fixtures.users.member);
+    const viewerPage = await loginAs(browser, viewer);
     try {
       await viewerPage.context().addCookies([
         { name: "NEXT_LOCALE", value: "en", url: baseURL! },

@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { test, expect, type Browser, type Page } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import { loadBrowserBase, loadReviewBoard, loadWorkbench } from "./_seed/fixtures";
 import {
   LIBRARIAN_SUPERVISOR_CONTROL_PORT,
   LIBRARIAN_WEB_CONTROL_PORT,
@@ -231,7 +232,7 @@ test("runner settings refresh both open panels and launch the saved executor", a
         JOIN users u ON u.id = r.created_by_user_id
         WHERE r.run_kind = 'librarian' AND u.email = $1 AND e.kind = 'session.create'
         ORDER BY e.created_at DESC LIMIT 1`,
-        [loadFixtures().adminEmail],
+        [loadBrowserBase().adminEmail],
       );
 
       expect(commands.rows[0].payload).toMatchObject({
@@ -321,7 +322,7 @@ test("E2E-L-01: a mobile owner can ask across projects and return to the same co
 test("E2E-L-02 E2E-LOP-04: duplicate search precedes two accepted, linked tasks", async ({
   page,
 }) => {
-  const slug = loadFixtures().byKey.board.projectSlug;
+  const slug = loadReviewBoard().projectSlug;
   const marker = randomUUID().slice(0, 8);
   const titles = [`Invoice discovery ${marker}`, `Invoice receipt ${marker}`];
   const existingTitle = `Invoice existing ${marker}`;
@@ -428,7 +429,7 @@ test("E2E-L-02 E2E-LOP-04: duplicate search precedes two accepted, linked tasks"
 test("E2E-L-03: create only, launch, and triage-only remain distinct", async ({
   page,
 }) => {
-  const project = loadFixtures().byKey.board;
+  const project = loadReviewBoard();
   const marker = randomUUID().slice(0, 8);
   const titles = ["Create only", "Create and launch", "Triage only"].map(
     (label) => `${label} ${marker}`,
@@ -570,7 +571,7 @@ test("E2E-L-07: a second tab safely replays a lost task-create receipt", async (
   const title = `Lost receipt ${marker}`;
   const operationKey = `l07-${marker}`;
   const args = {
-    slug: loadFixtures().byKey.board.projectSlug,
+    slug: loadReviewBoard().projectSlug,
     title,
     statement: {
       context: "A task whose assistant reply is lost",
@@ -673,11 +674,10 @@ test("E2E-L-05: viewer, unrelated member, and admin keep distinct authority", as
   page,
   browser,
 }) => {
-  const fixtures = loadFixtures();
-  const project = fixtures.byKey.board;
+  const project = loadReviewBoard();
   const viewer = {
-    email: fixtures.byKey.m22.viewerEmail,
-    password: fixtures.byKey.m22.viewerPassword,
+    email: loadWorkbench().viewerEmail,
+    password: loadWorkbench().viewerPassword,
   };
 
   await withE2EDb(async (pool) => {
@@ -732,7 +732,7 @@ test("E2E-L-05: viewer, unrelated member, and admin keep distinct authority", as
   expect(viewerWrite).toContain('"isError":true');
   await viewerPage.context().close();
 
-  const outsiderPage = await loginAs(browser, fixtures.users.memberCandidate);
+  const outsiderPage = await loginAs(browser, await activeMemberForCase(test.info()));
 
   await outsiderPage.goto("/");
   await outsiderPage.getByTestId("librarian-trigger").click();
@@ -769,9 +769,8 @@ test("E2E-L-05: viewer, unrelated member, and admin keep distinct authority", as
 test("E2E-L-06: project revocation after a read refuses the queued effect", async ({
   browser,
 }) => {
-  const fixtures = loadFixtures();
-  const project = fixtures.byKey.board;
-  const owner = fixtures.users.memberCandidate;
+  const project = loadReviewBoard();
+  const owner = await activeMemberForCase(test.info());
   const marker = randomUUID().slice(0, 8);
   const title = `Revoked before write ${marker}`;
 
@@ -877,7 +876,7 @@ test("E2E-L-06: project revocation after a read refuses the queued effect", asyn
 test("E2E-L-08: a statement approval is refused after its task revision changes", async ({
   page,
 }) => {
-  const project = loadFixtures().byKey.board;
+  const project = loadReviewBoard();
   const marker = randomUUID().slice(0, 8);
   const title = `Stale statement ${marker}`;
   const statement = {
@@ -992,9 +991,8 @@ test("E2E-L-04: an addressed teammate answer returns to the durable conversation
   page,
   browser,
 }) => {
-  const fixtures = loadFixtures();
-  const project = fixtures.byKey.board;
-  const recipient = fixtures.users.member;
+  const project = loadReviewBoard();
+  const recipient = await activeMemberForCase(test.info());
   const marker = randomUUID().slice(0, 8);
   const title = `Teammate question ${marker}`;
 
@@ -1160,7 +1158,7 @@ test("E2E-L-09: reset starts fresh context while keeping tasks and personal memo
       {
         tool: "task_create",
         args: {
-          slug: loadFixtures().byKey.board.projectSlug,
+          slug: loadReviewBoard().projectSlug,
           title,
           statement: {
             context: "A durable task",
@@ -1186,7 +1184,7 @@ test("E2E-L-09: reset starts fresh context while keeping tasks and personal memo
       WHERE u.email = $1 AND m.body LIKE $2
       ORDER BY m.seq DESC LIMIT 1
     `,
-      [loadFixtures().adminEmail, "%Task before reset%"],
+      [loadBrowserBase().adminEmail, "%Task before reset%"],
     );
 
     return rows.rows[0];
@@ -1245,7 +1243,7 @@ test("E2E-L-09: reset starts fresh context while keeping tasks and personal memo
       WHERE u.email = $1 AND t.variant = 'owner_message'
       ORDER BY t.created_at DESC LIMIT 1
     `,
-      [loadFixtures().adminEmail],
+      [loadBrowserBase().adminEmail],
     );
 
     expect(task.rows).toHaveLength(1);
@@ -1290,7 +1288,7 @@ test("E2E-L-10 E2E-TST-06: forget removes a memory and clear deletes private his
       {
         tool: "task_create",
         args: {
-          slug: loadFixtures().byKey.board.projectSlug,
+          slug: loadReviewBoard().projectSlug,
           title,
           statement: {
             context: "Private conversation source",
@@ -1353,7 +1351,7 @@ test("E2E-L-10 E2E-TST-06: forget removes a memory and clear deletes private his
       JOIN librarian_conversations c ON c.id = m.conversation_id
       JOIN users u ON u.id = c.user_id WHERE u.email = $1
     `,
-      [loadFixtures().adminEmail],
+      [loadBrowserBase().adminEmail],
     );
     const links = await pool.query<{ from_message_id: string | null }>(
       `
@@ -1429,9 +1427,8 @@ test("E2E-L-12: a closed panel receives one honest task update", async ({
   page,
   browser,
 }) => {
-  const fixtures = loadFixtures();
-  const project = fixtures.byKey.board;
-  const recipient = fixtures.users.member;
+  const project = loadReviewBoard();
+  const recipient = await activeMemberForCase(test.info());
   const marker = randomUUID().slice(0, 8);
   const title = `Closed panel update ${marker}`;
 
@@ -1555,7 +1552,7 @@ test("E2E-L-12: a closed panel receives one honest task update", async ({
 test("AV-07 confirms a Librarian Project Brain proposal as the owner", async ({
   page,
 }) => {
-  const slug = loadFixtures().byKey.board.projectSlug;
+  const slug = loadReviewBoard().projectSlug;
   const marker = `Confirmed Brain fact ${randomUUID()}`;
 
   await withE2EDb(async (pool) => {
@@ -1609,7 +1606,7 @@ test("AV-07 confirms a Librarian Project Brain proposal as the owner", async ({
     {
       status: "pending",
       actor: expect.any(String),
-      email: loadFixtures().adminEmail,
+      email: loadBrowserBase().adminEmail,
     },
   ]);
   await expect(card).toHaveCount(0);

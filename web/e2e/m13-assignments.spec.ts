@@ -8,7 +8,7 @@ import {
   e2eClaudeRunnerSnapshot,
   seedDefaultRunSession,
 } from "./_seed/db";
-import { accountForCase } from "./_seed/account";
+import { activeMemberForCase } from "./_seed/account";
 import { loadBrowserBase, type E2EUserFixture } from "./_seed/fixtures";
 import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
 
@@ -212,11 +212,7 @@ async function seedAssignmentFixture(
 test("assignment queue actions: take over → release → claim stay consistent across inbox and run detail", async ({
   page,
 }, info) => {
-  const actor = await accountForCase(info, {
-    role: "member",
-    accountStatus: "active",
-    mustChangePassword: false,
-  });
+  const actor = await activeMemberForCase(info);
   const fx = await seedAssignmentFixture(actor);
 
   await page.goto(`/projects/${PROJECT_SLUG}`);

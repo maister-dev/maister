@@ -15,7 +15,10 @@ function standard<const T extends readonly string[]>(
 const profiles = {
   "authed/active-workspaces.spec.ts": { seed: "base", reads: [] },
   "authed/activity-feed.spec.ts": { seed: "selected", reads: ["activityFeed"] },
-  "authed/admin-execution-host.spec.ts": standard("users", "scratch"),
+  "authed/admin-execution-host.spec.ts": {
+    seed: "selected",
+    reads: ["m11a", "scratch"],
+  },
   "authed/admin-scheduler.spec.ts": { seed: "base", reads: [] },
   "authed/admin-users.spec.ts": { seed: "base", reads: [] },
   "authed/adr160-rework-claim.spec.ts": { seed: "selected", reads: ["adr160"] },
@@ -152,7 +155,10 @@ const profiles = {
     seed: "selected",
     reads: ["platformAgents"],
   },
-  "authed/platform-agents-remote-operational.spec.ts": standard("users"),
+  "authed/platform-agents-remote-operational.spec.ts": {
+    seed: "base",
+    reads: [],
+  },
   "authed/portfolio-board.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/pr-reopen.spec.ts": { seed: "selected", reads: ["prReopen"] },
   "authed/product-artifact-review.spec.ts": standard(
@@ -169,7 +175,7 @@ const profiles = {
     "spaces",
   ),
   "authed/project-automations.spec.ts": { seed: "selected", reads: ["board"] },
-  "authed/project-members.spec.ts": standard("users", "board"),
+  "authed/project-members.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/project-onboarding.spec.ts": { seed: "base", reads: [] },
   "authed/project-registration.spec.ts": {
     seed: "selected",
@@ -201,7 +207,10 @@ const profiles = {
   "authed/scratch-launch.spec.ts": { seed: "selected", reads: ["scratch"] },
   "authed/social-board.spec.ts": standard(),
   "authed/spaces-delivery.spec.ts": { seed: "spaces", reads: ["spaces"] },
-  "authed/specialist-assignments.spec.ts": standard("users", "board"),
+  "authed/specialist-assignments.spec.ts": {
+    seed: "selected",
+    reads: ["board"],
+  },
   "authed/studio-ai-assistant.spec.ts": { seed: "base", reads: [] },
   "authed/studio-diff.spec.ts": { seed: "base", reads: [] },
   "authed/studio-import.spec.ts": { seed: "base", reads: [] },
@@ -224,8 +233,14 @@ const profiles = {
   "chromium/auth.spec.ts": { seed: "base", reads: [] },
   "chromium/i18n-theme.spec.ts": { seed: "base", reads: [] },
   "chromium/oidc-sso.spec.ts": { seed: "base", reads: [] },
-  "execution-ab/execution-ab-content.spec.ts": standard("users", "scratch"),
-  "execution-ab/execution-ab-workspace-integrity.spec.ts": standard(),
+  "execution-ab/execution-ab-content.spec.ts": {
+    seed: "selected",
+    reads: ["scratch", "m11a"],
+  },
+  "execution-ab/execution-ab-workspace-integrity.spec.ts": {
+    seed: "base",
+    reads: [],
+  },
   "flow-chromium/child-run-peek.spec.ts": { seed: "selected", reads: ["m22"] },
   "flow-chromium/m15-readiness.spec.ts": { seed: "selected", reads: ["m15"] },
   "flow-chromium/m22-workbench.spec.ts": { seed: "selected", reads: ["m22"] },
@@ -254,9 +269,15 @@ const profiles = {
     seed: "selected",
     reads: ["users", "scratch", "scratchDetail"],
   },
-  "librarian/librarian-acceptance.spec.ts": standard("users", "board", "m22"),
-  "librarian/librarian-live.spec.ts": standard("users", "board"),
-  "librarian/spaces-live.spec.ts": standard(),
+  "librarian/librarian-acceptance.spec.ts": {
+    seed: "selected",
+    reads: ["board", "m22"],
+  },
+  "librarian/librarian-live.spec.ts": {
+    seed: "selected",
+    reads: ["users", "board"],
+  },
+  "librarian/spaces-live.spec.ts": { seed: "base", reads: [] },
   "live-supervisor/live-company-brain-specialists.spec.ts": {
     seed: "native",
     reads: ["scratch"],
@@ -269,7 +290,10 @@ const profiles = {
     seed: "selected",
     reads: ["scratch"],
   },
-  "live-supervisor/live-remote-operational.spec.ts": { seed: "base", reads: [] },
+  "live-supervisor/live-remote-operational.spec.ts": {
+    seed: "base",
+    reads: [],
+  },
   "live-supervisor/live-stand-specialists.spec.ts": {
     seed: "native",
     reads: ["scratch"],
@@ -296,7 +320,10 @@ const profiles = {
     reads: ["spaces"],
   },
   "studio-delivery/flow-node-question.spec.ts": { seed: "base", reads: [] },
-  "studio-delivery/studio-catalog-delivery.spec.ts": { seed: "base", reads: [] },
+  "studio-delivery/studio-catalog-delivery.spec.ts": {
+    seed: "base",
+    reads: [],
+  },
 } as const;
 
 type Profile = (typeof profiles)[keyof typeof profiles];

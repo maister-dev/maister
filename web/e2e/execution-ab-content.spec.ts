@@ -36,7 +36,9 @@ import { generateToken } from "../lib/tokens/secret";
 
 import { browserStatePath } from "./_seed/state";
 import { singleValue, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import { loadScratchProject } from "./_seed/fixtures";
+import { loadReview } from "./_seed/review-fixtures";
 import { readLaunchResult } from "./_seed/launch-stream";
 
 const MARKER = `pwned-${randomUUID().slice(0, 8)}`;
@@ -250,7 +252,7 @@ test.beforeAll(async ({ baseURL, browser }) => {
     storageState: browserStatePath("auth/admin.json"),
   });
   const request = context.request;
-  const fx = loadFixtures().byKey.scratch;
+  const fx = loadScratchProject();
   const form = new FormData();
 
   scratchLaunchName = `AT-12 safe download ${randomUUID().slice(0, 8)}`;
@@ -415,11 +417,11 @@ test("C4: anonymous, non-member and foreign-run access to a private Scratch obje
   expect(anonymousRead.headers()["content-disposition"]).toBeUndefined();
   await anonymous.close();
 
-  const fixtures = loadFixtures();
+  const candidate = await activeMemberForCase(test.info());
   const outsider = await browser.newContext({ storageState: EMPTY_STORAGE });
 
   try {
-    await signIn(outsider, fixtures.users.memberCandidate);
+    await signIn(outsider, candidate);
     const outsiderRead = await outsider.request.get(contentUrl("evil.html"));
 
     expect(outsiderRead.status()).toBe(404);
@@ -455,7 +457,7 @@ test("C4: anonymous, non-member and foreign-run access to a private Scratch obje
   // The same object id under another run the admin CAN read is not found:
   // the catalog binds the object to its run before any authorization.
   const foreign = await request.get(
-    `/api/runs/${fixtures.runId}/runtime-objects/${objectIds.get("evil.html")}/content`,
+    `/api/runs/${loadReview("m11a").runId}/runtime-objects/${objectIds.get("evil.html")}/content`,
   );
 
   expect(foreign.status()).toBe(404);
@@ -666,7 +668,7 @@ test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correctio
   const brainRecord = randomUUID();
   const credential = generateToken();
   const runName = `R3 layout review ${layout.slice(0, 8)}`;
-  const projectId = loadFixtures().byKey.scratch.projectId;
+  const projectId = loadScratchProject().projectId;
   const task = randomUUID();
   const brainAssertion = "The review uses the approved checkout layout.";
   await withE2EDb(async (pool) => {
@@ -776,7 +778,7 @@ test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correctio
     "SELECT scratch_question_ready_at IS NOT NULL AS value FROM hitl_requests WHERE id = $1", [questionId],
   ), { timeout: 30_000 }).toBe(true);
 
-  const member = loadFixtures().users.memberCandidate;
+  const member = await activeMemberForCase(test.info());
   await withE2EDb((pool) => pool.query(
     `INSERT INTO project_members(id,project_id,user_id,role)
      SELECT $1,r.project_id,u.id,'member' FROM runs r, users u

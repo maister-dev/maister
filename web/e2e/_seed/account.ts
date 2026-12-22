@@ -26,3 +26,11 @@ export function accountForCase(
     }),
   );
 }
+
+export function activeMemberForCase(info: TestInfo): Promise<E2EUserFixture> {
+  return accountForCase(info, {
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+}

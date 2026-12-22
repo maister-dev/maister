@@ -40,18 +40,18 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
     await page.goto("/");
     await page
       .getByRole("button", {
-        name: "Start scratch workspace in E2E Acceptance Board",
+        name: "Start scratch workspace in E2E Acceptance Scratch",
       })
       .click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await expect(
       page.getByRole("heading", {
-        name: "Start scratch workspace in E2E Acceptance Board",
+        name: "Start scratch workspace in E2E Acceptance Scratch",
       }),
     ).toBeVisible();
 
     const launcher = page.getByRole("dialog", {
-      name: "Start scratch workspace in E2E Acceptance Board",
+      name: "Start scratch workspace in E2E Acceptance Scratch",
     });
 
     await launcher

@@ -7,7 +7,9 @@ import { expect, test } from "@playwright/test";
 
 import { git } from "../test-support/git-fixture";
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
+import { loadReview } from "./_seed/review-fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import { loadBrowserBase, loadScratchProject, type E2EUserFixture } from "./_seed/fixtures";
 
 // Inventory and approval share the host registry. Revoking the inventory
 // fixture concurrently invalidates the approval page's eligibility ETag.
@@ -70,7 +72,7 @@ test("admin sees event-plane diagnostics, repair evidence, and both rail links",
   page,
   context,
 }) => {
-  const runId = loadFixtures().runId;
+  const runId = loadReview("m11a").runId;
   const eventId = randomUUID();
   const generation = randomUUID();
   const consumer = `e2e_projection_poison_${randomUUID()}`;
@@ -230,7 +232,8 @@ test("authenticated member receives an HTTP 403 with no platform diagnostics", a
   browser,
 }) => {
   test.slow();
-  const page = await loginAs(browser, loadFixtures().users.memberCandidate);
+  const member = await activeMemberForCase(test.info());
+  const page = await loginAs(browser, member);
 
   try {
     // D6 negative FIRST: a member DOES get the coarse platform summary, and it
@@ -394,8 +397,8 @@ test("E2E-HIN-02 shows an offline supervisor's last build and fallback transport
 });
 
 test("a personal host owner offers and withdraws offline project access through Settings", async ({ page }) => {
-  const fixtures = loadFixtures();
-  const project = fixtures.byKey.scratch;
+  const fixtures = loadBrowserBase();
+  const project = loadScratchProject();
   const hostId = randomUUID();
   const label = `Personal supervisor ${hostId}`;
   const source = "https://git.example.test/stage-d/personal-offer.git";
@@ -485,7 +488,7 @@ test("E2E-RPW-12 a personal owner can refuse inspection, while only the creator 
   const hostId = randomUUID();
   const label = "Registration host " + hostId.slice(0, 8);
   const storeId = randomUUID();
-  const owner = loadFixtures().users.member;
+  const owner = await activeMemberForCase(test.info());
   const locator = "git@example.test:team/private.git";
   await withStageDHostFixtureTransaction(async (client) => {
     await client.query(`INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
@@ -514,10 +517,10 @@ test("E2E-RPW-12 a personal owner can refuse inspection, while only the creator 
     expect((await ownerPage.request.get(`/api/projects/registrations/${id}/stream`)).status()).toBe(403);
     await ownerPage.goto(path);
     const review = ownerPage.locator("section").filter({ hasText: locator });
-    await expect(review).toContainText(loadFixtures().users.admin.email);
+    await expect(review).toContainText(loadBrowserBase().users.admin.email);
     await expect(review).toContainText(label);
     await expect(review).toContainText(storeId);
-    await expect(review).not.toContainText(loadFixtures().users.admin.id);
+    await expect(review).not.toContainText(loadBrowserBase().users.admin.id);
     await expect(review.locator("time")).toHaveAttribute("datetime", /Z$/);
     await expect(review.locator("time")).not.toHaveText(/T\d\d:\d\d:.*Z/);
     await expect(ownerPage.getByRole("button", { name: "Revoke permission" })).toHaveCount(0);
@@ -549,7 +552,7 @@ test("a live-demoted admin session loses access before diagnostic reads", async 
   browser,
 }) => {
   test.slow();
-  const fixture = loadFixtures().users.memberCandidate;
+  const fixture = loadBrowserBase().users.admin;
   const userId = randomUUID();
   const user = {
     id: userId,
