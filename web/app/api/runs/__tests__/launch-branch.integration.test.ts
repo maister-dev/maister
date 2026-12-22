@@ -28,6 +28,7 @@ import {
   launchQualifiedEngineRun,
   bindAcceptedEngineFixture,
 } from "@/test-support/launch-engine-response";
+import { insertExistingTask } from "@/test-support/existing-task";
 import {
   acceptInteractiveTaskLaunch,
   taskLaunchSettingsToken,
@@ -232,8 +233,9 @@ async function seedProject(
 }
 
 async function seedTask(taskId: string, projectId: string): Promise<void> {
-  await db.insert(schema.tasks).values({
-    number: Math.trunc(Math.random() * 1e9) + 1,
+  await insertExistingTask(testDatabase.db, {
+    number: 1,
+    attemptNumber: 1,
     id: taskId,
     projectId,
     title: "branch task",

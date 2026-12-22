@@ -152,7 +152,8 @@ ${adapterScript}EOF
     import {closeDb,getDb} from "./lib/db/client.ts";
     import {flowRevisions,platformAcpRunners,projects,tasks} from "./lib/db/schema.ts";
     import {testPlatformRunnerRow} from "./lib/__tests__/runner-fixtures.ts";
-    import {seedAdmin,seedPlatformRunner,seedProjectRepo,seedFlowTask} from "./test-support/durable-workers-seed.ts";
+    import {seedAdmin,seedPlatformRunner,seedProjectRepo} from "./test-support/durable-workers-seed.ts";
+    import {seedFlowTask} from "./test-support/durable-flow-task.ts";
     const db = getDb();
     await seedAdmin(db);
     const runnerId = await seedPlatformRunner(db);
@@ -1639,7 +1640,7 @@ ${adapterScript}EOF
         'umask 002; exec node --import tsx --import ./scripts/_register-shim.mjs --input-type=module -e "$1"',
         "sh",
         `
-    import {closeDb,getDb} from "./lib/db/client.ts"; import {seedFlowTask} from "./test-support/durable-workers-seed.ts";
+    import {closeDb,getDb} from "./lib/db/client.ts"; import {seedFlowTask} from "./test-support/durable-flow-task.ts";
     const task=await seedFlowTask(getDb(),{projectId:${JSON.stringify(witness.projectId)},installedPath:"/s53/shared",terminalDelayMs:0}); console.log("S53_TASK:"+task.taskId); await closeDb();
     `,
       ],

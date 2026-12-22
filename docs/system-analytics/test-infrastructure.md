@@ -181,6 +181,14 @@ registered child PID and requested port in the current launch's log segment.
 Only then accept the host key and boot ID from `/health`. A valid response
 from a competing process can otherwise satisfy the probe.
 
+For an unlaunched Flow task use `seedFlowTask` from `durable-flow-task.ts`.
+It writes the pinned fixture assets, then calls `createTask` to allocate a
+project number and start with zero attempts. The launch route still owns the
+first Run. Import login and platform helpers from `durable-workers-seed.ts`
+so stand-alone consumers do not load server services. For existing tasks
+with a fixed identity, `insertExistingTask` persists the explicit number
+and attempt and advances the project counter in the same transaction.
+
 In serial Company tests, keep the target host eligible when testing queued
 admission. `occupySchedulerPool` registers a running fixture in the requested
 pool and verifies that the scheduler counts it. Release it before dispatch.

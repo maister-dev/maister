@@ -22,6 +22,7 @@ import {
 } from "@/test-support/repository-qualification";
 import { requireProjectAction } from "@/lib/authz";
 import { launchEngineResponse } from "@/test-support/launch-engine-response";
+import { insertExistingTask } from "@/test-support/existing-task";
 import { TEST_HOST_IDENTITY } from "@/test-support/supervisor-health-fixture";
 import * as schemaModule from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
@@ -244,8 +245,9 @@ beforeAll(async () => {
     .update(schema.projects)
     .set({ defaultRunnerId: "exec-a" })
     .where(eq(schema.projects.id, "proj-a"));
-  await db.insert(schema.tasks).values({
-    number: Math.trunc(Math.random() * 1e9) + 1,
+  await insertExistingTask(db, {
+    number: 1,
+    attemptNumber: 1,
     id: "task-in-a",
     projectId: "proj-a",
     title: "A task",
@@ -253,8 +255,9 @@ beforeAll(async () => {
     flowId: "flow-proj-a",
   });
   // A Backlog task that belongs to project B (NOT A).
-  await db.insert(schema.tasks).values({
-    number: Math.trunc(Math.random() * 1e9) + 1,
+  await insertExistingTask(db, {
+    number: 1,
+    attemptNumber: 1,
     id: "task-in-b",
     projectId: "proj-b",
     title: "B task",

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 first-attempt admission and fixed task IDs, C7 browser acceptance.. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C4 native R18 verification, C7 full Chromium and C10 matrix.. Hosted CI is not authorized.
 
 ## Settings
 
@@ -286,11 +286,13 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Use an active persisted admin and the real authorization module for the Workbench stop owner. Confirm the finished Scratch conflict at its original boundary.
   - [x] Send real JSON registration requests at project and package admission. Prove each denied configuration reaches its intended validation branch and still redacts input.
   - [x] Seed a real Scratch member, project and runner in one transaction. Preserve permission, pressure and redrive controls with production launch and scoped Supervisor resources.
+  - [x] Create durable Flow tasks through production admission. Verify two concurrent creations allocate 1 and 2, advance the counter to 3 and have zero attempts before dispatch.
   - [ ] Complete remaining domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
   - [x] Replace 17 delegation SQL sites with typed coordinator and agent positions. Confirm all 65 cases including routing, promotion, messaging and child ID contracts.
   - [x] Reuse the graph writer in node status, timeline and evidence projections. Keep graph relationships and explicit state, exclude workspaces and sessions, and verify the one-query guard.
+  - [x] Replace eight random task number writes across six Run route owners. Verify five sibling numbers and cross-project reuse in 45 cases, retaining legacy attempt baselines.
   - [ ] Complete current-state migrations, two-namespace and denial controls and review raw exceptions.
 
 | Existing seam | Explicit composition and witnesses |
@@ -941,6 +943,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C3 T09/T42. Paired 6d97248de main-only pilot on macOS arm64, Node 24.22.3, fresh PG16, same 541 files and readbacks. Three cold stock→file pairs gained 700, 924 and 735 ms. Cold migration median 1724.2→970.8 ms, lane 5004→4041 ms. After priming, warm gains 824, 794 and 730 ms. Warm migration median 1729.2→935.3 ms, lane 4838→4067 ms. Median paired native process max RSS deltas +425984 / −1818624 bytes within stock spans 35979264 / 44138496. All exceed the 296 ms timing guard. This is a focused transport result, not a process-tree or suite-wide claim. Keep historical SQL, paired lineage, production and clone scope unchanged. Current main-only submissions 4981→546, with a separate writable database for parity. Inherited workspace, triggers, Brain launch, mounts, wait resolver and three query owners 131/131, 55/55 pool retirements, 45 clone allocations, peak three checked-out clients under the default ten. No change to caps. PostgreSQL owners 21/21, 38/38 retirements including two deliberate close failures, zero remaining clients and waiters. All ten clones dropped including one close error. Both rollback paths retained 22012 and rolled back the first file and ledger. Docs, lint and Web typecheck passed.
 
 - C5 T17. Historical IT-CBA-05 had a transaction deadline, a yielded create and a subsequent activated incarnation before cancellation. A delayed activation alone reached PostgreSQL cancellation 57014 and resumed correctly. In the strengthened test the prompt deadline starts concurrently with the fault, the original session.created event binds to the active incarnation and all 31 resumed prompts were accepted. 1/1 focused normal case, 228.933 s on Node 24.22.3. Other cases excluded by selection. No evidence yet that this retry alone caused the historical timeout. No production change or larger deadline.
+
+- C4 T15/T16. A two-writer real PostgreSQL probe reproduced random numbers, a stale project counter of 1 and unlaunched attempts of 1. Using createTask yields numbers [1,2], counter 3, attempts [0,0]. Keep server-only imports separate from CLI login helpers. Check the first launched attempt after R18 recovery. Explicit existing rows retain attempt 1 for race and refusal witnesses. All six route suites 45/45, validate:docs:all, changed-file lint and Web typecheck passed. Native production boot and installed split-user acceptance remain separate.
 
 ## Commit Plan
 

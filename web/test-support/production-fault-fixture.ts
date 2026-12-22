@@ -18,9 +18,9 @@ import {
   seedAdmin,
   seedPlatformRunner,
   seedProjectRepo,
-  seedFlowTask,
   WORKER_ADMIN,
 } from "./durable-workers-seed";
+import { seedFlowTask } from "./durable-flow-task";
 import { startMainAndBrainPostgresTestDbTemplate } from "./pg-container";
 import { startRealSupervisor } from "./real-supervisor";
 import { signInWithCredentials, startRealWeb } from "./real-web";

@@ -57,12 +57,12 @@ import {
   fixturePrompt,
   seedAdmin,
   seedAgentDefinition,
-  seedFlowTask,
   seedPlatformRunner,
   seedProjectRepo,
   WORKER_ADMIN,
   type SeededProject,
 } from "@/test-support/durable-workers-seed";
+import { seedFlowTask } from "@/test-support/durable-flow-task";
 import {
   awaitOwnedPrompt,
   poll,
@@ -554,6 +554,18 @@ describe("P0-2 durable workers in the production web boot", () => {
           .from(schema.runs)
           .where(eq(schema.runs.taskLaunchIntentId, accepted.intentId)),
       ).toHaveLength(1);
+      const [launched] = await testDatabase.db
+        .select({
+          number: schema.tasks.number,
+          attempt: schema.tasks.attemptNumber,
+          next: schema.projects.nextTaskNumber,
+        })
+        .from(schema.tasks)
+        .innerJoin(schema.projects, eq(schema.projects.id, schema.tasks.projectId))
+        .where(eq(schema.tasks.id, target.taskId));
+
+      expect(launched.attempt).toBe(1);
+      expect(launched.next).toBeGreaterThan(launched.number);
       const commands = await poll(
         async () => {
           const rows = await testDatabase.db

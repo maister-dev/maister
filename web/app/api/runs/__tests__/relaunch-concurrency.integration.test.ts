@@ -35,6 +35,7 @@ import {
   acceptConcurrentEngineFixture,
   bindClaimedEngineFixture,
 } from "@/test-support/launch-engine-response";
+import { insertExistingTask } from "@/test-support/existing-task";
 import {
   assertTaskLaunchFlowClaim,
   claimTaskLaunchIntent,
@@ -190,8 +191,9 @@ async function seedProject(id: string, slug: string): Promise<void> {
 }
 
 async function seedTask(taskId: string, projectId: string): Promise<void> {
-  await db.insert(schema.tasks).values({
-    number: Math.trunc(Math.random() * 1e9) + 1,
+  await insertExistingTask(db, {
+    number: 1,
+    attemptNumber: 1,
     id: taskId,
     projectId,
     title: "race task",

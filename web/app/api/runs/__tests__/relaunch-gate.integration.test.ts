@@ -23,6 +23,7 @@ import {
   isolateEngineFixtureRuntime,
 } from "@/test-support/repository-qualification";
 import { launchEngineResponse } from "@/test-support/launch-engine-response";
+import { insertExistingTask } from "@/test-support/existing-task";
 import {
   readyExecutionHostCapabilities,
   TEST_HOST_IDENTITY,
@@ -202,10 +203,12 @@ async function seedProject(id: string, slug: string): Promise<void> {
 async function seedTask(
   taskId: string,
   projectId: string,
-  opts: { triageStatus?: string; status?: string } = {},
+  number: number,
+  opts: { triageStatus?: "flagged"; status?: "Backlog" } = {},
 ): Promise<void> {
-  await db.insert(schema.tasks).values({
-    number: Math.trunc(Math.random() * 1e9) + 1,
+  await insertExistingTask(db, {
+    number,
+    attemptNumber: 1,
     id: taskId,
     projectId,
     title: "gate task",
@@ -253,11 +256,11 @@ beforeAll(async () => {
   });
 
   await seedProject("proj-gate", "proj-gate");
-  await seedTask("task-busy", "proj-gate");
+  await seedTask("task-busy", "proj-gate", 1);
 
   // A blocked task: a Backlog blocker task X `blocks` it.
-  await seedTask("task-blocked", "proj-gate");
-  await seedTask("task-blocker", "proj-gate", { status: "Backlog" });
+  await seedTask("task-blocked", "proj-gate", 2);
+  await seedTask("task-blocker", "proj-gate", 3, { status: "Backlog" });
   await db.insert(schema.taskRelations).values({
     id: "rel-1",
     projectId: "proj-gate",
@@ -269,7 +272,7 @@ beforeAll(async () => {
   });
 
   // A flagged task.
-  await seedTask("task-flagged", "proj-gate", { triageStatus: "flagged" });
+  await seedTask("task-flagged", "proj-gate", 4, { triageStatus: "flagged" });
 
   // ADR-119 (S1): a task whose flow became non-launchable (Disabled) after
   // configuration. The force verdict must layer the flow-setup issue exactly
@@ -287,8 +290,9 @@ beforeAll(async () => {
     enablementState: "Disabled",
     trustStatus: "trusted_by_policy",
   });
-  await db.insert(schema.tasks).values({
-    number: Math.trunc(Math.random() * 1e9) + 1,
+  await insertExistingTask(db, {
+    number: 5,
+    attemptNumber: 1,
     id: "task-flowissue",
     projectId: "proj-gate",
     title: "flow issue task",
