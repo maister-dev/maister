@@ -134,7 +134,13 @@ Nested roots count once. Symlink targets are excluded. A null peak means no
 successful sample with live roots. Compare `temporarySamples` and
 `temporaryFailures` as well. `peakContainerBytes` is the maximum sum from
 one complete Docker response. Duplicate or missing IDs invalidate the entire
-sample and increment `dockerFailures`. Neither peak includes VM overhead. An empty Docker label query reports a null
+sample and increment `dockerFailures`. `dockerStatsFailures` counts the
+subset after a successful listing. Only on stats failure, query the same
+observation label again. `dockerDeparturesOnFailure` counts failed samples
+where at least one original container is no longer listed.
+`dockerRecheckFailures` counts unsuccessful follow-up lists. A departure
+does not prove the cause. Never reconstruct a peak from a partial sample.
+Neither peak includes VM overhead. An empty Docker label query reports a null
 `peakContainers`. Older checkouts and containers that stop between samples
 can both produce empty results. Terminal receipts include `ledgers` with counts by
 invocation and role, plus root and container counts. An empty array means

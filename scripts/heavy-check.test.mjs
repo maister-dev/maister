@@ -180,7 +180,10 @@ test("a missing Docker stats row invalidates the whole sample", { timeout: 15000
   t.after(() => rm(directory, { recursive: true, force: true }));
   await writeFile(path.join(directory, "docker"), `#!/bin/sh
 case "$1" in
-  ps) printf '111111111111\\n222222222222\\n' ;;
+  ps)
+    printf '111111111111\\n'
+    if ! test -e "$DONE"; then printf '222222222222\\n'; fi
+    ;;
   stats) echo '111111111111 2MiB / 4GiB'; touch "$DONE" ;;
   *) exit 2 ;;
 esac
@@ -204,7 +207,11 @@ esac
     assert(report.peakRoleKiB[role] >= kib);
   assert.equal(report.peakContainers, 2);
   assert.equal(report.dockerSamples, 0);
-  assert(report.dockerFailures > 0);
+  assert.equal(report.dockerFailures, 1);
+  assert.equal(report.dockerStatsFailures, 1);
+  assert.equal(report.dockerDeparturesOnFailure, 1);
+  assert.equal(report.dockerRecheckFailures, 0);
+  assert.doesNotMatch(JSON.stringify(report), /111111111111|222222222222/);
   assert.deepEqual(report.containerPeaksBytes, []);
 });
 

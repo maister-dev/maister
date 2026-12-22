@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 portfolio and Inbox readbacks, C2 startup failures and C1 sampler loss. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 failed child launch and C4 portfolio isolation. Hosted CI is not authorized.
 
 ## Settings
 
@@ -151,6 +151,7 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [x] Check registered temporary storage on Darwin including nested roots and symlinks. Discard incomplete Docker statistics atomically and distinguish simultaneous memory from sums of peaks.
   - [x] Record simultaneous RSS by executable role at peak tree RSS and separate per-role maxima. Verify sums and missing observations on both Node lines.
   - [x] Separate shared-slot queue time from command time. Verify PID, acquired slot and elapsed time after owner death at limits one and two.
+  - [x] Distinguish an unavailable list from missing or invalid Docker stats. Record loss and any disappearance on a separate labelled list, without accepting partial values. Verify the private report and job counters on both Node lines.
   - [ ] Calibrate VM, longer-duration overhead and lost samples across comparable hosts.
 - [ ] **T04 M** Capture raw baseline for representative unit, PG, A/B, isolation and browser cases and run the complete current local partitions specified in Phase 10 now. Use authorized historical installed receipts only for the values they actually supply. Record two baselines when blocked, one as-found for failure and one corrected reference with only proven repairs for performance. Use identical instrumentation on both arms. Never compare a shortened failed run with a full passing run. Publish the frozen comparison recipe in the existing analytics. Record incomplete hosted strata for the first separately authorized instrumented base. Do not apply optimizations to a stratum before the relevant baseline and thresholds exist.
   - [x] Capture six original PG runs, the 39-suite External run with its failure, browser setup and local regression results.
@@ -987,6 +988,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C3 T11. Invalid diagnostic run excluded. A pre-migration query on the fixture pool acquired a client before the current writer initializer was attached. Both IT-HPL-03 cases failed on the real task writer guard. Probe postgres with a separate read-only query and disconnect on every sample in both arms. Single-start control 3/3 each, WAL 66516 vs 130207 KiB. Cold 18/18 per arm, median 49.22 vs 41.93 s. C4 portfolio and Inbox require private writable data to replace cross-case state and table deletes. Before qualification require a matching title multiset, one container and one main migration per file, a clean drop per title and zero remaining sessions. Record the isolation cost separately. Do not claim throughput gains from changing a shared-state baseline.
 
 - C3 T11. Node 26.13.1 Darwin arm64 71ea88d61, digest ade6197e9705, 36/36 per arm, plus priming 6/6 each. Cold stock [48.15,49.22,49.31] vs template [41.64,41.93,43.37] s, warm [47.67,47.53,49.48] vs [40.12,40.33,40.74]. Median savings 7.29 and 7.34 s < 11.97. Cold/warm file medians stock→template ms K02/K04 5542→3489 and 5543→3380, K10/K11 9181→6924 and 8846→6723, IT-HPL-03 28686→26566 and 28356→25302. Six vs three starts and main migrations (541 files), four vs two Brain (19), six clean clone drops, 6→12 closed pools and median 13→20 connections excluding probes, all sweeps clean. Cold/warm totals in median ms ready 7529→3910/7441→3676, migrate 5696→2743/5446→2732, clone 0→265/0→246, stop 1194→746/1205→708. Max individual RSS 519716864→517783552 bytes passes, peak sampled tree 2444064→2532688 KiB. Cold/warm median WAL 132036→173881/132039→173883 KiB, max sampled DB 57351→91533 KiB and WAL segments 32768→65536 KiB. Six stock and five candidate Docker polls lost. Exclude container memory conclusions. T12 has no winning cohort.
+
+- C1 T03 and C9 T39. The rejected pilot had eleven failed polls. Both controls initially lacked an attribution counter. Node 24 and 26 each pass 2/2 with a missing stats row and a departing container. Keep the failed sample, publish zero partial peaks, check signed counters and withhold raw IDs. Historical samples remain unattributed.
 
 ## Commit Plan
 

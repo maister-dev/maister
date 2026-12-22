@@ -86,7 +86,8 @@ export function ciTestReceipt(context, sample, lane, build) {
 
   const metrics = {};
   for (const key of ["samples", "failedSamples", "missedTicks", "elapsedMs", "peakTreeKiB", "peakProcesses",
-    "dockerSamples", "dockerFailures", "peakContainers", "peakEvidenceKiB", "storageFailures", "storageSamples",
+    "dockerSamples", "dockerFailures", "dockerStatsFailures", "dockerDeparturesOnFailure", "dockerRecheckFailures",
+    "peakContainers", "peakEvidenceKiB", "storageFailures", "storageSamples",
     "peakTemporaryKiB", "temporaryFailures", "temporarySamples", "peakContainerBytes", "missedDockerTicks"])
     metrics[key] = counter(sample[key]);
 

@@ -28,6 +28,9 @@ let missedTicks = 0;
 let missedDockerTicks = 0;
 let dockerSamples = 0;
 let dockerFailures = 0;
+let dockerStatsFailures = 0;
+let dockerDeparturesOnFailure = 0;
+let dockerRecheckFailures = 0;
 let peakContainers = 0;
 let samples = 0;
 let cancellation = null;
@@ -96,37 +99,60 @@ async function sampleEvidence() {
   }
 }
 
-async function sampleContainers() {
+async function runningContainers() {
   const { stdout } = await run("docker", [
     "ps", "--filter", "label=maister.test.observation=" + identity.observation, "--format", "{{.ID}}",
   ], { timeout: 3000 });
   const ids = stdout.trim().split("\n").filter(Boolean);
+  assert(new Set(ids).size === ids.length && ids.every(id => /^[0-9a-f]{12}$/u.test(id)));
+  return ids;
+}
+
+async function sampleMemory(ids) {
   const remaining = new Set(ids);
-  assert(remaining.size === ids.length && ids.every(id => /^[0-9a-f]{12}$/u.test(id)));
+  const stats = await run("docker", [
+    "stats", "--no-stream", "--format", "{{.ID}} {{.MemUsage}}", ...ids,
+  ], { timeout: 5000 });
+  const current = new Map();
+  for (const line of stats.stdout.trim().split("\n")) {
+    const match = /^(\w+) (\d+(?:\.\d+)?)(B|KiB|MiB|GiB)\s*\//.exec(line);
+    assert.ok(match && remaining.delete(match[1]), "Incomplete Docker stats");
+    const [, id, value, unit] = match;
+    const bytes = Number(value) * 1024 ** ["B", "KiB", "MiB", "GiB"].indexOf(unit);
+    assert(Number.isSafeInteger(Math.round(bytes)));
+    current.set(id, Math.round(bytes));
+  }
+  assert.equal(remaining.size, 0, "Missing Docker stats");
+  const total = [...current.values()].reduce((sum, value) => sum + value, 0);
+  assert(Number.isSafeInteger(total));
+  peakContainerBytes = Math.max(peakContainerBytes ?? 0, total);
+  for (const [id, bytes] of current) {
+    if (!containers.has(id) && containers.size >= maxRecords) {
+      truncated = true;
+      continue;
+    }
+    containers.set(id, Math.max(containers.get(id) ?? 0, bytes));
+  }
+}
+
+async function sampleContainers() {
+  const ids = await runningContainers();
   peakContainers = Math.max(peakContainers, ids.length);
   if (ids.length) {
-    const stats = await run("docker", [
-      "stats", "--no-stream", "--format", "{{.ID}} {{.MemUsage}}", ...ids,
-    ], { timeout: 5000 });
-    const current = new Map();
-    for (const line of stats.stdout.trim().split("\n")) {
-      const match = /^(\w+) (\d+(?:\.\d+)?)(B|KiB|MiB|GiB)\s*\//.exec(line);
-      assert.ok(match && remaining.delete(match[1]), "Incomplete Docker stats");
-      const [, id, value, unit] = match;
-      const bytes = Number(value) * 1024 ** ["B", "KiB", "MiB", "GiB"].indexOf(unit);
-      assert(Number.isSafeInteger(Math.round(bytes)));
-      current.set(id, Math.round(bytes));
-    }
-    assert.equal(remaining.size, 0, "Missing Docker stats");
-    const total = [...current.values()].reduce((sum, value) => sum + value, 0);
-    assert(Number.isSafeInteger(total));
-    peakContainerBytes = Math.max(peakContainerBytes ?? 0, total);
-    for (const [id, bytes] of current) {
-      if (!containers.has(id) && containers.size >= maxRecords) {
-        truncated = true;
-        continue;
+    try {
+      await sampleMemory(ids);
+    } catch (error) {
+      dockerStatsFailures++;
+      // Record churn without accepting a partial reading or repeating stats.
+      try {
+        const live = new Set(await runningContainers());
+        if (ids.some(id => !live.has(id))) dockerDeparturesOnFailure++;
+      } catch (recheckError) {
+        dockerRecheckFailures++;
+        if (dockerRecheckFailures === 1)
+          console.error(JSON.stringify({ event: "docker-recheck-failed", code: recheckError.code }));
       }
-      containers.set(id, Math.max(containers.get(id) ?? 0, bytes));
+      throw error;
     }
   }
   dockerSamples++;
@@ -222,7 +248,8 @@ function snapshot() {
     treePeak, peakRoleKiB: samples ? Object.fromEntries(peakRoleKiB) : null,
     peakTreeKiB: samples ? peakTreeKiB : null, peakProcesses: samples ? peakProcesses : null,
     // An empty label query cannot distinguish an older checkout from a short-lived allocation.
-    dockerSamples, dockerFailures, peakContainers: peakContainers || null,
+    dockerSamples, dockerFailures, dockerStatsFailures, dockerDeparturesOnFailure, dockerRecheckFailures,
+    peakContainers: peakContainers || null,
     observedProcesses: observed.size, elapsedMs: Math.round(performance.now() - started),
   };
 }

@@ -616,12 +616,14 @@ test("CI diagnostics bind the whole attempt, reject partial success and discard 
   const observation = "11111111-2222-3333-4444-555555555555";
   const sample = {
     ...context, observation, schema: 4, phase: "Bearer private-value", exitCode: 0,
-    complete: true, samples: 2, elapsedMs: 2234, peakTreeKiB: 500, processes: ["private"],
+    complete: true, samples: 2, dockerFailures: 2, dockerStatsFailures: 1, dockerDeparturesOnFailure: 1, dockerRecheckFailures: 0, elapsedMs: 2234, peakTreeKiB: 500, processes: ["private"],
   };
   const lane = { observation, cleanupErrors: 0, phase: "complete", files: laneSuites.supervisor, passed: 70, digest: "b".repeat(64) };
   const receipt = ciTestReceipt(context, sample, lane);
 
   assert.equal(receipt.passed, 70);
+  assert.equal(receipt.metrics.dockerDeparturesOnFailure, 1);
+  assert.throws(() => ciTestReceipt(context, { ...sample, dockerRecheckFailures: -1 }, lane), /counter/);
   assert.doesNotMatch(JSON.stringify(receipt), /Bearer|private/u);
   for (const change of [{ revision: "b".repeat(40) }, { run: "321" }, { attempt: "3" }, { job: "another" }, { node: "11.0.0" }])
     assert.throws(() => ciTestReceipt(context, { ...sample, ...change }, lane), /mismatch/u);
