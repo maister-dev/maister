@@ -45,6 +45,12 @@ import { resolveProtectedMcpAuthority } from "../../src/protected-mcp-authority.
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root.ts";
 import { createDarwinOfflineWorktree } from "../fixtures/darwin-offline-acp.ts";
 
+import {
+  openPairedMcpWeb,
+  pairedAskId,
+  writePairedFacadeEntry,
+} from "./darwin-paired-mcp-web-fixture.ts";
+
 const execute = promisify(execFile);
 
 for (const scenario of [
@@ -64,13 +70,14 @@ for (const scenario of [
     const shimPath = join(root, "shim.mjs");
     const signal = AbortSignal.timeout(12_000);
     const fixture = authorityFixture("project");
-    const { input } = fixture;
-    const secret = input.grant.facade.env?.MAISTER_PROJECT_TOKEN;
+    const original = fixture.input;
+    const secret = original.grant.facade.env?.MAISTER_PROJECT_TOKEN;
 
     assert.ok(secret);
     const observed: string[] = [];
     let retire: (() => Promise<unknown>) | undefined;
     let closeMcp: (() => Promise<void>) | undefined;
+    let web: Awaited<ReturnType<typeof openPairedMcpWeb>> | undefined;
     const state = openHostState({ stateDir: join(root, "db") });
 
     try {
@@ -80,12 +87,38 @@ for (const scenario of [
       );
       const profile = "(version 1)\n(allow default)\n(deny network*)";
 
+      web =
+        scenario === "paired"
+          ? await openPairedMcpWeb(root, secret)
+          : undefined;
+      const facade = web
+        ? {
+            ...original.grant.facade,
+            env: {
+              ...original.grant.facade.env,
+              MAISTER_API_BASE_URL: web.origin,
+            },
+          }
+        : original.grant.facade;
+      const input = web
+        ? {
+            ...original,
+            grant: { ...original.grant, facade, webOrigin: web.origin },
+            request: { ...original.request, mcpServers: [facade] },
+          }
+        : original;
+      const facadeProfile = web
+        ? `${profile}\n(allow network-outbound (remote tcp "localhost:${web.port}"))`
+        : profile;
+
       await Promise.all([
-        writeFile(profilePath, profile, { mode: 0o600 }),
-        copyFile(
-          new URL("./darwin-paired-mcp-facade-probe.mjs", import.meta.url),
-          entryPath,
-        ),
+        writeFile(profilePath, facadeProfile, { mode: 0o600 }),
+        web
+          ? writePairedFacadeEntry(entryPath, web.cert)
+          : copyFile(
+              new URL("./darwin-paired-mcp-facade-probe.mjs", import.meta.url),
+              entryPath,
+            ),
         copyFile(
           new URL("./darwin-paired-mcp-acp-probe.mjs", import.meta.url),
           workloadEntry,
@@ -223,7 +256,7 @@ for (const scenario of [
         verifier,
         fixtureRoot: root,
         profilePath,
-        profileSha256: createHash("sha256").update(profile).digest("hex"),
+        profileSha256: createHash("sha256").update(facadeProfile).digest("hex"),
       });
       const launch = durableDarwinFacadeLauncher(state, (callbacks) =>
         scenario === "uncertain"
@@ -305,7 +338,7 @@ for (const scenario of [
           .digest("hex"),
         executable: node.path,
         executableIdentity: node,
-        args: [workloadEntry],
+        args: web ? [workloadEntry, String(web.port)] : [workloadEntry],
         owner: parent,
         signal,
         scopeServices: [mcp],
@@ -400,6 +433,7 @@ for (const scenario of [
 
       assert.equal(acp.acpSessionId, "paired-acp");
       assert.equal(authority.canCallTools(), false);
+      assert.deepEqual(web?.calls, []);
 
       const applied = {
         version: 1,
@@ -464,9 +498,35 @@ for (const scenario of [
       assert.equal(response.stopReason, "end_turn");
       const transcript = frames.join("\n");
 
-      assert.ok(
-        transcript.includes(createHash("sha256").update(secret).digest("hex")),
-      );
+      assert.ok(transcript.includes(pairedAskId));
+      assert.deepEqual(web?.calls, [
+        {
+          method: "POST",
+          path: "/api/v1/ext/flow-node/human-asks",
+          authorized: true,
+          body: {
+            requestKey: "paired-review-fixture",
+            question: "May the fixture proceed?",
+            schema: {
+              kind: "structured_ask",
+              version: 2,
+              sections: [
+                {
+                  id: "review",
+                  questions: [
+                    {
+                      id: "approve",
+                      type: "boolean",
+                      label: "Approve?",
+                      required: true,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      ]);
       assert.ok(!transcript.includes(secret));
       assert.ok(!transcript.includes(input.grant.webOrigin));
       assert.ok(observed.includes("release-authority"));
@@ -488,6 +548,7 @@ for (const scenario of [
         await closeMcp?.();
       } finally {
         state.close();
+        await web?.close();
       }
       if (!(await readdir(root)).some((name) => name.startsWith("owned.")))
         await rm(root, { recursive: true, force: true });

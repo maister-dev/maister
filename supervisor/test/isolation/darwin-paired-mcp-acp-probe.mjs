@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
+
+const originPort = Number(process.argv[2]);
+
+async function assertNoDirectWebAccess() {
+  assert.ok(originPort > 0 && originPort <= 65535);
+  const socket = createConnection({ host: "127.0.0.1", port: originPort });
+  try {
+    const errorCode = await new Promise((resolve, reject) => {
+      socket.once("error", (error) => resolve(error.code));
+      socket.once("connect", () => reject(new Error("Workload reached Web directly")));
+      socket.setTimeout(2000, () => reject(new Error("Direct Web probe timed out")));
+    });
+    assert.ok(errorCode === "EACCES" || errorCode === "EPERM", errorCode);
+  } finally {
+    socket.destroy();
+  }
+}
 
 let shim;
 let replies;
@@ -35,17 +53,32 @@ try {
       assert.equal(descriptor.args.length, 2);
       assert.equal(process.env.MAISTER_PROJECT_TOKEN, undefined);
       assert.equal(process.env.MAISTER_API_BASE_URL, undefined);
+      if (process.argv[2]) await assertNoDirectWebAccess();
       shim = spawn(descriptor.command, descriptor.args, { stdio: ["pipe", "pipe", "inherit"] });
       replies = createInterface({ input: shim.stdout })[Symbol.asyncIterator]();
       await mcp("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "isolated-fixture", version: "1" } });
       send({ method: "notifications/initialized" });
-      assert.deepEqual((await mcp("tools/list")).tools.map(({ name }) => name), ["fixture_info"]);
+      assert.deepEqual((await mcp("tools/list")).tools.map(({ name }) => name), ["ask_human"]);
       result = { sessionId: "paired-acp" };
     } else if (method === "session/prompt") {
-      const allowed = await mcp("tools/call", { name: "fixture_info" });
-      const denied = await mcp("tools/call", { name: "fixture_denied" });
+      const allowed = await mcp("tools/call", {
+        name: "ask_human",
+        arguments: {
+          requestKey: "paired-review-fixture",
+          question: "May the fixture proceed?",
+          schema: {
+            kind: "structured_ask", version: 2,
+            sections: [{
+              id: "review",
+              questions: [{ id: "approve", type: "boolean", label: "Approve?", required: true }],
+            }],
+          },
+        },
+      });
+      const denied = await mcp("tools/call", { name: "task_list", arguments: { slug: "fixture" } });
       assert.equal(allowed.isError, undefined);
       assert.equal(denied.isError, true);
+      assert.equal(denied.content[0].text, "Tool task_list not found");
       process.stdout.write(JSON.stringify({
         jsonrpc: "2.0", method: "session/update",
         params: { sessionId: "paired-acp", update: { sessionUpdate: "agent_message_chunk", content: allowed.content[0] } },
