@@ -6,12 +6,18 @@
 //   1. board flight card — task identity (KEY-N -> task page) + flow, no branch;
 //   2. run header — task title H1 + KEY-N chip + collapsible Task prompt block;
 //   3. run timeline — the per-attempt resolved-prompt disclosure.
-import { randomUUID } from "node:crypto";
+import { test as base, expect } from "@playwright/test";
 
-import { test, expect } from "@playwright/test";
-
-import { seedDefaultRunSession, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { scenarioNamespace } from "./_seed/scenario-namespace";
+import { browserStatePath } from "./_seed/state";
+import {
+  seedDefaultRunSession,
+  e2eClaudeRunnerSnapshot,
+  retireFixtureRuns,
+  withE2EDb,
+  withE2ETransaction,
+} from "./_seed/db";
+import { loadWorkbench } from "./_seed/fixtures";
 
 type Seeded = {
   projectSlug: string;
@@ -23,59 +29,56 @@ type Seeded = {
   resolvedPrompt: string;
 };
 
-async function seedContextRun(): Promise<Seeded> {
-  const m22 = loadFixtures().byKey.m22;
-  const suffix = randomUUID().slice(0, 8);
+async function seedContextRun(suffix: string): Promise<Seeded> {
+  const m22 = loadWorkbench();
   const taskId = `task-ctx-${suffix}`;
   const runId = `run-ctx-${suffix}`;
   const wsId = `ws-ctx-${suffix}`;
-  const taskNumber = (Number.parseInt(suffix, 16) % 900_000_000) + 100_000_000;
   const title = `Context visibility ${suffix}`;
   const taskPrompt = "Make the **timeout** configurable via env.";
   const resolvedPrompt = `Implement the configurable timeout for ctx-${suffix} and add a regression test.`;
   const branch = `maister/ctx-${suffix}`;
 
-  const flowRef = await withE2EDb(async (pool) => {
+  const { flowRef, taskNumber } = await withE2ETransaction(async (pool) => {
     // Borrow the renderable flow + revision (+ runner/project/repo) from the
     // m22 fixture run so the run page resolves a real manifest.
-    const src = (
-      await pool.query(
-        `SELECT r.project_id, r.flow_id, r.flow_revision,
-                (SELECT rs.runner_id FROM run_sessions rs WHERE rs.run_id = r.id ORDER BY (rs.acp_session_id IS NOT NULL) DESC, rs.updated_at DESC LIMIT 1) AS runner_id,
-                p.repo_path, p.slug, f.flow_ref_id
-         FROM runs r
-         JOIN projects p ON p.id = r.project_id
-         JOIN flows f ON f.id = r.flow_id
-         WHERE r.id = $1`,
-        [m22.runId],
-      )
-    ).rows[0] as {
+    const {
+      rows: [src],
+    } = await pool.query<{
       project_id: string;
       flow_id: string;
       flow_revision: string;
       runner_id: string;
       repo_path: string;
-      slug: string;
       flow_ref_id: string;
-    };
-
-    await pool.query(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage, attempt_number, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,'InFlight','Backlog',1, now(), now())`,
-      [taskId, src.project_id, taskNumber, title, taskPrompt, src.flow_id],
+    }>(
+      `SELECT r.project_id, r.flow_id, r.flow_revision, rs.runner_id,
+              p.repo_path, f.flow_ref_id
+         FROM runs r
+         JOIN projects p ON p.id = r.project_id
+         JOIN flows f ON f.id = r.flow_id
+         JOIN run_sessions rs ON rs.run_id=r.id AND rs.session_name='default'
+        WHERE r.id=$1 AND r.project_id=$2 AND rs.runner_id IS NOT NULL`,
+      [m22.runId, m22.projectId],
     );
-    // A complete runner snapshot — the active-workspaces rail's executorDisplay
-    // renders `id · agent · model`, degrading each missing part rather than
-    // failing, so seed all three to assert the full label.
-    const runnerSnapshot = {
-      id: src.runner_id,
-      adapter: "claude",
-      capabilityAgent: "claude",
-      model: "claude-sonnet-4-6",
-      provider: { kind: "anthropic" },
-      providerKind: "anthropic",
-      permissionPolicy: "default",
-    };
+
+    if (!src)
+      throw new Error("Missing M22 Flow or default runner for Run context");
+
+    const {
+      rows: [task],
+    } = await pool.query<{ number: number }>(
+      `WITH alloc AS (
+         UPDATE projects SET next_task_number = next_task_number + 1
+         WHERE id = $2 RETURNING next_task_number - 1 AS n
+       )
+       INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage, attempt_number, created_at, updated_at)
+       SELECT $1,$2,alloc.n,$3,$4,$5,'InFlight','Backlog',1,now(),now() FROM alloc
+       RETURNING number`,
+      [taskId, src.project_id, title, taskPrompt, src.flow_id],
+    );
+
+    if (!task) throw new Error("Run context task allocation failed");
 
     await pool.query(
       `INSERT INTO runs (
@@ -90,7 +93,7 @@ async function seedContextRun(): Promise<Seeded> {
       runnerId: src.runner_id,
       runnerResolutionTier: "project",
       capabilityAgent: "claude",
-      runnerSnapshot,
+      runnerSnapshot: e2eClaudeRunnerSnapshot(src.runner_id),
     });
     await pool.query(
       `INSERT INTO workspaces (id, project_id, run_id, branch, worktree_path, parent_repo_path, created_at)
@@ -100,7 +103,7 @@ async function seedContextRun(): Promise<Seeded> {
         src.project_id,
         runId,
         branch,
-        `/tmp/ctx-${suffix}`,
+        browserStatePath("runtime", `ctx-${suffix}`),
         src.repo_path,
       ],
     );
@@ -112,7 +115,7 @@ async function seedContextRun(): Promise<Seeded> {
       [`na-plan-${suffix}`, `na-impl-${suffix}`, runId, resolvedPrompt],
     );
 
-    return src.flow_ref_id;
+    return { flowRef: src.flow_ref_id, taskNumber: task.number };
   });
 
   return {
@@ -126,12 +129,33 @@ async function seedContextRun(): Promise<Seeded> {
   };
 }
 
+const test = base.extend<{ contextRun: Seeded }>({
+  contextRun: async ({}, provide, info) => {
+    const suffix = scenarioNamespace(info);
+    const fixture = await seedContextRun(suffix);
+
+    await using resources = new AsyncDisposableStack();
+    resources.defer(() =>
+      withE2EDb(async (pool) => {
+        await pool.query("DELETE FROM tasks WHERE id=$1", [
+          `task-ctx-${suffix}`,
+        ]);
+      }),
+    );
+    resources.defer(() =>
+      retireFixtureRuns([fixture.runId], (description) => {
+        info.annotations.push({ type: "cleanup", description });
+      }),
+    );
+    await provide(fixture);
+  },
+});
+
 test.describe("run & task context visibility", () => {
   test("board flight card shows task identity (KEY-N -> task) + flow, not the branch", async ({
     page,
+    contextRun: fx,
   }) => {
-    const fx = await seedContextRun();
-
     await page.goto(`/projects/${fx.projectSlug}`);
 
     const card = page
@@ -160,9 +184,8 @@ test.describe("run & task context visibility", () => {
 
   test("run header is task-first: title H1 + KEY-N chip + collapsible Task prompt", async ({
     page,
+    contextRun: fx,
   }) => {
-    const fx = await seedContextRun();
-
     await page.goto(`/runs/${fx.runId}`);
 
     const header = page.getByTestId("run-header").filter({ visible: true });
@@ -183,9 +206,8 @@ test.describe("run & task context visibility", () => {
 
   test("R1/R2 keeps the outcome first and preserves inspector and Librarian navigation", async ({
     page,
+    contextRun: fx,
   }) => {
-    const fx = await seedContextRun();
-
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.goto(`/runs/${fx.runId}`);
     const title = page.getByRole("heading", { name: fx.title, exact: true });
@@ -218,7 +240,9 @@ test.describe("run & task context visibility", () => {
     const inspector = page.getByRole("dialog", { name: "Close inspector" });
 
     await expect(inspector).toBeInViewport();
-    await expect(inspector.getByRole("button", { name: "Close inspector" })).toBeFocused();
+    await expect(
+      inspector.getByRole("button", { name: "Close inspector" }),
+    ).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(inspector).toHaveCount(0);
     await expect(toggle).toBeFocused();
@@ -231,9 +255,9 @@ test.describe("run & task context visibility", () => {
 
   test("R1 gives viewers a first-screen recovery link without recovery actions", async ({
     browser,
+    contextRun: fx,
   }) => {
-    const fx = await seedContextRun();
-    const { viewerEmail, viewerPassword } = loadFixtures().byKey.m22;
+    const { viewerEmail, viewerPassword } = loadWorkbench();
 
     await withE2EDb((pool) =>
       pool.query(
@@ -278,9 +302,8 @@ test.describe("run & task context visibility", () => {
 
   test("run timeline exposes the per-attempt resolved-prompt disclosure", async ({
     page,
+    contextRun: fx,
   }) => {
-    const fx = await seedContextRun();
-
     await page.goto(`/runs/${fx.runId}`);
 
     const disclosure = page

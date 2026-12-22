@@ -1,6 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 
-import { DatabaseError, Pool } from "pg";
+import { DatabaseError, Pool, type PoolClient } from "pg";
+
+import { insertDefaultRunSession, type DefaultRunSession } from "./run-session";
 
 import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
 import {
@@ -48,7 +50,11 @@ export async function retireFixtureRuns(
           break;
         } catch (error) {
           // A projector may still retire the last accepted event after the page closes.
-          if (!(error instanceof DatabaseError) || error.code !== "40P01" || attempt === 3)
+          if (
+            !(error instanceof DatabaseError) ||
+            error.code !== "40P01" ||
+            attempt === 3
+          )
             throw error;
           reportRetry(
             `PostgreSQL rolled back fixture Run ${runId} cleanup (attempt ${attempt})`,
@@ -111,48 +117,41 @@ export async function countBoundExecutionFlowChildren(
   });
 }
 
-// The standard single-runner `claude` snapshot shape the UI rail/list readers
-// expect (executorDisplay renders `id · agent · model`, omitting absent parts).
-export function e2eClaudeRunnerSnapshot(runnerId: string) {
-  return {
-    id: runnerId,
-    adapter: "claude",
-    capabilityAgent: "claude",
-    model: "claude-sonnet-4-6",
-    provider: { kind: "anthropic" },
-    providerKind: "anthropic",
-    permissionPolicy: "default",
-  };
+export { e2eClaudeRunnerSnapshot } from "./run-session";
+
+// Browser scenarios address the default session by its stable Run-derived ID.
+export function seedDefaultRunSession(
+  pool: Pool | PoolClient,
+  args: DefaultRunSession,
+): Promise<void> {
+  return insertDefaultRunSession(pool, `${args.runId}-default`, args);
 }
 
-// M42 (ADR-114): `runs` no longer carries the runner/resume mirror columns
-// (runner_id, runner_resolution_tier, capability_agent, runner_snapshot,
-// acp_session_id) — `run_sessions` is the SOLE source of truth. Spec seeds insert
-// the run WITHOUT those columns, then add the run's `default` session here
-// (mirrors the production insert in lib/services/runs.ts).
-export async function seedDefaultRunSession(
-  pool: Pool,
-  args: {
-    acpSessionId?: string | null;
-    capabilityAgent?: string | null;
-    runId: string;
-    runnerId: string | null;
-    runnerResolutionTier?: string | null;
-    runnerSnapshot?: unknown;
-  },
-): Promise<void> {
-  await pool.query(
-    `INSERT INTO run_sessions (id, run_id, session_name, runner_id, runner_resolution_tier, capability_agent, runner_snapshot, acp_session_id)
-     VALUES ($1, $2, 'default', $3, $4, $5, $6, $7)
-     ON CONFLICT (run_id, session_name) DO NOTHING`,
-    [
-      `${args.runId}-default`,
-      args.runId,
-      args.runnerId,
-      args.runnerResolutionTier ?? null,
-      args.capabilityAgent ?? null,
-      args.runnerSnapshot != null ? JSON.stringify(args.runnerSnapshot) : null,
-      args.acpSessionId ?? null,
-    ],
-  );
+export async function withE2ETransaction<T>(
+  write: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  return withE2EDb(async (pool) => {
+    const client = await pool.connect();
+
+    try {
+      await client.query("BEGIN");
+      const result = await write(client);
+
+      await client.query("COMMIT");
+
+      return result;
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollback) {
+        throw new AggregateError(
+          [error, rollback],
+          "Browser fixture transaction and rollback failed",
+        );
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
 }

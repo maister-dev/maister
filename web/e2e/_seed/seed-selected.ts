@@ -1,9 +1,10 @@
 import type { Pool } from "pg";
 import type { SelectedBrowserSet } from "../browser-fixture-profiles";
-import type { E2EFixtures } from "./fixtures";
+import type { E2EFixtures, E2EM22Fixture } from "./fixtures";
 
 import { readPlannedSets } from "../browser-selection";
 
+import { seedM43CutoverFixture } from "./cutover-history";
 import { createE2EDbPool } from "./db";
 import {
   orchestratorWriters,
@@ -25,11 +26,16 @@ type Writers = {
 };
 
 function selectedWriters(pool: Pool, adminId: string): Writers {
+  let review: Promise<E2EM22Fixture> | undefined;
+  const workbench = (): Promise<E2EM22Fixture> =>
+    (review ??= seedReviewProject(pool, adminId));
+
   return {
     board: () => seedBoard(pool, adminId),
     executionHost: () => seedExecutionHostFixture(pool, adminId),
     m16: () => seedM16Fixture(pool, adminId),
-    m22: () => seedReviewProject(pool, adminId),
+    m22: workbench,
+    m43Cutover: async () => seedM43CutoverFixture(pool, await workbench()),
     scratch: () => seedScratchProject(pool, adminId),
     scratchDetail: () => seedScratchDetailFixture(pool, adminId),
     spaces: () => seedBrowserSpaces(pool, adminId),

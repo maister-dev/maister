@@ -236,18 +236,22 @@ export type E2EM19Fixture = {
 // an oversized blob + a committed run-branch diff) and a flow run parked at
 // Running with current_step_id = the `implement` node. Carries the seeded VIEWER
 // credentials to prove the readRepoFiles member-gate (viewer → 403).
-export type E2EM22Fixture = {
-  projectSlug: string;
-  repoPath: string;
-  runId: string;
-  branch: string;
-  currentNode: string;
-  succeededNode: string;
-  oversizedFile: string;
-  reader: { email: string; password: string };
-  viewerEmail: string;
-  viewerPassword: string;
-};
+const workbench = z.object({
+  projectId: z.string().uuid(),
+  projectSlug: z.string().min(1),
+  repoPath: z.string().min(1),
+  runId: z.string().uuid(),
+  branch: z.string().min(1),
+  currentNode: z.string().min(1),
+  succeededNode: z.string().min(1),
+  oversizedFile: z.string().min(1),
+  reader: user,
+  viewerEmail: z.string().email(),
+  viewerPassword: z.string().min(1),
+});
+const cutover = z.object({ runId: z.string().uuid() });
+
+export type E2EM22Fixture = z.infer<typeof workbench>;
 
 // T3.4 (`E2E-STG-09`): two projects sharing the cross-project /work table, and
 // a member who belongs to exactly one of them — so the spec can assert both a
@@ -344,6 +348,7 @@ export type E2EFixtures = {
     m19: E2EM19Fixture;
     m16: E2EM16Fixture;
     m22: E2EM22Fixture;
+    m43Cutover: z.infer<typeof cutover>;
     m23: E2EM23Fixture;
     platformAgents: E2EPlatformAgentsFixture;
     orchestrator: E2EOrchestratorFixture;
@@ -393,10 +398,10 @@ const scratchFixtures = memberBase.extend({
 });
 const askFixtures = memberBase.extend({
   byKey: z.object({
-    m22: z.object({
-      runId: z.string().uuid(),
-      viewerEmail: z.string().email(),
-      viewerPassword: z.string().min(1),
+    m22: workbench.pick({
+      runId: true,
+      viewerEmail: true,
+      viewerPassword: true,
     }),
     scratchDetail,
   }),
@@ -429,6 +434,18 @@ export function loadBrowserBase(): BrowserBase {
 
 export function loadSpacesFixtures(): SpacesFixtures {
   return spacesFixtures.parse(readBrowserFixtureData());
+}
+
+export function loadWorkbench(): E2EM22Fixture {
+  return z
+    .object({ byKey: z.object({ m22: workbench }) })
+    .parse(readBrowserFixtureData()).byKey.m22;
+}
+
+export function loadCutoverHistory(): z.infer<typeof cutover> {
+  return z
+    .object({ byKey: z.object({ m43Cutover: cutover }) })
+    .parse(readBrowserFixtureData()).byKey.m43Cutover;
 }
 
 export function loadExecutionProject(): z.infer<typeof project> {

@@ -333,6 +333,11 @@ same records for mixed selections. The orchestrator, Flow delegation and
 recursive projects attach the same installation and revision by ID. The
 first selected coordinator creates the worker package. Each writer owns
 its project and launch task. Execution host placement has its own project.
+Workbench and cutover history share the Workbench project by ID. The
+cutover writer targets its default session explicitly. Task context
+allocates its case number from the project counter inside the Run creation
+transaction. Task context and transcript cases retire their own Runs after
+closing the page, including when assertions fail.
 A focused output-repair selection receives
 just admin and platform state.
 Each execution creates a separate project, Git worktree, Run and review

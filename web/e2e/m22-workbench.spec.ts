@@ -39,33 +39,11 @@
 //   6. repo tab — /projects/<slug>?tab=repo renders the file-tree for an admin
 //      (member+) listing tracked repo files.
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 
 import { test, expect, type Page } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
+import { loadWorkbench } from "./_seed/fixtures";
 import { withE2EDb } from "./_seed/db";
-
-type M22Fixture = {
-  projectSlug: string;
-  repoPath: string;
-  runId: string;
-  branch: string;
-  currentNode: string;
-  succeededNode: string;
-  oversizedFile: string;
-  reader: { email: string; password: string };
-  viewerEmail: string;
-  viewerPassword: string;
-};
-
-function loadM22Fixture(): M22Fixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m22: M22Fixture } };
-
-  return all.byKey.m22;
-}
 
 async function loginAs(
   page: Page,
@@ -84,7 +62,7 @@ async function loginAs(
 test("flow-graph view renders node statuses and the current-node emphasis", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
   const workbench = page.locator('[data-testid="run-shell"]:visible');
 
   // Default run view: the Flow result is primary. React Flow renders nodes
@@ -147,7 +125,7 @@ test("flow-graph view renders node statuses and the current-node emphasis", asyn
 test("current-step help and interrupt belong to the selected step", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   await page.goto(`/runs/${fx.runId}?node=${fx.succeededNode}`);
   const shell = page.locator('[data-testid="run-shell"]:visible');
@@ -187,7 +165,7 @@ test("current-step help and interrupt belong to the selected step", async ({
 test("run shell inspector toggles and workbench exposes evidence and timeline tabs", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`/runs/${fx.runId}?inspector=open`);
@@ -250,7 +228,7 @@ test("run shell inspector toggles and workbench exposes evidence and timeline ta
 test("GET /graph returns the authored layout from the flow manifest, and there is no runtime layout store", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   await page.goto(`/runs/${fx.runId}?wb=graph`);
   await expect(page.locator('[data-testid="flow-graph-view"]')).toBeVisible();
@@ -280,7 +258,7 @@ test("GET /graph returns the authored layout from the flow manifest, and there i
 test("file-tree opens a file into the Shiki code-view and flags the oversized blob", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   await page.goto(`/runs/${fx.runId}?wb=files`);
 
@@ -334,7 +312,7 @@ test("file-tree opens a file into the Shiki code-view and flags the oversized bl
 test("?file= cold deep-link renders the file pane; traversal + .git are hidden", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
   const workbench = page.locator('[data-testid="run-shell"]:visible');
 
   // Cold deep-link straight to a tracked Markdown file → the server pane renders
@@ -371,7 +349,7 @@ test("?file= cold deep-link renders the file pane; traversal + .git are hidden",
 test("an expanded dir survives a ?file= soft-nav (FINDING B tree state)", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   await page.goto(`/runs/${fx.runId}?wb=files`);
   await expect(page.locator('[data-testid="file-tree"]:visible')).toBeVisible();
@@ -415,7 +393,7 @@ test("an expanded dir survives a ?file= soft-nav (FINDING B tree state)", async 
 test("theme toggle recolors the code-view without refetching the run/file route", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   await page.context().clearCookies();
   await loginAs(page, fx.reader.email, fx.reader.password);
@@ -503,7 +481,7 @@ test("a viewer project-member is denied the repo file route (member-gate)", asyn
   baseURL,
 }) => {
   if (!baseURL) throw new Error("Playwright baseURL is required");
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   const context = await browser.newContext({
     baseURL,
@@ -542,7 +520,7 @@ test("a viewer project-member is denied the repo file route (member-gate)", asyn
 test("run-diff renders the ADR-066 diff-view with line numbers + per-file +/− badges", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
   const header = page.getByTestId("run-header").filter({ visible: true });
   const changes = header.getByRole("link", { name: /^Changes:/ });
   const disclosure = page.getByTestId("workbench-disclosure");
@@ -603,7 +581,7 @@ test("run-diff renders the ADR-066 diff-view with line numbers + per-file +/− 
 test("diff-view toggles split↔unified via ?diffview= and recolors with the theme", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   // Unified deep-link → the container reports unified and renders the single
   // unified line-number gutter.
@@ -665,7 +643,7 @@ test("diff-view toggles split↔unified via ?diffview= and recolors with the the
 test("project repo tab renders the file-tree of tracked repo files", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   await page.goto(`/projects/${fx.projectSlug}?tab=repo`);
 
@@ -678,7 +656,7 @@ test("project repo tab renders the file-tree of tracked repo files", async ({
 test("a live cursor change moves interrupt eligibility while the selected node stays open", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
   const runId = randomUUID();
 
   await withE2EDb((pool) =>
@@ -717,7 +695,7 @@ test("a live cursor change moves interrupt eligibility while the selected node s
 test("Git sync progress stays reachable when Stop run is the only lifecycle action @flow-controls", async ({
   page,
 }) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   await page.goto(`/runs/${fx.runId}?inspector=closed`);
   const shell = page.getByTestId("run-shell").filter({ visible: true });
@@ -745,7 +723,7 @@ test.describe("touch and compact layout", () => {
       page,
       baseURL,
     }) => {
-      const fx = loadM22Fixture();
+      const fx = loadWorkbench();
 
       await page
         .context()
@@ -836,7 +814,7 @@ test("expands the live canvas and preserves history and focus @flow-controls", a
   page,
   browserName: engine,
 }, testInfo) => {
-  const fx = loadM22Fixture();
+  const fx = loadWorkbench();
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`/runs/${fx.runId}?node=${fx.currentNode}&inspector=closed`);

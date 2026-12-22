@@ -1,21 +1,11 @@
-import { readFileSync } from "node:fs";
-
 import { expect, test } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
-
-function loadFixture(): { runId: string } {
-  const fixtures = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m43Cutover: { runId: string } } };
-
-  return fixtures.byKey.m43Cutover;
-}
+import { loadCutoverHistory } from "./_seed/fixtures";
 
 test("D2 history stays inspectable without resume or promotion controls", async ({
   page,
 }) => {
-  const fixture = loadFixture();
+  const fixture = loadCutoverHistory();
 
   await page.goto(`/runs/${fixture.runId}`);
 

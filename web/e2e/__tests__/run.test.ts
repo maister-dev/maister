@@ -765,6 +765,13 @@ it("unions the verified browser sets without sharing mutable review data", () =>
   expect(
     selectedBrowserSets([setup, "authed/flow-target-delegation.spec.ts"]),
   ).toEqual(["orchestratorFlow"]);
+  expect(
+    selectedBrowserSets([
+      setup,
+      "authed/m43-cutover-history.spec.ts",
+      "authed/m22-workbench.spec.ts",
+    ]),
+  ).toEqual(["m22", "m43Cutover"]);
   expect(selectedBrowserSets([setup, schedules])).toEqual(["board"]);
   expect(() =>
     selectedBrowserSets([setup, ask, "authed/workbench-git.spec.ts"]),
