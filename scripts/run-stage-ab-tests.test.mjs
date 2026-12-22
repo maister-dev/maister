@@ -31,7 +31,7 @@ test("custom reporter receipts cannot pass empty, drifted, stale or retried stan
 test("fixture inventory distinguishes historical, template and dynamic ownership without copying database arguments", () => {
   const sites = databaseSites("suite.ts", [
     'import { startMainPostgresTestDbUpTo as old } from "../pg-container";',
-    'await old({ databaseName: "private", poolMax: 2 }, "0001_prior");',
+    'await old({ databaseName: "private", poolMax: 2 }, "0360_workspace_integrity_limits");',
     'await startMainAndBrainPostgresTestDbTemplate({ ...options, storage: "volume" });',
     'await startBarePostgresTestDb(options);',
     '// await startBarePostgresTestDb({});',
@@ -40,8 +40,28 @@ test("fixture inventory distinguishes historical, template and dynamic ownership
     [2, "historical", false, "tmpfs", 2], [3, "main+brain", true, "volume", "dynamic"],
     [4, "bare", false, "dynamic", "dynamic"],
   ]);
-  assert.equal(sites[0].cutoff, "0001_prior");
+  assert.equal(sites[0].cutoff, "0360_workspace_integrity_limits");
   assert(!JSON.stringify(sites).includes("private"));
+});
+
+test("historical fixture discovery respects lexical shadowing, table parameters and nullable cutoffs", () => {
+  const calls = databaseSites("suite.ts", [
+    'const tag = "0360_workspace_integrity_limits";',
+    'function local() { const tag = "0361_flow_waits"; startMainPostgresTestDbUpTo({}, tag); }',
+    'startMainPostgresTestDbUpTo({}, tag);',
+    'it.each(["0360_workspace_integrity_limits", "0361_flow_waits"])("from %s", tag => startMainPostgresTestDbUpTo({}, tag));',
+    'const legacy = enabled ? "0398_stage-c-addressed-drop" : null;',
+    'if (legacy) startMainPostgresTestDbUpTo({}, legacy);',
+    'function unknown(tag) { startMainPostgresTestDbUpTo({}, tag); }',
+    'startMainPostgresTestDbUpTo({}, "0000_private_value");',
+  ].join("\n"));
+  assert.deepEqual(calls.map(row => row.cutoff), [
+    "0361_flow_waits", "0360_workspace_integrity_limits", "parameterized",
+    "conditional", "dynamic", "dynamic",
+  ]);
+  assert.deepEqual(calls[2].cutoffCandidates, ["0360_workspace_integrity_limits", "0361_flow_waits"]);
+  assert.deepEqual(calls[3].cutoffCandidates, ["0398_stage-c-addressed-drop"]);
+  assert(!JSON.stringify(calls).includes("private"));
 });
 
 test("receipt comparison retains duplicate parameters and rejects lost siblings, changed owners and diagnostic reruns", () => {

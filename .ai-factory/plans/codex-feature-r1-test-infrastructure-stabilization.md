@@ -9,7 +9,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
 **Progress** — 8 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
-Status: Local implementation in progress. Current work: migration cutoff evidence and two-worktree template owner checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: prove template crash containment and qualify External receipts. Hosted CI is not authorized.
 
 ## Settings
 
@@ -208,7 +208,8 @@ pnpm --filter @maister/supervisor test:integration
 
 - [ ] **T09 M** Classify call sites by lineage, migration cutoff, storage, writer capability, global DDL, external processes, transaction shape, fixture cardinality and actual pool use. Preserve bare, UpTo, upgrade, restart, real concurrent transactions, multiple clients, cross-process, physical isolation, process-death and independent Docker modes. Keep existing qualified fault templates with their storage policy. Preserve main then Brain, journals, 512 MiB tmpfs vs volume, WAL settings and current writer declaration on every required connection.
   - [x] Classify 907 direct PostgreSQL calls across 823 integration files by lineage, cutoff, options and writer policy.
-  - [ ] Inspect indirect calls, 39 dynamic historical cutoffs, actual pool use and specialized ownership.
+  - [x] Resolve the 39 previously dynamic direct cutoffs from lexical bindings, parameter tables and conditional branches against the main journal.
+  - [ ] Inspect indirect calls, actual pool use and specialized ownership.
 - [ ] **T10 M** Exercise the existing main and main+Brain template contracts. Verify frozen source, independent writes of identical keys, clone URL propagation, committed visibility on a second connection, two workers/worktrees, template shutdown during allocation, connection leak refusal, failed migration and death. Close every pool before ordinary DROP, keep leak evidence and explicit errors. No FORCE drops or reuse of a failed template. Keep prepared data immutable, deterministic and independent of paths, clocks, authority or live sessions.
   - [x] Pass all five real template controls including concurrent private writes with identical keys and second-connection readback.
   - [ ] Verify independent worktrees, migration failure and owner death.
@@ -628,6 +629,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T07 RED then GREEN. The new competing-server control resolved against a foreign /login in 20 ms. A per-launch preload ID and port are now required in the current log segment. Real Web readiness and Supervisor harness checks passed 4/4 on Node 24 and 26. The namespace launcher identity remains separately verified.
 
 - T05 RED then GREEN. An empty custom dot selection returned 0 with 4/4 skipped. The same selection now fails explicitly. Filtered dot passed 1 with 3 filtered, default 4/4, WI-08 custom JSON 1/1. Nested and standalone O-reaper passed with actual worker SIGKILL, sibling start, verified release and clean parent. Web types and all 60 runner controls passed.
+
+- T09 RED then GREEN. The initial detector missed local predecessors, hyphenated tags and parameterized cases. On 2,280 files the 107 direct historical calls now resolve to 103 fixed selections, 3 parameter tables and 1 conditional branch. Unknown expressions remain dynamic. No input SQL, database names or unknown strings are copied.
 
 ## Commit Plan
 
