@@ -9,7 +9,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
 **Progress** — 6 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
-Status: Local implementation in progress. Current work: authenticated browser shutdown and positive control. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: Playwright termination control. Hosted CI is not authorized.
 
 ## Settings
 
@@ -615,6 +615,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 and C10. Added counters for eligible recovery requests and replies, lease and retry timestamps, and matching local receipt phases to the existing Stage D permission timeout path. Preserve the original wait error if evidence inspection also fails. No change to recovery or acceptance thresholds. Node 24 local Stage D evidence checks 13/13, documentation, contracts, all requirement groups and Web typecheck passed. The installed transport experiment and its timeout branch have not run on this candidate.
 
 - T01. Paired native Node case events and TAP including seven nested cases per report. Runtime 48/48, Stage D evidence and External collection 17/17 on Node 24.24.0 and 26.13.1. Independent title and project comparison matched 17/17. Per-task verification is now inline.
+
+- T08a RED. Allocation and seed interruptions passed twice on Node 24.24.0 with one matching stop and no remaining owned container or temporary roots. The authenticated browser case returned 143 but the final process sweep recorded leak-reaped. Keep the failure visible even when the sweep ultimately cleaned up.
 
 ## Commit Plan
 

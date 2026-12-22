@@ -1,4 +1,10 @@
-import type { FullConfig, Reporter, Suite } from "@playwright/test/reporter";
+import type {
+  FullConfig,
+  Reporter,
+  Suite,
+  TestCase,
+  TestResult,
+} from "@playwright/test/reporter";
 
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -43,6 +49,21 @@ export default class SelectionReporter implements Reporter {
       }),
       { flag: "wx", mode: 0o600 },
     );
+  }
+
+  onTestEnd(test: TestCase, result: TestResult): void {
+    if (
+      test.parent.project()?.name === "setup" &&
+      path.basename(test.location.file) === "auth.setup.ts" &&
+      result.status === "passed"
+    )
+      process.stderr.write(
+        JSON.stringify({
+          event: "browser-authenticated",
+          invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
+          worker: result.workerIndex,
+        }) + "\n",
+      );
   }
 
   printsToStdio(): boolean {

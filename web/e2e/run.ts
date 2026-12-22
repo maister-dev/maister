@@ -386,6 +386,14 @@ export async function runE2eInvocation(
     // a developer database or start a server for a metadata-only command.
     let databaseUrl = "postgresql://collection.invalid/metadata";
 
+    logger.info(
+      {
+        invocationId: invocation.id,
+        event: "browser-worktrees",
+        worktreesRoot,
+      },
+      "browser worktree ownership",
+    );
     const stateRoot = e2eInvocation.environment.MAISTER_E2E_STATE_ROOT;
     const args = selectionArguments(discovery ? [] : arguments_);
     let planned: Awaited<ReturnType<typeof plannedSelection>> | undefined;
@@ -458,12 +466,22 @@ export async function runE2eInvocation(
           },
           migrationEnvironment,
           signal,
-          (child) =>
-            registerSpawnedProcess(
+          async (child) => {
+            await registerSpawnedProcess(
               invocation,
               e2eProcessRecord(invocation, lane, "fixture"),
               child,
-            ),
+            );
+            logger.info(
+              {
+                event: "browser-preparation",
+                invocationId: invocation.id,
+                childPid: child.pid,
+                label,
+              },
+              "registered browser preparation child",
+            );
+          },
         );
 
         if (code !== 0) throw new E2eChildExitError(label, code);
