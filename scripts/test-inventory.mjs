@@ -161,7 +161,7 @@ const rows = tracked.map(path => {
     : path.endsWith(".qualification.test.ts") ? "qualification" : "unit";
   const platform = linuxOnly.includes(path.slice(4)) && path.startsWith("web/") ? "linux" : "all";
   const selected = owners(path, project);
-  const ids = [...testIdsInSource(source, prefixes)].sort();
+  const ids = [...testIdsInSource(source, prefixes, path)].sort();
   assert.ok(selected.length, "No package script owns " + path);
   const row = {
     path, project, platform, owners: selected, ids, primaryFor: ids.flatMap(id => requirements.get(id) ?? []),
@@ -367,6 +367,22 @@ const comparisons = references.map((file, i) => {
   });
   return compareVitestList(discovery, reports[i]);
 });
+// Keep source discovery separate from the optional report selection. Indices
+// preserve repeated parameters and allow callers to inspect every outcome.
+const primaryWitnesses = new Map([...requirements.keys()].map(id => [id, { files: [], cases: [] }]));
+for (const row of rows) {
+  for (const id of row.ids) primaryWitnesses.get(id)?.files.push(row.path);
+}
+for (const [id, references] of requirements) {
+  if (references.some(ref => ref.status === "Implemented" || COVERAGE_GROUPS[ref.group].requireAllTitles)) {
+    assert(primaryWitnesses.get(id).files.length, "Missing primary test in tracked suites: " + id);
+  }
+}
+for (const [reportIndex, cases] of reports.entries()) {
+  for (const [caseIndex, item] of cases.entries()) {
+    for (const id of item.ids ?? []) primaryWitnesses.get(id)?.cases.push([reportIndex, caseIndex]);
+  }
+}
 const linkWrite = fixtureWriteLinks(rows, requirements);
 function withFixtureLinks(row) {
   if (!row.writes.length) return row;
@@ -375,7 +391,7 @@ function withFixtureLinks(row) {
 }
 console.log(JSON.stringify({
   revision: git("rev-parse", "HEAD").trim(), platform: process.platform, node: process.version,
-  primaryByTestId: Object.fromEntries(requirements),
+  primaryByTestId: Object.fromEntries(requirements), primaryWitnesses: Object.fromEntries(primaryWitnesses),
   files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), databaseOwners,
   fixtureOwners: fixtureOwners.map(withFixtureLinks), rows: rows.map(withFixtureLinks), reports, browserProfiles, comparisons,
 }));

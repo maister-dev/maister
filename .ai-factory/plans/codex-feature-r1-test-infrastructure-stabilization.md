@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 20 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 22 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -18,11 +18,11 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
 | 7 — E2E fixture architecture | T26a, T29 | T26, T27, T28, T30 | — | — |
-| 8 — Semantic deduplication and coverage preservation | T32 | T31, T33, T34 | — | — |
+| 8 — Semantic deduplication and coverage preservation | T31, T32, T33 | T34 | — | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 Scratch and Company streaks, C8 witness resolution and C7 full browser verification. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 Scratch and Company streaks, C7 browser owners and C9 measured job costs. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -139,6 +139,7 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [x] Match all 24 runtime qualification titles in 15 files against the clean master with the reference checkout and load opt-ins present for discovery.
   - [x] Compare 875 Darwin integration files against the clean master using runtime titles and multiplicities. Retain three distinct invalid inputs with one common title.
   - [x] Disposition the nine explicit skip/only syntax matches and the three Node platform conditions. Verify the latter executed on Darwin.
+  - [x] Reconcile all 828 cited primary IDs against 2,281 tracked files on Node 24 and 26. Of these, 799 have source witnesses. All 29 unmatched IDs are Planned. Index the individual report occurrences separately and require actual outcomes for qualification.
   - [ ] Reconcile the remaining cases, generated titles and skip dispositions on all platforms.
 - [ ] **T02 M** Populate the incident ledger above from run/attempt metadata and first logs. Compare recent completed and cancelled runs by exact SHA, workflow version, runner image and step, with rerun denominator. Reproduce current vs historical selections in separate fixed checkouts. Retain actual outcomes and differentiate incomplete reproduction from clearance.
   - [x] Compare both attempts on 2c128eb92 and the two newer master runs. Record the 20-run denominator and inspect six primary failures on 177e92cda.
@@ -568,17 +569,17 @@ pnpm --filter maister-web test:e2e:librarian
 
 **Objective and owners.** After C6/C7 distinguish cost duplication from necessary layered evidence. Root requirement groups, domain matrices, `scripts/external-case-inventory.json`, package collectors and frozen isolation titles own the regression contract. No deletion quota.
 
-- [ ] **T31 M** Join C1 records by requirement, precondition, actor, stimulus, observable outcome, boundary, transport, runtime, fault window and unique historical risk. Compare unit/service/route/packaged/browser/qualification and cross-package cases. Start with graph vs agent ownership, External service/route/wire, native vs fixture install, browser defaults vs specialized projects. Classify keep, parameterize, share setup, split, move, obsolete or identical.
+- [x] **T31 M** Join C1 records by requirement, precondition, actor, stimulus, observable outcome, boundary, transport, runtime, fault window and unique historical risk. Compare unit/service/route/packaged/browser/qualification and cross-package cases. Start with graph vs agent ownership, External service/route/wire, native vs fixture install, browser defaults vs specialized projects. Classify keep, parameterize, share setup, split, move, obsolete or identical.
   - [x] Classify repeated CI executions by Node, platform, installed transport and project. Preserve distinct replica witnesses.
   - [x] Review the sole repeated full title within one Darwin Web integration file. Retain all three pre-persistence validators.
   - [x] Review all 15 repeated Web unit title groups across eight files. Keep their 41 input and outcome witnesses.
   - [x] Retain the five Supervisor executions sharing two titles. No repeated full titles within one owner in either MCP project, the Node report or any one of the eleven browser lists.
   - [x] Compare full titles across owners in seven Vitest lists and eleven Playwright selections (22,415 entries). Keep the three different form or dialog pairs and two package runtime entry points. Review the remaining ADR-116 predicate pair under T33.
-  - [ ] Complete the per-behavior comparison across unit, integration, browser and qualification cases.
+  - [x] Compare the 95 multi-project requirement keys and their owner sets using the decision table below. Retain the 68 unit/integration, 15 browser/integration, four browser/unit, six three-project and two qualification/integration groups. Match generated occurrences separately under T34.
 - [x] **T32 M** For every proposed deletion or move record original path/title/test and requirement IDs, guarantee, surviving or replacement path/title/IDs, owner, equivalence rationale, distinguishing fault and before/after collected result. Keep in the existing traceability matrix or checkpoint diff record for unnumbered tests. For obsolete behavior cite the retired requirement, removal revision and surviving current guard. If evidence is incomplete retain the original.
-- [ ] **T33 C** Parameterize equivalent data, move pure computations only after proving the original boundary has no additional failure mode, and replace incidental implementation assertions with user-visible or durable outcomes. Run old and replacement together against the same induced fault, require both to fail then pass. Preserve negative authorization, migration, concurrency, real transport, idempotency, process-death, recovery and platform witnesses. Keep historical artifacts immutable.
+- [x] **T33 C** Parameterize equivalent data, move pure computations only after proving the original boundary has no additional failure mode, and replace incidental implementation assertions with user-visible or durable outcomes. Run old and replacement together against the same induced fault, require both to fail then pass. Preserve negative authorization, migration, concurrency, real transport, idempotency, process-death, recovery and platform witnesses. Keep historical artifacts immutable.
   - [x] Keep all 40 composition and BOM titles. Move the four repeated direct predicate checks to real BOM discovery with both YAML extensions and exclude nested and unrelated files. Verify old and new tests against the same induced defect.
-  - [ ] Evaluate additional candidates from T31 against a shared fault before any further consolidation.
+  - [x] Keep the remaining cross-boundary witnesses. Each boundary has a distinguishing failure below. The ADR-116 pair remains the only change on the basis of shared behavior. Its induced fault failed in both owners before correction.
 - [ ] **T34 M** Extend collector rejection controls for missing, wrong-project, duplicate, skipped, renamed and partially parameterized cases. Keep requirement, reverse mapping, path, multiplicity, packaged parity and isolation checks independent. Compare actual executed JSON/TAP sets with approved mappings. Record declared vs collected vs passed counts. Coverage percentages cannot substitute. The title scanner in `validate-requirement-coverage.mjs` reads test/spec suffixes, so imported scenario modules can silently lose static anchors. Keep titles in collecting files or prove both directions with the new collector. The commands below include the three unaliased groups missing from both umbrella gates. Compare failures against C1, with no silently dropped groups.
   - [x] Reject missing, duplicate, skipped, wrong-owner and renamed cases, including unnumbered and repeated parameters. Verify 23 requirement groups.
   - [x] Reject empty focused runs under custom reporters and verify project, files, filtered parameters, digest, first-attempt success and invocation identity.
@@ -590,6 +591,7 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Match the corrected default Chromium report to all 421 independently listed project/title paths and pass the three External requirement checks.
   - [x] Compare the complete d4dbd8fed and 7ea4b170e remainder tuples by relative path, ancestors, title and multiplicity. All 5,999 survive. The three additions check real Supervisor pre-spawn log cleanup, archive failure precedence and unverified process-group refusal.
   - [x] Match all 421 project and title tuples on 89e8a76dd. All task-detail and admission paths passed, including the previously blocked successors. Keep the one Librarian B3 failure in the denominator.
+  - [x] Reject quoted, commented and condition-only IDs. Resolve chained conditional tables and conditional title text. Confirm 139 report links across two independent Playwright lists, including the personal token case only for E2E-EXTH-05. Pass 24/24 validator controls and 23 groups on both Node lines.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -603,6 +605,20 @@ node scripts/validate-requirement-coverage.mjs --group run-peek
 node scripts/validate-requirement-coverage.mjs --group project-config
 node scripts/validate-requirement-coverage.mjs --group operational-preparation-recovery
 ```
+
+**T31 retention decisions.** Join `primaryByTestId` to `primaryWitnesses` and use the file/project plus full runtime title with multiplicity. The following decisions cover requirements with multiple collecting projects. The test infrastructure guide identifies the concrete witnesses for all three-project and qualification pairs. Keep each boundary below. None authorizes a case deletion.
+
+| Requirement families | Distinguishing fault and owner |
+| --- | --- |
+| UX, RWS, AOR | A valid qualification or rework decision can still yield a missing activity entry, wrong published snapshot or inaccessible browser action. Retain admission, publication, transcript and rendered controls. |
+| CLIP, SID, MQ | Accepted input and working paste UI do not prove storage, delivery through the relay, retained object identity or playback. Keep the real consumer, proxy and browser. |
+| CBX, ROC, RPW, RPC, RPS | A valid local capability can still reach a revoked runner or lose the remote workspace on restart. Preserve probes, durable receipt, signed stage, recovery and live-owner boundaries separately. |
+| LTA, EXSG, EXAS, OPA, OPR, OPL | A tool schema may pass with wrong authenticated visibility, duplicate side effects or stale wire data. Preserve service, route, packaged stdio and HTTP, installation and editor witnesses. |
+| HBA, ONB, OIDC | Local claims, launch intent and connector proof cannot prove a live lease, account synchronization or revocation after redirect. Preserve native, route and TLS browser controls. |
+| LCV, LUI, ATN, NTF, STG, PKN | A correct read or scope predicate can still leak a different user's event or lose presentation state on reload. Preserve viewer reads, event dispatch, desktop and mobile navigation. |
+| CPC | Byte equality can pass despite an orphaned lock, truncated diff or a push losing the local receipt. Preserve real Git and reload checks. |
+| ASK, CAP, CAT | A valid catalog entry can fail at attach or delivery. An accepted question can lack a keyboard answer. Preserve database migration and receipts and both browser owners. |
+| MRV, PVE | Browser playback and workspace upload cannot certify the configured codec or isolated live capture. Preserve both qualification profiles. |
 
 **Gate C8.** Every original observable maps to passing evidence or documented retirement. Zero unexplained losses, skips, duplicate identities or missing requirements. Execute each changed owning lane in addition to validators. Risk is a false equivalence hidden by a shared ID. Restore the old case and inventory atomically on any discrepancy.
 
@@ -1172,6 +1188,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T13/T16. All 15 source tuples matched the previous SQL arguments, including the null step and explicit review node overrides. Tracked inventory on Node 24.22.3 and 26.13.1 agrees on 709 suite inserts, 42 support inserts (56 before) and 32/32/34 scheduled job variants. Typecheck, scoped lint and docs passed. Keep runtime browser acceptance separate. This writer is excluded from new admissions.
 
 - T27. In the 421-case run the mobile RU reason changed from awaiting an answer to disabled, moving the composer 16.09375px. The two concurrent scenarios shared the admin conversation. Test-scoped sign-in preserves the original geometry assertion. Typecheck, three concurrent pairs and the 16-file integration with Flow history passed.
+
+- C8. The old matcher counted three source examples in the validator itself and missed the chained IT-EDGE-HBA-01 table. The negative control exposed all three false forms. Both runtimes agree on the corrected owners and 139 indexed case links. validate:docs:all passed. Source discovery and list reports carry no execution credit.
 
 ## Commit Plan
 

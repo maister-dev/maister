@@ -23,6 +23,27 @@ The scope distinguishes hooks, individual cases and shared helpers. IDs
 come from enclosing literal titles or the literal prefix of a template.
 A hook inherits IDs from its enclosing suite. Join each title ID to
 `primaryByTestId` for matrix requirements, including IDs on local callers.
+For a reverse lookup, use the same key in `primaryWitnesses`. Its `files`
+list is the static title match. Its `cases` entries are zero-based pairs
+`[reportIndex, caseIndex]` into `reports`. Read the case's project, title,
+status and attempts there. Empty cases are normal for partial selections.
+A source match alone gives no execution credit. Missing required source titles
+fail inventory, while unresolved planned references remain visible.
+
+Compare observable failures before combining tests with the same requirement.
+The project follows the collecting file. A title prefix such as `QL` does
+not prove a qualification profile ran.
+
+| Shared requirement | Independent evidence to retain |
+| --- | --- |
+| SID-12 | Proxy cutover and mixed deployments, shared consumer asset delivery, offline launch draft and pending request deduplication |
+| RPW-12 | Signed receipt validation, pathless remote restoration, refusal and creator-only inspection after browser reload |
+| OPA-06 | Package eligibility and editor behavior, authenticated collect diagnostics and localized result actions |
+| CLIP-12 | DOM paste handling, persisted gate attachments and browser paste, removal and deduplication |
+| CPC-03 and CPC-04 | Byte-preserving YAML, repository locks, committed status and complete diffs, publication receipts and push review |
+| MRV-08 | Finalized recording playback in Chromium and the separately configured AVC/MP4 input |
+| PVE-08 | Confirmed PNG preserved through Scratch upload and capture from an isolated live workspace |
+
 Each write's `evidence` lists `consumers`, `testIds` and distinct `primaryFor`
 entries reached through these bindings. `unnumbered` records a case or hook
 without a literal ID, even when another consumer has one. Empty consumers
