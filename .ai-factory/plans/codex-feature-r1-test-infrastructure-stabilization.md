@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: browser profile isolation and shuffled project links. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: recheck shuffled cohorts and specialist browsers. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -380,6 +380,7 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] Verify the runner setup on all 19/19 original assignment, rework, active-workspace, runner-settings and task-launch gating cases with two workers, no retries.
   - [x] Identify the two simultaneous T14 completion pairs at 22:08:26.916Z and 22:08:32.820Z. The two strict-match failures per pair were confined to /runs. Preserve exact title, locale, theme, duration and layout checks on the row for the seeded Run.
   - [x] Hold the turn-24 create reply until the independent activation blocks. Reproduce 57014, command success and caller yield, bind event to the held command and host session, verify all 31 resumed turns under the original deadline.
+  - [x] Reproduce the project-links first-attach conflict with seed 12055. Replace predecessor-dependent schedule state, eight suppressed detach failures and the shared writable database with 22 per-case clones. Recheck 22/22 with that seed. Explicitly seed and count both bindings before testing detach.
   - [ ] Complete the focused and owner streak for the combined schedule and compare any interrupted handoffs.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -1229,6 +1230,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T13/T16 real PostgreSQL on Node 24.22.3. Two graph subjects in a single invocation, same title, different project, task and Run keys. Pre-admission counters [1,1] became [2,2]. Real createTask allocated [2,2] in both arms because the service can repair a stale counter. Preserve production recovery and avoid an extra UPDATE.
 
 - C9 T38/T39. The workflow contract found no runtime preflight groups. Both Node versions now pass all 76 checks including the native profile variants and runtime uploads. Confirmed cross-worktree release after holder death using private temporary lock directories. Hosted Windows, macOS and Linux execution and actual uploads remain open.
+
+- C5 T17. One of 51 failed in the nine-file historical and denial cohort. The first attach inherited a link and correctly failed the production impact guard. The shuffled owner now passes with one migration, independent writable clones, scoped package trees and explicit schedule setup. Typecheck and ESLint passed. Inherited workspace and launch paths separately passed 55/55.
 
 ## Commit Plan
 
