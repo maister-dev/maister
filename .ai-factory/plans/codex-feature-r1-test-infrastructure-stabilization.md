@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 transport pilot, C7 Chromium and local type validation. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C5 durable worker native verification, C7 parallel admin and C3 paired results.. Hosted CI is not authorized.
 
 ## Settings
 
@@ -327,6 +327,7 @@ pnpm validate:spaces-coverage
   - [x] Confirm the complete Attention SSE owner including the previously open stream on Node 24.22.3.
   - [x] Verify budget enforcement against the persisted token meter, warning and stop. Exercise the stale-read interleaving at the real meter boundary.
   - [x] Correlate Scratch launch with its committed spawning receipt. Assert the superseded driver on permission park and the checkpointed outbox-pressure error independently of dialog state.
+  - [x] Type the durable worker prompt ledger directly against executionCommands and remove unchecked row casts. Verify the Web typecheck and focused lint.
   - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
@@ -921,6 +922,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T39 and T37 prerequisite. Vitest JSON start/end omits suite hooks. New receipt control failed before wiring, then both Node lines passed 67/67 and validate:docs:all passed. Real local A/B supervisor-client-binary 20/20 with moduleMs [759] agreeing with the module reporter. Only approved scalar milliseconds leave the private directory. No shard reassignment or hosted run.
 
 - C5 bounded product correction. The same two Scratch media read assertions returned 200 instead of 404 on untouched 177e92cda and d4dbd8fed. Retained frames use committed attachment provenance, separate from diagnostic object publication. Apply the existing media authorization to these rows per preview-environments.md. Existing visibility, Scratch security and runtime-object lifecycle controls passed 57/57. No API changes. The reference also reproduced the Workbench authz double and admission header failures. Budget control passed 68/68 in isolation on master, so the three lost spy observations in the remainder are not classified as a confirmed product defect.
+
+- T18. Both durable worker production-boot readers retain the same session.prompt filters and projections. Focused lint passed. The 4096 MiB default Web tsc run exhausted the heap. The existing CI Web override of 8192 MiB passed on Node 24.22.3 without changing limits. Native part 3 remains a separate gate.
 
 ## Commit Plan
 
