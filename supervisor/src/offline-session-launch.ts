@@ -103,37 +103,61 @@ export function assertOfflineReady(
   driver.assertRunnerReady(provisionProtectedCodexRequest(unprivileged, {}), intent);
 }
 
-async function assertPinnedRepoRead(input: Readonly<{
+async function assertPinnedOperationalRepository(input: Readonly<{
   state: HostState;
   workspaceId: string;
   generation: number;
   root: WorkspaceFileRoot;
   materializationDigest: string;
+  runId: string;
+  mode: "repo_read" | "worktree";
 }>): Promise<void> {
-  const { state, workspaceId, generation, root, materializationDigest } = input;
+  const { state, workspaceId, generation, root, materializationDigest, runId, mode } = input;
+  const worktree = mode === "worktree";
+  const branchName = worktree ? `maister-op/${runId}` : "HEAD";
+  const branchRef = `refs/heads/${branchName}`;
   const pinnedCommit = state.workspacePreparationBaseline(workspaceId, generation);
-  if (!pinnedCommit) unavailable();
+  const execution = state.getWorkspaceExecutionState(workspaceId);
+  if (
+    !pinnedCommit ||
+    execution?.preparationMode !== (worktree ? "ownWorktree" : "readOnlyCheckout")
+  ) unavailable();
 
+  if (worktree) {
+    const branch = state.operationalIntegrity.getWorktreeBranch(workspaceId);
+    if (!branch || branch.deletedAt || branch.branchRef !== branchRef || branch.baseCommit !== pinnedCommit)
+      unavailable();
+  }
   await verifyWorkspaceFileRoot(root);
-  const [baseline, head, branch] = await Promise.all([
+  const git = (...args: string[]) => executeWorkspaceGit([
+    ...repositoryGitPolicy(), "-C", root.realPath, ...args,
+  ]);
+  const symbolicHead = async (...options: string[]): Promise<string | null> => {
+    try {
+      return await git("symbolic-ref", "--quiet", ...options, "HEAD");
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === 1) return null;
+      throw error;
+    }
+  };
+  const [baseline, head, liveBranch, resolvedBranch] = await Promise.all([
     state.operationalIntegrity.loadLatestSnapshot(workspaceId, generation, "primary", 0),
-    executeWorkspaceGit([
-      ...repositoryGitPolicy(), "-C", root.realPath, "rev-parse", "--verify", "HEAD^{commit}",
-    ]),
-    executeWorkspaceGit([
-      ...repositoryGitPolicy(), "-C", root.realPath, "rev-parse", "--abbrev-ref", "HEAD",
-    ]),
+    git("rev-parse", "--verify", "HEAD^{commit}"),
+    worktree ? symbolicHead("--no-recurse") : git("rev-parse", "--abbrev-ref", "HEAD"),
+    worktree ? symbolicHead() : Promise.resolve("HEAD"),
   ]);
   if (
     !baseline.ok ||
-    baseline.snapshot.generation < 1 ||
+    (worktree ? baseline.snapshot.generation !== 1 : baseline.snapshot.generation < 1) ||
     baseline.snapshot.materializationDigest !== materializationDigest ||
     baseline.baseline.version !== 3 ||
-    baseline.baseline.resourceKind !== "ephemeral_checkout" ||
-    baseline.baseline.branch !== "HEAD" ||
+    baseline.baseline.resourceKind !== (worktree ? "worktree" : "ephemeral_checkout") ||
+    baseline.baseline.branch !== branchName ||
     baseline.baseline.head !== pinnedCommit ||
     head !== pinnedCommit ||
-    branch !== "HEAD"
+    liveBranch !== (worktree ? branchRef : "HEAD") ||
+    resolvedBranch !== liveBranch ||
+    (worktree && !baseline.baseline.refs.some(({ ref, sha }) => ref === branchRef && sha === pinnedCommit))
   )
     unavailable();
 }
@@ -188,16 +212,20 @@ export async function offlineSessionOptions(
   if (!retained?.inputDigest || !retained.materializationDigest)
     return unavailable();
   assertCurrent();
-  const repoRead = intent.policy.workspace === "repo_read"
-    ? {
-        state,
-        workspaceId: address.id,
-        generation: address.generation,
-        root,
-        materializationDigest: retained.materializationDigest,
-      }
-    : undefined;
-  if (repoRead) await assertPinnedRepoRead(repoRead);
+  const mode = intent.policy.workspace;
+  const operationalRepository =
+    mode === "repo_read" || (mode === "worktree" && request.agentKind === "operational")
+      ? {
+          state,
+          workspaceId: address.id,
+          generation: address.generation,
+          root,
+          materializationDigest: retained.materializationDigest,
+          runId: intent.owner.runId,
+          mode,
+        } as const
+      : undefined;
+  if (operationalRepository) await assertPinnedOperationalRepository(operationalRepository);
   const facade = requireProtectedMcpSelection(driver.mcp, request, intent, input.connectorOrigin);
   const mcpDriver = driver.mcp;
   if (Boolean(facade) !== Boolean(admission.mcpFacade))
@@ -249,9 +277,10 @@ export async function offlineSessionOptions(
 
       if (!inputs || inputs.contextMounts?.length || inputs.claudeSubagent)
         unavailable();
-      if (repoRead) {
-        if (inputs.readOnlyCheckout !== true) unavailable();
-        await assertPinnedRepoRead(repoRead);
+      if (operationalRepository) {
+        if ((inputs.readOnlyCheckout === true) !== (operationalRepository.mode === "repo_read"))
+          unavailable();
+        await assertPinnedOperationalRepository(operationalRepository);
       }
       if (companions)
         await recheckProtectedCapabilityCompanions(companionInput, companions);

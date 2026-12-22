@@ -882,9 +882,21 @@ for (const scenario of [
   );
 
 
-for (const workspaceMode of ["none", "repo_read"] as const)
-test(`protected operational HTTP create uses a prepared ${workspaceMode} workspace with L1`, { timeout: 30_000 }, async () => {
+for (const [workspaceMode, drift] of [
+  ["none", null],
+  ["repo_read", null],
+  ["worktree", null],
+  ["worktree", "missing V3 advance"],
+  ["worktree", "branch before create"],
+  ["worktree", "commit before create"],
+  ["worktree", "branch before gate release"],
+  ["worktree", "commit before gate release"],
+  ["worktree", "detached HEAD before gate release"],
+] as const)
+test(`protected operational HTTP create uses a prepared ${workspaceMode} workspace${drift ? ` and refuses ${drift}` : ""}`, { timeout: 30_000 }, async () => {
   const repoRead = workspaceMode === "repo_read";
+  const usesWorktree = workspaceMode === "worktree";
+  const readOnlySession = !usesWorktree;
   const originalRepositories = process.env.MAISTER_WORKSPACE_REPOSITORIES;
   const root = await realpath(await mkdtemp("/tmp/ms-no-repo."));
   const homeRoot = join(root, "homes");
@@ -898,7 +910,7 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
       fixtureSupervisorRelease(root),
       assertCanonicalDirectoryNoFollow(homeRoot),
     ]);
-    const source = repoRead ? await createDarwinOfflineWorktree(root) : undefined;
+    const source = workspaceMode !== "none" ? await createDarwinOfflineWorktree(root) : undefined;
     const commit = source ? await executeWorkspaceGit([
       ...repositoryGitPolicy(), "-C", source.repo, "rev-parse", "--verify", "HEAD^{commit}",
     ]) : null;
@@ -908,6 +920,7 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
       profiles: [{ workloadClass: "acp_session", workspace: workspaceMode, network: "none", hardLimits: [] }] as const,
     };
     let launches = 0;
+    let mutateCheckout: (() => Promise<void>) | undefined;
     host = await bootHost({
       hostState: state,
       runtimeRoot: root,
@@ -916,8 +929,9 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
       offlineIsolation: {
         homeParent,
         assertRunnerReady() {},
-        start(input) {
+        async start(input) {
           launches++;
+          if (drift?.endsWith("gate release")) await mutateCheckout?.();
           return fixture.start(input);
         },
       },
@@ -929,6 +943,7 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
       assignmentEpoch: 1,
     };
     const owner = { kind: "assignment", ...fence } as const;
+    const ownedBranchRef = usesWorktree ? `refs/heads/maister-op/${fence.runId}` : null;
     const prepareId = randomUUID();
     const accepted = await host.app.inject({
       method: "POST",
@@ -939,7 +954,11 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
         command: { id: prepareId, kind: "workspace.prepare", issuedAt: new Date().toISOString() },
         owner,
         payload: commit
-          ? { mode: "readOnlyCheckout", repositoryId: "fixture", commit, inputDigest: "a".repeat(64) }
+          ? {
+              mode: usesWorktree ? "ownWorktree" : "readOnlyCheckout",
+              repositoryId: "fixture", commit, inputDigest: "a".repeat(64),
+              ...(ownedBranchRef && { branch: { ref: ownedBranchRef, exclusive: true } }),
+            }
           : { mode: "emptyDirectory", inputDigest: "a".repeat(64) },
       },
     });
@@ -950,7 +969,7 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
     const { handle, generation } = (prepared.body as { result: { workspace: { handle: string; generation: number } } }).result.workspace;
     const workspace = state.getWorkspace(handle);
     assert.ok(workspace);
-    if (repoRead) {
+    if (workspaceMode !== "none") {
       assert.ok(workspace.repoPath);
       assert.equal(state.workspacePreparationBaseline(handle, generation), commit);
       assert.equal(await readFile(join(workspace.realPath, offlineEditPath), "utf8"), "original\n");
@@ -968,7 +987,11 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
     } as const;
     const limits = { ...limitsBase, digest: computeIntegrityLimitsDigest(limitsBase) };
     const currentHost = host;
-    async function integrity(stage: "capture" | "advance" | "verify", payload: object) {
+    async function integrity(
+      stage: "capture" | "advance" | "verify",
+      payload: object,
+      verdict: "clean" | "changed" = "clean",
+    ) {
       const id = randomUUID();
       const accepted = await currentHost.app.inject({
         method: "POST",
@@ -986,29 +1009,30 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
       const receipt = state.getReceipt(id);
       assert.equal(receipt?.phase, "completed", JSON.stringify(receipt?.body));
       const result = parseWorkspaceIntegrityResult((receipt.body as { result: unknown }).result);
-      assert.equal(result.verdict, "clean", JSON.stringify(result));
+      assert.equal(result.verdict, verdict, JSON.stringify(result));
       return result;
     }
-    const baseline = await integrity("capture", { expectedHead: commit, ownedBranchRef: null });
+    const baseline = await integrity("capture", { expectedHead: commit, ownedBranchRef });
     assert.equal(baseline.generation, 0);
     const { manifestDigest } = await materializeEmptyInputs(host, owner, handle);
-    const advanced = await integrity("advance", {
+    const advanced = drift === "missing V3 advance" ? baseline : await integrity("advance", {
       expectedBaselineGeneration: 0,
       expectedBaselineDigest: baseline.baselineDigest,
       materializationDigest: manifestDigest,
       contextMounts: [],
     });
-    assert.equal(advanced.generation, 1);
+    assert.equal(advanced.generation, drift === "missing V3 advance" ? 0 : 1);
     const verification = {
       expectedBaselineGeneration: 1,
       expectedBaselineDigest: advanced.baselineDigest,
       expectedHead: commit,
-      ownedBranchRef: null,
+      ownedBranchRef,
       materializationDigest: manifestDigest,
       contextVectorDigest: advanced.contextVectorDigest,
       contextMounts: [],
     };
-    await integrity("verify", { ...verification, verifyPhase: "pre_create" });
+    if (drift !== "missing V3 advance")
+      await integrity("verify", { ...verification, verifyPhase: "pre_create" });
 
     const resolved = resolveIsolationPolicy({
       platform: { required: true, workspace: workspaceMode, network: "none" },
@@ -1031,7 +1055,7 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
     });
     const request = {
       executionWorkspaceId: handle,
-      readOnlySession: true,
+      readOnlySession,
       agentKind: "operational",
       sessionName: "default",
       stepId: "fixture",
@@ -1052,6 +1076,60 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
       assert.equal(state.getReceipt(refusedId), null);
       assert.equal(launches, 0);
     }
+    if (drift) {
+      const git = (...args: string[]) => executeWorkspaceGit([
+        ...repositoryGitPolicy(), "-C", workspace.realPath, ...args,
+      ]);
+      mutateCheckout = async () => {
+        if (drift === "missing V3 advance") return;
+        assert.ok(commit);
+        assert.ok(ownedBranchRef);
+        if (drift.startsWith("detached")) {
+          await git("update-ref", "--no-deref", "HEAD", commit);
+          assert.equal(await git("rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
+          assert.equal(await git("rev-parse", "--verify", "HEAD^{commit}"), commit);
+          return;
+        }
+        if (drift.startsWith("branch")) {
+          const other = "refs/heads/other-operational-branch";
+          await git("update-ref", other, commit);
+          await git("symbolic-ref", "HEAD", other);
+        } else {
+          await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+            "commit", "--allow-empty", "-m", "unapproved commit");
+        }
+        assert.equal(await git("symbolic-ref", "HEAD"),
+          drift.startsWith("branch") ? "refs/heads/other-operational-branch" : ownedBranchRef);
+        assert.equal((await git("rev-parse", "--verify", "HEAD^{commit}")) === commit, drift.startsWith("branch"));
+      };
+      const duringGate = drift.endsWith("gate release");
+      if (!duringGate) await mutateCheckout();
+      const refused = await postJson(host.url + "/sessions", envelope("session.create", fence, request, commandId));
+      if (duringGate && refused.status === 503) {
+        assert.equal(refused.body.details?.reason, "session_create_exit_unconfirmed");
+        const obligation = state.sessionProcessesForRun(fence.runId)
+          .find((process) => process.commandId === commandId);
+        assert.ok(obligation?.hostSessionId);
+        assert.equal(refused.body.details?.sessionId, obligation.hostSessionId);
+        const stopped = await postJson(
+          `${host.url}/sessions/${obligation.hostSessionId}`,
+          envelope("session.delete", fence),
+          "DELETE",
+        );
+        assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
+      } else {
+        assert.equal(refused.status, 409, JSON.stringify(refused.body));
+        assert.match(JSON.stringify(refused.body), /isolation_unavailable/u);
+      }
+      assert.equal(launches, duringGate ? 1 : 0);
+      await waitFor(() => state.getReceipt(commandId)?.phase === "rejected", 5000);
+      assert.equal(state.isolation.getCommand(commandId)?.applied_digest, null);
+      assert.equal(state.runtimeEventsAfter(state.getRuntimeEventStreamId(), null)
+        .some(({ envelope }) => envelope.eventType === "session.created"), false);
+      await verifyRetiredCreate(host, commandId, duringGate ? "scope_empty" : "no_start");
+      assert.equal(await readFile(join(workspace.realPath, offlineEditPath), "utf8"), "original\n");
+      return;
+    }
     const created = await postJson(host.url + "/sessions", envelope("session.create", fence, request, commandId));
     assert.equal(created.status, 201, JSON.stringify(created.body));
     assert.equal(launches, 1);
@@ -1060,19 +1138,23 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
     await integrity("verify", { ...verification, verifyPhase: "pre_prompt" });
     const reply = await completePrompt(host, result.sessionId, envelope("session.prompt", fence, {
       stepId: "fixture",
-      prompt: repoRead ? "verify-pinned-repository" : "verify-repository-free",
+      prompt: repoRead ? "verify-pinned-repository" :
+        usesWorktree ? "verify-operational-worktree" : "verify-repository-free",
       isolationBinding: { version: 1, createCommandId: commandId,
         executionId: result.isolationApplied.executionId, policyDigest: intent.policyDigest },
     }));
     assert.equal(reply.status, 200, JSON.stringify(reply.body));
     if (repoRead)
       assert.equal(await readFile(join(workspace.realPath, offlineEditPath), "utf8"), "original\n");
-    else
+    else if (!usesWorktree)
       assert.deepEqual(await readdir(workspace.realPath), []);
     const stopped = await postJson(`${host.url}/sessions/${result.sessionId}`, envelope("session.delete", fence), "DELETE");
     assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
     assert.equal(state.isolation.get(result.isolationApplied.executionId)?.retirement_kind, "scope_empty");
-    await integrity("verify", { ...verification, verifyPhase: "terminal" });
+    const terminal = await integrity(
+      "verify", { ...verification, verifyPhase: "terminal" }, usesWorktree ? "changed" : "clean",
+    );
+    if (usesWorktree) assert.ok(terminal.reasonCodes.includes("operational_source_changed"));
   } finally {
     if (originalRepositories === undefined) delete process.env.MAISTER_WORKSPACE_REPOSITORIES;
     else process.env.MAISTER_WORKSPACE_REPOSITORIES = originalRepositories;
