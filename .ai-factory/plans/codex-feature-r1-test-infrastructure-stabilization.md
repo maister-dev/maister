@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C2 retirement controls and C5 owner checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 listener qualification and C5 owner checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -277,6 +277,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
   - [x] Reuse the typed event Run shape in all three suites, including the independent transaction. Verify consumer readback, stale epochs, duplicate refusal, receipts and recovery.
   - [x] Pass the private source to the Brain proposal writer at admission and keep the tied timestamp explicit. Compare authorized pagination, the denied detail, External routes and the installed personal MCP client.
+  - [x] Use an active persisted admin and the real authorization module for the Workbench stop owner. Confirm the finished Scratch conflict at its original boundary.
   - [ ] Complete remaining domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
@@ -879,6 +880,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T09. Before correction 10 clone-ready but only nine terminal records despite a successful catalog check. Rechecked 21/21 cases on 24.22.3. All ten allocations match by container and name. Deliberate early pool closure records dropped=true with failed retirement. Pending allocation and unclosed case both report template failure. The three failure assertions remain intact. No changes to migration SQL or storage.
 
 - T09/T14. IT-EDGE-ASK-05 failed on columns absent at 0406. IT-CBX-01 rejected the two nullable 0544 additions after the upgrade. Explicit historical SQL now targets the actual predecessor while the full post-upgrade object check includes both nulls. The owning files passed 8/8 and 7/7 on Node 24.22.3.
+
+- T15. The stop-after-finish witness previously rejected an incomplete authorization mock before checking the Scratch transition. Shared user seed, real access checks and a scoped authenticated identity restore the original conflict assertions. Workbench stop passed 13/13 on 24.22.3.
 
 ## Commit Plan
 
