@@ -3,9 +3,10 @@
 Branch: codex/feature-r1-test-infrastructure-stabilization
 Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
-Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
+Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
+Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: Flow case isolation and remaining platform qualification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: PG observation and real listener verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -287,7 +288,7 @@ pnpm --filter maister-web test:e2e:librarian
 **Objective and owners.** After C6/C7 distinguish cost duplication from necessary layered evidence. Root requirement groups, domain matrices, `scripts/external-case-inventory.json`, package collectors and frozen isolation titles own the regression contract. No deletion quota.
 
 - [ ] **T31 M** Join C1 records by requirement, precondition, actor, stimulus, observable outcome, boundary, transport, runtime, fault window and unique historical risk. Compare unit/service/route/packaged/browser/qualification and cross-package cases. Start with graph vs agent ownership, External service/route/wire, native vs fixture install, browser defaults vs specialized projects. Classify keep, parameterize, share setup, split, move, obsolete or identical.
-- [ ] **T32 M** For every proposed deletion or move record original path/title/test and requirement IDs, guarantee, surviving or replacement path/title/IDs, owner, equivalence rationale, distinguishing fault and before/after collected result. Keep in the existing traceability matrix or checkpoint diff record for unnumbered tests. For obsolete behavior cite the retired requirement, removal revision and surviving current guard. If evidence is incomplete retain the original.
+- [x] **T32 M** For every proposed deletion or move record original path/title/test and requirement IDs, guarantee, surviving or replacement path/title/IDs, owner, equivalence rationale, distinguishing fault and before/after collected result. Keep in the existing traceability matrix or checkpoint diff record for unnumbered tests. For obsolete behavior cite the retired requirement, removal revision and surviving current guard. If evidence is incomplete retain the original.
 - [ ] **T33 C** Parameterize equivalent data, move pure computations only after proving the original boundary has no additional failure mode, and replace incidental implementation assertions with user-visible or durable outcomes. Run old and replacement together against the same induced fault, require both to fail then pass. Preserve negative authorization, migration, concurrency, real transport, idempotency, process-death, recovery and platform witnesses. Keep historical artifacts immutable.
 - [ ] **T34 M** Extend collector rejection controls for missing, wrong-project, duplicate, skipped, renamed and partially parameterized cases. Keep requirement, reverse mapping, path, multiplicity, packaged parity and isolation checks independent. Compare actual executed JSON/TAP sets with approved mappings. Record declared vs collected vs passed counts. Coverage percentages cannot substitute. The title scanner in `validate-requirement-coverage.mjs` reads test/spec suffixes, so imported scenario modules can silently lose static anchors. Keep titles in collecting files or prove both directions with the new collector. The commands below include the three unaliased groups missing from both umbrella gates. Compare failures against C1, with no silently dropped groups.
 
@@ -399,6 +400,7 @@ Use a private, lifecycle-owned RUNNER_TEMP for each matrix execution and dispose
 ```sh
 pnpm --filter maister-web build
 pnpm --filter maister-web test:integration:ab
+pnpm --filter maister-web test:integration:external
 pnpm --filter maister-web test:integration:remainder
 node --input-type=module -e 'import {runStageAbLane} from "./scripts/run-stage-ab-tests.mjs"; import {isolationPreflightFiles} from "./scripts/isolation-ci-evidence.mjs"; await runStageAbLane({slice:"isolation",files:isolationPreflightFiles})'
 pnpm --filter maister-web test:integration:isolation
@@ -436,6 +438,31 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 **Final evidence reconciliation.** At reviewed master the workflow has **20 job definitions and 34 instances** including the two Node 26 jobs and both conditional jobs. Expect 34 successes on the labelled PR and 32 successes plus two explained policy skips for an ordinary master push, subject to explicit approved matrix changes. Reject a missing leg even if the workflow conclusion is green. For each observed scenario preserve origin, exact invocation, selection fingerprint, terminal result and cleanup. Cross-check all preflight and part receipts using the workflow's aggregate command. Keep overall qualification open for missing platform, coverage or resource evidence.
 
 **Gate C10 and Definition of Done.** All ten gates have attributable evidence. Every suite has an owner and actual collection disposition. Every changed guarantee has a surviving witness, all required inconsistent cases pass the stability policy and no unexplained skip or leak remains. Isolation and physical death are proven on applicable kernels. Repeated provisioning, builds, migrations and equivalent CI executions are reduced. Matched time, resource and cost improvements clear the predeclared bands. All applicable local, hosted, production, contract and documentation checks pass on the final source. Label optional unexecuted profiles precisely. Risk is invalid comparison or receipt mixing. Invalidate affected claims, revert the responsible batch and repeat qualification on the new SHA. Never move the measured revision just to record its outcome.
+
+## Verified portions of open phases
+
+A checked subtask records a local result. The parent task stays open until its full acceptance criteria pass. None of the following qualifies a final SHA.
+
+- [x] C1. Reconcile tracked files and Vitest projects on Darwin arm64, join three actual reports and run the 23 coverage groups.
+- [x] C2. Verify the non-bind Supervisor restart control, standalone owner, browser list without provisioning and physical local preflight.
+- [x] C3. Exercise concurrent main clones and main+Brain lifecycle controls. Reject the measured pilot under its frozen limits and restore dedicated owners.
+- [x] C4. Migrate graph seed consumers, preserve invalid-state intent and verify the repaired dirty-protocol witness.
+- [x] C5. Verify real Supervisor restart pathname recovery and correct the IT-ROC-09 parked driver and scheduler handoff.
+- [x] C6. Extract coordinator steps, wire and replay handling, canonical event sink and memory client. Keep collecting titles in place.
+- [x] C7. Discover all nine configurations. Reject mixed native and empty selections before provisioning. Run all four Spaces journeys and auth with the selected seed.
+- [x] C8. Protect all 550 External titles including unnumbered siblings and both packaged transports.
+- [x] C9. Exercise the mandatory External owner and compare workflow modes. Preserve the eight repeated requirement groups once each and include six further groups.
+- [x] C10. Verify instructions and engineering documentation, local Web unit, Supervisor unit and integration, MCP, runtime and connector suites at their recorded revisions.
+- [x] Add short author guidance in Web, Supervisor and MCP test support and fixture directories.
+
+### Coverage disposition for changed schedules
+
+No test was deleted or moved between boundaries. The original test identifiers and titles remain. Two schedules changed.
+
+| Original execution | Retained witness and guarantee | Discriminator and collection |
+|---|---|---|
+| Labelled PR remainder also executed each of the 39 External suites in the mandatory External command | Each file and ID in `scripts/external-case-inventory.json` remains in its original file. `scripts/external-integration-titles.json` fixes the full title multiset including parameterized and unnumbered siblings. Same Web integration project and actual routes, DB journals, HTTP and stdio peers. | A missing owner, removed title, changed ancestor, missing parameter, skipped result or absent transport rejects the mandatory lane. Original 550 collected with startup failures. Candidate 550 passed in one report. |
+| Both documentation and contract commands ran Stage D, Supervisor onboarding, host browser authorization, External API/MCP, Scratch input delivery, remote project execution, remote operational agents and AI output repair | Identical primary/reverse evidence maps and source scanners for the eight named groups in `scripts/validate-requirement-coverage.mjs`. Same CI job and checkout. All 17 distinct prior groups plus six others execute via `--all`. Standalone entry points retain their group calls. | Removing any standalone alias from the registry or dropping the combined gate fails the workflow check. Both previous standalone checks and all 23 combined groups passed. |
 
 ## Local checkpoint evidence
 
@@ -490,6 +517,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - T17 IT-ROC-09. Subsequent runs reproduced DB_URL missing in isolation and inactive delivery transport in-suite from an unobserved Flow launch after recovery. Scoped the existing scheduler dispatch option to record exact handoff, retained real promotion, persisted state and the separate IT-ROC-07 traversal. No production changes. Focused and full 16/16 passed without dispatch errors.
 
 - T36. Master and ordinary PR matrix 32 active instances, labelled PR 34. Stage D replica prechecks overlap two Supervisor A/B, two Web A/B, one External and nine remainder files. Keep these independent deployment prerequisites. Keep runtime and Supervisor dual Node evidence and all dedicated browser gates including Structured Ask and Scratch detail, since selection, setup and fail-fast boundaries differ. Replaced 25 matrix validations across 17 groups with all 23 groups once on the same job. Both standalone commands retain all original checks. RED missing-group guard to GREEN 56/56, combined schema, docs, coverage and project discovery passed with unreachable Docker. Local runtime, site lint, docs/links, MCP stdio, onboarding, reset controls, Stage D evidence tests and Darwin arm64 physical isolation preflight passed.
+
+- C1, C3 and C8. TypeScript inspection located 907 direct database calls in 823 Web integration files, including 107 historical cutoffs (39 dynamic), 36 bare and nine template calls. These are source sites, not invocation counts. Independent Spaces list matched actual execution 5/5 including auth. Negative controls reject wrong owners, duplicates replacing siblings, missing parameters, changed ancestors, skipped cases and diagnostic retries. Stage harness 57/57 on Node 24 and the expanded lane file 29/29 on Node 26. T32 records the two execution changes above. No boundary removal.
 
 ## Commit Plan
 

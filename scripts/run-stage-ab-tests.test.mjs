@@ -5,9 +5,43 @@ import YAML from "yaml";
 import { fileURLToPath } from "node:url";
 
 import { assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
+import { databaseSites } from "./test-database-sites.mjs";
+import { compareTestCases } from "./compare-test-cases.mjs";
 import { COVERAGE_GROUPS } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
 import { buildMaxWorkers, testMaxWorkers } from "./validation-resources.mjs";
+
+test("fixture inventory distinguishes historical, template and dynamic ownership without copying database arguments", () => {
+  const sites = databaseSites("suite.ts", [
+    'import { startMainPostgresTestDbUpTo as old } from "../pg-container";',
+    'await old({ databaseName: "private", poolMax: 2 }, "0001_prior");',
+    'await startMainAndBrainPostgresTestDbTemplate({ ...options, storage: "volume" });',
+    'await startBarePostgresTestDb(options);',
+    '// await startBarePostgresTestDb({});',
+  ].join("\n"));
+  assert.deepEqual(sites.map(row => [row.line, row.lineage, row.template, row.storage, row.poolMax]), [
+    [2, "historical", false, "tmpfs", 2], [3, "main+brain", true, "volume", "dynamic"],
+    [4, "bare", false, "dynamic", "dynamic"],
+  ]);
+  assert.equal(sites[0].cutoff, "0001_prior");
+  assert(!JSON.stringify(sites).includes("private"));
+});
+
+test("receipt comparison retains duplicate parameters and rejects lost siblings, changed owners and diagnostic reruns", () => {
+  const first = { file: "a", project: "integration", title: ["ancestor", "case 1"], status: "passed" };
+  const second = { ...first, title: ["ancestor", "case 2"] };
+  const expected = [first, first, second];
+
+  assert.deepEqual(compareTestCases(expected, [second, first, first]), { declared: 3, collected: 3, passed: 3 });
+  assert.throws(() => compareTestCases(expected, [first, second]), /count/);
+  for (const change of [first, { project: "unit" }, { file: "b" }, { title: ["renamed", "case 2"] }])
+    assert.throws(() => compareTestCases(expected, [first, first, { ...second, ...change }]), /Changed suite/);
+  assert.throws(() => compareTestCases([first], [{ ...first, status: "skipped" }]), /did not pass/);
+  const browser = { ...first, project: "chromium", status: "expected", expectedStatus: "passed", attempts: ["passed"] };
+  assert.equal(compareTestCases([browser], [browser]).passed, 1);
+  for (const attempts of [[], ["skipped"], ["failed", "passed"], ["failed"]])
+    assert.throws(() => compareTestCases([browser], [{ ...browser, attempts }]), /did not pass/);
+});
 
 test("CI keeps both validation surfaces and executes registered requirement groups once", () => {
   const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));

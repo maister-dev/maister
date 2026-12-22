@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 
 import YAML from "yaml";
 
+import { databaseSites } from "./test-database-sites.mjs";
+import { compareTestCases } from "./compare-test-cases.mjs";
 import { isolationFiles, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { COVERAGE_GROUPS, matrixRows, testIdPattern, testIdsInSource } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
@@ -98,7 +100,7 @@ const rows = tracked.map(path => {
   assert.ok(selected.length, "No package script owns " + path);
   return {
     path, project, platform, owners: selected, ids, primaryFor: ids.flatMap(id => requirements.get(id) ?? []),
-    sites: fixtureSites(source),
+    sites: fixtureSites(source), databaseSites: databaseSites(path, source),
     setup: [...new Set(source.match(/\b(?:start\w*PostgresTestDb\w*|startProductionFaultSuite|startRealSupervisor|startRealWeb|buildProductionWeb)(?=\s*\()/g) ?? [])],
     directRunInsert: /insert\s+into\s+"?runs"?\b/i.test(source),
   };
@@ -161,15 +163,21 @@ function workflowInventory() {
   };
 }
 
-const { values } = parseArgs({ options: { report: { type: "string", multiple: true } } });
+const { values } = parseArgs({ options: {
+  report: { type: "string", multiple: true }, reference: { type: "string", multiple: true },
+} });
 
-function reportCases(report) {
+function reportCases(report, execution) {
+  if (execution) {
+    if (report.testResults) assert.equal(report.success, true, "Failed Vitest execution");
+    else assert.equal(report.errors.length, 0, "Playwright reported errors");
+  }
   const cases = [];
-  function record(file, project, title, status, durationMs) {
+  function record(file, project, title, status, durationMs, browserDetails) {
     const row = byPath.get(file);
     assert(row, "Report contains an untracked suite: " + file);
     const ids = [...new Set(title.join(" ").match(testIdPattern(prefixes)))].sort();
-    cases.push({ file, project, title, status, durationMs, ids,
+    cases.push({ file, project, title, status, durationMs, ids, ...browserDetails,
       primaryFor: ids.flatMap(id => requirements.get(id) ?? []) });
   }
 
@@ -181,10 +189,13 @@ function reportCases(report) {
           const file = "web/e2e/" + spec.file;
           assert(byPath.get(file)?.project === "browser" || file === "web/e2e/auth.setup.ts", "Wrong browser owner: " + file);
           const title = [...parents, spec.title];
+          const details = {
+            attempts: run.results.map(result => result.status), expectedStatus: run.expectedStatus,
+          };
           if (file === "web/e2e/auth.setup.ts") {
-            cases.push({ file, project: run.projectName, title, status: run.status, setup: true });
+            cases.push({ file, project: run.projectName, title, status: run.status, setup: true, ...details });
           } else {
-            record(file, run.projectName, title, run.status, run.results.reduce((sum, result) => sum + result.duration, 0));
+            record(file, run.projectName, title, run.status, run.results.reduce((sum, result) => sum + result.duration, 0), details);
           }
         }
       }
@@ -206,8 +217,13 @@ function reportCases(report) {
   return cases;
 }
 
-const reports = (values.report ?? []).map(file => reportCases(JSON.parse(readFileSync(file, "utf8"))));
+const references = values.reference ?? [];
+const paths = values.report ?? [];
+if (references.length) assert.equal(references.length, paths.length, "Provide one reference per report");
+const reports = paths.map(file => reportCases(JSON.parse(readFileSync(file, "utf8")), references.length > 0));
+const comparisons = references.map((file, i) =>
+  compareTestCases(reportCases(JSON.parse(readFileSync(file, "utf8")), false), reports[i]));
 console.log(JSON.stringify({
   revision: git("rev-parse", "HEAD").trim(), platform: process.platform, node: process.version,
-  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), rows, reports,
+  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), rows, reports, comparisons,
 }));
