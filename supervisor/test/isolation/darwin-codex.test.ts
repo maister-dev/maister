@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { constants } from "node:fs";
 import {
@@ -9,33 +10,50 @@ import {
   readFile,
   realpath,
   rm,
+  unlink,
   writeFile,
 } from "node:fs/promises";
+import { createServer as createHttpsServer } from "node:https";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { Readable, Writable } from "node:stream";
+import { Readable, Writable, type Duplex } from "node:stream";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import { z } from "zod";
 
+import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+import {
+  isolationPolicyDigest,
+  parseEffectiveIsolationPolicy,
+} from "../../../runtime/isolation-access-policy";
 import { processGroupAbsent } from "../../../runtime/process-group";
 import {
   captureDarwinExecutableIdentity,
   startDarwinIsolationProbe,
+  startOwnedDarwinIsolationProbe,
 } from "../../scripts/isolation/darwin-launch";
 import { createDeveloperDarwinLaunchControl } from "../../scripts/isolation/darwin-launch-control";
 import { connectAcpClient } from "../../src/acp-connection";
 import { clientCapabilitiesForAdapter } from "../../src/adapter-registry";
+import { openDarwinOwnedEgress } from "../../src/darwin-owned-egress";
 import {
   bindDarwinScopePeers,
   type DarwinScopePeers,
 } from "../../src/darwin-peer-proof";
+import { openHostState } from "../../src/host-state";
+import { createDurableDarwinScopeOwner } from "../../src/isolation-darwin-bridge";
+import {
+  workspaceIsolationKey,
+  type IsolationReservation,
+} from "../../src/isolation-store";
 import { listenProtectedMcpIpc } from "../../src/protected-mcp-ipc";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
 import { openCodexConnectProbe } from "../fixtures/darwin-codex-connect";
 
 const execute = promisify(execFile);
@@ -999,5 +1017,1000 @@ enabled = false
     } finally {
       await probe.close();
     }
+  },
+);
+
+function sseEvents(events: readonly Record<string, unknown>[]): string {
+  return events
+    .map(
+      (event, sequence_number) =>
+        `event: ${String(event.type)}\ndata: ${JSON.stringify({ ...event, sequence_number })}\n\n`,
+    )
+    .join("");
+}
+
+function sseTextResponse(id: string, text: string): string {
+  const item = { type: "message", id: `msg_${id}`, role: "assistant" };
+  const message = {
+    ...item,
+    status: "completed",
+    content: [{ type: "output_text", text, annotations: [] }],
+  };
+  const response = { id: `resp_${id}`, object: "response", model: "gpt-5.4" };
+
+  return sseEvents([
+    {
+      type: "response.created",
+      response: { ...response, status: "in_progress", output: [] },
+    },
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...item, status: "in_progress", content: [] },
+    },
+    {
+      type: "response.output_text.delta",
+      output_index: 0,
+      item_id: item.id,
+      content_index: 0,
+      delta: text,
+    },
+    { type: "response.output_item.done", output_index: 0, item: message },
+    {
+      type: "response.completed",
+      response: {
+        ...response,
+        status: "completed",
+        output: [message],
+        usage: { input_tokens: 4, output_tokens: 3, total_tokens: 7 },
+      },
+    },
+  ]);
+}
+
+function sseToolCallResponse(
+  id: string,
+  item: Record<string, unknown>,
+  deltaKey: "delta",
+  payloadKey: "arguments" | "input",
+  payloadValue: string,
+): string {
+  const response = { id: `resp_${id}`, object: "response", model: "gpt-5.4" };
+  const deltaType =
+    item.type === "custom_tool_call"
+      ? "response.custom_tool_call_input.delta"
+      : "response.function_call_arguments.delta";
+
+  return sseEvents([
+    {
+      type: "response.created",
+      response: { ...response, status: "in_progress", output: [] },
+    },
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...item, [payloadKey]: "", status: "in_progress" },
+    },
+    {
+      type: deltaType,
+      output_index: 0,
+      item_id: item.id,
+      [deltaKey]: payloadValue,
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: { ...item, [payloadKey]: payloadValue, status: "completed" },
+    },
+    {
+      type: "response.completed",
+      response: {
+        ...response,
+        status: "completed",
+        output: [{ ...item, [payloadKey]: payloadValue, status: "completed" }],
+        usage: { input_tokens: 4, output_tokens: 3, total_tokens: 7 },
+      },
+    },
+  ]);
+}
+
+async function generateT20Certs(root: string, host: string) {
+  const caConf = join(root, "t20-ca.cnf");
+  const srvConf = join(root, "t20-srv.cnf");
+
+  await writeFile(
+    caConf,
+    `[req]
+prompt = no
+distinguished_name = name
+[name]
+CN = MAIster T20 Root CA
+[authority]
+basicConstraints = critical,CA:true
+keyUsage = critical,keyCertSign,cRLSign
+`,
+    { mode: 0o600, flag: "wx" },
+  );
+  await writeFile(
+    srvConf,
+    `[req]
+prompt = no
+distinguished_name = name
+[name]
+CN = ${host}
+[endpoint]
+basicConstraints = critical,CA:false
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:${host}
+`,
+    { mode: 0o600, flag: "wx" },
+  );
+  const runSsl = (conf: string, ...args: string[]) =>
+    execute("/usr/bin/openssl", args, {
+      cwd: root,
+      timeout: 5_000,
+      env: { HOME: root, PATH: "/usr/bin:/bin", OPENSSL_CONF: conf },
+    });
+
+  await runSsl(
+    caConf,
+    "req",
+    "-new",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-config",
+    caConf,
+    "-x509",
+    "-days",
+    "1",
+    "-extensions",
+    "authority",
+    "-keyout",
+    "t20-ca.key",
+    "-out",
+    "t20-ca.pem",
+  );
+  await runSsl(
+    srvConf,
+    "req",
+    "-new",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-config",
+    srvConf,
+    "-keyout",
+    "t20-srv.key",
+    "-out",
+    "t20-srv.csr",
+  );
+  await runSsl(
+    srvConf,
+    "x509",
+    "-req",
+    "-in",
+    "t20-srv.csr",
+    "-CA",
+    "t20-ca.pem",
+    "-CAkey",
+    "t20-ca.key",
+    "-set_serial",
+    "3",
+    "-days",
+    "1",
+    "-extfile",
+    srvConf,
+    "-extensions",
+    "endpoint",
+    "-out",
+    "t20-srv.pem",
+  );
+  const key = await readFile(join(root, "t20-srv.key"));
+
+  await Promise.all([
+    unlink(join(root, "t20-srv.key")),
+    unlink(join(root, "t20-ca.key")),
+  ]);
+
+  return {
+    caPath: join(root, "t20-ca.pem"),
+    cert: await readFile(join(root, "t20-srv.pem")),
+    key,
+  };
+}
+
+test(
+  "T20 combined Codex session uses permitted MCP tool, controlled human answer, worktree edit, store reopen resume, and between-turn revocation",
+  { timeout: 60_000 },
+  async (t) => {
+    assert.equal(process.platform, "darwin");
+    const root = await realpath(
+      await mkdtemp("/private/tmp/maister-codex-t20-"),
+    );
+    const stateDir = join(root, "db");
+    let state = openHostState({ stateDir });
+    const originHost = "codex-t20.maister.invalid";
+    const certs = await generateT20Certs(root, originHost);
+    const originSockets = new Set<Duplex>();
+    const humanAnswer = `Approved edit ${randomUUID()}`;
+    const nonce = randomUUID();
+    const targetFileName = "target.txt";
+    const editScriptPath = join(root, "edit-target.cjs");
+    const turn1Prompt = `T20 combined turn1 ${randomUUID()}`;
+    const turn2Prompt = `T20 combined turn2 ${randomUUID()}`;
+    const turn1FinalText = `T20 turn1 complete ${randomUUID()}`;
+    const turn2FinalText = `T20 turn2 resumed ${randomUUID()}`;
+    let originRequests = 0;
+    let originError: unknown;
+    let sawHumanAnswerInModelInput = false;
+    let sawPatchOutput = false;
+    let sawResumedContext = false;
+
+    const origin = createHttpsServer(
+      { key: certs.key, cert: certs.cert },
+      (req, res) => {
+        if (
+          !(req.socket instanceof TLSSocket) ||
+          req.socket.servername !== originHost ||
+          req.method !== "POST" ||
+          req.url !== "/v1/responses"
+        ) {
+          res.writeHead(403).end();
+
+          return;
+        }
+        let body = "";
+
+        req.setEncoding("utf8");
+        req.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        req.on("end", () => {
+          try {
+            originRequests++;
+            const parsed = JSON.parse(body) as {
+              tools?: Array<{
+                type?: string;
+                name?: string;
+                tools?: Array<{ name?: string }>;
+              }>;
+              input?: Array<{
+                type?: string;
+                call_id?: string;
+                output?: unknown;
+                content?: unknown;
+              }>;
+            };
+            const serializedInput = JSON.stringify(parsed.input ?? []);
+            const reviewOutput = parsed.input?.find(
+              ({ type, call_id }) =>
+                type === "function_call_output" &&
+                call_id === "call_t20_review",
+            );
+            const patchOutput = parsed.input?.find(
+              ({ type, call_id }) =>
+                type === "function_call_output" && call_id === "call_t20_edit",
+            );
+
+            if (serializedInput.includes(turn2Prompt)) {
+              sawResumedContext =
+                serializedInput.includes(turn1Prompt) ||
+                serializedInput.includes(turn1FinalText) ||
+                serializedInput.includes(humanAnswer);
+              res.writeHead(200, {
+                "Content-Type": "text/event-stream",
+                Connection: "close",
+              });
+              res.end(sseTextResponse("t20_turn2", turn2FinalText));
+
+              return;
+            }
+
+            if (patchOutput) {
+              const outText = JSON.stringify(patchOutput.output ?? "");
+
+              assert.ok(
+                outText.includes("t20-edited-ok"),
+                `Expected worktree edit output, got: ${outText}`,
+              );
+              sawPatchOutput = true;
+              res.writeHead(200, {
+                "Content-Type": "text/event-stream",
+                Connection: "close",
+              });
+              res.end(sseTextResponse("t20_turn1_done", turn1FinalText));
+
+              return;
+            }
+
+            if (reviewOutput) {
+              sawHumanAnswerInModelInput = JSON.stringify(
+                reviewOutput.output,
+              ).includes(humanAnswer);
+              const execTool = parsed.tools?.find(
+                (tool) => tool.name === "exec_command",
+              );
+
+              assert.ok(
+                execTool,
+                `Expected exec_command in Codex tools: ${JSON.stringify(parsed.tools?.map((tool) => tool.name))}`,
+              );
+              res.writeHead(200, {
+                "Content-Type": "text/event-stream",
+                Connection: "close",
+              });
+
+              res.end(
+                sseToolCallResponse(
+                  "t20_edit",
+                  {
+                    type: "function_call",
+                    id: "fc_t20_edit",
+                    call_id: "call_t20_edit",
+                    name: "exec_command",
+                  },
+                  "delta",
+                  "arguments",
+                  JSON.stringify({
+                    cmd: `${join(root, "node")} ${editScriptPath}`,
+                    shell: bashReal,
+                    sandbox_permissions: "require_escalated",
+                    justification: "Write approved review answer to target.txt",
+                  }),
+                ),
+              );
+
+              return;
+            }
+
+            const hasReviewTool = parsed.tools?.some(
+              ({ name, tools }) =>
+                name === "mcp__review" &&
+                tools?.some((tool) => tool.name === "review_input"),
+            );
+
+            assert.ok(
+              hasReviewTool,
+              `Expected mcp__review__review_input tool, got: ${JSON.stringify(parsed.tools?.map((tool) => ({ type: tool.type, name: tool.name, tools: tool.tools?.map((t) => t.name) })))}`,
+            );
+            res.writeHead(200, {
+              "Content-Type": "text/event-stream",
+              Connection: "close",
+            });
+            res.end(
+              sseToolCallResponse(
+                "t20_review",
+                {
+                  type: "function_call",
+                  id: "fc_t20_review",
+                  call_id: "call_t20_review",
+                  namespace: "mcp__review",
+                  name: "review_input",
+                },
+                "delta",
+                "arguments",
+                JSON.stringify({ nonce }),
+              ),
+            );
+          } catch (error) {
+            res.writeHead(500).end();
+            originError = error;
+          }
+        });
+      },
+    );
+
+    origin.on("connection", (socket) => {
+      originSockets.add(socket);
+      socket.once("close", () => originSockets.delete(socket));
+    });
+
+    let verified = true;
+
+    t.after(async () => {
+      state.close();
+      for (const s of originSockets) s.destroy();
+      await new Promise<void>((r) => origin.close(() => r()));
+      if (verified) await rm(root, { recursive: true, force: true });
+    });
+
+    origin.listen(0, "127.0.0.1");
+    await once(origin, "listening");
+    const addr = origin.address();
+
+    assert.ok(addr && typeof addr === "object");
+    const originPort = addr.port;
+    const baseUrl = `https://${originHost}:${originPort}/v1`;
+    const configText = `model = "gpt-5.4"
+approval_policy = "on-request"
+approvals_reviewer = "user"
+sandbox_mode = "workspace-write"
+check_for_update_on_startup = false
+${providerConfig(baseUrl)}
+[features]
+apply_patch_freeform = true
+code_mode = false
+code_mode_host = false
+plugins = false
+apps = false
+[analytics]
+enabled = false
+`;
+    const shim = join(root, "shim.cjs");
+
+    await copyFile(source("../../src/protected-mcp-stdio.cjs"), shim);
+    await writeFile(
+      editScriptPath,
+      `require("node:fs").writeFileSync(${JSON.stringify(targetFileName)}, ${JSON.stringify(`${humanAnswer}\n`)});console.log("t20-edited-ok");\n`,
+      { mode: 0o600 },
+    );
+    const fixture = await preparePinnedAdapter(root, configText, [
+      certs.caPath,
+      shim,
+      editScriptPath,
+    ]);
+    const { gate, node, cwd, adapterFile } = fixture;
+    const bashReal = await realpath("/bin/bash");
+
+    await writeFile(join(cwd, targetFileName), "before\n", { mode: 0o600 });
+    const peerPath = join(root, "maister-darwin-egress-peer");
+
+    await execute("/usr/bin/clang", [
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-Wno-unused-function",
+      "-lbsm",
+      source("../../native/maister-darwin-egress-peer.c"),
+      "-o",
+      peerPath,
+    ]);
+    const [gateIdentity, verifier, executableIdentity] = await Promise.all([
+      captureDarwinExecutableIdentity(gate),
+      captureDarwinExecutableIdentity(peerPath),
+      captureDarwinExecutableIdentity(node),
+    ]);
+    const workspace = await assertCanonicalDirectoryNoFollow(cwd);
+    const runId = randomUUID();
+    const assignmentId = randomUUID();
+    const wsHandle = "ws_" + "e".repeat(32);
+
+    state.setFence(runId, assignmentId, 1);
+    state.insertWorkspace({
+      id: wsHandle,
+      runId,
+      projectSlug: "t20-combined",
+      kind: "directory",
+      path: workspace.path,
+      realPath: workspace.realPath,
+      runDir: workspace.realPath,
+      repoPath: null,
+      adoptedAt: new Date().toISOString(),
+      releasedAt: null,
+      contextMounts: null,
+    });
+
+    const catalogue = {
+      services: [
+        {
+          id: "codex-t20",
+          authority: `${originHost}:${originPort}`,
+          address: "127.0.0.1",
+        },
+      ],
+      destinations: [],
+      protectedEndpoints: [{ address: "127.0.0.1", port: 1 }],
+      protectedAuthorities: [],
+      reservedLocalPorts: [1],
+    } as const;
+
+    const runTurn = async (options: {
+      epoch: number;
+      resumeSessionId?: string;
+      executeTurn: (ctx: {
+        connection: ReturnType<typeof connectAcpClient>;
+        sessionId: string;
+        updates: readonly string[];
+        permissionCalls: readonly string[];
+        toolChecks: () => number;
+      }) => Promise<void>;
+    }) => {
+      const policy = parseEffectiveIsolationPolicy({
+        version: 1,
+        workspace: "worktree",
+        network: "allowlist",
+        destinationIds: [],
+        serviceIds: ["codex-t20"],
+        toolIds: [],
+        mcpIds: [],
+        readOnlyRootIds: [],
+        writableRootIds: [],
+        hardLimits: [],
+        limits: {
+          timeoutMs: 25_000,
+          memoryBytes: 1_073_741_824,
+          processes: 16,
+          cpuMillicores: 1_000,
+        },
+      });
+      const policyDigest = isolationPolicyDigest(policy);
+      const commandId = randomUUID();
+      const executionId = randomUUID();
+      const reservation: IsolationReservation = {
+        driver: "darwin_seatbelt",
+        executionId,
+        owner: {
+          kind: "acp_session",
+          commandId,
+          runId,
+          assignmentId,
+          epoch: options.epoch,
+        },
+        workspace: { handle: wsHandle, generation: 1 },
+        physical: {
+          key: workspaceIsolationKey(workspace.realPath),
+          generation: 1,
+        },
+        capabilityDigest: "a".repeat(64),
+        policyDigest,
+        authorityDigest: "b".repeat(64),
+        requestDigest: createHash("sha256").update(commandId).digest("hex"),
+        nextRetryAt: new Date().toISOString(),
+      };
+      const target = {
+        hostKey: state.hostKey,
+        storeId: state.storeId,
+        bootId: state.bootId,
+      };
+      const intent = parseIsolationIntent({
+        version: 1,
+        owner: {
+          kind: "acp_session",
+          commandId,
+          runId,
+          assignmentId,
+          assignmentEpoch: options.epoch,
+          slot: "default",
+        },
+        target: {
+          ...target,
+          capabilityDigest: reservation.capabilityDigest,
+          workspace: { id: wsHandle, generation: 1 },
+        },
+        policy,
+        policyDigest,
+        authorityDigest: reservation.authorityDigest,
+        expiresAt: new Date(Date.now() + 25_000).toISOString(),
+      });
+
+      state.putReceipt(
+        {
+          commandId,
+          runId,
+          assignmentId,
+          epoch: options.epoch,
+          kind: "session.create",
+          requestDigest: reservation.requestDigest,
+          hostSessionId: null,
+          hostKey: state.hostKey,
+          eventId: null,
+          phase: "accepted",
+          httpStatus: 202,
+          body: {},
+          receivedAt: new Date().toISOString(),
+          completedAt: null,
+        },
+        { kind: "producer", outputBindingCount: 0 },
+        reservation,
+      );
+
+      const turnSignal = new AbortController();
+      const egress = await openDarwinOwnedEgress({
+        owner: { executionId, intent },
+        ownerSignal: turnSignal.signal,
+        reservation,
+        verifier,
+        isCurrent: () =>
+          !turnSignal.signal.aborted &&
+          (state.getFence(runId)?.epoch ?? 0) === options.epoch,
+        catalogue,
+        async resolve() {
+          throw new Error("Reviewed local service must bypass DNS");
+        },
+      });
+      const endpoint = join(root, `mcp-${options.epoch}.sock`);
+      const profile = [
+        fixture.profileSource,
+        egress.seatbeltRule,
+        `(allow network-outbound (remote unix-socket (path-literal ${JSON.stringify(endpoint)})))`,
+        `(allow process-exec file-read* file-map-executable file-test-existence (literal ${JSON.stringify(bashReal)}))`,
+      ].join("\n");
+      const profilePath = join(root, `t20-${options.epoch}.sb`);
+
+      await writeFile(profilePath, profile, { mode: 0o600 });
+      const profileSha256 = createHash("sha256").update(profile).digest("hex");
+      const env = {
+        ...fixture.env,
+        HTTPS_PROXY: `http://127.0.0.1:${egress.port}`,
+        NO_PROXY: "",
+        CODEX_CA_CERTIFICATE: certs.caPath,
+      };
+      const durable = createDurableDarwinScopeOwner(state, {
+        reservation,
+        workspace,
+        hostSessionId: randomUUID(),
+        async assertCurrent() {
+          assert.equal(state.getFence(runId)?.epoch, options.epoch);
+        },
+      });
+      const facade = spawn(
+        node,
+        [
+          source("../fixtures/darwin-codex-mcp-fixture.mjs"),
+          humanAnswer,
+          nonce,
+        ],
+        {
+          env: { HOME: cwd, PATH: "/usr/bin:/bin" },
+          stdio: ["pipe", "pipe", "inherit"],
+        },
+      );
+      const facadeExit = once(facade, "exit");
+      const stopFacade = async () => {
+        if (facade.exitCode === null && facade.signalCode === null)
+          facade.kill("SIGTERM");
+
+        return facadeExit;
+      };
+      let peers: DarwinScopePeers | undefined;
+      let unixPeers = 0;
+      let toolChecks = 0;
+      const mcpOwner = new AbortController();
+      const ipc = await listenProtectedMcpIpc({
+        path: endpoint,
+        async provePeer(socket, signal) {
+          const accepted = (await peers?.unix(socket, signal)) ?? false;
+
+          if (accepted) unixPeers++;
+
+          return accepted;
+        },
+        facade: {
+          stdin: facade.stdin,
+          stdout: facade.stdout,
+          async retire() {
+            turnSignal.abort();
+            await stopFacade();
+          },
+        },
+        ownerSignal: mcpOwner.signal,
+        isOwnerCurrent: () =>
+          !mcpOwner.signal.aborted && facade.exitCode === null,
+        canCallTools: () => {
+          toolChecks++;
+
+          return (
+            !mcpOwner.signal.aborted &&
+            (state.getFence(runId)?.epoch ?? 0) === options.epoch
+          );
+        },
+        expiresAtMs: Date.now() + 25_000,
+        leaseMs: 25_000,
+      });
+
+      let child:
+        Awaited<ReturnType<typeof startOwnedDarwinIsolationProbe>> | undefined;
+
+      verified = false;
+      try {
+        child = await startOwnedDarwinIsolationProbe({
+          fixtureRoot: root,
+          workingDirectory: cwd,
+          gatePath: gate,
+          gateIdentity,
+          profilePath,
+          profileSha256,
+          executable: node,
+          executableIdentity,
+          args: [
+            "-e",
+            routedBootstrap,
+            adapterFile,
+            JSON.stringify(env),
+            String(egress.port),
+            originHost,
+          ],
+          mode: { kind: "developer" },
+          timeoutMs: 25_000,
+          signal: turnSignal.signal,
+          scopeServices: [egress],
+          owner: durable,
+        });
+        const pid = child.gatePid;
+
+        assert.ok(pid && pid > 1);
+        const control = createDeveloperDarwinLaunchControl(
+          child.uid,
+          child.channelRoot,
+        );
+
+        peers = await bindDarwinScopePeers({
+          verifier,
+          monitorPid: pid,
+          inspectMonitor: async () => (await control.inspect(child!.label)).pid,
+          signal: egress.signal,
+        });
+        child.io.write("start\n");
+        await child.waitForOutput(/^route-ready\n/u);
+
+        const updates: string[] = [];
+        const permissionCalls: string[] = [];
+        const connection = connectAcpClient(
+          acp.ndJsonStream(
+            Writable.toWeb(child.io),
+            Readable.toWeb(child.io) as ReadableStream<Uint8Array>,
+          ),
+          {
+            async requestPermission(params) {
+              permissionCalls.push(params.toolCall.title ?? "unknown");
+              const allow =
+                params.options.find((opt) => opt.kind === "allow_once") ??
+                params.options.find((opt) => opt.kind.startsWith("allow")) ??
+                params.options[0];
+
+              assert.ok(allow, "Expected permission option");
+
+              return {
+                outcome: { outcome: "selected", optionId: allow.optionId },
+              };
+            },
+            async sessionUpdate({ update }) {
+              if (
+                update.sessionUpdate === "agent_message_chunk" &&
+                update.content.type === "text"
+              ) {
+                updates.push(update.content.text);
+              }
+            },
+          },
+        );
+        const initialized = await connection.initialize({
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: clientCapabilitiesForAdapter("codex"),
+        });
+
+        assert.equal(initialized.agentInfo?.version, "2.9.0");
+        const mcpServers = [
+          {
+            name: "review",
+            command: node,
+            args: [shim, endpoint],
+            env: [],
+          },
+        ];
+        let sessionId: string;
+
+        if (options.resumeSessionId) {
+          await connection.resumeSession({
+            sessionId: options.resumeSessionId,
+            cwd,
+            mcpServers,
+          });
+          sessionId = options.resumeSessionId;
+        } else {
+          const created = await connection.newSession({ cwd, mcpServers });
+
+          sessionId = created.sessionId;
+        }
+        await connection.setSessionConfigOption({
+          sessionId,
+          configId: "mode",
+          value: "workspace-write",
+        });
+
+        await options.executeTurn({
+          connection,
+          sessionId,
+          updates,
+          permissionCalls,
+          toolChecks: () => toolChecks,
+        });
+
+        assert.equal(unixPeers, 1);
+        assert.ok(
+          egress
+            .counts()
+            .some((c) => c.destinationId === "codex-t20" && c.count >= 1),
+        );
+        child.stop();
+        const receipt = await child.waitForRetirement(137);
+
+        assert.equal(receipt.retired, true);
+
+        return {
+          pid,
+          sessionId,
+          coalition: peers.coalitionId,
+          executionId,
+          egress,
+        };
+      } finally {
+        mcpOwner.abort();
+        child?.stop();
+        await egress.close();
+        await child?.dispose();
+        await stopFacade();
+        await ipc.finished.catch(() => {});
+        verified = true;
+      }
+    };
+
+    // Turn 1: HTTPS CONNECT + permitted MCP tool + controlled human answer + worktree edit.
+    const turn1 = await runTurn({
+      epoch: 1,
+      async executeTurn({ connection, sessionId, updates, toolChecks }) {
+        const res = await connection.prompt({
+          sessionId,
+          prompt: [{ type: "text", text: turn1Prompt }],
+        });
+
+        assert.equal(res.stopReason, "end_turn");
+        assert.equal(originError, undefined);
+        assert.ok(updates.join("").includes(turn1FinalText), updates.join(""));
+        assert.ok(toolChecks() >= 1);
+      },
+    });
+
+    if (originError) throw originError;
+
+    assert.equal(sawHumanAnswerInModelInput, true);
+    assert.equal(sawPatchOutput, true);
+    assert.equal(
+      await readFile(join(cwd, targetFileName), "utf8"),
+      `${humanAnswer}\n`,
+    );
+    assert.equal(
+      originSockets.size,
+      0,
+      "Zero surviving connections after Turn 1 retirement",
+    );
+    assert.equal(turn1.egress.signal.aborted, true);
+    assert.equal(
+      state.isolation.get(turn1.executionId)?.retirement_kind,
+      "scope_empty",
+    );
+
+    // Close & reopen developer SQLite HostState store (supervisor restart continuity).
+    const bootBefore = state.bootId;
+
+    state.close();
+    state = openHostState({ stateDir });
+    assert.notEqual(state.bootId, bootBefore);
+    assert.equal(
+      state.isolation.get(turn1.executionId)?.retirement_kind,
+      "scope_empty",
+    );
+
+    // Turn 2: session_resume into a new physical scope/coalition with current destination re-check.
+    state.setFence(runId, assignmentId, 2);
+    const turn2 = await runTurn({
+      epoch: 2,
+      resumeSessionId: turn1.sessionId,
+      async executeTurn({ connection, sessionId, updates }) {
+        const res = await connection.prompt({
+          sessionId,
+          prompt: [{ type: "text", text: turn2Prompt }],
+        });
+
+        assert.equal(res.stopReason, "end_turn");
+        assert.ok(updates.join("").includes(turn2FinalText), updates.join(""));
+      },
+    });
+
+    assert.notEqual(turn2.pid, turn1.pid);
+    assert.notEqual(turn2.coalition, turn1.coalition);
+    assert.equal(turn2.sessionId, turn1.sessionId);
+    assert.equal(sawResumedContext, true);
+    assert.equal(
+      originSockets.size,
+      0,
+      "Zero surviving connections after Turn 2 retirement",
+    );
+    assert.equal(
+      state.isolation.get(turn2.executionId)?.retirement_kind,
+      "scope_empty",
+    );
+
+    // Between-turn revocation: fence bumped to epoch 3, old epoch 2 egress refused before launch.
+    state.setFence(runId, assignmentId, 3);
+    const requestsBeforeRevoke = originRequests;
+    const revokedPolicy = parseEffectiveIsolationPolicy({
+      version: 1,
+      workspace: "worktree",
+      network: "allowlist",
+      destinationIds: [],
+      serviceIds: ["codex-t20"],
+      toolIds: [],
+      mcpIds: [],
+      readOnlyRootIds: [],
+      writableRootIds: [],
+      hardLimits: [],
+      limits: {
+        timeoutMs: 10_000,
+        memoryBytes: 1_073_741_824,
+        processes: 16,
+        cpuMillicores: 1_000,
+      },
+    });
+    const revokedCommandId = randomUUID();
+    const revokedExecutionId = randomUUID();
+    const revokedPolicyDigest = isolationPolicyDigest(revokedPolicy);
+
+    await assert.rejects(
+      openDarwinOwnedEgress({
+        owner: {
+          executionId: revokedExecutionId,
+          intent: parseIsolationIntent({
+            version: 1,
+            owner: {
+              kind: "acp_session",
+              commandId: revokedCommandId,
+              runId,
+              assignmentId,
+              assignmentEpoch: 2,
+              slot: "default",
+            },
+            target: {
+              hostKey: state.hostKey,
+              storeId: state.storeId,
+              bootId: state.bootId,
+              capabilityDigest: "a".repeat(64),
+              workspace: { id: wsHandle, generation: 1 },
+            },
+            policy: revokedPolicy,
+            policyDigest: revokedPolicyDigest,
+            authorityDigest: "b".repeat(64),
+            expiresAt: new Date(Date.now() + 10_000).toISOString(),
+          }),
+        },
+        ownerSignal: new AbortController().signal,
+        reservation: {
+          driver: "darwin_seatbelt",
+          executionId: revokedExecutionId,
+          owner: {
+            kind: "acp_session",
+            commandId: revokedCommandId,
+            runId,
+            assignmentId,
+            epoch: 2,
+          },
+          workspace: { handle: wsHandle, generation: 1 },
+          physical: {
+            key: workspaceIsolationKey(workspace.realPath),
+            generation: 1,
+          },
+          capabilityDigest: "a".repeat(64),
+          policyDigest: revokedPolicyDigest,
+          authorityDigest: "b".repeat(64),
+          requestDigest: createHash("sha256")
+            .update(revokedCommandId)
+            .digest("hex"),
+          nextRetryAt: new Date().toISOString(),
+        },
+        verifier,
+        isCurrent: () => (state.getFence(runId)?.epoch ?? 0) === 2,
+        catalogue,
+        async resolve() {
+          return [];
+        },
+      }),
+      {
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+    assert.equal(originRequests, requestsBeforeRevoke);
+    assert.equal(originSockets.size, 0);
   },
 );

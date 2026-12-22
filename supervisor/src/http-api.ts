@@ -1,6 +1,4 @@
 import type { OfflineWorkspaceCommandDriver } from "./workspace-workload-isolation";
-import { nativeEnvironment } from "./workspace-adapter-environment";
-import { bundledWindowsAdapter, nativeAdapterLaunch, windowsExecutableCandidates } from "./native-adapter-launch";
 import type { ImmutableObjectReference } from "../../runtime/command-evidence";
 import type { ServerResponse } from "node:http";
 import type { ReceiptAdmission } from "./outbox-budget";
@@ -19,6 +17,7 @@ import type {
 } from "./registry";
 import type { WorkspaceResolution } from "./workspace-registry";
 import type { AcpConnection } from "./acp-connection";
+import type { WorkspaceSources } from "./workspace-source";
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -29,9 +28,17 @@ import { delimiter, dirname, join } from "node:path";
 import { z, ZodError, type ZodType } from "zod";
 
 import { safeDownloadHeaders } from "../../runtime/safe-download";
-import { MAX_OBJECT_RESPONSE_BYTES, objectDigest, objectEtag } from "../../runtime/object-integrity";
+import {
+  MAX_OBJECT_RESPONSE_BYTES,
+  objectDigest,
+  objectEtag,
+} from "../../runtime/object-integrity";
 import { readSharedMediaProfiles } from "../../runtime/media-storage-profile";
-import { MAX_SHARED_MEDIA_BYTES, s3MediaStore, SharedMediaError } from "../../runtime/s3-media-store";
+import {
+  MAX_SHARED_MEDIA_BYTES,
+  s3MediaStore,
+  SharedMediaError,
+} from "../../runtime/s3-media-store";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { redactEvidenceText } from "../../runtime/evidence-redaction";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
@@ -49,7 +56,18 @@ import {
   isMcpPreparationPayload,
   type McpPreparationRequest,
 } from "../../runtime/mcp-distribution";
+import {
+  isOutboundPublication,
+  normalizePublicationOrigin,
+  PUBLICATION_REPO_IDENTITY,
+} from "../../runtime/workspace-publication";
 
+import { nativeEnvironment } from "./workspace-adapter-environment";
+import {
+  bundledWindowsAdapter,
+  nativeAdapterLaunch,
+  windowsExecutableCandidates,
+} from "./native-adapter-launch";
 import {
   reconcileRunSessionProcesses,
   recoverSessionProcessesOnBoot,
@@ -119,8 +137,14 @@ import {
 import { finishProgressTurn } from "./guardrail-progress";
 import { createDiagnosticsCache } from "./diagnostics-cache";
 import { executionHostCapabilities } from "./data-plane-capabilities";
-import { currentIsolationCapability, type VerifiedIsolationSource } from "./workload-profile";
-import { readInstalledSupervisorRelease, type SupervisorRelease } from "./release-manifest";
+import {
+  currentIsolationCapability,
+  type VerifiedIsolationSource,
+} from "./workload-profile";
+import {
+  readInstalledSupervisorRelease,
+  type SupervisorRelease,
+} from "./release-manifest";
 import {
   configuredWorkspaceSources,
   listWorkspaceSourceRefs,
@@ -129,7 +153,6 @@ import {
   WorkspaceRepositoryId,
   WorkspaceSourceQuery,
 } from "./workspace-source";
-import type { WorkspaceSources } from "./workspace-source";
 import { verifyWorkspaceSourcePin } from "./prepare-owned-workspace";
 import { registerWorkspacePreparation } from "./workspace-prepare-api";
 import { registerLivePreviewApi } from "./live-preview-api";
@@ -159,11 +182,6 @@ import {
   observeWaitWorkspaceHead,
   requireWaitWorkspaceFence,
 } from "./workspace-wait-head";
-import {
-  isOutboundPublication,
-  normalizePublicationOrigin,
-  PUBLICATION_REPO_IDENTITY,
-} from "../../runtime/workspace-publication";
 import { ownedWorkspaceSourceGit } from "./workspace-publish";
 import { executeWorkspacePublication } from "./workspace-publication";
 import {
@@ -568,6 +586,7 @@ async function waitForRuntimeEventAppend(
       if (event.streamId === streamId) stop();
     });
     const deadline = setTimeout(stop, 2_000);
+
     response.once("close", stop);
   });
 }
@@ -587,13 +606,20 @@ async function isExecutableFile(candidate: string): Promise<boolean> {
 
 async function findExecutablePath(binary: string): Promise<string | null> {
   const bundled = bundledWindowsAdapter(binary);
-  if (bundled) return await isExecutableFile(bundled) ? bundled : null;
-  const candidates = binary.includes("/") || binary.includes("\\")
-    ? [binary]
-    : (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((entry) => join(entry, binary));
+
+  if (bundled) return (await isExecutableFile(bundled)) ? bundled : null;
+  const candidates =
+    binary.includes("/") || binary.includes("\\")
+      ? [binary]
+      : (process.env.PATH ?? "")
+          .split(delimiter)
+          .filter(Boolean)
+          .map((entry) => join(entry, binary));
+
   for (const candidate of candidates.flatMap(windowsExecutableCandidates)) {
     if (await isExecutableFile(candidate)) return candidate;
   }
+
   return null;
 }
 
@@ -669,11 +695,15 @@ async function probeAdapterVersion(
     let timer: ReturnType<typeof setTimeout>;
     let killWaitTimer: ReturnType<typeof setTimeout> | undefined;
     const launch = nativeAdapterLaunch(configuredBinary, args);
-    const child = spawn(launch.binary === configuredBinary ? binary : launch.binary, launch.arguments, {
-      env: sanitizedProbeEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
-      ...(process.platform !== "win32" ? { detached: true } : {}),
-    });
+    const child = spawn(
+      launch.binary === configuredBinary ? binary : launch.binary,
+      launch.arguments,
+      {
+        env: sanitizedProbeEnv(),
+        stdio: ["ignore", "pipe", "pipe"],
+        ...(process.platform !== "win32" ? { detached: true } : {}),
+      },
+    );
     const settle = (result: {
       version: string | null;
       error: string | null;
@@ -865,9 +895,10 @@ async function smokeCacheVersion(
 export function registerRoutes(opts: RegisterRoutesOptions): void {
   const { app, registry, logger, runtimeRoot } = opts;
   const softwareRelease = opts.softwareRelease ?? SUPERVISOR_VERSION;
-  const installedRelease = opts.installedRelease === undefined && opts.verifiedIsolation
-    ? readInstalledSupervisorRelease()
-    : opts.installedRelease ?? null;
+  const installedRelease =
+    opts.installedRelease === undefined && opts.verifiedIsolation
+      ? readInstalledSupervisorRelease()
+      : (opts.installedRelease ?? null);
   const killGraceMs = opts.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
   const steerTimeoutMs = opts.steerTimeoutMs ?? STEER_ACP_TIMEOUT_MS;
   const producerPauseMaxMs = opts.producerPauseMaxMs ?? PRODUCER_PAUSE_MAX_MS;
@@ -885,8 +916,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   app.addHook("onRequest", async (req, reply) => {
     const expected = req.headers[EXECUTION_HOST_KEY_HEADER];
 
-    if ((expected !== undefined || req.url.startsWith("/v1/")) &&
-        expected !== hostState.hostKey) {
+    if (
+      (expected !== undefined || req.url.startsWith("/v1/")) &&
+      expected !== hostState.hostKey
+    ) {
       await reply.status(409).send({
         code: "EXECUTOR_UNAVAILABLE",
         message: "addressed request belongs to a different execution host",
@@ -931,6 +964,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   const pendingProtectedCreates = new Map<string, PendingProtectedCreate>();
   // Disconnecting a caller cannot cancel a durable host command.
   const hostLifetime = new AbortController();
+
   app.addHook("preClose", async () => hostLifetime.abort());
 
   app.addHook("onReady", async () => {
@@ -1033,7 +1067,9 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     }
 
     // Discovery alone cannot authorize dispatch. The driver is host-owned.
-    const protectedCreate = kind === "session.create" && opts.offlineIsolation &&
+    const protectedCreate =
+      kind === "session.create" &&
+      opts.offlineIsolation &&
       Object.hasOwn(envelope.payload, "isolationIntent");
     const followUp =
       kind === "session.prompt" ||
@@ -1041,7 +1077,8 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       kind === "session.steer";
 
     if (
-      (!protectedCreate && Object.hasOwn(envelope.payload, "isolationIntent")) ||
+      (!protectedCreate &&
+        Object.hasOwn(envelope.payload, "isolationIntent")) ||
       (!followUp && Object.hasOwn(envelope.payload, "isolationBinding"))
     )
       throw new SupervisorError(
@@ -1062,6 +1099,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
 
       return { envelope, payload: payloadSchema.parse(payload) };
     }
+
     return { envelope, payload: payloadSchema.parse(envelope.payload) };
   }
 
@@ -1153,7 +1191,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       (kind === "session.input" || kind === "session.steer") &&
       !receipts.isTerminalReplay(envelope, entry.record.sessionId)
     )
-      assertSessionIsolationEffect(hostState, entry, envelope.payload.isolationBinding);
+      assertSessionIsolationEffect(
+        hostState,
+        entry,
+        envelope.payload.isolationBinding,
+      );
 
     const admission = receiptAdmission(kind, {
       payload: parsed.payload,
@@ -1394,8 +1436,13 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   }): Promise<void> {
     const { reply, parsed, entry } = args;
     const envelope = parsed.envelope;
+
     if (!receipts.isTerminalReplay(envelope, entry.record.sessionId))
-      assertSessionIsolationEffect(hostState, entry, envelope.payload.isolationBinding);
+      assertSessionIsolationEffect(
+        hostState,
+        entry,
+        envelope.payload.isolationBinding,
+      );
     const commandEvents = new Map<
       "accepted" | "completed" | "rejected",
       SessionCommandEvent
@@ -1873,7 +1920,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       // before the next steer is checked, so none lands in it.
       if (previous) await previous;
       throwIfFenced(entry, parsed.envelope);
-      assertSessionIsolationEffect(hostState, entry, parsed.envelope.payload.isolationBinding);
+      assertSessionIsolationEffect(
+        hostState,
+        entry,
+        parsed.envelope.payload.isolationBinding,
+      );
       assertSteerable(entry, sessionId, commandId, parentCommandId);
       workspaceFileRootsForTurn(entry, parsed.payload.contentBlocks);
       const connection = entry.connection as AcpConnection;
@@ -2126,8 +2177,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     entry.record.readOnlyTurn = body.readOnlyTurn === true;
     const mountPreamble = takeContextMountPreamble(entry.record);
     const workspacePreamble = entry.record.workspacePackageInstructions;
+
     entry.record.workspacePackageInstructions = undefined;
-    const preamble = [mountPreamble, workspacePreamble].filter(Boolean).join("\n\n");
+    const preamble = [mountPreamble, workspacePreamble]
+      .filter(Boolean)
+      .join("\n\n");
 
     if (mountPreamble) {
       logger.info(
@@ -2146,7 +2200,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     await awaitSteerBarrier(entry);
     try {
       throwIfFenced(entry, parsed.envelope);
-      assertSessionIsolationEffect(hostState, entry, parsed.envelope.payload.isolationBinding);
+      assertSessionIsolationEffect(
+        hostState,
+        entry,
+        parsed.envelope.payload.isolationBinding,
+      );
       if (!entry.record.cancelRequested)
         workspaceFileRootsForTurn(entry, body.contentBlocks);
       // A cancel during file preparation or the steering barrier reached
@@ -2325,8 +2383,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           previousObjectId: latest?.objectId,
           previousSha256: latest?.sha256,
         });
+
         if (
-          (outcome.status === "sealed" || outcome.status === "revision_sealed") &&
+          (outcome.status === "sealed" ||
+            outcome.status === "revision_sealed") &&
           outcome.metadata
         ) {
           const eventInput = runtimeEvents.runtimeObjectInput({
@@ -2336,6 +2396,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             metadata: outcome.metadata,
             walletId: entry.record.createdByCommandId,
           });
+
           hostState.appendRuntimeEvent(
             outcome.status === "revision_sealed"
               ? {
@@ -2363,7 +2424,9 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         } else if (outcome.status === "already_sealed" && outcome.metadata) {
           sealedRuntimeObjects.push(outcome.metadata);
         }
-        runtimeObjectOutcomes.push(outcome as unknown as Record<string, unknown>);
+        runtimeObjectOutcomes.push(
+          outcome as unknown as Record<string, unknown>,
+        );
         continue;
       }
 
@@ -2386,9 +2449,14 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     if (entry.record.reapOnEndTurn && response.stopReason === "end_turn") {
       entry.intentionalShutdown = true;
       const refusal = requestOwnedSessionTermination(entry, "SIGTERM", logger);
+
       // Darwin may refuse a signal while the adapter is already exiting.
       // Accept the turn only after positively confirming that lifetime ended.
-      if (refusal && (await terminateSessionProcess(entry, killGraceMs, logger)) !== "confirmed")
+      if (
+        refusal &&
+        (await terminateSessionProcess(entry, killGraceMs, logger)) !==
+          "confirmed"
+      )
         throw refusal;
     }
 
@@ -2408,8 +2476,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
 
   app.setErrorHandler((err, req, reply) => {
     if (
-      err instanceof Error && "code" in err &&
-      err.code === "FST_ERR_CTP_BODY_TOO_LARGE" && req.url.startsWith("/v1/")
+      err instanceof Error &&
+      "code" in err &&
+      err.code === "FST_ERR_CTP_BODY_TOO_LARGE" &&
+      req.url.startsWith("/v1/")
     ) {
       return reply.status(413).send({
         code: "PRECONDITION",
@@ -2552,9 +2622,14 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     );
     reply.header("Vary", EXECUTION_HOST_CAPABILITY_VARY.join(", "));
     const isolation =
-      profileV2 && req.headers[EXECUTION_ISOLATION_HEADER] === "1" &&
+      profileV2 &&
+      req.headers[EXECUTION_ISOLATION_HEADER] === "1" &&
       req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey
-        ? currentIsolationCapability(hostState, installedRelease, opts.verifiedIsolation)
+        ? currentIsolationCapability(
+            hostState,
+            installedRelease,
+            opts.verifiedIsolation,
+          )
         : undefined;
     const companyWorkspaceEnabled =
       Boolean(opts.companyWorkspaceEnabled) ||
@@ -2569,8 +2644,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     reply.status(200).send({
       ...capabilities,
       ...(isolation ? { isolation } : {}),
-      ...(profileV2 &&
-      req.headers[WORKSPACE_OUTPUT_VERIFICATION_HEADER] === "1"
+      ...(profileV2 && req.headers[WORKSPACE_OUTPUT_VERIFICATION_HEADER] === "1"
         ? { workspaceOutputVerification: 1 }
         : {}),
       ...(canPrepare
@@ -2595,7 +2669,9 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     });
   });
 
-  const workspaceSources: WorkspaceSources = opts.workspaceSources ?? configuredWorkspaceSources();
+  const workspaceSources: WorkspaceSources =
+    opts.workspaceSources ?? configuredWorkspaceSources();
+
   registerLivePreviewApi(app, hostState, workspaces);
   registerWorkspacePreparation({
     app,
@@ -2608,14 +2684,79 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     sources: workspaceSources,
     offlineWorkspaceCommand: opts.offlineWorkspaceCommand,
     readCurrentIsolationCapability: () =>
-      currentIsolationCapability(hostState, installedRelease, opts.verifiedIsolation),
-    onWorkspaceReleased: ({ runId, workspaceId, generation }) =>
-      ctx.turnWorkspaceViews.releaseWorkspaceViews(
-        runId,
-        workspaceId,
-        generation,
+      currentIsolationCapability(
+        hostState,
+        installedRelease,
+        opts.verifiedIsolation,
       ),
-    logger: ctx.logger,
+    onWorkspaceReleased: ({ runId, workspaceId, generation }) =>
+      turnWorkspaceViews.releaseWorkspaceViews(runId, workspaceId, generation),
+    logger,
+  });
+  app.get<{ Params: { repositoryId: string } }>(
+    "/v1/repositories/:repositoryId/refs",
+    async (req, reply) => {
+      const repository = WorkspaceRepositoryId.safeParse(
+        req.params.repositoryId,
+      );
+      const query = WorkspaceRefListingQuery.safeParse(req.query);
+
+      if (!repository.success || !query.success)
+        return reply.status(400).send({
+          code: "PRECONDITION",
+          message: "Invalid repository ref listing request",
+          details: { reason: "invalid_request" },
+        });
+      const source = workspaceSources.get(repository.data);
+
+      if (!source)
+        return reply.status(404).send({
+          code: "NOT_FOUND",
+          message: "approved repository not found",
+          details: { reason: "resource_not_found" },
+        });
+
+      return reply.status(200).send(
+        await listWorkspaceSourceRefs(source, {
+          repositoryId: repository.data,
+          hostKey: hostState.hostKey,
+          bindingRevision: workspaceSources.revision?.(repository.data),
+          cursor: query.data.cursor,
+        }),
+      );
+    },
+  );
+  app.post("/v1/repositories/resolve-revision", async (req, reply) => {
+    const query = WorkspaceSourceQuery.safeParse(req.body);
+
+    if (!query.success) {
+      return reply.status(400).send({
+        code: "PRECONDITION",
+        message: "a repository ID and exact full branch ref are required",
+        details: { reason: "invalid_request" },
+      });
+    }
+    const source = workspaceSources.get(query.data.repositoryId);
+
+    if (!source)
+      return reply.status(404).send({
+        code: "NOT_FOUND",
+        message: "approved repository not found",
+        details: { reason: "resource_not_found" },
+      });
+    const commit = await observeWorkspaceSource(source, query.data.ref);
+
+    const { repositoryId, ref, pinnedCommit: pin } = query.data;
+    const pinnedCommit = pin
+      ? await verifyWorkspaceSourcePin({ runtimeRoot, source, commit, pin })
+      : null;
+
+    return reply.status(200).send({
+      repositoryId,
+      ref,
+      commit,
+      ...(pinnedCommit ? { pinnedCommit } : {}),
+    });
   });
 
   // 3. Repository refs & revision resolution
@@ -2826,76 +2967,166 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   });
 
   app.get("/runtime-object-storage-profiles", async (_req, reply) => {
-    const profiles = await Promise.all([...sharedMediaProfiles.values()].filter(
-      (profile) => profile.credentials.supervisorWrite,
-    ).map(async (profile) => {
+    const profiles = await Promise.all(
+      [...sharedMediaProfiles.values()]
+        .filter((profile) => profile.credentials.supervisorWrite)
+        .map(async (profile) => {
+          try {
+            const store = s3MediaStore(profile, "supervisorWrite", process.env);
+
+            try {
+              await store.check();
+
+              return { id: profile.id, state: "ready" };
+            } finally {
+              store.close();
+            }
+          } catch (error) {
+            return {
+              id: profile.id,
+              state: "unavailable",
+              reason:
+                error instanceof SharedMediaError
+                  ? error.reason
+                  : "shared_media_unavailable",
+            };
+          }
+        }),
+    );
+
+    return reply.send({ defaultProfile: "host-filesystem", profiles });
+  });
+
+  app.post(
+    "/runtime-objects/:id/shared-publication",
+    { bodyLimit: 4096 },
+    async (req, reply) => {
+      const selection = z
+        .strictObject({
+          objectId: z.guid(),
+          runId: z.string().min(1).max(128),
+          assignmentId: z.string().min(1).max(128),
+          assignmentEpoch: z.number().int().min(1),
+          generation: z.number().int().min(1),
+          sha256: z.string().regex(/^[a-f0-9]{64}$/),
+          sizeBytes: z.number().int().min(0).max(MAX_SHARED_MEDIA_BYTES),
+          profileId: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/),
+          fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+        })
+        .safeParse(req.body);
+
+      if (
+        !selection.success ||
+        selection.data.objectId !== (req.params as { id?: unknown }).id
+      )
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Shared publication selector is invalid",
+        );
+      const {
+        objectId,
+        runId,
+        assignmentId,
+        assignmentEpoch,
+        profileId,
+        fingerprint,
+        sha256,
+        sizeBytes,
+        generation,
+      } = selection.data;
+      const seal = { objectId, generation, sha256, sizeBytes };
+      const object = hostState.getRuntimeObject(objectId);
+
+      if (
+        object?.state !== "available" ||
+        object.runId !== runId ||
+        object.assignmentId !== assignmentId ||
+        object.assignmentEpoch !== assignmentEpoch ||
+        object.generation !== generation ||
+        object.sizeBytes !== sizeBytes ||
+        object.sha256 !== sha256
+      )
+        throw new SupervisorError(
+          "PRECONDITION",
+          "The shared publication's source generation is unavailable",
+        );
+      const profile = sharedMediaProfiles.get(profileId);
+
+      if (!profile || profile.fingerprint !== fingerprint)
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Shared publication profile does not match the selected host",
+        );
+      const controller = new AbortController();
+      const cancel = (): void => controller.abort();
+
+      reply.raw.once("close", cancel);
       try {
+        const chunks: Buffer[] = [];
+
+        for (
+          let start = 0;
+          start < Math.max(1, sizeBytes);
+          start += MAX_OBJECT_RESPONSE_BYTES
+        ) {
+          const range =
+            sizeBytes > MAX_OBJECT_RESPONSE_BYTES
+              ? `bytes=${start}-${Math.min(start + MAX_OBJECT_RESPONSE_BYTES, sizeBytes) - 1}`
+              : undefined;
+          const source = await runtimeObjects.read(
+            objectId,
+            range,
+            controller.signal,
+          );
+
+          for await (const chunk of source.stream)
+            chunks.push(Buffer.from(chunk));
+        }
         const store = s3MediaStore(profile, "supervisorWrite", process.env);
+
         try {
-          await store.check();
-          return { id: profile.id, state: "ready" };
+          const receipt = await store.publish(
+            seal,
+            Buffer.concat(chunks),
+            controller.signal,
+          );
+
+          req.log.info(
+            { objectId, generation, profileId, sizeBytes },
+            "shared-media-generation-written",
+          );
+
+          return reply.status(200).send(receipt);
         } finally {
           store.close();
         }
       } catch (error) {
-        return { id: profile.id, state: "unavailable",
-          reason: error instanceof SharedMediaError ? error.reason : "shared_media_unavailable" };
-      }
-    }));
-    return reply.send({ defaultProfile: "host-filesystem", profiles });
-  });
+        const reason =
+          error instanceof SharedMediaError
+            ? error.reason
+            : "shared_media_unavailable";
 
-  app.post("/runtime-objects/:id/shared-publication", { bodyLimit: 4096 }, async (req, reply) => {
-    const selection = z.strictObject({
-      objectId: z.guid(), runId: z.string().min(1).max(128),
-      assignmentId: z.string().min(1).max(128), assignmentEpoch: z.number().int().min(1),
-      generation: z.number().int().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/),
-      sizeBytes: z.number().int().min(0).max(MAX_SHARED_MEDIA_BYTES),
-      profileId: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/),
-      fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-    }).safeParse(req.body);
-    if (!selection.success || selection.data.objectId !== (req.params as { id?: unknown }).id)
-      throw new SupervisorError("PRECONDITION", "Shared publication selector is invalid");
-    const { objectId, runId, assignmentId, assignmentEpoch, profileId, fingerprint, sha256, sizeBytes, generation } = selection.data;
-    const seal = { objectId, generation, sha256, sizeBytes };
-    const object = hostState.getRuntimeObject(objectId);
-    if (object?.state !== "available" || object.runId !== runId ||
-        object.assignmentId !== assignmentId || object.assignmentEpoch !== assignmentEpoch ||
-        object.generation !== generation || object.sizeBytes !== sizeBytes || object.sha256 !== sha256)
-      throw new SupervisorError("PRECONDITION", "The shared publication's source generation is unavailable");
-    const profile = sharedMediaProfiles.get(profileId);
-    if (!profile || profile.fingerprint !== fingerprint)
-      throw new SupervisorError("PRECONDITION", "Shared publication profile does not match the selected host");
-    const controller = new AbortController();
-    const cancel = (): void => controller.abort();
-    reply.raw.once("close", cancel);
-    try {
-      const chunks: Buffer[] = [];
-      for (let start = 0; start < Math.max(1, sizeBytes); start += MAX_OBJECT_RESPONSE_BYTES) {
-        const range = sizeBytes > MAX_OBJECT_RESPONSE_BYTES
-          ? `bytes=${start}-${Math.min(start + MAX_OBJECT_RESPONSE_BYTES, sizeBytes) - 1}`
-          : undefined;
-        const source = await runtimeObjects.read(objectId, range, controller.signal);
-        for await (const chunk of source.stream) chunks.push(Buffer.from(chunk));
-      }
-      const store = s3MediaStore(profile, "supervisorWrite", process.env);
-      try {
-        const receipt = await store.publish(seal, Buffer.concat(chunks), controller.signal);
-        req.log.info({ objectId, generation, profileId, sizeBytes }, "shared-media-generation-written");
-        return reply.status(200).send(receipt);
+        req.log.warn(
+          { objectId, generation, profileId, reason },
+          "shared-media-generation-write-failed",
+        );
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Shared publication could not be verified",
+          {
+            details: {
+              reason:
+                reason === "shared_media_integrity"
+                  ? "runtime_object_integrity_mismatch"
+                  : "runtime_storage_unavailable",
+            },
+          },
+        );
       } finally {
-        store.close();
+        reply.raw.removeListener("close", cancel);
       }
-    } catch (error) {
-      const reason = error instanceof SharedMediaError ? error.reason : "shared_media_unavailable";
-      req.log.warn({ objectId, generation, profileId, reason }, "shared-media-generation-write-failed");
-      throw new SupervisorError("PRECONDITION", "Shared publication could not be verified", {
-        details: { reason: reason === "shared_media_integrity" ? "runtime_object_integrity_mismatch" : "runtime_storage_unavailable" },
-      });
-    } finally {
-      reply.raw.removeListener("close", cancel);
-    }
-  });
+    },
+  );
 
   app.delete("/runtime-objects/:id", async (req, reply) => {
     const objectId = z
@@ -3012,24 +3243,39 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   app.get("/runtime-events/page", async (req, reply) => {
     if (req.raw.socket.remoteAddress !== undefined) {
       reply.status(404).send();
+
       return;
     }
-    const cursor = z.strictObject({
-      streamId: z.guid().optional(),
-      afterSequence: RuntimeEventSequenceSchema.optional(),
-    }).safeParse(req.query);
+    const cursor = z
+      .strictObject({
+        streamId: z.guid().optional(),
+        afterSequence: RuntimeEventSequenceSchema.optional(),
+      })
+      .safeParse(req.query);
+
     if (!cursor.success)
-      throw new SupervisorError("PRECONDITION", "Invalid runtime event page cursor", {
-        details: { reason: "invalid_event_sequence" },
-      });
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Invalid runtime event page cursor",
+        {
+          details: { reason: "invalid_event_sequence" },
+        },
+      );
     const streamId = hostState.getRuntimeEventStreamId();
+
     if (cursor.data.streamId && cursor.data.streamId !== streamId)
-      throw new SupervisorError("PRECONDITION", "Runtime event page names a different stream", {
-        details: { reason: "stream_identity_conflict" },
-      });
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Runtime event page names a different stream",
+        {
+          details: { reason: "stream_identity_conflict" },
+        },
+      );
     const afterSequence = cursor.data.afterSequence ?? null;
+
     try {
       let page = hostState.runtimeEventsAfter(streamId, afterSequence);
+
       // Both the empty read and subscription run synchronously on the store's
       // writer process. After wake, read the authoritative SQLite page again.
       if (page.length === 0) {
@@ -3037,6 +3283,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         if (reply.raw.destroyed) return reply;
         page = hostState.runtimeEventsAfter(streamId, afterSequence);
       }
+
       return { streamId, events: page.map((row) => row.envelope) };
     } catch (error) {
       throw runtimeEventSupervisorError(error);
@@ -3166,7 +3413,12 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       DIAGNOSTICS_STALE_WHILE_REVALIDATE_MS,
     now: Date.now,
     compute: (startedAt) =>
-      computeSupervisorDiagnostics(runtimeRoot, logger, startedAt, softwareRelease),
+      computeSupervisorDiagnostics(
+        runtimeRoot,
+        logger,
+        startedAt,
+        softwareRelease,
+      ),
     sourceVersion: () => smokeCacheVersion(runtimeRoot, logger),
     logger: logger.child({ component: "diagnostics.cache" }),
   });
@@ -3426,9 +3678,12 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
                 { details: { reason: "source_ref_unapproved" } },
               );
           };
+
           if (
-            hostState.operationalIntegrity.getWorktreeBranch(handle.id) !== null ||
-            hostState.operationalIntegrity.listSnapshotsForWorkspace(handle.id).length > 0
+            hostState.operationalIntegrity.getWorktreeBranch(handle.id) !==
+              null ||
+            hostState.operationalIntegrity.listSnapshotsForWorkspace(handle.id)
+              .length > 0
           ) {
             logger.error(
               {
@@ -3556,6 +3811,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       expectedRunId: handle.runId,
       execute: async () => {
         const released = await workspaces.release(handle.id);
+
         if (released) {
           await turnWorkspaceViews.releaseWorkspaceViews(
             handle.runId,
@@ -3685,126 +3941,151 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     // outcome even after the handle was released.
     const handle = workspaces.get(request.executionWorkspaceId);
     const driver = opts.offlineIsolation;
-    const initialize =
-      async (admission?: QualifiedProtectedCreateLaunch) => {
-        let createProcess: "not_started" | "unknown" | "terminated" =
-          "not_started";
+    const initialize = async (admission?: QualifiedProtectedCreateLaunch) => {
+      let createProcess: "not_started" | "unknown" | "terminated" =
+        "not_started";
+
+      try {
+        // ADR-166 D7: cwd, confinement roots, run dir, and mounts all derive
+        // from the adopted handle (server state) — the single path-derivation
+        // site.
+        const resolvedWorkspace = workspaces.resolveForSession(
+          request.executionWorkspaceId,
+          { stepId: request.stepId },
+        );
+        const workspaceInputs = await verifyWorkspaceSessionInputs(
+          hostState,
+          request.executionWorkspaceId,
+          runtimeRoot,
+          request.stepId,
+          request.addressedPackageSkills,
+        );
+        const workspace: WorkspaceResolution =
+          workspaceInputs === undefined
+            ? resolvedWorkspace
+            : { ...resolvedWorkspace, ...workspaceInputs };
+
+        let validatedWorkspaceBytes = 0;
+
+        for (const file of [
+          ...(request.validateWorkspaceFiles ?? []),
+          ...(request.workspaceFileChecks ?? []),
+        ]) {
+          const root =
+            typeof file === "string"
+              ? handle?.fileRoots?.workspace
+              : workspace.ownershipKind !== "host_owned"
+                ? handle?.fileRoots?.repo
+                : undefined;
+
+          if (!root) throw invalidFileRefError();
+          const checked = await readConfinedWorkspaceFile({
+            root,
+            relativePath: typeof file === "string" ? file : file.relativePath,
+            maxBytes: Math.min(
+              MAX_RUNTIME_OBJECT_BYTES,
+              MAX_TURN_WORKSPACE_VIEW_BYTES - validatedWorkspaceBytes,
+            ),
+            computeSha256: false,
+            discardBytes: true,
+          });
+
+          validatedWorkspaceBytes += checked.byteSize;
+        }
+        const adapter = request.runner?.adapter ?? request.executor.agent;
+        const addressedClaude =
+          workspace.ownershipKind === "host_owned" && adapter === "claude";
+
+        if (
+          (request.claudePermissions || workspace.claudeSubagent) &&
+          !addressedClaude
+        )
+          throw new SupervisorError(
+            "PRECONDITION",
+            "Native Claude permissions require an addressed Claude workspace",
+            {
+              details: { reason: "command_invariant_conflict" },
+            },
+          );
+        const claudeSettings = addressedClaude
+          ? addressedClaudeSettings({
+              permissions: request.claudePermissions,
+              allowedPaths: request.hooksConfig?.pathGuard?.allowedPaths,
+              skipsPermissions:
+                request.runner?.permissionPolicy ===
+                "dangerously_skip_permissions",
+              mustArbitrate: Boolean(
+                request.enforcementProfile ||
+                request.readOnlySession ||
+                workspace.readOnlyCheckout ||
+                workspace.contextMounts?.length ||
+                request.hooksConfig?.pathGuard,
+              ),
+            })
+          : undefined;
+        const workspaceMcpServers = admission
+          ? undefined
+          : workspaceSessionMcpServers(
+              hostState,
+              request.executionWorkspaceId,
+              request.mcpServers,
+              opts.workspaceSources
+                ? typeof workloadOrigin === "string"
+                  ? workloadOrigin
+                  : ""
+                : undefined,
+            );
+        const sessionId = admission?.hostSessionId ?? randomUUID();
+        const outputPaths: Partial<
+          Record<RuntimeObjectOutputBinding["envName"], string>
+        > = {};
+        const outputObjectIds = new Set<string>();
+        const outputEnvironmentNames = new Set<string>();
+
+        for (const binding of request.outputObjects ?? []) {
+          if (
+            outputObjectIds.has(binding.objectId) ||
+            outputEnvironmentNames.has(binding.envName)
+          ) {
+            throw new SupervisorError(
+              "PRECONDITION",
+              "runtime output bindings must use unique object IDs and environment names",
+              { details: { reason: "command_invariant_conflict" } },
+            );
+          }
+          outputObjectIds.add(binding.objectId);
+          outputEnvironmentNames.add(binding.envName);
+        }
+        const mcpServers = await Promise.all(
+          (workspaceMcpServers ?? []).map((server) =>
+            workloadMcpServer(server, runtimeRoot, () => {
+              applyFence({
+                state: hostState,
+                fence: parsed.envelope.fence,
+                logger: fenceLog,
+              });
+            }),
+          ),
+        );
+        let spawned: Awaited<ReturnType<typeof spawnSession>>;
+        let protectedOptions:
+          Awaited<ReturnType<typeof offlineSessionOptions>> | undefined;
 
         try {
-          // ADR-166 D7: cwd, confinement roots, run dir, and mounts all derive
-          // from the adopted handle (server state) — the single path-derivation
-          // site.
-          const resolvedWorkspace = workspaces.resolveForSession(
-            request.executionWorkspaceId,
-            { stepId: request.stepId },
-          );
-          const workspaceInputs = await verifyWorkspaceSessionInputs(
-            hostState,
-            request.executionWorkspaceId,
-            runtimeRoot,
-            request.stepId,
-            request.addressedPackageSkills,
-          );
-          const workspace: WorkspaceResolution =
-            workspaceInputs === undefined
-              ? resolvedWorkspace
-              : { ...resolvedWorkspace, ...workspaceInputs };
-
-          let validatedWorkspaceBytes = 0;
-
-          for (const file of [...(request.validateWorkspaceFiles ?? []), ...(request.workspaceFileChecks ?? [])]) {
-            const root =
-              typeof file === "string"
-                ? handle?.fileRoots?.workspace
-                : workspace.ownershipKind !== "host_owned"
-                  ? handle?.fileRoots?.repo
-                  : undefined;
-
-            if (!root) throw invalidFileRefError();
-            const checked = await readConfinedWorkspaceFile({
-              root,
-              relativePath: typeof file === "string" ? file : file.relativePath,
-              maxBytes: Math.min(
-                MAX_RUNTIME_OBJECT_BYTES,
-                MAX_TURN_WORKSPACE_VIEW_BYTES - validatedWorkspaceBytes,
-              ),
-              computeSha256: false,
-              discardBytes: true,
-            });
-
-            validatedWorkspaceBytes += checked.byteSize;
-          }
-          const adapter = request.runner?.adapter ?? request.executor.agent;
-          const addressedClaude = workspace.ownershipKind === "host_owned" && adapter === "claude";
-          if ((request.claudePermissions || workspace.claudeSubagent) && !addressedClaude)
-            throw new SupervisorError("PRECONDITION", "Native Claude permissions require an addressed Claude workspace", {
-              details: { reason: "command_invariant_conflict" },
-            });
-          const claudeSettings = addressedClaude ? addressedClaudeSettings({
-            permissions: request.claudePermissions,
-            allowedPaths: request.hooksConfig?.pathGuard?.allowedPaths,
-            skipsPermissions: request.runner?.permissionPolicy === "dangerously_skip_permissions",
-            mustArbitrate: Boolean(request.enforcementProfile || request.readOnlySession ||
-              workspace.readOnlyCheckout || workspace.contextMounts?.length ||
-              request.hooksConfig?.pathGuard),
-          }) : undefined;
-          const workspaceMcpServers = admission ? undefined : workspaceSessionMcpServers(
-            hostState,
-            request.executionWorkspaceId,
-            request.mcpServers,
-            opts.workspaceSources
-              ? (typeof workloadOrigin === "string" ? workloadOrigin : "")
-              : undefined,
-          );
-          const sessionId = admission?.hostSessionId ?? randomUUID();
-          const outputPaths: Partial<
-            Record<RuntimeObjectOutputBinding["envName"], string>
-          > = {};
-          const outputObjectIds = new Set<string>();
-          const outputEnvironmentNames = new Set<string>();
-
           for (const binding of request.outputObjects ?? []) {
-            if (
-              outputObjectIds.has(binding.objectId) ||
-              outputEnvironmentNames.has(binding.envName)
-            ) {
-              throw new SupervisorError(
-                "PRECONDITION",
-                "runtime output bindings must use unique object IDs and environment names",
-                { details: { reason: "command_invariant_conflict" } },
-              );
-            }
-            outputObjectIds.add(binding.objectId);
-            outputEnvironmentNames.add(binding.envName);
+            const allocated = await runtimeObjects.allocateOutput({
+              runId: parsed.envelope.fence.runId,
+              assignmentId: parsed.envelope.fence.assignmentId,
+              assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
+              hostSessionId: sessionId,
+              walletId: parsed.envelope.command.id,
+              binding,
+            });
+
+            outputPaths[binding.envName] = allocated.path;
           }
-          const mcpServers = await Promise.all(
-            (workspaceMcpServers ?? []).map((server) =>
-              workloadMcpServer(server, runtimeRoot, () => {
-                applyFence({
-                  state: hostState,
-                  fence: parsed.envelope.fence,
-                  logger: fenceLog,
-                });
-              }),
-            ),
-          );
-          let spawned: Awaited<ReturnType<typeof spawnSession>>;
-          let protectedOptions: Awaited<ReturnType<typeof offlineSessionOptions>> | undefined;
-
-          try {
-            for (const binding of request.outputObjects ?? []) {
-              const allocated = await runtimeObjects.allocateOutput({
-                runId: parsed.envelope.fence.runId,
-                assignmentId: parsed.envelope.fence.assignmentId,
-                assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
-                hostSessionId: sessionId,
-                walletId: parsed.envelope.command.id,
-                binding,
-              });
-
-              outputPaths[binding.envName] = allocated.path;
-            }
-            const capabilityProfile = !admission && request.capabilityProfileObjectId
+          const capabilityProfile =
+            !admission && request.capabilityProfileObjectId
               ? await runtimeObjects.resolvePromptReference({
                   objectId: request.capabilityProfileObjectId,
                   runId: parsed.envelope.fence.runId,
@@ -3813,263 +4094,280 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
                   expectedKind: "capability_profile",
                 })
               : null;
-            const capabilityInstructions =
-              !admission && request.capabilityInstructionsObjectId
-                ? await runtimeObjects.resolvePromptReference({
-                    objectId: request.capabilityInstructionsObjectId,
-                    runId: parsed.envelope.fence.runId,
-                    assignmentId: parsed.envelope.fence.assignmentId,
-                    assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
-                    expectedKind: "capability_instructions",
-                  })
-                : null;
+          const capabilityInstructions =
+            !admission && request.capabilityInstructionsObjectId
+              ? await runtimeObjects.resolvePromptReference({
+                  objectId: request.capabilityInstructionsObjectId,
+                  runId: parsed.envelope.fence.runId,
+                  assignmentId: parsed.envelope.fence.assignmentId,
+                  assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
+                  expectedKind: "capability_instructions",
+                })
+              : null;
 
-            protectedOptions = admission && driver
+          protectedOptions =
+            admission && driver
               ? await offlineSessionOptions({
-                  state: hostState, runtimeRoot, objects: runtimeObjects, driver, request, admission,
+                  state: hostState,
+                  runtimeRoot,
+                  objects: runtimeObjects,
+                  driver,
+                  request,
+                  admission,
                   connectorOrigin: workloadOrigin,
                 })
               : undefined;
 
-            if (admission && !protectedOptions)
-              throw new SupervisorError("PRECONDITION", "The offline driver is unavailable", {
+          if (admission && !protectedOptions)
+            throw new SupervisorError(
+              "PRECONDITION",
+              "The offline driver is unavailable",
+              {
                 details: { reason: "isolation_unavailable" },
-              });
-            createProcess = "unknown";
-            spawned = await spawnSession({
-              sessionId,
-              hostState,
-              registry,
-              killGraceMs,
-              runtimeEventPublisher: runtimeEvents,
-              request,
-              workspace,
-              createdBy: {
-                commandId: parsed.envelope.command.id,
-                assignmentId: parsed.envelope.fence.assignmentId,
-                assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
               },
-              logger,
-              producerPauseBound: {
-                maxMs: producerPauseMaxMs,
-                onExceeded: (pausedMs) =>
-                  parkPausedProducer(sessionId, pausedMs),
-              },
-              ...(protectedOptions ?? {
-                binaryOverride: opts.spawnOverrides?.binary,
-                preArgs: opts.spawnOverrides?.preArgs,
-              }),
-              runtimeObjectEnv: {
-                capabilityProfilePath: capabilityProfile?.path,
-                capabilityInstructionsPath: capabilityInstructions?.path,
-                outputPaths,
-                outputObjectIds: [...outputObjectIds],
-              },
-            });
-          } catch (error) {
-            try {
-              await protectedOptions?.closeMcp();
-            } catch (cleanup) {
-              throw new AggregateError([error, cleanup], "Protected ACP startup and MCP cleanup failed");
-            } finally {
-              await runtimeObjects.discardPendingOutputs({
-                objectIds: [...outputObjectIds],
-                hostSessionId: sessionId,
-              });
-            }
-            throw error;
-          }
-          const { child, emitter, record, acpStdoutTap } = spawned;
-
-          // M34 lifecycle: propagate the reap-on-end-turn flag onto the record so
-          // the prompt handler can reap a one-shot agent session when its turn ends.
-          record.reapOnEndTurn = request.reapOnEndTurn === true;
-          const wsExec = hostState.getWorkspaceExecutionState(
-            workspace.executionWorkspaceId,
-          );
-          if (wsExec) {
-            record.workspaceGeneration = wsExec.generation;
-          }
-          if (workspace.ownershipKind) {
-            record.workspaceOwnershipKind = workspace.ownershipKind;
-          }
-          await attachCost({
+            );
+          createProcess = "unknown";
+          spawned = await spawnSession({
             sessionId,
-            sessionName: record.sessionName,
-            projectSlug: workspace.projectSlug,
-            runId: workspace.runId,
-            stepId: request.stepId,
-            nodeAttemptId: request.nodeAttemptId,
-            getContext: () => {
-              const latest = registry.get(sessionId)?.record;
-
-              return {
-                stepId: latest?.stepId,
-                nodeAttemptId: latest?.nodeAttemptId,
-              };
+            hostState,
+            registry,
+            killGraceMs,
+            runtimeEventPublisher: runtimeEvents,
+            request,
+            workspace,
+            createdBy: {
+              commandId: parsed.envelope.command.id,
+              assignmentId: parsed.envelope.fence.assignmentId,
+              assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
             },
-            emitter,
             logger,
-            resumed: Boolean(request.resumeSessionId),
-            onRecorded: (cost) => {
-              const latest = registry.get(sessionId)?.record;
-
-              if (!latest) {
-                throw new Error(
-                  `cannot publish canonical usage for removed session ${sessionId}`,
-                );
-              }
-              runtimeEvents.publishUsage(latest, cost);
+            producerPauseBound: {
+              maxMs: producerPauseMaxMs,
+              onExceeded: (pausedMs) => parkPausedProducer(sessionId, pausedMs),
+            },
+            ...(protectedOptions ?? {
+              binaryOverride: opts.spawnOverrides?.binary,
+              preArgs: opts.spawnOverrides?.preArgs,
+            }),
+            runtimeObjectEnv: {
+              capabilityProfilePath: capabilityProfile?.path,
+              capabilityInstructionsPath: capabilityInstructions?.path,
+              outputPaths,
+              outputObjectIds: [...outputObjectIds],
             },
           });
-
-          if (!child.stdin) {
-            throw new SupervisorError("SPAWN", "child has no stdin for ACP");
-          }
-
-          let connection: AcpConnection;
-          let acpSessionId: string;
-          let capabilities: Awaited<
-            ReturnType<typeof createAcpConnection>
-          >["capabilities"];
-
+        } catch (error) {
           try {
-            const result = await createAcpConnection({
-              stdin: child.stdin,
-              stdoutSource: acpStdoutTap,
-              publishTextFrames(frames) {
-                runtimeEvents.publishTextFrames(record, frames);
-                for (const events of frames) {
-                  for (const event of events) {
-                    if (!registry.emitCanonicallyPersisted(sessionId, event))
-                      throw new SupervisorError(
-                        "ACP_PROTOCOL",
-                        "committed text frame lost its registered session",
-                      );
-                  }
-                }
-              },
-              sessionId,
-              worktreePath: workspace.cwd,
-              record,
-              emitter,
-              logger,
-              adapter,
-              claudeSettings,
-              claudeSubagent: workspace.claudeSubagent,
-              model: request.runner?.model ?? request.executor.model,
-              mcpServers: protectedOptions ? protectedOptions.mcpServersForAcp() : mcpServers,
-              resumeSessionId: request.resumeSessionId,
-              runner: request.runner,
+            await protectedOptions?.closeMcp();
+          } catch (cleanup) {
+            throw new AggregateError(
+              [error, cleanup],
+              "Protected ACP startup and MCP cleanup failed",
+            );
+          } finally {
+            await runtimeObjects.discardPendingOutputs({
+              objectIds: [...outputObjectIds],
+              hostSessionId: sessionId,
             });
+          }
+          throw error;
+        }
+        const { child, emitter, record, acpStdoutTap } = spawned;
 
-            connection = result.connection;
-            acpSessionId = result.acpSessionId;
-            capabilities = result.capabilities;
-          } catch (err) {
-            const entry = registry.get(sessionId);
-            const message = err instanceof Error ? err.message : String(err);
+        // M34 lifecycle: propagate the reap-on-end-turn flag onto the record so
+        // the prompt handler can reap a one-shot agent session when its turn ends.
+        record.reapOnEndTurn = request.reapOnEndTurn === true;
+        const wsExec = hostState.getWorkspaceExecutionState(
+          workspace.executionWorkspaceId,
+        );
 
-            logger.warn({ sessionId, err: message }, "acp handshake failed");
-            registry.markIntentionalShutdown(sessionId, "intentional");
-            const termination = entry
-              ? await terminateSessionProcess(entry, killGraceMs, logger)
-              : "process_exit";
+        if (wsExec) {
+          record.workspaceGeneration = wsExec.generation;
+        }
+        if (workspace.ownershipKind) {
+          record.workspaceOwnershipKind = workspace.ownershipKind;
+        }
+        await attachCost({
+          sessionId,
+          sessionName: record.sessionName,
+          projectSlug: workspace.projectSlug,
+          runId: workspace.runId,
+          stepId: request.stepId,
+          nodeAttemptId: request.nodeAttemptId,
+          getContext: () => {
+            const latest = registry.get(sessionId)?.record;
 
-            if (termination !== "confirmed") {
-              logger.error(
-                {
-                  sessionId,
-                  runId: workspace.runId,
-                  stage: termination,
-                  killGraceMs,
-                },
-                "session-create-exit-unconfirmed",
+            return {
+              stepId: latest?.stepId,
+              nodeAttemptId: latest?.nodeAttemptId,
+            };
+          },
+          emitter,
+          logger,
+          resumed: Boolean(request.resumeSessionId),
+          onRecorded: (cost) => {
+            const latest = registry.get(sessionId)?.record;
+
+            if (!latest) {
+              throw new Error(
+                `cannot publish canonical usage for removed session ${sessionId}`,
               );
-              throw new UnsettledSessionCreateError({
-                runId: workspace.runId,
+            }
+            runtimeEvents.publishUsage(latest, cost);
+          },
+        });
+
+        if (!child.stdin) {
+          throw new SupervisorError("SPAWN", "child has no stdin for ACP");
+        }
+
+        let connection: AcpConnection;
+        let acpSessionId: string;
+        let capabilities: Awaited<
+          ReturnType<typeof createAcpConnection>
+        >["capabilities"];
+
+        try {
+          const result = await createAcpConnection({
+            stdin: child.stdin,
+            stdoutSource: acpStdoutTap,
+            publishTextFrames(frames) {
+              runtimeEvents.publishTextFrames(record, frames);
+              for (const events of frames) {
+                for (const event of events) {
+                  if (!registry.emitCanonicallyPersisted(sessionId, event))
+                    throw new SupervisorError(
+                      "ACP_PROTOCOL",
+                      "committed text frame lost its registered session",
+                    );
+                }
+              }
+            },
+            sessionId,
+            worktreePath: workspace.cwd,
+            record,
+            emitter,
+            logger,
+            adapter,
+            claudeSettings,
+            claudeSubagent: workspace.claudeSubagent,
+            model: request.runner?.model ?? request.executor.model,
+            mcpServers: protectedOptions
+              ? protectedOptions.mcpServersForAcp()
+              : mcpServers,
+            resumeSessionId: request.resumeSessionId,
+            runner: request.runner,
+          });
+
+          connection = result.connection;
+          acpSessionId = result.acpSessionId;
+          capabilities = result.capabilities;
+        } catch (err) {
+          const entry = registry.get(sessionId);
+          const message = err instanceof Error ? err.message : String(err);
+
+          logger.warn({ sessionId, err: message }, "acp handshake failed");
+          registry.markIntentionalShutdown(sessionId, "intentional");
+          const termination = entry
+            ? await terminateSessionProcess(entry, killGraceMs, logger)
+            : "process_exit";
+
+          if (termination !== "confirmed") {
+            logger.error(
+              {
                 sessionId,
+                runId: workspace.runId,
                 stage: termination,
                 killGraceMs,
-                cause: err,
-                retainedSession: entry ?? null,
-              });
-            }
-            createProcess = "terminated";
-            const obligation = hostState
-              .sessionProcessesForRun(record.runId)
-              .find(
-                (candidate) =>
-                  candidate.commandId === record.createdByCommandId,
-              );
-
-            if (!admission && obligation?.phase === "registered")
-              hostState.releaseSessionProcess(
-                obligation.commandId,
-                new Date().toISOString(),
-              );
-            registry.remove(sessionId, "acp-handshake-failed");
-            if (!admission && !isSupervisorError(err)) throw err;
-            const handshake = isSupervisorError(err)
-              ? err
-              : new SupervisorError("ACP_PROTOCOL", "The protected ACP handshake failed");
-
-            throw new SupervisorError(handshake.code, handshake.message, {
-              cause: err,
-              details: {
-                ...handshake.details,
-                sessionCreateFailure: {
-                  version: 1,
-                  stage: "acp_handshake",
-                  causeChain: safeErrorCauseChain(err),
-                },
               },
+              "session-create-exit-unconfirmed",
+            );
+            throw new UnsettledSessionCreateError({
+              runId: workspace.runId,
+              sessionId,
+              stage: termination,
+              killGraceMs,
+              cause: err,
+              retainedSession: entry ?? null,
             });
           }
+          createProcess = "terminated";
+          const obligation = hostState
+            .sessionProcessesForRun(record.runId)
+            .find(
+              (candidate) => candidate.commandId === record.createdByCommandId,
+            );
 
-          registry.attachAcp(sessionId, connection, acpSessionId, capabilities);
-          if (admission) return { application: offlineApplication(admission) };
-          runtimeEvents.publishSessionCreated(record);
+          if (!admission && obligation?.phase === "registered")
+            hostState.releaseSessionProcess(
+              obligation.commandId,
+              new Date().toISOString(),
+            );
+          registry.remove(sessionId, "acp-handshake-failed");
+          if (!admission && !isSupervisorError(err)) throw err;
+          const handshake = isSupervisorError(err)
+            ? err
+            : new SupervisorError(
+                "ACP_PROTOCOL",
+                "The protected ACP handshake failed",
+              );
 
-          logger.info(
-            {
-              sessionId,
-              runId: workspace.runId,
-              executionWorkspaceId: workspace.executionWorkspaceId,
-              assignmentId: record.assignmentId,
-              assignmentEpoch: record.assignmentEpoch,
-              commandId: record.createdByCommandId,
-              pid: record.pid,
-              acpSessionId,
-              mcpServerCount: request.mcpServers?.length ?? 0,
-              status: 201,
-            },
-            "http POST /sessions",
-          );
-
-          return {
-            status: 201,
-            body: {
-              sessionId,
-              pid: record.pid,
-              acpSessionId,
-              steeringSupported: capabilities.steering.supported,
-            },
-          };
-        } catch (error) {
-          if (admission && createProcess === "not_started")
-            throw new UnstartedSessionProcessError(error);
-          if (createProcess === "unknown" || !isSupervisorError(error))
-            throw error;
-          throw new SupervisorError(error.code, error.message, {
-            cause: error,
+          throw new SupervisorError(handshake.code, handshake.message, {
+            cause: err,
             details: {
-              ...error.details,
-              sessionCreateQuiescence: { version: 1, process: createProcess },
+              ...handshake.details,
+              sessionCreateFailure: {
+                version: 1,
+                stage: "acp_handshake",
+                causeChain: safeErrorCauseChain(err),
+              },
             },
           });
         }
-      };
+
+        registry.attachAcp(sessionId, connection, acpSessionId, capabilities);
+        if (admission) return { application: offlineApplication(admission) };
+        runtimeEvents.publishSessionCreated(record);
+
+        logger.info(
+          {
+            sessionId,
+            runId: workspace.runId,
+            executionWorkspaceId: workspace.executionWorkspaceId,
+            assignmentId: record.assignmentId,
+            assignmentEpoch: record.assignmentEpoch,
+            commandId: record.createdByCommandId,
+            pid: record.pid,
+            acpSessionId,
+            mcpServerCount: request.mcpServers?.length ?? 0,
+            status: 201,
+          },
+          "http POST /sessions",
+        );
+
+        return {
+          status: 201,
+          body: {
+            sessionId,
+            pid: record.pid,
+            acpSessionId,
+            steeringSupported: capabilities.steering.supported,
+          },
+        };
+      } catch (error) {
+        if (admission && createProcess === "not_started")
+          throw new UnstartedSessionProcessError(error);
+        if (createProcess === "unknown" || !isSupervisorError(error))
+          throw error;
+        throw new SupervisorError(error.code, error.message, {
+          cause: error,
+          details: {
+            ...error.details,
+            sessionCreateQuiescence: { version: 1, process: createProcess },
+          },
+        });
+      }
+    };
 
     const { envelope } = parsed;
 
@@ -4101,9 +4399,17 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         },
         qualification: {
           intent,
-          ...(driver.mcp && request.mcpServers?.length ? { scopedMcp: true } : {}),
+          ...(driver.mcp &&
+          intent.policy.mcpIds.includes("maister") &&
+          request.mcpServers?.length
+            ? { scopedMcp: true }
+            : {}),
           readCurrentCapability() {
-            const capability = currentIsolationCapability(hostState, installedRelease, opts.verifiedIsolation);
+            const capability = currentIsolationCapability(
+              hostState,
+              installedRelease,
+              opts.verifiedIsolation,
+            );
 
             if (!capability) return null;
             assertOfflineReady(driver, request, intent, workloadOrigin);
@@ -4115,7 +4421,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
           const result = await initialize(admission);
 
           if (!result.application)
-            throw new SupervisorError("PRECONDITION", "Missing protected session evidence");
+            throw new SupervisorError(
+              "PRECONDITION",
+              "Missing protected session evidence",
+            );
 
           return result.application;
         },
@@ -4128,12 +4437,18 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
     }
 
     await runCommand({
-      reply, parsed, kind: "session.create", expectedRunId: handle?.runId,
+      reply,
+      parsed,
+      kind: "session.create",
+      expectedRunId: handle?.runId,
       async execute() {
         const result = await initialize();
 
         if (result.application)
-          throw new SupervisorError("PRECONDITION", "Unexpected protected session evidence");
+          throw new SupervisorError(
+            "PRECONDITION",
+            "Unexpected protected session evidence",
+          );
 
         return result;
       },
@@ -4259,8 +4574,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       const { fence } = envelope;
 
       if (
-        fence.hostKey !== target.fence.hostKey || fence.runId !== target.fence.runId ||
-        fence.assignmentId !== target.fence.assignmentId || fence.assignmentEpoch !== target.fence.assignmentEpoch
+        fence.hostKey !== target.fence.hostKey ||
+        fence.runId !== target.fence.runId ||
+        fence.assignmentId !== target.fence.assignmentId ||
+        fence.assignmentEpoch !== target.fence.assignmentEpoch
       )
         throw new SupervisorError(
           "FENCED",
@@ -4282,7 +4599,12 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             throw new SupervisorError(
               "EXECUTOR_UNAVAILABLE",
               "Stop could not confirm the protected create retired",
-              { details: { reason: "session_delete_exit_unconfirmed", stage: "process_exit" } },
+              {
+                details: {
+                  reason: "session_delete_exit_unconfirmed",
+                  stage: "process_exit",
+                },
+              },
             );
 
           return { status: 204, body: {} };
@@ -4575,7 +4897,11 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       expectedRunId: entry.record.runId,
       entry,
       execute: async () => {
-        assertSessionIsolationEffect(hostState, entry, parsed.envelope.payload.isolationBinding);
+        assertSessionIsolationEffect(
+          hostState,
+          entry,
+          parsed.envelope.payload.isolationBinding,
+        );
         let ok: boolean;
 
         if (body.action === "select") {

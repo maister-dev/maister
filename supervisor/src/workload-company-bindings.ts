@@ -180,7 +180,10 @@ export function registerWorkloadCompanyBindings(
             MAISTER_MCP_TOOLSET: "company",
           },
         },
-        { timeoutMs: 10_000 },
+        {
+          timeoutMs: 10_000,
+          requiredTools: ["assignment_question_ask", "assignment_context_get"],
+        },
       );
       if (!result.ok || result.serverInfo?.name !== "maister-mcp") {
         log.warn(

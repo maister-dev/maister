@@ -63,13 +63,17 @@ export async function openDarwinOwnedEgress(
   )
     throw unavailable();
   const exactReservation = canonicalCommandJson(reservation);
+  const owner = Object.freeze({
+    executionId: reservation.executionId,
+    intent,
+  });
   const lifetime = new AbortController();
   let peers: DarwinScopePeers | undefined;
   let bindingStarted = false;
 
   const listener = await openHostEgressListener({
     ...input,
-    owner: { executionId: reservation.executionId, intent },
+    owner,
     ownerSignal: AbortSignal.any([input.ownerSignal, lifetime.signal]),
     async provePeer(socket, _owner, signal) {
       return peers ? peers.tcp(socket, signal) : false;
@@ -90,6 +94,7 @@ export async function openDarwinOwnedEgress(
 
       try {
         listener.signal.throwIfAborted();
+        if (!input.isCurrent(owner)) throw unavailable();
         if (
           canonicalCommandJson(scope.reservation) !== exactReservation ||
           registration.executionId !== reservation.executionId ||
@@ -110,6 +115,7 @@ export async function openDarwinOwnedEgress(
         });
 
         listener.signal.throwIfAborted();
+        if (!input.isCurrent(owner)) throw unavailable();
         if (current.coalitionId !== witness.scopeKey) throw unavailable();
         peers = current;
       } catch {

@@ -2,7 +2,10 @@ import "server-only";
 
 import type { ExecutionAssignment, ExecutionCommand } from "@/lib/db/schema";
 import type { StoredIsolationDecision } from "@/lib/db/isolation-storage-types";
-import type { IsolationIntent, IsolationTarget } from "../../../runtime/execution-isolation";
+import type {
+  IsolationIntent,
+  IsolationTarget,
+} from "../../../runtime/execution-isolation";
 import type { CreateSessionPayload } from "./contracts";
 import type { SessionCreateOwner } from "./create-owner-contract";
 import type { CommandEnvelope, CommandFence } from "./types";
@@ -10,33 +13,58 @@ import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
 import type { Db } from "./db";
 
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 
 import { and, eq, isNull, ne } from "drizzle-orm";
 
-import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { createIntentError, readCreateIntent } from "./create-intent";
-import { readRetainedIsolationDemand, requiresIsolation } from "./operation-demand";
+import {
+  readRetainedIsolationDemand,
+  requiresIsolation,
+} from "./operation-demand";
 import { readQualifiedIsolationCapability } from "./capability-evidence";
 import { asAssignmentId } from "./types";
 
+import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 import {
+  agentProjectLinks,
+  agents,
   executionCommands,
   executionHosts,
   executionIsolationBindings,
+  flowRevisions,
   operationalWorkspaceResources,
+  platformRuntimeSettings,
   runs,
   workspaces,
 } from "@/lib/db/schema";
-import { runnerExecutorInput, runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
+import {
+  runnerExecutorInput,
+  runnerSupervisorInput,
+} from "@/lib/acp-runners/spawn-intent";
 import { MaisterError } from "@/lib/errors";
+import { parseAgentDefinitionSource } from "@/lib/agents/definition";
 import { rereadOperationalIsolationAuthority } from "@/lib/agents/operational-isolation";
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
-import { matchesProjectRunFacade, ownsProjectFacadeToken, protectedFacadeOrigin } from "@/lib/execution-isolation/project-facade";
+import {
+  matchesCompanyFacade,
+  matchesDeclaredHttpMcpServer,
+  matchesFlowNodeAskFacade,
+  matchesProjectRunFacade,
+  ownsCompanyFacadeToken,
+  ownsFlowNodeFacadeToken,
+  ownsProjectFacadeToken,
+  protectedFacadeOrigin,
+} from "@/lib/execution-isolation/project-facade";
 import { rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/agent-authority";
-import { rereadTaskFlowIsolationAuthority } from "@/lib/execution-isolation/flow-authority";
+import {
+  rereadTaskFlowIsolationAuthority,
+  type OfflineFlowPlatformMcp,
+} from "@/lib/execution-isolation/flow-authority";
+import { classifyStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { requireProtectedRunnerReadiness } from "@/lib/execution-isolation/preflight";
 
 export function isolationCreateUnavailable(): never {
@@ -106,15 +134,25 @@ export async function assertUnownedCreateAllowed(
   runId: string,
   payload: object,
 ): Promise<void> {
-  if ("isolationIntent" in payload || "isolationBinding" in payload) isolationCreateUnavailable();
+  if ("isolationIntent" in payload || "isolationBinding" in payload)
+    isolationCreateUnavailable();
   const { isolation } = await readRetainedIsolationDemand(db, runId);
+
   if (requiresIsolation(isolation)) isolationCreateUnavailable();
 }
 
 type OfflineAdmission = Readonly<{
   webOrigin?: string;
   agentId?: string;
-  source: { kind: "agent"; operational?: "none" | "repo_read" | "worktree" } | { kind: "flow"; stepId: string };
+  companyId?: string;
+  allowedEgress?: Readonly<{
+    serviceIds?: readonly string[];
+    destinationIds?: readonly string[];
+    httpMcpOrigins?: readonly string[];
+  }>;
+  source:
+    | { kind: "agent"; operational?: "none" | "repo_read" | "worktree" }
+    | { kind: "flow"; stepId: string };
   slot: StoredIsolationDecision;
   runner: RunnerSnapshot;
   target: IsolationTarget;
@@ -131,64 +169,174 @@ export function assertOfflineCreateOwner(
 }
 
 export function buildOfflineSessionIntent(
-  input: OfflineAdmission & Readonly<{
-    owner: SessionCreateOwner;
-    commandId: string;
-    issuedAt: Date;
-    request: CreateSessionPayload;
-  }>,
+  input: OfflineAdmission &
+    Readonly<{
+      owner: SessionCreateOwner;
+      commandId: string;
+      issuedAt: Date;
+      request: CreateSessionPayload;
+    }>,
 ): IsolationIntent {
   const { request, slot, issuedAt, authorityDigest, target, fence } = input;
   const { policy, policyDigest } = slot;
-  const operational = input.source.kind === "agent" ? input.source.operational : undefined;
-  const requiresReadOnly = operational === "none" || operational === "repo_read";
-  if (operational && (
-    request.agentKind !== "operational" || request.resumeSessionId || request.stepId !== "agent"
-  )) isolationCreateUnavailable();
+  const operational =
+    input.source.kind === "agent" ? input.source.operational : undefined;
+  const requiresReadOnly =
+    operational === "none" || operational === "repo_read";
+
+  if (
+    operational &&
+    (request.agentKind !== "operational" ||
+      request.resumeSessionId ||
+      request.stepId !== "agent")
+  )
+    isolationCreateUnavailable();
   const { runner, executor, adapterLaunch } = request;
-  const { capabilityProfileObjectId: profile, capabilityInstructionsObjectId: instructions } = request;
+  const {
+    capabilityProfileObjectId: profile,
+    capabilityInstructionsObjectId: instructions,
+  } = request;
+
   assertOfflineCreateOwner(input.source, input.owner);
-  if (policy.mcpIds.length) {
-    if (input.source.kind !== "agent" || operational || policy.mcpIds.length !== 1 ||
-        policy.mcpIds[0] !== "maister" || !matchesProjectRunFacade(request.mcpServers, input.webOrigin))
+  const servers = request.mcpServers ?? [];
+  const facadeServers = servers.filter(
+    (server) => server.platformOrigin === "maister_facade",
+  );
+  const otherServers = servers.filter(
+    (server) => server.platformOrigin !== "maister_facade",
+  );
+
+  if (policy.network === "none") {
+    if (
+      otherServers.length > 0 ||
+      policy.destinationIds.length > 0 ||
+      policy.serviceIds.length > 0
+    )
       isolationCreateUnavailable();
-  } else if (request.mcpServers?.length) isolationCreateUnavailable();
+  } else if (policy.network === "allowlist") {
+    const allowedServices = new Set(input.allowedEgress?.serviceIds ?? []);
+    const allowedDestinations = new Set(
+      input.allowedEgress?.destinationIds ?? [],
+    );
+    const allowedHttpOrigins = input.allowedEgress?.httpMcpOrigins ?? [];
+
+    if (
+      !input.allowedEgress ||
+      (policy.serviceIds.length === 0 && policy.destinationIds.length === 0) ||
+      policy.serviceIds.some((id) => !allowedServices.has(id)) ||
+      policy.destinationIds.some((id) => !allowedDestinations.has(id)) ||
+      (otherServers.length > 0 &&
+        (!allowedHttpOrigins.length ||
+          otherServers.some(
+            (server) =>
+              !matchesDeclaredHttpMcpServer(server, allowedHttpOrigins),
+          )))
+    )
+      isolationCreateUnavailable();
+  } else {
+    isolationCreateUnavailable();
+  }
+  if (policy.mcpIds.length) {
+    if (policy.mcpIds.length !== 1 || policy.mcpIds[0] !== "maister")
+      isolationCreateUnavailable();
+    if (input.source.kind === "agent" && !operational) {
+      if (!matchesProjectRunFacade(facadeServers, input.webOrigin))
+        isolationCreateUnavailable();
+    } else if (
+      input.source.kind === "agent" &&
+      operational === "none" &&
+      input.companyId
+    ) {
+      if (!matchesCompanyFacade(facadeServers, input.webOrigin))
+        isolationCreateUnavailable();
+    } else if (input.source.kind === "flow") {
+      if (
+        request.stepId === "agent" ||
+        !matchesFlowNodeAskFacade(facadeServers, input.webOrigin)
+      )
+        isolationCreateUnavailable();
+    } else {
+      isolationCreateUnavailable();
+    }
+  } else if (facadeServers.length > 0) {
+    isolationCreateUnavailable();
+  }
   if (input.source.kind === "flow") {
     const supplied = profile !== undefined || instructions !== undefined;
-    if (input.owner.variant !== "node" || request.nodeAttemptId !== input.owner.nodeAttemptId ||
-        request.stepId !== input.source.stepId ||
-        (supplied && (!profile || !instructions || profile === instructions)))
+
+    if (
+      input.owner.variant !== "node" ||
+      request.nodeAttemptId !== input.owner.nodeAttemptId ||
+      request.stepId !== input.source.stepId ||
+      (supplied && (!profile || !instructions || profile === instructions))
+    )
       isolationCreateUnavailable();
-  } else if (request.nodeAttemptId !== undefined || profile !== undefined || instructions !== undefined) {
+  } else if (
+    request.nodeAttemptId !== undefined ||
+    profile !== undefined ||
+    instructions !== undefined
+  ) {
     isolationCreateUnavailable();
   }
   if (
-    !slot.required || slot.slot !== "default" || slot.slot !== request.sessionName ||
-    !runner || runner.runnerId !== slot.runnerId || runner.adapter !== "codex" ||
-    canonicalCommandJson(runner) !== canonicalCommandJson(runnerSupervisorInput({ snapshot: input.runner })) ||
-    canonicalCommandJson(executor) !== canonicalCommandJson(runnerExecutorInput(input.runner)) ||
-    runner.capabilityAgent !== "codex" || runner.provider.kind !== "openai" ||
-    Object.keys(runner.provider).length !== 1 || runner.permissionPolicy !== "default" ||
-    executor.agent !== "codex" || executor.model !== runner.model ||
-    [runner.env, executor.env, adapterLaunch?.env].some((env) => Object.keys(env ?? {}).length > 0) ||
-    adapterLaunch?.preArgs?.length || adapterLaunch?.postArgs?.length ||
-    request.autoApprovePermissions || Boolean(request.readOnlySession) !== requiresReadOnly ||
-    request.hooksConfig || request.enforcementProfile || request.outputObjects?.length ||
-    request.packageSkillView || request.addressedPackageSkills?.length ||
-    target.hostKey !== fence.hostKey || target.workspace?.id !== request.executionWorkspaceId ||
+    !slot.required ||
+    slot.slot !== "default" ||
+    slot.slot !== request.sessionName ||
+    !runner ||
+    runner.runnerId !== slot.runnerId ||
+    runner.adapter !== "codex" ||
+    canonicalCommandJson(runner) !==
+      canonicalCommandJson(runnerSupervisorInput({ snapshot: input.runner })) ||
+    canonicalCommandJson(executor) !==
+      canonicalCommandJson(runnerExecutorInput(input.runner)) ||
+    runner.capabilityAgent !== "codex" ||
+    runner.provider.kind !== "openai" ||
+    Object.keys(runner.provider).length !== 1 ||
+    runner.permissionPolicy !== "default" ||
+    executor.agent !== "codex" ||
+    executor.model !== runner.model ||
+    [runner.env, executor.env, adapterLaunch?.env].some(
+      (env) => Object.keys(env ?? {}).length > 0,
+    ) ||
+    adapterLaunch?.preArgs?.length ||
+    adapterLaunch?.postArgs?.length ||
+    request.autoApprovePermissions ||
+    Boolean(request.readOnlySession) !== requiresReadOnly ||
+    request.hooksConfig ||
+    request.enforcementProfile ||
+    request.outputObjects?.length ||
+    request.packageSkillView ||
+    request.addressedPackageSkills?.length ||
+    target.hostKey !== fence.hostKey ||
+    target.workspace?.id !== request.executionWorkspaceId ||
     authorityDigest !== slot.sourceRevisions.authorityDigest ||
-    policy.workspace !== (operational ?? "worktree") || policy.network !== "none" ||
-    [policy.toolIds, policy.readOnlyRootIds, policy.writableRootIds,
-      policy.destinationIds, policy.serviceIds, policy.hardLimits].some((items) => items.length)
-  ) isolationCreateUnavailable();
+    policy.workspace !== (operational ?? "worktree") ||
+    [
+      policy.toolIds,
+      policy.readOnlyRootIds,
+      policy.writableRootIds,
+      policy.hardLimits,
+    ].some((items) => items.length)
+  )
+    isolationCreateUnavailable();
 
   return parseIsolationIntent({
-    version: 1, policy, policyDigest, authorityDigest, target,
+    version: 1,
+    policy,
+    policyDigest,
+    authorityDigest,
+    target,
     owner: {
-      kind: "acp_session", commandId: input.commandId, slot: slot.slot,
-      runId: fence.runId, assignmentId: fence.assignmentId, assignmentEpoch: fence.assignmentEpoch,
+      kind: "acp_session",
+      commandId: input.commandId,
+      slot: slot.slot,
+      runId: fence.runId,
+      assignmentId: fence.assignmentId,
+      assignmentEpoch: fence.assignmentEpoch,
     },
-    expiresAt: new Date(issuedAt.getTime() + policy.limits.timeoutMs).toISOString(),
+    expiresAt: new Date(
+      issuedAt.getTime() + policy.limits.timeoutMs,
+    ).toISOString(),
   });
 }
 
@@ -198,59 +346,193 @@ export async function readOfflineAdmission(
   assignment: ExecutionAssignment,
 ): Promise<OfflineAdmission | null> {
   const demand = await readRetainedIsolationDemand(db, assignment.runId);
+
   if (!requiresIsolation(demand.isolation)) return null;
   if (!demand.isolation || demand.isolation.slots.length !== 1)
     isolationCreateUnavailable();
   const [slot] = demand.isolation.slots;
-  const [run] = await db.select({
-    kind: runs.runKind, stepId: runs.currentStepId, projectId: runs.projectId, agentId: runs.agentId,
-    agentKind: runs.agentKind, agentWorkspace: runs.agentWorkspace, baseline: runs.operationalIntegrityBaseline,
-  }).from(runs).where(and(
-    eq(runs.id, assignment.runId), eq(runs.executionAssignmentId, assignment.id),
-  ));
-  if (!run || !run.projectId || run.projectId !== slot.sourceRevisions.project?.id)
+  const [run] = await db
+    .select({
+      kind: runs.runKind,
+      stepId: runs.currentStepId,
+      projectId: runs.projectId,
+      agentId: runs.agentId,
+      agentKind: runs.agentKind,
+      agentWorkspace: runs.agentWorkspace,
+      baseline: runs.operationalIntegrityBaseline,
+      flowRevisionId: runs.flowRevisionId,
+    })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.id, assignment.runId),
+        eq(runs.executionAssignmentId, assignment.id),
+      ),
+    );
+
+  if (
+    !run ||
+    !run.projectId ||
+    run.projectId !== slot.sourceRevisions.project?.id
+  )
     isolationCreateUnavailable();
-  if (demand.isolation.workspace && run.kind !== "flow") isolationCreateUnavailable();
-  const operational = run.kind === "agent" && run.agentKind === "operational" ? run.agentWorkspace : undefined;
+  if (demand.isolation.workspace && run.kind !== "flow")
+    isolationCreateUnavailable();
+  const operational =
+    run.kind === "agent" && run.agentKind === "operational"
+      ? run.agentWorkspace
+      : undefined;
+
   if (operational === null) isolationCreateUnavailable();
-  const source = run.kind === "agent" ? { kind: "agent", ...(operational && { operational }) } as const
-    : run.kind === "flow" && run.stepId ? { kind: "flow", stepId: run.stepId } as const
-      : isolationCreateUnavailable();
+  const source =
+    run.kind === "agent"
+      ? ({ kind: "agent", ...(operational && { operational }) } as const)
+      : run.kind === "flow" && run.stepId
+        ? ({ kind: "flow", stepId: run.stepId } as const)
+        : isolationCreateUnavailable();
   const owner = { kind: "run", id: assignment.runId } as const;
-  const authority = source.kind === "agent"
-    ? operational
-      ? await rereadOperationalIsolationAuthority(db, assignment.runId)
-      : await rereadTaskAgentIsolationAuthority(db, owner)
-    : await rereadTaskFlowIsolationAuthority(db, owner);
-  if (source.kind === "flow" && (!authority || !("authorId" in authority) || authority.authorId !== source.stepId))
+  let flowPlatformMcp: OfflineFlowPlatformMcp | undefined;
+
+  if (source.kind === "flow" && run.flowRevisionId) {
+    const [[platformSettings], [revision]] = await Promise.all([
+      db
+        .select({ isolationPolicy: platformRuntimeSettings.isolationPolicy })
+        .from(platformRuntimeSettings)
+        .where(eq(platformRuntimeSettings.id, "singleton")),
+      db
+        .select({ manifest: flowRevisions.manifest })
+        .from(flowRevisions)
+        .where(eq(flowRevisions.id, run.flowRevisionId)),
+    ]);
+    const parsedManifest = revision
+      ? classifyStoredFlowManifest(revision.manifest)
+      : undefined;
+    const lastNode = parsedManifest?.compatible
+      ? parsedManifest.manifest.nodes[parsedManifest.manifest.nodes.length - 1]
+      : undefined;
+    const nodeAgentId =
+      lastNode?.id === source.stepId &&
+      lastNode.type === "ai_coding" &&
+      typeof lastNode.settings?.agent === "string"
+        ? lastNode.settings.agent
+        : undefined;
+
+    if (
+      platformSettings?.isolationPolicy?.mcpIds?.includes("maister") &&
+      nodeAgentId
+    ) {
+      const [agentRow] = await db
+        .select({ id: agents.id, sourcePath: agents.sourcePath })
+        .from(agents)
+        .innerJoin(agentProjectLinks, eq(agentProjectLinks.agentId, agents.id))
+        .where(
+          and(
+            eq(agents.id, nodeAgentId),
+            eq(agents.enabled, true),
+            eq(agentProjectLinks.projectId, run.projectId),
+            eq(agentProjectLinks.enabled, true),
+          ),
+        )
+        .limit(1);
+
+      if (agentRow) {
+        const agentContent = await readFile(agentRow.sourcePath, "utf8").catch(
+          () => null,
+        );
+
+        if (agentContent !== null) {
+          const parsedAgent = parseAgentDefinitionSource(
+            agentRow.id,
+            agentContent,
+          );
+
+          if (
+            parsedAgent.parsed.platformMcp &&
+            parsedAgent.requestedPlatformMcp === true
+          ) {
+            flowPlatformMcp = {
+              enabled: true,
+              askVersion: "2",
+              agentId: agentRow.id,
+            };
+          }
+        }
+      }
+    }
+  }
+  const authority =
+    source.kind === "agent"
+      ? operational
+        ? await rereadOperationalIsolationAuthority(db, assignment.runId)
+        : await rereadTaskAgentIsolationAuthority(db, owner)
+      : await rereadTaskFlowIsolationAuthority(
+          db,
+          owner,
+          flowPlatformMcp ? { platformMcp: flowPlatformMcp } : undefined,
+        );
+
+  if (
+    source.kind === "flow" &&
+    (!authority ||
+      !("authorId" in authority) ||
+      authority.authorId !== source.stepId)
+  )
     isolationCreateUnavailable();
-  if (!authority || authority.authority.authorityDigest !== slot.sourceRevisions.authorityDigest ||
-      authority.authority.ownerId !== slot.sourceRevisions.project?.id ||
-      canonicalCommandJson(authority.authority.grants.mcpIds ?? []) !== canonicalCommandJson(slot.policy.mcpIds))
+  if (
+    !authority ||
+    authority.authority.authorityDigest !==
+      slot.sourceRevisions.authorityDigest ||
+    authority.authority.ownerId !== slot.sourceRevisions.project?.id ||
+    canonicalCommandJson(authority.authority.grants.mcpIds ?? []) !==
+      canonicalCommandJson(slot.policy.mcpIds)
+  )
     isolationCreateUnavailable();
-  const [host] = await db.select().from(executionHosts)
+  const [host] = await db
+    .select()
+    .from(executionHosts)
     .where(eq(executionHosts.id, assignment.executionHostId));
+
   if (!host || host.kind !== "local_direct") isolationCreateUnavailable();
   await requireProtectedRunnerReadiness(db, host, demand);
   const evidence = readQualifiedIsolationCapability(host, null);
-  if (!evidence || evidence.capability.driver !== "darwin_seatbelt") isolationCreateUnavailable();
-  const [workspace] = await db.select({
-    id: workspaces.executionWorkspaceId,
-    generation: workspaces.workspaceGeneration,
-    materializationGeneration: workspaces.workspaceMaterializationGeneration,
-    rowId: workspaces.id, branch: workspaces.branch, baseCommit: workspaces.baseCommit,
-  }).from(workspaces).where(and(
-    eq(workspaces.runId, assignment.runId), eq(workspaces.executionHostId, host.id),
-    eq(workspaces.preparationAssignmentId, assignment.id),
-    eq(workspaces.ownershipKind, "host_owned"), isNull(workspaces.removedAt),
-  ));
-  if (!workspace?.id || !workspace.generation || workspace.id !== assignment.executionWorkspaceId)
+
+  if (!evidence || evidence.capability.driver !== "darwin_seatbelt")
+    isolationCreateUnavailable();
+  const [workspace] = await db
+    .select({
+      id: workspaces.executionWorkspaceId,
+      generation: workspaces.workspaceGeneration,
+      materializationGeneration: workspaces.workspaceMaterializationGeneration,
+      rowId: workspaces.id,
+      branch: workspaces.branch,
+      baseCommit: workspaces.baseCommit,
+    })
+    .from(workspaces)
+    .where(
+      and(
+        eq(workspaces.runId, assignment.runId),
+        eq(workspaces.executionHostId, host.id),
+        eq(workspaces.preparationAssignmentId, assignment.id),
+        eq(workspaces.ownershipKind, "host_owned"),
+        isNull(workspaces.removedAt),
+      ),
+    );
+
+  if (
+    !workspace?.id ||
+    !workspace.generation ||
+    workspace.id !== assignment.executionWorkspaceId
+  )
     isolationCreateUnavailable();
   if (operational) {
     const { baseline } = run;
     const resourceKind =
-      operational === "none" ? "plain_directory" :
-        operational === "repo_read" ? "ephemeral_checkout" : "worktree";
+      operational === "none"
+        ? "plain_directory"
+        : operational === "repo_read"
+          ? "ephemeral_checkout"
+          : "worktree";
+
     if (
       assignment.placementReason !== "launch" ||
       slot.policy.workspace !== operational ||
@@ -265,48 +547,79 @@ export async function readOfflineAdmission(
       baseline.owner.workspaceId !== workspace.rowId ||
       baseline.owner.workspaceHandle !== workspace.id ||
       baseline.owner.workspaceGeneration !== workspace.generation
-    ) isolationCreateUnavailable();
+    )
+      isolationCreateUnavailable();
     if (operational !== "none") {
-      const branch = operational === "worktree" ? `maister-op/${assignment.runId}` : "HEAD";
-      const ownedBranchRef = operational === "worktree" ? `refs/heads/${branch}` : null;
-      const [resource] = await db.select({ pinnedCommit: operationalWorkspaceResources.pinnedCommit })
-        .from(operationalWorkspaceResources).where(and(
-          eq(operationalWorkspaceResources.id, baseline.owner.resourceId),
-          eq(operationalWorkspaceResources.runId, assignment.runId),
-          eq(operationalWorkspaceResources.ownerKind, "project"),
-          eq(operationalWorkspaceResources.projectId, run.projectId),
-          eq(operationalWorkspaceResources.role, "primary"),
-          eq(operationalWorkspaceResources.workspaceId, workspace.rowId),
-          eq(operationalWorkspaceResources.executionHostId, host.id),
-          eq(operationalWorkspaceResources.hostStoreId, evidence.capability.storeId),
-          eq(operationalWorkspaceResources.executionWorkspaceId, workspace.id),
-          eq(operationalWorkspaceResources.workspaceGeneration, workspace.generation),
-          eq(operationalWorkspaceResources.resourceKind, resourceKind),
-          ownedBranchRef
-            ? eq(operationalWorkspaceResources.ownedBranchRef, ownedBranchRef)
-            : isNull(operationalWorkspaceResources.ownedBranchRef),
-          isNull(operationalWorkspaceResources.removedAt),
-        ));
+      const branch =
+        operational === "worktree" ? `maister-op/${assignment.runId}` : "HEAD";
+      const ownedBranchRef =
+        operational === "worktree" ? `refs/heads/${branch}` : null;
+      const [resource] = await db
+        .select({ pinnedCommit: operationalWorkspaceResources.pinnedCommit })
+        .from(operationalWorkspaceResources)
+        .where(
+          and(
+            eq(operationalWorkspaceResources.id, baseline.owner.resourceId),
+            eq(operationalWorkspaceResources.runId, assignment.runId),
+            eq(operationalWorkspaceResources.ownerKind, "project"),
+            eq(operationalWorkspaceResources.projectId, run.projectId),
+            eq(operationalWorkspaceResources.role, "primary"),
+            eq(operationalWorkspaceResources.workspaceId, workspace.rowId),
+            eq(operationalWorkspaceResources.executionHostId, host.id),
+            eq(
+              operationalWorkspaceResources.hostStoreId,
+              evidence.capability.storeId,
+            ),
+            eq(
+              operationalWorkspaceResources.executionWorkspaceId,
+              workspace.id,
+            ),
+            eq(
+              operationalWorkspaceResources.workspaceGeneration,
+              workspace.generation,
+            ),
+            eq(operationalWorkspaceResources.resourceKind, resourceKind),
+            ownedBranchRef
+              ? eq(operationalWorkspaceResources.ownedBranchRef, ownedBranchRef)
+              : isNull(operationalWorkspaceResources.ownedBranchRef),
+            isNull(operationalWorkspaceResources.removedAt),
+          ),
+        );
+
       if (
         !resource?.pinnedCommit ||
         workspace.baseCommit !== resource.pinnedCommit ||
-        baseline.branch !== branch || baseline.head !== resource.pinnedCommit ||
-        (ownedBranchRef !== null && (
-          workspace.branch !== branch || baseline.refs[ownedBranchRef] !== resource.pinnedCommit
-        ))
-      ) isolationCreateUnavailable();
+        baseline.branch !== branch ||
+        baseline.head !== resource.pinnedCommit ||
+        (ownedBranchRef !== null &&
+          (workspace.branch !== branch ||
+            baseline.refs[ownedBranchRef] !== resource.pinnedCommit))
+      )
+        isolationCreateUnavailable();
     }
   }
+
   return {
-    source, slot, runner: authority.runner, authorityDigest: authority.authority.authorityDigest,
-    ...(slot.policy.mcpIds.length && { webOrigin: protectedFacadeOrigin(), agentId: run.agentId ?? undefined }),
+    source,
+    slot,
+    runner: authority.runner,
+    authorityDigest: authority.authority.authorityDigest,
+    ...(slot.policy.mcpIds.length && {
+      webOrigin: protectedFacadeOrigin(),
+      agentId: run.agentId ?? undefined,
+    }),
     fence: {
-      assignmentId: asAssignmentId(assignment.id), assignmentEpoch: assignment.epoch,
-      runId: assignment.runId, hostKey: host.hostKey,
+      assignmentId: asAssignmentId(assignment.id),
+      assignmentEpoch: assignment.epoch,
+      runId: assignment.runId,
+      hostKey: host.hostKey,
     },
     target: {
-      hostKey: host.hostKey, storeId: evidence.capability.storeId, bootId: evidence.capability.bootId,
-      capabilityDigest: evidence.digest, workspace: { id: workspace.id, generation: workspace.generation },
+      hostKey: host.hostKey,
+      storeId: evidence.capability.storeId,
+      bootId: evidence.capability.bootId,
+      capabilityDigest: evidence.digest,
+      workspace: { id: workspace.id, generation: workspace.generation },
     },
   };
 }
@@ -319,18 +632,29 @@ export function assertSameProtectedCreate(
   issuedAt: Date,
 ): void {
   const proposed = candidate.isolationIntent;
-  if (!proposed || !winner.payload.isolationIntent || proposed.owner.kind !== "acp_session")
+
+  if (
+    !proposed ||
+    !winner.payload.isolationIntent ||
+    proposed.owner.kind !== "acp_session"
+  )
     throw createIntentError("create_isolation_conflict");
   const normalized = {
     ...candidate,
     isolationIntent: {
       ...proposed,
       owner: { ...proposed.owner, commandId: winner.command.id },
-      expiresAt: new Date(Date.parse(winner.command.issuedAt) +
-        (Date.parse(proposed.expiresAt) - issuedAt.getTime())).toISOString(),
+      expiresAt: new Date(
+        Date.parse(winner.command.issuedAt) +
+          (Date.parse(proposed.expiresAt) - issuedAt.getTime()),
+      ).toISOString(),
     },
   };
-  if (canonicalCommandJson(JSON.parse(JSON.stringify(normalized))) !== canonicalCommandJson(winner.payload))
+
+  if (
+    canonicalCommandJson(JSON.parse(JSON.stringify(normalized))) !==
+    canonicalCommandJson(winner.payload)
+  )
     throw createIntentError("create_isolation_conflict");
 }
 
@@ -342,27 +666,96 @@ export async function assertCurrentSessionIsolation(
 ): Promise<void> {
   const admission = await readOfflineAdmission(db, assignment);
   const protection = request.isolationIntent;
+
   if (!admission && !protection) return;
-  if (!admission || !protection || Date.parse(protection.expiresAt) <= Date.now()) isolationCreateUnavailable();
+  if (
+    !admission ||
+    !protection ||
+    Date.parse(protection.expiresAt) <= Date.now()
+  )
+    isolationCreateUnavailable();
   const { intent } = readCreateIntent(command, admission.fence.hostKey);
   const expected = buildOfflineSessionIntent({
-    ...admission, owner: intent.owner, commandId: command.id, issuedAt: command.createdAt, request,
+    ...admission,
+    owner: intent.owner,
+    commandId: command.id,
+    issuedAt: command.createdAt,
+    request,
   });
+
   if (expected.policy.mcpIds.length) {
     const projectId = admission.slot.sourceRevisions.project?.id;
-    const token = request.mcpServers?.[0]?.env?.MAISTER_PROJECT_TOKEN;
-    if (!projectId || !admission.agentId || !token || !(await ownsProjectFacadeToken(db, {
-      runId: assignment.runId, agentId: admission.agentId, projectId,
-    }, token))) isolationCreateUnavailable();
+    const facadeServer = request.mcpServers?.find(
+      (server) => server.platformOrigin === "maister_facade",
+    );
+    const token = facadeServer?.env?.MAISTER_PROJECT_TOKEN;
+
+    if (admission.source.kind === "flow") {
+      if (
+        !projectId ||
+        !request.nodeAttemptId ||
+        intent.owner.variant !== "node" ||
+        !token ||
+        !(await ownsFlowNodeFacadeToken(
+          db,
+          {
+            runId: assignment.runId,
+            projectId,
+            nodeAttemptId: request.nodeAttemptId,
+            assignmentId: assignment.id,
+            promptOrdinal: intent.owner.promptOrdinal,
+          },
+          token,
+        ))
+      )
+        isolationCreateUnavailable();
+    } else if (admission.companyId) {
+      if (
+        !token ||
+        !(await ownsCompanyFacadeToken(
+          db,
+          {
+            runId: assignment.runId,
+            companyId: admission.companyId,
+            agentId: admission.agentId,
+          },
+          token,
+        ))
+      )
+        isolationCreateUnavailable();
+    } else if (
+      !projectId ||
+      !admission.agentId ||
+      !token ||
+      !(await ownsProjectFacadeToken(
+        db,
+        {
+          runId: assignment.runId,
+          agentId: admission.agentId,
+          projectId,
+        },
+        token,
+      ))
+    )
+      isolationCreateUnavailable();
   }
-  const [binding] = await db.select({ requestDigest: executionIsolationBindings.requestDigest })
-    .from(executionIsolationBindings).where(and(
-      eq(executionIsolationBindings.commandId, command.id),
-      eq(executionIsolationBindings.state, "pending"),
-      isNull(executionIsolationBindings.stopRequestedAt),
-    ));
-  if (!binding || binding.requestDigest !== command.createIntent?.requestSha256 ||
-      canonicalCommandJson(expected) !== canonicalCommandJson(protection)) isolationCreateUnavailable();
+  const [binding] = await db
+    .select({ requestDigest: executionIsolationBindings.requestDigest })
+    .from(executionIsolationBindings)
+    .where(
+      and(
+        eq(executionIsolationBindings.commandId, command.id),
+        eq(executionIsolationBindings.state, "pending"),
+        isNull(executionIsolationBindings.stopRequestedAt),
+      ),
+    );
+
+  if (
+    !binding ||
+    binding.requestDigest !== command.createIntent?.requestSha256 ||
+    canonicalCommandJson(expected) !== canonicalCommandJson(protection)
+  )
+    isolationCreateUnavailable();
 }
 
 /** Persist inside the issuing transaction. A binding is never inferred on replay. */
@@ -371,14 +764,18 @@ export async function persistSessionIsolation(
   command: ExecutionCommand,
 ): Promise<string | null> {
   const protection = command.createIntent?.isolationIntent;
+
   if (!protection) return null;
   const { target, owner } = protection;
   const { envelope, intent } = readCreateIntent(command, target.hostKey);
   const { workspace } = target;
   const sessionName = envelope.payload.sessionName;
-  if (!workspace || !sessionName) throw createIntentError("create_isolation_binding");
+
+  if (!workspace || !sessionName)
+    throw createIntentError("create_isolation_binding");
 
   const id = randomUUID();
+
   await tx.insert(executionIsolationBindings).values({
     id,
     ownerKind: owner.kind,
@@ -404,5 +801,6 @@ export async function persistSessionIsolation(
     retryDeadlineAt: new Date(protection.expiresAt),
   });
   await publishRunIsolationChanged(tx, command.runId, id, "pending");
+
   return id;
 }

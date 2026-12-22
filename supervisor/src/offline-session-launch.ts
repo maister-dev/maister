@@ -3,8 +3,12 @@ import type {
   IsolationIntent,
 } from "../../runtime/execution-isolation";
 import type { DarwinOwnedScopeOwner } from "./darwin-owned-scope";
+import type { DarwinOwnedEgress } from "./darwin-owned-egress";
 import type { DarwinOwnedMcp } from "./darwin-owned-mcp";
-import type { OfflineMcpDriver } from "./protected-session-mcp";
+import type {
+  OfflineMcpDriver,
+  ProtectedMcpSelectionOptions,
+} from "./protected-session-mcp";
 import type { HostState } from "./host-state";
 import type { QualifiedProtectedCreateLaunch } from "./protected-create-admission";
 import type { RuntimeObjectRegistry } from "./runtime-objects";
@@ -38,10 +42,24 @@ import { verifyWorkspaceSessionInputs } from "./workspace-input-materialization"
 import { verifyWorkspaceFileRoot } from "./workspace-file-root";
 import { executeWorkspaceGit, repositoryGitPolicy } from "./workspace-source";
 
+export type OfflineEgressDriver = Readonly<{
+  serviceIds?: readonly string[];
+  destinationIds?: readonly string[];
+  allowedHttpMcpOrigins?: readonly string[];
+  open: (
+    input: Readonly<{
+      owner: DarwinOwnedScopeOwner;
+      intent: IsolationIntent;
+      signal: AbortSignal;
+    }>,
+  ) => Promise<DarwinOwnedEgress>;
+}>;
+
 /** Host composition only. Never select a driver, executable or home from an HTTP field. */
 export type OfflineIsolationDriver = Readonly<{
   homeParent: WorkspaceFileRoot;
   mcp?: OfflineMcpDriver;
+  egress?: OfflineEgressDriver;
   assertRunnerReady: (
     request: StartSessionRequest,
     intent: IsolationIntent,
@@ -53,6 +71,7 @@ export type OfflineIsolationDriver = Readonly<{
       launch: ProtectedCodexSessionLaunch;
       signal: AbortSignal;
       mcp?: Readonly<{ seatbeltRule: string; service: DarwinOwnedMcp }>;
+      egress?: Readonly<{ seatbeltRule: string; service: DarwinOwnedEgress }>;
     }>,
   ) => Promise<DarwinOwnedSessionTransport>;
 }>;
@@ -67,6 +86,40 @@ function unavailable(): never {
   );
 }
 
+function egressMcpOptions(
+  egress: OfflineEgressDriver | undefined,
+): ProtectedMcpSelectionOptions | undefined {
+  if (!egress?.allowedHttpMcpOrigins?.length) return undefined;
+
+  return {
+    allowHttpMcp: true,
+    allowedHttpMcpOrigins: egress.allowedHttpMcpOrigins,
+  };
+}
+
+function assertApprovedOfflineEgress(
+  driver: OfflineIsolationDriver,
+  intent: IsolationIntent,
+): void {
+  const { network, serviceIds, destinationIds } = intent.policy;
+
+  if (network === "none") {
+    if (serviceIds.length > 0 || destinationIds.length > 0) unavailable();
+
+    return;
+  }
+  if (network !== "allowlist" || !driver.egress) unavailable();
+  if (serviceIds.length === 0 && destinationIds.length === 0) unavailable();
+  const allowedServices = new Set(driver.egress.serviceIds ?? []);
+  const allowedDestinations = new Set(driver.egress.destinationIds ?? []);
+
+  if (
+    serviceIds.some((id) => !allowedServices.has(id)) ||
+    destinationIds.some((id) => !allowedDestinations.has(id))
+  )
+    unavailable();
+}
+
 export function assertOfflineReady(
   driver: OfflineIsolationDriver,
   request: StartSessionRequest,
@@ -74,18 +127,21 @@ export function assertOfflineReady(
   connectorOrigin?: unknown,
 ): void {
   const { workspace } = intent.policy;
-  const readOnlyOperational = request.agentKind === "operational" &&
+  const readOnlyOperational =
+    request.agentKind === "operational" &&
     (workspace === "none" || workspace === "repo_read");
+
   if (
     process.platform !== "darwin" ||
     !request.runner ||
     request.runner.model !== request.executor.model ||
     Object.keys(request.runner.provider).length !== 1 ||
     (request.sessionName ?? "default") !== "default" ||
-    (workspace !== "worktree" && workspace !== "none" && workspace !== "repo_read") ||
-    (workspace === "repo_read" && !readOnlyOperational) ||
-    intent.policy.serviceIds.length ||
-    intent.policy.destinationIds.length ||
+    (workspace !== "worktree" &&
+      workspace !== "none" &&
+      workspace !== "repo_read") ||
+    ((workspace === "repo_read" || workspace === "none") &&
+      !readOnlyOperational) ||
     request.enforcementProfile ||
     request.hooksConfig ||
     request.autoApprovePermissions ||
@@ -98,66 +154,119 @@ export function assertOfflineReady(
     request.claudePermissions
   )
     unavailable();
-  requireProtectedMcpSelection(driver.mcp, request, intent, connectorOrigin);
-  const { mcpServers: _mcpServers, ...unprivileged } = request;
-  driver.assertRunnerReady(provisionProtectedCodexRequest(unprivileged, {}), intent);
+  assertApprovedOfflineEgress(driver, intent);
+  requireProtectedMcpSelection(
+    driver.mcp,
+    request,
+    intent,
+    connectorOrigin,
+    egressMcpOptions(driver.egress),
+  );
+  const unprivileged = { ...request };
+
+  delete unprivileged.mcpServers;
+  driver.assertRunnerReady(
+    provisionProtectedCodexRequest(unprivileged, {}),
+    intent,
+  );
 }
 
-async function assertPinnedOperationalRepository(input: Readonly<{
-  state: HostState;
-  workspaceId: string;
-  generation: number;
-  root: WorkspaceFileRoot;
-  materializationDigest: string;
-  runId: string;
-  mode: "repo_read" | "worktree";
-}>): Promise<void> {
-  const { state, workspaceId, generation, root, materializationDigest, runId, mode } = input;
+async function assertPinnedOperationalRepository(
+  input: Readonly<{
+    state: HostState;
+    workspaceId: string;
+    generation: number;
+    root: WorkspaceFileRoot;
+    materializationDigest: string;
+    runId: string;
+    mode: "repo_read" | "worktree";
+  }>,
+): Promise<void> {
+  const {
+    state,
+    workspaceId,
+    generation,
+    root,
+    materializationDigest,
+    runId,
+    mode,
+  } = input;
   const worktree = mode === "worktree";
   const branchName = worktree ? `maister-op/${runId}` : "HEAD";
   const branchRef = `refs/heads/${branchName}`;
-  const pinnedCommit = state.workspacePreparationBaseline(workspaceId, generation);
+  const pinnedCommit = state.workspacePreparationBaseline(
+    workspaceId,
+    generation,
+  );
   const execution = state.getWorkspaceExecutionState(workspaceId);
+
   if (
     !pinnedCommit ||
-    execution?.preparationMode !== (worktree ? "ownWorktree" : "readOnlyCheckout")
-  ) unavailable();
+    execution?.preparationMode !==
+      (worktree ? "ownWorktree" : "readOnlyCheckout")
+  )
+    unavailable();
 
   if (worktree) {
     const branch = state.operationalIntegrity.getWorktreeBranch(workspaceId);
-    if (!branch || branch.deletedAt || branch.branchRef !== branchRef || branch.baseCommit !== pinnedCommit)
+
+    if (
+      !branch ||
+      branch.deletedAt ||
+      branch.branchRef !== branchRef ||
+      branch.baseCommit !== pinnedCommit
+    )
       unavailable();
   }
   await verifyWorkspaceFileRoot(root);
-  const git = (...args: string[]) => executeWorkspaceGit([
-    ...repositoryGitPolicy(), "-C", root.realPath, ...args,
-  ]);
+  const git = (...args: string[]) =>
+    executeWorkspaceGit([
+      ...repositoryGitPolicy(),
+      "-C",
+      root.realPath,
+      ...args,
+    ]);
   const symbolicHead = async (...options: string[]): Promise<string | null> => {
     try {
       return await git("symbolic-ref", "--quiet", ...options, "HEAD");
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === 1) return null;
+      if (error instanceof Error && "code" in error && error.code === 1)
+        return null;
       throw error;
     }
   };
   const [baseline, head, liveBranch, resolvedBranch] = await Promise.all([
-    state.operationalIntegrity.loadLatestSnapshot(workspaceId, generation, "primary", 0),
+    state.operationalIntegrity.loadLatestSnapshot(
+      workspaceId,
+      generation,
+      "primary",
+      0,
+    ),
     git("rev-parse", "--verify", "HEAD^{commit}"),
-    worktree ? symbolicHead("--no-recurse") : git("rev-parse", "--abbrev-ref", "HEAD"),
+    worktree
+      ? symbolicHead("--no-recurse")
+      : git("rev-parse", "--abbrev-ref", "HEAD"),
     worktree ? symbolicHead() : Promise.resolve("HEAD"),
   ]);
+
   if (
     !baseline.ok ||
-    (worktree ? baseline.snapshot.generation !== 1 : baseline.snapshot.generation < 1) ||
+    (worktree
+      ? baseline.snapshot.generation !== 1
+      : baseline.snapshot.generation < 1) ||
     baseline.snapshot.materializationDigest !== materializationDigest ||
     baseline.baseline.version !== 3 ||
-    baseline.baseline.resourceKind !== (worktree ? "worktree" : "ephemeral_checkout") ||
+    baseline.baseline.resourceKind !==
+      (worktree ? "worktree" : "ephemeral_checkout") ||
     baseline.baseline.branch !== branchName ||
     baseline.baseline.head !== pinnedCommit ||
     head !== pinnedCommit ||
     liveBranch !== (worktree ? branchRef : "HEAD") ||
     resolvedBranch !== liveBranch ||
-    (worktree && !baseline.baseline.refs.some(({ ref, sha }) => ref === branchRef && sha === pinnedCommit))
+    (worktree &&
+      !baseline.baseline.refs.some(
+        ({ ref, sha }) => ref === branchRef && sha === pinnedCommit,
+      ))
   )
     unavailable();
 }
@@ -214,8 +323,9 @@ export async function offlineSessionOptions(
   assertCurrent();
   const mode = intent.policy.workspace;
   const operationalRepository =
-    mode === "repo_read" || (mode === "worktree" && request.agentKind === "operational")
-      ? {
+    mode === "repo_read" ||
+    (mode === "worktree" && request.agentKind === "operational")
+      ? ({
           state,
           workspaceId: address.id,
           generation: address.generation,
@@ -223,18 +333,41 @@ export async function offlineSessionOptions(
           materializationDigest: retained.materializationDigest,
           runId: intent.owner.runId,
           mode,
-        } as const
+        } as const)
       : undefined;
-  if (operationalRepository) await assertPinnedOperationalRepository(operationalRepository);
-  const facade = requireProtectedMcpSelection(driver.mcp, request, intent, input.connectorOrigin);
+
+  if (operationalRepository)
+    await assertPinnedOperationalRepository(operationalRepository);
+  assertApprovedOfflineEgress(driver, intent);
+  const facade = requireProtectedMcpSelection(
+    driver.mcp,
+    request,
+    intent,
+    input.connectorOrigin,
+    egressMcpOptions(driver.egress),
+  );
+  const approvedHttpMcps = (request.mcpServers ?? []).filter(
+    (server) => server.transport === "http",
+  );
   const mcpDriver = driver.mcp;
+  const egressDriver =
+    intent.policy.network === "allowlist" ? driver.egress : undefined;
+
   if (Boolean(facade) !== Boolean(admission.mcpFacade))
     throw protectedMcpUnavailable();
-  const authority = facade && mcpDriver
-    ? protectedSessionMcpAuthority({ state, request, admission, driver: mcpDriver, facade })
-    : undefined;
+  const authority =
+    facade && mcpDriver
+      ? protectedSessionMcpAuthority({
+          state,
+          request,
+          admission,
+          driver: mcpDriver,
+          facade,
+        })
+      : undefined;
   const revoke = new AbortController();
   let mcp: DarwinOwnedMcp | undefined;
+  let egress: DarwinOwnedEgress | undefined;
   let transport: DarwinOwnedSessionTransport | undefined;
   const companionInput = { state, objects, owner: intent.owner, request };
   const companions = await resolveProtectedCapabilityCompanions(companionInput);
@@ -264,7 +397,8 @@ export async function offlineSessionOptions(
       )
         unavailable();
       assertCurrent();
-      if (authority && !authority.isOwnerCurrent()) throw protectedMcpUnavailable();
+      if (authority && !authority.isOwnerCurrent())
+        throw protectedMcpUnavailable();
     },
     async assertCurrent() {
       const inputs = await verifyWorkspaceSessionInputs(
@@ -278,7 +412,10 @@ export async function offlineSessionOptions(
       if (!inputs || inputs.contextMounts?.length || inputs.claudeSubagent)
         unavailable();
       if (operationalRepository) {
-        if ((inputs.readOnlyCheckout === true) !== (operationalRepository.mode === "repo_read"))
+        if (
+          (inputs.readOnlyCheckout === true) !==
+          (operationalRepository.mode === "repo_read")
+        )
           unavailable();
         await assertPinnedOperationalRepository(operationalRepository);
       }
@@ -299,15 +436,26 @@ export async function offlineSessionOptions(
       ...(authority && { mcp: authority }),
     },
     mcpServersForAcp() {
-      if (!authority) return [];
-      if (!mcp) throw protectedMcpUnavailable();
-      return [mcp.descriptorForAcp()];
+      if (authority && !mcp) throw protectedMcpUnavailable();
+      if (approvedHttpMcps.length > 0 && !egress) unavailable();
+
+      return [...(mcp ? [mcp.descriptorForAcp()] : []), ...approvedHttpMcps];
     },
     async closeMcp() {
-      await mcp?.close();
+      await Promise.all([mcp?.close(), egress?.close()]);
     },
     async verifyProtectedLaunch(launch) {
-      assertDarwinOwnedProtectedEnvironment(owner, { intent, launch });
+      assertDarwinOwnedProtectedEnvironment(owner, {
+        intent,
+        launch,
+        ...(egressDriver && {
+          allowedEgress: {
+            serviceIds: egressDriver.serviceIds ?? [],
+            destinationIds: egressDriver.destinationIds ?? [],
+            ...(approvedHttpMcps.length > 0 ? { allowedHttpMcp: true } : {}),
+          },
+        }),
+      });
       assertCurrent();
       await retainProtectedSessionHome(state, {
         intent,
@@ -315,9 +463,20 @@ export async function offlineSessionOptions(
         selection: home,
       });
       assertCurrent();
+      if (egressDriver) {
+        egress = await egressDriver.open({
+          owner,
+          intent,
+          signal: AbortSignal.any([signal, revoke.signal]),
+        });
+      }
       if (authority && mcpDriver)
         mcp = await openProtectedSessionMcp({
-          state, admission, owner, authority, driver: mcpDriver,
+          state,
+          admission,
+          owner,
+          authority,
+          driver: mcpDriver,
           requestWorkloadRetirement(cause) {
             revoke.abort(cause);
             transport?.stop();
@@ -331,8 +490,12 @@ export async function offlineSessionOptions(
         launch,
         signal: AbortSignal.any([signal, revoke.signal]),
         ...(mcp && { mcp: { seatbeltRule: mcp.seatbeltRule, service: mcp } }),
+        ...(egress && {
+          egress: { seatbeltRule: egress.seatbeltRule, service: egress },
+        }),
       });
       if (revoke.signal.aborted) transport.stop();
+
       return transport;
     },
   };

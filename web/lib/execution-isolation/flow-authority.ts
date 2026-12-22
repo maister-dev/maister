@@ -13,10 +13,10 @@ import type { OfflineAgentAuthority } from "./agent-authority";
 
 import { and, eq, isNull } from "drizzle-orm";
 
-import { hasWorkspaceCommands, offlineCommandPrefix } from "./offline-commands";
 import { isOfflineWorktreeCommandPolicy } from "../../../runtime/execution-isolation";
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
 
+import { hasWorkspaceCommands, offlineCommandPrefix } from "./offline-commands";
 import {
   isOfflineCodexRunner,
   offlineAgentIsolationDecision,
@@ -28,6 +28,8 @@ import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import {
+  agentProjectLinks,
+  agents,
   capabilityRecords,
   executionHosts,
   flows,
@@ -55,6 +57,12 @@ import {
 
 export type OfflineFlowAuthority = OfflineAgentAuthority;
 
+export type OfflineFlowPlatformMcp = Readonly<{
+  enabled: boolean;
+  askVersion: "2";
+  agentId?: string;
+}>;
+
 type OfflineFlowInputs = Readonly<{
   projectId: string;
   flowId: string;
@@ -74,6 +82,7 @@ type OfflineFlowInputs = Readonly<{
   sessionName: string;
   resolvedCapabilitySet: ResolvedCapabilitySet | null;
   executionPolicy: ExecutionPolicy;
+  platformMcp?: OfflineFlowPlatformMcp;
 }>;
 
 const manifestKeys = [
@@ -133,6 +142,7 @@ function relativeAssetPath(value: string): boolean {
 function hasOfflineManifest(
   manifest: FlowYamlV1,
   runner: RunnerSnapshot,
+  platformMcp?: OfflineFlowInputs["platformMcp"],
 ): boolean {
   if (
     !onlyKeys(manifest, manifestKeys) ||
@@ -175,13 +185,20 @@ function hasOfflineManifest(
 
   const node = manifest.nodes[manifest.nodes.length - 1];
 
+  const allowedSettingsKeys =
+    platformMcp?.enabled && platformMcp.agentId !== undefined
+      ? ["runner_type", "workspaceAccess", "mcps", "agent"]
+      : ["runner_type", "workspaceAccess", "mcps"];
+
   if (
     node.type !== "ai_coding" ||
     node.session !== "default" ||
     !onlyKeys(node, nodeKeys) ||
     !onlyKeys(node.action, ["prompt"]) ||
-    (node.settings &&
-      !onlyKeys(node.settings, ["runner_type", "workspaceAccess", "mcps"])) ||
+    (node.settings && !onlyKeys(node.settings, allowedSettingsKeys)) ||
+    (platformMcp?.enabled &&
+      platformMcp.agentId !== undefined &&
+      node.settings?.agent !== platformMcp.agentId) ||
     (node.settings?.workspaceAccess !== undefined &&
       node.settings.workspaceAccess !== "write") ||
     Object.values(node.transitions ?? {}).some((target) => target !== "done")
@@ -246,7 +263,9 @@ export function resolveOfflineFlowAuthority(
     flowAssets,
     runner,
     executionPolicy,
+    platformMcp,
   } = input;
+  const pairedMcp = platformMcp?.enabled === true;
 
   if (
     !projectId ||
@@ -268,7 +287,8 @@ export function resolveOfflineFlowAuthority(
     !digest.test(flowAssets.contentDigest) ||
     manifestDigest(manifest) !== revision.manifestDigest ||
     !hasEmptyCapabilitySet(input.resolvedCapabilitySet, revision.id) ||
-    !hasOfflineManifest(manifest, runner)
+    (pairedMcp && platformMcp.askVersion !== "2") ||
+    !hasOfflineManifest(manifest, runner, platformMcp)
   )
     return null;
 
@@ -285,10 +305,18 @@ export function resolveOfflineFlowAuthority(
         flowAssets,
         runner,
         executionPolicy,
+        ...(pairedMcp ? { platformMcp } : {}),
       }),
-      grants: {},
+      grants: pairedMcp ? { mcpIds: ["maister"] } : {},
     },
-    workload: { demand: { workspace: "worktree", network: "none" } },
+    workload: {
+      ...(pairedMcp && { approvedMcpIds: ["maister"] }),
+      demand: {
+        workspace: "worktree",
+        network: "none",
+        ...(pairedMcp && { requiredGrants: { mcpIds: ["maister"] } }),
+      },
+    },
   };
 }
 
@@ -298,8 +326,10 @@ export function offlineWorkspaceDecision(
   session: StoredIsolationDecision,
   manifest: FlowYamlV1,
 ): StoredIsolationDecision | null {
-  if (!hasWorkspaceCommands(manifest) || !settings.project || !session.required) return null;
+  if (!hasWorkspaceCommands(manifest) || !settings.project || !session.required)
+    return null;
   const commands = offlineCommandPrefix(manifest);
+
   if (!commands) return null;
   const project = settings.project;
   const decision = resolveIsolationPolicy({
@@ -308,7 +338,10 @@ export function offlineWorkspaceDecision(
     assignedGrants: {},
     demand: { required: true, workspace: "worktree", network: "none" },
   });
-  if (!decision.allowed || !isOfflineWorktreeCommandPolicy(decision.policy)) return null;
+
+  if (!decision.allowed || !isOfflineWorktreeCommandPolicy(decision.policy))
+    return null;
+
   return {
     version: 1,
     slot: "workspace_command",
@@ -334,15 +367,18 @@ export function offlineWorkspaceDecision(
 export async function rereadTaskFlowIsolationAuthority(
   db: Db,
   owner: Readonly<{ kind: "task_intent" | "run"; id: string }>,
+  options?: Readonly<{ platformMcp?: OfflineFlowPlatformMcp }>,
 ): Promise<
-  (OfflineFlowAuthority & Readonly<{
-    runner: RunnerSnapshot;
-    probeCount: number;
-    setupRevisionId?: string;
-    commands: readonly OfflineCommand[];
-    authorId: string;
-    workspace: StoredIsolationDecision | null;
-  }>) | null
+  | (OfflineFlowAuthority &
+      Readonly<{
+        runner: RunnerSnapshot;
+        probeCount: number;
+        setupRevisionId?: string;
+        commands: readonly OfflineCommand[];
+        authorId: string;
+        workspace: StoredIsolationDecision | null;
+      }>)
+  | null
 > {
   const [run] =
     owner.kind === "run"
@@ -492,6 +528,31 @@ export async function rereadTaskFlowIsolationAuthority(
   if (!manifest.compatible || retryDigest(runner) !== slot.runnerConfigDigest)
     return null;
 
+  const requestedPlatformMcp = options?.platformMcp;
+  let verifiedPlatformMcp: OfflineFlowPlatformMcp | undefined;
+
+  if (requestedPlatformMcp?.enabled) {
+    if (requestedPlatformMcp.askVersion !== "2") return null;
+    if (requestedPlatformMcp.agentId !== undefined) {
+      const [agentLink] = await db
+        .select({ id: agents.id })
+        .from(agents)
+        .innerJoin(agentProjectLinks, eq(agentProjectLinks.agentId, agents.id))
+        .where(
+          and(
+            eq(agents.id, requestedPlatformMcp.agentId),
+            eq(agents.enabled, true),
+            eq(agentProjectLinks.projectId, intent.projectId),
+            eq(agentProjectLinks.enabled, true),
+          ),
+        )
+        .limit(1);
+
+      if (!agentLink) return null;
+    }
+    verifiedPlatformMcp = requestedPlatformMcp;
+  }
+
   const authority = resolveOfflineFlowAuthority({
     projectId: intent.projectId,
     flowId: settings.flowId,
@@ -502,6 +563,7 @@ export async function rereadTaskFlowIsolationAuthority(
     sessionName: slot.sessionName,
     resolvedCapabilitySet: settings.resolvedCapabilitySet,
     executionPolicy: settings.executionPolicy,
+    ...(verifiedPlatformMcp ? { platformMcp: verifiedPlatformMcp } : {}),
   });
 
   if (!authority) return null;
@@ -524,11 +586,18 @@ export async function rereadTaskFlowIsolationAuthority(
       retryDigest(decision) !== retryDigest(slot.isolationDecision)
     )
       return null;
-    const workspace = offlineWorkspaceDecision(current, decision, manifest.manifest);
+    const workspace = offlineWorkspaceDecision(
+      current,
+      decision,
+      manifest.manifest,
+    );
+
     if (
       hasWorkspaceCommands(manifest.manifest) !== Boolean(workspace) ||
-      retryDigest(workspace) !== retryDigest(settings.isolationWorkspaceDecision)
-    ) return null;
+      retryDigest(workspace) !==
+        retryDigest(settings.isolationWorkspaceDecision)
+    )
+      return null;
     if (run) {
       if (!(await taskLaunchFlowAssetsPathForRun(db, run))) return null;
     } else {
@@ -550,9 +619,13 @@ export async function rereadTaskFlowIsolationAuthority(
   }
 
   const commands = offlineCommandPrefix(manifest.manifest);
+
   if (!commands) return null;
+
   return {
-    ...authority, runner, commands,
+    ...authority,
+    runner,
+    commands,
     authorId: manifest.manifest.nodes[commands.length].id,
     workspace: settings.isolationWorkspaceDecision,
     probeCount: manifest.manifest.requirements?.length ?? 0,

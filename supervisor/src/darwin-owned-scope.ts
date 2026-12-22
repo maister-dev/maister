@@ -18,7 +18,10 @@ import { once } from "node:events";
 import { join } from "node:path";
 
 import { canonicalCommandJson } from "../../runtime/command-json";
-import { isOfflineWorktreeCommandPolicy, parseIsolationIntent } from "../../runtime/execution-isolation";
+import {
+  isOfflineWorktreeCommandPolicy,
+  parseIsolationIntent,
+} from "../../runtime/execution-isolation";
 
 import { workspaceIsolationKey } from "./isolation-store";
 import {
@@ -72,10 +75,17 @@ export type DarwinOwnedScopeOwner = Readonly<{
   lifecycle?: DarwinOwnedScopeLifecycle;
 }>;
 
+export type DarwinOwnedAllowedEgress = Readonly<{
+  serviceIds?: readonly string[];
+  destinationIds?: readonly string[];
+  allowedHttpMcp?: boolean;
+}>;
+
 export type DarwinOwnedProtectedEnvironment = Readonly<{
   intent: IsolationIntent;
   launch: ProtectedCodexSessionLaunch;
   mcp?: DarwinOwnedMcp;
+  allowedEgress?: DarwinOwnedAllowedEgress;
 }>;
 
 export type DarwinOwnedCommandEnvironment = Readonly<{
@@ -141,6 +151,28 @@ export function assertDarwinOwnedProtectedEnvironment(
   const { launch } = value;
   const admitted = reservation.owner;
   const claimed = intent.owner;
+  const { network, serviceIds, destinationIds } = intent.policy;
+  const allowedEgress = value.allowedEgress;
+  const egressValid =
+    network === "none"
+      ? serviceIds.length === 0 &&
+        destinationIds.length === 0 &&
+        !allowedEgress?.allowedHttpMcp
+      : network === "allowlist" &&
+        allowedEgress !== undefined &&
+        (serviceIds.length > 0 || destinationIds.length > 0) &&
+        serviceIds.every((id) =>
+          (allowedEgress.serviceIds ?? []).includes(id),
+        ) &&
+        destinationIds.every((id) =>
+          (allowedEgress.destinationIds ?? []).includes(id),
+        );
+  const validScopedMcpWorkspace =
+    intent.policy.workspace === "worktree" ||
+    (intent.policy.workspace === "none" &&
+      launch.request.agentKind === "operational" &&
+      launch.request.stepId === "agent" &&
+      launch.request.readOnlySession === true);
 
   if (Date.parse(intent.expiresAt) <= Date.now())
     throw new Error("Darwin protected intent deadline expired");
@@ -164,7 +196,7 @@ export function assertDarwinOwnedProtectedEnvironment(
     intent.target.capabilityDigest !== reservation.capabilityDigest ||
     intent.policyDigest !== reservation.policyDigest ||
     intent.authorityDigest !== reservation.authorityDigest ||
-    intent.policy.network !== "none" ||
+    !egressValid ||
     [
       intent.policy.toolIds,
       intent.policy.readOnlyRootIds,
@@ -172,8 +204,9 @@ export function assertDarwinOwnedProtectedEnvironment(
       intent.policy.hardLimits,
     ].some((grants) => grants.length > 0) ||
     (launch.scopedMcp
-      ? intent.policy.workspace !== "worktree" ||
-        intent.policy.mcpIds.length !== 1 || intent.policy.mcpIds[0] !== "maister"
+      ? !validScopedMcpWorkspace ||
+        intent.policy.mcpIds.length !== 1 ||
+        intent.policy.mcpIds[0] !== "maister"
       : intent.policy.mcpIds.length !== 0) ||
     launch.request.mcpServers?.length ||
     launch.request.executor.agent !== "codex" ||
@@ -323,7 +356,8 @@ export function assertDarwinOwnedCommandEnvironment(
     reservation.authorityDigest !== intent.authorityDigest ||
     !isOfflineWorktreeCommandPolicy(policy) ||
     (environment.setupDirectory !== undefined &&
-      (environment.output !== undefined || environment.setupDirectory.realPath === owner.workspace.realPath)) ||
+      (environment.output !== undefined ||
+        environment.setupDirectory.realPath === owner.workspace.realPath)) ||
     owner.hostSessionId !== undefined ||
     owner.resume !== undefined ||
     !owner.lifecycle ||
