@@ -19,7 +19,7 @@ import type {
 } from "../../runtime/execution-host-project-operation";
 import type { SqliteStorage } from "./sqlite-storage";
 import type { IsolationApplied } from "../../runtime/execution-isolation";
-import { workspaceIsolationKey, type IsolationApplication, type IsolationReservation, type IsolationStore } from "./isolation-store";
+import { workspaceIsolationKey, type IsolationApplication, type IsolationReservation, type IsolationRetirement, type IsolationStore } from "./isolation-store";
 
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -104,6 +104,7 @@ type Checkout = Readonly<{ locator: string; branch: string; path: string }>;
 type ProtectedCompletion = Readonly<{
   application: IsolationApplication;
   evidence: IsolationApplied;
+  retirement?: Extract<IsolationRetirement, { kind: "scope_empty" }>;
 }>;
 type Acceptance =
   | { kind: "execute"; checkout: Checkout }
@@ -348,11 +349,10 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         .map((row) => String(row.operation_id)),
     );
   }
-  function requireSetup(claim: ProjectSetup | ProjectMcpProbe): void {
+  function assertBoundSetup(claim: ProjectSetup | ProjectMcpProbe): void {
     ctx.assertPhysicalAdmission();
     if (
       now().toISOString() >= claim.deadline ||
-      ("physicalKey" in claim && ctx.isolation.hasWorkspaceHold(claim.physicalKey)) ||
       !db
         .prepare(
           `SELECT 1 FROM host_project_bindings WHERE project_id=? AND revision=? AND source_revision=?`,
@@ -363,6 +363,30 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         "PRECONDITION",
         "A project workload requires an active binding",
       );
+  }
+  function requireSetup(claim: ProjectSetup | ProjectMcpProbe): void {
+    assertBoundSetup(claim);
+    if ("physicalKey" in claim && ctx.isolation.hasWorkspaceHold(claim.physicalKey))
+      throw new SupervisorError("PRECONDITION", "A project workload requires an active binding");
+  }
+
+  function requireProtectedSetup(claim: ProjectSetup, reservation: IsolationReservation): void {
+    assertBoundSetup(claim);
+    const scope = ctx.isolation.get(reservation.executionId);
+
+    if (
+      !scope || scope.owner_kind !== "project_setup" ||
+      scope.operation_id !== claim.operationId ||
+      scope.request_digest !== claim.requestDigest ||
+      scope.authority_digest !== claim.authorityDigest ||
+      scope.policy_digest !== reservation.policyDigest ||
+      scope.capability_digest !== reservation.capabilityDigest ||
+      scope.physical_key !== claim.physicalKey ||
+      scope.physical_generation !== claim.installGeneration ||
+      (scope.phase !== "pending" && scope.phase !== "registered") ||
+      lookup(claim)?.phase !== "accepted" ||
+      ctx.isolation.hasOtherWorkspaceHold(claim.physicalKey, reservation.executionId)
+    ) conflict();
   }
   function acceptSetup(input: ProjectSetup, isolation?: IsolationReservation): ProjectReceipt | null {
     return acceptBoundInput(readProjectSetup(input), isolation);
@@ -685,6 +709,11 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         if (receipt.phase !== "completed" || scope?.operation_id !== receipt.operationId)
           conflict();
         ctx.isolation.applyInTransaction(isolation.application, isolation.evidence);
+        if (isolation.retirement) {
+          if (isolation.retirement.executionId !== isolation.application.executionId)
+            conflict();
+          ctx.isolation.retireInTransaction(isolation.retirement);
+        }
       }
       if (previous.phase !== "accepted" && previous.phase !== "indeterminate") {
         if (projectReceiptDigest(previous) !== projectReceiptDigest(receipt))
@@ -830,6 +859,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     acceptSetup,
     acceptMcpProbe,
     requireSetup,
+    requireProtectedSetup,
     rejectInterruptedInspections,
     rejectInterruptedMcpProbes,
     completeInspection: (receipt: ProjectReceipt) => {

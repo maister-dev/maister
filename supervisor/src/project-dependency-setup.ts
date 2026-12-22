@@ -2,6 +2,8 @@ import type {
   ProjectSetup,
   ProjectReceipt,
 } from "../../runtime/execution-host-project-operation";
+import type { IsolationIntent } from "../../runtime/execution-isolation";
+import type { ProtectedProjectSetupDriver } from "./protected-project-setup";
 import type { HostState } from "./host-state";
 
 import { createHash } from "node:crypto";
@@ -15,6 +17,8 @@ import {
   unlink,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+
+import { parseIsolationIntent } from "../../runtime/execution-isolation";
 import { readProjectSetup } from "../../runtime/execution-host-project-operation";
 import { exactRecord } from "../../runtime/execution-host-reads";
 import {
@@ -33,6 +37,8 @@ import {
 import { workspaceShellLaunch } from "./workspace-platform";
 import { executeWorkspaceWorkloadProcess } from "./workspace-workload-process";
 import { SupervisorError } from "./types";
+import { qualifyProtectedProjectSetup } from "./protected-project-setup";
+import { assertCanonicalDirectoryNoFollow } from "./workspace-file-root";
 
 function invalid(): never {
   throw new SupervisorError(
@@ -116,60 +122,177 @@ export async function applyProjectSetup(
   state: HostState,
   claim: ProjectSetup,
 ): Promise<ProjectReceipt> {
+  return applySetup(state, claim);
+}
+
+export async function applyProtectedProjectSetup(
+  state: HostState,
+  claim: ProjectSetup,
+  intent: IsolationIntent,
+  driver: ProtectedProjectSetupDriver | undefined,
+): Promise<ProjectReceipt> {
+  const prior = state.projectOperations.lookup(claim);
+
+  if (prior) return protectedSetupReplay(state, claim, intent, prior);
+  if (!driver)
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Protected dependency setup driver is unavailable",
+      {
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+
+  return applySetup(state, claim, {
+    intent,
+    qualification: qualifyProtectedProjectSetup({
+      state,
+      claim,
+      intent,
+      driver,
+    }),
+  });
+}
+
+function protectedSetupReplay(
+  state: HostState,
+  claim: ProjectSetup,
+  value: IsolationIntent,
+  receipt: ProjectReceipt,
+): ProjectReceipt {
+  const intent = parseIsolationIntent(value);
+  const scope = state.isolation.getOperation(claim.operationId);
+
+  if (
+    !scope ||
+    scope.owner_kind !== "project_setup" ||
+    intent.owner.kind !== "project_setup" ||
+    intent.owner.operationId !== claim.operationId ||
+    intent.owner.scope.projectId !== claim.projectId ||
+    scope.request_digest !== claim.requestDigest ||
+    scope.authority_digest !== intent.authorityDigest ||
+    scope.policy_digest !== intent.policyDigest ||
+    scope.capability_digest !== intent.target.capabilityDigest ||
+    scope.host_key !== intent.target.hostKey ||
+    scope.store_id !== intent.target.storeId ||
+    scope.supervisor_boot_id !== intent.target.bootId ||
+    (receipt.phase === "completed" &&
+      (scope.phase !== "retired" || scope.retirement_kind !== "scope_empty"))
+  )
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Retained setup lacks this operation's isolation evidence",
+      {
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+
+  return receipt;
+}
+
+async function applySetup(
+  state: HostState,
+  claim: ProjectSetup,
+  protection?: {
+    intent: IsolationIntent;
+    qualification: ReturnType<typeof qualifyProtectedProjectSetup>;
+  },
+): Promise<ProjectReceipt> {
+  const isolation = protection?.qualification;
+  const replayReceipt = (receipt: ProjectReceipt) =>
+    protection
+      ? protectedSetupReplay(state, claim, protection.intent, receipt)
+      : receipt;
+
   if (!state.stateDirReal) invalid();
   const root = state.stateDirReal;
   const receipts = state.projectOperations;
   const replay = receipts.lookup(claim);
-  if (replay) return replay;
+
+  if (replay) return replayReceipt(replay);
   receipts.requireSetup(claim);
   const files = readFiles(
     await readProjectInput(root, claim.projection),
     claim.scriptDigest,
   );
   const base = await privateDirectory(root, "dependency-setups");
+
   return withSqliteFileLock(
     join(base, claim.physicalKey + ".lock"),
     async () => {
       const prior = receipts.lookup(claim);
-      if (prior) return prior;
+
+      if (prior) return replayReceipt(prior);
       const resource = await privateDirectory(base, claim.physicalKey);
       // A pending writer owns the whole physical target, including older generations.
       const owner = join(resource, "running");
+
       await reconcileSetupWriter(state, claim, owner);
       const generation = await privateDirectory(resource, claim.materialKey);
       const cwd = join(generation, "material");
       const marker = await completedFingerprint(generation);
+
       if (marker && marker !== (await inspectSetupFiles(cwd)).fingerprint)
         invalid();
-      const shellBinary = workspaceShellLaunch("./setup.sh").binary;
-      const previous = receipts.acceptSetup(claim);
-      if (previous) return previous;
-      const complete = () =>
-        receipts.complete(claim, {
-          objectId: claim.operationId,
-          byteLength: 0,
-          sha256: createHash("sha256").digest("hex"),
-        });
+      if (marker && isolation)
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Retained setup lacks this operation's isolation evidence",
+          {
+            details: { reason: "isolation_unavailable" },
+          },
+        );
+      const shellBinary = isolation
+        ? null
+        : workspaceShellLaunch("./setup.sh").binary;
+
+      isolation?.assertCapability();
+      const previous = receipts.acceptSetup(claim, isolation?.reservation);
+
+      if (previous) return replayReceipt(previous);
+      const complete = (
+        completion?: Awaited<
+          ReturnType<NonNullable<typeof isolation>["run"]>
+        >["completion"],
+      ) =>
+        receipts.complete(
+          claim,
+          {
+            objectId: claim.operationId,
+            byteLength: 0,
+            sha256: createHash("sha256").digest("hex"),
+          },
+          undefined,
+          completion,
+        );
+
       if (marker) return complete();
+      let executed = false;
       const rejectSetup = async (renameDir: boolean) => {
+        if (!executed) isolation?.noStart();
         if (renameDir) {
           await rename(cwd, join(generation, "failed-" + claim.operationId));
         } else {
-          await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
+          await rm(cwd, { recursive: true, force: true }).catch(
+            () => undefined,
+          );
         }
         const failure = receipts.reject(claim, {
           code: "PRECONDITION",
           status: 409,
           reason: "host_setup_unverified",
         });
+
         await unlink(owner).catch(() => undefined);
+
         return failure;
       };
+
       // Exclusive creation survives process death. A missing verified receipt
       // never authorizes a second process, even for a changed generation.
-      let executed = false;
       try {
         const remaining = Date.parse(claim.deadline) - Date.now();
+
         if (remaining <= 0) return rejectSetup(false);
         await writeFile(owner, JSON.stringify(claim), {
           flag: "wx",
@@ -179,6 +302,7 @@ export async function applyProjectSetup(
         await mkdir(cwd, { mode: 0o700 });
         for (const file of files) {
           const path = join(cwd, file.path);
+
           await mkdir(dirname(path), { recursive: true, mode: 0o700 });
           await writeFile(path, file.content, {
             mode: file.executable ? 0o700 : 0o600,
@@ -186,40 +310,80 @@ export async function applyProjectSetup(
           });
         }
         const launchRemaining = Date.parse(claim.deadline) - Date.now();
+
         if (launchRemaining <= 0) return rejectSetup(false);
-        const result = await executeWorkspaceWorkloadProcess({
-          cwd,
-          launch: { binary: shellBinary, arguments: ["./setup.sh"] },
-          timeoutMs: Math.min(launchRemaining, 60000),
-          signal: AbortSignal.timeout(launchRemaining),
-          answerFiles: {},
-          register: () => {
-            receipts.requireSetup(claim);
-            executed = true;
-          },
-        });
-        if (!result.retired) return receipts.markIndeterminate(claim);
-        if (result.processOutcome !== "exited" || result.exitCode !== 0)
-          return rejectSetup(true);
+        const protectedResult = isolation
+          ? await isolation.run(
+              await assertCanonicalDirectoryNoFollow(cwd),
+              () => {
+                executed = true;
+              },
+            )
+          : undefined;
+
+        if (protectedResult) {
+          if (protectedResult.exitCode !== 0) {
+            state.isolation.retire(protectedResult.completion.retirement);
+
+            return rejectSetup(true);
+          }
+        } else {
+          if (!shellBinary) invalid();
+          const result = await executeWorkspaceWorkloadProcess({
+            cwd,
+            launch: { binary: shellBinary, arguments: ["./setup.sh"] },
+            timeoutMs: Math.min(launchRemaining, 60000),
+            signal: AbortSignal.timeout(launchRemaining),
+            answerFiles: {},
+            register: () => {
+              receipts.requireSetup(claim);
+              executed = true;
+            },
+          });
+
+          if (!result.retired) return receipts.markIndeterminate(claim);
+          if (result.processOutcome !== "exited" || result.exitCode !== 0)
+            return rejectSetup(true);
+        }
         let fingerprint: string;
+
         try {
           ({ fingerprint } = await inspectSetupFiles(cwd));
         } catch (error) {
-          if (error instanceof SupervisorError && error.code === "PRECONDITION")
+          if (
+            error instanceof SupervisorError &&
+            error.code === "PRECONDITION"
+          ) {
+            if (protectedResult)
+              state.isolation.retire(protectedResult.completion.retirement);
+
             return rejectSetup(true);
+          }
           throw error;
         }
-        await writeFile(join(generation, "complete"), fingerprint, {
+        const completePath = join(generation, "complete");
+
+        isolation?.assertCompletionAuthority();
+        await writeFile(completePath, fingerprint, {
           flag: "wx",
           mode: 0o400,
           flush: true,
         });
-        const receipt = complete();
+        try {
+          isolation?.assertCompletionAuthority();
+        } catch (error) {
+          await unlink(completePath);
+          throw error;
+        }
+        const receipt = complete(protectedResult?.completion);
+
         await unlink(owner);
+
         return receipt;
       } catch (error) {
         if (!executed && error instanceof SupervisorError)
           return rejectSetup(false);
+        isolation?.hold();
         if (receipts.lookup(claim)?.phase === "accepted")
           receipts.markIndeterminate(claim);
         throw error;

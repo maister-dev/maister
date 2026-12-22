@@ -1,0 +1,419 @@
+import type {
+  IsolationCapability,
+  IsolationIntent,
+} from "../../../runtime/execution-isolation";
+import type { ProjectSetup } from "../../../runtime/execution-host-project-operation";
+import type { EffectiveIsolationPolicy } from "../../../runtime/isolation-access-policy";
+import type { ProtectedProjectSetupDriver } from "../../src/protected-project-setup";
+
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { release } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
+import {
+  setupMaterialKey,
+  setupOperationDigest,
+  setupResourceKey,
+} from "../../../runtime/execution-host-project-operation";
+import { isolationPolicyDigest } from "../../../runtime/isolation-access-policy";
+import {
+  captureDarwinExecutableIdentity,
+  startDarwinIsolationProbe,
+} from "../../scripts/isolation/darwin-launch";
+import { openHostState } from "../../src/host-state";
+import { stageProjectInput } from "../../src/managed-project-input";
+import { applyProtectedProjectSetup } from "../../src/project-dependency-setup";
+
+const execute = promisify(execFile);
+const digest = (value: string | Buffer): string =>
+  createHash("sha256").update(value).digest("hex");
+const fixtureHash = "d".repeat(64);
+const waitForApproval = `
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+const gate = process.argv[2];
+process.stdout.write("setup-waiting\\n");
+while (readFileSync(gate, "utf8") !== "allowed") await delay(20);
+const result = spawnSync("/bin/sh", ["./setup.sh"], { stdio: "inherit" });
+process.exitCode = result.status ?? 1;
+`;
+
+test(
+  "protected project setup registers an independent native owner before one bounded install",
+  { timeout: 20_000 },
+  async () => {
+    assert.ok(process.arch === "arm64" || process.arch === "x64");
+    const root = await realpath(await mkdtemp("/tmp/ms-setup."));
+    const state = openHostState({ stateDir: join(root, "state") });
+    const gate = join(root, "gate");
+    const verifier = join(root, "verify");
+    const entry = join(root, "entry.mjs");
+    const barrier = join(root, "barrier");
+    const profilePath = join(root, "setup.sb");
+    const forbidden = join(root, "sibling.txt");
+    let retirementUncertain = false;
+    let delayRelease = false;
+    let activeClaim: ProjectSetup;
+
+    try {
+      state.applyProjectBinding({
+        kind: "install",
+        projectId: "project-a",
+        repositoryId: "project-a",
+        sourceRevision: "2",
+        revision: "1",
+        digest: fixtureHash,
+        locator: "https://git.example.invalid/team/project.git",
+        ref: "refs/heads/main",
+      });
+      const capability: IsolationCapability = {
+        version: 1,
+        hostKey: state.hostKey,
+        storeId: state.storeId,
+        bootId: state.bootId,
+        build: "setup-fixture",
+        os: "darwin",
+        osVersion: release(),
+        arch: process.arch,
+        driver: "darwin_seatbelt",
+        driverVersion: "fixture",
+        profiles: [
+          {
+            workloadClass: "project_setup",
+            workspace: "none",
+            network: "none",
+            hardLimits: [],
+          },
+        ],
+      };
+      const script = `#!/bin/sh\nif (printf escaped > '${forbidden}') 2>/dev/null; then exit 1; fi\nprintf installed >> installed.txt\n`;
+      const content = Buffer.from(
+        JSON.stringify([
+          {
+            path: "setup.sh",
+            bytes: Buffer.from(script).toString("base64"),
+            executable: true,
+          },
+        ]),
+      );
+      const operationId = randomUUID();
+      const deadline = new Date(Date.now() + 15_000).toISOString();
+      const setup = {
+        operationId,
+        projectId: "project-a",
+        storeId: state.storeId,
+        hostId: "setup-host",
+        authorityDigest: fixtureHash,
+        grantRevision: "1",
+        sourceRevision: "2",
+        installGeneration: 1,
+        trustRevision: 1,
+        deadline,
+        physicalKey: setupResourceKey("project-a", "cap"),
+        scriptDigest: digest(script),
+        packageId: "fixture",
+        memberId: "member",
+        memberRef: "cap",
+        runnerDigest: fixtureHash,
+        projection: {
+          objectId: operationId,
+          byteLength: content.length,
+          sha256: digest(content),
+        },
+      };
+      const material = { ...setup, materialKey: setupMaterialKey(setup) };
+      const claim: ProjectSetup = {
+        ...material,
+        requestDigest: setupOperationDigest(material),
+      };
+
+      activeClaim = claim;
+      await stageProjectInput(state.stateDirReal!, claim.projection, content);
+      const policy: EffectiveIsolationPolicy = {
+        version: 1,
+        workspace: "none",
+        network: "none",
+        destinationIds: [],
+        serviceIds: [],
+        toolIds: [],
+        mcpIds: [],
+        readOnlyRootIds: [],
+        writableRootIds: [],
+        hardLimits: [],
+        limits: {
+          timeoutMs: 12_000,
+          memoryBytes: 1_073_741_824,
+          cpuMillicores: 1000,
+          processes: 16,
+        },
+      };
+      const intent: IsolationIntent = {
+        version: 1,
+        policy,
+        policyDigest: isolationPolicyDigest(policy),
+        authorityDigest: fixtureHash,
+        owner: {
+          kind: "project_setup",
+          operationId,
+          scope: { kind: "project", projectId: claim.projectId },
+        },
+        target: {
+          hostKey: state.hostKey,
+          storeId: state.storeId,
+          bootId: state.bootId,
+          capabilityDigest: isolationCapabilityDigest(capability),
+          workspace: null,
+        },
+        expiresAt: deadline,
+      };
+
+      await assert.rejects(
+        applyProtectedProjectSetup(state, claim, intent, undefined),
+        /driver is unavailable/,
+      );
+      const foreign = {
+        ...intent,
+        owner: {
+          ...intent.owner,
+          scope: { kind: "project" as const, projectId: "project-b" },
+        },
+      } as IsolationIntent;
+      let runs = 0;
+      let materialDirectory = "";
+      const node = await captureDarwinExecutableIdentity(process.execPath);
+
+      await Promise.all([
+        writeFile(entry, waitForApproval, { mode: 0o600 }),
+        writeFile(barrier, "", { mode: 0o600 }),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          fileURLToPath(
+            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+          ),
+          "-o",
+          gate,
+        ]),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-Wno-unused-function",
+          "-lbsm",
+          fileURLToPath(
+            new URL(
+              "../../native/maister-darwin-egress-peer.c",
+              import.meta.url,
+            ),
+          ),
+          "-o",
+          verifier,
+        ]),
+      ]);
+      const driver: ProtectedProjectSetupDriver = {
+        readCurrentCapability: () => capability,
+        async run({
+          directory,
+          timeoutMs,
+          signal,
+          register,
+          assertReleaseAuthority,
+        }) {
+          runs++;
+          materialDirectory = directory.realPath;
+          await writeFile(
+            profilePath,
+            [
+              "(version 1)",
+              "(allow default)",
+              "(deny network*)",
+              `(deny file-write* (require-not (subpath ${JSON.stringify(directory.realPath)})))`,
+            ].join("\n"),
+            { mode: 0o600 },
+          );
+          signal.throwIfAborted();
+          const probe = await startDarwinIsolationProbe({
+            gatePath: gate,
+            fixtureRoot: root,
+            workingDirectory: directory.realPath,
+            profilePath,
+            executable: node.path,
+            executableIdentity: node,
+            args: [entry, barrier],
+            mode: { kind: "developer" },
+            // The driver signal enforces the policy deadline. Leave time to prove cleanup.
+            timeoutMs: timeoutMs + 1_000,
+          });
+
+          const stop = () => probe.stop();
+          signal.addEventListener("abort", stop, { once: true });
+          if (signal.aborted) stop();
+
+          try {
+            await probe.waitForOutput(/setup-waiting/u);
+            await assert.rejects(
+              readFile(join(directory.realPath, "installed.txt")),
+              { code: "ENOENT" },
+            );
+            assert.equal(
+              state.projectOperations.lookup(activeClaim)?.phase,
+              "accepted",
+            );
+            const pid = probe.gatePid;
+
+            assert.ok(pid);
+            const { stdout } = await execute(
+              verifier,
+              ["monitor", String(pid)],
+              { env: {} },
+            );
+            const scopeKey = stdout.trim().split(" ")[1];
+
+            register({ driver: "darwin_seatbelt", scopeKey, monitorPid: pid });
+            // Model synchronous launch overhead before abort listeners can run.
+            if (delayRelease)
+              Atomics.wait(
+                new Int32Array(new SharedArrayBuffer(4)),
+                0,
+                0,
+                timeoutMs,
+              );
+            try {
+              assertReleaseAuthority();
+            } catch (error) {
+              stop();
+              await probe.waitForRetirement();
+              throw error;
+            }
+            await writeFile(barrier, "allowed");
+            const retired = await probe.waitForRetirement();
+
+            assert.equal(retired.retired, true);
+
+            return {
+              scopeKey,
+              exitCode: retired.exitCode!,
+              retirementDigest: digest(JSON.stringify(retired)),
+            };
+          } finally {
+            signal.removeEventListener("abort", stop);
+            try {
+              await probe.dispose();
+            } catch (error) {
+              retirementUncertain = true;
+              throw error;
+            }
+          }
+        },
+      };
+
+      await assert.rejects(
+        applyProtectedProjectSetup(state, claim, foreign, driver),
+        /is unavailable/,
+      );
+      assert.equal(runs, 0);
+      assert.equal(state.projectOperations.lookup(claim), null);
+
+      const receipt = await applyProtectedProjectSetup(
+        state,
+        claim,
+        intent,
+        driver,
+      );
+
+      assert.equal(receipt.phase, "completed");
+      assert.equal(
+        state.isolation.getOperation(operationId)?.retirement_kind,
+        "scope_empty",
+      );
+      assert.equal(
+        await readFile(join(materialDirectory, "installed.txt"), "utf8"),
+        "installed",
+      );
+      assert.deepEqual(
+        await applyProtectedProjectSetup(state, claim, intent, driver),
+        receipt,
+      );
+      assert.equal(runs, 1);
+      await assert.rejects(readFile(forbidden), { code: "ENOENT" });
+
+      const interruptedId = randomUUID();
+      const interruptedClaim = {
+        ...claim,
+        operationId: interruptedId,
+        installGeneration: 2,
+        projection: { ...claim.projection, objectId: interruptedId },
+      };
+      const nextMaterial = {
+        ...interruptedClaim,
+        materialKey: setupMaterialKey(interruptedClaim),
+      };
+      const nextClaim = {
+        ...nextMaterial,
+        requestDigest: setupOperationDigest(nextMaterial),
+      };
+      const nextIntent: IsolationIntent = {
+        ...intent,
+        owner: {
+          kind: "project_setup",
+          scope: { kind: "project", projectId: claim.projectId },
+          operationId: interruptedId,
+        },
+      };
+
+      await stageProjectInput(
+        state.stateDirReal!,
+        nextClaim.projection,
+        content,
+      );
+      const shortPolicy = {
+        ...policy,
+        limits: { ...policy.limits, timeoutMs: 2_000 },
+      };
+      const shortIntent = {
+        ...nextIntent,
+        policy: shortPolicy,
+        policyDigest: isolationPolicyDigest(shortPolicy),
+      };
+      await writeFile(barrier, "waiting");
+      activeClaim = nextClaim;
+      delayRelease = true;
+
+      await assert.rejects(
+        applyProtectedProjectSetup(state, nextClaim, shortIntent, driver),
+        /is unavailable/,
+      );
+      assert.equal(state.isolation.getOperation(interruptedId)?.phase, "held");
+      assert.equal(
+        (
+          await applyProtectedProjectSetup(
+            state,
+            nextClaim,
+            shortIntent,
+            driver,
+          )
+        ).phase,
+        "indeterminate",
+      );
+      assert.equal(runs, 2);
+      assert.equal(await readFile(barrier, "utf8"), "waiting");
+      await assert.rejects(
+        readFile(join(materialDirectory, "installed.txt")),
+        { code: "ENOENT" },
+      );
+    } finally {
+      state.close();
+      if (!retirementUncertain)
+        await rm(root, { recursive: true, force: true });
+    }
+  },
+);

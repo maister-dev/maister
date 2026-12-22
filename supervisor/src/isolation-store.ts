@@ -776,72 +776,72 @@ export function createIsolationStore(context: IsolationStoreContext) {
     });
   }
 
-  function retire(input: IsolationRetirement): void {
-    write(() => {
-      const proof = retirementInput.parse(input);
-      const scope = verify(proof);
-      const observedBoot =
-        proof.kind === "os_boot_changed" ? proof.observedOsBootIdentity : null;
+  function retireInTransaction(input: IsolationRetirement): void {
+    if (!db.isTransaction)
+      conflict("Isolation retirement requires its native owner transaction");
+    const proof = retirementInput.parse(input);
+    const scope = verify(proof);
+    const observedBoot =
+      proof.kind === "os_boot_changed" ? proof.observedOsBootIdentity : null;
 
-      if (scope.phase === "retired") {
-        if (
-          scope.retirement_kind !== proof.kind ||
-          scope.retirement_digest !== proof.retirementDigest ||
-          scope.retired_os_boot_identity !== observedBoot
-        )
-          conflict(
-            "Isolation retirement replay differs from the original proof",
-          );
-
-        return;
-      }
+    if (scope.phase === "retired") {
       if (
-        proof.kind === "scope_empty" &&
-        (scope.native_scope_key !== proof.nativeScopeKey ||
-          scope.os_boot_identity !== osBootIdentity ||
-          scope.pid_namespace !== pidNamespace)
+        scope.retirement_kind !== proof.kind ||
+        scope.retirement_digest !== proof.retirementDigest ||
+        scope.retired_os_boot_identity !== observedBoot
       )
         conflict(
-          "Isolation empty-scope evidence does not match the original native owner",
+          "Isolation retirement replay differs from the original proof",
         );
-      if (
-        proof.kind === "os_boot_changed" &&
-        (observedBoot !== osBootIdentity ||
-          observedBoot === scope.os_boot_identity)
-      )
-        conflict("Isolation boot evidence does not prove an OS reboot");
-      if (
-        proof.kind === "no_start" &&
-        (scope.registered_at !== null || scope.applied_at !== null)
-      )
-        conflict(
-          "An isolation owner with registration cannot retire as no-start",
-        );
-      const retiredAt = now().toISOString();
 
-      db.prepare(
-        `UPDATE isolation_process_scopes SET phase='retired',retirement_kind=?,retirement_digest=?,
-        retired_at=?,retired_os_boot_identity=?,hold_reason=NULL,next_retry_at=NULL WHERE execution_id=?`,
-      ).run(
-        proof.kind,
-        proof.retirementDigest,
-        retiredAt,
-        observedBoot,
-        scope.execution_id,
+      return;
+    }
+    if (
+      proof.kind === "scope_empty" &&
+      (scope.native_scope_key !== proof.nativeScopeKey ||
+        scope.os_boot_identity !== osBootIdentity ||
+        scope.pid_namespace !== pidNamespace)
+    )
+      conflict(
+        "Isolation empty-scope evidence does not match the original native owner",
       );
-      if (scope.session_process_command_id !== null) {
-        const changed = db
-          .prepare(
-            `UPDATE session_process_obligations
-          SET phase='released',retired_at=?,retired_os_boot_identity=?
-          WHERE command_id=? AND phase='registered'`,
-          )
-          .run(retiredAt, observedBoot, scope.session_process_command_id);
+    if (
+      proof.kind === "os_boot_changed" &&
+      (observedBoot !== osBootIdentity ||
+        observedBoot === scope.os_boot_identity)
+    )
+      conflict("Isolation boot evidence does not prove an OS reboot");
+    if (
+      proof.kind === "no_start" &&
+      (scope.registered_at !== null || scope.applied_at !== null)
+    )
+      conflict(
+        "An isolation owner with registration cannot retire as no-start",
+      );
+    const retiredAt = now().toISOString();
 
-        if (changed.changes !== 1)
-          conflict("Isolation retirement lost its linked ACP process owner");
-      }
-    });
+    db.prepare(
+      `UPDATE isolation_process_scopes SET phase='retired',retirement_kind=?,retirement_digest=?,
+      retired_at=?,retired_os_boot_identity=?,hold_reason=NULL,next_retry_at=NULL WHERE execution_id=?`,
+    ).run(
+      proof.kind,
+      proof.retirementDigest,
+      retiredAt,
+      observedBoot,
+      scope.execution_id,
+    );
+    if (scope.session_process_command_id !== null) {
+      const changed = db
+        .prepare(
+          `UPDATE session_process_obligations
+        SET phase='released',retired_at=?,retired_os_boot_identity=?
+        WHERE command_id=? AND phase='registered'`,
+        )
+        .run(retiredAt, observedBoot, scope.session_process_command_id);
+
+      if (changed.changes !== 1)
+        conflict("Isolation retirement lost its linked ACP process owner");
+    }
   }
 
   return {
@@ -852,6 +852,9 @@ export function createIsolationStore(context: IsolationStoreContext) {
           "SELECT * FROM isolation_process_scopes WHERE command_id=? AND store_id=?",
         )
         .get(commandId, storeId) as IsolationProcessScope | undefined) ?? null,
+    getOperation: (operationId: string): IsolationProcessScope | null =>
+      (db.prepare("SELECT * FROM isolation_process_scopes WHERE operation_id=? AND store_id=?")
+        .get(operationId, storeId) as IsolationProcessScope | undefined) ?? null,
     reserveInTransaction,
     registerInTransaction,
     applyInTransaction,
@@ -859,7 +862,8 @@ export function createIsolationStore(context: IsolationStoreContext) {
       write(() => registerInTransaction(input, null)),
     requestRetirement,
     hold,
-    retire,
+    retireInTransaction,
+    retire: (input: IsolationRetirement) => write(() => retireInTransaction(input)),
     hasCommandHold: (commandId: string): boolean =>
       Boolean(
         db
@@ -876,6 +880,11 @@ export function createIsolationStore(context: IsolationStoreContext) {
           )
           .get(operationId),
       ),
+    hasOtherWorkspaceHold: (key: string, executionId: string): boolean =>
+      Boolean(db.prepare(`
+        SELECT 1 FROM isolation_process_scopes
+        WHERE store_id=? AND physical_key=? AND phase<>'retired' AND execution_id<>? LIMIT 1
+      `).get(storeId, key, executionId)),
     hasWorkspaceHold: (key: string): boolean =>
       Boolean(
         db
