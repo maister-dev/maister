@@ -2,16 +2,16 @@ import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host";
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path, { join } from "node:path";
+import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 import {
   afterAll,
-  afterEach,
+  onTestFinished,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -56,7 +56,6 @@ import {
 } from "@/lib/scratch-runs/idle-resume";
 import {
   buildScratchPreCreateIntent,
-  computeScratchSetupDigest,
   persistScratchTurnInputCaptureInTx,
 } from "@/lib/scratch-runs/launch-commit";
 import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
@@ -80,6 +79,7 @@ import {
 import {
   applicationLifecycle,
   registerApplicationLifecycle,
+  resetApplicationLifecycleForTests,
 } from "@/lib/server-lifecycle";
 import {
   dispatchQueuedScratchMessages,
@@ -88,11 +88,10 @@ import {
   stopScratchWorkbench,
 } from "@/lib/scratch-runs/service";
 import { decoratePromptForPlanMode } from "@/lib/scratch-runs/launch";
-import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
-import { snapshotRunner } from "@/lib/acp-runners/resolve";
-import {
-  testPlatformRunnerRow,
-} from "@/lib/__tests__/runner-fixtures";
+import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
+import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { scratchSetupWithoutTools, seedScratchLifecycleProject } from "@/test-support/scratch-lifecycle";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
   attachFakeCanonicalEventSink,
   createFakeExecutionHost,
@@ -101,8 +100,8 @@ import {
 } from "@/test-support/fake-execution-host";
 import { git, initRepo } from "@/test-support/git-fixture";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 
@@ -119,43 +118,53 @@ const TINY_PNG = Buffer.from(
 );
 
 describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement (T25–T28)", () => {
-  let testDb: StartedPostgresTestDb;
+  let template: PostgresTestDbTemplate;
   let db: Db;
   let tmpRoot: string;
   let repoPath: string;
-  let worktreesDir: string;
-  let runtimeDir: string;
   let userId: string;
   let projectId: string;
-  let runnerRow: ReturnType<typeof testPlatformRunnerRow>;
-  let runnerSnapshot: ReturnType<typeof snapshotRunner>;
+  type ScratchProject = Awaited<ReturnType<typeof seedScratchLifecycleProject>>;
+  let runnerRow: ScratchProject["runnerRow"];
+  let runnerSnapshot: ScratchProject["runnerSnapshot"];
   let baseCommit: string;
   const hostTransports = new Map<string, FakeExecutionHost["transport"]>();
-  let priorLifecycle: ReturnType<typeof applicationLifecycle>;
-  const savedEnv: Record<string, string | undefined> = {};
 
   beforeAll(async () => {
-    for (const key of [
-      "DB_URL",
-      "MAISTER_WORKTREES_ROOT",
-      "MAISTER_RUNTIME_ROOT",
-      "MAISTER_MAX_CONCURRENT_RUNS",
-    ]) {
-      savedEnv[key] = process.env[key];
-    }
-    testDb = await startMainPostgresTestDb({
+    template = await startMainPostgresTestDbTemplate({
       databaseName: "scratch_phase5_lifecycle",
     });
-    process.env.DB_URL = testDb.databaseUrl;
-    db = testDb.db as unknown as Db;
+  });
 
-    tmpRoot = await mkdtemp(path.join(tmpdir(), "maister-scratch-p5-"));
-    repoPath = join(tmpRoot, "repo");
-    worktreesDir = join(tmpRoot, "worktrees");
-    runtimeDir = join(tmpRoot, "runtime");
-    process.env.MAISTER_WORKTREES_ROOT = worktreesDir;
-    process.env.MAISTER_RUNTIME_ROOT = runtimeDir;
-    process.env.MAISTER_MAX_CONCURRENT_RUNS = "8";
+  afterAll(() => template?.stop());
+
+  beforeEach(async () => {
+    const resources = new AsyncDisposableStack();
+
+    onTestFinished(() => resources.disposeAsync());
+    const root = await mkdtempReal("maister-scratch-p5-");
+
+    resources.defer(() => rm(root, { recursive: true, force: true }));
+    tmpRoot = root;
+    repoPath = join(root, "repo");
+    const current = await template.createDatabase();
+
+    resources.defer(() => current.stop());
+    resources.defer(() => {
+      authState.userId = "";
+      hostTransports.clear();
+      resetResolverForTests();
+      vi.unstubAllEnvs();
+    });
+    resources.defer(closeDb);
+    vi.stubEnv("DB_URL", current.databaseUrl);
+    vi.stubEnv("MAISTER_WORKTREES_ROOT", join(root, "worktrees"));
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "runtime"));
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "8");
+    db = current.db as unknown as Db;
+    const priorRuns = await db.select({ id: schema.runs.id }).from(schema.runs).limit(1);
+
+    expect(priorRuns, "Scratch lifecycle cases must start with an empty Run ledger").toEqual([]);
 
     await initRepo(repoPath);
     await writeFile(join(repoPath, "README.md"), "# Phase 5 Repo\n", "utf8");
@@ -163,152 +172,31 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
     await git(repoPath, "commit", "-m", "initial");
     baseCommit = (await git(repoPath, "rev-parse", "HEAD")).trim();
 
-    userId = randomUUID();
-    projectId = randomUUID();
+    ({ userId, projectId, runnerRow, runnerSnapshot } = await seedScratchLifecycleProject(db, repoPath));
     authState.userId = userId;
-    runnerRow = testPlatformRunnerRow("p5-codex", "codex");
+    const priorLifecycle = applicationLifecycle();
 
-    await db.insert(schema.users).values({
-      id: userId,
-      email: "phase5-scratch@example.test",
-      name: "Phase 5 Owner",
-      role: "admin",
-      accountStatus: "active",
-      mustChangePassword: false,
+    resources.defer(() => {
+      if (priorLifecycle) registerApplicationLifecycle(priorLifecycle);
+      else resetApplicationLifecycleForTests();
     });
-    await db.insert(schema.projects).values({
-      id: projectId,
-      slug: `p5-proj-${projectId.slice(0, 8)}`,
-      name: "Phase 5 Project",
-      repoPath,
-      repoUrl: "https://git.example.test/p5/repo.git",
-      mainBranch: "main",
-      taskKey: "P5",
-    });
-    await db.insert(schema.projectMembers).values({
-      projectId,
-      userId,
-      role: "owner",
-    });
-    await db
-      .insert(schema.platformAcpRunners)
-      .values(runnerRow)
-      .onConflictDoNothing();
-    const [platformRunner] = await db.select().from(schema.platformAcpRunners)
-      .where(eq(schema.platformAcpRunners.id, runnerRow.id));
-    if (!platformRunner) throw new Error("Missing pinned fixture runner");
-    runnerSnapshot = snapshotRunner(runnerCatalogEntry(platformRunner));
-    await db
-      .insert(schema.platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerRow.id })
-      .onConflictDoUpdate({
-        target: schema.platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerRow.id },
-      });
-
+    resources.defer(stopRuntimeEventConsumers);
     await fakeExecutionHosts(db, { fake: createFakeExecutionHost() });
-    priorLifecycle = applicationLifecycle();
+    const transportFor = (targetHostId: string): FakeExecutionHost["transport"] => {
+      const transport = hostTransports.get(targetHostId);
+
+      if (!transport) throw new Error(`Missing test transport for host ${targetHostId}`);
+
+      return transport;
+    };
+
     registerApplicationLifecycle({
-      outboundExecutionHostTransport: (targetHostId: string) => {
-        const transport = hostTransports.get(targetHostId);
-
-        if (!transport) {
-          throw new Error(`Missing test transport for host ${targetHostId}`);
-        }
-
-        return transport;
-      },
-      openExecutionHostObject: (
-        targetHostId: string,
-        objectId: string,
-        options?: {
-          range?: { start: number; end?: number };
-          signal?: AbortSignal;
-        },
-      ) => {
-        const transport = hostTransports.get(targetHostId);
-
-        if (!transport) {
-          throw new Error(`Missing test transport for host ${targetHostId}`);
-        }
-
-        return transport.openRuntimeObjectContent(objectId, options);
-      },
+      outboundExecutionHostTransport: transportFor,
+      openExecutionHostObject: (hostId, objectId, options) =>
+        transportFor(hostId).openRuntimeObjectContent(objectId, options),
       quiesce: () => {},
       drain: async () => {},
-    } as never);
-  });
-
-  afterEach(async () => {
-    authState.userId = userId;
-    const now = new Date();
-    // Leave capacity, command, capture, and retention state clean for the next scenario.
-    await db
-      .update(schema.runs)
-      .set({ status: "Done", endedAt: now })
-      .where(
-        and(
-          eq(schema.runs.projectId, projectId),
-          inArray(schema.runs.status, [
-            "Pending",
-            "Running",
-            "NeedsInput",
-            "NeedsInputIdle",
-          ]),
-        ),
-      );
-    await db
-      .update(schema.executionCommands)
-      .set({
-        state: "failed",
-        transportState: "acknowledged",
-        completedAt: now,
-        updatedAt: now,
-      })
-      .where(
-        inArray(schema.executionCommands.state, [
-          "queued",
-          "delivering",
-          "accepted",
-        ]),
-      );
-    await db
-      .update(schema.scratchTurnInputCaptures)
-      .set({
-        state: "abandoned",
-        leaseToken: null,
-        leaseExpiresAt: null,
-        updatedAt: now,
-      })
-      .where(
-        inArray(schema.scratchTurnInputCaptures.state, [
-          "staged",
-          "publishing",
-        ]),
-      );
-    await db.delete(schema.executionRuntimeObjectRetentionProgress);
-    hostTransports.clear();
-    await db
-      .insert(schema.projectMembers)
-      .values({ projectId, userId, role: "owner" })
-      .onConflictDoNothing();
-  });
-
-  afterAll(async () => {
-    if (priorLifecycle) {
-      registerApplicationLifecycle(priorLifecycle);
-    } else {
-      delete (globalThis as Record<symbol, unknown>)[
-        Symbol.for("maister.application-lifecycle.v1")
-      ];
-    }
-    await closeDb();
-    await testDb.stop();
-    await rm(tmpRoot, { recursive: true, force: true });
-    for (const [key, value] of Object.entries(savedEnv)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    });
   });
 
   /**
@@ -455,20 +343,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           runnerSnapshot,
           baseCommit,
           profileDigest: seededProfileDigest,
-          setup: {
-            bundleFiles: [],
-            bundleContentDigest: seededBundleDigest,
-            setupDigest: computeScratchSetupDigest({
-              profileDigest: seededProfileDigest,
-              bundleContentDigest: seededBundleDigest,
-              capabilityContent: seededCapability,
-              mcpServers: [],
-              supportedMcps: [],
-            }),
-            capabilityContent: seededCapability,
-            mcpServers: [],
-            supportedMcps: [],
-          },
+          setup: scratchSetupWithoutTools(seededProfileDigest, seededBundleDigest, seededCapability),
         });
     const seededWorkspaceDigest =
       seededPreCreateIntent?.workspaceInputDigest ?? "a".repeat(64);
@@ -1633,13 +1508,6 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         instructions:
           "# Pinned Host Capability Instructions\nUse pinned tools.\n",
       };
-      const setupDigest = computeScratchSetupDigest({
-        profileDigest,
-        bundleContentDigest,
-        capabilityContent,
-        mcpServers: [],
-        supportedMcps: [],
-      });
       const interruptedMsgId = randomUUID();
       const preCreateIntent = buildScratchPreCreateIntent({
         runId: env.runId,
@@ -1660,14 +1528,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         runnerSnapshot,
         baseCommit,
         profileDigest,
-        setup: {
-          bundleFiles: [],
-          bundleContentDigest,
-          setupDigest,
-          capabilityContent,
-          mcpServers: [],
-          supportedMcps: [],
-        },
+        setup: scratchSetupWithoutTools(profileDigest, bundleContentDigest, capabilityContent),
       });
 
       // Park the run in NeedsInputIdle (epoch 1 checkpointed & released) with matching workspaceInputDigest
@@ -4803,20 +4664,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         runnerSnapshot,
         baseCommit,
         profileDigest,
-        setup: {
-          bundleFiles: [],
-          bundleContentDigest,
-          setupDigest: computeScratchSetupDigest({
-            profileDigest,
-            bundleContentDigest,
-            capabilityContent: validCapability,
-            mcpServers: [],
-            supportedMcps: [],
-          }),
-          capabilityContent: validCapability,
-          mcpServers: [],
-          supportedMcps: [],
-        },
+        setup: scratchSetupWithoutTools(profileDigest, bundleContentDigest, validCapability),
       });
 
       await db
