@@ -1,4 +1,5 @@
 import type { IsolationIntent } from "../../../runtime/execution-isolation.ts";
+import type { DarwinCommandLocalGrants } from "../../src/darwin-command-local-grants.ts";
 import type { DarwinExecutableIdentity } from "../../src/darwin-executable-identity.ts";
 import type { DarwinOwnedScopeOwner } from "../../src/darwin-owned-scope.ts";
 import type { HostState } from "../../src/host-state.ts";
@@ -9,6 +10,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare.ts";
+import { prepareDarwinCommandLocalGrants } from "../../src/darwin-command-local-grants.ts";
 import { supportsQualifiedOfflineWorkload } from "../../src/workspace-workload-process.ts";
 import { workspaceIsolationKey } from "../../src/isolation-store.ts";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root.ts";
@@ -59,6 +61,7 @@ export function qualifyDarwinWorkspaceCommand(
       request.owner.assignmentId !== owner.assignmentId ||
       request.owner.assignmentEpoch !== owner.epoch ||
       request.owner.hostKey !== state.hostKey ||
+      intent.policy.toolIds.length !== 0 ||
       !supportsQualifiedOfflineWorkload(request.payload.workload)
     )
       throw new Error(
@@ -74,7 +77,7 @@ export function qualifyDarwinWorkspaceCommand(
       bootId: state.bootId,
     };
 
-    function assertOwner(phase: "pending" | "registered"): void {
+    function assertOwner(phase: "pending" | "registered"): string {
       signal.throwIfAborted();
       assertCapability?.();
       const retained = state.isolation.getCommand(commandId);
@@ -117,17 +120,40 @@ export function qualifyDarwinWorkspaceCommand(
         throw new Error(
           "Darwin workspace command lost its accepted request or workspace owner",
         );
+      return adopted.projectSlug;
     }
 
-    assertOwner("pending");
+    const projectId = assertOwner("pending");
     const privateRoot = await mkdtemp(join(root, "check."));
     let retired = false;
+    let localGrants: DarwinCommandLocalGrants | undefined;
+    const cacheLifetime = new AbortController();
     let appliedAt: string | undefined;
 
     try {
       await mkdir(join(privateRoot, "home"), { mode: 0o700 });
       await mkdir(join(privateRoot, "temp"), { mode: 0o700 });
+      const cacheOwner = {
+        executionId: reservation.executionId,
+        projectId,
+        toolFamily: "workspace-command",
+        intent,
+      };
+      const grants = await prepareDarwinCommandLocalGrants({
+        parent: await assertCanonicalDirectoryNoFollow(privateRoot),
+        owner: cacheOwner,
+        tools: [],
+        ownerSignal: AbortSignal.any([signal, cacheLifetime.signal]),
+        isCurrent: () => {
+          const phase = state.isolation.getCommand(commandId)?.phase;
+          return (phase === "pending" || phase === "registered") &&
+            assertOwner(phase) === projectId;
+        },
+      });
+      localGrants = grants;
       const environment = {
+        cache: grants.cache,
+        cacheSignal: grants.signal,
         commandIntent: intent,
         home: await assertCanonicalDirectoryNoFollow(join(privateRoot, "home")),
         temp: await assertCanonicalDirectoryNoFollow(join(privateRoot, "temp")),
@@ -154,6 +180,7 @@ export function qualifyDarwinWorkspaceCommand(
         },
         async assertCurrent() {
           assertOwner("registered");
+          await grants.verify(cacheOwner);
         },
         assertReleaseAuthority() {
           assertOwner("registered");
@@ -222,7 +249,7 @@ export function qualifyDarwinWorkspaceCommand(
         commandEnvironment: environment,
         mode: { kind: "developer" },
         timeoutMs: timeout,
-        signal,
+        signal: grants.signal,
       });
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
@@ -273,7 +300,13 @@ export function qualifyDarwinWorkspaceCommand(
         await transport.dispose();
       }
     } finally {
-      if (retired) await rm(privateRoot, { recursive: true, force: true });
+      cacheLifetime.abort();
+      if (retired) {
+        await localGrants?.dispose(async () => {
+          if (!retired) throw new Error("Private Darwin cache lacks native retirement evidence");
+        });
+        await rm(privateRoot, { recursive: true, force: true });
+      }
     }
   };
 }

@@ -78,6 +78,8 @@ export type DarwinOwnedProtectedEnvironment = Readonly<{
 
 export type DarwinOwnedCommandEnvironment = Readonly<{
   commandIntent: IsolationIntent;
+  cache: WorkspaceFileRoot;
+  cacheSignal: AbortSignal;
   home: WorkspaceFileRoot;
   temp: WorkspaceFileRoot;
   output?: WorkspaceFileRoot;
@@ -430,6 +432,7 @@ export async function authorizeDarwinOwnedScope(
         ? {
             HOME: command.home.realPath,
             TMPDIR: command.temp.realPath,
+            XDG_CACHE_HOME: command.cache.realPath,
             PATH: "/usr/bin:/bin",
             ...(command.output
               ? {
@@ -494,6 +497,7 @@ export async function authorizeDarwinOwnedScope(
           [
             command.home,
             command.temp,
+            command.cache,
             ...(command.output ? [command.output] : []),
           ].map((root) => verifyWorkspaceFileRoot(root)),
         ),
@@ -522,6 +526,7 @@ export async function authorizeDarwinOwnedScope(
     if (facade) assertDarwinOwnedFacadeEnvironment(owner, facade);
     if (command) assertDarwinOwnedCommandEnvironment(owner, command);
     deadline.remainingMs();
+    command?.cacheSignal.throwIfAborted();
     signal.throwIfAborted();
     if (control.destroyed || control.readableEnded || !control.writable)
       throw new Error("Darwin native control lease is no longer writable");

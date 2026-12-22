@@ -468,8 +468,8 @@ export async function prepareDarwinWorkspaceCommandProfile(
   executable: string,
   environment: DarwinOwnedCommandEnvironment,
 ): Promise<Awaited<ReturnType<typeof prepareSeatbeltProfile>>> {
-  const { home, temp, output } = environment;
-  const roots = [workspace, home, temp, ...(output ? [output] : [])];
+  const { home, temp, cache, output } = environment;
+  const roots = [workspace, home, temp, cache, ...(output ? [output] : [])];
 
   await Promise.all(roots.map((root) => verifyWorkspaceFileRoot(root)));
 

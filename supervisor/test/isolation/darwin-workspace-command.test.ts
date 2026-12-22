@@ -145,6 +145,11 @@ for (const fixture of [
         const command = [
           `if { read -r value < ${JSON.stringify(sibling)}; }; then exit 91; fi`,
           'test "$( < offline-edit.txt )" = original || exit 92',
+          'test -n "$XDG_CACHE_HOME" && test -d "$XDG_CACHE_HOME" || exit 95',
+          'test ! -e "$XDG_CACHE_HOME/cache-entry" || exit 96',
+          'printf cache-value > "$XDG_CACHE_HOME/cache-entry" || exit 97',
+          'test "$(< "$XDG_CACHE_HOME/cache-entry")" = cache-value || exit 98',
+          'printf "%s" "$XDG_CACHE_HOME" > command-cache-path',
           ...(slow
             ? ["printf started > check-started", "while :; do :; done"]
             : []),
@@ -600,6 +605,9 @@ for (const fixture of [
           true,
         );
         assert.equal(await readFile(sibling, "utf8"), "private sibling\n");
+        const cache = await readFile(join(workspace.checkout, "command-cache-path"), "utf8");
+        assert.ok(cache.startsWith(join(root, "check.")));
+        assert.equal(existsSync(cache), false);
         if (slow) {
           assert.equal(await readFile(started, "utf8"), "started");
           assert.equal(
