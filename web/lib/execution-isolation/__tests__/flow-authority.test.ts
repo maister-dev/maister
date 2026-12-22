@@ -6,6 +6,13 @@ import { expect, it } from "vitest";
 
 import { flowYamlV1Schema } from "@/lib/config.schema";
 import { resolveOfflineFlowAuthority } from "@/lib/execution-isolation/flow-authority";
+import { offlineCommandPrefix } from "@/lib/execution-isolation/offline-commands";
+import {
+  captureAddressedFlowWorkloads,
+  gateWorkloadDeclarationId,
+  nodeWorkloadDeclarationId,
+} from "@/lib/flows/addressed-workload-input";
+import { compileManifest } from "@/lib/flows/graph/compile";
 import { manifestDigest } from "@/lib/flows/digest";
 
 const definition = {
@@ -236,4 +243,89 @@ it("IT-EDGE-ISO-19 refuses effective MCP, unbound catalogs, and inherited secret
       executionPolicy: { preset: "assisted" },
     }),
   ).toBeNull();
+});
+
+const prefixGate = {
+  id: "verify-prefix",
+  kind: "command_check",
+  command: "test -f prefix-witness.txt",
+} as const;
+const prefixNode = {
+  id: "prepare",
+  type: "cli",
+  action: { command: "touch prefix-witness.txt" },
+  transitions: { success: "repair" },
+} as const;
+
+it.each(["cli", "check"] as const)(
+  "qualifies only literal inline command gates on a %s prefix node",
+  (type) => {
+    const manifest = flowYamlV1Schema.parse({
+      ...definition,
+      nodes: [
+        { ...prefixNode, type, pre_finish: { gates: [prefixGate] } },
+        ...definition.nodes,
+      ],
+    });
+
+    expect(resolveOfflineFlowAuthority(source(manifest))).not.toBeNull();
+    expect(offlineCommandPrefix(manifest)).toEqual([
+      { nodeId: prefixNode.id, workload: type, gateIds: [prefixGate.id] },
+    ]);
+    const [workloads] = captureAddressedFlowWorkloads(compileManifest(manifest), undefined);
+    expect(JSON.parse(Buffer.from(workloads.bytes).toString("utf8"))).toEqual([
+      expect.objectContaining({
+        id: nodeWorkloadDeclarationId(prefixNode.id),
+        workload: type,
+        command: prefixNode.action.command,
+      }),
+      expect.objectContaining({
+        id: gateWorkloadDeclarationId(prefixNode.id, prefixGate.id),
+        workload: "check",
+        command: prefixGate.command,
+      }),
+    ]);
+  },
+);
+
+it.each([
+  ["a template", { ...prefixGate, command: "echo {{input}}" }],
+  ["a package asset", { ...prefixGate, command: "test -f $MAISTER_FLOW_DIR/marker" }],
+  ["a skill", { ...prefixGate, skill: "extra" }],
+  ["an advisory gate", { ...prefixGate, mode: "advisory" }],
+  ["an input artifact", { ...prefixGate, inputArtifacts: ["source"] }],
+  ["an output artifact", { ...prefixGate, output: { id: "result", kind: "generic_file" } }],
+  ["a different gate kind", { ...prefixGate, kind: "skill_check" }],
+  ["an unknown option", { ...prefixGate, timeoutMs: 500 }],
+  ["no command", { ...prefixGate, command: undefined }],
+  ["an invalid gate id", { ...prefixGate, id: "../unknown" }],
+] as const)("refuses prefix command gates with %s", (_name, gate) => {
+  const manifest = flowYamlV1Schema.parse({
+    ...definition,
+    nodes: [
+      { ...prefixNode, pre_finish: { gates: [gate] } },
+      ...definition.nodes,
+    ],
+  });
+
+  expect(resolveOfflineFlowAuthority(source(manifest))).toBeNull();
+});
+
+it("rejects ambiguous prefix gates, other pre-finish options and author gates", () => {
+  for (const nodes of [
+    [
+      { ...prefixNode, pre_finish: { gates: [prefixGate, { ...prefixGate, command: "true" }] } },
+      ...definition.nodes,
+    ],
+    [
+      { ...prefixNode, pre_finish: { gates: [prefixGate], callback: "helper.sh" } },
+      ...definition.nodes,
+    ],
+    [
+      prefixNode,
+      { ...definition.nodes[0], pre_finish: { gates: [prefixGate] } },
+    ],
+  ]) {
+    expect(resolveOfflineFlowAuthority(source(flowYamlV1Schema.parse({ ...definition, nodes })))).toBeNull();
+  }
 });

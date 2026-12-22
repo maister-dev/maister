@@ -13,7 +13,7 @@ import type { Db } from "./db";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import {
@@ -26,8 +26,12 @@ import {
   requiresIsolation,
 } from "./operation-demand";
 import { workspaceWorkloadCommandId } from "./workspace-workload-id";
-import { nodeWorkloadDeclarationId } from "@/lib/flows/addressed-workload-input";
 import {
+  gateWorkloadDeclarationId,
+  nodeWorkloadDeclarationId,
+} from "@/lib/flows/addressed-workload-input";
+import {
+  gateResults,
   nodeAttempts,
   runs,
   executionIsolationBindings as bindings,
@@ -82,6 +86,56 @@ type CommandInput = Pick<
   | "artifactKeys"
 >;
 
+/** The gate must be the sole active evaluation and the latest row for its declaration. */
+async function activeCommandGate(
+  db: Db,
+  runId: string,
+  nodeAttemptId: string,
+  gateId: string,
+): Promise<string> {
+  const latest = db
+    .select({ id: gateResults.id })
+    .from(gateResults)
+    .where(and(eq(gateResults.nodeAttemptId, nodeAttemptId), eq(gateResults.gateId, gateId)))
+    .orderBy(desc(gateResults.createdAt), desc(gateResults.id))
+    .limit(1);
+  const active = await db
+    .select({
+      id: gateResults.id,
+      runId: gateResults.runId,
+      gateId: gateResults.gateId,
+      kind: gateResults.kind,
+      mode: gateResults.mode,
+      inputArtifactRefs: gateResults.inputArtifactRefs,
+      outputArtifactRef: gateResults.outputArtifactRef,
+      staleFrom: gateResults.staleFrom,
+      verdict: gateResults.verdict,
+      latestId: sql<string | null>`(${latest})`,
+    })
+    .from(gateResults)
+    .where(and(
+      eq(gateResults.nodeAttemptId, nodeAttemptId),
+      eq(gateResults.status, "running"),
+      isNull(gateResults.endedAt),
+    ))
+    .limit(2);
+  const gate = active[0];
+  if (
+    active.length !== 1 ||
+    gate.id !== gate.latestId ||
+    gate.runId !== runId ||
+    gate.gateId !== gateId ||
+    gate.kind !== "command_check" ||
+    gate.mode !== "blocking" ||
+    gate.inputArtifactRefs !== null ||
+    gate.outputArtifactRef !== null ||
+    gate.staleFrom !== null ||
+    gate.verdict !== null
+  )
+    refuseUnqualifiedCompanion("flow_command");
+  return gate.id;
+}
+
 /** Bind the declaration to the currently running node attempt or the ordered Pending probe. */
 async function operationKey(
   db: Db,
@@ -100,14 +154,24 @@ async function operationKey(
       refuseUnqualifiedCompanion("requirement_probe");
     return `preflight:${payload.declarationId}`;
   }
-  const node = admission.commands.find(
-    ({ nodeId, workload }) =>
-      payload.workload === workload &&
-      payload.declarationId === nodeWorkloadDeclarationId(nodeId),
-  );
-  if (!node) refuseUnqualifiedCompanion("flow_command");
+  const declarations: { node: OfflineCommand; gateId?: string }[] = [];
+  for (const node of admission.commands) {
+    if (
+      payload.workload === node.workload &&
+      payload.declarationId === nodeWorkloadDeclarationId(node.nodeId)
+    )
+      declarations.push({ node });
+    if (payload.workload === "check") {
+      for (const gateId of node.gateIds ?? []) {
+        if (payload.declarationId === gateWorkloadDeclarationId(node.nodeId, gateId))
+          declarations.push({ node, gateId });
+      }
+    }
+  }
+  if (declarations.length !== 1) refuseUnqualifiedCompanion("flow_command");
+  const [{ node, gateId }] = declarations;
   const attempts = await db
-    .select({ id: nodeAttempts.id })
+    .select({ id: nodeAttempts.id, completion: nodeAttempts.actionCompletion })
     .from(nodeAttempts)
     .innerJoin(runs, eq(runs.id, nodeAttempts.runId))
     .where(
@@ -125,7 +189,11 @@ async function operationKey(
     )
     .limit(2);
   if (attempts.length !== 1) refuseUnqualifiedCompanion("flow_command");
-  return `node:${attempts[0].id}`;
+  const [attempt] = attempts;
+  if (gateId === undefined) return `node:${attempt.id}`;
+  if (attempt.completion?.result.ok !== true)
+    refuseUnqualifiedCompanion("flow_command");
+  return `gate:${await activeCommandGate(db, assignment.runId, attempt.id, gateId)}`;
 }
 
 export async function workspaceIntent(

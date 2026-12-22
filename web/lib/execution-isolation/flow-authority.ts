@@ -296,6 +296,8 @@ export function offlineWorkspaceDecision(
   manifest: FlowYamlV1,
 ): StoredIsolationDecision | null {
   if (!hasWorkspaceCommands(manifest) || !settings.project || !session.required) return null;
+  const commands = offlineCommandPrefix(manifest);
+  if (!commands) return null;
   const project = settings.project;
   const decision = resolveIsolationPolicy({
     platform: settings.platform.policy,
@@ -319,7 +321,7 @@ export function offlineWorkspaceDecision(
         kind: "offline_flow_commands",
         flowAuthority: session.sourceRevisions.authorityDigest,
         requirements: manifest.requirements ?? [],
-        commands: offlineCommandPrefix(manifest),
+        commands,
       }),
     },
   };

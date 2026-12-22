@@ -216,12 +216,18 @@ confirmed.
 
 Web can admit the offline Darwin developer profile for literal requirement
 probes and a linear prefix of CLI and check nodes before one coding node.
+Each prefix node may declare literal `command_check` gates in `blocking`
+mode. The existing execution policy still controls evaluation and whether a
+failure blocks progression. A skipped gate starts no process. An executed
+gate must match its own running evaluation on the same node attempt.
+Its command ID is derived from that evaluation, separate from the node.
 The [Flow authority](../../web/lib/execution-isolation/flow-authority.ts)
 checks every declaration before the first effect. Both the ACP session
 and workspace command profiles are required. The command has a separate
 project decision with no runner grants. It runs only on the selected direct
 host in its own worktree. Templates, executable assets, form answers,
-command gates and arbitrary branches stay outside this Web path.
+gates declared as advisory, non-command gates and arbitrary branches stay
+outside this Web path.
 
 The [command owner](../../web/lib/execution-host/workspace-isolation.ts)
 matches the Pending probe or current Running attempt, freezes the original

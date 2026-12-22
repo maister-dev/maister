@@ -8,7 +8,7 @@ import type {
 } from "../../../runtime/workspace-output-verification";
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { and, asc, eq } from "drizzle-orm";
@@ -38,6 +38,7 @@ import {
   flowRevisions,
   flowRunnerRemaps,
   flows,
+  gateResults,
   nodeAttempts,
   runs,
   runSessionIncarnations,
@@ -45,8 +46,13 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
-import { WorkspaceOutputVerificationResponseSchema } from "@/lib/execution-host/workspace-prepare-schema";
+import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
+import {
+  WorkspaceOutputVerificationResponseSchema,
+  WorkspaceWorkloadResultSchema,
+} from "@/lib/execution-host/workspace-prepare-schema";
 import { outputVerificationCommandId } from "@/lib/execution-host/workspace-output-verification-control";
+import { gateWorkloadDeclarationId } from "@/lib/flows/addressed-workload-input";
 import { manifestDigest } from "@/lib/flows/digest";
 import { resolveArtifactContent } from "@/lib/flows/graph/artifact-content";
 import * as supervisor from "@/lib/supervisor-client";
@@ -72,6 +78,9 @@ type RepairRequest = Readonly<{
     id: string;
     type: "cli" | "check";
     action: { command: string };
+    pre_finish?: {
+      gates: readonly { id: string; kind: "command_check"; command: string }[];
+    };
     transitions: { success: string };
   }[];
 }>;
@@ -372,6 +381,25 @@ async function verifyCorrection(
   };
 }
 
+async function seedProjectCheck(repo: string, root: string): Promise<void> {
+  const sibling = join(root, "sibling", "private.txt");
+  await mkdir(join(root, "sibling"), { mode: 0o700 });
+  await writeFile(sibling, "outside\n", { flag: "wx", mode: 0o600 });
+  expect(await readFile(sibling, "utf8")).toBe("outside\n");
+  const script = [
+    'test "$( < command-output )" = generated || exit 91',
+    `if { read -r value < ${JSON.stringify(sibling)}; } 2>read-error; then exit 92; fi`,
+    'case "$( < read-error )" in',
+    '  *"private.txt: Operation not permitted"|*"private.txt: Permission denied") printf denied >&2 ;;',
+    "  *) exit 93 ;;",
+    "esac",
+    "printf verified",
+  ].join("\n");
+  await writeFile(join(repo, "test-project.sh"), script, { flag: "wx" });
+  await git(repo, "add", "test-project.sh");
+  await git(repo, "commit", "-qm", "Add offline project check");
+}
+
 async function withRepairAttempt(
   request: RepairRequest,
   verify: (input: {
@@ -389,6 +417,7 @@ async function withRepairAttempt(
       const { userId, projectId, runnerId } = project;
 
       session.userId = userId;
+      if (request.prefix?.length) await seedProjectCheck(project.repo, root);
       const taskId = await installRepairFlow(
         db,
         root,
@@ -410,7 +439,7 @@ async function withRepairAttempt(
   );
 }
 
-it("T29 retires the Bash requirement and literal CLI and check before the Darwin Flow session", async () => {
+it("IT-ISO-09 T29 retires the probe, CLI, check and project gate before the Darwin Flow session", async () => {
   await withRepairAttempt({
     prompt: "Create offline-edit.txt.",
     onSessionUnavailable: "fail",
@@ -423,19 +452,43 @@ it("T29 retires the Bash requirement and literal CLI and check before the Darwin
       },
       {
         id: "verify", type: "check",
-        action: { command: 'test "$( < command-output )" = generated && printf verified' },
+        action: { command: "test -s command-output" },
+        pre_finish: {
+          gates: [{ id: "project-test", kind: "command_check", command: "source ./test-project.sh" }],
+        },
         transitions: { success: "author" },
       },
     ],
-  }, async ({ db, host, run }) => {
+  }, async ({ db, host, root, run }) => {
     const runId = await run();
     const commands = await db.select().from(executionCommands)
       .where(and(eq(executionCommands.runId, runId), eq(executionCommands.kind, "workspace.run")))
       .orderBy(asc(executionCommands.createdAt));
-    expect(commands.map(({ payload }) => payload.workload)).toEqual(["requirementProbe", "cli", "check"]);
+    expect(commands.map(({ payload }) => payload.workload)).toEqual(["requirementProbe", "cli", "check", "check"]);
+    expect(commands[3].payload.declarationId).toBe(gateWorkloadDeclarationId("verify", "project-test"));
+    expect(await db.select().from(gateResults).where(eq(gateResults.runId, runId))).toMatchObject([{
+      gateId: "project-test", status: "passed", verdict: { verdict: "pass", reasons: ["verified"] },
+    }]);
+    expect(await readFile(join(root, "sibling", "private.txt"), "utf8")).toBe("outside\n");
+    const gate = commands[3];
+    const references = WorkspaceWorkloadResultSchema.shape.objects.parse(gate.result?.objects);
+    const streams = new Map<string, string>();
+    for (const { objectId, sha256 } of references) {
+      const { object, content } = await readRuntimeObjectContent({ db, runId, objectId });
+      expect(object).toMatchObject({
+        executionHostId: gate.executionHostId, executionAssignmentId: gate.executionAssignmentId,
+        sha256, sizeBytes: BigInt(content.bytes.length),
+      });
+      expect(createHash("sha256").update(content.bytes).digest("hex")).toBe(sha256);
+      if (object.mimeType === "text/plain")
+        streams.set(object.logicalName, new TextDecoder().decode(content.bytes));
+    }
+    expect(Object.fromEntries(streams)).toEqual({
+      "workload-stdout.txt": "verified", "workload-stderr.txt": "denied",
+    });
     const bindings = await db.select().from(executionIsolationBindings)
       .where(eq(executionIsolationBindings.runId, runId));
-    expect(bindings).toHaveLength(4);
+    expect(bindings).toHaveLength(5);
     const sessionBinding = bindings.find((row) => row.ownerKind === "acp_session");
     if (!sessionBinding?.appliedAt) throw new Error("Missing applied author session");
     for (const command of commands) {
