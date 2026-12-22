@@ -15,6 +15,16 @@ import { assertCaseInventory, caseInventory } from "./vitest-case-inventory.mjs"
 import { testMaxWorkers } from "./validation-resources.mjs";
 
 // Explicit owning seams make a renamed or undiscovered suite fail the lane.
+// Remote operational agent controls (ADR-251) — balanced 2 per shard across 3 shards.
+export const remoteOperationalControls = [
+  "lib/agents/__tests__/remote-operational.integration.test.ts",
+  "lib/agents/__tests__/remote-triager.integration.test.ts",
+  "lib/agents/__tests__/remote-intake.integration.test.ts",
+  "lib/specialist-assignments/__tests__/remote-company.integration.test.ts",
+  "lib/execution-host/__tests__/operational-profiles.integration.test.ts",
+  "lib/db/__tests__/remote-operational-upgrade.integration.test.ts",
+];
+
 export const laneSuites = {
   supervisor: [
     "host-identity", "runtime-event-outbox", "runtime-event-ack",
@@ -97,13 +107,7 @@ export const laneSuites = {
     "lib/execution-host/__tests__/registration-intent.integration.test.ts",
     "lib/execution-host/__tests__/remote-registration.integration.test.ts",
     "lib/execution-host/__tests__/repository-read.integration.test.ts",
-    // Remote operational agent controls (ADR-251) — balanced 2 per shard across 3 shards.
-    "lib/agents/__tests__/remote-operational.integration.test.ts",
-    "lib/agents/__tests__/remote-triager.integration.test.ts",
-    "lib/agents/__tests__/remote-intake.integration.test.ts",
-    "lib/specialist-assignments/__tests__/remote-company.integration.test.ts",
-    "lib/execution-host/__tests__/operational-profiles.integration.test.ts",
-    "lib/db/__tests__/remote-operational-upgrade.integration.test.ts",
+    ...remoteOperationalControls,
   ],
   // AT-16: one real production web (fresh `next build`, `server.ts`) under a
   // kernel isolation driver against a real supervisor — runs alone because
@@ -589,7 +593,7 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
     failure = laneFailure(failure, cleanupErrors, caughtSignal);
     if (recordLane) {
       try {
-        const receipt = { observation, phase, files, passed, digest, moduleMs, cleanupErrors: cleanupErrors.length };
+        const receipt = { observation, phase, files, passed, digest, moduleMs, concurrency, cleanupErrors: cleanupErrors.length };
 
         await writeFile(join(directory, "lane.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
       } catch (error) {

@@ -67,7 +67,15 @@ export function ciTestReceipt(context, sample, lane, build) {
   } else assert.equal(exitCode, null);
 
   let moduleMs = null;
+  let timingProfile = null;
   if (job === "execution-data-plane" && sample.complete && exitCode === 0) {
+    const { profile, platform, arch } = sample;
+    const { concurrency } = lane;
+
+    assert(["cold", "warm"].includes(profile) && ["darwin", "linux"].includes(platform) &&
+      ["arm64", "x64"].includes(arch), "Invalid Web A/B timing profile");
+    assert(Number.isSafeInteger(concurrency) && concurrency > 0, "Invalid Web A/B concurrency");
+    timingProfile = { profile, platform, arch, concurrency };
     assert(Array.isArray(lane.moduleMs) && lane.moduleMs.length === files.length, "Missing Web A/B timings");
     moduleMs = Array.from(lane.moduleMs, value => {
       assert(Number.isSafeInteger(value) && value > 0, "Invalid Web A/B timing");
@@ -93,7 +101,7 @@ export function ciTestReceipt(context, sample, lane, build) {
 
   return {
     schema: 1, job, revision, run, attempt, node, shard, observation: sample.observation,
-    expectedSuites: files.length, passed, digest, buildDigest, phase, cleanupErrors, exitCode, moduleMs,
+    expectedSuites: files.length, passed, digest, buildDigest, phase, cleanupErrors, exitCode, moduleMs, timingProfile,
     complete: sample.complete, truncated: sample.truncated === true, metrics,
   };
 }

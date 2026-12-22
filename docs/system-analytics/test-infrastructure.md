@@ -184,6 +184,23 @@ module durations rounded up to milliseconds, including test hooks and
 excluding imports. The JSON reporter's first-to-last case span omits file
 hooks. Keep setup, build and runner overhead separate when evaluating
 shards. Failed or incomplete attempts have no usable module timings.
+The Web timing profile records the cache declaration, OS, architecture
+and worker count from the lane. From the matching clean checkout, use
+`node scripts/compare-web-shards.mjs part1.json part2.json part3.json`
+with one diagnostic per part. Append additional complete triplets to
+compute medians. Supply only runs with comparable runner and install
+conditions. The command checks the source revision, profile, selection
+counts and title digests. It rejects mixed attempts, duplicate observations,
+incomplete data and concurrent workers.
+
+The local comparison keeps the six remote operational controls on their
+existing parts. It assigns the remaining files by descending median cost,
+breaking ties by path, lowest total and then shard number. It restores
+manifest order within each part and replays every input vector. Totals,
+worst part and standard deviation describe module milliseconds only.
+The projection cannot establish wall time, memory headroom or a scheduling
+change. Validate any proposed split against real runs before adoption.
+Keep this output local because it contains file paths.
 A killed job can leave only a progress sample or no upload. Check both
 `complete` and `exitCode` and require a verified lane report. Never combine
 attempts. Isolation and Stage D retain their own evidence protocols.

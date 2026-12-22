@@ -5,6 +5,7 @@ import YAML from "yaml";
 import { fileURLToPath } from "node:url";
 
 import { validateStandaloneReceipt, assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
+import { compareWebShards } from "./compare-web-shards.mjs";
 import { ciTestReceipt } from "./ci-test-receipt.mjs";
 import { databaseSites, databaseWrapperCalls, fixtureWrites } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
@@ -648,8 +649,12 @@ test("CI diagnostics bind the whole attempt, reject partial success and discard 
   assert.throws(() => ciTestReceipt(web, { ...sample, job: web.job }, partition), /selection mismatch/u);
   const selected = webShardFiles(laneSuites.web, 1, 3);
   const moduleMs = selected.map((_, index) => 100 + index);
-  const observed = { ...sample, job: web.job };
-  const timed = { ...lane, files: selected, moduleMs };
+  const observed = { ...sample, job: web.job, profile: "cold", platform: "linux", arch: "x64" };
+  const timed = { ...lane, files: selected, moduleMs, concurrency: 1 };
+  const { timingProfile } = ciTestReceipt(web, observed, timed);
+
+  assert.deepEqual(timingProfile, { profile: "cold", platform: "linux", arch: "x64", concurrency: 1 });
+  assert.throws(() => ciTestReceipt(web, { ...observed, arch: "private" }, timed));
 
   assert.deepEqual(ciTestReceipt(web, observed, timed).moduleMs, moduleMs);
   for (const invalid of [null, [], moduleMs.slice(1), [...moduleMs, 1],
@@ -668,4 +673,44 @@ test("CI diagnostics bind the whole attempt, reject partial success and discard 
   assert.doesNotMatch(JSON.stringify(receiptWithBuild), /private/u);
   for (const change of [{ actual: "other" }, { invocationId: "peer" }, { revision: "0".repeat(40) }])
     assert.throws(() => ciTestReceipt(external, recorded, api, { ...build, ...change }), /mismatch/u);
+});
+
+test("Web shard projection joins comparable full attempts without changing the runner", () => {
+  const revision = "a".repeat(40);
+  const receipts = ["11", "12", "13"].flatMap(run => [1, 2, 3].map(shard => {
+    const files = webShardFiles(laneSuites.web, shard, 3);
+    const observation = `11111111-2222-3333-4444-555555555${run}${shard}`;
+    const context = { revision, job: "execution-data-plane", run, attempt: "1", shard, node: process.versions.node };
+    const sample = {
+      ...context, schema: 4, observation, profile: "cold", platform: "linux", arch: "x64", complete: true, exitCode: 0,
+    };
+    const moduleMs = files.map(() => shard === 1 ? (run === "12" ? 200 : 20) : 1);
+
+    return ciTestReceipt(context, sample, {
+      files, passed: files.length, digest: String(shard).repeat(64), phase: "complete", cleanupErrors: 0,
+      observation, moduleMs, concurrency: 1,
+    });
+  }));
+  const result = compareWebShards(receipts, revision);
+
+  assert.equal(result.medianCosts[laneSuites.web[0]], 20);
+  assert.deepEqual(result, compareWebShards(receipts.toReversed(), revision));
+  assert.equal(result.replay.length, 3);
+  assert(result.projected.worst < result.current.worst);
+  assert.equal(result.projected.total, result.current.total);
+  assert.deepEqual(result.proposed.flat().sort(), laneSuites.web.toSorted());
+  for (const [i, group] of result.proposed.entries()) {
+    assert.deepEqual(group, laneSuites.web.filter(path => group.includes(path)));
+    for (const file of webShardFiles(laneSuites.web, i + 1, 3).slice(-2)) assert(group.includes(file));
+  }
+  assert.throws(() => compareWebShards(receipts.slice(1), revision), /Missing shard/);
+  assert.throws(() => compareWebShards([...receipts, receipts[0]], revision), /repeated observation/);
+  const first = receipts[0];
+  for (const change of [
+    { attempt: "2" }, { revision: "c".repeat(40) }, { digest: "f".repeat(64) },
+    { phase: "cleanup" }, { cleanupErrors: 1 }, { truncated: true }, { complete: false },
+    { moduleMs: first.moduleMs.slice(1) }, { moduleMs: first.moduleMs.with(0, 0) },
+    { timingProfile: { ...first.timingProfile, profile: "warm" } },
+    { timingProfile: { ...first.timingProfile, concurrency: 2 } },
+  ]) assert.throws(() => compareWebShards(receipts.with(0, { ...first, ...change }), revision));
 });
