@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import { isolationFiles, laneSuites, webRemainderFiles } from "./run-stage-ab-tests.mjs";
-import { COVERAGE_GROUPS, testIdsInSource } from "./validate-requirement-coverage.mjs";
+import { COVERAGE_GROUPS, matrixRows, testIdPattern, testIdsInSource } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
 import { isolationPreflightFiles } from "./isolation-ci-evidence.mjs";
 
@@ -21,6 +22,42 @@ function vitestFiles(pkg) {
   return JSON.parse(output).map(({ file, projectName }) => ({
     path: relative(root, file).replaceAll("\\", "/"), project: projectName,
   }));
+}
+
+const requirements = new Map();
+for (const [group, config] of Object.entries(COVERAGE_GROUPS)) {
+  // UI compliance has its own evidence table and validator.
+  if (group === "ui-compliance") continue;
+  for (const [id, row] of matrixRows(read(config.matrixPath), config.prefixes)) {
+    for (const test of new Set(row.primaryTest.match(testIdPattern(config.prefixes)))) {
+      const references = requirements.get(test) ?? [];
+
+      references.push({ group, id, status: row.status });
+      requirements.set(test, references);
+    }
+  }
+}
+
+// Static leads for review. A call site can execute many times or never.
+function locations(source, pattern) {
+  return source.split("\n").flatMap((line, i) => pattern.test(line) ? [i + 1] : []);
+}
+
+function fixtureSites(source) {
+  return {
+    allocation: locations(source, /\b(?:start\w*PostgresTestDb\w*|createDatabase)\s*\(/),
+    migration: locations(source, /\b(?:migrate\w*|start\w*PostgresTestDbUpTo)\s*\(/),
+    pool: locations(source, /\b(?:new (?:Pool|Client)|createTestPool|createPostgresPool|pool\.connect)\s*\(/),
+    transaction: locations(source, /\.transaction\s*\(|["'`]BEGIN\b/i),
+    serverDdl: locations(source, /\b(?:CREATE|ALTER|DROP)\s+(?:DATABASE|ROLE|TABLESPACE|EXTENSION|SYSTEM)\b/i),
+    restart: locations(source, /\b(?:restart\w*|kill|crash\w*)\s*\(/),
+    rawRun: locations(source, /insert\s+into\s+(?:"?public"?\.)?"?runs"?\b/i),
+    typedRun: locations(source, /\.insert\(\s*(?:schema\.)?runs\b/),
+    parentInsert: locations(source, /insert\s+into\s+"?(?:users|projects|runners|execution_assignments|tasks)\b/i),
+    timer: locations(source, /\b(?:setTimeout|setInterval|delay|sleep|waitForTimeout)\s*\(/),
+    environment: locations(source, /\b(?:delete process\.env|process\.env\.\w+\s*=(?!=)|vi\.stubEnv\()/),
+    skip: locations(source, /\b(?:it|test|describe)\.(?:skip|only|todo|skipIf|runIf|fixme)\b/),
+  };
 }
 
 const tracked = git("ls-files", "-z").split("\0").filter(file => /\.(?:test|spec)\.m?[jt]sx?$/.test(file));
@@ -55,9 +92,11 @@ const rows = tracked.map(path => {
     : path.endsWith(".qualification.test.ts") ? "qualification" : "unit";
   const platform = linuxOnly.includes(path.slice(4)) && path.startsWith("web/") ? "linux" : "all";
   const selected = owners(path, project);
+  const ids = [...testIdsInSource(source, prefixes)].sort();
   assert.ok(selected.length, "No package script owns " + path);
   return {
-    path, project, platform, owners: selected, ids: [...testIdsInSource(source, prefixes)].sort(),
+    path, project, platform, owners: selected, ids, primaryFor: ids.flatMap(id => requirements.get(id) ?? []),
+    sites: fixtureSites(source),
     setup: [...new Set(source.match(/\b(?:start\w*PostgresTestDb\w*|startProductionFaultSuite|startRealSupervisor|startRealWeb|buildProductionWeb)(?=\s*\()/g) ?? [])],
     directRunInsert: /insert\s+into\s+"?runs"?\b/i.test(source),
   };
@@ -66,7 +105,54 @@ const expected = rows.filter(row => /^(?:web|supervisor|mcp)\//.test(row.path) &
   row.project !== "browser" && (row.platform === "all" || row.platform === process.platform));
 const keys = list => list.map(row => row.project + ":" + row.path).sort();
 assert.deepEqual(keys(collected), keys(expected), "Vitest project discovery differs from tracked test files");
+const byPath = new Map(rows.map(row => [row.path, row]));
+const { values } = parseArgs({ options: { report: { type: "string", multiple: true } } });
+
+function reportCases(report) {
+  const cases = [];
+  function record(file, project, title, status, durationMs) {
+    const row = byPath.get(file);
+    assert(row, "Report contains an untracked suite: " + file);
+    const ids = [...new Set(title.join(" ").match(testIdPattern(prefixes)))].sort();
+    cases.push({ file, project, title, status, durationMs, ids,
+      primaryFor: ids.flatMap(id => requirements.get(id) ?? []) });
+  }
+
+  function browser(suites, ancestors) {
+    for (const suite of suites) {
+      const parents = [...ancestors, suite.title];
+      for (const spec of suite.specs) {
+        for (const run of spec.tests) {
+          const file = "web/e2e/" + spec.file;
+          assert(byPath.get(file)?.project === "browser" || file === "web/e2e/auth.setup.ts", "Wrong browser owner: " + file);
+          const title = [...parents, spec.title];
+          if (file === "web/e2e/auth.setup.ts") {
+            cases.push({ file, project: run.projectName, title, status: run.status, setup: true });
+          } else {
+            record(file, run.projectName, title, run.status, run.results.reduce((sum, result) => sum + result.duration, 0));
+          }
+        }
+      }
+      browser(suite.suites ?? [], parents);
+    }
+  }
+
+  if (report.testResults) {
+    for (const suite of report.testResults) {
+      const file = relative(root, suite.name).replaceAll("\\\\", "/");
+      const row = byPath.get(file);
+      assert(row && row.project !== "browser", "Wrong Vitest owner: " + file);
+      for (const item of suite.assertionResults)
+        record(file, row.project, [...item.ancestorTitles, item.title], item.status, item.duration);
+    }
+    assert.equal(cases.length, report.numTotalTests, "Partial Vitest case inventory");
+  } else browser(report.suites, []);
+  assert(cases.length, "No recorded cases");
+  return cases;
+}
+
+const reports = (values.report ?? []).map(file => reportCases(JSON.parse(readFileSync(file, "utf8"))));
 console.log(JSON.stringify({
   revision: git("rev-parse", "HEAD").trim(), platform: process.platform, node: process.version,
-  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), rows,
+  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), rows, reports,
 }));

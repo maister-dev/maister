@@ -13,8 +13,13 @@ is recorded; the existing denied-root and durable-worker core is Implemented.
 
 Run `pnpm --silent test:inventory` from the root after installation to reconcile
 tracked tests with Vitest project discovery on the current platform. The JSON
-reports file owners and source markers. Use the case reports from each owner
-to verify actual execution, parameterized titles, skips and browser projects.
+reports file owners, primary requirement links and source line numbers
+for likely setup, SQL, lifecycle and timing work. Review those candidates
+in context. A line count cannot measure execution frequency.
+Pass one or more `--report <path>` arguments for local Vitest or Playwright
+JSON to join fully qualified titles, IDs, outcomes and timings. Reports
+remain separate so a diagnostic rerun cannot fill gaps in an earlier run.
+Keep this output private. Use each lane's validators to verify completeness.
 
 For local measurements use
 `node scripts/observe-tests.mjs warm pnpm --filter maister-web test:integration test-support/__tests__/pg-template.integration.test.ts`.
