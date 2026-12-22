@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 complete browser qualification and C10 local runtime checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C7 Chromium, C8 witness comparison and C9 local browser diagnostics. Hosted CI is not authorized.
 
 ## Settings
 
@@ -557,6 +557,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Wire bounded diagnostics for External and A/B Web and Supervisor. Exercise the External and Supervisor report join locally and reject identity, selection and build drift.
   - [x] Bind the labelled Web remainder to tracked sources and the private attempt summary. Reject missing, foreign and duplicate suites and impossible pass totals.
   - [x] Record hook-inclusive module durations for successful Web A/B shards in selection order. Reject incomplete or malformed timing vectors without publishing module paths.
+  - [x] Wire External Chromium to its own attempt summary. Verify rejection of changed project, digest, selection size, build owner, browser errors, skips and retry passes and check the retained artifact path.
   - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
@@ -1001,6 +1002,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T15/T16. Clean dc1c75611 49/49. Strengthened counter witness alone 48/49, random numbers 412941520 and 759117377. The previous membership tests checked their own inserts. Production admission restores 1 and 2. Keep all database assertions and call the actual query. Removed the invalid agent node type on the CLI attempt. First draft also failed discovery with an unsupported Vitest method. GREEN default and seed 91241 on Node 24, default Node 26, 49/49 each. Reference join digest fc27a3df8068, 2 containers and migrations both sides, 49 distinct drops and 53 clean pool retirements each. Uninstrumented RED 8.35 s vs instrumented GREEN 12.41 s, diagnostic only. The shuffled command recorded one stats loss with one confirmed container departure and no recheck errors.
 
 - C9 T37/T39. Initial receipts could not establish the actual worker and host profile. Collect it for the Web module vector. Replay matching complete attempts only with one worker. The synthetic comparison retains the six fixed remote controls and all 84 owners in canonical manifest order within each proposed shard. Control, requirement and external collector tests passed 65/65 on both Node lines. No workflow or actual assignment change. No real timing triplets or savings claim.
+
+- C9 T39. Node 24 and 26 each passed 66 selector and coverage controls, including a five-owner synthetic Playwright report. The public artifact excludes private titles, errors and paths. validate:docs and validate:requirements passed. A real local browser receipt and hosted upload verification remain separate gates.
 
 ## Commit Plan
 

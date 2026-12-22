@@ -161,12 +161,21 @@ includes both individual migration timings.
 
 ### CI attempt diagnostics
 
-The External, Web remainder and A/B Web and Supervisor integration commands run inside
+The External integration and browser jobs, Web remainder and A/B Web and
+Supervisor integration commands run inside
 `scripts/observe-tests.mjs` with a private root below `runner.temp`. Only
-the outer runner writes `lane.json`. It records the selected files and
+the outer integration runner writes `lane.json`. It records the selected files and
 the first failing phase, then the number of terminal cleanup errors.
 A successful collection includes a digest of the per-file title inventory.
 The digest measures drift. It does not establish independent coverage.
+
+For External Chromium, the wrapper writes a private `browser.json` after
+cleanup. It records the first failing phase, cleanup error count and planned
+selection. On success the summary checks the External requirement inventory
+and rebuilds the plan digest from Playwright JSON. It requires the setup
+project and four authenticated owners, one first-attempt pass per selected
+case and the same invocation for compilation and browser execution.
+A failed attempt keeps its exit and phase without claiming any passed count.
 
 `scripts/ci-test-receipt.mjs` joins this record to one observation. The
 join requires the source SHA, job, Node, run and attempt. The shard selects

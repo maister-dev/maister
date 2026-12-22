@@ -30,6 +30,66 @@ test("custom reporter receipts cannot pass empty, drifted, stale or retried stan
   ]) assert.throws(() => verify({ ...receipt, ...change }), assert.AssertionError);
 });
 
+test("External browser diagnostics match the exact built invocation, selection and first results", () => {
+  const context = { job: "external-browser-acceptance", revision: "a".repeat(40), run: "123", attempt: "1", node: process.versions.node };
+  const observation = "11111111-2222-3333-4444-555555555555";
+  const invocation = "aaaaaaaa-2222-3333-4444-555555555555";
+  const sample = {
+    ...context, observation, schema: 4, exitCode: 0, complete: true,
+    ledgers: [{ invocation, roles: { runner: 1, build: 2 } }],
+  };
+  const files = ["authed/m16-external-operations.spec.ts","authed/r1-structured-ask.spec.ts","authed/run-schedules.spec.ts","authed/scratch-detail.spec.ts","setup/auth.setup.ts"];
+  const lane = {
+    observation, invocation, files, phase: "complete", cleanupErrors: 0, selected: 5,
+    digest: "a0b9c645b8547137b71e1daf7a17706f0bacd157f961bc71331a700ff015d1e2",
+  };
+  const build = { invocationId: invocation, revision: context.revision, buildId: "private", actual: "private" };
+  const suites = files.map((owner, i) => ({
+    file: owner.split("/")[1],
+    specs: [{ id: "id-" + i, tests: [{
+      projectName: owner.split("/")[0], status: "expected", expectedStatus: "passed",
+      results: [{ status: "passed", retry: 0 }],
+    }] }],
+  }));
+  const report = { errors: [], suites };
+  const receipt = ciTestReceipt(context, sample, lane, build, report);
+
+  const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const job = workflow.jobs[context.job];
+  const measured = job.steps.find(step => step.id === "measured_browser");
+  const publish = job.steps.find(step => step.with?.name?.startsWith("test-diagnostics-"));
+
+  assert.equal(job.if, undefined);
+  assert.equal(measured.env.MAISTER_TEST_CI_RECEIPT, "1");
+  assert.equal(measured.env.MAISTER_TEST_EVIDENCE_DIR, "${{ runner.temp }}/maister-observation");
+  assert.equal(measured.env.PLAYWRIGHT_JSON_OUTPUT_FILE, "${{ runner.temp }}/external-browser.json");
+  assert.match(measured.run, /observe-tests\.mjs cold pnpm --filter maister-web test:e2e --project=authed/u);
+  assert(measured.run.trim().endsWith('node scripts/validate-external-collection.mjs browser "$PLAYWRIGHT_JSON_OUTPUT_FILE"'));
+  assert(job.steps.some(step => step.run === "node scripts/ci-test-receipt.mjs" &&
+    step.if === "always() && steps.measured_browser.outcome != 'skipped'"));
+  assert.equal(publish.if, "always()");
+  assert.match(publish.with.name, /github\.run_attempt/u);
+  assert.equal(publish.with.path, "${{ runner.temp }}/maister-diagnostic.json");
+  assert.throws(() => ciTestReceipt(context, sample, lane, build, { ...report, errors: ["private"] }),
+    error => error.message === "Browser report contains errors");
+  assert.equal(receipt.passed, 5);
+  assert.equal(receipt.digest, lane.digest);
+  assert.doesNotMatch(JSON.stringify(receipt), /private|auth.setup|m16-external/);
+  for (const change of [{ files: files.slice(1) }, { invocation: observation }, { digest: "a".repeat(64) }, { selected: 4 }])
+    assert.throws(() => ciTestReceipt(context, sample, { ...lane, ...change }, build, report));
+
+  for (const change of [{ projectName: "other" }, { results: [] }, { results: [{ status: "passed", retry: 1 }] },
+    { results: [{ status: "skipped", retry: 0 }] }]) {
+    const altered = structuredClone(report);
+    Object.assign(altered.suites[0].specs[0].tests[0], change);
+    assert.throws(() => ciTestReceipt(context, sample, lane, build, altered));
+  }
+  const failed = ciTestReceipt(context, { ...sample, exitCode: 7 }, { ...lane, phase: "playwright", cleanupErrors: 1 });
+  assert.equal(failed.phase, "playwright");
+  assert.equal(failed.passed, null);
+  assert.equal(failed.exitCode, 7);
+});
+
 test("fixture writes keep case and shared setup separate without logging SQL or values", () => {
   const writes = fixtureWrites("case.ts", [
     'import { runs as history } from "@/lib/db/schema";',

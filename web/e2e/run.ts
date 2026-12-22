@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -399,6 +400,9 @@ export async function runE2eInvocation(
   let invocationError: unknown;
   let e2eInvocation: E2eInvocation | undefined;
   let testDatabase: StartedPostgresTestDb | undefined;
+  let planned: Awaited<ReturnType<typeof plannedSelection>> | undefined;
+  let phase: "setup" | "collection" | "build" | "playwright" | "complete" =
+    "setup";
 
   try {
     throwIfE2eInvocationInterrupted(signal);
@@ -421,7 +425,6 @@ export async function runE2eInvocation(
     );
     const stateRoot = e2eInvocation.environment.MAISTER_E2E_STATE_ROOT;
     const args = selectionArguments(discovery ? [] : arguments_);
-    let planned: Awaited<ReturnType<typeof plannedSelection>> | undefined;
 
     if (!discovery) {
       const collectionEnvironment = buildE2ePlaywrightEnvironment(
@@ -434,6 +437,7 @@ export async function runE2eInvocation(
         worktreesRoot,
       );
 
+      phase = "collection";
       planned = await plannedSelection(stateRoot, () =>
         runE2eChild(
           {
@@ -452,6 +456,7 @@ export async function runE2eInvocation(
         ),
       );
       throwIfE2eInvocationInterrupted(signal);
+      phase = "setup";
       const seed = selectBrowserSeed(planned.owners);
 
       logger.info(
@@ -523,6 +528,7 @@ export async function runE2eInvocation(
 
     // Keep compilation outside Playwright's server readiness deadline.
     if (!discovery) {
+      phase = "build";
       const buildExit = await runE2eChild(
         {
           program: process.execPath,
@@ -550,6 +556,7 @@ export async function runE2eInvocation(
       throwIfE2eInvocationInterrupted(signal);
     }
 
+    phase = "playwright";
     const playwrightExit = await runE2eChild(
       {
         program: process.execPath,
@@ -578,8 +585,11 @@ export async function runE2eInvocation(
     if (playwrightExit !== 0)
       invocationError = new E2eChildExitError("Playwright", playwrightExit);
 
-    if (playwrightExit === 0 && planned)
+    if (playwrightExit === 0 && planned) {
+      phase = "collection";
       await verifySelection(stateRoot, planned);
+      phase = "complete";
+    }
 
     return playwrightExit;
   } catch (error) {
@@ -617,6 +627,29 @@ export async function runE2eInvocation(
         result.status === "rejected" ? [result.reason] : [],
       ),
     ];
+
+    if (environment.MAISTER_TEST_CI_RECEIPT === "1" && e2eInvocation) {
+      const { invocation } = e2eInvocation;
+
+      try {
+        await writeFile(
+          path.join(invocation.directory, "browser.json"),
+          JSON.stringify({
+            invocation: invocation.id,
+            observation: environment.MAISTER_TEST_OBSERVATION_ID,
+            phase:
+              phase === "complete" && cleanupErrors.length ? "cleanup" : phase,
+            files: planned?.owners ?? null,
+            digest: planned?.digest ?? null,
+            selected: planned?.count ?? null,
+            cleanupErrors: cleanupErrors.length,
+          }),
+          { flag: "wx", mode: 0o600 },
+        );
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
 
     if (cleanupErrors.length > 0) {
       if (invocationError !== undefined) {

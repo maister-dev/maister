@@ -187,18 +187,33 @@ jobs:
         run: pnpm --filter maister-web exec playwright install --with-deps chromium
 
       - name: Verify external browser acceptance workflows and collection
+        id: measured_browser
         env:
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/external-browser.json
         run: |
-          pnpm --filter maister-web test:e2e --project=authed \
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:e2e --project=authed \
             e2e/m16-external-operations.spec.ts \
             e2e/r1-structured-ask.spec.ts \
             e2e/run-schedules.spec.ts \
             e2e/scratch-detail.spec.ts \
             --reporter=list,json
           node scripts/validate-external-collection.mjs browser "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+      - name: Summarize the browser attempt
+        if: always() && steps.measured_browser.outcome != 'skipped'
+        run: node scripts/ci-test-receipt.mjs
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
   integration:
     name: integration remainder (web testcontainers)

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
-import { externalIntegrationFiles } from "./validate-external-collection.mjs";
+import { assertExternalCollection, externalIntegrationFiles } from "./validate-external-collection.mjs";
 
 function counter(value) {
   if (value == null) return null;
@@ -17,6 +17,10 @@ function counter(value) {
 function selection(job, shard) {
   if (job === "execution-data-plane") return webShardFiles(laneSuites.web, shard, 3);
   assert.equal(shard, undefined);
+  if (job === "external-browser-acceptance") return [
+    "authed/m16-external-operations.spec.ts", "authed/r1-structured-ask.spec.ts",
+    "authed/run-schedules.spec.ts", "authed/scratch-detail.spec.ts", "setup/auth.setup.ts",
+  ];
   if (job === "external-api-integration") return externalIntegrationFiles();
   if (job === "integration") {
     // Compare the runner's filesystem discovery with tracked sources independently.
@@ -31,9 +35,41 @@ function selection(job, shard) {
   return laneSuites.supervisor;
 }
 
+// This owner has no repeatEach. Rebuild the private reporter's digest from
+// Playwright's independent JSON, using the collecting file even for shared tests.
+function browserPasses(lane, report) {
+  assert(Array.isArray(report.errors) && report.errors.length === 0, "Browser report contains errors");
+  const entries = new Set();
+  const owners = new Set();
+  function visit(suites, file) {
+    for (const suite of suites) {
+      const path = file ?? suite.file;
+      for (const spec of suite.specs ?? []) {
+        for (const run of spec.tests) {
+          const owner = run.projectName + "/" + path;
+          assert(run.expectedStatus === "passed" && run.status === "expected" && run.results.length === 1 &&
+            run.results[0].retry === 0 && run.results[0].status === "passed", "Expected one first-attempt browser pass");
+          assert(typeof spec.id === "string" && spec.id.length > 0);
+          const entry = JSON.stringify([owner, spec.id, 0]);
+          assert(!entries.has(entry), "Repeated browser result");
+          entries.add(entry);
+          owners.add(owner);
+        }
+      }
+      visit(suite.suites ?? [], path);
+    }
+  }
+  visit(report.suites);
+  assert.deepEqual([...owners].sort(), lane.files, "Unexpected browser owner");
+  assert.equal(entries.size, lane.selected, "Browser count mismatch");
+  assert.equal(createHash("sha256").update(JSON.stringify([...entries].sort())).digest("hex"),
+    lane.digest, "Browser digest mismatch");
+  return entries.size;
+}
+
 // Build the public diagnostic from scalars only. Never export a runner object,
 // invocation record, error text, title, command, path or environment.
-export function ciTestReceipt(context, sample, lane, build) {
+export function ciTestReceipt(context, sample, lane, build, report) {
   const { job, revision, run, attempt, node, shard } = context;
   const files = selection(job, shard);
 
@@ -48,13 +84,17 @@ export function ciTestReceipt(context, sample, lane, build) {
   const exitCode = counter(sample.exitCode);
   const phase = lane?.phase ?? "incomplete";
   const cleanupErrors = counter(lane?.cleanupErrors);
-  const passed = counter(lane?.passed);
+  const browser = job === "external-browser-acceptance";
+  const passed = browser ? (exitCode === 0 ? browserPasses(lane, report) : null) : counter(lane?.passed);
   const digest = lane?.digest ?? null;
 
   if (lane) {
     assert(lane.observation === sample.observation, "Lane mismatch");
-    assert.deepEqual(lane.files, files, "Lane selection mismatch");
-    assert(["setup", "build", "reaper", "vitest", "collection", "cleanup", "complete"].includes(phase));
+    if (!(browser && exitCode !== 0 && lane.files === null))
+      assert.deepEqual(lane.files, files, "Lane selection mismatch");
+    const phases = browser ? ["setup", "build", "playwright", "collection", "cleanup", "complete"]
+      : ["setup", "build", "reaper", "vitest", "collection", "cleanup", "complete"];
+    assert(phases.includes(phase));
     if (digest !== null) assert(typeof digest === "string" && /^[a-f0-9]{64}$/u.test(digest));
   }
   if (sample.complete) {
@@ -83,7 +123,8 @@ export function ciTestReceipt(context, sample, lane, build) {
     });
   }
   let buildDigest = null;
-  if (job === "external-api-integration" && exitCode === 0) {
+  if ((browser || job === "external-api-integration") && exitCode === 0) {
+    if (browser) assert.equal(lane.invocation, build?.invocationId, "Browser build owner mismatch");
     assert(build && build.revision === revision, "External production build revision mismatch");
     assert(typeof build.buildId === "string" && build.buildId.length > 0 && build.buildId === build.actual,
       "External production build artifact mismatch");
@@ -116,9 +157,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const env = process.env;
   const root = join(env.RUNNER_TEMP, "maister-observation");
   const sample = await readOne(root, "test-resources-*/resources.json");
-  const lane = await readOne(root, "test-resources-*/maister-ab-*/lane.json");
+  const browser = env.GITHUB_JOB === "external-browser-acceptance";
+  const lane = await readOne(root, browser ? "test-resources-*/maister-e2e/processes/*/browser.json"
+    : "test-resources-*/maister-ab-*/lane.json");
+  const report = browser && sample?.exitCode === 0
+    ? JSON.parse(await readFile(join(env.RUNNER_TEMP, "external-browser.json"), "utf8")) : undefined;
+  if (report) assertExternalCollection("browser", report);
   let build;
-  if (env.GITHUB_JOB === "external-api-integration" && sample?.exitCode === 0) {
+  if ((browser || env.GITHUB_JOB === "external-api-integration") && sample?.exitCode === 0) {
     const directory = new URL("../web/.next/", import.meta.url);
     const handle = JSON.parse(await readFile(new URL(".maister-lane-build", directory), "utf8"));
     const actual = (await readFile(new URL("BUILD_ID", directory), "utf8")).trim();
@@ -129,7 +175,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     job: env.GITHUB_JOB, revision: env.GITHUB_SHA, run: env.GITHUB_RUN_ID,
     attempt: env.GITHUB_RUN_ATTEMPT, node: process.versions.node,
     shard: process.argv[2] === undefined ? undefined : Number(process.argv[2]),
-  }, sample, lane, build);
+  }, sample, lane, build, report);
 
   await writeFile(join(env.RUNNER_TEMP, "maister-diagnostic.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
 }

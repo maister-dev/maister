@@ -103,7 +103,8 @@ references with `pnpm validate:requirements`. For selector changes, run
 `pnpm test:stage-ab-lane` and `pnpm test:external-collection`. Verify the
 actual reports from the affected lanes before accepting a change.
 Match the [CI attempt diagnostics](docs/system-analytics/test-infrastructure.md#ci-attempt-diagnostics)
-to the job, shard, source revision and attempt of each A/B, External or Web remainder report.
+to the job, shard, source revision and attempt of each A/B, External
+(integration and Chromium) or Web remainder report.
 For an offline Web A/B projection, supply all three matching summaries to
 `node scripts/compare-web-shards.mjs part1.json part2.json part3.json`.
 The command leaves shard membership unchanged.
