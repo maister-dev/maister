@@ -231,8 +231,14 @@ static int run_prompt(long id, const char *outside, unsigned short port, const c
         } else if (repository_free) {
             if (edit_workspace() == 0 || !denied(errno)) return 125;
             if (verify_read_only_permission(session_id) != 0) return 125;
-        } else if (edit_workspace() != 0 || unlink("offline-edit.txt") != 0) {
-            return 125;
+        } else {
+            if (edit_workspace() != 0) return 125;
+            if (strstr(request, "exceed-inspection-limit") != NULL) {
+                if (truncate("offline-edit.txt", 2 * 1024 * 1024) != 0) return 125;
+            } else if (strstr(request, "leave-operational-edit") == NULL &&
+                       unlink("offline-edit.txt") != 0) {
+                return 125;
+            }
         }
         if (strstr(request, "hold-operational-prompt") != NULL) {
             if (write_home_file("operational-prompt.fixture", "ready\n") != 0) return 125;
