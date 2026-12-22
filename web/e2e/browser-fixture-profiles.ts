@@ -2,7 +2,7 @@
 // projects that reuse a spec. Only Playwright decides which cases run.
 // Reads describe known shared data, not permission to shrink the standard
 // install: a test can also depend on seeded SQL, Git or global runtime state.
-// The orchestrator owns the shared agent package and m22 owns the cutover Run.
+// The agent package is shared by the three coordinator writers. M22 owns the cutover Run.
 function standard<const T extends readonly string[]>(
   ...reads: T
 ): {
@@ -30,17 +30,20 @@ const profiles = {
   "authed/consensus-resolution.spec.ts": standard("m17"),
   "authed/desk.spec.ts": standard("desk", "workTable"),
   "authed/evaluation-lab.spec.ts": standard("board"),
-  "authed/execution-host-contract.spec.ts": standard("executionHost"),
+  "authed/execution-host-contract.spec.ts": {
+    seed: "selected",
+    reads: ["executionHost"],
+  },
   "authed/flow-editor.spec.ts": standard("m27Editor"),
   "authed/flow-package-viewer.spec.ts": standard("users", "flowViewer"),
   "authed/flow-studio-artifacts.spec.ts": standard(
     "flowStudioWait",
     "flowStudioArtifacts",
   ),
-  "authed/flow-target-delegation.spec.ts": standard(
-    "orchestrator",
-    "orchestratorFlow",
-  ),
+  "authed/flow-target-delegation.spec.ts": {
+    seed: "selected",
+    reads: ["orchestratorFlow"],
+  },
   "authed/flow-waits.spec.ts": standard(),
   "authed/flows-authoring.spec.ts": standard("flowsAuthoring"),
   "authed/forked-package-loop.spec.ts": standard("board"),
@@ -78,7 +81,10 @@ const profiles = {
   "authed/model-suggestions.spec.ts": { seed: "base", reads: [] },
   "authed/multi-run-cost-policy.spec.ts": standard("board"),
   "authed/observatory-cost-breakdown.spec.ts": standard("board"),
-  "authed/orchestrator-loop.spec.ts": standard("orchestrator"),
+  "authed/orchestrator-loop.spec.ts": {
+    seed: "selected",
+    reads: ["orchestrator"],
+  },
   "authed/outbound-webhooks.spec.ts": standard("board"),
   "authed/output-repair-rework.spec.ts": { seed: "base", reads: [] },
   "authed/package-management.spec.ts": standard("board"),
@@ -116,7 +122,7 @@ const profiles = {
     seed: "selected",
     reads: ["users", "m22", "scratchDetail"],
   },
-  "authed/recursive-harness.spec.ts": standard("orchestrator", "rah"),
+  "authed/recursive-harness.spec.ts": { seed: "selected", reads: ["rah"] },
   "authed/review-comments.spec.ts": standard("reviewComments"),
   "authed/review-diff-scopes.spec.ts": standard("reviewDiffScopes"),
   "authed/run-schedules.spec.ts": { seed: "selected", reads: ["board"] },

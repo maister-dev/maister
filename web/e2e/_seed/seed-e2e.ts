@@ -25,6 +25,7 @@ import type {
   E2EUserFixture as UserFixture,
   SpacesFixtures,
 } from "./fixtures";
+import type { OrchestratorPackage } from "./agent-package";
 import type { FixtureRecord } from "./output-repair";
 
 import { execFile } from "node:child_process";
@@ -36,6 +37,11 @@ import { fileURLToPath } from "node:url";
 
 import { Pool } from "pg";
 
+import {
+  attachOrchestratorAgentPackage,
+  seedOrchestratorAgentPackage,
+  writeAgentDefinition,
+} from "./agent-package";
 import { provisionWorktree, resetDir } from "./git-worktree";
 import { M17_MANIFEST } from "./hitl-manifest";
 import {
@@ -7056,44 +7062,6 @@ type PlatformAgentsFixture = ProjectFixture & {
   };
 };
 
-function writeAgentDefinition(args: {
-  agentsRoot: string;
-  id: string;
-  workspace: "none" | "repo_read" | "worktree";
-  triggers: string[];
-  body: string;
-}): string {
-  // ADR-106: ids are package-qualified `<pkg>:<stem>` and the definition file
-  // is `maister-agents/<stem>.md` at the package ROOT — the one layout
-  // `registry.ts` (listAgentFileStems) and `effective.ts` scan off
-  // `package_installs.installed_path`. The pre-ADR-106 `agents/<stem>.md` here
-  // made every boot `resyncAgents()` fail to re-register these fixtures and
-  // flip them to `enabled = false`.
-  const stem = args.id.split(":").pop() ?? args.id;
-  const dir = path.join(args.agentsRoot, "maister-agents");
-
-  mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${stem}.md`);
-
-  writeFileSync(
-    file,
-    `---
-name: ${stem}
-description: e2e fixture agent
-workspace: ${args.workspace}
-mode: session
-triggers:
-${args.triggers.map((t) => `  - ${t}`).join("\n")}
-risk_tier: read_only
----
-${args.body}
-`,
-    "utf8",
-  );
-
-  return file;
-}
-
 async function seedPlatformAgentsFixture(
   pool: Pool,
   adminId: string,
@@ -7352,30 +7320,85 @@ async function seedPlatformAgentsFixture(
   };
 }
 
-// M37 (ADR-098): a launchable orchestrator flow + its delegate-target agent.
-// ADR-163: `withDelegatedFlow` additionally seeds the in-repo flow the
-// coordinator delegates a FLOW child to.
-async function seedOrchestratorE2EFixture(
+async function launchTaskNumber(
+  pool: Pool,
+  project: ProjectFixture,
+): Promise<number> {
+  if (!project.taskId)
+    throw new Error(`Missing launch task for ${project.projectSlug}`);
+  const { rows } = await pool.query<{ number: number }>(
+    "SELECT number FROM tasks WHERE id = $1 AND project_id = $2 AND flow_id = $3",
+    [project.taskId, project.projectId, project.flowId],
+  );
+
+  if (rows.length !== 1 || !Number.isSafeInteger(rows[0].number))
+    throw new Error(`Invalid launch task for ${project.projectSlug}`);
+
+  return rows[0].number;
+}
+
+// Each invocation owns one immutable worker installation. A focused recursive
+// journey needs that installation even when neither sibling project exists.
+export function orchestratorWriters(
   pool: Pool,
   adminId: string,
-  opts: {
-    slug?: string;
-    projectName?: string;
-    taskTitle?: string;
-    withDelegatedFlow?: boolean;
-    // The agent package is global (one `e2e-orc-pkg` install); only the FIRST
-    // seeding creates it, the rest just attach the existing install.
-    reuseAgentPackage?: boolean;
-  } = {},
+): {
+  orchestrator: () => Promise<OrchestratorFixture>;
+  orchestratorFlow: () => Promise<OrchestratorFixture>;
+  rah: () => Promise<RahFixture>;
+} {
+  let installation: Promise<OrchestratorPackage> | undefined;
+  const shared = (): Promise<OrchestratorPackage> =>
+    (installation ??= seedOrchestratorAgentPackage(
+      pool,
+      path.join(RUNTIME_ROOT, "orc-agents"),
+    ));
+
+  return {
+    orchestrator: async () =>
+      seedCoordinatorProject(pool, adminId, await shared(), {
+        slug: E2E_ORCHESTRATOR_SLUG,
+        projectName: "E2E Orchestrator",
+        taskTitle: "Coordinate the delivery",
+      }),
+    orchestratorFlow: async () => {
+      const project = await seedCoordinatorProject(
+        pool,
+        adminId,
+        await shared(),
+        {
+          slug: ORCHESTRATOR_FLOW_SLUG,
+          projectName: "E2E Orchestrator (flow target)",
+          taskTitle: "Delegate a governed flow",
+        },
+      );
+
+      await seedDelegatedFlowForProject(
+        pool,
+        project.projectId,
+        project.projectSlug,
+      );
+
+      return project;
+    },
+    rah: async () => seedRahE2EFixture(pool, adminId, await shared()),
+  };
+}
+
+async function seedCoordinatorProject(
+  pool: Pool,
+  adminId: string,
+  installation: OrchestratorPackage,
+  project: Readonly<{ slug: string; projectName: string; taskTitle: string }>,
 ): Promise<OrchestratorFixture> {
-  const slug = opts.slug ?? E2E_ORCHESTRATOR_SLUG;
+  const { slug, projectName, taskTitle } = project;
   const base = await seedLaunchableProjectFixture(pool, {
     slug,
-    projectName: opts.projectName ?? "E2E Orchestrator",
+    projectName,
     userId: adminId,
     repoPath: path.join(RUNTIME_ROOT, "repos", slug),
     task: {
-      title: opts.taskTitle ?? "Coordinate the delivery",
+      title: taskTitle,
       prompt: "Break the delivery into sub-tasks and delegate them.",
       status: "Backlog",
       stage: "Backlog",
@@ -7401,37 +7424,16 @@ async function seedOrchestratorE2EFixture(
   // The delegate-target worker agent (workspace=none → a delegated child
   // finalizes Done and emits run.done). Shipped as a package, pinned in the
   // project, attached to it — the same trust contour as platform-agents.
-  const agentsRoot = path.join(RUNTIME_ROOT, "orc-agents");
+  await attachOrchestratorAgentPackage(pool, installation, base.projectId);
 
-  if (!opts.reuseAgentPackage) {
-    await seedOrchestratorAgentPackage(pool, agentsRoot);
-  }
-
-  const orcPkgInstall = await pool.query(
-    `SELECT id FROM package_installs WHERE name = 'e2e-orc-pkg'`,
-  );
-
-  await attachOrchestratorAgentPackage(pool, {
-    projectId: base.projectId,
-    agentsRoot,
-    packageInstallId: orcPkgInstall.rows[0].id as string,
-  });
-
-  if (opts.withDelegatedFlow) {
-    await seedDelegatedFlowForProject(pool, base.projectId, slug);
-  }
-
-  const taskNumber = Number(
-    (await pool.query(`SELECT number FROM tasks WHERE id = $1`, [base.taskId!]))
-      .rows[0].number,
-  );
+  const taskNumber = await launchTaskNumber(pool, base);
 
   return {
     ...base,
     workerAgentId: E2E_WORKER_AGENT,
     delegatedFlowRef: E2E_DELEGATED_FLOW_REF,
     taskNumber,
-    agentsRoot,
+    agentsRoot: installation.agentsRoot,
   };
 }
 
@@ -7444,6 +7446,7 @@ async function seedOrchestratorE2EFixture(
 async function seedRahE2EFixture(
   pool: Pool,
   adminId: string,
+  installation: OrchestratorPackage,
 ): Promise<RahFixture> {
   const slug = "e2e-rah";
   const base = await seedLaunchableProjectFixture(pool, {
@@ -7545,20 +7548,9 @@ async function seedRahE2EFixture(
   // The grandchildren are the SAME `e2e-orc-pkg:e2e-worker` agent the
   // orchestrator specs use (workspace: none → finalizes Done). One agent
   // package for the whole suite; this project just attaches it.
-  const orcPkgInstall = await pool.query(
-    `SELECT id FROM package_installs WHERE name = 'e2e-orc-pkg'`,
-  );
+  await attachOrchestratorAgentPackage(pool, installation, base.projectId);
 
-  await attachOrchestratorAgentPackage(pool, {
-    projectId: base.projectId,
-    agentsRoot: path.join(RUNTIME_ROOT, "orc-agents"),
-    packageInstallId: orcPkgInstall.rows[0].id as string,
-  });
-
-  const taskNumber = Number(
-    (await pool.query(`SELECT number FROM tasks WHERE id = $1`, [base.taskId!]))
-      .rows[0].number,
-  );
+  const taskNumber = await launchTaskNumber(pool, base);
 
   return {
     ...base,
@@ -7566,97 +7558,6 @@ async function seedRahE2EFixture(
     researchFlowRef: RAH_RESEARCH_FLOW_REF,
     resultProfile: RAH_RESEARCH_PROFILE,
   };
-}
-
-// The global `e2e-orc-pkg` agent package: definition file, catalog row, and the
-// Installed package_install every consuming project attaches to.
-async function seedOrchestratorAgentPackage(
-  pool: Pool,
-  agentsRoot: string,
-): Promise<void> {
-  const workerPath = writeAgentDefinition({
-    agentsRoot,
-    id: E2E_WORKER_AGENT,
-    workspace: "none",
-    triggers: ["manual"],
-    body: "You are an e2e delegated worker. Do the sub-task tersely.",
-  });
-
-  await pool.query(`DELETE FROM agents WHERE id = $1`, [E2E_WORKER_AGENT]);
-  await pool.query(
-    `INSERT INTO agents
-       (id, package_name, version_label, origin, name, description, workspace,
-        mode, triggers, risk_tier, source_path)
-     VALUES ($1, 'e2e-orc-pkg', 'v1.0.0', 'git', $1, 'e2e worker agent', 'none',
-        'session', '["manual"]'::jsonb, 'read_only', $2)`,
-    [E2E_WORKER_AGENT, workerPath],
-  );
-
-  const orcPkgRevisionId = randomUUID();
-
-  await pool.query(
-    `DELETE FROM flow_revisions WHERE flow_ref_id = 'e2e-orc-pkg'`,
-  );
-  await pool.query(
-    `INSERT INTO flow_revisions
-       (id, flow_ref_id, source, version_label, resolved_revision,
-        manifest_digest, manifest, schema_version, installed_path, package_status)
-     VALUES ($1, 'e2e-orc-pkg', 'github.com/maister/e2e-orc-pkg', 'v1.0.0',
-             'rev-e2e-orc', 'digest', '{}'::jsonb, 1, $2, 'Installed')`,
-    [orcPkgRevisionId, agentsRoot],
-  );
-  const orcPkgInstallId = randomUUID();
-
-  await pool.query(
-    `DELETE FROM project_package_attachments WHERE package_name = 'e2e-orc-pkg'`,
-  );
-  await pool.query(`DELETE FROM package_installs WHERE name = 'e2e-orc-pkg'`);
-  await pool.query(
-    `INSERT INTO package_installs
-       (id, source_url, name, version_label, resolved_revision, manifest,
-        manifest_digest, installed_path, package_status, trust_status)
-     VALUES ($1, 'github.com/maister/e2e-orc-pkg', 'e2e-orc-pkg', 'v1.0.0',
-             'rev-e2e-orc', '{}'::jsonb, 'digest', $2, 'Installed', 'trusted')`,
-    [orcPkgInstallId, agentsRoot],
-  );
-}
-
-// Attach the global `e2e-orc-pkg` package to ONE project: the project flow row,
-// the package attachment, and the agent link.
-//
-// (ADR-106) Same contract as the platform-agents fixture: the boot
-// `resyncAgents()` re-registers agents from Installed `package_installs` rows
-// and DISABLES every catalog row it cannot re-register, and the delegate route
-// resolves the effective definition through the project's attachment. Without
-// both, the coordinator's delegation is refused with PRECONDITION
-// `agent "e2e-orc-pkg:e2e-worker" is disabled`.
-async function attachOrchestratorAgentPackage(
-  pool: Pool,
-  args: { projectId: string; agentsRoot: string; packageInstallId: string },
-): Promise<void> {
-  const revision = await pool.query(
-    `SELECT id FROM flow_revisions WHERE flow_ref_id = 'e2e-orc-pkg'`,
-  );
-
-  await pool.query(
-    `INSERT INTO flows
-       (id, project_id, flow_ref_id, source, version, installed_path,
-        manifest, schema_version, enabled_revision_id, enablement_state,
-        trust_status, version_binding)
-     VALUES ($1, $2, 'e2e-orc-pkg', 'github.com/maister/e2e-orc-pkg', 'v1.0.0',
-             $3, '{}'::jsonb, 1, $4, 'Enabled', 'trusted', 'pinned')`,
-    [randomUUID(), args.projectId, args.agentsRoot, revision.rows[0].id],
-  );
-  await pool.query(
-    `INSERT INTO project_package_attachments
-       (id, project_id, package_install_id, package_name)
-     VALUES ($1, $2, $3, 'e2e-orc-pkg')`,
-    [randomUUID(), args.projectId, args.packageInstallId],
-  );
-  await pool.query(
-    `INSERT INTO agent_project_links (id, agent_id, project_id) VALUES ($1, $2, $3)`,
-    [randomUUID(), E2E_WORKER_AGENT, args.projectId],
-  );
 }
 
 // ADR-163: the delegate-target FLOW — Enabled, trusted, on an Installed
@@ -7717,7 +7618,7 @@ async function seedDelegatedFlowForProject(
   );
 }
 
-async function seedExecutionHostFixture(
+export async function seedExecutionHostFixture(
   pool: Pool,
   adminId: string,
 ): Promise<ExecutionHostFixture> {
@@ -7749,10 +7650,7 @@ async function seedExecutionHostFixture(
     base.flowId,
   ]);
 
-  const taskNumber = Number(
-    (await pool.query(`SELECT number FROM tasks WHERE id = $1`, [base.taskId!]))
-      .rows[0].number,
-  );
+  const taskNumber = await launchTaskNumber(pool, base);
 
   return { ...base, taskNumber };
 }
@@ -8693,19 +8591,10 @@ You answer when summoned by an @mention.
       }
     }
 
-    const orchestrator = await seedOrchestratorE2EFixture(pool, admin.id);
-    // ADR-163: a second orchestrator project whose coordinator delegates to a
-    // FLOW. The agent package is global, so this one reuses it.
-    const orchestratorFlow = await seedOrchestratorE2EFixture(pool, admin.id, {
-      slug: ORCHESTRATOR_FLOW_SLUG,
-      projectName: "E2E Orchestrator (flow target)",
-      taskTitle: "Delegate a governed flow",
-      withDelegatedFlow: true,
-      reuseAgentPackage: true,
-    });
-    // ADR-165: the depth-2 recursive-harness project. Seeded AFTER the
-    // orchestrator fixtures because it attaches the same global agent package.
-    const rah = await seedRahE2EFixture(pool, admin.id);
+    const coordinators = orchestratorWriters(pool, admin.id);
+    const orchestrator = await coordinators.orchestrator();
+    const orchestratorFlow = await coordinators.orchestratorFlow();
+    const rah = await coordinators.rah();
     const executionHost = await seedExecutionHostFixture(pool, admin.id);
     const m38 = await seedM38DecideFixture(pool, admin.id);
     const workTable = await seedWorkTableFixture(pool, admin.id);

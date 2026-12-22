@@ -20,7 +20,7 @@ import path from "node:path";
 import { test, expect } from "@playwright/test";
 
 import { singleValue, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadAgentCoordinator } from "./_seed/fixtures";
 import {
   readTaskLaunchReceipt,
   waitForTaskLaunchRun,
@@ -53,7 +53,7 @@ test("orchestrator loop: launch → park with child subtree → resume to termin
   page,
   request,
 }) => {
-  const fx = loadFixtures().byKey.orchestrator;
+  const fx = loadAgentCoordinator();
 
   // The dispatcher is a SCHEDULER JOB on a 60s cadence
   // (lib/scheduler/jobs.ts DEFAULT_DOMAIN_EVENT_DISPATCH_CADENCE_SECONDS) and

@@ -759,6 +759,12 @@ it("unions the verified browser sets without sharing mutable review data", () =>
   expect(selectedBrowserSets([setup, scratch, ask, schedules, spaces])).toEqual(
     ["board", "m22", "scratch", "scratchDetail", "spaces", "users"],
   );
+  expect(
+    selectedBrowserSets([setup, "authed/recursive-harness.spec.ts"]),
+  ).toEqual(["rah"]);
+  expect(
+    selectedBrowserSets([setup, "authed/flow-target-delegation.spec.ts"]),
+  ).toEqual(["orchestratorFlow"]);
   expect(selectedBrowserSets([setup, schedules])).toEqual(["board"]);
   expect(() =>
     selectedBrowserSets([setup, ask, "authed/workbench-git.spec.ts"]),

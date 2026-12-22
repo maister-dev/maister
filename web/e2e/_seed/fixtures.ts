@@ -373,6 +373,14 @@ const project = z.object({
   projectId: z.string().uuid(),
   projectSlug: z.string().min(1),
 });
+const coordinator = project.extend({
+  workerAgentId: z.string().min(1),
+  delegatedFlowRef: z.string().min(1),
+});
+const recursive = project.extend({
+  researchFlowRef: z.string().min(1),
+  resultProfile: z.string().min(1),
+});
 const scratchDetail = z.object({
   projectSlug: z.string().min(1),
   scratchRunId: z.string().uuid(),
@@ -421,6 +429,30 @@ export function loadBrowserBase(): BrowserBase {
 
 export function loadSpacesFixtures(): SpacesFixtures {
   return spacesFixtures.parse(readBrowserFixtureData());
+}
+
+export function loadExecutionProject(): z.infer<typeof project> {
+  return z
+    .object({ byKey: z.object({ executionHost: project }) })
+    .parse(readBrowserFixtureData()).byKey.executionHost;
+}
+
+export function loadAgentCoordinator(): z.infer<typeof coordinator> {
+  return z
+    .object({ byKey: z.object({ orchestrator: coordinator }) })
+    .parse(readBrowserFixtureData()).byKey.orchestrator;
+}
+
+export function loadFlowCoordinator(): z.infer<typeof coordinator> {
+  return z
+    .object({ byKey: z.object({ orchestratorFlow: coordinator }) })
+    .parse(readBrowserFixtureData()).byKey.orchestratorFlow;
+}
+
+export function loadRecursiveProject(): z.infer<typeof recursive> {
+  return z
+    .object({ byKey: z.object({ rah: recursive }) })
+    .parse(readBrowserFixtureData()).byKey.rah;
 }
 
 export function loadScheduleBoard(): z.infer<typeof scheduleBoard> {

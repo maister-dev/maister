@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 17 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 18 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -17,12 +17,12 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
-| 7 — E2E fixture architecture | T26a | T26, T27, T28, T29 | T30 | — |
+| 7 — E2E fixture architecture | T26a, T29 | T26, T27, T28 | T30 | — |
 | 8 — Semantic deduplication and coverage preservation | T32 | T31, T33, T34 | — | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 browser fixture composition and C10 local validation. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 delegation, placement and historical Run selection. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -466,7 +466,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Select admin and platform only for scheduler, MCP catalog and model suggestions. Confirm setup and five journeys on real Chromium with the minimal database.
   - [x] Register the four External Chromium cases by collecting spec and compose the union from Playwright’s private plan. Select Scratch detail for Structured Ask, bind its source Run by ID and the schedule task by project, task and Flow. Verify selection controls and Web types.
   - [x] Compare standard and selected External Chromium reports, 22/22 on both, equal selection digests and full title inventory. Verify the exact task and Scratch identifiers through their consumers.
-  - [ ] Verify the base and Spaces sets after the shared dispatch change. Extract remaining domains and verify their indirect dependencies and narrow readbacks.
+  - [x] Verify both the base and Spaces paths after consolidation. Give three delegation owners one invocation-scoped worker installation and link the exact revision and installation IDs. Verify independent selection without seeding sibling projects in the wrapper controls.
+  - [ ] Exercise the three standalone and combined delegation writers and execution host in Chromium. Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -481,7 +482,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
   - [x] Give the Vitest orchestrator its own registered browser state root before loading the shared supervisor. Exercise the complete delegation, park and resume over HTTP and SSE.
   - [ ] Verify parallel visibility, port coordination and volume cleanup in the remaining profiles.
-- [ ] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
+- [x] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
   - [x] Verify metadata-only lists, rejected empty selection, Spaces, Flow in Chromium and Firefox, and six Structured Ask results including RU.
   - [x] Exercise the full Knowledge Firefox selection including authored drafts, Inbox badge isolation and real clipboard reads. Match all 40 outcomes to the independent list.
   - [x] Repeat Knowledge Firefox from a fresh database and run K07, AV-04 and Scratch copy in Chromium with two workers. Match both reports including the authentication dependency.
@@ -491,7 +492,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Drive the unified new-file diff through its numbered row and hover control, verifying the submitted file, new side, line and body before the reply, resolution and rework sequence.
   - [x] Check active-board emptiness and focus through rapid close after delayed RSC delivery. Preserve the global absence assertion for revoked access. Replay the 11 affected specs together, 47/47 without retries or skips.
   - [x] Run all 421 default Chromium results on ee52c770a, including the seven earlier failures and five previously blocked cases. Match the independent project and full-title multiset with zero retries, skips, flaky outcomes or process leaks.
-  - [ ] Verify real setup and browser exit failures and remaining parallel profiles on the new selection paths.
+  - [x] Verify the real fixed-port failure in global setup, the earlier interrupted browser’s 143 and clean sweep, and the selected base and Spaces paths with two workers. Match 15/15 and 12/12 including setup to the independent list, with zero retries, skips or leaks.
 - [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
 
 ```sh
@@ -1022,6 +1023,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C9 T39. Darwin arm64 24.22.3 at 652488871, local identity only. All 22 External Chromium outcomes validated with the same invocation as the production stamp. The resource observer recorded 292 successful process samples and one failed Docker sample on container departure. The wrapper ended with a clean sweep, no retries or cleanup errors. Both Node versions passed the 70 Stage A/B and infrastructure controls.
 
 - C2 T06 and C5 T17. EADDRINUSE ended the new pool once but changed the caller's worker ID. Concurrent stop produced two close events. After repair the wrapper and lifecycle controls passed 28/28 on Node 24.22.3 and 26.13.1, Web types and real PG Orchestrator HTTP loop passed. C7 External local cold-no-maps 652488871 → dd4a976bc passed 22/22 twice with identical digest and clean sweeps. Seed registration to build spawn 6137 → 1595 ms, builds 222872 → 229376 ms, overall 291987 → 320188 ms, sampled tree peak 15627856 → 15371312 KiB. One pair under varying load cannot establish total savings.
+
+- C7 T26 and T29. At e5d109704 the two-worker base execution passed 15/15 and the two-worker Spaces selection passed 12/12. Each matched its projected independent Chromium inventory with clean sweep. Coordinator profile checks passed 26/26, tsc and focused lint passed. The package writer now returns its exact IDs and has no cross-project deletion or first-row lookup. Verify real browser delegation separately.
 
 ## Commit Plan
 

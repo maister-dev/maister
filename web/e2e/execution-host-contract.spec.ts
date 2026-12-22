@@ -14,7 +14,7 @@
 import { test, expect } from "@playwright/test";
 
 import { singleValue, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadExecutionProject } from "./_seed/fixtures";
 import {
   readTaskLaunchReceipt,
   waitForTaskLaunchRun,
@@ -103,7 +103,7 @@ test("execution-host contract: board launch places the run; checkpoint + resume 
   request,
 }) => {
   test.setTimeout(180_000);
-  const fx = loadFixtures().byKey.executionHost;
+  const fx = loadExecutionProject();
 
   // ---- U1: launch from the board. -------------------------------------
   await page.goto(`/projects/${fx.projectSlug}`);

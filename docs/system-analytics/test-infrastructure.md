@@ -329,7 +329,10 @@ project with its reader and viewer, Scratch project and detail Run, and
 member. Structured Ask uses the detail Run ID for its retained history.
 Schedule previews read the exact seeded task and Flow. Register new writers
 and narrow readers together. The standard installation must supply the
-same records for mixed selections.
+same records for mixed selections. The orchestrator, Flow delegation and
+recursive projects attach the same installation and revision by ID. The
+first selected coordinator creates the worker package. Each writer owns
+its project and launch task. Execution host placement has its own project.
 A focused output-repair selection receives
 just admin and platform state.
 Each execution creates a separate project, Git worktree, Run and review

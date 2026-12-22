@@ -6,9 +6,11 @@ import { readPlannedSets } from "../browser-selection";
 
 import { createE2EDbPool } from "./db";
 import {
+  orchestratorWriters,
   seedBoard,
   seedBrowserBase,
   seedBrowserSpaces,
+  seedExecutionHostFixture,
   seedM16Fixture,
   seedMember,
   seedReviewProject,
@@ -19,20 +21,21 @@ import {
 
 type ProjectSet = Exclude<SelectedBrowserSet, "users">;
 type Writers = {
-  [K in ProjectSet]: (
-    pool: Pool,
-    adminId: string,
-  ) => Promise<E2EFixtures["byKey"][K]>;
+  [K in ProjectSet]: () => Promise<E2EFixtures["byKey"][K]>;
 };
 
-const writers = {
-  board: seedBoard,
-  m16: seedM16Fixture,
-  m22: seedReviewProject,
-  scratch: seedScratchProject,
-  scratchDetail: seedScratchDetailFixture,
-  spaces: seedBrowserSpaces,
-} satisfies Writers;
+function selectedWriters(pool: Pool, adminId: string): Writers {
+  return {
+    board: () => seedBoard(pool, adminId),
+    executionHost: () => seedExecutionHostFixture(pool, adminId),
+    m16: () => seedM16Fixture(pool, adminId),
+    m22: () => seedReviewProject(pool, adminId),
+    scratch: () => seedScratchProject(pool, adminId),
+    scratchDetail: () => seedScratchDetailFixture(pool, adminId),
+    spaces: () => seedBrowserSpaces(pool, adminId),
+    ...orchestratorWriters(pool, adminId),
+  };
+}
 
 async function seedSelectedDatabase(): Promise<void> {
   const { DB_URL, MAISTER_E2E_STATE_ROOT } = process.env;
@@ -49,11 +52,12 @@ async function seedSelectedDatabase(): Promise<void> {
     const users = sets.includes("users")
       ? { ...base.users, member: await seedMember(pool) }
       : base.users;
+    const writers = selectedWriters(pool, base.users.admin.id);
     const byKey: Partial<Pick<E2EFixtures["byKey"], ProjectSet>> = {};
 
     for (const key of sets) {
       if (key === "users") continue;
-      const record = await writers[key](pool, base.users.admin.id);
+      const record = await writers[key]();
 
       Object.assign(byKey, { [key]: record });
     }
