@@ -212,7 +212,7 @@ const { values } = parseArgs({ options: {
 
 function reportCases(report, execution) {
   if (execution) {
-    if (report.testResults) assert.equal(report.success, true, "Failed Vitest execution");
+    if (report.testResults || report.nodeTests) assert.equal(report.success, true, "Failed test execution");
     else assert.equal(report.errors.length, 0, "Playwright reported errors");
   }
   const cases = [];
@@ -246,7 +246,16 @@ function reportCases(report, execution) {
     }
   }
 
-  if (report.testResults) {
+  if (report.nodeTests) {
+    assert.equal(report.nodeTests.length, report.counts.tests, "Partial Node test inventory");
+    for (const item of report.nodeTests) {
+      const row = byPath.get(item.file);
+      assert(row && /^(scripts|runtime|stand-connector)\//.test(item.file), "Wrong Node test owner: " + item.file);
+      record(item.file, "node:" + row.project, item.title, item.status, item.durationMs);
+    }
+    assert.equal(cases.filter(item => item.status === "passed").length, report.counts.passed,
+      "Node pass count differs from runner summary");
+  } else if (report.testResults) {
     for (const suite of report.testResults) {
       const file = relative(root, suite.name).replaceAll("\\", "/");
       const row = byPath.get(file);
