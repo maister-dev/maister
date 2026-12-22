@@ -24,6 +24,7 @@ import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer"
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -81,6 +82,7 @@ beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "ext_scratch",
   });
+  await declareCurrentTestDatabaseWriter(testDatabase);
   db = testDatabase.db;
   logDir = await mkdtemp(join(tmpdir(), "ext-scratch-"));
   adapterLog = join(logDir, "adapter-invocations.ndjson");
@@ -3007,3 +3009,226 @@ it("reconcileScratchReceipt stays unknown during in-flight recover and settles r
     status: "refused",
   });
 }, 120000);
+
+it("IT-EDGE-ISO-21 refuses a new unqualified Scratch allocation and retains the exact external replay", async () => {
+  const { secret: token, tokenId } = await issueUserAccessToken(
+    {
+      ownerUserId: USER_ID,
+      name: randomUUID(),
+      scopes: ["scratch:read", "scratch:start", "scratch:control"],
+    },
+    db,
+  );
+  const { GET: get } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/route");
+  const { POST: recover } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/recover/route");
+  const { POST: branch } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/[runId]/branch/route");
+  const { POST: reserve } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/route");
+  const { PUT: putContent } =
+    await import("@/app/api/v1/ext/projects/[slug]/scratch-runs/inputs/[uploadId]/content/route");
+  const bytes = Buffer.from("Keep the approved bytes sealed");
+  const draft = await reserve(
+    request(token, "/inputs", {
+      name: "retained.txt",
+      size: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      mediaType: "text/plain",
+    }),
+    context(),
+  );
+  expect(draft.status).toBe(200);
+  const { uploadId } = await draft.json();
+  const sealed = await putContent(
+    new NextRequest(
+      `http://localhost/api/v1/ext/projects/${slugOf()}/scratch-runs/inputs/${uploadId}/content`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "Content-Type": "application/octet-stream",
+        },
+        body: bytes,
+      },
+    ),
+    { params: Promise.resolve({ slug: slugOf(), uploadId }) },
+  );
+  expect(sealed.status).toBe(200);
+  const { inputId } = await sealed.json();
+  const key = randomUUID();
+  const first = await start(token, key, "Retain this Scratch request");
+
+  expect(first.status, await first.clone().text()).toBe(202);
+  const receipt = await first.json();
+  const runId = receipt.nativeId as string;
+  await releasePrompt(runId, 1);
+  await awaitDialog(runId, "WaitingForUser");
+  const recoveryStart = await start(
+    token,
+    randomUUID(),
+    "Existing Scratch recovery source",
+  );
+  expect(recoveryStart.status).toBe(202);
+  const failedId = (await recoveryStart.json()).nativeId as string;
+  await expect
+    .poll(async () => (await adapterCalls(failedId, "session/prompt")).length, {
+      timeout: 30_000,
+    })
+    .toBe(1);
+  const [ownedPrompt] = await adapterCalls(failedId, "session/prompt");
+  process.kill(ownedPrompt.pid, "SIGUSR2");
+  await awaitDialog(failedId, "Crashed");
+  const failed = await (
+    await get(request(token, "/" + failedId), context(failedId))
+  ).json();
+  expect(failed.allowedActions).toContain("recover");
+
+  const operations = () =>
+    db
+      .select({
+        id: schema.externalOperations.id,
+        runId: schema.externalOperations.nativeReceiptId,
+        key: schema.externalOperations.idempotencyKey,
+      })
+      .from(schema.externalOperations)
+      .where(eq(schema.externalOperations.projectId, projectId))
+      .orderBy(schema.externalOperations.id);
+  const projectRuns = () =>
+    db
+      .select({
+        id: schema.runs.id,
+        assignmentId: schema.runs.executionAssignmentId,
+      })
+      .from(schema.runs)
+      .where(eq(schema.runs.projectId, projectId))
+      .orderBy(schema.runs.id);
+  const hostCommands = () =>
+    db
+      .select({ id: schema.executionCommands.id })
+      .from(schema.executionCommands)
+      .orderBy(schema.executionCommands.id);
+  const before = {
+    operations: await operations(),
+    runs: await projectRuns(),
+    commands: await hostCommands(),
+  };
+
+  const [baseline] = await db
+    .select()
+    .from(schema.platformRuntimeSettings)
+    .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+  await db
+    .update(schema.platformRuntimeSettings)
+    .set({ isolationAdmissionState: "active" })
+    .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+  await db
+    .update(schema.projects)
+    .set({
+      isolationRevision: sql`${schema.projects.isolationRevision} + 1`,
+      isolationPolicy: { required: true, network: "none" },
+    })
+    .where(eq(schema.projects.id, projectId));
+  try {
+    const replay = await start(token, key, "Retain this Scratch request");
+    expect(replay.status).toBe(202);
+    expect(await replay.json()).toEqual(receipt);
+    const changed = await start(token, key, "Other content must conflict");
+    expect(changed.status).toBe(409);
+    expect(await changed.json()).toMatchObject({
+      details: { reason: "idempotency_payload_mismatch" },
+    });
+
+    const denied = await start(
+      token,
+      randomUUID(),
+      "Requires a qualifying isolated Scratch host",
+      {
+        inputIds: [inputId],
+      },
+    );
+    expect(denied.status, await denied.clone().text()).toBe(409);
+    expect(await denied.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "launch_isolation_unavailable" },
+    });
+    const view = await (
+      await get(request(token, "/" + runId), context(runId))
+    ).json();
+    expect(view.allowedActions).toContain("branch");
+    const deniedBranch = await branch(
+      request(token, "/" + runId + "/branch", {
+        expectedRevision: view.revision,
+        checkpointId: view.turnId,
+        message: "Requires qualifying isolated branch",
+      }),
+      context(runId),
+    );
+    expect(deniedBranch.status, await deniedBranch.clone().text()).toBe(409);
+    expect(await deniedBranch.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "launch_isolation_unavailable" },
+    });
+
+    const deniedRecovery = await recover(
+      request(token, "/" + failedId + "/recover", {
+        expectedRevision: failed.revision,
+        attemptId: failed.attemptId,
+        prompt: "Requires fresh protected admission",
+      }),
+      context(failedId),
+    );
+    expect(deniedRecovery.status, await deniedRecovery.clone().text()).toBe(
+      409,
+    );
+    expect(await deniedRecovery.json()).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "launch_isolation_unavailable" },
+    });
+    expect(
+      await (
+        await get(request(token, "/" + failedId), context(failedId))
+      ).json(),
+    ).toMatchObject({
+      runId: failedId,
+      attemptId: failed.attemptId,
+      status: "Crashed",
+    });
+    expect({
+      operations: await operations(),
+      runs: await projectRuns(),
+      commands: await hostCommands(),
+    }).toEqual(before);
+    const [retained] = await db
+      .select()
+      .from(schema.externalScratchInputDrafts)
+      .where(eq(schema.externalScratchInputDrafts.id, uploadId));
+    expect(retained).toMatchObject({
+      status: "sealed",
+      consumedAt: null,
+      bytes,
+    });
+
+    await db
+      .update(schema.projectTokens)
+      .set({ revoked_at: new Date() })
+      .where(eq(schema.projectTokens.id, tokenId));
+    expect(
+      (await start(token, key, "Retain this Scratch request")).status,
+    ).toBe(401);
+  } finally {
+    await db
+      .update(schema.projects)
+      .set({
+        isolationRevision: sql`${schema.projects.isolationRevision} + 1`,
+        isolationPolicy: null,
+      })
+      .where(eq(schema.projects.id, projectId));
+    // The one-way writer floor is reset by recreating the disposable fixture row.
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`TRUNCATE platform_runtime_settings`);
+      await tx.insert(schema.platformRuntimeSettings).values(baseline);
+    });
+  }
+});

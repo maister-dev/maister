@@ -23,6 +23,8 @@ import { interruptScratchRun, stopScratchWorkbench } from "./service";
 import { lockScratchRunRows } from "./turn-completion";
 
 import { getDb } from "@/lib/db/client";
+import { assertLaunchIsolationBeforePreparation } from "@/lib/execution-isolation/preflight";
+import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { executionAssignments, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
@@ -150,6 +152,15 @@ async function execute(
 
   try {
     await db.transaction(validate);
+
+    if (isBranch || action === "recover") {
+      const session = await loadActiveRunSession(db, runId);
+
+      await assertLaunchIsolationBeforePreparation(db, {
+        projectId: context.projectId,
+        runnerIds: session?.runnerId ? [session.runnerId] : [],
+      });
+    }
 
     if ("checkpointId" in input) {
       await launchScratchBranch({

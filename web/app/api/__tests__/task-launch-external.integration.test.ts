@@ -5,15 +5,19 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi, onTestFinished } from "vitest";
 
 import { POST } from "@/app/api/v1/ext/task-launch-intents/route";
+import { GET as OPTIONS } from "@/app/api/v1/ext/task-launch-intents/options/route";
 import { GET } from "@/app/api/v1/ext/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/v1/ext/task-launch-intents/[intentId]/cancel/route";
 import { POST as REPLACE } from "@/app/api/v1/ext/task-launch-intents/[intentId]/replace/route";
 import { getDb } from "@/lib/db/client";
-import { tasks } from "@/lib/db/schema";
+import { executionHosts, platformAcpRunners, tasks } from "@/lib/db/schema";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { seedLocalHost } from "@/test-support/execution-host-seed";
 import { issueToken } from "@/lib/tokens/issue";
 import { issueLibrarianTurnToken } from "@/lib/librarian/authority";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
+import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 import * as worktree from "@/lib/worktree";
 import {
   seedActiveUser,
@@ -853,3 +857,170 @@ it.each([1, 2])(
   },
   60000,
 );
+
+it("IT-EDGE-ISO-21 binds a v2 source-pending replay to its issuer and rechecks live receipt access", async () => {
+  const host = await seedLocalHost(database.db);
+  const [{ capabilities }] = await database.db
+    .select({ capabilities: executionHosts.capabilities })
+    .from(executionHosts)
+    .where(eq(executionHosts.id, host.id));
+  const [runner] = await database.db
+    .select()
+    .from(platformAcpRunners)
+    .where(eq(platformAcpRunners.id, fixture.runnerId));
+  await database.db
+    .update(executionHosts)
+    .set({
+      capabilities: {
+        ...capabilities,
+        workspaceProtocol: [1],
+        directProjectRunners: {
+          checkedAt: new Date().toISOString(),
+          revisions: { [runner.id]: projectRunnerRevision(runner) },
+        },
+      },
+    })
+    .where(eq(executionHosts.id, host.id));
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const body = await input();
+
+  await ready(body.taskId);
+  const issuer = await issueToken(
+    {
+      projectId: fixture.projectId,
+      name: randomUUID(),
+      scopes: ["runs:launch", "runs:read"],
+    },
+    database.db,
+  );
+  const reader = await issueToken(
+    {
+      projectId: fixture.projectId,
+      name: randomUUID(),
+      scopes: ["runs:read"],
+    },
+    database.db,
+  );
+  const url = "http://localhost/api/v1/ext/task-launch-intents";
+  const headers = (secret: string) => ({
+    Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
+    Authorization: `Bearer ${secret}`,
+  });
+  const preview = await OPTIONS(
+    new Request(
+      `${url}/options?${new URLSearchParams({
+        taskId: body.taskId,
+        flowId: fixture.flowId,
+        runnerId: fixture.runnerId,
+        placement: "pinned",
+        executionHostId: host.id,
+      })}`,
+      { headers: headers(issuer.secret) },
+    ),
+  );
+
+  expect(preview.status, await preview.clone().text()).toBe(200);
+  const candidate = await preview.json();
+  const launch = {
+    taskId: body.taskId,
+    flowId: fixture.flowId,
+    runnerId: fixture.runnerId,
+    placement: candidate.placement,
+    expectedTaskRevision: candidate.taskRevision,
+    expectedSettingsToken: candidate.settingsToken,
+  };
+
+  const key = randomUUID();
+  const mutation = (
+    path: string,
+    secret: string,
+    requestId: string,
+    payload: unknown,
+  ) =>
+    new Request(url + path, {
+      method: "POST",
+      headers: {
+        ...headers(secret),
+        "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE,
+        "Idempotency-Key": requestId,
+      },
+      body: JSON.stringify(payload),
+    });
+  const submit = (secret = issuer.secret, payload = launch) =>
+    POST(mutation("", secret, key, payload));
+  const accepted = await submit();
+
+  expect(accepted.status, await accepted.clone().text()).toBe(202);
+  const receipt = await accepted.json();
+  expect(receipt).toMatchObject({
+    schemaVersion: 2,
+    kind: "pendingSource",
+    stateVersion: 1,
+  });
+  expect(await (await submit()).json()).toEqual(receipt);
+  expect(
+    (
+      await submit(issuer.secret, {
+        ...launch,
+        expectedTaskRevision: launch.expectedTaskRevision + 1,
+      })
+    ).status,
+  ).toBe(409);
+
+  const [row] = (
+    await database.pool.query(
+      "SELECT id, principal_id, state, policy_version FROM task_launch_requests WHERE task_id=$1",
+      [body.taskId],
+    )
+  ).rows;
+  expect(row).toMatchObject({
+    id: receipt.requestId,
+    principal_id: issuer.tokenId,
+    state: "pending_source",
+    policy_version: 2,
+  });
+  expect(
+    (
+      await database.pool.query("SELECT id FROM runs WHERE task_id=$1", [
+        body.taskId,
+      ])
+    ).rowCount,
+  ).toBe(0);
+
+  const params = { params: Promise.resolve({ intentId: receipt.requestId }) };
+  const path = "/" + receipt.requestId;
+  const lookup = (secret: string) =>
+    GET(new Request(url + path, { headers: headers(secret) }), params);
+  expect((await lookup(issuer.secret)).status).toBe(200);
+  expect(await (await lookup(reader.secret)).json()).toEqual(receipt);
+  const cancelKey = randomUUID();
+  const cancel = (secret: string) =>
+    CANCEL(
+      mutation(path + "/cancel", secret, cancelKey, {
+        expectedStateVersion: 1,
+      }),
+      params,
+    );
+
+  expect((await cancel(reader.secret)).status).toBe(403);
+  const cancelled = await cancel(issuer.secret);
+  expect(cancelled.status, await cancelled.clone().text()).toBe(200);
+  expect(await (await cancel(issuer.secret)).json()).toEqual(
+    await cancelled.json(),
+  );
+  const after = await database.pool.query(
+    "SELECT state, state_version FROM task_launch_requests WHERE task_id=$1",
+    [body.taskId],
+  );
+  expect(after.rows).toEqual([{ state: "cancelled", state_version: "2" }]);
+  await database.pool.query(
+    "UPDATE project_tokens SET revoked_at=clock_timestamp() WHERE id=$1",
+    [issuer.tokenId],
+  );
+  expect((await lookup(issuer.secret)).status).toBe(401);
+  expect((await submit()).status).toBe(401);
+});
