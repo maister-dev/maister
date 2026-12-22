@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 storage calibration and C7 isolated specialist setup. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 paired storage measurements and C4 requirement attribution. Hosted CI is not authorized.
 
 ## Settings
 
@@ -466,6 +466,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Move all seven rail cases off the shared serial project. Create only the requested Flow or Scratch state with project-local teardown. Confirm both repeats on two Chromium workers.
   - [x] Give the clipboard Space a private project and remove owned records after use. Run E2E-CLIP-12 before PW-01 and preserve the assertion of exactly one expanded standalone project.
   - [x] Give each Plan Review its own project, parent and children with a validated PlanReviewV1 question and option set. Verify reverse insertion, per-answer receipts and parent chat across three repetitions with two workers.
+  - [x] Give the clipboard assignment its own principal, trusted installation, agent stem and grants. Prove its image survives a 201 and detail reload, then run all six assignment cases in the same Chromium database.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -479,6 +480,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Reproduce the exiting Project popover alongside the scheduler edit dialog. Await detachment by controlled list ID and identify the editor by its accessible name. Verify all three Scheduler journeys.
   - [x] Require the actual package RSC response after revocation and separate stale operational revision feedback into the inline alert and the notification. Confirm both denial outcomes, 409, rearm and acknowledgement.
   - [x] Drive the unified new-file diff through its numbered row and hover control, verifying the submitted file, new side, line and body before the reply, resolution and rework sequence.
+  - [x] Check active-board emptiness and focus through rapid close after delayed RSC delivery. Preserve the global absence assertion for revoked access. Replay the 11 affected specs together, 47/47 without retries or skips.
   - [ ] Complete broad browser acceptance, failure and parallel execution checks.
 - [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
 
@@ -975,6 +977,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T27/T29. Inbox groups three requests under one task. The old parent had only IDs, so the parent view discarded both questions and returned resume first in one of three concurrent cases. The production plan contract with reversed child inserts passed 4/4 including setup and again in the owner selection. The new-file diff uses one unified gutter. Hover adds the button to the line cell name. A stable row anchor passed the atomic round trip, including POST 201, line, side, reply, resolution and feedback. Typecheck, 37 unit and 2 PostgreSQL tests passed. The broader 47-case selection found a hidden streamed panel in PW-06 and an additional shared grant writer in the clipboard specialist setup. Keep these separate failures open.
 
 - C3 T11 diagnostic repeat on disposable 71ea88d61, Darwin arm64 Node 26.13.1 pnpm 11.3.0, installed image, one worker and slot. Use K02|K04|K10|K11|IT-HPL-03, shuffle files seed 91241, identical instrumentation in both arms. Sample pg_current_wal_insert_lsn before migration and before retirement, sum per-container differences. Snapshot total database sizes and WAL segment bytes there and before each clone drop. These are sampled allocated sizes, excluding Docker VM overhead. Single-start negative control K02|K10|IT-HPL-03 advances passed 3/3 each with three starts both, observed WAL 66524 vs 129798 KiB and sampled DB max 57343 vs 91190 KiB. No expansion. Repeat three cold pairs with --no-cache, prime each arm, then three warm pairs, alternating first arm. Retain the original six-case screening bounds (>11.97 s median benefit and <=520683520 bytes max individual RSS), all titles, teardown and 6 to 3 starts per pair. Count probe and observer overhead on both sides. New resource measurements are diagnostic only, never relax the prior gate.
+
+- C7 T27/T29. Combined Chromium RED 40 passed, 2 failed and 5 dependent skips. PW-06 matched a staged hidden React fragment as well as the active board. AV-06 repeated the upload seed's live company binding and grants. Split the installation writer, provision one private clipboard specialist without inbox history and use its label. Keep the original binding and history in AV-06. GREEN 47/47 in 105.59 s after build, zero retries, skips or leaks. Web typecheck and targeted ESLint passed with formatting warnings.
 
 ## Commit Plan
 

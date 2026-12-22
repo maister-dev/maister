@@ -291,7 +291,11 @@ Other rail cases create a private Scratch session. Delete by owned ID.
 Focused scheduler, MCP catalog and runner suggestion checks use the same
 admin and platform base. Give changes to company authority private principals.
 The remote host policy check logs in as its own administrator and personal
-host owner. Attaching a project to a Space removes it from the standalone
+host owner. Clipboard uploads use a separate administrator and a uniquely
+named installation specialist. The assignment inbox owns its pagination,
+revocation and project grants. Replaying that entire seed for an upload
+would grant unrelated actors access and register a live binding twice.
+Attaching a project to a Space removes it from the standalone
 rail. Use `insertProjectRecord` for an independent project that does not need
 a Git checkout and retire the Space and project by ID.
 Other standard selections receive the full seed.

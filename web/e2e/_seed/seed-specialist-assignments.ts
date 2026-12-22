@@ -6,32 +6,21 @@ import type { Db } from "@/lib/execution-host/db";
 import type { PreparedSpecialistAssignment } from "@/lib/specialist-assignments/types";
 
 import { randomUUID } from "node:crypto";
-import { cp, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
 
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 
+import { seedInstallationBinding } from "./installation-specialist";
 import { browserStatePath } from "./state";
 import { createE2EDbPool } from "./db";
 
+import * as schema from "@/lib/db/schema";
 import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
-import {
-  agentDefinitionSha256,
-  buildAgentActivitySnapshot,
-} from "@/lib/agents/activity-snapshot";
-import { createCompanySpecialistBinding } from "@/lib/agents/company-bindings";
-import {
-  resolveEffectiveAgentDefinition,
-  resolveInstalledAgentDefinition,
-} from "@/lib/agents/effective";
+import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
+import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { createCompanyGrants } from "@/lib/company/grants";
 import { contentDigest } from "@/lib/evaluations/digest";
 import { encodeKeysetCursor } from "@/lib/keyset-cursor";
-import {
-  installPackageRevision,
-  trustPackageRevision,
-} from "@/lib/packages/attach";
 import {
   activateInitialSpecialistAssignmentRunInTransaction,
   createSpecialistAssignment,
@@ -40,63 +29,6 @@ import {
 import { assignmentWorkDefinitionSchema } from "@/lib/specialist-assignments/work-types";
 import { issueUserAccessToken } from "@/lib/tokens/issue";
 import { prepareCompanySpecialistAssignment } from "@/test-support/specialist-assignment-seed";
-
-async function seedInstallationBinding(
-  db: Db,
-  adminId: string,
-  marker: string,
-): Promise<string> {
-  const source = browserStatePath(
-    `runtime/specialist-home-${marker}/installation-source`,
-  );
-
-  await cp(resolve("test-fixtures/rah-native"), source, { recursive: true });
-  await writeFile(
-    join(source, "maister-agents/installation-observer.md"),
-    "---\nname: Installation observer\ndescription: Observe active projects\nkind: operational\ncompletion: {contract: operational_v1}\nspecialist:\n  responsibilities: [Inspect recent project runs]\n  targetClasses: [stand]\nmode: session\nworkspace: none\ntriggers: [manual, cron]\nrisk_tier: read_only\n---\nInspect recent project runs.\n",
-  );
-  const installed = await installPackageRevision({
-    source,
-    version: `rah/installation-${marker}`,
-    db,
-  });
-
-  await trustPackageRevision({ packageInstallId: installed.id, db });
-  const grants = await createCompanyGrants(db, adminId, {
-    principalKind: "user",
-    principalId: adminId,
-    actions: ["specialists:manage", "specialists:read"],
-    idempotencyKey: randomUUID(),
-  });
-  const agentId = "rah:installation-observer";
-  const definition = await resolveInstalledAgentDefinition(db, {
-    agentId,
-    packageInstallId: installed.id,
-  });
-  const { specialist } = await createCompanySpecialistBinding(
-    db,
-    adminId,
-    agentId,
-    {
-      owner: { kind: "company", companyId: grants.page.companyId },
-      packageInstallId: installed.id,
-      packageRevision: definition.resolvedRevision!,
-      definitionSha256: agentDefinitionSha256(definition.parsed),
-      enabled: true,
-      configuration: {},
-      grantActions: [],
-      idempotencyKey: randomUUID(),
-      installationGrant: {
-        schemaVersion: 1,
-        reach: "active_projects",
-        scopes: ["projects:read", "agent_memory:read"],
-        memoryEnabled: true,
-      },
-    },
-  );
-
-  return specialist.bindingId;
-}
 
 async function seedPagedProjectWork(
   db: Db,
@@ -238,7 +170,7 @@ async function main(): Promise<void> {
   const pool = createE2EDbPool(resolvePostgresDbUrl());
 
   try {
-    const db = drizzle(pool) as unknown as Db;
+    const db = drizzle(pool, { schema });
     const adminId = (
       await pool.query<{ id: string }>("SELECT id FROM users WHERE email=$1", [
         adminEmail,
@@ -284,6 +216,13 @@ async function main(): Promise<void> {
       db,
       adminId,
       marker,
+      {
+        stem: "installation-observer",
+        name: "Installation observer",
+        source: browserStatePath(
+          `runtime/specialist-home-${marker}/installation-source`,
+        ),
+      },
     );
 
     await createCompanyGrants(db, adminId, {

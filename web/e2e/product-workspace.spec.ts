@@ -418,6 +418,7 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
     { times: 1 },
   );
   await page.goto(projectPath);
+  const panel = page.getByRole("main").locator("#product-board-panel");
   const disclosure = page.getByRole("button", {
     name: "Task board",
     exact: true,
@@ -452,9 +453,7 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
   await disclosure.press("Enter");
   expect((await opened).ok()).toBe(true);
   await expect(disclosure).toHaveAttribute("aria-expanded", "true");
-  await expect(
-    page.locator("#product-board-panel").getByTestId("flight-card").first(),
-  ).toBeVisible();
+  await expect(panel.getByTestId("flight-card").first()).toBeVisible();
   expect(await readCount()).toBeGreaterThan(initial);
 
   await page.goto(projectPath);
@@ -472,15 +471,14 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
   }
   await held.sent;
   await expect(page).toHaveURL(`/product/projects/${projectSlug}`);
-  await expect(page.locator("#product-board-panel")).toBeEmpty();
+  // A streamed replacement can still be staged outside the active main.
+  await expect(panel).toBeEmpty();
   await expect(disclosure).toBeFocused();
 
   const beforeReopen = await readCount();
 
   await disclosure.press("Enter");
-  await expect(
-    page.locator("#product-board-panel").getByTestId("flight-card").first(),
-  ).toBeVisible();
+  await expect(panel.getByTestId("flight-card").first()).toBeVisible();
   expect((await readCount()) - beforeReopen).toBeLessThanOrEqual(1);
 
   await page.goto(projectPath);
@@ -499,9 +497,7 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
     delayed.release();
   }
   await delayed.sent;
-  await expect(
-    page.locator("#product-board-panel").getByTestId("flight-card").first(),
-  ).toBeVisible();
+  await expect(panel.getByTestId("flight-card").first()).toBeVisible();
   expect(
     requestedBoards.length - requestsBeforeRapidReopen,
   ).toBeLessThanOrEqual(2);
@@ -518,7 +514,6 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
     const previous = await readCount();
 
     await disclosure.click();
-    const panel = page.locator("#product-board-panel");
 
     await expect(panel.getByRole("alert")).toContainText(
       "Could not load the task board.",
@@ -567,7 +562,9 @@ test("PW-06 discards an open board response after switching projects @product-br
     await expect(
       page.getByRole("heading", { name: "E2E Acceptance Scratch" }),
     ).toBeVisible();
-    await expect(page.locator("#product-board-panel")).toBeEmpty();
+    await expect(
+      page.getByRole("main").locator("#product-board-panel"),
+    ).toBeEmpty();
   } finally {
     held.release();
     await mode

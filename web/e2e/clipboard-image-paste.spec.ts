@@ -11,7 +11,8 @@ import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 import { insertProjectRecord } from "./_seed/project-record";
-import { expectSelectedOption } from "./_seed/select-field";
+import { signInIsolatedAdmin } from "./_seed/isolated-admin";
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 
 test.use({ actionTimeout: 15_000 });
 
@@ -596,24 +597,19 @@ test("E2E-CLIP-12 Specialist Assignments paste PNG into form and verify detail I
   test.setTimeout(120_000);
   const assertNoErrors = watchRuntimeErrors(page);
   const marker = randomUUID().slice(0, 8);
-  const fixtures = loadFixtures();
+  const adminId = await signInIsolatedAdmin(page);
   const home = browserStatePath(`runtime/clip-specialist-home-${marker}`);
 
-  try {
-    mkdirSync(home, { recursive: true });
+  mkdirSync(home, { recursive: true });
   tempDirs.push(home);
   execFileSync(
     path.resolve("node_modules/.bin/tsx"),
     [
       "--import",
       "./scripts/_register-shim.mjs",
-      "e2e/_seed/seed-specialist-assignments.ts",
-      fixtures.adminEmail,
+      "e2e/_seed/seed-clipboard-specialist.ts",
+      adminId,
       marker,
-      `Seeded objective ${marker}`,
-      `Other objective ${marker}`,
-      fixtures.users.member.id,
-      fixtures.byKey.board.projectId,
     ],
     { encoding: "utf8", env: { ...process.env, HOME: home } },
   );
@@ -622,21 +618,27 @@ test("E2E-CLIP-12 Specialist Assignments paste PNG into form and verify detail I
     await page.goto("/specialist-assignments");
     const main = page.getByRole("main");
 
-    await main.locator("details summary").first().click();
-    const form = main.locator("details form").first();
+    await main.getByText("New assignment", { exact: true }).click();
+    const form = main
+      .locator("details form")
+      .filter({ has: page.locator('input[name="objective"]') });
 
-    await form.locator('button[aria-haspopup="listbox"]').first().click();
-    await page
-      .locator('[role="option"]:not([aria-disabled="true"])')
-      .first()
-      .click();
+    await chooseSelectOption(
+      form,
+      /Responsible specialist/,
+      `Clipboard observer ${marker}`,
+    );
     const objectiveInput = form.locator('input[name="objective"]');
 
     await objectiveInput.fill(`Verify pasted screenshot ${marker}`);
     await form
       .locator('input[name="outcome"]')
       .fill("Confirm pasted image attachment renders on detail page");
-    await dispatchPastePng(objectiveInput, bluePngBase64, "specialist-shot.png");
+    await dispatchPastePng(
+      objectiveInput,
+      bluePngBase64,
+      "specialist-shot.png",
+    );
 
     await expect(form.getByTestId("pasted-image-item")).toHaveCount(1);
     await expect(form.getByTestId("pasted-image-item")).toContainText(
@@ -671,10 +673,7 @@ test("E2E-CLIP-12 Specialist Assignments paste PNG into form and verify detail I
       inputSection.getByTestId("message-image-thumb").first(),
     );
   });
-    assertNoErrors();
-  } finally {
-    // No DB cleanup needed
-  }
+  assertNoErrors();
 });
 
 test("E2E-CLIP-12 Run HITL Gate Chat pastes PNG, submits image-only turn, and verifies lightbox Escape", async ({

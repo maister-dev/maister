@@ -6,5 +6,6 @@
 - Register the collecting project/spec and its shared reads in `../browser-fixture-profiles.ts`. Keep the standard seed until the narrower profile passes in a real browser.
 - Compose domain sets like `users.ts` and `spaces.ts`. Return narrow typed handles. Keep mutable records independent. Include the auth setup in selection checks and preserve the native ledger boundary.
 - Follow `output-repair.ts` for a mutable review. Create its Run and HITL request per execution. Use `scenarioNamespace(testInfo)` for case-owned rows as in `../admin-users.spec.ts`. Share immutable references only.
+- For company grants call `signInIsolatedAdmin(page)` and grant only the required actions to that ID. Use `seedInstallationBinding` with a case-owned agent stem for an installation specialist.
 - For mutable projects follow `active-workspaces.ts`. Use a test-scoped Playwright fixture, provision only the requested Run kind and dispose by ID even after partial setup.
 - Use role or label locators and wait for a receipt or visible result. Keep EN/RU, authorization and recovery assertions in their owning journeys. Leave lookup popovers by keyboard and verify closure before focusing the next field.

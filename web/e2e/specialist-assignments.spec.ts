@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 
 import { expect, test } from "@playwright/test";
@@ -24,9 +24,6 @@ const otherObjective = `Inspect the production runbook ${marker}`;
 const projectObjective = `Review project work ${marker}`;
 
 test.beforeAll(() => {
-  const { adminEmail } = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { adminEmail: string };
   const home = browserStatePath(`runtime/specialist-home-${marker}`);
   const fixtures = loadFixtures();
 
@@ -39,7 +36,7 @@ test.beforeAll(() => {
       "--import",
       "./scripts/_register-shim.mjs",
       "e2e/_seed/seed-specialist-assignments.ts",
-      adminEmail,
+      fixtures.adminEmail,
       marker,
       objective,
       otherObjective,
