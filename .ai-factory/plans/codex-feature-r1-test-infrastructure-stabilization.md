@@ -7,9 +7,9 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 6 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 7 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
-Status: Local implementation in progress. Current work: normal Git workbench control and remaining qualification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: Web listener ownership and final External integration verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -180,10 +180,10 @@ pnpm validate:ai-output-repair-coverage
 - [ ] **T08 M** Extend existing lifecycle controls with success, failed assertion, failed/partial setup, timeout, cancellation, child death, worker death, parent death and interrupted cleanup. Test concurrent sibling worktree and unrelated sentinel PID, directory and container. Verify external guardian/terminal finalizer with the owner dead. Log registrations, survivor snapshots, reclamation and failed inspections. Use existing fault barriers, no blanket signals or Docker prune.
   - [x] Run the real Darwin arm64 isolation preflight and the process and reaper controls.
   - [ ] Verify sibling and parent-death cleanup on each required kernel.
-- [ ] **T08a M** Trace the real E2E parent from `web/e2e/run.ts` through `_seed/prepare-db.ts`, native and standard seed subprocesses, Playwright, teardown and the parent-owned bare PG. The current wrapper calls releaseInvocation before testDatabase.stop(). Prove the DB is stopped once by its rightful owner, even when setup dies before child env propagation. Inspect `scripts/qualify-librarian.mjs`, which defaults TESTCONTAINERS_RYUK_DISABLED to true. Remove that exception from the planned lifecycle or prove the required reaper stays active, without relaxing any guard. Test real termination before migration, during seed and under a live browser in addition to the mocked wrapper unit suite. Inspect private roots, linked Git metadata, volumes, actual container IDs and parent exit independently. Log release order and duplicate disposals.
+- [x] **T08a M** Trace the real E2E parent from `web/e2e/run.ts` through `_seed/prepare-db.ts`, native and standard seed subprocesses, Playwright, teardown and the parent-owned bare PG. The current wrapper calls releaseInvocation before testDatabase.stop(). Prove the DB is stopped once by its rightful owner, even when setup dies before child env propagation. Inspect `scripts/qualify-librarian.mjs`, which defaults TESTCONTAINERS_RYUK_DISABLED to true. Remove that exception from the planned lifecycle or prove the required reaper stays active, without relaxing any guard. Test real termination before migration, during seed and under a live browser in addition to the mocked wrapper unit suite. Inspect private roots, linked Git metadata, volumes, actual container IDs and parent exit independently. Log release order and duplicate disposals.
   - [x] Register migration and seed subprocesses and remove the Librarian reaper exception. Verify allocation and seed interruptions twice.
   - [x] Reproduce a leaked process after authenticated setup, then verify exit 143 with a clean sweep under direct Playwright CLI ownership.
-  - [ ] Check native volume removal and linked Git metadata independently.
+  - [x] Check native volume removal and linked Git metadata independently. The real Docker volume inspect returned 404 after stop and both linked worktree registry checks passed on Darwin arm64, Node 24.24.0.
 
 ```sh
 pnpm test:stage-ab-lane
@@ -620,6 +620,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T08a RED. Allocation and seed interruptions passed twice on Node 24.24.0 with one matching stop and no remaining owned container or temporary roots. The authenticated browser case returned 143 but the final process sweep recorded leak-reaped. Keep the failure visible even when the sweep ultimately cleaned up.
 
 - T08a GREEN. Start the installed Playwright CLI directly and request the controller's graceful SIGINT path, preserving the original parent cancellation status, escalation window and leak detector. Actual browser interruption after authentication returned 143 with clean sweep, one stop and no owned container or roots. Allocation and seed controls passed again. All nine discovery counts unchanged. Wrapper and PG tests 34/34 include controller signal refusal. Web typecheck passed.
+
+- T08a passed three independent Docker volume and Git registry controls. Normal cold workbench-git passed 4/4 including the EN/RU checks and real local Git operations. This complements allocation, seed and authenticated interruption evidence.
 
 ## Commit Plan
 

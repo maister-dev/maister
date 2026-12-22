@@ -194,7 +194,11 @@ async function waitForHealth(
         { cause: exitFailure },
       );
     if (!bound) {
-      const tail = await readLogTail(listener.logFile, 16 * 1024, listener.offset);
+      const tail = await readLogTail(
+        listener.logFile,
+        16 * 1024,
+        listener.offset,
+      );
 
       bound = tail.split("\n").includes(marker);
       if (!bound) {

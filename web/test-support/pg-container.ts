@@ -37,10 +37,7 @@ import {
 } from "@/lib/db/writer-capability";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import * as mainSchema from "@/lib/db/schema";
-import {
-  closePostgresPool,
-  createPostgresPool,
-} from "@/lib/db/pool-lifecycle";
+import { closePostgresPool, createPostgresPool } from "@/lib/db/pool-lifecycle";
 
 type PoolObservation = {
   poolId: string;
@@ -212,12 +209,18 @@ export function createTestPool(
       observation.connects++;
     });
     pool.on("acquire", () => {
-      observation.peakClients = Math.max(observation.peakClients, pool.totalCount);
+      observation.peakClients = Math.max(
+        observation.peakClients,
+        pool.totalCount,
+      );
       observation.peakCheckedOut = Math.max(
         observation.peakCheckedOut,
         pool.totalCount - pool.idleCount,
       );
-      observation.peakWaiting = Math.max(observation.peakWaiting, pool.waitingCount);
+      observation.peakWaiting = Math.max(
+        observation.peakWaiting,
+        pool.waitingCount,
+      );
     });
   }
   // pg-pool has already removed the idle client when it reports this event.
