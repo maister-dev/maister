@@ -7,9 +7,9 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 9 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 10 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
-Status: Local implementation in progress. Current work: template failure controls and remaining local qualification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: remaining local reference, domain migrations and approval-dependent qualification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -210,9 +210,9 @@ pnpm --filter @maister/supervisor test:integration
   - [x] Classify 907 direct PostgreSQL calls across 823 integration files by lineage, cutoff, options and writer policy.
   - [x] Resolve the 39 previously dynamic direct cutoffs from lexical bindings, parameter tables and conditional branches against the main journal.
   - [ ] Inspect indirect calls, actual pool use and specialized ownership.
-- [ ] **T10 M** Exercise the existing main and main+Brain template contracts. Verify frozen source, independent writes of identical keys, clone URL propagation, committed visibility on a second connection, two workers/worktrees, template shutdown during allocation, connection leak refusal, failed migration and death. Close every pool before ordinary DROP, keep leak evidence and explicit errors. No FORCE drops or reuse of a failed template. Keep prepared data immutable, deterministic and independent of paths, clocks, authority or live sessions.
+- [x] **T10 M** Exercise the existing main and main+Brain template contracts. Verify frozen source, independent writes of identical keys, clone URL propagation, committed visibility on a second connection, two workers/worktrees, template shutdown during allocation, connection leak refusal, failed migration and death. Close every pool before ordinary DROP, keep leak evidence and explicit errors. No FORCE drops or reuse of a failed template. Keep prepared data immutable, deterministic and independent of paths, clocks, authority or live sessions.
   - [x] Pass all five real template controls including concurrent private writes with identical keys and second-connection readback.
-  - [ ] Verify independent worktrees, migration failure and owner death.
+  - [x] Verify independent worktrees and owner death on Node 24 and 26. Verify a deliberate SQL migration failure with real PostgreSQL on Node 24.
 - [ ] **T11 M** Run matched original vs suite-template pilots in `web/lib/brain/__tests__/knowledge-review-queue.integration.test.ts` and `web/app/api/v1/ext/inbox/reviews/__tests__/route.integration.test.ts`. Confirm compatible repeated starts first. Isolate the IT-HPL-03 pair in `lib/execution-host/__tests__/selected-host-pair.integration.test.ts` as a multi-client comparison, retain dedicated controls for actual death/transport. Compare each pilot with its own original version under the same case count, seeds and pool cap. Both review suites use main+Brain. The two IT-HPL-03 cases supply the main-only arm. Compare startup, clone, migrations, connections, peak RSS, WAL/disk, elapsed and teardown. Existing triggers, brain-launch-axes and inherited-workspace are regression controls only. Exercise a single-start negative cost control. Avoid changing pool size, domain setup and DB lifecycle in the same experiment.
   - [x] Run six paired samples per arm, 36 selected passes each. Revert the candidate after its time gain missed the frozen limit and RSS rose.
   - [ ] Complete isolated cold and warm measurements, WAL, disk and single-start controls.
@@ -220,6 +220,7 @@ pnpm --filter @maister/supervisor test:integration
 
 ```sh
 pnpm --filter maister-web test:unit lib/db/__tests__/migration-journal-integrity.test.ts test-support/__tests__/pg-container-lifecycle.test.ts
+node scripts/check-template-ownership.mjs "$INSTALLED_SIBLING_WORKTREE"
 pnpm --filter maister-web test:integration test-support/__tests__/pg-container.integration.test.ts test-support/__tests__/pg-template.integration.test.ts
 pnpm --filter maister-web test:integration lib/brain/__tests__/knowledge-review-queue.integration.test.ts app/api/v1/ext/inbox/reviews/__tests__/route.integration.test.ts lib/execution-host/__tests__/selected-host-pair.integration.test.ts
 pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integration.test.ts lib/agents/__tests__/brain-launch-axes.integration.test.ts lib/execution-host/__tests__/inherited-workspace.integration.test.ts
@@ -633,6 +634,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T09 RED then GREEN. The initial detector missed local predecessors, hyphenated tags and parameterized cases. On 2,280 files the 107 direct historical calls now resolve to 103 fixed selections, 3 parameter tables and 1 conditional branch. Unknown expressions remain dynamic. No input SQL, database names or unknown strings are copied.
 
 - T35a. Cold Node 24.24.0 External run at ea6e78cb8 passed 550/550, 39/39 files, 53 IDs, 26 packaged cases. The stamp, one build and both Web boots matched invocation 847702f6-6476-4469-b236-e70a83b2710a and build DBDZEnvAJCB_RRoSc-9oK. Sweep clean, 0 leaks. 658.41 seconds wall included two existing pre-SQL allocation retries, healthy containers with one requested and zero published bindings, no OOM. No test retry. Other local checks overlapped, so exclude this receipt from cost comparisons.
+
+- T10. The Ryuk-only experiment left the killed worker's database running at 30 s while a sibling held the shared lease. Terminal cleanup reported and removed it. The guarded test passed on Node 24.24.0 and 26.13.1 with two checked-out roots and one verified SIGKILL. The guard reported one leak, removed that exact container, verified no survivor, and the independent sibling read its committed value 2. The complete template owner passed 5/5 on both versions. Separate Node 24 experiment used a private synthetic Drizzle journal with SELECT 1/0. Startup rejected with 22012, the pool closed and Docker had no matching container.
 
 ## Commit Plan
 
