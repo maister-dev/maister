@@ -63,6 +63,7 @@ for (const fixture of [
   "failed_check",
   "timeout",
   "cancelled",
+  "owner_revoked",
   "offline_cli",
   "offline_gate",
   "offline_requirement",
@@ -127,7 +128,7 @@ for (const fixture of [
         const addressed = fixture.startsWith("addressed_");
         const assets = fixture === "unqualified_assets" || fixture === "addressed_assets";
         const slow = fixture === "timeout" || fixture === "cancelled" ||
-          fixture === "addressed_cancel";
+          fixture === "addressed_cancel" || fixture === "owner_revoked";
         const plain =
           fixture === "offline_gate" || fixture === "offline_requirement";
         const workload =
@@ -555,6 +556,7 @@ for (const fixture of [
           return;
         }
 
+        let capabilityCurrent = true;
         const running = runWorkspaceWorkload({
           ...params,
           qualifiedCommand: qualifyDarwinWorkspaceCommand({
@@ -564,6 +566,9 @@ for (const fixture of [
             intent,
             gate,
             shell,
+            assertCapability() {
+              if (!capabilityCurrent) throw new Error("Fixture revoked command authority");
+            },
           }),
         });
 
@@ -577,9 +582,10 @@ for (const fixture of [
           return;
         }
 
-        if (fixture === "cancelled") {
+        if (fixture === "cancelled" || fixture === "owner_revoked") {
           await waitFor(() => existsSync(started), 3000);
-          controller.abort();
+          if (fixture === "cancelled") controller.abort();
+          else capabilityCurrent = false;
         }
         const result = await running;
 
@@ -612,8 +618,10 @@ for (const fixture of [
           assert.equal(await readFile(started, "utf8"), "started");
           assert.equal(
             result.processOutcome,
-            fixture === "timeout" ? "timedOut" : "cancelled",
+            fixture === "timeout" ? "timedOut" :
+              fixture === "owner_revoked" ? "interrupted" : "cancelled",
           );
+          if (fixture === "owner_revoked") assert.equal(params.signal.aborted, false);
           assert.equal(result.outputState, "unavailable");
           assert.deepEqual(result.objects, []);
 

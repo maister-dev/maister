@@ -269,8 +269,8 @@ export function qualifyDarwinWorkspaceCommand(
       transport.stderr.on("data", collect(stderr)).resume();
       const stop = () => transport.stop();
 
-      signal.addEventListener("abort", stop, { once: true });
-      if (signal.aborted) stop();
+      grants.signal.addEventListener("abort", stop, { once: true });
+      if (grants.signal.aborted) stop();
       try {
         const terminal = await transport.waitForRetirement();
         const workerExit = "workerExit" in terminal;
@@ -296,7 +296,7 @@ export function qualifyDarwinWorkspaceCommand(
           retired,
         };
       } finally {
-        signal.removeEventListener("abort", stop);
+        grants.signal.removeEventListener("abort", stop);
         await transport.dispose();
       }
     } finally {
