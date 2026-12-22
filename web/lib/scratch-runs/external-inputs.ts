@@ -438,7 +438,7 @@ async function readBoundedBinaryBody(
   }
 
   const deadline = AbortSignal.timeout(PUT_BODY_TIMEOUT_MS);
-  const signal = streamAbortSignal(request.signal, deadline);
+  const signal = streamAbortSignal(request, deadline);
   const translateAbort = (error: unknown): never => {
     if (error instanceof MaisterError) throw error;
     if (deadline.aborted) {

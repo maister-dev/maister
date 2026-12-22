@@ -307,7 +307,7 @@ function canonicalRunEventStream(input: {
   inspector: boolean;
 }): Response {
   const cancellation = new AbortController();
-  const signal = streamAbortSignal(input.req.signal, cancellation.signal);
+  const signal = streamAbortSignal(input.req, cancellation.signal);
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const encoder = new TextEncoder();

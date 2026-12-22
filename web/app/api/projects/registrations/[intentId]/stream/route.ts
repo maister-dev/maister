@@ -32,7 +32,7 @@ export async function GET(request: Request, context: IntentContext): Promise<Res
       });
     const { state, revision } = input.data;
     const close = new AbortController();
-    const signal = streamAbortSignal(request.signal, close.signal);
+    const signal = streamAbortSignal(request, close.signal);
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {

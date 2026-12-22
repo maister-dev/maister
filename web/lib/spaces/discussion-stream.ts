@@ -668,7 +668,7 @@ export function discussionStreamResponse(
   frames: (signal: AbortSignal) => AsyncGenerator<string>,
 ) {
   const cancellation = new AbortController();
-  const signal = streamAbortSignal(request.signal, cancellation.signal);
+  const signal = streamAbortSignal(request, cancellation.signal);
   const encoder = new TextEncoder();
   const iterator = frames(signal);
   const stream = new ReadableStream<Uint8Array>(

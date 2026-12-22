@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: interruption diagnosis, domain fixtures and full local partitions. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: Web integration failure attribution and fixture verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -304,7 +304,8 @@ pnpm validate:spaces-coverage
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
   - [x] Wait for the exact assignment, epoch and checkpoint on IT-ROC-09. Verify the complete remote-company file 16/16.
-  - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
+  - [x] Reproduce Node 24 stream disconnect loss after GC. Retain the Fetch Request for the combined signal lifetime. Verify disconnect and abort precedence on both Node lines.
+  - [ ] Confirm the complete Attention stream owner. Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
   - [x] Hold both user and service agent prompts, verify authorized and denied updates, then settle the user prompt between preview and mutation. Verify the work set shrinks, the stale write fails and its revision remains unchanged on both packaged transports.
@@ -839,6 +840,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1 · T03. At d4dbd8fed the 128 KiB registered root outside evidence was absent and one of two Docker rows counted as a successful sample. Both controls now pass with the other 39 observer and selection checks on Node 24.22.3. Invocation retirement passed 5/5. The observer reuses the device, inode and marker check and never publishes paths. A missing row discards the entire memory sample but retains the independent container census.
 
 - C9 · T39. The integration job had no recognized attempt owner in the summarizer (RED). On Node 24.22.3 the lane, workflow and isolation evidence checks now pass 66/66 including tracked vs discovered selection and changed upload paths. Node 26.13.1 passed the preceding observer checkpoint 66/66. The integration label, Chromium provisioning and heavy-check entry point are unchanged. These controls do not verify hosted publication.
+
+- C5 · T18. The unmodified Attention stream disconnect regression failed on d4dbd8fed after GC. An isolated Request and the original streamAbortSignal reproduced a lost listener on 24.22.3 and 24.24.0, but not 26.13.1. Retaining the Request fixed both Node 24 controls. A NextRequest, real ReadableStream and inspector GC passed 10/10 on each Node plus both already-aborted input orders. Preserve all 13 callers’ original precedence, no new listeners or public API changes. Web typecheck passed. Targeted lint had zero errors and 336 warnings. Owner replay pending.
 
 ## Commit Plan
 
