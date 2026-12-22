@@ -228,7 +228,6 @@ async function runNextBuild(logFile: string): Promise<string> {
   delete env.VITEST_POOL_ID;
   delete env.VITEST_WORKER_ID;
   const logFd = openSync(logFile, "a");
-  const logStart = fstatSync(logFd).size;
   const child = spawn(
     process.execPath,
     [
@@ -380,6 +379,7 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
       )
     : { file: command[0], args: command.slice(1) };
   const logFd = openSync(logFile, "a");
+  const logStart = fstatSync(logFd).size;
   const startedAt = performance.now();
   const child: ChildProcess = spawn(wrapped.file, wrapped.args, {
     cwd: WEB_DIR,
