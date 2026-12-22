@@ -222,6 +222,12 @@ original requirement checks.
 Browser discovery with `--list` runs without PostgreSQL, seeding or a Next
 build. The wrapper uses Playwright to collect projects, spec files and case
 IDs before provisioning and compares the selection digest at execution.
+Register each collecting project and spec in `web/e2e/browser-fixture-profiles.ts`.
+An unknown pair stops the invocation before PostgreSQL starts. The Stage D
+TLS journey runs under its own installed harness. The inventory's `reads`
+lists known shared fixture keys and additional users. An empty list can
+still depend on initial SQL, Git state or runtime configuration. Keep the
+standard seed until the actual browser journey passes with a narrower set.
 Auth setup plus only the authenticated Spaces delivery spec gets admin,
 platform and Spaces records. A focused output-repair selection receives
 just admin and platform state.

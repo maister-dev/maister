@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 exact Node 24 reference and C6 unfiltered verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 pinned Web unit reference, Node TAP and C6 prompt verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -410,7 +410,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Collect all nine Playwright configurations and dispatch native, Spaces, base and standard seeds from selected owners.
   - [x] Join eleven Playwright lists to 119 specs and 136 project/file pairs. Validate the admin, native and Spaces result shapes. Distinguish declaring helpers from collecting specs.
   - [x] Verify mixed minimal sets in a real browser. The auth setup, rework and four Spaces journeys pass together on the admin, platform and Spaces sets.
-  - [ ] Finish the domain dependency map for the remaining standard specs.
+  - [x] Register all 135 wrapper-owned pairs with their seed and known shared fixture reads. Preserve the separate Stage D TLS owner and reject unknown pairs before database startup.
+  - [ ] Extract remaining domain-specific sets, account for indirect runtime dependencies and validate the narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -769,6 +770,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C8 · T34. Original runtime discovery from the detached master peer failed the absolute-path join. Explicitly identify the original root for each side without altering the reports. The retained reference passed against 183/183 prompt-owner executions. Passing another worktree as the source still rejects the foreign path. No suffix matching or changed count policy.
 
 - C10 · T40. Extend engineering guidance on event stream prefixes, frozen template scope, driver containment, failure tails and worktree comparisons. Refresh the Web support agent instructions for the current helpers.
+
+- C7 · T26. An unknown project/spec previously selected the standard database even in a mixed list. The same inputs now fail during planning. Eleven actual Playwright list reports still select 136 identical owner/profile pairs across 119 specs, including three base, one Spaces, two native, 129 standard and one installed TLS. The standard seed keys are compile checked, including m22 for cutover and the orchestrator package for recursive and delegated Flows. Web typecheck, focused lint and 26/26 wrapper checks passed on 24.22.3. Known reads do not justify removing standard data.
 
 ## Commit Plan
 

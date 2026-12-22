@@ -1,0 +1,210 @@
+// These are collecting projects and files, including specialist browser
+// projects that reuse a spec. Only Playwright decides which cases run.
+// Reads describe known shared data, not permission to shrink the standard
+// install: a test can also depend on seeded SQL, Git or global runtime state.
+// The orchestrator owns the shared agent package and m22 owns the cutover Run.
+function standard<const T extends readonly string[]>(
+  ...reads: T
+): {
+  seed: "standard";
+  reads: T;
+} {
+  return { seed: "standard", reads };
+}
+
+const profiles = {
+  "authed/active-workspaces.spec.ts": standard(),
+  "authed/activity-feed.spec.ts": standard("activityFeed"),
+  "authed/admin-execution-host.spec.ts": standard("users", "scratch"),
+  "authed/admin-scheduler.spec.ts": standard(),
+  "authed/admin-users.spec.ts": standard("users"),
+  "authed/adr160-rework-claim.spec.ts": standard("adr160"),
+  "authed/adr161-node-interrupt.spec.ts": standard("adr161"),
+  "authed/agent-mentions.spec.ts": standard(),
+  "authed/auto-promotion.spec.ts": standard("board"),
+  "authed/budget-breach-fork.spec.ts": standard("budgetFork"),
+  "authed/capability-enforcement.spec.ts": standard("capabilityEnforcement"),
+  "authed/child-run-peek.spec.ts": standard("m22"),
+  "authed/clipboard-image-paste.spec.ts": standard("users", "board", "scratch"),
+  "authed/company-brain.spec.ts": standard("m11a", "platformAgents"),
+  "authed/consensus-resolution.spec.ts": standard("m17"),
+  "authed/desk.spec.ts": standard("desk", "workTable"),
+  "authed/evaluation-lab.spec.ts": standard("board"),
+  "authed/execution-host-contract.spec.ts": standard("executionHost"),
+  "authed/flow-editor.spec.ts": standard("m27Editor"),
+  "authed/flow-package-viewer.spec.ts": standard("users", "flowViewer"),
+  "authed/flow-studio-artifacts.spec.ts": standard(
+    "flowStudioWait",
+    "flowStudioArtifacts",
+  ),
+  "authed/flow-target-delegation.spec.ts": standard(
+    "orchestrator",
+    "orchestratorFlow",
+  ),
+  "authed/flow-waits.spec.ts": standard(),
+  "authed/flows-authoring.spec.ts": standard("flowsAuthoring"),
+  "authed/forked-package-loop.spec.ts": standard("board"),
+  "authed/gate-chat.spec.ts": standard("reviewComments"),
+  "authed/i18n-client-messages.spec.ts": standard("users", "m23", "spaces"),
+  "authed/inbox.spec.ts": standard("humanAsk", "reviewDiffScopes"),
+  "authed/librarian-panel.spec.ts": standard(),
+  "authed/m11a-review-rework.spec.ts": standard("m11a"),
+  "authed/m11b-takeover.spec.ts": standard("m11b"),
+  "authed/m11c-settings-enforcement.spec.ts": standard(
+    "m11cVisible",
+    "m11cRefuse",
+  ),
+  "authed/m12-evidence-graph.spec.ts": standard("m12"),
+  "authed/m13-assignments.spec.ts": standard("users"),
+  "authed/m15-readiness.spec.ts": standard("m15"),
+  "authed/m16-external-operations.spec.ts": standard("m16"),
+  "authed/m17-hitl-hybrid.spec.ts": standard("m17"),
+  "authed/m18-branch-promotion.spec.ts": standard("m18"),
+  "authed/m19-reconcile-gc.spec.ts": standard("m19"),
+  "authed/m22-workbench.spec.ts": standard("m22"),
+  "authed/m23-observatory.spec.ts": standard("m23"),
+  "authed/m27-flow-editor.spec.ts": standard("m27Editor"),
+  "authed/m27-platform-mcp.spec.ts": standard(),
+  "authed/m27-workbench-lifecycle.spec.ts": standard("m27"),
+  "authed/m38-decide-routing.spec.ts": standard("m38"),
+  "authed/m40-guardrail-hooks.spec.ts": standard("m40"),
+  "authed/m43-cutover-history.spec.ts": standard("m22", "m43Cutover"),
+  "authed/mcp-hub.spec.ts": standard("board"),
+  "authed/mcps.spec.ts": standard(),
+  "authed/memory-knowledge-foundation.spec.ts": standard("platformAgents"),
+  "authed/model-suggestions.spec.ts": standard(),
+  "authed/multi-run-cost-policy.spec.ts": standard("board"),
+  "authed/observatory-cost-breakdown.spec.ts": standard("board"),
+  "authed/orchestrator-loop.spec.ts": standard("orchestrator"),
+  "authed/outbound-webhooks.spec.ts": standard("board"),
+  "authed/output-repair-rework.spec.ts": { seed: "base", reads: [] },
+  "authed/package-management.spec.ts": standard("board"),
+  "authed/plan-review-decisions.spec.ts": standard("planReview"),
+  "authed/platform-acp-runners.spec.ts": standard("board", "scratch"),
+  "authed/platform-agents-activity.spec.ts": standard(),
+  "authed/platform-agents-binding.spec.ts": standard("platformAgents"),
+  "authed/platform-agents-launch.spec.ts": standard("users", "platformAgents"),
+  "authed/platform-agents-memory.spec.ts": standard(),
+  "authed/platform-agents-operational.spec.ts": standard(),
+  "authed/platform-agents-page.spec.ts": standard("users"),
+  "authed/platform-agents-quarantine.spec.ts": standard("platformAgents"),
+  "authed/platform-agents-remote-operational.spec.ts": standard("users"),
+  "authed/portfolio-board.spec.ts": standard("board"),
+  "authed/pr-reopen.spec.ts": standard("prReopen"),
+  "authed/product-artifact-review.spec.ts": standard(
+    "users",
+    "productArtifactReview",
+    "scratchDetail",
+  ),
+  "authed/product-workspace.spec.ts": standard(
+    "users",
+    "board",
+    "desk",
+    "productBoardDeferral",
+    "scratch",
+    "spaces",
+  ),
+  "authed/project-automations.spec.ts": standard("board"),
+  "authed/project-members.spec.ts": standard("users", "board"),
+  "authed/project-onboarding.spec.ts": standard(),
+  "authed/project-registration.spec.ts": standard("users", "registration"),
+  "authed/push-notifications.spec.ts": standard("activityFeed"),
+  "authed/r1-structured-ask.spec.ts": standard("users", "m22"),
+  "authed/recursive-harness.spec.ts": standard("orchestrator", "rah"),
+  "authed/review-comments.spec.ts": standard("reviewComments"),
+  "authed/review-diff-scopes.spec.ts": standard("reviewDiffScopes"),
+  "authed/run-schedules.spec.ts": standard("board"),
+  "authed/run-sync.spec.ts": standard("runSync"),
+  "authed/run-task-context.spec.ts": standard("m22"),
+  "authed/run-transcript-history.spec.ts": standard("m22"),
+  "authed/scratch-composer.spec.ts": standard("scratch"),
+  "authed/scratch-detail.spec.ts": standard(
+    "users",
+    "scratch",
+    "scratchDetail",
+  ),
+  "authed/scratch-launch.spec.ts": standard("scratch"),
+  "authed/social-board.spec.ts": standard(),
+  "authed/spaces-delivery.spec.ts": { seed: "spaces", reads: ["spaces"] },
+  "authed/specialist-assignments.spec.ts": standard("users", "board"),
+  "authed/studio-ai-assistant.spec.ts": standard(),
+  "authed/studio-diff.spec.ts": standard(),
+  "authed/studio-import.spec.ts": standard(),
+  "authed/studio-local-edit.spec.ts": standard("board"),
+  "authed/studio-package-viewer.spec.ts": standard(),
+  "authed/studio.spec.ts": standard(),
+  "authed/task-clarification.spec.ts": standard("board", "workTable"),
+  "authed/task-detail-states.spec.ts": standard("board"),
+  "authed/task-edit-fields-scroll.spec.ts": standard("board"),
+  "authed/task-launch-gating.spec.ts": standard(),
+  "authed/work-table.spec.ts": standard("workTable"),
+  "authed/workbench-git.spec.ts": standard("workbenchGit"),
+  "chromium/auth-lifecycle.spec.ts": standard("users"),
+  "chromium/auth.spec.ts": standard(),
+  "chromium/i18n-theme.spec.ts": standard(),
+  "chromium/oidc-sso.spec.ts": standard(),
+  "execution-ab/execution-ab-content.spec.ts": standard("users", "scratch"),
+  "execution-ab/execution-ab-workspace-integrity.spec.ts": standard(),
+  "flow-chromium/child-run-peek.spec.ts": standard("m22"),
+  "flow-chromium/m15-readiness.spec.ts": standard("m15"),
+  "flow-chromium/m22-workbench.spec.ts": standard("m22"),
+  "flow-chromium/output-repair-rework.spec.ts": { seed: "base", reads: [] },
+  "flow-firefox/child-run-peek.spec.ts": standard("m22"),
+  "flow-firefox/m15-readiness.spec.ts": standard("m15"),
+  "flow-firefox/m22-workbench.spec.ts": standard("m22"),
+  "flow-firefox/output-repair-rework.spec.ts": { seed: "base", reads: [] },
+  "knowledge-firefox/company-brain.spec.ts": standard("m11a", "platformAgents"),
+  "knowledge-firefox/inbox.spec.ts": standard("humanAsk", "reviewDiffScopes"),
+  "knowledge-firefox/memory-knowledge-foundation.spec.ts":
+    standard("platformAgents"),
+  "knowledge-firefox/platform-agents-memory.spec.ts": standard(),
+  "knowledge-firefox/scratch-detail.spec.ts": standard(
+    "users",
+    "scratch",
+    "scratchDetail",
+  ),
+  "librarian/librarian-acceptance.spec.ts": standard("users", "board", "m22"),
+  "librarian/librarian-live.spec.ts": standard("users", "board"),
+  "librarian/spaces-live.spec.ts": standard(),
+  "live-supervisor/live-company-brain-specialists.spec.ts": {
+    seed: "native",
+    reads: ["scratch"],
+  },
+  "live-supervisor/live-execution-host.spec.ts": standard("scratch"),
+  "live-supervisor/live-r3-media.spec.ts": standard("scratch"),
+  "live-supervisor/live-remote-operational.spec.ts": standard(),
+  "live-supervisor/live-stand-specialists.spec.ts": {
+    seed: "native",
+    reads: ["scratch"],
+  },
+  "product-firefox/product-artifact-review.spec.ts": standard(
+    "users",
+    "productArtifactReview",
+    "scratchDetail",
+  ),
+  "product-firefox/product-workspace.spec.ts": standard(
+    "users",
+    "board",
+    "desk",
+    "productBoardDeferral",
+    "scratch",
+    "spaces",
+  ),
+  "product-firefox/run-transcript-history.spec.ts": standard("m22"),
+  "product-firefox/spaces-delivery.spec.ts": standard("spaces"),
+  "studio-delivery/flow-node-question.spec.ts": standard(),
+  "studio-delivery/studio-catalog-delivery.spec.ts": standard(),
+} as const;
+
+type Profile = (typeof profiles)[keyof typeof profiles];
+export type BrowserFixtureKey = Exclude<Profile["reads"][number], "users">;
+
+const byOwner: ReadonlyMap<string, Profile> = new Map(Object.entries(profiles));
+
+export function browserFixtureProfile(owner: string): Profile {
+  const profile = byOwner.get(owner);
+
+  if (!profile) throw new Error(`Unmapped Playwright fixture owner: ${owner}`);
+
+  return profile;
+}

@@ -742,4 +742,11 @@ it("unions the verified browser sets without sharing mutable review data", () =>
     selectBrowserSeed([setup, spaces, "authed/workbench-git.spec.ts"]),
   ).toBe("standard");
   expect(selectBrowserSeed([spaces])).toBe("standard");
+  expect(() =>
+    selectBrowserSeed([
+      setup,
+      "authed/workbench-git.spec.ts",
+      "authed/unmapped.spec.ts",
+    ]),
+  ).toThrow(/Unmapped Playwright fixture owner/);
 });

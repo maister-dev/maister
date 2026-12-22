@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import YAML from "yaml";
 
+import { browserFixtureProfile } from "../web/e2e/browser-fixture-profiles.ts";
 import { selectBrowserSeed } from "../web/e2e/browser-selection.ts";
 import { databaseSites, databaseWrapperCalls } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
@@ -332,6 +333,7 @@ const browserProfiles = reports.flatMap((cases, index) => {
     const owner = item.project + "/" + item.file.slice("web/e2e/".length);
     const entry = owners.get(owner) ?? {
       owner, count: 0,
+      reads: owner === "chromium/host-browser-authorization.spec.ts" ? [] : browserFixtureProfile(owner).reads,
       // Stage D starts its own TLS endpoint outside the browser wrapper.
       focusedSeed: owner === "chromium/host-browser-authorization.spec.ts"
         ? "stage-d" : selectBrowserSeed([...setup, owner]),

@@ -21,6 +21,7 @@
 //     in the worktree, returns through the UI, and asserts the staled re-entry
 //     gate reruns to a fresh review — so the return route's
 //     resolveBaseRef/logRange/diffRange operate on real git state.
+import type { BrowserFixtureKey } from "../browser-fixture-profiles";
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 import type {
   BrowserBase,
@@ -8978,7 +8979,7 @@ You answer when summoned by an @mention.
         activityFeed,
         desk,
         spaces,
-      },
+      } satisfies Record<BrowserFixtureKey, object>,
     };
 
     await writeSeedFixtures(pool, fixtures);

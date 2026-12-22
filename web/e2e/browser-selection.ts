@@ -3,6 +3,8 @@ import path from "node:path";
 
 import { z } from "zod";
 
+import { browserFixtureProfile } from "./browser-fixture-profiles.ts";
+
 const selection = z.object({
   count: z.number().int().positive(),
   digest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -12,26 +14,13 @@ const selection = z.object({
 type Selection = z.infer<typeof selection>;
 type BrowserSeed = "native" | "spaces" | "standard" | "base";
 
-const nativeOwners = new Set([
-  "live-supervisor/live-company-brain-specialists.spec.ts",
-  "live-supervisor/live-stand-specialists.spec.ts",
-]);
 const setup = "setup/auth.setup.ts";
-
-// Include only consumers qualified against the narrower seed. The output
-// review is created by the scenario itself after authentication.
-const requiredSets: ReadonlyMap<string, "base" | "spaces"> = new Map([
-  ["authed/spaces-delivery.spec.ts", "spaces"],
-  ["authed/output-repair-rework.spec.ts", "base"],
-  ["flow-chromium/output-repair-rework.spec.ts", "base"],
-  ["flow-firefox/output-repair-rework.spec.ts", "base"],
-]);
 
 export function selectBrowserSeed(owners: readonly string[]): BrowserSeed {
   const scenarios = owners.filter((owner) => owner !== setup);
-  const native = scenarios.filter((owner) => nativeOwners.has(owner));
+  const sets = scenarios.map((owner) => browserFixtureProfile(owner).seed);
 
-  if (native.length > 0) {
+  if (sets.includes("native")) {
     if (scenarios.length !== 1 || !owners.includes(setup))
       throw new Error(
         "Run each native specialist spec separately with auth setup and an empty Run ledger",
@@ -41,9 +30,7 @@ export function selectBrowserSeed(owners: readonly string[]): BrowserSeed {
   }
 
   if (!owners.includes(setup) || scenarios.length === 0) return "standard";
-  const sets = scenarios.map((owner) => requiredSets.get(owner));
-
-  if (sets.includes(undefined)) return "standard";
+  if (sets.includes("standard")) return "standard";
 
   return sets.includes("spaces") ? "spaces" : "base";
 }
