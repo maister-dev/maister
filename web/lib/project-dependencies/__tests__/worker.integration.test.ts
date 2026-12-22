@@ -32,6 +32,7 @@ import { serviceDependency } from "../worker";
 
 import * as schema from "@/lib/db/schema";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -58,8 +59,9 @@ async function seedRequest(
   archivedAt: Date | null,
   capability?: string,
   logicalId = "unreachable",
+  source = database,
 ) {
-  const db = drizzle(database.pool, { schema });
+  const db = drizzle(source.pool, { schema });
   const actor = randomUUID();
 
   await db.insert(users).values({
@@ -178,6 +180,42 @@ it("retires a superseded expired claim before claiming a corrected generation", 
   ).toMatchObject([
     { status: "failed", reason: "superseded", claimToken: null },
   ]);
+});
+
+it("IT-EDGE-ISO-17 fences manager setup before dispatch and when policy changes during authorization", async () => {
+  const isolated = await startMainPostgresTestDb({ databaseName: "manager_setup" });
+  const db = drizzle(isolated.pool, { schema });
+  const target = await mkdtemp(join(tmpdir(), "manager-setup-"));
+  try {
+    await declareCurrentTestDatabaseWriter(isolated);
+    const { projectId } = await seedRequest(null, undefined, "setup", isolated);
+    await db.insert(schema.platformRuntimeSettings).values({ id: "singleton" }).onConflictDoNothing();
+    await db.update(schema.platformRuntimeSettings).set({ isolationAdmissionState: "active" })
+      .where(eq(schema.platformRuntimeSettings.id, "singleton"));
+    await writeFile(join(target, "setup.sh"), "printf ran > effect\n");
+    const args = { db, target, projectId, revision: "d".repeat(40) };
+    const requireIsolation = async () => {
+      await db.update(projects).set({
+        isolationRevision: 1n, isolationPolicy: { required: true, network: "none" },
+      }).where(eq(projects.id, projectId));
+    };
+    const refusal = { code: "PRECONDITION", details: { reason: "isolation_unavailable" } };
+
+    await expect(withDependencySetupContext({ db, before: requireIsolation },
+      () => runMaterialSetup({ ...args, kind: "flow" }))).rejects.toMatchObject(refusal);
+    let checkpointed = false;
+    await expect(withDependencySetupContext({ db, before: async () => { checkpointed = true; } },
+      () => runMaterialSetup({ ...args, kind: "capability" }))).rejects.toMatchObject(refusal);
+    expect(checkpointed).toBe(false);
+    await expect(readFile(join(target, "effect"))).rejects.toMatchObject({ code: "ENOENT" });
+    for (const kind of ["flow", "capability"] as const) {
+      const key = physicalSetupKey({ ...args, kind, target: await realpath(target) });
+      expect(await db.select().from(receipts).where(eq(receipts.physicalKey, key))).toHaveLength(0);
+    }
+  } finally {
+    await isolated.stop();
+    await rm(target, { force: true, recursive: true });
+  }
 });
 
 it("ignores source markers, retains exact setup completion and fences an uncertain dispatch", async () => {
