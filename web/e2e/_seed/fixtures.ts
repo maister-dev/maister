@@ -205,12 +205,7 @@ export type E2EFixtures = {
   branch: string;
   users: {
     admin: E2EUserFixture;
-    mustChange: E2EUserFixture;
-    mustChangeI18n: E2EUserFixture;
-    pending: E2EUserFixture;
-    disabled: E2EUserFixture;
     member: E2EUserFixture;
-    editTarget: E2EUserFixture;
     memberCandidate: E2EUserFixture;
   };
   byKey: ReviewRecords &

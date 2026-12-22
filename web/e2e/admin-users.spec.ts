@@ -1,27 +1,10 @@
-import { test, expect, type TestInfo } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 
-import { singleValue, withE2EDb } from "./_seed/db";
-import { loadBrowserBase, type E2EUserFixture } from "./_seed/fixtures";
+import { accountForCase } from "./_seed/account";
+import { singleValue } from "./_seed/db";
+import { loadBrowserBase } from "./_seed/fixtures";
 import { scenarioNamespace } from "./_seed/scenario-namespace";
 import { chooseSelectOption } from "./_seed/select-field";
-import { insertUser } from "./_seed/users";
-
-function accountForCase(
-  info: TestInfo,
-  access: Pick<Parameters<typeof insertUser>[1], "role" | "accountStatus">,
-): Promise<E2EUserFixture> {
-  const suffix = scenarioNamespace(info);
-
-  return withE2EDb((pool) =>
-    insertUser(pool, {
-      name: `E2E ${access.role} ${suffix}`,
-      email: `e2e-${suffix}@maister.local`,
-      password: `E2e!${suffix}`,
-      mustChangePassword: false,
-      ...access,
-    }),
-  );
-}
 
 test("C16 clears a viewer deep link while retaining page size", async ({
   page,
@@ -30,6 +13,7 @@ test("C16 clears a viewer deep link while retaining page size", async ({
   const viewer = await accountForCase(info, {
     role: "viewer",
     accountStatus: "active",
+    mustChangePassword: false,
   });
   const table = page.getByRole("table");
 
@@ -66,6 +50,7 @@ test("E2E-UIB-04 admin can filter and edit a user account", async ({
   const editTarget = await accountForCase(info, {
     role: "member",
     accountStatus: "active",
+    mustChangePassword: false,
   });
 
   await page.goto("/admin/users");
@@ -229,6 +214,7 @@ test("E2E-UIB-05 admin hard-deletes an unused pending user", async ({
   const deletable = await accountForCase(info, {
     role: "member",
     accountStatus: "pending",
+    mustChangePassword: false,
   });
 
   await page.goto("/admin/users");

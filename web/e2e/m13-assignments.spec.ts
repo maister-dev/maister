@@ -8,7 +8,8 @@ import {
   e2eClaudeRunnerSnapshot,
   seedDefaultRunSession,
 } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { accountForCase } from "./_seed/account";
+import { loadBrowserBase, type E2EUserFixture } from "./_seed/fixtures";
 import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
 
 import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
@@ -58,10 +59,10 @@ async function withDb<T>(fn: (pool: Pool) => Promise<T>): Promise<T> {
   }
 }
 
-async function seedAssignmentFixture(): Promise<SeededAssignmentFixture> {
-  const fixtures = loadFixtures();
-  const admin = fixtures.users.admin;
-  const editTarget = fixtures.users.editTarget;
+async function seedAssignmentFixture(
+  editTarget: E2EUserFixture,
+): Promise<SeededAssignmentFixture> {
+  const admin = loadBrowserBase().users.admin;
   const ids = {
     project: randomUUID(),
     runner: PLATFORM_DEFAULT_RUNNER_ID,
@@ -210,8 +211,13 @@ async function seedAssignmentFixture(): Promise<SeededAssignmentFixture> {
 
 test("assignment queue actions: take over → release → claim stay consistent across inbox and run detail", async ({
   page,
-}) => {
-  const fx = await seedAssignmentFixture();
+}, info) => {
+  const actor = await accountForCase(info, {
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+  const fx = await seedAssignmentFixture(actor);
 
   await page.goto(`/projects/${PROJECT_SLUG}`);
 

@@ -31,6 +31,16 @@ export function selectBrowserSeed(owners: readonly string[]): BrowserSeed {
     return "native";
   }
 
+  // The unauthenticated Chromium project deliberately omits auth.setup.
+  if (
+    scenarios.length > 0 &&
+    scenarios.every(
+      (owner) =>
+        owner.startsWith("chromium/") &&
+        browserFixtureProfile(owner).seed === "base",
+    )
+  )
+    return "base";
   if (!owners.includes(setup) || scenarios.length === 0) return "standard";
   if (sets.includes("standard")) return "standard";
 

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 check browser results on narrow setup and migrate account-specific records.. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 check selected profiles for unauthenticated Chromium, administrative accounts, assignments and platform agents.. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -342,6 +342,7 @@ pnpm validate:spaces-coverage
   - [x] Hold the turn 24 incarnation activation until the real lifecycle projection is retrying, confirm accepted prompts on turns 2–32 and prove the retried event binds to the active turn.
   - [x] Reproduce ROC-10 granting shared users assignments:read and specialists:read before AV-06. Isolate policy principals. Verify all four remote operational and six specialist journeys in order without suppressing the duplicate-grant refusal.
   - [x] Remove the shared MAISTER_TEST_CHILD_AGENT_ID write after reproducing caller environment corruption on failed global setup. Use the seeded worker registration for browser delegation and the case-owned ID in the Node loop.
+  - [x] Match the original two-worker 35-case Agent, Flow, Librarian and Scheduler selection on 4bba8cdff. Confirm the two Done successors and the downstream Russian pagination case, with zero skipped or retried titles.
   - [ ] Compare the combined delayed-create and projection deadline schedule with the original IT-CBA-05 interruption. Complete the stability streak.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -507,6 +508,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Run the five package and Studio scenarios with external bootstrap disabled. All 11 collected cases including authentication passed on two Chromium workers. Reproduce Work C1 failing on two DOM copies of the same Page 2 link and select by accessible name in all four numbered pagination specs.
   - [x] Pass all 33 Work, Desk, Activity and Push titles on two workers, including 52 distinct rows across two pages. Match the Incoming page locator to the explicit Russian locale before validating its href and current state.
   - [x] Give E2E-CLR-03 a scenario-owned recipient and server-allocated task number. Verify the recipient answers through Inbox, the answer persists, and concurrent Work and Push scopes remain intact.
+  - [x] Move password reset, pending and disabled login, assignment actor and admin-account lifecycle rows into their owning cases. Delete five unneeded shared users and the cross-project viewer grant from full setup. Verify type safety on Node 24.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1112,6 +1114,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 E2E-UX-03 at c4621ed38 accepted two receipts at 1797974809863 and 1797974809889 and then refused both with retry_context_changed as E2E-CAP-05 initialized. The eligible catalog participates in the accepted digest. Provision the same three runner profiles once, coordinate settings mutation with preview, and preserve real product drift guards. Typecheck, targeted lint and requirements pass. C7 0b1be7a9e board group 50/50.
 
 - C7 0b1be7a9e Studio and onboarding match 29/29 first attempts. Narrow selections pass Web types, wrapper 26/26 and requirements. Agent retry integration 18/18 including real drift refusal.
+
+- C7 shared accounts removed from aggregate setup. C5 E2E-UX-03 replay 35/35 on 4bba8cdff including the previously blocked E2E-UIB-15. This single successful group is diagnostic.
 
 ## Commit Plan
 

@@ -87,17 +87,8 @@ type SeedAdapterId = AdapterId;
 
 const ADMIN_EMAIL = "e2e-admin@maister.local";
 const ADMIN_PASSWORD = "E2eReview!pass1";
-const MUST_CHANGE_EMAIL = "e2e-must-change@maister.local";
-const MUST_CHANGE_I18N_EMAIL = "e2e-must-change-i18n@maister.local";
-const MUST_CHANGE_PASSWORD = "E2eMustChange!pass1";
-const PENDING_EMAIL = "e2e-pending@maister.local";
-const PENDING_PASSWORD = "E2ePending!pass1";
-const DISABLED_EMAIL = "e2e-disabled@maister.local";
-const DISABLED_PASSWORD = "E2eDisabled!pass1";
 const MEMBER_EMAIL = "e2e-member@maister.local";
 const MEMBER_PASSWORD = "E2eMember!pass1";
-const EDIT_TARGET_EMAIL = "e2e-edit-target@maister.local";
-const EDIT_TARGET_PASSWORD = "E2eEditTarget!pass1";
 const MEMBER_CANDIDATE_EMAIL = "e2e-member-candidate@maister.local";
 const MEMBER_CANDIDATE_PASSWORD = "E2eMemberCandidate!pass1";
 
@@ -7284,12 +7275,7 @@ async function main(): Promise<void> {
     await pool.query(`DELETE FROM users WHERE email = ANY($1::text[])`, [
       [
         ADMIN_EMAIL,
-        MUST_CHANGE_EMAIL,
-        MUST_CHANGE_I18N_EMAIL,
-        PENDING_EMAIL,
-        DISABLED_EMAIL,
         MEMBER_EMAIL,
-        EDIT_TARGET_EMAIL,
         M22_VIEWER_EMAIL,
         M22_READER_EMAIL,
         MEMBER_CANDIDATE_EMAIL,
@@ -7297,47 +7283,7 @@ async function main(): Promise<void> {
     ]);
 
     const admin = await seedAdmin(pool);
-    const mustChange = await insertUser(pool, {
-      email: MUST_CHANGE_EMAIL,
-      password: MUST_CHANGE_PASSWORD,
-      name: "E2E Must Change",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: true,
-    });
-    const mustChangeI18n = await insertUser(pool, {
-      email: MUST_CHANGE_I18N_EMAIL,
-      password: MUST_CHANGE_PASSWORD,
-      name: "E2E Must Change I18n",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: true,
-    });
-    const pending = await insertUser(pool, {
-      email: PENDING_EMAIL,
-      password: PENDING_PASSWORD,
-      name: "E2E Pending",
-      role: "member",
-      accountStatus: "pending",
-      mustChangePassword: false,
-    });
-    const disabled = await insertUser(pool, {
-      email: DISABLED_EMAIL,
-      password: DISABLED_PASSWORD,
-      name: "E2E Disabled",
-      role: "member",
-      accountStatus: "disabled",
-      mustChangePassword: false,
-    });
     const member = await seedMember(pool);
-    const editTarget = await insertUser(pool, {
-      email: EDIT_TARGET_EMAIL,
-      password: EDIT_TARGET_PASSWORD,
-      name: "E2E Edit Target",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
     // Active member with no project membership — target for add/re-role/remove tests.
     const memberCandidate = await insertUser(pool, {
       email: MEMBER_CANDIDATE_EMAIL,
@@ -7532,12 +7478,6 @@ You answer when summoned by an @mention.
     const m40 = await runs.m40();
     const capabilityEnforcement = await runs.capabilityEnforcement();
 
-    await pool.query(
-      `INSERT INTO project_members (id, project_id, user_id, role)
-       VALUES ($1, $2, $3, 'viewer')`,
-      [randomUUID(), board.projectId, editTarget.id],
-    );
-
     // fixtures.json: shared admin creds + a per-spec record under `byKey`. The
     // top-level run/hitl/branch fields preserve the M11a spec's existing reads.
     const fixtures = {
@@ -7549,12 +7489,7 @@ You answer when summoned by an @mention.
       branch: m11a.branch,
       users: {
         admin,
-        mustChange,
-        mustChangeI18n,
-        pending,
-        disabled,
         member,
-        editTarget,
         memberCandidate,
       },
       byKey: {
