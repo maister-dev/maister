@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 private clipboard specialist and streamed board lifecycle. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 storage calibration and C7 isolated specialist setup. Hosted CI is not authorized.
 
 ## Settings
 
@@ -973,6 +973,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T17/T26–29. Scheduler, MCP and suggestions selected only admin and platform (6/6 with setup). An exiting select dialog used to collide with the scheduler editor. Studio list revalidation used to redirect before the package link request. The operational refusal emitted both alert and toast. Clipboard linked the shared board into a Space, breaking PW-01. All these checks passed together in a replay whose separate Plan Review still failed. ROC-10 had granted the shared admin assignments:read, blocking all six specialist tests. All ten host and specialist journeys now passed in order, with the separate diff comment failure retained. Wrapper 26/26, Web types and 23 requirement groups passed.
 
 - C7 T27/T29. Inbox groups three requests under one task. The old parent had only IDs, so the parent view discarded both questions and returned resume first in one of three concurrent cases. The production plan contract with reversed child inserts passed 4/4 including setup and again in the owner selection. The new-file diff uses one unified gutter. Hover adds the button to the line cell name. A stable row anchor passed the atomic round trip, including POST 201, line, side, reply, resolution and feedback. Typecheck, 37 unit and 2 PostgreSQL tests passed. The broader 47-case selection found a hidden streamed panel in PW-06 and an additional shared grant writer in the clipboard specialist setup. Keep these separate failures open.
+
+- C3 T11 diagnostic repeat on disposable 71ea88d61, Darwin arm64 Node 26.13.1 pnpm 11.3.0, installed image, one worker and slot. Use K02|K04|K10|K11|IT-HPL-03, shuffle files seed 91241, identical instrumentation in both arms. Sample pg_current_wal_insert_lsn before migration and before retirement, sum per-container differences. Snapshot total database sizes and WAL segment bytes there and before each clone drop. These are sampled allocated sizes, excluding Docker VM overhead. Single-start negative control K02|K10|IT-HPL-03 advances passed 3/3 each with three starts both, observed WAL 66524 vs 129798 KiB and sampled DB max 57343 vs 91190 KiB. No expansion. Repeat three cold pairs with --no-cache, prime each arm, then three warm pairs, alternating first arm. Retain the original six-case screening bounds (>11.97 s median benefit and <=520683520 bytes max individual RSS), all titles, teardown and 6 to 3 starts per pair. Count probe and observer overhead on both sides. New resource measurements are diagnostic only, never relax the prior gate.
 
 ## Commit Plan
 
