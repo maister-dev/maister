@@ -82,20 +82,57 @@ function enclosingWriter(node) {
     if (ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) {
       const binding = parent.parent;
       if (ts.isVariableDeclaration(binding) && ts.isIdentifier(binding.name)) return binding;
+      if (ts.isPropertyAssignment(binding) && ts.isObjectLiteralExpression(binding.parent)) {
+        const call = binding.parent.parent;
+        if (ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) &&
+            call.expression.name.text === "extend") return binding;
+      }
     }
   }
 }
 
+// Match a test-scoped Playwright fixture only when this exact extended test
+// requests it. A renamed binding still requests the original property.
+function requestedFixtures(call, declaration) {
+  const setup = ts.isVariableDeclaration(declaration) && declaration.initializer;
+  if (!setup || !ts.isCallExpression(setup) || !ts.isPropertyAccessExpression(setup.expression) ||
+      setup.expression.name.text !== "extend") return [];
+  const fixtures = setup.arguments[0];
+  const callback = call.arguments[1];
+  if (!fixtures || !ts.isObjectLiteralExpression(fixtures) || !callback ||
+      !(ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) return [];
+  const pattern = callback.parameters[0]?.name;
+  if (!pattern || !ts.isObjectBindingPattern(pattern)) return [];
+  const names = new Set(pattern.elements.filter(element => !element.dotDotDotToken)
+    .map(element => (element.propertyName ?? element.name).text));
+  return fixtures.properties.filter(field => ts.isPropertyAssignment(field) &&
+    ts.isIdentifier(field.name) && names.has(field.name.text));
+}
+
 function localCallIndex(tree, checker) {
   const calls = new Map();
-  function add(identifier, site) {
-    const symbol = checker.getSymbolAtLocation(identifier);
-    const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+  function record(declaration, site) {
     if (!declaration) return;
     if (!calls.has(declaration)) calls.set(declaration, []);
     calls.get(declaration).push(site);
   }
+  function add(identifier, site) {
+    const symbol = checker.getSymbolAtLocation(identifier);
+    const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+    record(declaration, site);
+    if (declaration && identifier.text === "test" && ts.isCallExpression(site)) {
+      for (const fixture of requestedFixtures(site, declaration)) record(fixture, identifier);
+    }
+  }
   function visit(node) {
+    // A locally returned callback is provisioned by its factory. This link
+    // establishes setup ownership, not execution of the injected callback.
+    if (ts.isReturnStatement(node) && node.expression && ts.isObjectLiteralExpression(node.expression)) {
+      for (const field of node.expression.properties) {
+        if (ts.isShorthandPropertyAssignment(field))
+          record(checker.getShorthandAssignmentValueSymbol(field)?.valueDeclaration, field);
+      }
+    }
     if (ts.isCallExpression(node)) {
       if (ts.isIdentifier(node.expression)) add(node.expression, node);
       // Named callbacks can be registered without a local call, e.g.

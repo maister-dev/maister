@@ -30,7 +30,11 @@ require manual tracing. A file's `primaryFor` includes other scenarios. Never as
 requirements to every write. Absence of a primary link leaves the intent
 for manual review.
 For shared local functions, `callers` follows direct calls and named test
-or hook registrations to their source lines. An empty list gives no
+or hook registrations to their source lines. For a local Playwright `test`
+created via `extend`, it also follows fixtures requested by the case's
+destructured parameter. A callback returned in a shorthand property points
+to the factory's consumers, even when a particular branch never invokes it.
+An empty list gives no
 evidence of a local caller. For shared writers, join the module path and
 `exports` to a suite's `fixtureImports`. Named imports and local aliases
 retain the called helper, hook or case and its own IDs. One export may

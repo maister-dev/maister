@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 stability, C4 fixture attribution, C7 browser isolation and C9 lane cost. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 Scratch terminal delivery, C7 browser verification and C9 diagnostics. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -281,6 +281,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Resolve 60 exported writers through named imports in 508 consuming test files. Check exact bindings, shadowing, aliases, local wrappers and named hooks on both Node lines. Keep unresolved dispatch outside automatic attribution.
   - [x] Trace the ten Pending Scratch Run writes and eight default sessions in input delivery to the production Scratch step and runner snapshot. Preserve explicit private completion, rebind and local package exceptions.
   - [x] Join literal IDs, distinct requirement rows and helpers to each write. On both Node lines link 704/709 in-suite Run writes and 12/56 shared Run writes to bound consumers. Preserve evidence gaps in dynamic dispatch, hook-only and unnumbered cases.
+  - [x] Link all 709 in-suite Run writes to bound consumers. Verify Playwright destructuring, aliases, fixture shadowing and injected launch/spawn factories. Preserve the distinction between provisioning and observed execution.
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
@@ -1146,6 +1147,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5/C7. Default on 70c60cb80 collected all 421 cases but passed 413. Four mobile cases collided on equal timestamps. Scope both checks to the exact Run row and allocate task numbers atomically. Separate failure in manual admission: 201, 200, 200 then the qualification in a hidden streamed segment. Three serial successors did not run. Browser validation outstanding.
 
 - C5 T17. IT-CBA-05 focused normal passed 1/1 (68 filtered, 238.71 s), typecheck passed, lint exited with warnings in the large owner. The projection retry, yielded launch and activation match the earlier interruption sequence. This time ordinal 24 reached accepted session.prompt at 13,249 ms and the 32-answer path completed. This interleaving alone does not establish a production defect.
+
+- C4 T13. RED empty caller list on the renamed history fixture. GREEN 76/76 Stage controls on both Node lines and all docs validators. All 709 suite-local Run sites now have consumer evidence, including the two E2E owners, admission-gate and judge-throttle. 12/56 support writes have direct import evidence. Keep 43 seed writers and the consensus wrapper separate for transitive review.
 
 ## Commit Plan
 

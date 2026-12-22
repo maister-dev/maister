@@ -230,6 +230,25 @@ test("shared fixture writes resolve only bound local callers through recursion a
   assert(!JSON.stringify(writes).includes("secret"));
 });
 
+test("local Playwright fixtures and returned writers trace only their bound consumers", () => {
+  const writes = fixtureWrites("web/e2e/example.spec.ts", [
+    'function persist() { return db.insert(schema.runs).values(secret); }',
+    'const test = base.extend({ history: async ({}, use) => use(persist()) });',
+    'test("IT-DB-01", async ({ history: value }) => check(value));',
+    'test("IT-DB-02", async ({ page }) => check(page));',
+    'function other(test) { test("IT-DB-03", async ({ history }) => check(history)); }',
+    'function makeSpawn() {',
+    '  const spawn = () => db.insert(schema.tasks).values(secret);',
+    '  return { spawn };',
+    '}',
+    'it("IT-DB-04", () => submit(makeSpawn()));',
+    'function unused() { const spawn = () => {}; return { spawn }; }',
+    'it("IT-DB-05", () => submit(unused()));',
+  ].join("\n"), /IT-DB-\d+/g);
+  assert.deepEqual(writes[0].callers, [{ line: 3, scope: "case", ids: ["IT-DB-01"] }]);
+  assert.deepEqual(writes[1].callers, [{ line: 10, scope: "case", ids: ["IT-DB-04"] }]);
+});
+
 test("fixture inventory distinguishes historical, template and dynamic ownership without copying database arguments", () => {
   const sites = databaseSites("suite.ts", [
     'import { startMainPostgresTestDbUpTo as old } from "../pg-container";',
