@@ -181,6 +181,7 @@ import {
 } from "@/lib/brain/knowledge-proposals";
 import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { MaisterError } from "@/lib/errors";
+import { applicationLifecycle, registerApplicationLifecycle } from "@/lib/server-lifecycle";
 import { startAgentSession } from "@/lib/agents/launch";
 import * as scheduler from "@/lib/scheduler";
 import {
@@ -3598,14 +3599,76 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           reason: "test_dirty_disposal",
         }),
       );
+      const lifecycle = applicationLifecycle();
+      const resolveOutbound = lifecycle?.outboundExecutionHostTransport;
+      if (!lifecycle || !resolveOutbound) throw new Error("Missing fixture outbound lifecycle");
+      const preserveDeliveries: string[] = [];
+      const releaseDeliveries: string[] = [];
+      registerApplicationLifecycle({
+        ...lifecycle,
+        outboundExecutionHostTransport(hostId) {
+          const transport = resolveOutbound(hostId);
+          if (hostId !== pair.hostId) return transport;
+          const sendRetained = transport.sendRetainedWorkspaceCommand;
+          if (!sendRetained) throw new Error("Fixture host lacks retained workspace commands");
+          return {
+            ...transport,
+            async sendRetainedWorkspaceCommand(request) {
+              if (request.command.kind === "workspace.preserve") {
+                preserveDeliveries.push(request.command.id);
+                await sendRetained.call(transport, request);
+                throw new MaisterError("EXECUTOR_UNAVAILABLE", "Lost preservation response", {
+                  details: { reason: "effect_unconfirmed" },
+                });
+              }
+              if (request.command.kind === "workspace.release") {
+                releaseDeliveries.push(request.command.id);
+                const preserves = await db
+                  .select()
+                  .from(executionCommands)
+                  .where(and(
+                    eq(executionCommands.runId, dirtyRun.runId),
+                    eq(executionCommands.kind, "workspace.preserve"),
+                  ));
+                expect(preserves).toHaveLength(1);
+                const [preserve] = preserves;
+                const [beforeRelease] = await db
+                  .select({ cleanup: runs.operationalCleanup, status: runs.status })
+                  .from(runs)
+                  .where(eq(runs.id, dirtyRun.runId));
+                expect(preserve).toMatchObject({
+                  id: preserveDeliveries[0],
+                  state: "succeeded",
+                  result: { disposition: "diagnostic_archive" },
+                });
+                const evidenceIds = preserve.result?.evidenceObjectIds;
+                if (!Array.isArray(evidenceIds) || evidenceIds.length === 0)
+                  throw new Error("Completed preservation did not retain diagnostic objects");
+                expect(beforeRelease.cleanup?.evidenceIds).toEqual(expect.arrayContaining(evidenceIds));
+                expect(request.payload).toMatchObject({
+                  disposition: "diagnostic_archive",
+                  dispositionId: preserve.id,
+                  proof: preserve.result?.proof,
+                });
+                expect(beforeRelease.status).toBe("Failed");
+                await expect(access(dirtyFilePath)).resolves.toBeUndefined();
+              }
+              return sendRetained.call(transport, request);
+            },
+          };
+        },
+      });
       const dirtyOutcome = await withCompanyEventDrain(pair, dirtyRun.runId, () =>
         disposeOperationalRun(dirtyRun.runId, {
           db: db as never,
           hosts,
           transport: pair.transport,
         }),
-      );
+      ).finally(() => registerApplicationLifecycle(lifecycle));
       expect(dirtyOutcome).toBe("released");
+      expect(preserveDeliveries).toHaveLength(1);
+      expect(releaseDeliveries).toHaveLength(1);
+      await expect(access(dirtyFilePath)).rejects.toMatchObject({ code: "ENOENT" });
       const [dirtyRunRow] = await db
         .select({ cleanup: runs.operationalCleanup })
         .from(runs)
