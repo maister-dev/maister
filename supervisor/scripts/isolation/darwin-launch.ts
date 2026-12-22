@@ -1268,15 +1268,34 @@ export async function recoverOwnedDeveloperDarwinRetirement(
     input.executionId,
   );
   const companion = input.state.isolationMcpFacades.get(input.executionId);
-  const parent = await observeOwnedRetirement(
-    recovery,
-    root,
-    uid,
-    input.coalitionObserver,
-  );
-  let child: ObservedRetirement | undefined;
+
+  function holdCompanion(error: unknown): never {
+    if (companion && companion.phase !== "retired") {
+      try {
+        input.state.isolationMcpFacades.hold({
+          parentExecutionId: input.executionId,
+          executionId: companion.execution_id,
+          authorityDigest: companion.authority_digest,
+        });
+      } catch (hold) {
+        throw new AggregateError(
+          [error, hold],
+          "Darwin MCP recovery and hold failed",
+        );
+      }
+    }
+    throw error;
+  }
+
+  // Validate both durable records before invoking a native observer. An
+  // unavailable observer must not mask the loss of a companion's identity.
+  let pendingCompanion: DurableRecovery | undefined;
 
   if (companion) {
+    await assertOriginalDeveloperDarwinOwnedRecovery(
+      darwinOwnedRecoveryAddress(root, input.executionId, uid),
+      recovery.snapshot,
+    );
     try {
       const facade = readDarwinCompanionRecovery(input.state, recovery);
 
@@ -1292,31 +1311,33 @@ export async function recoverOwnedDeveloperDarwinRetirement(
           companion.phase !== "retired" ||
           (await directoryStillPresent(address.channel))
         ) {
-          child = await observeOwnedRetirement(
-            facade,
-            root,
-            uid,
-            input.coalitionObserver,
-          );
-          await child.settle();
+          await assertOriginalDeveloperDarwinOwnedRecovery(address, facade.snapshot);
+          pendingCompanion = facade;
         }
       }
     } catch (error) {
-      if (companion.phase !== "retired") {
-        try {
-          input.state.isolationMcpFacades.hold({
-            parentExecutionId: input.executionId,
-            executionId: companion.execution_id,
-            authorityDigest: companion.authority_digest,
-          });
-        } catch (hold) {
-          throw new AggregateError(
-            [error, hold],
-            "Darwin MCP recovery and hold failed",
-          );
-        }
-      }
-      throw error;
+      holdCompanion(error);
+    }
+  }
+  const parent = await observeOwnedRetirement(
+    recovery,
+    root,
+    uid,
+    input.coalitionObserver,
+  );
+  let child: ObservedRetirement | undefined;
+
+  if (pendingCompanion) {
+    try {
+      child = await observeOwnedRetirement(
+        pendingCompanion,
+        root,
+        uid,
+        input.coalitionObserver,
+      );
+      await child.settle();
+    } catch (error) {
+      holdCompanion(error);
     }
   }
   await parent.settle();

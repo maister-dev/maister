@@ -301,9 +301,20 @@ for (const phase of ["accepted", "completed"] as const) {
 
           await rename(childRecord, childRecord + ".away");
           try {
+            // Missing durable ownership must be detected even if native observation is unavailable.
             await assert.rejects(
-              recoverOwnedDeveloperDarwinRetirement(recovery),
-              /ENOENT/u,
+              recoverOwnedDeveloperDarwinRetirement({
+                ...recovery,
+                coalitionObserver: {
+                  ...observerIdentity,
+                  path: join(root, "missing-observer"),
+                },
+              }),
+              { code: "ENOENT", path: childRecord },
+            );
+            assert.equal(
+              state.isolationMcpFacades.get(witness.executionId)?.phase,
+              "held",
             );
             assert.equal(
               state.sessionProcessesForRun(witness.runId)[0]?.phase,
