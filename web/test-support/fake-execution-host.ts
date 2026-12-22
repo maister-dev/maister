@@ -38,6 +38,7 @@ import { canonicalCommandJson } from "../../runtime/command-json";
 import { objectDigest, objectEtag } from "../../runtime/object-integrity";
 import { deterministicRevisionObjectId } from "../../runtime/workspace-output-verification";
 
+import { createSessionStreams } from "./fake-execution-host-stream";
 import {
   unknownOutcomeError,
   fencedError,
@@ -488,47 +489,9 @@ export function createFakeExecutionHost(
 
   // ---- streams ------------------------------------------------------------
 
-  class StreamQueue {
-    scripted = false;
-    private readonly events: SupervisorEvent[] = [];
-    private closed = false;
-    private waiter: (() => void) | null = null;
-
-    push(event: SupervisorEvent): void {
-      this.events.push(event);
-      this.waiter?.();
-    }
-
-    close(): void {
-      this.closed = true;
-      this.waiter?.();
-    }
-
-    async next(signal?: AbortSignal): Promise<SupervisorEvent | null> {
-      for (;;) {
-        if (this.events.length > 0) return this.events.shift()!;
-        if (this.closed || signal?.aborted) return null;
-        await new Promise<void>((resolve) => {
-          this.waiter = resolve;
-          signal?.addEventListener("abort", () => resolve(), { once: true });
-        });
-        this.waiter = null;
-      }
-    }
-  }
-  const streams = new Map<string, StreamQueue>();
+  const streamQueueFor = createSessionStreams();
   let scriptedEvents: SupervisorEvent[] | null = null;
   let scriptedEnd = false;
-  const streamQueueFor = (sessionId: string) => {
-    let queue = streams.get(sessionId);
-
-    if (!queue) {
-      queue = new StreamQueue();
-      streams.set(sessionId, queue);
-    }
-
-    return queue;
-  };
   // Every event reaches a session's stream through here: a permission request
   // is a deferred the host now holds for that session.
   const enqueue = (sessionId: string, event: SupervisorEvent) => {

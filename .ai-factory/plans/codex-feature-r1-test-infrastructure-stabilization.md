@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: fake host stream retirement and browser ordering. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: adverse browser ordering on Node 24 and 26. Hosted CI is not authorized.
 
 ## Settings
 
@@ -330,7 +330,8 @@ The Supervisor control requires the reviewed master base. Run the shuffle diagno
   - [ ] Complete prompt ownership, consensus and Scratch fixture decomposition and cost checks.
 - [ ] **T25 M** Separate fake host wire errors, replay/command receipts, stream queues, canonical event sink and memory clients behind existing exports. Compare equivalent observable outcomes against real Supervisor controls. Do not migrate transport tests to the fake. Apply proven extractions to remaining high-cost files in reviewed batches, or document why atomic. E2E seed decomposition belongs to C7.
   - [x] Extract wire refusals, replay and receipts, event sink and memory client behind existing exports.
-  - [ ] Verify stream queues and parity with real Supervisor controls.
+  - [x] Verify stream queues and parity with real Supervisor controls.
+  - [ ] Review the remaining high-cost file cohorts for extraction or documented atomicity.
 
 ```sh
 pnpm --filter maister-web test:integration lib/agents/__tests__/company-agent-context.integration.test.ts lib/agents/__tests__/company-flow-context.integration.test.ts
@@ -663,6 +664,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T16. A disposable TypeScript compiler host added `r1MandatoryProbe: string` to the fixture’s `GraphRun` insert type in memory. RED produced TS2322 only at `graph-run-seed.ts:49`. GREEN supplied the field in `graphRun` and passed semantic diagnostics for the same 79 sources. No caller, schema, SQL or production migration changed. This checks typed propagation only.
 
 - T19. IT-EXPW-01 on Node 24 passed with all 11 route cases. A single tuple rewrite recovered within the read, three staged writers yielded 409 external_resync_required, a new uninterrupted read succeeded and a foreign cursor had pageExpired. IT-EXTH-08 recorded two PostgreSQL lock barriers across packaged stdio and HTTP. With shuffle seed 1729 all 26 cases passed in 270.79 s including the cold Web build, no pending cases and a clean sweep. This distinguishes mechanisms without attributing the old hosted failure.
+
+- T25. RED left one abort listener after consuming session.exited. GREEN removed each wait on delivery, close and cancellation while preserving another session on the same signal. The focused stream test passed and host-parity (19 real vs fake cases) plus prompt-host-span-fake (21 cases) passed 40/40. One new support unit file, no additional host or DB setup.
 
 ## Commit Plan
 
