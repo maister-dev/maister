@@ -7,12 +7,12 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 14 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 15 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
 | 1 — Inventory, failure classification and baseline | T04a | T01, T02, T03, T04 | — | — |
-| 2 — Observability and resource lifecycle | T05, T08a | T06, T07, T08 | — | — |
+| 2 — Observability and resource lifecycle | T05, T07, T08a | T06, T08 | — | — |
 | 3 — PostgreSQL lifecycle and pilot | T10 | T09, T11 | T12 | — |
 | 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 paired transport pilot and C5 remaining controls. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 paired pilot and C9 hook timing. Hosted CI is not authorized.
 
 ## Settings
 
@@ -201,13 +201,13 @@ pnpm validate:ai-output-repair-coverage
   - [x] Register both ACP journals before Supervisor startup in permission deadline and host-pressure park. Dispose continuation, event and projection workers before their transport and DB.
   - [x] Preserve a rejected application status before a missing log error during teardown. Clear the grace timer when process exit wins. Confirm graceful inspector drain and refusal on both Node lines.
   - [ ] Complete the shutdown matrix for live clients, failed servers and partially initialized fixtures.
-- [ ] **T07 M** Exercise `retryFixtureStart` (currently broad restart retries) against non-bind failures and failed retirement. Restrict retries to proven transient bind races after retirement, preserve fixed ports, explicit 3-attempt allocation policy and original causes. Correlate /login and /health with boot identity and early exit. Keep watchdog, reaper and verified signal checks. Record 16 KiB fixture tails and existing PG 200-line/64 KiB/3 s bounds, cap total diagnostic bytes and record truncation without losing the first failure.
+- [x] **T07 M** Exercise `retryFixtureStart` (currently broad restart retries) against non-bind failures and failed retirement. Restrict retries to proven transient bind races after retirement, preserve fixed ports, explicit 3-attempt allocation policy and original causes. Correlate /login and /health with boot identity and early exit. Keep watchdog, reaper and verified signal checks. Record 16 KiB fixture tails and existing PG 200-line/64 KiB/3 s bounds, cap total diagnostic bytes and record truncation without losing the first failure.
   - [x] Reproduce 20 non-bind retries and a competing valid health response. Pass the three real Supervisor cases on both Node versions.
   - [x] Reject a foreign login page, a stale bind receipt and the wrong boot ID on both Node lines.
   - [x] Preserve the primary readiness error when log archival and the final tail read both fail. Verify no restart with incomplete evidence on Node 24 and 26.
   - [x] Bound Web, Supervisor and PostgreSQL log strings to 96 KiB in aggregate including JSON escaping and report truncation. Confirm the real Darwin listener across the Scratch restart lane.
   - [x] Refuse bind retries after a real group retirement refusal. Preserve first cause, live untagged peer and clean natural exit on Node 24 and 26. Bound the complete compact fault receipt to 100 KiB including metadata.
-  - [ ] Verify Linux listener identity.
+  - [x] Verify Web boot ID and Supervisor PID receipts on Linux arm64 Node 24.22.3. Confirm bind collisions produce no readiness receipt and leave the competing HTTP peer reachable.
 - [ ] **T08 M** Extend existing lifecycle controls with success, failed assertion, failed/partial setup, timeout, cancellation, child death, worker death, parent death and interrupted cleanup. Test concurrent sibling worktree and unrelated sentinel PID, directory and container. Verify external guardian/terminal finalizer with the owner dead. Log registrations, survivor snapshots, reclamation and failed inspections. Use existing fault barriers, no blanket signals or Docker prune.
   - [x] Run the real Darwin arm64 isolation preflight and the process and reaper controls.
   - [ ] Verify sibling and parent-death cleanup on each required kernel.
@@ -913,6 +913,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T14/T16. Three projection owners duplicated five inserts each, random task numbers and obsolete Run fields via untyped schema views. Reuse the row writer without host, session or filesystem provisioning. Run status now expects preparationStage null for Running while preserving exact shape and single-query guard. Real database checks passed 38/38 across the three projections, context mounts and wait resolver. Typecheck tracked independently.
 
 - T15/T18. Incomplete authorization doubles caused launch failures, hidden behind row polling, unreached barriers and five unhandled rejections. Real membership exposed prompt_owner_superseded on the old driver after permission park. The pressure arm reports ACP_PROTOCOL with session_checkpointed and outbox_pressure. Preserve dialog, answer, FIFO and EN/RU checks. Exclude the interrupted Mac sleep attempt from stability evidence. Subsequent 16/16 idle, 5/5 redrive, then 6/6 pressure and redrive on Node 24.22.3. One transient projector failure in the final redrive log merits repeated qualification.
+
+- T07 complete. Local Linux arm64 container, no external network, read-only listener preload and verified Node 24.22.3. Four real loopback controls passed, including occupied ports for both roles. Normal binds produced the exact Web boot ID or Supervisor PID. EADDRINUSE emitted no listener receipt and the unrelated peer remained reachable. Combined with the two Node-line Darwin harness, retirement refusal and bounded diagnostic controls. This is not native Linux isolation or hosted evidence.
 
 ## Commit Plan
 
