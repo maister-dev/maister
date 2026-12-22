@@ -331,6 +331,22 @@ export function isolationCaseTitles(file, platform = process.platform) {
     : titles;
 }
 
+export function assertCurrentReport(report, startedAt) {
+  assert(Number.isSafeInteger(report.startTime) && report.startTime >= startedAt, "Missing or stale Vitest receipt");
+  const count = report.testResults.reduce((total, suite) => total + suite.assertionResults.length, 0);
+
+  assert(count > 0 && count === report.numTotalTests && count === report.numPassedTests,
+    "Empty or partial Vitest receipt");
+}
+
+export function laneFailure(failure, cleanupErrors, signal) {
+  const primary = failure ?? (signal ? new Error(`A/B runner interrupted by ${signal}`) : undefined);
+  const errors = primary ? [primary, ...cleanupErrors] : cleanupErrors;
+
+  if (errors.length <= 1) return errors[0];
+  return new AggregateError(errors, "A/B execution and terminal cleanup failed");
+}
+
 export function validateLaneReport(report, files, platform = process.platform) {
   assert.equal(new Set(files).size, files.length, "A/B selected owning suite is duplicated");
   assert.equal(report.testResults.length, files.length, "A/B report suite count differs from selected owning suites");
@@ -502,6 +518,7 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
 
       logInvocation(invocation, "lane-reaper-retained", { role: "runner", caseName: slice, pid: process.pid, rootRole: "shared-reaper", containerId: reaper.containerId, sessionId: reaper.sessionId, outcome: "retained-until-runner-exit" });
     }
+    const vitestStartedAt = Date.now();
     status = await runChild(process.execPath, args, "vitest");
     logInvocation(invocation, "lane-suite-complete", { pid: process.pid, caseName: slice, durationMs: Date.now() - startedAt });
     console.log(JSON.stringify({ slice, files, invocationId: invocation.id, ledger: invocation.directory, node: process.versions.node, bundledUndici: process.versions.undici, concurrency, reportPath, ...status }));
@@ -510,6 +527,7 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
     if (validate) {
       const report = JSON.parse(await readFile(reportPath, "utf8"));
 
+      if (!project) assertCurrentReport(report, vitestStartedAt);
       validate(report, files);
       console.log(JSON.stringify({ slice, passed: report.numPassedTests, suites: report.testResults.length, concurrency, reportPath }));
     }
@@ -522,19 +540,22 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
     await Promise.all(signalDeliveries);
     const cleanupErrors = await releaseInvocation(invocation, "A/B invocation");
 
-    if (cleanupErrors.length) {
-      const cleanupFailure = cleanupErrors.length === 1 ? cleanupErrors[0] : new AggregateError(cleanupErrors, "A/B terminal cleanup failed");
-
-      failure = failure ? new AggregateError([failure, cleanupFailure], "A/B execution and cleanup failed") : cleanupFailure;
-    }
+    failure = laneFailure(failure, cleanupErrors, caughtSignal);
     process.off("SIGINT", onInterrupt);
     process.off("SIGTERM", onTerminate);
     logInvocation(invocation, "lane-complete", { role: "runner", caseName: slice, pid: process.pid, pgid: 0, rootRole: "invocation", bootId: invocation.id, outcome: failure ? "failed" : "passed", reportPath, cleanupDurationMs: Date.now() - cleanupStartedAt, durationMs: Date.now() - startedAt });
   }
   if (failure) {
     try {
+      const emitted = new Set();
+      const maxLogs = 16;
       for (const record of await invocationRecords(invocation)) {
-        if (record.kind === "process" && record.logFile) {
+        if (record.kind === "process" && record.logFile && !emitted.has(record.logFile)) {
+          if (emitted.size >= maxLogs) {
+            logInvocation(invocation, "fixture-failure-truncated", { maxLogs, maxBytesPerLog: 16 * 1024 });
+            break;
+          }
+          emitted.add(record.logFile);
           logInvocation(invocation, "fixture-failure", { role: record.role, caseName: record.caseName, pid: record.identity.pid, pgid: record.identity.pgid, rootRole: record.rootRole, bootId: record.bootId, outcome: "failed", logTail: await fixtureLogTail(invocation, record.logFile) });
         }
       }

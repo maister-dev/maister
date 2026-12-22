@@ -4,7 +4,7 @@ import { test } from "node:test";
 import YAML from "yaml";
 import { fileURLToPath } from "node:url";
 
-import { isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
+import { assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
 import { buildMaxWorkers, testMaxWorkers } from "./validation-resources.mjs";
 
@@ -74,6 +74,38 @@ test("External owns literal route paths and rejects files outside the Web tree",
   const owner = workflow.jobs["external-api-integration"];
   assert.equal(owner.if, undefined);
   assert.equal(owner.steps.filter(step => step.run === "pnpm --filter maister-web test:integration:external").length, 1);
+});
+
+test("a fresh owner rejects stale or partial receipts, interrupted prebuild and failed outer cleanup", () => {
+  const report = {
+    startTime: 100, numTotalTests: 1, numPassedTests: 1,
+    testResults: [{ assertionResults: [{ status: "passed" }] }],
+  };
+
+  assertCurrentReport(report, 100);
+  assert.throws(() => assertCurrentReport(report, 101), /stale/);
+  assert.throws(() => assertCurrentReport({ ...report, testResults: [] }, 100), /partial/);
+  assert.throws(() => assertCurrentReport({ ...report, numTotalTests: 2 }, 100), /partial/);
+  const prebuild = new Error("interrupted cold prebuild");
+  const release = new Error("failed release");
+
+  assert.equal(laneFailure(undefined, [], undefined), undefined);
+  assert.equal(laneFailure(undefined, [release], undefined), release);
+  assert.match(laneFailure(undefined, [], "SIGTERM").message, /SIGTERM/);
+  assert.deepEqual(laneFailure(prebuild, [release], "SIGTERM").errors, [prebuild, release]);
+});
+
+test("missing routine and mandatory paths fail independently", () => {
+  const external = externalIntegrationFiles();
+  const routine = webRemainderFiles(globSync("{lib,app,scripts,test-support,e2e}/**/*.integration.test.ts", {
+    cwd: fileURLToPath(new URL("../web/", import.meta.url)),
+  }));
+
+  for (const files of [routine, external]) {
+    const incomplete = { testResults: files.slice(1).map(file => ({ name: "/web/" + file })) };
+
+    assert.throws(() => validateLaneReport(incomplete, files), /suite count/);
+  }
 });
 
 test("web shards are deterministic, disjoint, complete and retain manifest order", () => {

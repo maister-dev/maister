@@ -62,7 +62,7 @@ import {
   type ProductionFaultSuite,
 } from "@/test-support/production-fault-fixture";
 import { freePort } from "@/test-support/real-supervisor";
-import { buildProductionWeb } from "@/test-support/real-web";
+import { buildProductionWeb, productionWebBuild } from "@/test-support/real-web";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 type Profile = "personal-assistant" | "project-integration";
@@ -79,11 +79,17 @@ vi.mock("@/lib/db/client", async (original) => ({
 }));
 
 beforeAll(async () => {
-  const logs =
-    process.env.MAISTER_TEST_EVIDENCE_DIR ??
-    (await mkdtempReal("packaged-mcp-"));
+  if (process.env.MAISTER_ISOLATION_WEB_BUILD_LOG) {
+    // The mandatory owner already built Web. Reject a missing, foreign or
+    // superseded stamp before starting packaged clients.
+    await productionWebBuild();
+  } else {
+    const logs =
+      process.env.MAISTER_TEST_EVIDENCE_DIR ??
+      (await mkdtempReal("packaged-mcp-"));
 
-  await buildProductionWeb(path.join(logs, "packaged-next-build.log"));
+    await buildProductionWeb(path.join(logs, "packaged-next-build.log"));
+  }
   suite = await startProductionFaultSuite();
 }, 600_000);
 
