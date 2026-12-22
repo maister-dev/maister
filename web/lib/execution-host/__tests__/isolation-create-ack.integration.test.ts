@@ -1672,6 +1672,16 @@ it.each([
             .from(executionIsolationBindings)
             .where(eq(executionIsolationBindings.id, bindingId))
         )[0];
+      const workspace = and(
+        eq(workspaces.runId, runId),
+        eq(workspaces.executionHostId, host.id),
+        eq(workspaces.executionWorkspaceId, envelope.payload.executionWorkspaceId),
+      );
+      const tryMarkWorkspaceRemoved = () =>
+        db
+          .update(workspaces)
+          .set({ removedAt: new Date(), removalKind: "retention_gc" })
+          .where(workspace);
       const [observedHost] = await db
         .select()
         .from(executionHosts)
@@ -1807,6 +1817,11 @@ it.each([
           retirementDigest: null, physicalRetiredAt: null, executionId: proof.executionId,
         });
 
+        // IT-EDGE-ISO-22: a held native scope and a missing disposal receipt are separate guards.
+        await expect(tryMarkWorkspaceRemoved()).rejects.toMatchObject({
+          cause: { constraint: "isolation_binding_retirement_required" },
+        });
+
         await compactPass();
         expect(getCommandReceipt).not.toHaveBeenCalled();
         expect(retireCommand).not.toHaveBeenCalled();
@@ -1831,6 +1846,21 @@ it.each([
           state: "retired", retirementKind: "scope_empty", retirementDigest,
           physicalRetiredAt: new Date(retirement.observedAt), claimToken: null,
         });
+
+        await expect(tryMarkWorkspaceRemoved()).rejects.toMatchObject({
+          cause: { constraint: "addressed_workspace_disposal_receipt" },
+        });
+        const [workspaceAfterProbe] = await db
+          .select({ removedAt: workspaces.removedAt })
+          .from(workspaces)
+          .where(workspace);
+        const [runAfterDisposalRefusals] = await db
+          .select({ status: runs.status })
+          .from(runs)
+          .where(eq(runs.id, runId));
+
+        expect(workspaceAfterProbe?.removedAt).toBeNull();
+        expect(runAfterDisposalRefusals?.status).toBe("Done");
 
         const unverified = await compactPass();
 
