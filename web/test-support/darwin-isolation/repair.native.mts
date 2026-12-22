@@ -12,6 +12,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { and, asc, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it, vi } from "vitest";
 
 import {
@@ -29,6 +30,8 @@ import { verifyNativeRetirement } from "./retirement.mts";
 import { GET as options } from "@/app/api/task-launch-intents/options/route";
 import { POST as launch } from "@/app/api/task-launch-intents/route";
 import { flowYamlV1Schema } from "@/lib/config.schema";
+import { closePostgresPool, createPostgresPool } from "@/lib/db/pool-lifecycle";
+import * as schema from "@/lib/db/schema";
 import {
   artifactInstances,
   executionCommands,
@@ -42,12 +45,13 @@ import {
   tasks,
   workspaces,
 } from "@/lib/db/schema";
+import { declareWriterCapability } from "@/lib/db/writer-capability";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { WorkspaceOutputVerificationResponseSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { outputVerificationCommandId } from "@/lib/execution-host/workspace-output-verification-control";
 import { manifestDigest } from "@/lib/flows/digest";
 import { resolveArtifactContent } from "@/lib/flows/graph/artifact-content";
-import { runFlow } from "@/lib/flows/runner";
+import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-worker";
 import * as supervisor from "@/lib/supervisor-client";
 import {
   TASK_LAUNCH_V2_MEDIA_TYPE,
@@ -679,7 +683,38 @@ it("T16 resumes verification of an original missing file without retiring the pr
       expect(original.incarnation.acpSessionId).toEqual(expect.any(String));
       expect(host.processPhases(original.run.id)).toEqual(["registered"]);
       expect(sentPrompts.mock.calls).toHaveLength(1);
-      await runFlow(original.run.id, { db });
+      const connectionString = process.env.DB_URL;
+      if (!connectionString)
+        throw new Error("Missing disposable board database URL");
+      const pools = [0, 1].map(() =>
+        createPostgresPool({
+          connectionString,
+          onConnect: declareWriterCapability,
+        }),
+      );
+      const workers = pools.map((pool) =>
+        startFlowContinuationWorker({ db: drizzle(pool, { schema }) }),
+      );
+
+      try {
+        await vi.waitFor(
+          async () => {
+            const [resumed] = await db
+              .select({ status: runs.status })
+              .from(runs)
+              .where(eq(runs.id, original.run.id));
+
+            expect(resumed?.status).toBe("Review");
+          },
+          { timeout: 15_000, interval: 100 },
+        );
+      } finally {
+        try {
+          await Promise.all(workers.map((worker) => worker.stop()));
+        } finally {
+          await Promise.all(pools.map(closePostgresPool));
+        }
+      }
 
       return original;
     };
