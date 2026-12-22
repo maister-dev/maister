@@ -804,6 +804,17 @@ it("unions the verified browser sets without sharing mutable review data", () =>
       "authed/flow-studio-artifacts.spec.ts",
     ]),
   ).toBe("base");
+  expect(
+    selectedBrowserSets([setup, "authed/push-notifications.spec.ts"]),
+  ).toEqual([]);
+  expect(
+    selectedBrowserSets([
+      setup,
+      "authed/desk.spec.ts",
+      "authed/activity-feed.spec.ts",
+      "authed/work-table.spec.ts",
+    ]),
+  ).toEqual(["activityFeed", "desk", "m11a", "m19", "m27", "workTable"]);
   const ask = "authed/r1-structured-ask.spec.ts";
   const scratch = "authed/scratch-detail.spec.ts";
   const schedules = "authed/run-schedules.spec.ts";

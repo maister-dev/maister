@@ -138,39 +138,42 @@ export type E2EM22Fixture = z.infer<typeof workbench>;
 // T3.4 (`E2E-STG-09`): two projects sharing the cross-project /work table, and
 // a member who belongs to exactly one of them — so the spec can assert both a
 // grant and a denial in the same run.
-export type E2EWorkTableFixture = {
-  alphaSlug: string;
-  alphaName: string;
-  betaSlug: string;
-  betaName: string;
-  // A `Ready` task (never launched) in the project the member belongs to.
-  alphaKeyRef: string;
-  // An `Executing` task in the same project — the stage filter needs two.
-  alphaExecutingKeyRef: string;
-  // A task in the project the member must NOT see.
-  betaKeyRef: string;
-  member: E2EUserFixture;
-};
+const label = z.string().min(1);
+const workTable = z.object({
+  alphaSlug: label,
+  alphaName: label,
+  betaSlug: label,
+  betaName: label,
+  alphaKeyRef: label,
+  alphaExecutingKeyRef: label,
+  betaKeyRef: label,
+  member: user,
+});
+const activityFeed = z.object({
+  projectSlug: label,
+  projectName: label,
+  member: user,
+  unreadKeyRefs: z.array(label).min(1),
+  seenKeyRefs: z.array(label).min(1),
+  flaggedKeyRef: label,
+  decisions: z.number().int().nonnegative(),
+  unread: z.number().int().nonnegative(),
+});
+const desk = z.object({ nobody: user });
 
-export type E2EActivityFeedFixture = {
-  projectSlug: string;
-  projectName: string;
-  member: E2EUserFixture;
-  // The task the seeded activity rows hang off — the same one on both sides of
-  // the divider, so a spec asserts on POSITION, not on which task moved.
-  unreadKeyRefs: string[];
-  seenKeyRefs: string[];
-  // The reader's ONE decision: a flagged Backlog task, no run required.
-  flaggedKeyRef: string;
-  decisions: number;
-  unread: number;
-};
+export type E2EWorkTableFixture = z.infer<typeof workTable>;
+export type E2EActivityFeedFixture = z.infer<typeof activityFeed>;
+export type E2EDeskFixture = z.infer<typeof desk>;
 
-// T6.4 (`E2E-EDGE-NAV-01`): a member of no project at all, so the Desk's empty
-// state is reachable on a database that always has projects.
-export type E2EDeskFixture = {
-  nobody: E2EUserFixture;
-};
+export function loadWorkTable(): E2EWorkTableFixture {
+  return workTable.parse(readBrowserFixtureRecord("workTable"));
+}
+export function loadActivityFeed(): E2EActivityFeedFixture {
+  return activityFeed.parse(readBrowserFixtureRecord("activityFeed"));
+}
+export function loadDesk(): E2EDeskFixture {
+  return desk.parse(readBrowserFixtureRecord("desk"));
+}
 
 const namedRecord = z.object({
   id: z.string().uuid(),

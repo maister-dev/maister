@@ -14,7 +14,7 @@ function standard<const T extends readonly string[]>(
 
 const profiles = {
   "authed/active-workspaces.spec.ts": { seed: "base", reads: [] },
-  "authed/activity-feed.spec.ts": standard("activityFeed"),
+  "authed/activity-feed.spec.ts": { seed: "selected", reads: ["activityFeed"] },
   "authed/admin-execution-host.spec.ts": standard("users", "scratch"),
   "authed/admin-scheduler.spec.ts": { seed: "base", reads: [] },
   "authed/admin-users.spec.ts": { seed: "base", reads: [] },
@@ -37,7 +37,11 @@ const profiles = {
   "authed/clipboard-image-paste.spec.ts": standard("users", "board", "scratch"),
   "authed/company-brain.spec.ts": standard("m11a", "platformAgents"),
   "authed/consensus-resolution.spec.ts": { seed: "base", reads: [] },
-  "authed/desk.spec.ts": standard("desk", "workTable"),
+  // Desk projects the admin's actual cross-project decisions and stage panels.
+  "authed/desk.spec.ts": {
+    seed: "selected",
+    reads: ["desk", "workTable", "m11a", "m19", "m27"],
+  },
   "authed/evaluation-lab.spec.ts": standard("board"),
   "authed/execution-host-contract.spec.ts": {
     seed: "selected",
@@ -129,7 +133,7 @@ const profiles = {
   "authed/project-members.spec.ts": standard("users", "board"),
   "authed/project-onboarding.spec.ts": standard(),
   "authed/project-registration.spec.ts": standard("users", "registration"),
-  "authed/push-notifications.spec.ts": standard("activityFeed"),
+  "authed/push-notifications.spec.ts": { seed: "base", reads: [] },
   "authed/r1-structured-ask.spec.ts": {
     seed: "selected",
     reads: ["users", "m22", "scratchDetail"],
@@ -166,7 +170,7 @@ const profiles = {
   "authed/task-detail-states.spec.ts": standard("board"),
   "authed/task-edit-fields-scroll.spec.ts": standard("board"),
   "authed/task-launch-gating.spec.ts": standard(),
-  "authed/work-table.spec.ts": standard("workTable"),
+  "authed/work-table.spec.ts": { seed: "selected", reads: ["workTable"] },
   "authed/workbench-git.spec.ts": { seed: "selected", reads: ["workbenchGit"] },
   "chromium/auth-lifecycle.spec.ts": standard("users"),
   "chromium/auth.spec.ts": standard(),

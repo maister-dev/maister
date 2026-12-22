@@ -379,6 +379,12 @@ the recoverable Run from the Run without a checkpoint. Consensus uses
 the base installation and its own project per locale. Both locales reuse
 the M17 manifest without adding a card to either M17 project.
 
+Desk, Work and Activity read validated records from `work.ts`.
+The Work member can see Alpha and cannot see Beta. The Activity reader
+owns the read cursor. Push exercises separate members per test and
+registers two subscriptions for a second account before checking denial.
+The members' browser contexts close before their accounts are removed.
+
 The Flow editor, CodeMirror and Studio artifact specs get a draft per
 test from `editor-draft.ts`. Only immutable bundle definitions are shared
 with the installation used by the package viewer. The legacy steps

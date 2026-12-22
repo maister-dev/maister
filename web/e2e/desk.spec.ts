@@ -20,7 +20,12 @@ import type { Browser, Locator, Page } from "@playwright/test";
 
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
+import {
+  loadDesk,
+  loadWorkTable,
+  loadBrowserBase,
+  type E2EUserFixture,
+} from "./_seed/fixtures";
 
 const EMPTY_STORAGE = { cookies: [], origins: [] };
 
@@ -253,7 +258,7 @@ test("T-D6 a filter matching nothing says so, distinctly, and offers a way back"
 }) => {
   // The `/work` fixture's member has work in flight and nothing crashed, so a
   // crashed filter is genuinely empty for them without seeding a new state.
-  const fx = loadFixtures().byKey.workTable;
+  const fx = loadWorkTable();
   const { page } = await signIn(browser, fx.member);
 
   try {
@@ -479,8 +484,8 @@ test("E2E-EDGE-NAV-02 narrow keeps every region, stacked strip then Work then He
 test("E2E-NAV-02 a member lands on /work and an admin on the Desk", async ({
   browser,
 }) => {
-  const fx = loadFixtures();
-  const member = await signIn(browser, fx.byKey.workTable.member);
+  const fx = loadBrowserBase();
+  const member = await signIn(browser, loadWorkTable().member);
 
   try {
     expect(member.landedOn).toBe("/work");
@@ -503,7 +508,7 @@ test("E2E-NAV-02 a member lands on /work and an admin on the Desk", async ({
 test("the quiet Desk says so instead of rendering an empty Decisions region", async ({
   browser,
 }) => {
-  const fx = loadFixtures().byKey.workTable;
+  const fx = loadWorkTable();
   const { page } = await signIn(browser, fx.member);
 
   try {
@@ -536,7 +541,7 @@ test("the quiet Desk says so instead of rendering an empty Decisions region", as
 test("E2E-EDGE-NAV-01 the empty Desk reuses the first-run frame and drops the composer", async ({
   browser,
 }) => {
-  const fx = loadFixtures().byKey.desk;
+  const fx = loadDesk();
   const { page } = await signIn(browser, fx.nobody);
 
   try {
@@ -576,7 +581,7 @@ test("E2E-EDGE-NAV-01 the empty Desk reuses the first-run frame and drops the co
 test("E2E-EDGE-NAV-01 the empty Desk is read where it renders while React parks its streamed copy", async ({
   browser,
 }) => {
-  const fx = loadFixtures().byKey.desk;
+  const fx = loadDesk();
   const { page } = await signIn(browser, fx.nobody);
   const parkedCopy = page.locator('[hidden] [data-testid="desk-empty"]');
   let releaseTick = (): void => {};
@@ -633,7 +638,7 @@ test("E2E-EDGE-NAV-01 the empty Desk is read where it renders while React parks 
 test("E2E-ATN-17 the attention stream starts from the rendered baseline", async ({
   browser,
 }) => {
-  const fx = loadFixtures().byKey.desk;
+  const fx = loadDesk();
   const { page } = await signIn(browser, fx.nobody);
 
   try {

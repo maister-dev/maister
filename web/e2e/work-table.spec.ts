@@ -11,7 +11,7 @@ import type { Browser, Page } from "@playwright/test";
 import { test, expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
+import { loadWorkTable, type E2EUserFixture } from "./_seed/fixtures";
 
 // The project runs authenticated as the seeded admin, so `/login` redirects
 // away for it. A member view needs its OWN context, started from empty storage.
@@ -47,7 +47,7 @@ test("E2E-STG-09 admin reads rows from every visible project; a member only thei
   browser,
   page,
 }) => {
-  const fx = loadFixtures().byKey.workTable;
+  const fx = loadWorkTable();
 
   // The suite can fill the unfiltered first page before this test runs.
   await page.goto(`/work?project=${fx.alphaSlug}`);
@@ -87,7 +87,7 @@ test("the rail entry lands on /work and marks itself active", async ({
 });
 
 test("filters and grouping round-trip through the URL", async ({ page }) => {
-  const fx = loadFixtures().byKey.workTable;
+  const fx = loadWorkTable();
 
   await page.goto("/work");
   await work(page)
@@ -175,7 +175,7 @@ test("C1 reaches every row of a group across numbered pages", async ({
 test("E2E-STG-09 an unreachable project filter is dropped, not refused", async ({
   browser,
 }) => {
-  const fx = loadFixtures().byKey.workTable;
+  const fx = loadWorkTable();
   const memberPage = await pageAs(browser, fx.member);
   const response = await memberPage.goto(`/work?project=${fx.betaSlug}`);
 
@@ -186,7 +186,7 @@ test("E2E-STG-09 an unreachable project filter is dropped, not refused", async (
 });
 
 test("a saved view restores its filters", async ({ page }) => {
-  const fx = loadFixtures().byKey.workTable;
+  const fx = loadWorkTable();
 
   await page.goto(`/work?project=${fx.alphaSlug}&stage=Ready`);
   await work(page).getByLabel("Name this view").fill("Alpha ready");

@@ -21,6 +21,11 @@ import {
   seedScratchProject,
   writeSeedFixtures,
 } from "./seed-e2e";
+import {
+  seedActivityFeedFixture,
+  seedWorkTableFixture,
+  seedDeskFixture,
+} from "./work";
 
 type ProjectSet = Exclude<SelectedBrowserSet, "users">;
 type Writers = {
@@ -34,6 +39,9 @@ function selectedWriters(pool: Pool, admin: E2EUserFixture): Writers {
     (review ??= seedReviewProject(pool, adminId));
 
   return {
+    activityFeed: () => seedActivityFeedFixture(pool, adminId),
+    workTable: () => seedWorkTableFixture(pool, adminId),
+    desk: () => seedDeskFixture(pool),
     board: () => seedBoard(pool, adminId),
     executionHost: () => seedExecutionHostFixture(pool, adminId),
     m16: () => seedM16Fixture(pool, adminId),
