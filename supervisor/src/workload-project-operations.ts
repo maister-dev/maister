@@ -1,3 +1,4 @@
+import type { ProtectedMcpProbeDriver } from "./protected-mcp-probe";
 import type { ProtectedProjectSetupDriver } from "./protected-project-setup";
 import type { ApprovedRunner } from "./runner-smoke-engine";
 import { readProjectChecks } from "../../runtime/project-checks";
@@ -45,6 +46,8 @@ import {
 import { RepositoryReadFailure } from "./repository-read";
 import { registerRepositoryReads } from "./repository-read-spool";
 import { applyProjectMcpProbe } from "./project-mcp-probe";
+import { applyProtectedMcpProbe } from "./protected-mcp-probe";
+import { parseIsolationIntent } from "../../runtime/execution-isolation";
 import { applyProjectSetup, applyProtectedProjectSetup } from "./project-dependency-setup";
 import { applyManagedConfig } from "./managed-project-config";
 import { disposeManagedCheckout } from "./managed-checkout-disposal";
@@ -95,6 +98,7 @@ export function registerProjectOperations(
   approved: ApprovedRunner,
   runtimeRoot: string,
   protectedSetup?: ProtectedProjectSetupDriver,
+  protectedMcpProbe?: ProtectedMcpProbeDriver,
 ): void {
   app.addHook("onReady", async () => {
     await recoverRegistrationInspections(state);
@@ -371,6 +375,13 @@ export function registerProjectOperations(
         return reply.code(400).send(invalid);
       }
       try {
+        if (state.isolation.getOperation(claim.operationId)) {
+          throw new SupervisorError(
+            "PRECONDITION",
+            "Protected MCP probe requires its original isolation request",
+            { details: { reason: "isolation_unavailable" } },
+          );
+        }
         const receipt = await applyProjectMcpProbe(
           state,
           claim,
@@ -386,6 +397,47 @@ export function registerProjectOperations(
           },
           "scoped MCP probe settled",
         );
+        return reply.code(202).send(receipt);
+      } catch (error) {
+        return refuse(reply, error);
+      }
+    },
+  );
+  app.post<{ Params: { id: string } }>(
+    "/v1/projects/:id/mcp-probe",
+    { onRequest, bodyLimit: 16384 },
+    async (request, reply) => {
+      if (
+        !request.body ||
+        typeof request.body !== "object" ||
+        Array.isArray(request.body) ||
+        !Object.hasOwn(request.body, "isolationIntent")
+      ) {
+        return reply.code(400).send(invalid);
+      }
+      const { isolationIntent: rawIntent, ...probeBody } = request.body as Record<
+        string,
+        unknown
+      >;
+      let claim;
+      let intent;
+      try {
+        claim = readProjectMcpProbe(probeBody);
+        intent = parseIsolationIntent(rawIntent);
+      } catch {
+        return reply.code(400).send(invalid);
+      }
+      if (claim.projectId !== request.params.id)
+        return reply.code(409).send(conflict);
+      try {
+        const receipt = await applyProtectedMcpProbe({
+          state,
+          claim,
+          intent,
+          approved,
+          runtimeRoot,
+          driver: protectedMcpProbe,
+        });
         return reply.code(202).send(receipt);
       } catch (error) {
         return refuse(reply, error);

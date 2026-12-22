@@ -139,7 +139,7 @@ test(
           verifier,
         ]),
       ]);
-      const script = `#!/bin/sh\nif (printf escaped > '${forbidden}') 2>/dev/null; then exit 1; fi\nprintf installed >> installed.txt\n`;
+      const script = `#!/bin/sh\nif (printf escaped > '${forbidden}') 2>/dev/null; then exit 1; fi\nif (cat '${join(stateDir, "state.sqlite")}' >/dev/null 2>&1); then exit 1; fi\nprintf installed >> installed.txt\n`;
       const content = Buffer.from(
         JSON.stringify([
           {
@@ -256,6 +256,7 @@ test(
               "(version 1)",
               "(allow default)",
               "(deny network*)",
+              `(deny file-read* (literal ${JSON.stringify(join(stateDir, "state.sqlite"))}))`,
               `(deny file-write* (require-not (subpath ${JSON.stringify(directory.realPath)})))`,
             ].join("\n"),
             { mode: 0o600 },
@@ -527,6 +528,26 @@ test(
       const app = Fastify();
       registerWorkloadProjectBindings(app, state, () => undefined, root);
       try {
+        // An unretired held setup operation cannot be retired via /non-run-commands/:id/retire
+        const heldOp = state.isolation.getOperation(activeClaim.operationId);
+        if (heldOp && heldOp.phase === "held") {
+          const heldRetire = await app.inject({
+            method: "POST",
+            url: `/non-run-commands/${activeClaim.operationId}/retire`,
+            headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+            payload: {
+              ...projectLookup(activeClaim),
+              appliedDigest: projectReceiptDigest(
+                readProjectReceipt({
+                  ...projectLookup(activeClaim),
+                  phase: "indeterminate",
+                }),
+              ),
+            },
+          });
+          assert.equal(heldRetire.statusCode, 409, heldRetire.body);
+        }
+
         const url = "/non-run-commands/" + operationId;
         const headers = { [EXECUTION_HOST_KEY_HEADER]: state.hostKey };
         const getReceipt = () => app.inject({
@@ -559,6 +580,56 @@ test(
       } finally {
         await app.close();
       }
+
+      // Pre-effect refusal when project binding is removed before setup runs
+      capability = { ...capability, bootId: state.bootId };
+      state.applyProjectBinding({
+        kind: "remove",
+        projectId: "project-a",
+        repositoryId: "project-a",
+        revision: "1",
+        digest: fixtureHash,
+      });
+      const unboundId = randomUUID();
+      const unboundMaterial = {
+        ...setup,
+        operationId: unboundId,
+        installGeneration: 4,
+        projection: { ...setup.projection, objectId: unboundId },
+        materialKey: setupMaterialKey({
+          ...setup,
+          operationId: unboundId,
+          installGeneration: 4,
+          projection: { ...setup.projection, objectId: unboundId },
+        }),
+      };
+      const unboundIntent: IsolationIntent = {
+        ...intent,
+        owner: {
+          kind: "project_setup",
+          operationId: unboundId,
+          scope: { kind: "project", projectId: "project-a" },
+        },
+        target: {
+          ...intent.target,
+          bootId: state.bootId,
+          capabilityDigest: isolationCapabilityDigest(capability),
+        },
+      };
+      const unboundClaim: ProjectSetup = {
+        ...unboundMaterial,
+        requestDigest: setupOperationDigest({
+          ...unboundMaterial,
+          isolationIntent: unboundIntent,
+        }),
+      };
+      await stageProjectInput(state.stateDirReal!, unboundMaterial.projection, content);
+      await assert.rejects(
+        applyProtectedProjectSetup(state, unboundClaim, unboundIntent, driver),
+        /active binding/,
+      );
+      assert.equal(runs, 3);
+      assert.equal(state.projectOperations.lookup(unboundClaim), null);
     } finally {
       state.close();
       if (!retirementUncertain)

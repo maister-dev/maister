@@ -87,6 +87,7 @@ async function material(
     projectId,
   );
   const runnerId = options?.runnerId ?? defaultRunnerId;
+  await assertProjectMcpProbeSupported(db, projectId, runnerId ?? null);
   if (
     !runnerId ||
     (owner.kind === "user" &&
@@ -94,7 +95,6 @@ async function material(
       project.defaultExecutionHostId !== hostId)
   )
     refused();
-  await assertProjectMcpProbeSupported(db, projectId, runnerId);
   const { lease, runner, scope } = await currentRunnerProbe(
     db,
     hostId,
@@ -218,6 +218,12 @@ async function material(
 }
 
 export async function activeMcpProbe(db: Db, row: Operation) {
+  if (row.isolationCaptureVersion !== null || row.isolationDecision !== null)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Protected project MCP probes are not available",
+      { details: { reason: "isolation_unavailable" } },
+    );
   const claim = readProjectMcpProbe(row.requestPayload);
   const owner: McpProbeOwner | null = row.actorUserId
     ? { kind: "user", userId: row.actorUserId }
