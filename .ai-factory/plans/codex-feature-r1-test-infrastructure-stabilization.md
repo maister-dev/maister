@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 Web unit, C5 process inspection and C6 full prompt verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 Web unit and C6 full prompt verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -293,6 +293,7 @@ pnpm validate:spaces-coverage
 - [ ] **T17 M** Classify timer, timeout, polling and cleanup sites from C1 by observable completion. Trace env mutations, singleton caches, timers, listeners, shared project/user IDs, global paths and background tasks through teardown. Run permuted orders, tied timestamps and second pages. Verify stable tie-breakers, explicit pagination and scoped reset. Test `remote-company` around line 2769 for a swallowed media-session error racing a 10 s timer. Preserve actual parked-session behavior.
   - [x] Index timer and environment sites. Reproduce the IT-ROC-09 held driver and late handoff and the IT-RPW-04 restart socket failure.
   - [x] Reproduce three filtered event failures, give each case its own database and seed its stream frontier. Pass ten focused and three owner runs on Node 24.22.3.
+  - [x] Reproduce the Darwin inspector deadline before the first counter write. Verify physical attempts and release the successful read on the timeout receipt on both Node lines.
   - [ ] Resolve the IT-CBA-05 normal interruption. Capture the exact turn at yield, check session incarnation and projector retry against redrive after a delayed create. One successful rerun cannot establish stability.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -785,6 +786,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C2 · T06. A disposable injected exception after the K11/K12 auth stub and before queue setup left both Pool.ended and the original-environment comparison false. The outer probe released the retained database. Registering disposers on acquisition now reports true for both with the identical injected error still first and exit 1. Removed the probe. Both Knowledge suites pass 4/4 with the same selection digest and clean sweep. Web typecheck passed.
 
 - C6 · T24. The new process guard rejected 7/80 Flow cases after run.failed. The focused original failed 7/7 with a live flow-prompt-owner-process.ts. Keep every durable domain assertion and additionally await exit 0 before completing. Focused 7/7 passed with clean sweep, 73 filtered. The unfiltered three-owner gate remains open.
+
+- C1/C5 · T04/T17. Unmodified 177e92cda, Darwin arm64, Node 24.22.3, one worker, 1,106 files. Cold 10,703/10,703, 517.986 s, sampled tree peak 1,981,296 KiB. Warm same titles, 10,702/10,703, 503.984 s, 1,790,480 KiB. test:inventory correctly refused the failed run. Inspector 1234 exceeded both deadlines. A barrier before its first counter write reproduces this failure, without proving the original scheduling delay. As in ca1971f6b, a child may time out before writing. The parent now releases the fresh read on the retry receipt and observes exactly two physical children, SIGTERM and exit 0. Same 1 s deadline and production inspector. Web typecheck and ten shuffled file runs passed 5/5 each, seeds 7240–44 on 24.22.3 and 7245–49 on 26.13.1. Requalify the full candidate. No speed comparison from failed or overlapping samples.
 
 ## Commit Plan
 

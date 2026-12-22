@@ -1,3 +1,6 @@
+import { ChildProcess } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
+import { writeFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -137,10 +140,8 @@ describe("readDarwinProcessOutput timeout retry", () => {
   it("retries once after an execFile deadline timeout and returns the fresh read", async () => {
     const { directory, scriptPath, counterPath } = await createScript(
       (counter) => `
-read -r count < "${counter}"
-count=$((count + 1))
-printf '%s\\n' "$count" > "${counter}"
-if [ "$count" -eq 1 ]; then
+read -r phase < "${counter}"
+if [ "$phase" != "retry" ]; then
   exec sleep 10
 fi
 printf 'fresh-read-ok\\n'
@@ -149,21 +150,53 @@ printf 'fresh-read-ok\\n'
     const invocation = { id: "inv-timeout-recover", directory };
     const stderrLines: string[] = [];
 
+    // A deadline can expire before the first shell instruction. Observe
+    // the two actual processes and release the fresh read from the receipt.
+    const children: ChildProcess[] = [];
+    const launches = channel("child_process");
+    const observe = (message: unknown): void => {
+      if (
+        typeof message === "object" &&
+        message !== null &&
+        "process" in message &&
+        message.process instanceof ChildProcess
+      )
+        children.push(message.process);
+    };
+
     vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-      stderrLines.push(String(chunk));
+      const line = String(chunk);
+
+      stderrLines.push(line);
+      if (line.includes('"event":"process-inspection-command-failed"'))
+        writeFileSync(counterPath, "retry\n");
 
       return true;
     });
 
-    const output = await readDarwinProcessOutput(
-      invocation,
-      scriptPath,
-      [1234],
-      1_000,
+    launches.subscribe(observe);
+    try {
+      const output = await readDarwinProcessOutput(
+        invocation,
+        scriptPath,
+        [1234],
+        1_000,
+      );
+
+      expect(output.stdout).toBe("fresh-read-ok\n");
+    } finally {
+      launches.unsubscribe(observe);
+    }
+    const inspections = children.filter(
+      (child) => child.spawnfile === scriptPath,
     );
 
-    expect(output.stdout).toBe("fresh-read-ok\n");
-    expect((await readFile(counterPath, "utf8")).trim()).toBe("2");
+    expect(
+      inspections.map(({ signalCode, exitCode }) => [signalCode, exitCode]),
+    ).toEqual([
+      ["SIGTERM", null],
+      [null, 0],
+    ]);
 
     const events = stderrLines
       .join("")
