@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { validateStandaloneReceipt, assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
 import { compareWebShards } from "./compare-web-shards.mjs";
 import { ciTestReceipt } from "./ci-test-receipt.mjs";
-import { databaseSites, databaseWrapperCalls, fixtureWriterImports, fixtureWrites } from "./test-database-sites.mjs";
+import { databaseRetention, databaseSites, databaseWrapperCalls, fixtureWriterImports, fixtureWrites } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { COVERAGE_GROUPS } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
@@ -226,6 +226,15 @@ test("fixture inventory distinguishes historical, template and dynamic ownership
     [4, "bare", false, "dynamic", "dynamic"],
   ]);
   assert.equal(sites[0].cutoff, "0360_workspace_integrity_limits");
+  const row = { databaseSites: [], sites: { serverDdl: [], restart: [], pool: [], transaction: [], process: [] } };
+  assert.equal(databaseRetention(row), undefined);
+  assert.deepEqual(databaseRetention({ ...row, databaseSites: sites }), [
+    "caller-managed-schema", "connection-policy", "existing-template", "migration-cutoff", "storage-policy",
+  ]);
+  assert.deepEqual(databaseRetention({ ...row, databaseChild: "worker", owners: ["isolation"],
+    sites: { ...row.sites, process: [5] } }), ["child-owned", "physical-isolation", "process"]);
+  assert.deepEqual(databaseRetention({ ...row, databaseSites: databaseSites("suite.ts", "startMainPostgresTestDb({})") }),
+    ["no-qualified-clone-gain"]);
   assert(!JSON.stringify(sites).includes("private"));
 });
 

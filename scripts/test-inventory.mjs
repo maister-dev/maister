@@ -9,7 +9,7 @@ import YAML from "yaml";
 
 import { browserFixtureProfile } from "../web/e2e/browser-fixture-profiles.ts";
 import { selectBrowserSeed } from "../web/e2e/browser-selection.ts";
-import { databaseSites, databaseWrapperCalls, fixtureWriterImports, fixtureWrites } from "./test-database-sites.mjs";
+import { databaseRetention, databaseSites, databaseWrapperCalls, fixtureWriterImports, fixtureWrites } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { isolationFiles, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { COVERAGE_GROUPS, matrixRows, testIdPattern, testIdsInSource } from "./validate-requirement-coverage.mjs";
@@ -56,6 +56,7 @@ function fixtureSites(source) {
     pool: locations(source, /\b(?:new (?:Pool|Client)|createTestPool|createPostgresPool|pool\.connect)\s*\(/),
     transaction: locations(source, /\.transaction\s*\(|["'`]BEGIN\b/i),
     serverDdl: locations(source, /\b(?:CREATE|ALTER|DROP)\s+(?:DATABASE|ROLE|TABLESPACE|EXTENSION|SYSTEM)\b/i),
+    process: locations(source, /\b(?:spawn|fork|startRealWeb|startRealSupervisor|startProductionFaultSuite|startLinuxLifecycleFixture)\s*\(/),
     restart: locations(source, /\b(?:restart\w*|kill|crash\w*)\s*\(/),
     rawRun: locations(source, /insert\s+into\s+(?:"?public"?\.)?"?runs"?\b/i),
     typedRun: locations(source, /\.insert\(\s*(?:schema\.)?runs\b/),
@@ -140,7 +141,8 @@ const databaseOwners = git("grep", "-lz", "-e", "pg-container", "-e", "PostgresT
     const databaseCalls = databaseSites(path, source);
     const independentContainers = locations(source, /\bnew PostgreSqlContainer\s*\(/);
     if (!databaseCalls.length && !independentContainers.length) return [];
-    return [{ path, databaseSites: databaseCalls, independentContainers, sites: fixtureSites(source) }];
+    const owner = { path, databaseSites: databaseCalls, independentContainers, sites: fixtureSites(source) };
+    return [{ ...owner, databaseRetention: databaseRetention(owner) }];
   });
 
 const fixtureOwners = git("ls-files", "-z", "--", "web/test-support/", "web/e2e/_seed/", "web/**/__tests__/*")
@@ -161,7 +163,7 @@ const rows = tracked.map(path => {
   const selected = owners(path, project);
   const ids = [...testIdsInSource(source, prefixes)].sort();
   assert.ok(selected.length, "No package script owns " + path);
-  return {
+  const row = {
     path, project, platform, owners: selected, ids, primaryFor: ids.flatMap(id => requirements.get(id) ?? []),
     qualification: project === "qualification" ? qualification(path, source) : undefined,
     writes: fixtureWrites(path, source, testIdPattern(prefixes)),
@@ -171,6 +173,7 @@ const rows = tracked.map(path => {
     setup: [...new Set(source.match(/\b(?:start\w*PostgresTestDb\w*|startProductionFaultSuite|startRealSupervisor|startRealWeb|buildProductionWeb)(?=\s*\()/g) ?? [])],
     directRunInsert: /insert\s+into\s+"?runs"?\b/i.test(source),
   };
+  return { ...row, databaseRetention: databaseRetention(row) };
 });
 for (const [caller, child] of databaseChildren) {
   assert(suiteFiles.has(caller) && databaseOwners.some(entry => entry.path === child),

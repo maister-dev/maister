@@ -307,6 +307,31 @@ export function databaseSites(file, source) {
   return sites;
 }
 
+// Keep the acquisition boundary explicit. Static call counts cannot establish
+// how often a hook ran or whether an apparent single start was expensive.
+export function databaseRetention(owner) {
+  const reasons = new Set();
+  for (const site of owner.databaseSites) {
+    if (site.template) reasons.add("existing-template");
+    else if (site.lineage === "historical") reasons.add("migration-cutoff");
+    else if (site.lineage === "bare") reasons.add("caller-managed-schema");
+    else reasons.add("no-qualified-clone-gain");
+    if (site.storage !== "tmpfs") reasons.add("storage-policy");
+    if (site.poolMax !== "default") reasons.add("connection-policy");
+  }
+  if (owner.independentContainers?.length) reasons.add("independent-container");
+  if (owner.databaseChild) reasons.add("child-owned");
+  if (owner.databaseWrappers?.length) reasons.add("wrapper-owned");
+  if (!reasons.size) return undefined;
+  if (owner.project === "qualification") reasons.add("qualification");
+  if (owner.owners?.some(name => name === "isolation" || name === "preflight"))
+    reasons.add("physical-isolation");
+  for (const field of ["serverDdl", "restart", "pool", "transaction", "process"]) {
+    if (owner.sites[field].length) reasons.add(field);
+  }
+  return [...reasons].sort();
+}
+
 // These wrappers allocate in their own modules. The caller's line identifies
 // a possible acquisition, never a measured count or a second direct site.
 const wrappers = new Map([

@@ -47,6 +47,13 @@ specialized control. The Ryuk worker owns its own 128 MiB tmpfs container
 and a single-connection pool. Keep it separate from template candidates.
 Deduplicate source locations before reporting static totals and confirm
 actual use with pool, connection and migration events.
+`databaseRetention` reports why each database owner retains its current
+allocation boundary. Follow `child-owned` and `wrapper-owned` to the named
+allocator. Process, pool, transaction, restart and server DDL markers are
+source leads. Confirm them before changing isolation. A dedicated current
+schema with `no-qualified-clone-gain` stays dedicated until a matched pilot
+improves elapsed time within the memory, storage and isolation limits.
+Existing template owners still require independent writable clones.
 The `qualification` field records each specialized command, prerequisite
 markers and gate owner. Provision the selected profile first. The inventory
 checks that execution-image still runs the assigned-host MCP profile.

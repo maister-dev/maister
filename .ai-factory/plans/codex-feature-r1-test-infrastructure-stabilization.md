@@ -7,13 +7,13 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 18 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 19 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
 | 1 — Inventory, failure classification and baseline | T04a | T01, T02, T03, T04 | — | — |
 | 2 — Observability and resource lifecycle | T05, T06, T07, T08a | T08 | — | — |
-| 3 — PostgreSQL lifecycle and pilot | T10, T11 | T09 | T12 | — |
+| 3 — PostgreSQL lifecycle and pilot | T10, T11, T12 | T09 | — | — |
 | 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 browser validation, C9 real Web unit summary and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 typed Run fixtures, C5 probe repetitions and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -254,7 +254,8 @@ pnpm --filter @maister/supervisor test:integration
   - [x] Run six paired samples per arm, 36 selected passes each. Revert the candidate after its time gain missed the frozen limit and RSS rose.
   - [x] Repeat the single-start negative control with the storage probe on a dedicated client. Verify three starts in each arm and unchanged collection. Measure all three cold pairs, including holder, clone and pool closure.
   - [x] Complete the isolated paired pilot with identical collection digest, lifecycle, connection, storage and time receipts. Reject throughput rollout after both cold and warm gains missed the frozen bound.
-- [ ] **T12 C** Expand only winning cohorts, first multiple-start main, then compatible main+Brain. Migrate one domain batch at a time. For single-start files compare no change against invocation-local leases only if migration time dominates. Key by invocation, image, storage and ordered lineage hashes. Limit outstanding clones by measured connection/storage headroom. Record a reason for every retained specialized owner.
+- [x] **T12 C** Expand only winning cohorts, first multiple-start main, then compatible main+Brain. Migrate one domain batch at a time. For single-start files compare no change against invocation-local leases only if migration time dominates. Key by invocation, image, storage and ordered lineage hashes. Limit outstanding clones by measured connection/storage headroom. Record a reason for every retained specialized owner.
+  - [x] Decline broad adoption. Neither measured arm qualified for rollout. Keep existing template owners and dedicated lifecycles. No invocation broker is justified by the single-start control. Report static reasons and wrapper or child links for each retained allocator.
 
 ```sh
 pnpm --filter maister-web test:unit lib/db/__tests__/migration-journal-integrity.test.ts test-support/__tests__/pg-container-lifecycle.test.ts
@@ -476,6 +477,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Wire twelve review and worktree owners to their selected writers and validate record shapes by key. Exclude placeholder HITL IDs from Sync, Reopen and ADR-160.
   - [x] Replay the twelve selected review and Git owners 20/20. Compare both M11c cases across three consecutive repeats plus auth, including scope visibility and strict refusal with zero side effects.
   - [x] Use the typed M22 and M11a records in Child Run Peek. Assert the Flow-only selector requires M22 without a mutable HITL review on both engines. Reuse the verified Scratch, Spaces and transcript readers for specialist projects.
+  - [x] Verify all 30 Child Run Peek results against the original default browser inventory. Execute five Flow controls per engine, including E2E-RWS-06, with only M15 and M22 on top of base.
   - [ ] Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
@@ -610,6 +612,7 @@ pnpm test:runtime:compatibility
   - [x] Recheck all 18 failing remainder owners in focused runs after diagnosis. Preserve the original failed attempt and require a fresh complete run.
   - [x] Complete one unmodified default Chromium selection at 71c97eb42 on Darwin arm64. Retain traces and all seven first failures before replaying affected owners.
   - [x] Recheck the entire Chromium owner on ee52c770a after corrections. The wrapper and sweep succeeded, with all 421 first-attempt passes on Node 24.22.3.
+  - [x] Join the actual Docker-free Node 24 run at 1205aa1ff to 1,107 tracked files and 10,712 passing cases. Compare the previous 10,710 titles with multiplicity. Add only the Supervisor stream and fault receipt bounds controls.
   - [ ] Run the entire local matrix at the final candidate including all shards, remainder and mandatory native profiles.
 - [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
   - [x] Compare the six-run PostgreSQL arms and retain the rejected result without claiming savings.
@@ -1059,6 +1062,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 RED. With a later refusal stored, a delayed success returned ok:true from selectCompanyExecutionHost. GREEN on Darwin arm64 Node 24.22.3 with pnpm --filter maister-web test:integration lib/specialist-assignments/__tests__/remote-company.integration.test.ts -t 'keeps the latest observation', then 17/17 in the full owner. The reverse order preserves readiness, the old grant cannot satisfy renewed demand. Types and requirements passed. This is a controlled production defect, with no attribution to a specific hosted failure.
 
 - C9. Stage and isolation controls passed 73/73 on Node 24 and lane checks 41/41 on Node 26. The cold and warm historical reports both join all 1,107 tracked owners, 10,710 cases with the same title digest after checkout path normalization. No new timing claims.
+
+- C3 T12. Classify 868 owners and 15 supporting allocators, no missing reasons and identical results on Node 24 and 26. 41/41 controls each. Keep the twelve suites with existing templates. No new lease layer. C7 Flow 11/11 and Peek 30/30 at cbef5df9f. C9 Docker-free real unit command at 1205aa1ff with local attempt metadata passed 10,712/10,712, 556 samples, no misses, no Docker calls. Concurrent diagnostics preclude speed comparisons.
 
 ## Commit Plan
 
