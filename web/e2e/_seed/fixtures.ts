@@ -1,15 +1,19 @@
 import { readFileSync } from "node:fs";
 
+import { z } from "zod";
+
 import { browserStatePath } from "./state";
 
 export const E2E_PREWORK_FAILURE_RUNNER = "e2e-prework-unavailable";
 
-export type E2EUserFixture = {
-  id: string;
-  email: string;
-  password: string;
-  name: string;
-};
+const user = z.object({
+  id: z.string().uuid(),
+  email: z.string().email(),
+  password: z.string().min(1),
+  name: z.string().min(1),
+});
+
+export type E2EUserFixture = z.infer<typeof user>;
 
 export type E2EProjectFixture = {
   projectId: string;
@@ -288,17 +292,24 @@ export type E2EDeskFixture = {
   nobody: E2EUserFixture;
 };
 
-export type E2ESpacesFixture = {
-  projAlpha: { id: string; slug: string; name: string };
-  projBeta: { id: string; slug: string; name: string };
-  projExcluded: { id: string; slug: string; name: string };
-  spaceA: { id: string; slug: string; name: string };
-  spaceB: { id: string; slug: string; name: string };
-  spaceEmpty: { id: string; slug: string; name: string };
-  spaceRetired: { id: string; slug: string; name: string };
-  restrictedMember: E2EUserFixture;
-  globalAdminNoSpace: E2EUserFixture;
-};
+const namedRecord = z.object({
+  id: z.string().uuid(),
+  slug: z.string().min(1),
+  name: z.string().min(1),
+});
+const spaces = z.object({
+  projAlpha: namedRecord,
+  projBeta: namedRecord,
+  projExcluded: namedRecord,
+  spaceA: namedRecord,
+  spaceB: namedRecord,
+  spaceEmpty: namedRecord,
+  spaceRetired: namedRecord,
+  restrictedMember: user,
+  globalAdminNoSpace: user,
+});
+
+export type E2ESpacesFixture = z.infer<typeof spaces>;
 
 export type E2EFixtures = {
   adminEmail: string;
@@ -361,42 +372,30 @@ export type E2EFixtures = {
   };
 };
 
-export type BrowserBase = Pick<E2EFixtures, "adminEmail" | "adminPassword"> & {
-  users: Pick<E2EFixtures["users"], "admin">;
-};
+export const browserBase = z.object({
+  adminEmail: z.string().email(),
+  adminPassword: z.string().min(1),
+  users: z.object({ admin: user }),
+});
+const spacesFixtures = browserBase.extend({ byKey: z.object({ spaces }) });
 
-export function loadBrowserBase(): BrowserBase {
-  const base: BrowserBase = JSON.parse(
+export type BrowserBase = z.infer<typeof browserBase>;
+export type SpacesFixtures = z.infer<typeof spacesFixtures>;
+
+export function readBrowserFixtureData(): unknown {
+  return JSON.parse(
     readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   );
-
-  if (!base.users?.admin?.id || !base.adminEmail || !base.adminPassword)
-    throw new Error("Missing seeded browser admin");
-
-  return base;
 }
 
-export type SpacesFixtures = BrowserBase & {
-  byKey: Pick<E2EFixtures["byKey"], "spaces">;
-};
+export function loadBrowserBase(): BrowserBase {
+  return browserBase.parse(readBrowserFixtureData());
+}
 
 export function loadSpacesFixtures(): SpacesFixtures {
-  const fixtures: SpacesFixtures = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  );
-
-  if (
-    !fixtures.users?.admin?.id ||
-    !fixtures.adminEmail ||
-    !fixtures.byKey?.spaces?.spaceA?.id
-  )
-    throw new Error("Spaces requires seeded admin and Space records");
-
-  return fixtures;
+  return spacesFixtures.parse(readBrowserFixtureData());
 }
 
 export function loadFixtures(): E2EFixtures {
-  return JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as E2EFixtures;
+  return readBrowserFixtureData() as E2EFixtures;
 }

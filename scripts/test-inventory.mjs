@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import YAML from "yaml";
 
+import { selectBrowserSeed } from "../web/e2e/browser-selection.ts";
 import { databaseSites } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { isolationFiles, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
@@ -224,15 +225,17 @@ function reportCases(report, execution) {
       primaryFor: ids.flatMap(id => requirements.get(id) ?? []) });
   }
 
-  function browser(suites, ancestors) {
+  function browser(suites, ancestors, collectingFile) {
     for (const suite of suites) {
+      const owner = collectingFile ?? suite.file;
       const parents = [...ancestors, suite.title];
       for (const spec of suite.specs) {
         for (const run of spec.tests) {
-          const file = "web/e2e/" + spec.file;
+          const file = "web/e2e/" + owner;
           assert(byPath.get(file)?.project === "browser" || file === "web/e2e/auth.setup.ts", "Wrong browser owner: " + file);
           const title = [...parents, spec.title];
           const details = {
+            declaration: "web/e2e/" + spec.file,
             attempts: run.results.map(result => result.status), expectedStatus: run.expectedStatus,
           };
           if (file === "web/e2e/auth.setup.ts") {
@@ -242,7 +245,7 @@ function reportCases(report, execution) {
           }
         }
       }
-      browser(suite.suites ?? [], parents);
+      browser(suite.suites ?? [], parents, owner);
     }
   }
 
@@ -273,6 +276,29 @@ const references = values.reference ?? [];
 const paths = values.report ?? [];
 if (references.length) assert.equal(references.length, paths.length, "Provide one reference per report");
 const reports = paths.map(file => reportCases(JSON.parse(readFileSync(file, "utf8")), references.length > 0));
+// Use the setup and project names actually selected by Playwright. A whole
+// live configuration can contain mutually exclusive native specialists.
+// Describe the per-owner provisioning for a focused selection here.
+const browserProfiles = reports.flatMap((cases, index) => {
+  const selected = cases.filter(item => item.declaration);
+  if (!selected.length) return [];
+  const setup = selected.filter(item => item.setup).map(item => item.project + "/auth.setup.ts");
+  const owners = new Map();
+
+  for (const item of selected) {
+    if (item.setup) continue;
+    const owner = item.project + "/" + item.file.slice("web/e2e/".length);
+    const entry = owners.get(owner) ?? {
+      owner, count: 0,
+      // Stage D starts its own TLS endpoint outside the browser wrapper.
+      focusedSeed: owner === "chromium/host-browser-authorization.spec.ts"
+        ? "stage-d" : selectBrowserSeed([...setup, owner]),
+    };
+    entry.count++;
+    owners.set(owner, entry);
+  }
+  return [{ index, setup, owners: [...owners.values()] }];
+});
 const comparisons = references.map((file, i) => {
   const reference = JSON.parse(readFileSync(file, "utf8"));
   if (!Array.isArray(reference)) return compareTestCases(reportCases(reference, false), reports[i]);
@@ -287,5 +313,5 @@ const comparisons = references.map((file, i) => {
 });
 console.log(JSON.stringify({
   revision: git("rev-parse", "HEAD").trim(), platform: process.platform, node: process.version,
-  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), rows, reports, comparisons,
+  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), rows, reports, browserProfiles, comparisons,
 }));

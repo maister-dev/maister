@@ -110,6 +110,7 @@ vi.mock("../_seed/prepare-db", () => ({
   prepareNativeCompanyBrainDatabase: mocks.prepareNativeCompanyBrainDatabase,
 }));
 
+import { selectBrowserSeed } from "../browser-selection";
 import {
   buildE2eMigrationEnvironment,
   buildE2ePlaywrightEnvironment,
@@ -727,4 +728,18 @@ describe("E2E wrapper environment", () => {
       );
     });
   });
+});
+
+it("unions the verified browser sets without sharing mutable review data", () => {
+  const setup = "setup/auth.setup.ts";
+  const review = "flow-firefox/output-repair-rework.spec.ts";
+  const spaces = "authed/spaces-delivery.spec.ts";
+
+  expect(selectBrowserSeed([setup, review])).toBe("base");
+  expect(selectBrowserSeed([setup, spaces, review])).toBe("spaces");
+  expect(selectBrowserSeed([setup, review, spaces])).toBe("spaces");
+  expect(
+    selectBrowserSeed([setup, spaces, "authed/workbench-git.spec.ts"]),
+  ).toBe("standard");
+  expect(selectBrowserSeed([spaces])).toBe("standard");
 });

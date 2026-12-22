@@ -12,6 +12,14 @@ import path from "node:path";
 
 import { browserStatePath } from "./_seed/state";
 
+function owningFile(test: TestCase): string {
+  // A shared helper may declare a case for a spec in another directory.
+  for (let suite: Suite | undefined = test.parent; suite; suite = suite.parent)
+    if (suite.type === "file" && suite.location) return suite.location.file;
+
+  throw new Error("Selected Playwright case has no collecting file");
+}
+
 // Playwright uses the same reporter interface for discovery and execution.
 // Never copy test payloads, credentials or traces into selection receipts.
 export default class SelectionReporter implements Reporter {
@@ -22,7 +30,7 @@ export default class SelectionReporter implements Reporter {
       .map((test) => {
         const project = test.parent.project()?.name;
         const file = path
-          .relative(config.rootDir, test.location.file)
+          .relative(config.rootDir, owningFile(test))
           .split(path.sep)
           .join("/");
         const owner = `${project}/${file}`;

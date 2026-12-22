@@ -18,6 +18,15 @@ const nativeOwners = new Set([
 ]);
 const setup = "setup/auth.setup.ts";
 
+// Include only consumers qualified against the narrower seed. The output
+// review is created by the scenario itself after authentication.
+const requiredSets: ReadonlyMap<string, "base" | "spaces"> = new Map([
+  ["authed/spaces-delivery.spec.ts", "spaces"],
+  ["authed/output-repair-rework.spec.ts", "base"],
+  ["flow-chromium/output-repair-rework.spec.ts", "base"],
+  ["flow-firefox/output-repair-rework.spec.ts", "base"],
+]);
+
 export function selectBrowserSeed(owners: readonly string[]): BrowserSeed {
   const scenarios = owners.filter((owner) => owner !== setup);
   const native = scenarios.filter((owner) => nativeOwners.has(owner));
@@ -31,25 +40,12 @@ export function selectBrowserSeed(owners: readonly string[]): BrowserSeed {
     return "native";
   }
 
-  if (
-    scenarios.length === 1 &&
-    scenarios[0] === "authed/spaces-delivery.spec.ts" &&
-    owners.includes(setup)
-  )
-    return "spaces";
+  if (!owners.includes(setup) || scenarios.length === 0) return "standard";
+  const sets = scenarios.map((owner) => requiredSets.get(owner));
 
-  if (
-    owners.includes(setup) &&
-    scenarios.length > 0 &&
-    scenarios.every((owner) =>
-      ["authed", "flow-chromium", "flow-firefox"].some(
-        (project) => owner === project + "/output-repair-rework.spec.ts",
-      ),
-    )
-  )
-    return "base";
+  if (sets.includes(undefined)) return "standard";
 
-  return "standard";
+  return sets.includes("spaces") ? "spaces" : "base";
 }
 
 const reporter = "./e2e/selection-reporter.ts";
