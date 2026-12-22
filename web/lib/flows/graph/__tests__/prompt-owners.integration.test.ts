@@ -8,12 +8,12 @@ import type { TestRunnerAgent } from "@/lib/__tests__/runner-fixtures";
 
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { fork, spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import path from "node:path";
 
 import { and, eq, isNotNull } from "drizzle-orm";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   executionCommands,
@@ -78,6 +78,7 @@ import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import { MaisterError } from "@/lib/errors";
 import { mintAssignment } from "@/lib/execution-host/assignments";
+import { forkPromptDriver, type PromptDriver, type PromptDriverScript } from "@/test-support/prompt-owner-driver";
 import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import {
   startRuntimeEventConsumer,
@@ -138,7 +139,8 @@ const logLines = vi.hoisted(
   () => [] as Array<{ fields: unknown; message?: string }>,
 );
 
-vi.mock("pino", () => {
+vi.mock("pino", async (original) => {
+  const actual = await original<typeof import("pino")>();
   const record = (fields: unknown, message?: string): void => {
     logLines.push({ fields, message });
   };
@@ -153,7 +155,20 @@ vi.mock("pino", () => {
     flush: (callback: (error?: Error) => void): void => callback(),
   };
 
-  return { default: () => logger };
+  return {
+    ...actual,
+    default: (options?: { name?: string }) => {
+      if (options?.name !== "test-database") return logger;
+
+      // Preserve database observations and include them in the privacy check.
+      return actual.default(options, {
+        write(line: string): void {
+          record(JSON.parse(line) as unknown);
+          process.stdout.write(line);
+        },
+      });
+    },
+  };
 });
 
 beforeAll(async () => {
@@ -188,6 +203,10 @@ beforeAll(async () => {
     supervisor.url,
   );
 }, 180_000);
+
+afterEach(() => {
+  logLines.length = 0;
+});
 
 afterAll(() => resources.disposeAsync());
 
@@ -965,41 +984,15 @@ async function resumeOwnedPrompt(command: ExecutionCommand): Promise<void> {
 }
 
 function startFixtureProcess(
-  script: string,
+  script: PromptDriverScript,
   targetId: string,
   additionalArgs: readonly string[] = [],
-): {
-  child: ChildProcess;
-  exited: Promise<number | null>;
-  output: () => string;
-} {
-  const child = fork(
-    path.resolve("test-support", script),
+): PromptDriver {
+  return forkPromptDriver(
+    script,
     [targetId, supervisor.runtimeRoot, ...additionalArgs],
-    {
-      execArgv: [
-        "--import",
-        "tsx",
-        "--import",
-        path.resolve("scripts/_register-shim.mjs"),
-      ],
-      env: { ...process.env, DB_URL: database.databaseUrl },
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    },
+    database.databaseUrl,
   );
-  let output = "";
-  const record = (chunk: Buffer): void => {
-    output = (output + chunk.toString("utf8")).slice(-16_384);
-  };
-
-  child.stdout?.on("data", record);
-  child.stderr?.on("data", record);
-  const exited = new Promise<number | null>((resolve, reject) => {
-    child.once("exit", resolve);
-    child.once("error", reject);
-  });
-
-  return { child, exited, output: () => output };
 }
 
 async function killBeforeSecondWorkAttempt(runId: string): Promise<void> {

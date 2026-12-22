@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 prompt drivers, C10 evidence reconciliation. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 complete prompt verification, remaining C1, C5 and C10 gates. Hosted CI is not authorized.
 
 ## Settings
 
@@ -757,6 +757,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C2 · T07. Runtime tails requested up to 4 MiB per service and duplicated PostgreSQL output. Limit each service to 16 KiB and PostgreSQL to 64 KiB with explicit truncation indicators. Escaped control and Unicode input retained each final marker and passed all three diagnostic controls. The production checkpoint-fencing error path needs a native failure drill. Darwin 4/6 was already running during this separate change.
 
 - C5/C6 · T21/T24. Darwin arm64 Node 24.24.0, dry preflight 1/1 and real `test:integration:isolation --part 4/6` 10/10 including S1 D-A8 and S3 against independent titles. 186.926 s for cases after one production build. One migrated template, ten clones opened and dropped, 17 Web and 20 Supervisor registrations, clean sweep. All seven recovered commands reached applied in 501–1506 ms from the completion wait. This sample does not explain Intel.
+
+- C6 · T24. Share the real fork, IPC and 16 KiB output capture across Agent, Flow and consensus. Keep target IDs, recovery steps, gate predicates and launcher acknowledgments in the owner. Stop retaining completed Agent handles. Four selected drivers passed, including physical death and native recovery. Flow's Pino interception hid the migration event. Forward fixture observations while retaining privacy assertions and clearing captured fields per case. Both request-bearing refusal cases and the live driver passed 3/3 with a visible migration. Web types passed. Repeat the unfiltered set before closure.
 
 ## Commit Plan
 

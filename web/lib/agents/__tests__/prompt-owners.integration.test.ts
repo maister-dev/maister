@@ -3,7 +3,7 @@ import type { RunResultContract } from "@/lib/run-results/types";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 import type { Invocation } from "@/test-support/process-invocation";
 
-import { fork, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -76,6 +76,7 @@ import {
   resetResolverForTests,
 } from "@/lib/execution-host/resolver";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
+import { forkPromptDriver, type PromptDriver, type PromptDriverScript } from "@/test-support/prompt-owner-driver";
 import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import { appendRunMessage, lockTranscriptState } from "@/lib/execution-host/events/run-message-store";
 import { interruptPermissionInputAcknowledgement } from "@/test-support/permission-ack-fault";
@@ -227,7 +228,7 @@ afterAll(() => resources.disposeAsync());
 afterEach(async () => {
   // Each completed launcher owns background consumers and a DB pool. Release
   // them between scenarios instead of accumulating dozens of live workers.
-  for (const child of drivers) {
+  for (const child of drivers.splice(0)) {
     if (child.exitCode !== null || child.signalCode !== null) continue;
     const exited = new Promise<void>((resolve) =>
       child.once("exit", () => resolve()),
@@ -325,28 +326,13 @@ function startDriver(
 }
 
 function startFixture(
-  file: string,
+  file: PromptDriverScript,
   args: string[],
-): {
-  child: ChildProcess;
-  exited: Promise<number | null>;
-  output: () => string;
-  returned: () => boolean;
-} {
-  const child = fork(path.resolve("test-support", file), args, {
-    execArgv: [
-      "--import",
-      "tsx",
-      "--import",
-      path.resolve("scripts/_register-shim.mjs"),
-    ],
-    env: { ...process.env, DB_URL: database.databaseUrl },
-    stdio: ["ignore", "pipe", "pipe", "ipc"],
-  });
-  let output = "";
+): PromptDriver & { returned: () => boolean } {
+  const driver = forkPromptDriver(file, args, database.databaseUrl);
   let returned = false;
 
-  child.on("message", (value: unknown) => {
+  driver.child.on("message", (value: unknown) => {
     if (
       typeof value === "object" &&
       value !== null &&
@@ -355,25 +341,9 @@ function startFixture(
     )
       returned = true;
   });
-  const record = (chunk: Buffer): void => {
-    output = (output + chunk.toString("utf8")).slice(-16_384);
-  };
+  drivers.push(driver.child);
 
-  child.stdout?.on("data", record);
-  child.stderr?.on("data", record);
-  const exited = new Promise<number | null>((resolve, reject) => {
-    child.once("exit", resolve);
-    child.once("error", reject);
-  });
-
-  drivers.push(child);
-  resources.defer(async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    child.kill("SIGKILL");
-    await exited;
-  });
-
-  return { child, exited, output: () => output, returned: () => returned };
+  return { ...driver, returned: () => returned };
 }
 
 async function expectCompleted(

@@ -5,7 +5,6 @@ import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 
 import { randomUUID } from "node:crypto";
 import { createServer, request as requestHttp } from "node:http";
-import { fork, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -59,6 +58,7 @@ import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-work
 import { resumeCrashedRun } from "@/lib/runs/recover";
 import { runReconcileSweep } from "@/lib/reconcile";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import { forkPromptDriver, type PromptDriver } from "@/test-support/prompt-owner-driver";
 import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import {
   seedTaskLaunchFixture,
@@ -702,41 +702,12 @@ async function settledDraftEvents(
 function startFixtureProcess(
   targetId: string,
   resumeStep?: string,
-): {
-  child: ChildProcess;
-  exited: Promise<number | null>;
-  output: () => string;
-} {
-  const child = fork(
-    path.resolve("test-support", "consensus-draft-process.ts"),
+): PromptDriver {
+  return forkPromptDriver(
+    "consensus-draft-process.ts",
     [targetId, supervisor.runtimeRoot, ...(resumeStep ? [resumeStep] : [])],
-    {
-      execArgv: [
-        "--import",
-        "tsx",
-        "--import",
-        path.resolve("scripts/_register-shim.mjs"),
-      ],
-      env: { ...process.env, DB_URL: database.databaseUrl },
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    },
+    database.databaseUrl,
   );
-  let output = "";
-  const record = (chunk: Buffer): void => {
-    output = (output + chunk.toString("utf8")).slice(-16_384);
-  };
-
-  child.stdout?.on("data", record);
-  child.stderr?.on("data", record);
-
-  return {
-    child,
-    exited: new Promise<number | null>((resolve, reject) => {
-      child.once("exit", resolve);
-      child.once("error", reject);
-    }),
-    output: () => output,
-  };
 }
 
 /** Block the driver inside the write named by `predicate`, then SIGKILL it —
