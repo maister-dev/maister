@@ -264,7 +264,11 @@ Auth setup plus only the authenticated Spaces delivery spec gets admin,
 platform and Spaces records. A focused output-repair selection receives
 just admin and platform state.
 Each execution creates a separate project, Git worktree, Run and review
-request. Other standard selections receive the full seed.
+request. A focused `admin-users.spec.ts` run uses the same base. Account
+edits and deletions target case-owned users created by `insertUser`.
+Use `scenarioNamespace(testInfo)` for mutable identities so different
+projects, tests and repeat indices cannot overwrite each other's data.
+Other standard selections receive the full seed.
 Run each native specialist spec separately with its setup dependency and an
 empty Run ledger. A mixed native selection fails before database startup.
 

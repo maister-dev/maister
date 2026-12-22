@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 durable worker native verification, C7 parallel admin and C3 paired results.. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 transport decision and C5 native workers.. Hosted CI is not authorized.
 
 ## Settings
 
@@ -452,7 +452,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
   - [x] Separate the admin edit, filter and hard-delete accounts from the M13 assignment actor and M22 viewer. Verify the base, mixed Spaces and standard selectors.
-  - [ ] Verify these writes in Chromium, move remaining mutable scenarios to independent provisioning and verify concurrent writers.
+  - [x] Verify auth setup and six independent account mutations and lookups in Chromium. Both fully parallel workers executed three cases each with no skips or retries.
+  - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
   - [x] Give the Vitest orchestrator its own registered browser state root before loading the shared supervisor. Exercise the complete delegation, park and resume over HTTP and SSE.
@@ -553,6 +554,7 @@ pnpm test:runtime:compatibility
   - [x] Recheck 1,107 Web unit files, 10,709 cases including stream and browser selection controls.
   - [x] Match the corrected cold and warm 10,710/10,710 reports to runtime collection on 24.22.3. Confirm 10,703 retained titles and seven additions.
   - [x] Run the entire remainder at d4dbd8fed on Darwin arm64. Record all 18 failed owners, the setup skip and five unhandled rejections before targeted repair.
+  - [x] Recheck all 18 failing remainder owners in focused runs after diagnosis. Preserve the original failed attempt and require a fresh complete run.
   - [ ] Run the entire local matrix at the final candidate including all shards, remainder and mandatory native profiles.
 - [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
   - [x] Compare the six-run PostgreSQL arms and retain the rejected result without claiming savings.
@@ -924,6 +926,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 bounded product correction. The same two Scratch media read assertions returned 200 instead of 404 on untouched 177e92cda and d4dbd8fed. Retained frames use committed attachment provenance, separate from diagnostic object publication. Apply the existing media authorization to these rows per preview-environments.md. Existing visibility, Scratch security and runtime-object lifecycle controls passed 57/57. No API changes. The reference also reproduced the Workbench authz double and admission header failures. Budget control passed 68/68 in isolation on master, so the three lost spy observations in the remainder are not classified as a confirmed product defect.
 
 - T18. Both durable worker production-boot readers retain the same session.prompt filters and projections. Focused lint passed. The 4096 MiB default Web tsc run exhausted the heap. The existing CI Web override of 8192 MiB passed on Node 24.22.3 without changing limits. Native part 3 remains a separate gate.
+
+- C7 T27. Admin Chromium on 1900a71ee, Node 24.22.3, --workers=2 --fully-parallel. Selection digest 7b00fafa0f4b, seed [admin, platform], auth plus six admin cases 7/7 in 17.226 s excluding build and provisioning. Worker indices 1 and 2 each executed three scenarios. No retries, skips or unexpected outcomes. validate:docs:all passed. C10 T41 original remainder remains red until a complete run passes.
 
 ## Commit Plan
 
