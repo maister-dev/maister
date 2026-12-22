@@ -363,5 +363,6 @@ const comparisons = references.map((file, i) => {
 });
 console.log(JSON.stringify({
   revision: git("rev-parse", "HEAD").trim(), platform: process.platform, node: process.version,
+  primaryByTestId: Object.fromEntries(requirements),
   files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), databaseOwners, fixtureOwners, rows, reports, browserProfiles, comparisons,
 }));

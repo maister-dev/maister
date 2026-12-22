@@ -65,6 +65,11 @@ test("shared fixture writes resolve only bound local callers through recursion a
     'function unused() { return db.insert(schema.tasks).values(secret); }',
     'it.each(cases)(`IT-DB-05 ${secret} should survive`, prepare);',
     'afterEach(write);',
+    'describe("IT-DB-07", () => {',
+    '  beforeAll(write);',
+    '  test.beforeEach(() => db.insert(schema.projects).values(secret));',
+    '  it("IT-DB-08", () => prepare());',
+    '});',
   ].join("\n"), /IT-DB-\d+/g);
 
   assert.deepEqual(writes[0].callers, [
@@ -73,7 +78,12 @@ test("shared fixture writes resolve only bound local callers through recursion a
     { line: 7, scope: "case", ids: ["IT-DB-04"] },
     { line: 9, scope: "case", ids: ["IT-DB-05"] },
     { line: 10, scope: "afterEach", ids: [] },
+    { line: 12, scope: "beforeAll", ids: ["IT-DB-07"] },
+    { line: 14, scope: "case", ids: ["IT-DB-07", "IT-DB-08"] },
   ]);
+  assert.deepEqual(writes[2], {
+    table: "projects", syntax: "drizzle", line: 13, scope: "beforeEach", ids: ["IT-DB-07"],
+  });
   assert.deepEqual(writes[1].callers, []);
   assert(!JSON.stringify(writes).includes("secret"));
 });

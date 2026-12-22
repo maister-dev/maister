@@ -56,12 +56,15 @@ function writeOwner(node, idPattern) {
     }
     if (!ts.isIdentifier(fn)) continue;
     const callee = fn.text;
-    if (["beforeEach", "beforeAll", "afterEach", "afterAll"].includes(callee))
-      return { scope: callee, ids: [] };
+    if (["beforeEach", "beforeAll", "afterEach", "afterAll"].includes(callee)) {
+      // The hook belongs to its enclosing suites, never to a sibling case.
+      if (scope === "shared") scope = callee;
+      continue;
+    }
     if (!["it", "test", "describe"].includes(callee)) continue;
     const title = parent.arguments[0];
     if (!title) continue;
-    if (callee !== "describe") scope = "case";
+    if (callee !== "describe" && scope === "shared") scope = "case";
     // Only literal text is evidence. Never evaluate parameter expressions.
     const text = ts.isStringLiteralLike(title) ? title.text :
       ts.isTemplateExpression(title) ? title.head.text : "";

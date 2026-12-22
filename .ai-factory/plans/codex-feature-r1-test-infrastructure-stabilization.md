@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 paired storage measurements and C4 requirement attribution. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 cold and warm isolated pilots and C4 portfolio readbacks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -273,6 +273,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Trace 18 Run and related tables to SQL and Drizzle sites, hooks, shared writers and enclosing case IDs. Verify both Node lines including casts and comments.
   - [x] Classify the six External delegation consumers as pre-existing caller and ancestry rows, including explicit non-child state. Keep child admission in the production route.
   - [x] Trace local callers and named hook or test callbacks for 1,760 of 1,770 shared Web integration inserts. Review the ten remaining indirect sites separately.
+  - [x] Recover enclosing suite IDs for hooks and join literal test and caller IDs to primary requirement entries. Verify identical counts on both Node lines and classify the ten indirect sites in the C4 evidence.
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
@@ -979,6 +980,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C3 T11 diagnostic repeat on disposable 71ea88d61, Darwin arm64 Node 26.13.1 pnpm 11.3.0, installed image, one worker and slot. Use K02|K04|K10|K11|IT-HPL-03, shuffle files seed 91241, identical instrumentation in both arms. Sample pg_current_wal_insert_lsn before migration and before retirement, sum per-container differences. Snapshot total database sizes and WAL segment bytes there and before each clone drop. These are sampled allocated sizes, excluding Docker VM overhead. Single-start negative control K02|K10|IT-HPL-03 advances passed 3/3 each with three starts both, observed WAL 66524 vs 129798 KiB and sampled DB max 57343 vs 91190 KiB. No expansion. Repeat three cold pairs with --no-cache, prime each arm, then three warm pairs, alternating first arm. Retain the original six-case screening bounds (>11.97 s median benefit and <=520683520 bytes max individual RSS), all titles, teardown and 6 to 3 starts per pair. Count probe and observer overhead on both sides. New resource measurements are diagnostic only, never relax the prior gate.
 
 - C7 T27/T29. Combined Chromium RED 40 passed, 2 failed and 5 dependent skips. PW-06 matched a staged hidden React fragment as well as the active board. AV-06 repeated the upload seed's live company binding and grants. Split the installation writer, provision one private clipboard specialist without inbox history and use its label. Keep the original binding and history in AV-06. GREEN 47/47 in 105.59 s after build, zero retries, skips or leaks. Web typecheck and targeted ESLint passed with formatting warnings.
+
+- C4 T13. RED named beforeAll lost the enclosing suite. The direct and named hook controls now retain the parent without absorbing sibling IDs. Both Node lines passed 68/68 and docs passed. With 828 primary test IDs, 1,081/4,424 Web integration inserts (151/669 Run writes) are linked through literal or caller IDs. Eight hook paths now carry IDs. The remainder need case-specific review, including scenarios outside primary matrices.
 
 ## Commit Plan
 
