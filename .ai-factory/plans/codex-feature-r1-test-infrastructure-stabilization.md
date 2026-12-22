@@ -320,6 +320,7 @@ pnpm validate:spaces-coverage
   - [x] Wait for the exact assignment, epoch and checkpoint on IT-ROC-09. Verify the complete remote-company file 16/16.
   - [x] Reproduce Node 24 stream disconnect loss after GC. Retain the Fetch Request for the combined signal lifetime. Verify disconnect and abort precedence on both Node lines.
   - [x] Confirm the complete Attention SSE owner including the previously open stream on Node 24.22.3.
+  - [x] Verify budget enforcement against the persisted token meter, warning and stop. Exercise the stale-read interleaving at the real meter boundary.
   - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
@@ -897,6 +898,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T17/T18. IT-CBA-05 normal completed all 32 answers on 24.22.3. Each of the 31 observed resumes (ordinals 2–32) reached an accepted agent_turn prompt on the expected assignment, epoch and incarnation. Slowest confirmed transition 11151 ms at ordinal 31. No failing projector attempt in these terminal samples. Retain the earlier interruption as unresolved.
 
 - T28. Initial collection skipped the only case after shared stub import rejected a missing state owner. Private registered state and ordered teardown now allow the original real HTTP/SSE loop to complete 1/1 through Review on Node 24.22.3. No shared browser directory.
+
+- T18. The complete remainder failed three E11 and ADR-165 expectations. Check initial zero, projected spend and first-sweep notification. Restrict the stale-read barrier to the selected Run after observing the real spend. Keep the concurrent stop and warning assertions. Budget watchdog passed 68/68 on Node 24.22.3.
 
 ## Commit Plan
 

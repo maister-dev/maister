@@ -27,7 +27,6 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { and, eq } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
   beforeAll,
@@ -35,6 +34,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 
@@ -101,39 +101,6 @@ vi.mock("@/lib/authz", () => ({
   requireProjectAction: vi.fn(async () => undefined),
 }));
 
-// E11: the budget pass force-reconciles each budgeted candidate's rollups before
-// reading its meters. Spy on reconcileRunCostRollups but call through to the
-// real canonical-event projection so both reconciliation and enforcement remain
-// observable in the same integration test.
-const reconcileRollupsSpy = vi.fn((_runId: string) => undefined);
-const budgetReadBarrier = vi.fn(async (_runId: string) => {});
-
-vi.mock("@/lib/runs/cost-rollups", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/lib/runs/cost-rollups")>();
-
-  return {
-    ...actual,
-    queryRunTokens: async (
-      ...args: Parameters<typeof actual.queryRunTokens>
-    ) => {
-      const result = await actual.queryRunTokens(...args);
-
-      await budgetReadBarrier(args[0]);
-
-      return result;
-    },
-    reconcileRunCostRollups: (
-      runId: string,
-      opts?: Parameters<typeof actual.reconcileRunCostRollups>[1],
-    ) => {
-      reconcileRollupsSpy(runId);
-
-      return actual.reconcileRunCostRollups(runId, opts);
-    },
-  };
-});
-
 let runSweepTick: (opts?: {
   db?: unknown;
   executionHosts?: ExecutionHosts;
@@ -142,6 +109,7 @@ let hosts: ExecutionHosts;
 const canonicalSequenceByRun = new Map<string, bigint>();
 
 import * as schemaModule from "@/lib/db/schema";
+import * as costRollups from "@/lib/runs/cost-rollups";
 import {
   testPlatformRunnerRow,
   testRunnerSnapshot,
@@ -162,7 +130,7 @@ import {
 const schema = schemaModule as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 let projectId: string;
 let executorId: string;
 let userId: string;
@@ -250,9 +218,6 @@ beforeEach(async () => {
   checkpointSessionSpy.mockReset();
   checkpointSessionSpy.mockResolvedValue({});
   runFlowSpy.mockClear();
-  reconcileRollupsSpy.mockClear();
-  budgetReadBarrier.mockReset();
-  budgetReadBarrier.mockResolvedValue(undefined);
   canonicalSequenceByRun.clear();
 });
 
@@ -537,12 +502,14 @@ describe("budget watchdog — reconcile before read (E11)", () => {
 
     await seedRollup(runId, taskId, 850);
     listSessionsSpy.mockResolvedValue([]);
+    expect(await costRollups.queryRunTokens(runId, { client: db })).toBe(0);
 
     await runSweepTick({ db, executionHosts: hosts });
 
-    // The budgeted candidate is reconciled (the fail-open fast path reconciles
-    // only AFTER confirming a positive meter, so an un-budgeted run is skipped).
-    expect(reconcileRollupsSpy).toHaveBeenCalledWith(runId);
+    // The warning on this very first sweep proves that the new projection
+    // was visible when the watchdog evaluated the meter.
+    expect(await costRollups.queryRunTokens(runId, { client: db })).toBe(850);
+    expect((await getRun(runId)).budgetState?.notified?.run).toBe("warn");
   }, 60_000);
 });
 
@@ -1328,8 +1295,8 @@ describe("budget watchdog — TREE scope (E6)", () => {
     await seedRollup(childId, null, 500);
     await runSweepTick({ db, executionHosts: hosts });
 
-    expect(reconcileRollupsSpy).toHaveBeenCalledWith(rootId);
-    expect(reconcileRollupsSpy).toHaveBeenCalledWith(childId);
+    expect(await costRollups.queryRunTokens(rootId, { client: db })).toBe(100);
+    expect(await costRollups.queryRunTokens(childId, { client: db })).toBe(500);
     expect((await getRun(rootId)).status).toBe("Failed");
     expect((await getRun(childId)).status).toBe("Abandoned");
     expect(await assignmentStates(rootId)).toMatchObject([
@@ -2540,9 +2507,24 @@ describe("budget stop terminal ownership", () => {
     const errors: unknown[] = [];
     let terminatingTick: Promise<unknown> | undefined;
 
-    budgetReadBarrier.mockImplementationOnce(async () => {
-      readReached = true;
-      await readHeld;
+    // Only hold this Run's first completed meter read. Both sweeps still
+    // project and read their own real PostgreSQL data.
+    const original = costRollups.queryRunTokens;
+    const meter = vi.spyOn(costRollups, "queryRunTokens");
+
+    onTestFinished(() => {
+      meter.mockRestore();
+    });
+    meter.mockImplementation(async (...args) => {
+      const value = await original(...args);
+
+      if (args[0] === runId && !readReached) {
+        expect(value).toBe(90);
+        readReached = true;
+        await readHeld;
+      }
+
+      return value;
     });
     const warningTick = runSweepTick({ db, executionHosts: hosts });
 
