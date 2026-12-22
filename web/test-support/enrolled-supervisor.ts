@@ -3,7 +3,10 @@ import type { Db } from "@/lib/execution-host/db";
 import type { RealSupervisor } from "./real-supervisor";
 import type { StartedPostgresTestDb } from "./pg-container";
 import type { TaskLaunchFixture } from "./task-launch-admission";
-import type { ExecutionHostMode } from "../../runtime/execution-host-hello";
+import type {
+  ExecutionHostHello,
+  ExecutionHostMode,
+} from "../../runtime/execution-host-hello";
 
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
@@ -148,6 +151,10 @@ async function enrollFixtureSupervisor(
     mode: ExecutionHostMode,
     capabilities: string[],
     versions = [1],
+    descriptor?: Pick<
+      ExecutionHostHello,
+      "supervisor" | "executionEnvironment"
+    >,
   ) {
     const hello = {
       helloVersion: 1 as const,
@@ -157,6 +164,7 @@ async function enrollFixtureSupervisor(
       supportedWireVersions: versions,
       capabilities,
       ownerSlots: 1,
+      ...descriptor,
       ...(mode === "httpsPoll"
         ? {
             transportFallback: {
@@ -224,22 +232,24 @@ async function enrollFixtureSupervisor(
   return { scope, ...identity, host, offer, activate };
 }
 
-type EnrolledHost = Awaited<ReturnType<typeof enrollFixtureSupervisor>>;
+export type EnrolledHost = Awaited<ReturnType<typeof enrollFixtureSupervisor>>;
 
-/** Independent Web pools share only PostgreSQL. Only B has the repository mapping. */
-export async function withEnrolledSupervisors(
+async function withEnrolledSupervisorFixture(
   database: StartedPostgresTestDb,
-  { userId, projectId, repo }: TaskLaunchFixture,
-  check: (cluster: {
-    primary: EnrolledHost;
-    target: EnrolledHost;
-    peer: EnrolledHost;
+  userId: string,
+  check: (fixture: {
+    start: (
+      sources: Record<string, string>,
+      ownerId?: string,
+    ) => Promise<EnrolledHost>;
     second: Db;
   }) => Promise<void>,
-  options: { targetOwnerId?: string } = {},
 ): Promise<void> {
   const hosts: RealSupervisor[] = [];
-  const pool = createTestPool({ connectionString: database.databaseUrl, onConnect: declareWriterCapability });
+  const pool = createTestPool({
+    connectionString: database.databaseUrl,
+    onConnect: declareWriterCapability,
+  });
   const second = drizzle(pool, { schema });
   const start = async (
     sources: Record<string, string>,
@@ -250,7 +260,12 @@ export async function withEnrolledSupervisors(
     });
 
     hosts.push(host);
-    const enrolled = await enrollFixtureSupervisor(database.db, userId, host, ownerId);
+    const enrolled = await enrollFixtureSupervisor(
+      database.db,
+      userId,
+      host,
+      ownerId,
+    );
 
     await requireInvitationRedemption(pool, enrolled.scope.hostId);
 
@@ -261,46 +276,7 @@ export async function withEnrolledSupervisors(
   let failed = false;
 
   try {
-    const primary = await start({});
-    const target = await start({ [projectId]: repo }, options.targetOwnerId);
-    const peer = await start({});
-    const enrolled = [primary, target, peer];
-
-    assert.equal(new Set(enrolled.map((entry) => entry.storeId)).size, 3);
-    assert.equal(new Set(enrolled.map((entry) => entry.hostKey)).size, 3);
-    assert.equal(new Set(hosts.map((host) => host.stateDir)).size, 3);
-
-    for (const denied of [primary, peer]) {
-      const response = await probeFixtureRepository(
-        denied.host,
-        denied.hostKey,
-        projectId,
-      );
-
-      assert.equal(response.status, 404);
-      assert.equal(
-        (await response.json()).details.reason,
-        "resource_not_found",
-      );
-    }
-    const approved = await probeFixtureRepository(
-      target.host,
-      target.hostKey,
-      projectId,
-    );
-
-    assert.equal(approved.status, 200);
-    const revision = await approved.json();
-
-    assert.equal(revision.repositoryId, projectId);
-    assert.equal(revision.ref, "refs/heads/main");
-    assert.equal(revision.commit, await git(repo, "rev-parse", "HEAD"));
-    assert.equal(
-      (await probeFixtureRepository(target.host, target.hostKey, randomUUID()))
-        .status,
-      404,
-    );
-    await check({ primary, target, peer, second });
+    await check({ start, second });
   } catch (error) {
     failed = true;
     primaryError = error;
@@ -323,4 +299,86 @@ export async function withEnrolledSupervisors(
       throw new AggregateError(failures, "Enrolled fixture teardown failed");
     }
   }
+}
+
+/** One signed enrolled supervisor with an addressed fixture repository. */
+export async function withEnrolledSupervisor(
+  database: StartedPostgresTestDb,
+  { userId, projectId, repo }: TaskLaunchFixture,
+  check: (fixture: { target: EnrolledHost; second: Db }) => Promise<void>,
+): Promise<void> {
+  return withEnrolledSupervisorFixture(
+    database,
+    userId,
+    async ({ start, second }) => {
+      const target = await start({ [projectId]: repo });
+
+      await check({ target, second });
+    },
+  );
+}
+
+/** Independent Web pools share only PostgreSQL. Only B has the repository mapping. */
+export async function withEnrolledSupervisors(
+  database: StartedPostgresTestDb,
+  { userId, projectId, repo }: TaskLaunchFixture,
+  check: (cluster: {
+    primary: EnrolledHost;
+    target: EnrolledHost;
+    peer: EnrolledHost;
+    second: Db;
+  }) => Promise<void>,
+  options: { targetOwnerId?: string } = {},
+): Promise<void> {
+  return withEnrolledSupervisorFixture(
+    database,
+    userId,
+    async ({ start, second }) => {
+      const primary = await start({});
+      const target = await start({ [projectId]: repo }, options.targetOwnerId);
+      const peer = await start({});
+      const enrolled = [primary, target, peer];
+
+      assert.equal(new Set(enrolled.map((entry) => entry.storeId)).size, 3);
+      assert.equal(new Set(enrolled.map((entry) => entry.hostKey)).size, 3);
+      assert.equal(new Set(enrolled.map(({ host }) => host.stateDir)).size, 3);
+
+      for (const denied of [primary, peer]) {
+        const response = await probeFixtureRepository(
+          denied.host,
+          denied.hostKey,
+          projectId,
+        );
+
+        assert.equal(response.status, 404);
+        assert.equal(
+          (await response.json()).details.reason,
+          "resource_not_found",
+        );
+      }
+      const approved = await probeFixtureRepository(
+        target.host,
+        target.hostKey,
+        projectId,
+      );
+
+      assert.equal(approved.status, 200);
+      const revision = await approved.json();
+
+      assert.equal(revision.repositoryId, projectId);
+      assert.equal(revision.ref, "refs/heads/main");
+      assert.equal(revision.commit, await git(repo, "rev-parse", "HEAD"));
+      assert.equal(
+        (
+          await probeFixtureRepository(
+            target.host,
+            target.hostKey,
+            randomUUID(),
+          )
+        ).status,
+        404,
+      );
+      await check({ primary, target, peer, second });
+    },
+  );
 }
