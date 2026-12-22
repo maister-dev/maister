@@ -461,23 +461,60 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
     await inspectorToggle.focus();
     await expect(inspectorToggle).toBeFocused();
 
-    await withE2EDb(async (pool) => {
-      await pool.query(
-        `INSERT INTO run_sessions (id, run_id, session_name)
-         VALUES ($1, $2, 'second-retained-session')`,
-        [randomUUID(), runId],
-      );
-      await pool.query(
-        `SELECT pg_notify('maister_run_inspector',
+    const retainSession = (name: string) =>
+      withE2EDb(async (pool) => {
+        await pool.query(
+          `INSERT INTO run_sessions (id, run_id, session_name) VALUES ($1, $2, $3)`,
+          [randomUUID(), runId, name],
+        );
+        await pool.query(
+          `SELECT pg_notify('maister_run_inspector',
              jsonb_build_object('kind', 'isolation', 'runId', $1::text, 'sharedRoot', NULL)::text)`,
-        [runId],
-      );
-    });
+          [runId],
+        );
+      });
+    await retainSession("second-retained-session");
     await expect(
       evidence.getByText("Legacy execution · Unverified"),
     ).toHaveCount(2);
     await expect(evidence).not.toContainText("second-retained-session");
     await expect(inspectorToggle).toBeFocused();
+
+    const isIsolationStream = (url: string) => {
+      const stream = new URL(url);
+
+      return (
+        stream.pathname === `/api/runs/${runId}/peek/stream` &&
+        stream.searchParams.get("isolation") === "1"
+      );
+    };
+    const network = await page.context().newCDPSession(page);
+    const disconnected = page.waitForEvent("requestfailed", (request) =>
+      isIsolationStream(request.url()),
+    );
+    const reconnected = page.waitForResponse(
+      (response) => isIsolationStream(response.url()) && response.ok(),
+    );
+    await page.context().setOffline(true);
+    try {
+      // Offline mode blocks new requests but leaves established SSE sockets open.
+      await network.send("Page.stopLoading");
+      await disconnected;
+      await retainSession("retained-during-disconnect");
+      expect(
+        await evidence.getByText("Legacy execution · Unverified").count(),
+      ).toBeLessThan(3);
+    } finally {
+      await network.detach();
+      await page.context().setOffline(false);
+    }
+    expect((await reconnected).headers()["content-type"]).toContain(
+      "text/event-stream",
+    );
+    await expect(
+      evidence.getByText("Legacy execution · Unverified"),
+    ).toHaveCount(3);
+    await expect(evidence).not.toContainText("retained-during-disconnect");
 
     await page
       .context()
@@ -487,7 +524,7 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
       page
         .getByRole("region", { name: "Изоляция выполнения" })
         .getByText("Выполнение в прежнем режиме · Не подтверждена"),
-    ).toHaveCount(2);
+    ).toHaveCount(3);
 
     await withE2EDb(async (pool) => {
       await pool.query(
