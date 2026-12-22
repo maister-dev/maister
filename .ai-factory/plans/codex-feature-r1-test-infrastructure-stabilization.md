@@ -22,14 +22,14 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 real selected browser runs and C9 build-bound diagnostics. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 Supervisor cleanup, C7 selected browser evidence and C10 local regression. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
 - Testing: yes. Prefer real integration, browser and fault controls. Use small pure tests for selectors, report rejection and deterministic transformations.
 - Logging: verbose, structured, resource-aware and bounded, following the evidence protocol below.
 - Docs: yes. Update [test infrastructure](../../docs/system-analytics/test-infrastructure.md) and [CONTRIBUTING](../../CONTRIBUTING.md) with each changed command, ownership rule or qualification boundary. Follow [engineering rules](../../docs/CLAUDE.md), preserve historical evidence and link to owners. No parallel handbook.
-- English. One reviewable checkpoint per phase, with smaller independent fixes where needed. Nothing here authorizes implementation, a push, PR, label change, workflow dispatch, rerun or infrastructure mutation.
+- English. One reviewable checkpoint per phase, with smaller independent fixes where needed. The subsequent implementation request authorizes phased local commits. The follow-up delivery request authorizes publishing the completed implementation, opening a PR against master via gh and following CI through green, including corrections. Keep deployment and merge outside R1.
 
 ## Roadmap Linkage
 
@@ -564,6 +564,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Bind the labelled Web remainder to tracked sources and the private attempt summary. Reject missing, foreign and duplicate suites and impossible pass totals.
   - [x] Record hook-inclusive module durations for successful Web A/B shards in selection order. Reject incomplete or malformed timing vectors without publishing module paths.
   - [x] Wire External Chromium to its own attempt summary. Verify rejection of changed project, digest, selection size, build owner, browser errors, skips and retry passes and check the retained artifact path.
+  - [x] Exercise the summary on the complete real 22-case External browser owner in a clean detached checkout with local attempt metadata. Validate the three required External IDs, five collecting owners, selection and build ID, zero cleanup errors and an observed container departure.
   - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
@@ -598,12 +599,12 @@ pnpm test:runtime:compatibility
   - [x] Reject the full-lineage single submission for main-only fixtures under the frozen cold RSS guard. Retain the existing main+Brain contract unchanged.
   - [x] Compare file-level main migration transport against stock with the same cold and warm guards. Retain all 541 migration files and confirm real PostgreSQL parity.
   - [ ] Complete matched suite-wide timing, memory, leak and build counts against the clean reference.
-- [ ] **T43 M** After independent owner authorization, verify all hosted jobs and artifacts below on the same final tested SHA. Inspect run ID, attempt, conclusion, platform, evidence and job steps. Re-run affected qualification after any fix, then qualify the complete new final SHA. Keep final receipts outside the frozen checkout. If authorization or infrastructure is absent leave hosted acceptance open.
+- [ ] **T43 M** After local implementation, open the authorized PR via gh against master, include the integration label and verify all hosted jobs and artifacts below on the same final tested SHA. Inspect run ID, attempt, conclusion, platform, evidence and job steps. Re-run affected qualification after any fix, then qualify the complete new final SHA. Keep final receipts outside the frozen checkout. If authorization or infrastructure is absent leave hosted acceptance open.
 
 #### Stability policy
 
 - For each previously inconsistent failure require **10 consecutive focused passes** after deterministic RED, including adversarial ordering, then **3 consecutive owning-suite passes** (ordinary, reversed or seeded shuffle, and supported concurrent load). Record seeds, worker limits and actual order. Expensive installed, real-death or browser cases use **3 focused passes** including the adverse schedule and **2 complete owner passes**. Use isolated controls to vary ordering without splitting atomic histories.
-- Require **two consecutive complete local regression passes**, one cold and one warm, including platform owners. For full native Linux isolation use both exact Nodes. Require **two consecutive complete hosted attempts** on the same final tested PR merge SHA, each including all mandatory legs and both label-gated legs on the qualifying PR. This is a proposed R1 acceptance policy. A single master push cannot supply the two labelled PR checks. These attempts require owner authorization. These count toward heavy owner repetitions when identical. Each must be a full passing attempt, no stitched partial reruns. Keep implementation and diagnostic reruns separate.
+- Require **two consecutive complete local regression passes**, one cold and one warm, including platform owners. For full native Linux isolation use both exact Nodes. Require **two consecutive complete hosted attempts** on the same final tested PR merge SHA, each including all mandatory legs and both label-gated legs on the qualifying PR. This is a proposed R1 acceptance policy. A single master push cannot supply the two labelled PR checks. The owner's PR and CI request authorizes hosted qualification after implementation. These count toward heavy owner repetitions when identical. Each must be a full passing attempt, no stitched partial reruns. Keep implementation and diagnostic reruns separate.
 - These are minimum observations scaled by cost, not a statistical guarantee. Compare observed flake rates to baseline. For a high-risk intermittent case estimate the runs needed for a 95% chance of seeing its historical failure rate p under independent trials as `ceil(log(0.05)/log(1-p))` for 0 < p < 1. Prefer controlled interleavings where trials are correlated. Report residual uncertainty. A failed case resets its streak after diagnosis. Cancellation or absent output cannot count.
 
 #### Local command matrix
@@ -1015,6 +1016,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C8 T31–33. In web/lib/local-packages/__tests__/{composition,bom}.test.ts the unnumbered ADR-116 §D6 direct-child title remains in each file. Composition retains github.yaml, github.yml, nested and README checks. BOM retains its re-export negative and now reads github.yaml and linear.yml from disk, excluding nested, README and foreign paths. A consumer losing .yml after classification now fails independently. Changing only the predicate to reject .yml in a detached checkout failed both originals, the new test and inline lookup. Restored code passed 48/48 together. All 40 permanent titles matched the reference and passed on 24 and shuffled 26. Only six BOM tests now need a directory.
 
 - C7 and C10. ee52c770a Darwin arm64 Chromium passed all 421, runtime 963.4 s, command 1041.42 s with a clean sweep. The independent inventory and External validator passed. This precedes the next selection change. Structured Ask originally chose the full installation and copied a Scratch row by name. The new selected-set control passed in the 26-case wrapper suite, Web types passed and lint had no errors. Runtime verification of the new union remains open.
+
+- C9 T39. Darwin arm64 24.22.3 at 652488871, local identity only. All 22 External Chromium outcomes validated with the same invocation as the production stamp. The resource observer recorded 292 successful process samples and one failed Docker sample on container departure. The wrapper ended with a clean sweep, no retries or cleanup errors. Both Node versions passed the 70 Stage A/B and infrastructure controls.
 
 ## Commit Plan
 
