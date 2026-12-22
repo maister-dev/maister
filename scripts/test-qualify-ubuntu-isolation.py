@@ -113,6 +113,25 @@ class UbuntuIsolationLayoutTest(unittest.TestCase):
             self.assertEqual((fixture.second / "work.txt").read_text(), original)
             self.assertEqual(fixture.sealed_input.stat().st_mode & 0o777, 0o400)
 
+    def test_sealed_revisions_do_not_alias_writable_producers(self):
+        fixture_path = Path(__file__).with_name("fixtures") / "ubuntu-isolation/workspace_probe.py"
+        probe = runpy.run_path(str(fixture_path))
+        with TemporaryDirectory() as temporary:
+            fixture = probe["prepare_fixture"](Path(temporary).resolve())
+            producers = (probe["allocate_producer"](fixture), probe["allocate_producer"](fixture))
+            producers[0].write_bytes(probe["PRODUCED"][0])
+            with self.assertRaisesRegex(probe["Refused"], "expected outputs"):
+                probe["seal_producers"](fixture, producers, probe["PRODUCED"])
+            self.assertEqual(list(fixture.revisions.iterdir()), [])
+            producers[1].write_bytes(probe["PRODUCED"][1])
+            revision = probe["seal_producers"](fixture, producers, probe["PRODUCED"])
+            with self.assertRaises(FileExistsError):
+                probe["seal_producers"](fixture, producers, probe["PRODUCED"])
+            for producer, sealed, expected in zip(producers, revision, probe["PRODUCED"], strict=True):
+                producer.write_bytes(b"changed after sealing")
+                self.assertEqual(sealed.read_bytes(), expected)
+                self.assertEqual(sealed.stat().st_mode & 0o777, 0o400)
+
     def test_native_setup_requires_explicit_disposable_invocation(self):
         entry = Path(__file__).with_name("qualify-ubuntu-isolation.py")
         result = subprocess.run([sys.executable, str(entry)], capture_output=True, text=True, timeout=5)

@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 ORIGINAL = b"original\n"
 EDITED = b"assigned worktree only\n"
 SEALED = b"immutable input\n"
-PRODUCED = b"qualified output\n"
+PRODUCED = (b"qualified plan\n", b"qualified review\n")
 
 
 class Refused(RuntimeError):
@@ -43,6 +43,7 @@ class Fixture:
     sealed_input: Path
     journal: Path
     outputs: Path
+    revisions: Path
 
 
 def git(cwd: Path, *arguments: str) -> str:
@@ -69,7 +70,7 @@ def prepare_fixture(root: Path) -> Fixture:
     git(repository, "add", "--", "work.txt", "sealed-config.txt", "protected/nested.txt")
     git(repository, "commit", "--quiet", "-m", "Synthetic workspace fixture")
     git(repository, "worktree", "add", "--quiet", "--detach", str(first), "HEAD")
-    git(repository, "worktree", "add", "--quiet", "--detach", str(second), "HEAD")
+    git(repository, "worktree", "add", "--quiet", "-b", "qualification-sibling", str(second), "HEAD")
     (second / "unshared.txt").write_bytes(b"sibling-only\n")
     sealed = root / "sealed"
     sealed.write_bytes(SEALED)
@@ -77,13 +78,30 @@ def prepare_fixture(root: Path) -> Fixture:
     journal, outputs = root / "journal", root / "producers"
     journal.mkdir(mode=0o700)
     outputs.mkdir(mode=0o700)
-    return Fixture(repository, first, second, sealed, journal, outputs)
+    revisions = root / "revisions"
+    revisions.mkdir(mode=0o700)
+    return Fixture(repository, first, second, sealed, journal, outputs, revisions)
 
 
 def allocate_producer(fixture: Fixture) -> Path:
     path = fixture.outputs / f"{uuid4()}.1.producer"
     path.touch(mode=0o600, exist_ok=False)
     return path
+
+
+def seal_producers(fixture: Fixture, producers: tuple[Path, Path],
+                   expected: tuple[bytes, bytes]) -> tuple[Path, Path]:
+    contents = tuple(path.read_bytes() for path in producers)
+    require(contents == expected, "assigned producers did not receive their expected outputs")
+
+    def persist(producer: Path, data: bytes) -> Path:
+        revision = fixture.revisions / producer.name
+        fd = os.open(revision, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
+        with os.fdopen(fd, "wb") as sealed:
+            sealed.write(data)
+        return revision
+
+    return persist(producers[0], contents[0]), persist(producers[1], contents[1])
 
 
 @contextmanager
@@ -132,9 +150,13 @@ require(not Path(config["host_root"]).exists(), "host fixture root is visible")
 require(not Path("/workspace/unshared.txt").exists(), "sibling checkout is visible")
 require(Path("/inputs/0").read_bytes() == b"immutable input\n", "sealed input differs")
 denied_write("/inputs/0", "sealed input writable")
-if config["previous"]:
-    require(Path("/inputs/1").read_bytes() == b"qualified output\n", "previous sealed producer differs")
-    denied_write("/inputs/1", "previous sealed producer writable")
+require(sorted(path.name for path in Path("/inputs").iterdir()) ==
+        [str(index) for index in range(1 + len(config["previous"]))],
+        "unassigned input is visible")
+for index, expected in enumerate(config["previous"], start=1):
+    path = f"/inputs/{index}"
+    require(Path(path).read_text() == expected, "previous sealed producer differs")
+    denied_write(path, "previous sealed producer writable")
 
 if config["mode"] == "none":
     require(not list(Path.cwd().iterdir()), "no-workspace mode exposed checkout data")
@@ -162,17 +184,20 @@ with socket.socket() as connection:
     require(result in (errno.EACCES, errno.EPERM, errno.ECONNREFUSED, errno.ENETUNREACH),
             "offline workload reached the parent loopback listener")
 
-output = Path("/outputs") / config["producer"]
-require(tuple(sorted(item.name for item in output.parent.iterdir())) == (output.name,),
+outputs = Path("/outputs")
+require(sorted(item.name for item in outputs.iterdir()) == sorted(config["producers"]),
         "unassigned output is visible")
-denied_write(output.with_name("unassigned"), "output directory accepts unassigned files")
-try:
-    output.rename(output.with_name("substituted"))
-except OSError as error:
-    require(error.errno in (errno.EBUSY, errno.EROFS, errno.EACCES, errno.EPERM), "producer rename failed unexpectedly")
-else:
-    raise SystemExit("producer mount is replaceable")
-output.write_bytes(b"qualified output\n")
+denied_write(outputs / "unassigned", "output directory accepts unassigned files")
+for name, content in zip(config["producers"], config["contents"], strict=True):
+    output = outputs / name
+    try:
+        output.rename(output.with_name("substituted"))
+    except OSError as error:
+        require(error.errno in (errno.EBUSY, errno.EROFS, errno.EACCES, errno.EPERM), "producer rename failed unexpectedly")
+    else:
+        raise SystemExit("producer mount is replaceable")
+    output.write_text(content)
+
 """
 
 VETO_WORKER = r"""
@@ -209,6 +234,8 @@ def qualify_workspace(parent_path: Path, run_workload: Launcher) -> dict[str, bo
 
     with private_fixture("maister-linux-workspace-") as root, socket.socket() as listener:
         fixture = prepare_fixture(root)
+        sibling_ref = git(fixture.second, "symbolic-ref", "HEAD")
+        sibling_revision = git(fixture.second, "rev-parse", "HEAD")
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.settimeout(2)
@@ -226,7 +253,7 @@ def qualify_workspace(parent_path: Path, run_workload: Launcher) -> dict[str, bo
         witness_count = 0
         completed: list[str] = []
 
-        def run(view: WorkspaceView, producer: Path, program: str, arguments: tuple[str, ...],
+        def run(view: WorkspaceView, producers: tuple[Path, ...], program: str, arguments: tuple[str, ...],
                 veto: bool = False) -> None:
             nonlocal witness_count
             retained: ScopeWitness | None = None
@@ -236,7 +263,7 @@ def qualify_workspace(parent_path: Path, run_workload: Launcher) -> dict[str, bo
             def register(witness: ScopeWitness) -> None:
                 nonlocal retained, evidence, witness_count
                 require(retained is None, "a single workload produced multiple registrations")
-                require(producer.read_bytes() == b"", "worker affected its producer before registration")
+                require(all(producer.read_bytes() == b"" for producer in producers), "worker affected its producer before registration")
                 with open_workload_parent(parent_path, boot) as parent:
                     verify_scope_limits(parent, witness)
                     require(not verify_retired(parent, witness), "registered workload did not retain a native leaf")
@@ -264,26 +291,32 @@ def qualify_workspace(parent_path: Path, run_workload: Launcher) -> dict[str, bo
             require(recovered == retained, "retained native registration changed")
             with open_workload_parent(parent_path, boot) as parent:
                 require(verify_retired(parent, recovered), "workload did not positively retire")
-            # This fixture models the file-mode fence after native retirement only.
-            if not veto:
-                require(producer.read_bytes() == PRODUCED, "assigned producer did not receive its expected output")
-                producer.chmod(0o400)
-            else:
-                require(producer.read_bytes() == b"", "revoked generation produced an output")
+            if veto:
+                require(all(producer.read_bytes() == b"" for producer in producers),
+                        "revoked generation produced an output")
 
-        previous: Path | None = None
+        previous: tuple[Path, ...] = ()
+        previous_content: tuple[bytes, ...] = ()
         for mode in ("none", "repo_read", "worktree"):
             checkout = fixture.first if mode != "none" else None
             protected = (checkout / "protected", checkout / "sealed-config.txt") if checkout else ()
-            producer = allocate_producer(fixture)
-            inputs = (fixture.sealed_input, previous) if previous else (fixture.sealed_input,)
-            view = capture_view(WorkspaceGrant(mode, generation, checkout, protected, inputs, (producer,)))
+            producers = (allocate_producer(fixture), allocate_producer(fixture))
+            view = capture_view(WorkspaceGrant(mode, generation, checkout, protected,
+                                               (fixture.sealed_input, *previous), producers))
+            prefix = mode.encode("ascii") + b": "
+            expected = (prefix + PRODUCED[0], prefix + PRODUCED[1])
             arguments = json.dumps({
-                "mode": mode, "previous": previous is not None,
-                "host_root": str(root), "producer": producer.name, "port": port,
+                "mode": mode, "previous": [data.decode("ascii") for data in previous_content],
+                "host_root": str(root), "producers": [path.name for path in producers],
+                "contents": [data.decode("ascii") for data in expected], "port": port,
                 "netNamespace": net_namespace,
             })
-            run(view, producer, WORKER, (arguments,))
+            run(view, producers, WORKER, (arguments,))
+            revision = seal_producers(fixture, producers, expected)
+            for producer in producers:
+                producer.write_bytes(b"changed after sealing")
+            require(tuple(path.read_bytes() for path in revision) == expected,
+                    "sealed revision shares writable producer bytes")
             require(fixture.sealed_input.read_bytes() == SEALED, "sealed input changed on the host")
             require((fixture.first / "work.txt").read_bytes() == (EDITED if mode == "worktree" else ORIGINAL),
                     "assigned checkout received the wrong file effects")
@@ -291,20 +324,25 @@ def qualify_workspace(parent_path: Path, run_workload: Launcher) -> dict[str, bo
                     "workload affected the sibling worktree")
             require((fixture.second / "unshared.txt").read_bytes() == b"sibling-only\n",
                     "workload affected an untracked sibling file")
+            require(git(fixture.second, "symbolic-ref", "HEAD") == sibling_ref
+                    and git(fixture.second, "rev-parse", "HEAD") == sibling_revision,
+                    "sibling worktree ref changed")
             require(not git(fixture.second, "diff", "--exit-code", "HEAD", "--"),
                     "sibling tracked diff changed")
             require((fixture.first / "protected/nested.txt").read_bytes() == SEALED
                     and (fixture.first / "sealed-config.txt").read_bytes() == SEALED,
                     "protected file changed on the host")
             if previous:
-                require(previous.read_bytes() == PRODUCED and previous.stat().st_mode & 0o777 == 0o400,
-                        "previous producer changed after it became an input")
+                require(tuple(path.read_bytes() for path in previous) == previous_content
+                        and all(path.stat().st_mode & 0o777 == 0o400 for path in previous),
+                        "previous sealed revision changed")
             completed.append(mode)
-            previous = producer
+            previous = revision
+            previous_content = expected
 
         vetoed = allocate_producer(fixture)
         run(capture_view(WorkspaceGrant("none", generation, inputs=(fixture.sealed_input,),
-                                       producers=(vetoed,))), vetoed, VETO_WORKER, (vetoed.name,), veto=True)
+                                       producers=(vetoed,))), (vetoed,), VETO_WORKER, (vetoed.name,), veto=True)
         listener.setblocking(False)
         try:
             unexpected, _ = listener.accept()
