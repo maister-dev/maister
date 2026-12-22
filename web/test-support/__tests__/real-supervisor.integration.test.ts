@@ -46,8 +46,12 @@ afterEach(async () => {
 
 describe("real-supervisor harness", () => {
   it("reallocates a raced port after retiring the failed owned supervisor and preserves the competing listener", async () => {
+    const peer = {
+      source: "competing-listener",
+      host: { bootId: randomUUID(), hostKey: PINNED_KEY },
+    };
     const competing = createServer((_request, response) => {
-      response.end(JSON.stringify({ source: "competing-listener" }));
+      response.end(JSON.stringify(peer));
     });
     const listening = once(competing, "listening");
 
@@ -80,7 +84,7 @@ describe("real-supervisor harness", () => {
       expect(refusedStarts).toBe(3);
       expect(
         await (await fetch(`http://127.0.0.1:${address.port}/health`)).json(),
-      ).toEqual({ source: "competing-listener" });
+      ).toEqual(peer);
     } finally {
       await new Promise<void>((resolve, reject) => {
         competing.close((error) => (error ? reject(error) : resolve()));

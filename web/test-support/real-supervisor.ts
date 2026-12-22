@@ -14,6 +14,7 @@ import {
   assertInvocationGroupEmpty,
   fixtureProcessEnvironment,
   invocationFromEnvironment,
+  readLogTail,
   registerRoot,
   signalInvocationGroup,
 } from "./process-invocation";
@@ -164,18 +165,43 @@ async function waitForHealth(
   url: string,
   timeoutMs: number,
   exited: Promise<number | null>,
+  listener: { pid: number; port: number; logFile: string; offset: number },
 ): Promise<{ bootId: string; hostKey: string }> {
   const deadline = Date.now() + timeoutMs;
   let done = false;
 
-  void exited.then(() => {
-    done = true;
+  const marker = JSON.stringify({
+    event: "fixture-loopback-listening",
+    pid: listener.pid,
+    port: listener.port,
   });
+  let bound = false;
+  let exitFailure: unknown;
+
+  void exited.then(
+    () => {
+      done = true;
+    },
+    (error: unknown) => {
+      done = true;
+      exitFailure = error;
+    },
+  );
   while (Date.now() < deadline) {
     if (done)
       throw new Error(
         `real supervisor exited before /health answered (${url})`,
+        { cause: exitFailure },
       );
+    if (!bound) {
+      const tail = await readLogTail(listener.logFile, 16 * 1024, listener.offset);
+
+      bound = tail.split("\n").includes(marker);
+      if (!bound) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
+    }
     try {
       const res = await fetch(`${url}/health`, {
         cache: "no-store",
@@ -193,7 +219,7 @@ async function waitForHealth(
         )
           throw new Error("supervisor health has no host/boot identity");
 
-        return body.host;
+        if (!done) return body.host;
       }
     } catch {
       /* not up yet */
@@ -288,6 +314,8 @@ async function startRealSupervisorAttempt(
       "--import",
       FIXTURE_WATCHDOG,
       "--import",
+      path.join(HERE, "fixture-listener.mjs"),
+      "--import",
       TSX_LOADER,
       SUPERVISOR_MAIN,
       "--loopback",
@@ -312,8 +340,14 @@ async function startRealSupervisorAttempt(
     bootId: `starting:${child.pid ?? -1}`,
     killGraceMs: 10_000,
     ready: async (exited: Promise<number | null>) =>
-      (await waitForHealth(url, options.startTimeoutMs ?? 60_000, exited))
-        .bootId,
+      (
+        await waitForHealth(url, options.startTimeoutMs ?? 60_000, exited, {
+          pid: child.pid ?? -1,
+          port,
+          logFile,
+          offset: logStart,
+        })
+      ).bootId,
   });
   const { pid, exited } = owned;
   const sessionGroups = new Set<number>();

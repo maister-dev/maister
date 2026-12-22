@@ -6,7 +6,7 @@ Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: real listener verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: Flow case isolation and remaining qualification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -521,6 +521,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1, C3 and C8. TypeScript inspection located 907 direct database calls in 823 Web integration files, including 107 historical cutoffs (39 dynamic), 36 bare and nine template calls. These are source sites, not invocation counts. Independent Spaces list matched actual execution 5/5 including auth. Negative controls reject wrong owners, duplicates replacing siblings, missing parameters, changed ancestors, skipped cases and diagnostic retries. Stage harness 57/57 on Node 24 and the expanded lane file 29/29 on Node 26. T32 records the two execution changes above. No boundary removal.
 
 - C1–C3. MAISTER_TEST_RESOURCE_METRICS=1 now pairs pool creation and retirement including failed closure, and records worker CPU and sampled memory. The first observed run timed out in the fifth case with five process sample failures and 44 missed ticks. Docker listed no remaining containers under its label. Second warm run on Darwin arm64 Node 24.24.0 passed 5/5 at the same timeout with 17 creations and 17 retirements, including the expected double-close refusal. Two process ticks missed and one Docker poll failed, so this cannot establish a clean resource baseline.
+
+- C2. A competing HTTP listener with a valid host and boot identity made the old guard report success on the first launch instead of reallocating. Require the current child PID and port from a real net.server.listen event in this launch segment. Same entire real-supervisor file passed 3/3 on each of Node 24.24.0 and 26.13.1. Web readiness and broader signal controls remain open.
 
 ## Commit Plan
 
