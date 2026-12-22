@@ -11,7 +11,12 @@ import { promisify } from "node:util";
 
 import { z } from "zod";
 
-import { isLivePreviewPath, LIVE_PREVIEW_LABEL, LIVE_PREVIEW_MAX_RESPONSE_BYTES } from "../../runtime/live-preview-profile";
+import {
+  isLivePreviewPath,
+  LIVE_PREVIEW_LABEL,
+  LIVE_PREVIEW_MAX_DURATION_MS,
+  LIVE_PREVIEW_MAX_RESPONSE_BYTES,
+} from "../../runtime/live-preview-profile";
 import { SupervisorError } from "./types";
 
 const execute = promisify(execFile);
@@ -23,6 +28,7 @@ const inspectedContainer = z.tuple([z.object({
   State: z.object({ Running: z.boolean(), Status: z.string() }),
 })]);
 const servicePortLabel = `${LIVE_PREVIEW_LABEL}.port`;
+const expiryLabel = `${LIVE_PREVIEW_LABEL}.expires`;
 const relayProgram = [
   'const {connect}=require("node:net");',
   'const upstream=connect({host:"127.0.0.1",port:Number(process.argv[1])});',
@@ -70,17 +76,18 @@ export async function openLivePreviewRelay(leaseId: string, containerId: string,
   const container = await inspect(leaseId, containerId, signal);
   if (!container?.State.Running || container.Config.Labels[servicePortLabel] !== String(port))
     throw serviceError("Live preview service registration is unavailable");
+  const label = container.Config.Labels[expiryLabel];
+  const expiresAt = Number(label);
+  const remaining = expiresAt - Date.now();
+  if (!Number.isSafeInteger(expiresAt) || String(expiresAt) !== label ||
+      remaining <= 0 || remaining > LIVE_PREVIEW_MAX_DURATION_MS)
+    throw serviceError("Live preview lease expired or invalid");
   if (relaySlots >= MAX_RELAYS) throw serviceError("Live preview relay connections are at capacity");
   relaySlots++;
   let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    relaySlots--;
-  };
   const sockets = new Set<import("node:net").Socket>();
   const listener = createServer((socket) => {
-    if (sockets.size !== 0) {
+    if (released || Date.now() >= expiresAt || sockets.size !== 0) {
       socket.destroy();
       return;
     }
@@ -100,14 +107,20 @@ export async function openLivePreviewRelay(leaseId: string, containerId: string,
     child.stdout.pipe(socket);
   });
   const close = () => {
+    if (released) return;
+    released = true;
+    clearTimeout(timer);
     signal?.removeEventListener("abort", close);
     listener.close();
     for (const socket of sockets) socket.destroy();
-    release();
+    relaySlots--;
   };
-  listener.listen(0, "127.0.0.1");
+  // Docker cleanup can lag behind expiry. Bound both idle listeners and live streams.
+  const timer = setTimeout(close, remaining).unref();
   try {
+    listener.listen(0, "127.0.0.1");
     await once(listener, "listening", { signal });
+    if (released || Date.now() >= expiresAt) throw serviceError("Live preview lease expired");
     const address = listener.address();
     if (typeof address !== "object" || !address) throw serviceError("Live preview relay could not listen");
     signal?.addEventListener("abort", close, { once: true });
@@ -161,7 +174,7 @@ export async function startLivePreviewContainer(input: {
       // The separately issued start always addresses an already-known container ID.
       await docker([
         "create", "--pull=never", "--name", nameOf(leaseId),
-        "--label", `${LIVE_PREVIEW_LABEL}=${leaseId}`, "--label", `${LIVE_PREVIEW_LABEL}.expires=${expiresAt}`,
+        "--label", `${LIVE_PREVIEW_LABEL}=${leaseId}`, "--label", `${expiryLabel}=${expiresAt}`,
         "--label", `${servicePortLabel}=${profile.port}`,
         "--network", "none",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
