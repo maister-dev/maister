@@ -4,6 +4,7 @@ import type {
   ReceiptTransition,
 } from "./command-receipts";
 import type { HostState } from "./host-state";
+import type { IsolationMcpFacadeReservation } from "./isolation-mcp-facade-store";
 import type { IsolationReservation } from "./isolation-store";
 import type { PreparedProtectedSessionCreated } from "./protected-session-created";
 import type { RegistryEntry, SessionRegistry } from "./registry";
@@ -30,6 +31,10 @@ import { IsolationPolicyError } from "../../runtime/isolation-access-policy";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { commandRequestDigest } from "./command-receipts";
+import {
+  protectedMcpFacadeReservation,
+  retireUnstartedProtectedMcpFacade,
+} from "./darwin-durable-mcp-facade";
 import { terminateSessionProcess } from "./execution-fence";
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { workspaceIsolationKey } from "./isolation-store";
@@ -52,9 +57,11 @@ import { StartSessionRequestSchema, SupervisorError } from "./types";
 export type QualifiedProtectedCreateLaunch = Readonly<{
   intent: IsolationIntent;
   reservation: IsolationReservation;
+  mcpFacade?: IsolationMcpFacadeReservation;
   hostSessionId: string;
   signal: AbortSignal;
   assertCurrent: () => void;
+  isCapabilityCurrent: () => boolean;
 }>;
 
 export type PendingProtectedCreate = Readonly<{
@@ -71,6 +78,7 @@ export type QualifiedProtectedCreateInput = Readonly<{
   envelope: CommandEnvelope;
   qualification: Readonly<{
     intent: IsolationIntent;
+    scopedMcp?: true;
     readCurrentCapability: () => IsolationCapability | null;
   }>;
   signal: AbortSignal;
@@ -155,11 +163,28 @@ export async function executeQualifiedProtectedCreate(
       "Protected admission requires the addressed session.create variant",
     );
 
-  function assertWorkspaceAndCapability(intent: IsolationIntent) {
+  function isCapabilityCurrent(intent: IsolationIntent): boolean {
     const { target, policy } = intent;
     const capability = IsolationCapabilitySchema.safeParse(
       qualification.readCurrentCapability(),
     );
+    return capability.success &&
+      capability.data.driver === "darwin_seatbelt" &&
+      capability.data.hostKey === target.hostKey &&
+      capability.data.storeId === target.storeId &&
+      capability.data.bootId === target.bootId &&
+      isolationCapabilityDigest(capability.data) === target.capabilityDigest &&
+      capability.data.profiles.some((profile) =>
+        profile.workloadClass === "acp_session" &&
+        profile.workspace === policy.workspace &&
+        profile.network === "none" &&
+        (!qualification.scopedMcp ||
+          (profile.workspace === "worktree" && profile.projectRunMcp === true)),
+      );
+  }
+
+  function assertWorkspaceAndCapability(intent: IsolationIntent) {
+    const { target } = intent;
     const address = target.workspace;
     const currentFence = state.getFence(fence.runId);
     const workspace = address && state.getWorkspace(address.id);
@@ -179,18 +204,7 @@ export async function executeQualifiedProtectedCreate(
       workspace.releasedAt !== null ||
       execution?.generation !== address.generation ||
       execution.operationClaimId !== null ||
-      !capability.success ||
-      capability.data.driver !== "darwin_seatbelt" ||
-      capability.data.hostKey !== target.hostKey ||
-      capability.data.storeId !== target.storeId ||
-      capability.data.bootId !== target.bootId ||
-      isolationCapabilityDigest(capability.data) !== target.capabilityDigest ||
-      !capability.data.profiles.some(
-        (profile) =>
-          profile.workloadClass === "acp_session" &&
-          profile.workspace === policy.workspace &&
-          profile.network === "none",
-      )
+      !isCapabilityCurrent(intent)
     )
       return unavailable(
         "Protected create lost its current capability, assignment, workspace, or deadline",
@@ -220,13 +234,16 @@ export async function executeQualifiedProtectedCreate(
       request.data.executor.agent !== "codex" ||
       (request.data.runner !== undefined &&
         request.data.runner.adapter !== "codex") ||
-      Boolean(
-        request.data.mcpServers?.length || request.data.outputObjects?.length,
-      ) ||
+      Boolean(request.data.outputObjects?.length) ||
+      (qualification.scopedMcp
+        ? request.data.mcpServers?.length !== 1 ||
+          request.data.mcpServers[0]?.env?.MAISTER_MCP_TOOLSET !== "project-run" ||
+          policy.workspace !== "worktree" ||
+          policy.mcpIds.length !== 1 || policy.mcpIds[0] !== "maister"
+        : Boolean(request.data.mcpServers?.length || policy.mcpIds.length)) ||
       policy.network !== "none" ||
       [
         policy.toolIds,
-        policy.mcpIds,
         policy.readOnlyRootIds,
         policy.writableRootIds,
         policy.hardLimits,
@@ -291,12 +308,22 @@ export async function executeQualifiedProtectedCreate(
         );
     };
 
+    const hostSessionId = randomUUID();
     native = {
       intent,
       reservation,
-      hostSessionId: randomUUID(),
+      ...(qualification.scopedMcp && {
+        mcpFacade: protectedMcpFacadeReservation({
+          parentExecutionId: reservation.executionId,
+          authorityDigest: intent.authorityDigest,
+          hostSessionId,
+          expiresAt: intent.expiresAt,
+        }),
+      }),
+      hostSessionId,
       signal,
       assertCurrent,
+      isCapabilityCurrent: () => isCapabilityCurrent(intent),
     };
   }
 
@@ -435,6 +462,8 @@ export async function executeQualifiedProtectedCreate(
     ) {
       const proof = ownerProof(current.reservation);
 
+      if (current.mcpFacade)
+        retireUnstartedProtectedMcpFacade(state, current.mcpFacade);
       state.isolation.retire({
         ...proof,
         kind: "no_start",
@@ -505,11 +534,8 @@ export async function executeQualifiedProtectedCreate(
 
     if (row.phase === "accepted") {
       if (!acceptedHere) {
-        state.putReceipt(
-          row,
-          transition.admission,
-          currentNative().reservation,
-        );
+        const current = currentNative();
+        state.putReceipt(row, transition.admission, current.reservation, current.mcpFacade);
         acceptedHere = true;
       } else {
         if (

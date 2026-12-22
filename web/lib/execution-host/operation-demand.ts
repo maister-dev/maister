@@ -173,9 +173,14 @@ export function evaluateIsolationDemand(
   if (operations?.includes("runProjectSetup")) return refuse;
   for (const { decision, workloadClass } of requirements) {
     const policy = decision.policy;
+    const needsFacade = policy.mcpIds.length > 0;
+    if (needsFacade && (host.kind !== "local_direct" || evidence.capability.driver !== "darwin_seatbelt" ||
+        workloadClass !== "acp_session" || !decision.sourceRevisions.project ||
+        policy.mcpIds.length !== 1 || policy.mcpIds[0] !== "maister")) return refuse;
     if (isolationPolicyDigest(policy) !== decision.policyDigest ||
       !evidence.capability.profiles.some((profile) =>
         profile.workloadClass === workloadClass &&
+        (!needsFacade || profile.projectRunMcp === true) &&
         profile.workspace === policy.workspace &&
         profile.network === policy.network &&
         policy.hardLimits.every((limit) => profile.hardLimits.includes(limit))))

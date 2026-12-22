@@ -556,7 +556,16 @@ definitions:
           type: object
           additionalProperties: false
           required: [workloadClass, workspace, network, hardLimits]
+          if: { properties: { projectRunMcp: {} }, required: [projectRunMcp] }
+          then:
+            properties:
+              workloadClass: { const: acp_session }
+              workspace: { const: worktree }
+              network: { const: none }
           properties:
+            projectRunMcp:
+              description: The reviewed driver pairs a project-run facade with the isolated session through a private local endpoint. Omission gives no MCP authority.
+              const: true
             workloadClass: { $ref: '#/definitions/WorkloadClass' }
             workspace: { $ref: '#/definitions/WorkspaceAccess' }
             network: { $ref: '#/definitions/Network' }

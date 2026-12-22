@@ -665,6 +665,10 @@ export type HostState = {
   applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
   getProjectRepository(repositoryId: string): string | undefined;
   getProjectRepositoryRevision(repositoryId: string): string | undefined;
+  getActiveProjectBinding(repositoryId: string): Readonly<{
+    grantRevision: string;
+    sourceRevision: string;
+  }> | undefined;
   boundRepository(
     projectId: string,
     grant: string,
@@ -2551,7 +2555,150 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
       now,
       assertPhysicalAdmission: ctx.assertPhysicalAdmission,
     }),
-    operationalIntegrity,
+    applyProjectBinding(update) {
+      return storage.write(() => applyHostProjectBinding(db, update));
+    },
+    getProjectRepository(repositoryId) {
+      const row = db.prepare(
+        "SELECT locator FROM host_project_bindings WHERE repository_id = ? AND locator IS NOT NULL",
+      ).get(repositoryId) as { locator: string } | undefined;
+      return row?.locator;
+    },
+    boundRepository(projectId, grant, source) {
+      const row = db
+        .prepare(
+          "SELECT locator FROM host_project_bindings WHERE project_id=? AND repository_id=? AND revision=? AND source_revision=? AND locator IS NOT NULL",
+        )
+        .get(projectId, projectId, BigInt(grant), source);
+
+      return typeof row?.locator === "string" ? row.locator : undefined;
+    },
+    getActiveProjectBinding(repositoryId) {
+      const row = db.prepare(
+        "SELECT CAST(revision AS TEXT) AS revision, source_revision FROM host_project_bindings WHERE project_id=? AND repository_id=? AND locator IS NOT NULL",
+      ).get(repositoryId, repositoryId);
+      return typeof row?.revision === "string" && typeof row.source_revision === "string"
+        ? { grantRevision: row.revision, sourceRevision: row.source_revision }
+        : undefined;
+    },
+    getProjectRepositoryRevision(repositoryId) {
+      const row = db.prepare(
+        "SELECT CAST(revision AS TEXT) AS revision FROM host_project_bindings WHERE repository_id = ? AND locator IS NOT NULL",
+      ).get(repositoryId) as { revision: string } | undefined;
+      return row?.revision;
+    },
+    countProjectRepositories() {
+      const row = db.prepare(
+        "SELECT count(*) AS count FROM host_project_bindings WHERE locator IS NOT NULL",
+      ).get() as { count: number };
+      return row.count;
+    },
+    applyCompanyBinding(request) {
+      return storage.write(() =>
+        applyHostCompanyBinding(db, request, now().toISOString()),
+      );
+    },
+    getCompanyBinding(companyId) {
+      const row = db.prepare(
+        "SELECT company_id, revision, digest, applied_at, removed_at FROM host_company_bindings WHERE company_id = ?",
+      ).get(companyId) as StoredCompanyBinding | undefined;
+      return row ? toCompanyBindingRow(row) : undefined;
+    },
+    getActiveCompanyBinding(companyId) {
+      const row = db.prepare(
+        "SELECT company_id, revision, digest, applied_at, removed_at FROM host_company_bindings WHERE company_id = ? AND removed_at IS NULL",
+      ).get(companyId) as StoredCompanyBinding | undefined;
+      return row ? toCompanyBindingRow(row) : undefined;
+    },
+    countActiveCompanyBindings() {
+      const row = db.prepare(
+        "SELECT count(*) AS count FROM host_company_bindings WHERE removed_at IS NULL",
+      ).get() as { count: number };
+      return row.count;
+    },
+    runtimeFileBudget() {
+      return runtimeFileBudgetSnapshot(db);
+    },
+    claimRuntimeFileWriter(fileId, token) {
+      return withRuntimeFileWrite(() =>
+        claimRuntimeFileWriter(db, fileId, bootId, token),
+      );
+    },
+    releaseRuntimeFileWriter(fileId, token) {
+      return withRuntimeFileWrite(() =>
+        releaseRuntimeFileWriter(db, fileId, bootId, token),
+      );
+    },
+    getRuntimeFile(fileId) {
+      return getRuntimeFile(db, fileId);
+    },
+    reserveRuntimeFile(file, funding) {
+      return withRuntimeFileWrite(() =>
+        reserveRuntimeFile(db, limits, file, funding),
+      );
+    },
+    growRuntimeFile(fileId, bytes, funding) {
+      return withRuntimeFileWrite(() =>
+        growRuntimeFile(db, limits, fileId, bytes, funding),
+      );
+    },
+    recordRuntimeFileBytes(fileId, writtenBytes) {
+      return withRuntimeFileWrite(() =>
+        recordRuntimeFileBytes(db, fileId, writtenBytes),
+      );
+    },
+    recordProducerFileBytes(fileId, writtenBytes) {
+      // Progress changes no reservation; waking waiters would make every
+      // already-funded capture retry every blocked producer's admission.
+      return storage.writeTemporary(() =>
+        recordProducerFileBytes(db, fileId, writtenBytes),
+      );
+    },
+    sealRuntimeFile(fileId, writtenBytes) {
+      return withRuntimeFileWrite(() =>
+        sealRuntimeFile(db, limits, fileId, writtenBytes),
+      );
+    },
+    releaseRuntimeFile(fileId) {
+      return withRuntimeFileWrite(() => releaseRuntimeFile(db, limits, fileId));
+    },
+    releaseRuntimeSpool(fileId) {
+      return withRuntimeFileWrite(() => {
+        const file = getRuntimeFile(db, fileId);
+
+        if (!file || file.kind !== "spool")
+          throw new HostRuntimeEventError(
+            "command_invariant_conflict",
+            "runtime response spool reservation is missing",
+          );
+        releaseRuntimeFile(db, limits, fileId);
+        db.prepare(
+          "DELETE FROM runtime_files WHERE file_id = ? AND kind = 'spool' AND capacity_bytes = 0",
+        ).run(fileId);
+      });
+    },
+    releaseRuntimeSpoolsByPrefix(prefix) {
+      if (prefix.length === 0) return 0;
+
+      return withRuntimeFileWrite(() => {
+        const rows = db
+          .prepare(
+            "SELECT file_id FROM runtime_files WHERE kind = 'spool' AND substr(file_id, 1, ?) = ?",
+          )
+          .all(prefix.length, prefix) as Array<{ file_id: string }>;
+        let released = 0;
+
+        for (const row of rows) {
+          releaseRuntimeFile(db, limits, row.file_id);
+          db.prepare(
+            "DELETE FROM runtime_files WHERE file_id = ? AND kind = 'spool' AND capacity_bytes = 0",
+          ).run(row.file_id);
+          released += 1;
+        }
+
+        return released;
+      });
+    },
     runtimeStorageAvailable: storage.available,
     reportRuntimeStorageFailure: storage.reportFailure,
     subscribeRuntimeStorageFailure: storage.subscribeFailure,

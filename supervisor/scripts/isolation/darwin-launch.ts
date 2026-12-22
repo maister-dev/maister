@@ -40,6 +40,7 @@ import {
   verifyExecutableIdentity,
 } from "../../src/darwin-executable-identity.ts";
 import { bindDarwinPrivateGate } from "../../src/darwin-peer-proof.ts";
+import { verifyDarwinMcpShim } from "../../src/darwin-owned-mcp.ts";
 import {
   type WorkspaceFileRoot,
   verifyWorkspaceFileRoot,
@@ -373,11 +374,16 @@ function assertOwnedDeveloperProbe(
     throw new Error("A native scope may run only one protected workload");
   if (input.facadeEnvironment && !input.gatePeerVerifier)
     throw new Error("The Darwin façade requires a private gate peer verifier");
-  if (input.protectedEnvironment)
-    assertDarwinOwnedProtectedEnvironment(
-      input.owner,
-      input.protectedEnvironment,
-    );
+  if (input.protectedEnvironment) {
+    const { mcp, launch } = input.protectedEnvironment;
+    assertDarwinOwnedProtectedEnvironment(input.owner, input.protectedEnvironment);
+    if (
+      Boolean(launch.scopedMcp) !== Boolean(mcp) ||
+      (mcp && (!input.gatePeerVerifier || input.scopeServices?.length !== 1 ||
+        input.scopeServices[0] !== mcp))
+    )
+      throw new Error("Darwin protected MCP requires its original scoped service");
+  }
 }
 
 // Start failure, Stop and disposal can all observe the same service retirement.
@@ -505,7 +511,20 @@ async function verifyProtectedEnvironmentProfile(
 
   if (!environment) return;
   assertDarwinOwnedProtectedEnvironment(owned.owner, environment);
-  const { launch, intent } = environment;
+  const profile = await prepareDarwinProtectedSessionProfile(executable, workingDirectory, environment);
+  if (profile.sha256 !== owned.profileSha256)
+    throw new Error("Darwin prepared environment profile differs from its qualified grants");
+}
+
+/** Compile the same exact protected ACP profile used at the native gate. */
+export async function prepareDarwinProtectedSessionProfile(
+  executable: string,
+  workingDirectory: string,
+  environment: DarwinOwnedProtectedEnvironment,
+) {
+  const { launch, intent, mcp } = environment;
+  if (Boolean(launch.scopedMcp) !== Boolean(mcp))
+    throw new Error("Darwin protected MCP profile lacks its scoped service");
   const env = launch.childEnv;
 
   await validateProtectedCodexEnvironment(launch.home, env, launch.companions);
@@ -515,6 +534,13 @@ async function verifyProtectedEnvironmentProfile(
   const readFiles = launch.companions
     ? [launch.companions.profile.path, launch.companions.instructions.path]
     : [];
+  if (mcp) {
+    await Promise.all([
+      verifyExecutableIdentity(mcp.profile.node.path, mcp.profile.node),
+      verifyDarwinMcpShim(mcp.profile.shim),
+    ]);
+    readFiles.push(mcp.profile.shim.path);
+  }
   const protectedFiles: string[] = [];
   const protectedRoots: string[] = [];
 
@@ -552,7 +578,7 @@ async function verifyProtectedEnvironmentProfile(
   }
 
   const profile = await prepareSeatbeltProfile({
-    executables: [executable],
+    executables: [executable, ...(mcp ? [mcp.profile.node.path] : [])],
     readFiles,
     readOnlyRoots,
     writableRoots,
@@ -560,10 +586,9 @@ async function verifyProtectedEnvironmentProfile(
     protectedRoots,
   });
 
-  if (profile.sha256 !== owned.profileSha256)
-    throw new Error(
-      "Darwin prepared environment profile differs from its qualified grants",
-    );
+  if (!mcp) return profile;
+  const source = `${profile.source}\n${mcp.seatbeltRule}`;
+  return { ...profile, source, sha256: createHash("sha256").update(source).digest("hex") };
 }
 
 function startProbe(

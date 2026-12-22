@@ -650,3 +650,94 @@ it("IT-EDGE-ISO-15 routes a failed terminal write through the unresolved receipt
     fixture.close();
   }
 });
+
+it.each([true, false])(
+  "reserves the protected MCP companion only with its reviewed capability (%s)",
+  async (reviewed) => {
+    const fixture = protectedFixture();
+    const { state, commandId, base, envelope } = fixture;
+    const priorCapability = base.qualification.readCurrentCapability();
+    if (!priorCapability) throw new Error("Missing fixture capability");
+    const capability: IsolationCapability = {
+      ...priorCapability,
+      profiles: [{
+        workloadClass: "acp_session",
+        workspace: "worktree",
+        network: "none",
+        hardLimits: [],
+        ...(reviewed && { projectRunMcp: true }),
+      }],
+    };
+    const policy = { ...base.qualification.intent.policy, workspace: "worktree", mcpIds: ["maister"] } as const;
+    const intent: IsolationIntent = {
+      ...base.qualification.intent,
+      policy,
+      policyDigest: isolationPolicyDigest(policy),
+      target: {
+        ...base.qualification.intent.target,
+        capabilityDigest: isolationCapabilityDigest(capability),
+      },
+    };
+    const launchEnvelope = {
+      ...envelope,
+      payload: {
+        ...envelope.payload,
+        isolationIntent: intent,
+        mcpServers: [{
+          transport: "stdio",
+          name: "maister",
+          platformOrigin: "maister_facade",
+          env: {
+            MAISTER_API_BASE_URL: "https://web.example.invalid",
+            MAISTER_PROJECT_TOKEN: "mai_" + "z".repeat(43),
+            MAISTER_MCP_TOOLSET: "project-run",
+          },
+        }],
+      },
+    };
+    let parentId: string | undefined;
+
+    try {
+      const result = executeQualifiedProtectedCreate({
+        ...base,
+        envelope: launchEnvelope,
+        qualification: { intent, scopedMcp: true, readCurrentCapability: () => capability },
+        async launch(admission) {
+          parentId = admission.reservation.executionId;
+          expect(state.getReceipt(commandId)?.phase).toBe("accepted");
+          expect(state.isolationMcpFacades.get(parentId)).toMatchObject({
+            phase: "pending",
+            host_session_id: admission.hostSessionId,
+            authority_digest: intent.authorityDigest,
+          });
+          throw new UnstartedSessionProcessError(new SupervisorError(
+            "PRECONDITION", "fixture stopped before the native launcher",
+          ));
+        },
+      });
+      if (!reviewed) {
+        await expect(result).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "isolation_unavailable" },
+        });
+        expect(state.getReceipt(commandId)).toBeNull();
+        expect(parentId).toBeUndefined();
+        return;
+      }
+      await expect(result).resolves.toMatchObject({ status: 409 });
+
+      expect(state.getReceipt(commandId)?.phase).toBe("rejected");
+      expect(state.isolation.getCommand(commandId)).toMatchObject({
+        phase: "retired",
+        retirement_kind: "no_start",
+      });
+      expect(parentId).toEqual(expect.any(String));
+      expect(state.isolationMcpFacades.get(parentId!)).toMatchObject({
+        phase: "retired",
+        retirement_kind: "no_start",
+      });
+    } finally {
+      fixture.close();
+    }
+  },
+);

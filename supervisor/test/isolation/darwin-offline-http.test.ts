@@ -18,11 +18,13 @@ import { release } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
 import { parseCommandReceiptV2 } from "../../../runtime/command-evidence";
 import {
   isolationCapabilityDigest,
   parseIsolationIntent,
 } from "../../../runtime/execution-isolation";
+import { computeIntegrityLimitsDigest, parseWorkspaceIntegrityResult } from "../../../runtime/operational-workspace";
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
 import {
   bootHost,
@@ -877,3 +879,170 @@ for (const scenario of [
       }
     },
   );
+
+
+test("ordinary protected HTTP create uses a prepared repository-free workspace", { timeout: 15_000 }, async () => {
+  const root = await realpath(await mkdtemp("/tmp/ms-no-repo."));
+  const homeRoot = join(root, "homes");
+  const state = openHostState({ stateDir: join(root, "db") });
+  let host: BootedHost | undefined;
+
+  try {
+    await mkdir(homeRoot, { mode: 0o700 });
+    const [fixture, installedRelease, homeParent] = await Promise.all([
+      createDarwinOfflineAcpFixture(root),
+      fixtureSupervisorRelease(root),
+      assertCanonicalDirectoryNoFollow(homeRoot),
+    ]);
+    const capability = {
+      ...fixtureIsolationCapability(state),
+      profiles: [{ workloadClass: "acp_session", workspace: "none", network: "none", hardLimits: [] }] as const,
+    };
+    let launches = 0;
+    host = await bootHost({
+      hostState: state,
+      runtimeRoot: root,
+      installedRelease,
+      verifiedIsolation: () => capability,
+      offlineIsolation: {
+        homeParent,
+        assertRunnerReady() {},
+        start(input) {
+          launches++;
+          return fixture.start(input);
+        },
+      },
+    });
+    const fence = {
+      hostKey: state.hostKey,
+      runId: randomUUID(),
+      assignmentId: randomUUID(),
+      assignmentEpoch: 1,
+    };
+    const owner = { kind: "assignment", ...fence } as const;
+    const prepareId = randomUUID();
+    const accepted = await host.app.inject({
+      method: "POST",
+      url: "/v1/workspaces/prepare",
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        workspaceProtocol: 1,
+        command: { id: prepareId, kind: "workspace.prepare", issuedAt: new Date().toISOString() },
+        owner,
+        payload: { mode: "emptyDirectory", inputDigest: "a".repeat(64) },
+      },
+    });
+    assert.equal(accepted.statusCode, 202, accepted.body);
+    await waitFor(() => state.getReceipt(prepareId)?.phase !== "accepted", 5000);
+    const prepared = state.getReceipt(prepareId);
+    assert.equal(prepared?.phase, "completed", JSON.stringify(prepared?.body));
+    const { handle, generation } = (prepared.body as { result: { workspace: { handle: string; generation: number } } }).result.workspace;
+    const workspace = state.getWorkspace(handle);
+    assert.ok(workspace);
+    assert.equal(workspace.repoPath, null);
+    assert.deepEqual(await readdir(workspace.realPath), []);
+    const limitsBase = {
+      maxSizeMiB: 128,
+      maxDurationSeconds: 60,
+      maxEntries: 10_000,
+      worktreeConfigBytes: 1_048_576,
+      provenance: { maxSizeMiB: "default", maxDurationSeconds: "default", maxEntries: "default" },
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    } as const;
+    const limits = { ...limitsBase, digest: computeIntegrityLimitsDigest(limitsBase) };
+    const currentHost = host;
+    async function integrity(stage: "capture" | "advance" | "verify", payload: object) {
+      const id = randomUUID();
+      const accepted = await currentHost.app.inject({
+        method: "POST",
+        url: `/v1/workspaces/${handle}/integrity/${stage}`,
+        headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+        payload: {
+          workspaceProtocol: 1,
+          command: { id, kind: `workspace.integrity.${stage}`, issuedAt: new Date().toISOString() },
+          owner,
+          payload: { workspaceGeneration: generation, stage, attempt: 1, limits, ...payload },
+        },
+      });
+      assert.equal(accepted.statusCode, 202, accepted.body);
+      await waitFor(() => state.getReceipt(id)?.phase !== "accepted", 5000);
+      const receipt = state.getReceipt(id);
+      assert.equal(receipt?.phase, "completed", JSON.stringify(receipt?.body));
+      const result = parseWorkspaceIntegrityResult((receipt.body as { result: unknown }).result);
+      assert.equal(result.verdict, "clean", JSON.stringify(result));
+      return result;
+    }
+    const baseline = await integrity("capture", { expectedHead: null, ownedBranchRef: null });
+    assert.equal(baseline.generation, 0);
+    const { manifestDigest } = await materializeEmptyInputs(host, owner, handle);
+    const advanced = await integrity("advance", {
+      expectedBaselineGeneration: 0,
+      expectedBaselineDigest: baseline.baselineDigest,
+      materializationDigest: manifestDigest,
+      contextMounts: [],
+    });
+    assert.equal(advanced.generation, 1);
+    const verification = {
+      expectedBaselineGeneration: 1,
+      expectedBaselineDigest: advanced.baselineDigest,
+      expectedHead: null,
+      ownedBranchRef: null,
+      materializationDigest: manifestDigest,
+      contextVectorDigest: advanced.contextVectorDigest,
+      contextMounts: [],
+    };
+    await integrity("verify", { ...verification, verifyPhase: "pre_create" });
+
+    const resolved = resolveIsolationPolicy({
+      platform: { required: true, workspace: "none", network: "none" },
+      restrictions: [],
+      assignedGrants: {},
+      demand: { required: true, workspace: "none", network: "none" },
+    });
+    assert.ok(resolved.allowed);
+    const commandId = randomUUID();
+    const intent = parseIsolationIntent({
+      version: 1,
+      owner: { kind: "acp_session", commandId, runId: fence.runId,
+        assignmentId: fence.assignmentId, assignmentEpoch: 1, slot: "default" },
+      target: { hostKey: state.hostKey, storeId: state.storeId, bootId: state.bootId,
+        workspace: { id: handle, generation }, capabilityDigest: isolationCapabilityDigest(capability) },
+      policy: resolved.policy,
+      policyDigest: resolved.policyDigest,
+      authorityDigest: "b".repeat(64),
+      expiresAt: new Date(Date.now() + 10_000).toISOString(),
+    });
+    const created = await postJson(host.url + "/sessions", envelope("session.create", fence, {
+      executionWorkspaceId: handle,
+      readOnlySession: true,
+      agentKind: "operational",
+      sessionName: "default",
+      stepId: "fixture",
+      executor: { agent: "codex", model: "fixture" },
+      runner: { version: 1, runnerId: "codex-default", adapter: "codex", capabilityAgent: "codex",
+        model: "fixture", provider: { kind: "openai" }, permissionPolicy: "default" },
+      isolationIntent: intent,
+    }, commandId));
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(launches, 1);
+    const result = ProtectedSessionCreateResultSchema.parse(created.body);
+    assert.equal(state.isolation.get(result.isolationApplied.executionId)?.phase, "applied");
+    await integrity("verify", { ...verification, verifyPhase: "pre_prompt" });
+    const reply = await completePrompt(host, result.sessionId, envelope("session.prompt", fence, {
+      stepId: "fixture",
+      prompt: "verify-repository-free",
+      isolationBinding: { version: 1, createCommandId: commandId,
+        executionId: result.isolationApplied.executionId, policyDigest: intent.policyDigest },
+    }));
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+    assert.deepEqual(await readdir(workspace.realPath), []);
+    const stopped = await postJson(`${host.url}/sessions/${result.sessionId}`, envelope("session.delete", fence), "DELETE");
+    assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
+    assert.equal(state.isolation.get(result.isolationApplied.executionId)?.retirement_kind, "scope_empty");
+    await integrity("verify", { ...verification, verifyPhase: "terminal" });
+  } finally {
+    await host?.stop();
+    state.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

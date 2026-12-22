@@ -3678,6 +3678,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
       },
     );
     const request = parsed.payload;
+    const workloadOrigin = req.headers[WORKLOAD_WEB_ORIGIN_HEADER];
     // The handle's run binds the fence (`run_mismatch`) before execution; its
     // validity (`unknown_workspace` / `workspace_released`) is judged inside
     // the receipt-guarded execution, so a duplicate id replays its stored
@@ -3747,8 +3748,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
               workspace.readOnlyCheckout || workspace.contextMounts?.length ||
               request.hooksConfig?.pathGuard),
           }) : undefined;
-          const workloadOrigin = req.headers[WORKLOAD_WEB_ORIGIN_HEADER];
-          const workspaceMcpServers = workspaceSessionMcpServers(
+          const workspaceMcpServers = admission ? undefined : workspaceSessionMcpServers(
             hostState,
             request.executionWorkspaceId,
             request.mcpServers,
@@ -3789,6 +3789,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
             ),
           );
           let spawned: Awaited<ReturnType<typeof spawnSession>>;
+          let protectedOptions: Awaited<ReturnType<typeof offlineSessionOptions>> | undefined;
 
           try {
             for (const binding of request.outputObjects ?? []) {
@@ -3823,9 +3824,10 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
                   })
                 : null;
 
-            const protectedOptions = admission && driver
+            protectedOptions = admission && driver
               ? await offlineSessionOptions({
                   state: hostState, runtimeRoot, objects: runtimeObjects, driver, request, admission,
+                  connectorOrigin: workloadOrigin,
                 })
               : undefined;
 
@@ -3865,10 +3867,16 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
               },
             });
           } catch (error) {
-            await runtimeObjects.discardPendingOutputs({
-              objectIds: [...outputObjectIds],
-              hostSessionId: sessionId,
-            });
+            try {
+              await protectedOptions?.closeMcp();
+            } catch (cleanup) {
+              throw new AggregateError([error, cleanup], "Protected ACP startup and MCP cleanup failed");
+            } finally {
+              await runtimeObjects.discardPendingOutputs({
+                objectIds: [...outputObjectIds],
+                hostSessionId: sessionId,
+              });
+            }
             throw error;
           }
           const { child, emitter, record, acpStdoutTap } = spawned;
@@ -3950,7 +3958,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
               claudeSettings,
               claudeSubagent: workspace.claudeSubagent,
               model: request.runner?.model ?? request.executor.model,
-              mcpServers,
+              mcpServers: protectedOptions ? protectedOptions.mcpServersForAcp() : mcpServers,
               resumeSessionId: request.resumeSessionId,
               runner: request.runner,
             });
@@ -4093,11 +4101,12 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         },
         qualification: {
           intent,
+          ...(driver.mcp && request.mcpServers?.length ? { scopedMcp: true } : {}),
           readCurrentCapability() {
             const capability = currentIsolationCapability(hostState, installedRelease, opts.verifiedIsolation);
 
             if (!capability) return null;
-            assertOfflineReady(driver, request, intent);
+            assertOfflineReady(driver, request, intent, workloadOrigin);
 
             return capability;
           },

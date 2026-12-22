@@ -6,6 +6,7 @@ import type { Readable } from "node:stream";
 import type { SessionRegistry } from "./registry";
 import type { IsolationIntent } from "../../runtime/execution-isolation";
 import type { ProtectedSessionHome } from "./protected-session-home";
+import type { ProtectedMcpAuthority } from "./protected-mcp-authority";
 import type { ProtectedCapabilityCompanions } from "./protected-capability-companions";
 import type { IsolationProcessScope } from "./isolation-store";
 import type {
@@ -142,6 +143,7 @@ export type ProtectedCodexLaunchContext = Readonly<{
   approvedAdapterEnvironment: Readonly<Record<string, string>>;
   home: ProtectedSessionHome;
   companions?: ProtectedCapabilityCompanions;
+  mcp?: ProtectedMcpAuthority;
 }>;
 
 export type ProtectedCodexSessionLaunch = Readonly<{
@@ -149,6 +151,7 @@ export type ProtectedCodexSessionLaunch = Readonly<{
   childEnv: Readonly<Record<string, string>>;
   home: PreparedProtectedCodexEnvironment;
   companions?: ProtectedCapabilityCompanions;
+  scopedMcp?: true;
 }>;
 
 type ProtectedPreparationOptions = Pick<
@@ -212,7 +215,6 @@ function assertProtectedCodexTarget(
     policy.network !== "none" ||
     [
       policy.toolIds,
-      policy.mcpIds,
       policy.readOnlyRootIds,
       policy.writableRootIds,
       policy.hardLimits,
@@ -220,7 +222,12 @@ function assertProtectedCodexTarget(
     (workspace.readOnlyCheckout === true) !==
       (policy.workspace === "repo_read") ||
     (workspace.repoPath !== undefined) !== (policy.workspace !== "none") ||
-    opts.request.mcpServers?.length ||
+    (context.mcp
+      ? !context.mcp.isOwnerCurrent() ||
+        canonicalCommandJson(context.mcp.intent) !== canonicalCommandJson(intent) ||
+        opts.request.mcpServers?.length !== 1 ||
+        policy.mcpIds.length !== 1 || policy.mcpIds[0] !== "maister"
+      : Boolean(opts.request.mcpServers?.length || policy.mcpIds.length)) ||
     opts.request.packageSkillView !== undefined ||
     workspace.contextMounts?.length ||
     opts.request.autoApprovePermissions === true ||
@@ -305,7 +312,8 @@ export async function prepareProtectedCodexSessionLaunch(
 
   assertProtectedCodexTarget(opts, context, intent);
   assertProtectedCapabilityCompanions(opts.request, companions);
-  const request = provisionProtectedCodexRequest(opts.request, approved);
+  const { mcpServers: _mcpServers, ...adapterRequest } = opts.request;
+  const request = provisionProtectedCodexRequest(adapterRequest, approved);
   const home = await protectedCodexHome(
     { ...context, approvedAdapterEnvironment: approved },
     intent,
@@ -344,6 +352,7 @@ export async function prepareProtectedCodexSessionLaunch(
     childEnv: protectedCodexChildEnvironment(home, companions),
     home,
     companions,
+    ...(context.mcp && { scopedMcp: true }),
   });
 }
 

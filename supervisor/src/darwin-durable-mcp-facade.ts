@@ -60,6 +60,32 @@ export function protectedMcpFacadeReservation(
   return { ...input, executionId: randomUUID() };
 }
 
+/** The caller has proved that it never entered the native companion launcher. */
+export function retireUnstartedProtectedMcpFacade(
+  state: HostState,
+  reservation: IsolationMcpFacadeReservation,
+): void {
+  const child = state.isolationMcpFacades.get(reservation.parentExecutionId);
+  if (
+    !child || child.execution_id !== reservation.executionId ||
+    child.authority_digest !== reservation.authorityDigest ||
+    child.host_session_id !== reservation.hostSessionId
+  )
+    throw protectedMcpUnavailable();
+  if (child.phase === "retired" && child.retirement_kind === "no_start") return;
+  if (child.phase !== "pending") throw protectedMcpUnavailable();
+  state.isolationMcpFacades.retire({
+    parentExecutionId: reservation.parentExecutionId,
+    executionId: reservation.executionId,
+    authorityDigest: reservation.authorityDigest,
+    kind: "no_start",
+    retirementDigest: workspaceEvidenceDigest({
+      protocol: "protected-mcp-facade-before-native.v1",
+      ...reservation,
+    }),
+  });
+}
+
 function exactCompanion(state: HostState, authority: ProtectedMcpAuthority) {
   const child = state.isolationMcpFacades.get(
     authority.reservation.executionId,

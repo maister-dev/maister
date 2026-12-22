@@ -171,6 +171,21 @@ describe("UT-AOV-01 verifyWorkspaceOutputs catalog, negotiation, and demand", ()
     expect(await assessDirect(supportedDirect)).toMatchObject({
       reason: null, isolationCapabilityDigest: isolationCapabilityDigest(capability),
     });
+    const facadePolicy = parseEffectiveIsolationPolicy({ ...policy, mcpIds: ["maister"] });
+    const facadeDemand = {
+      ...demand,
+      isolation: { workspace: null, slots: [{
+        ...demand.isolation.slots[0], policy: facadePolicy, policyDigest: isolationPolicyDigest(facadePolicy),
+        sourceRevisions: { ...demand.isolation.slots[0].sourceRevisions, project: { id: demand.projectId, revision: 1 } },
+      }] },
+    };
+    const assessFacade = (candidate: ExecutionHost) =>
+      evaluateOperationDemand(fakeDbForManifest(manifest), candidate, null, facadeDemand);
+    expect((await assessFacade(supportedDirect)).reason).toBe("isolation_unavailable");
+    const paired = { ...capability, profiles: [{ ...capability.profiles[0], projectRunMcp: true as const }] };
+    expect(await assessFacade({
+      ...supportedDirect, capabilities: { ...supportedDirect.capabilities, isolation: paired },
+    })).toMatchObject({ reason: null, isolationCapabilityDigest: isolationCapabilityDigest(paired) });
     expect((await assessDirect({
       ...supportedDirect,
       capabilities: { ...supportedDirect.capabilities, workspaceOutputVerification: undefined },

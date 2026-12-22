@@ -153,8 +153,10 @@ export async function createDarwinOfflineAcpFixture(
         readFiles: companions
           ? [companions.profile.path, companions.instructions.path]
           : [],
-        readOnlyRoots: [],
-        writableRoots: [workingDirectory, HOME, dirname(TMPDIR)],
+        readOnlyRoots: intent.policy.workspace === "repo_read" ? [workingDirectory] : [],
+        writableRoots: [HOME, dirname(TMPDIR),
+          ...(intent.policy.workspace === "worktree" ? [workingDirectory] : [])],
+
         protectedFiles: metadata?.isFile() ? [git] : [],
         protectedRoots: metadata?.isDirectory() ? [git] : [],
       });

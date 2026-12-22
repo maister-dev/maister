@@ -1,3 +1,4 @@
+import type { DarwinOwnedMcp } from "./darwin-owned-mcp";
 import type { Socket } from "node:net";
 import type { ProtectedMcpAuthority } from "./protected-mcp-authority";
 import type { IsolationReservation } from "./isolation-store";
@@ -74,6 +75,7 @@ export type DarwinOwnedScopeOwner = Readonly<{
 export type DarwinOwnedProtectedEnvironment = Readonly<{
   intent: IsolationIntent;
   launch: ProtectedCodexSessionLaunch;
+  mcp?: DarwinOwnedMcp;
 }>;
 
 export type DarwinOwnedCommandEnvironment = Readonly<{
@@ -165,11 +167,15 @@ export function assertDarwinOwnedProtectedEnvironment(
     intent.policy.network !== "none" ||
     [
       intent.policy.toolIds,
-      intent.policy.mcpIds,
       intent.policy.readOnlyRootIds,
       intent.policy.writableRootIds,
       intent.policy.hardLimits,
     ].some((grants) => grants.length > 0) ||
+    (launch.scopedMcp
+      ? intent.policy.workspace !== "worktree" ||
+        intent.policy.mcpIds.length !== 1 || intent.policy.mcpIds[0] !== "maister"
+      : intent.policy.mcpIds.length !== 0) ||
+    launch.request.mcpServers?.length ||
     launch.request.executor.agent !== "codex" ||
     launch.request.executionWorkspaceId !== reservation.workspace?.handle ||
     (owner.resume

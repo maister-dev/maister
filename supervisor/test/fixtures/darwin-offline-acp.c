@@ -180,14 +180,53 @@ static int edit_workspace(void) {
     return written == sizeof(text) - 1 && closed == 0 ? 0 : -1;
 }
 
+static int verify_read_only_permission(const char *session_id) {
+    if (printf("{\"jsonrpc\":\"2.0\",\"id\":9001,\"method\":\"session/request_permission\","
+        "\"params\":{\"sessionId\":\"%s\",\"toolCall\":{\"toolCallId\":\"execute-test\","
+        "\"title\":\"Execute read-only control\",\"kind\":\"execute\"},\"options\":["
+        "{\"optionId\":\"allow\",\"kind\":\"allow_once\",\"name\":\"Allow\"},"
+        "{\"optionId\":\"deny\",\"kind\":\"reject_once\",\"name\":\"Deny\"}]}}\n",
+        session_id) < 0 || fflush(stdout) != 0)
+        return -1;
+    char reply[4096];
+    if (fgets(reply, sizeof(reply), stdin) == NULL || strstr(reply, "\"id\":9001") == NULL)
+        return -1;
+    return strstr(reply, "\"optionId\":\"deny\"") != NULL ||
+        strstr(reply, "\"outcome\":\"cancelled\"") != NULL ? 0 : -1;
+}
+
 static int run_prompt(long id, const char *outside, unsigned short port, const char *workload_socket,
                       const char *request, const char *session_id) {
+    const int repository_free = strstr(request, "verify-repository-free") != NULL;
+    const int operational_worktree = strstr(request, "verify-operational-worktree") != NULL;
     if (getenv("HOME") == NULL || getenv("CODEX_HOME") == NULL || getenv("TMPDIR") == NULL ||
         getenv("OPENAI_API_KEY") != NULL || getenv("SSH_AUTH_SOCK") != NULL ||
         !open_denied(outside, O_RDONLY) || !open_denied(outside, O_WRONLY) ||
-        !open_denied(".git", O_WRONLY) || !connect_denied(port)) {
+        (!repository_free && !open_denied(".git", O_WRONLY)) || !connect_denied(port)) {
         fputs("Offline ACP boundary refused the fixture\n", stderr);
         return 125;
+    }
+    if (repository_free || operational_worktree) {
+        if (repository_free) {
+            if (edit_workspace() == 0 || !denied(errno)) return 125;
+            if (verify_read_only_permission(session_id) != 0) return 125;
+        } else if (edit_workspace() != 0 || unlink("offline-edit.txt") != 0) {
+            return 125;
+        }
+        if (strstr(request, "hold-operational-prompt") != NULL) {
+            if (write_home_file("operational-prompt.fixture", "ready\n") != 0) return 125;
+            for (;;) pause();
+        }
+        const char *result = "{\\\"schemaVersion\\\":1,\\\"outcome\\\":\\\"success\\\","
+            "\\\"summary\\\":\\\"Verified the operational workspace boundary\\\","
+            "\\\"coverage\\\":{\\\"state\\\":\\\"complete\\\",\\\"remainingKnown\\\":0},"
+            "\\\"counts\\\":{\\\"scanned\\\":0,\\\"attempted\\\":0,\\\"completed\\\":0,"
+            "\\\"failed\\\":0,\\\"skipped\\\":0,\\\"created\\\":0},\\\"references\\\":[],\\\"diagnostics\\\":[]}";
+        if (printf("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\","
+            "\"params\":{\"sessionId\":\"%s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\","
+            "\"content\":{\"type\":\"text\",\"text\":\"```json maister:output\\n%s\\n```\"}}}}\n",
+            session_id, result) < 0) return 125;
+        return respond(id, "{\"stopReason\":\"end_turn\"}");
     }
     if (strstr(request, "report-supervisor-loopback") != NULL) {
         if (port <= 1 || workload_socket == NULL || !workload_socket_denied(workload_socket))

@@ -39,6 +39,7 @@ export type FacadeLauncher = (
 export type DarwinOwnedMcp = DarwinOwnedScopeService &
   Readonly<{
     seatbeltRule: string;
+    profile: Readonly<{ node: DarwinExecutableIdentity; shim: DarwinExecutableIdentity }>;
     descriptorForAcp: () => {
       name: string;
       transport: "stdio";
@@ -134,6 +135,7 @@ export async function openDarwinOwnedMcp(
 
   return Object.freeze({
     seatbeltRule: `(allow network-outbound (remote unix-socket (path-literal ${JSON.stringify(endpoint)})))`,
+    profile: Object.freeze({ node, shim }),
     descriptorForAcp() {
       if (
         !live ||

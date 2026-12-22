@@ -22,8 +22,11 @@ const identity = {
 };
 const profile = z.strictObject({
   workloadClass: z.enum(["acp_session", "workspace_command", "project_setup", "runner_probe", "mcp_probe"]),
+  projectRunMcp: z.literal(true).optional(),
   ...isolationProfileShape,
-}).readonly();
+}).refine(value => !value.projectRunMcp ||
+  (value.workloadClass === "acp_session" && value.workspace === "worktree" && value.network === "none")
+).readonly();
 
 export const IsolationCapabilitySchema = z.strictObject({
   version,
