@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { fstatSync, readdirSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -101,6 +102,41 @@ describe("real Web readiness", () => {
 });
 
 describe("real-supervisor harness", () => {
+  it("closes the append log when Node refuses the child environment before spawn", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "failed-spawn-"));
+    const logFile = path.join(root, "supervisor.log");
+
+    try {
+      await writeFile(logFile, "previous attempt\n");
+      await expect(
+        startRealSupervisor({
+          runtimeRoot: root,
+          logFile,
+          env: { MAISTER_FIXTURE_REJECT: "invalid\0value" },
+        }),
+      ).rejects.toMatchObject({ code: "ERR_INVALID_ARG_VALUE" });
+
+      const log = statSync(logFile);
+      const open = readdirSync("/dev/fd").some((name) => {
+        if (!/^\d+$/.test(name)) return false;
+        try {
+          const file = fstatSync(Number(name));
+
+          return file.dev === log.dev && file.ino === log.ino;
+        } catch (error) {
+          // Reading the descriptor directory opens and then closes its own FD.
+          if ((error as NodeJS.ErrnoException).code === "EBADF") return false;
+          throw error;
+        }
+      });
+
+      expect(open).toBe(false);
+      expect(await readFile(logFile, "utf8")).toBe("previous attempt\n");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("retains the first startup failure and refuses a retry when the fixture log disappears", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "failed-start-"));
     const invocation = await createInvocation(root);

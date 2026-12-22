@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C2 failed child launch and C4 portfolio isolation. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C4 independent portfolio data and C7 complete Chromium verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -203,6 +203,7 @@ pnpm validate:ai-output-repair-coverage
   - [x] Register both ACP journals before Supervisor startup in permission deadline and host-pressure park. Dispose continuation, event and projection workers before their transport and DB.
   - [x] Preserve a rejected application status before a missing log error during teardown. Clear the grace timer when process exit wins. Confirm graceful inspector drain and refusal on both Node lines.
   - [x] Verify concurrent shutdown of two proxies against one real upstream. Close idle and streaming connections without disturbing the sibling or losing malformed SSE and undisposed barrier failures on Node 24 and 26.
+  - [x] Force synchronous Node launch refusal in the real Supervisor harness. Preserve the error and previous log contents, and verify descriptor closure on both Node lines. Use the same log lifetime around the Web and Next build spawns.
   - [ ] Complete the shutdown matrix for live clients, failed servers and partially initialized fixtures.
 - [x] **T07 M** Exercise `retryFixtureStart` (currently broad restart retries) against non-bind failures and failed retirement. Restrict retries to proven transient bind races after retirement, preserve fixed ports, explicit 3-attempt allocation policy and original causes. Correlate /login and /health with boot identity and early exit. Keep watchdog, reaper and verified signal checks. Record 16 KiB fixture tails and existing PG 200-line/64 KiB/3 s bounds, cap total diagnostic bytes and record truncation without losing the first failure.
   - [x] Reproduce 20 non-bind retries and a competing valid health response. Pass the three real Supervisor cases on both Node versions.
@@ -990,6 +991,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C3 T11. Node 26.13.1 Darwin arm64 71ea88d61, digest ade6197e9705, 36/36 per arm, plus priming 6/6 each. Cold stock [48.15,49.22,49.31] vs template [41.64,41.93,43.37] s, warm [47.67,47.53,49.48] vs [40.12,40.33,40.74]. Median savings 7.29 and 7.34 s < 11.97. Cold/warm file medians stock→template ms K02/K04 5542→3489 and 5543→3380, K10/K11 9181→6924 and 8846→6723, IT-HPL-03 28686→26566 and 28356→25302. Six vs three starts and main migrations (541 files), four vs two Brain (19), six clean clone drops, 6→12 closed pools and median 13→20 connections excluding probes, all sweeps clean. Cold/warm totals in median ms ready 7529→3910/7441→3676, migrate 5696→2743/5446→2732, clone 0→265/0→246, stop 1194→746/1205→708. Max individual RSS 519716864→517783552 bytes passes, peak sampled tree 2444064→2532688 KiB. Cold/warm median WAL 132036→173881/132039→173883 KiB, max sampled DB 57351→91533 KiB and WAL segments 32768→65536 KiB. Six stock and five candidate Docker polls lost. Exclude container memory conclusions. T12 has no winning cohort.
 
 - C1 T03 and C9 T39. The rejected pilot had eleven failed polls. Both controls initially lacked an attribution counter. Node 24 and 26 each pass 2/2 with a missing stats row and a departing container. Keep the failed sample, publish zero partial peaks, check signed counters and withhold raw IDs. Historical samples remain unattributed.
+
+- C2 T06. A zero byte in a supplied environment value makes Node throw ERR_INVALID_ARG_VALUE before a child exists. RED left the log inode open. Both Node lines pass 8/8 real-supervisor controls after closing parent descriptors on launch and on throw. Previous log bytes survive. Web typecheck passed. ESLint reported existing formatting warnings in real-supervisor.ts.
 
 ## Commit Plan
 

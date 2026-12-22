@@ -2,9 +2,8 @@ import type { IsolationDriver } from "./process-isolation";
 import type { LinuxIsolationPolicy } from "./linux-isolation";
 import type { LinuxApplicationOutcome } from "./linux-isolation-protocol";
 
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, fstatSync, openSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -24,6 +23,7 @@ import {
 } from "./process-invocation";
 import {
   fixtureHasBound,
+  spawnWithFixtureLog,
   retryFixturePortAllocation,
   retryFixtureStart,
   startOwnedFixture,
@@ -228,26 +228,25 @@ async function runNextBuild(logFile: string): Promise<string> {
   delete env.VITEST;
   delete env.VITEST_POOL_ID;
   delete env.VITEST_WORKER_ID;
-  const logFd = openSync(logFile, "a");
-  const child = spawn(
-    process.execPath,
-    [
-      "--import",
-      FIXTURE_WATCHDOG,
-      createRequire(import.meta.url).resolve("next/dist/bin/next"),
-      // Match the package/Docker production build's default bundler and its
-      // configured aliases; forcing webpack retains a different build graph.
-      "build",
-    ],
-    {
-      cwd: WEB_DIR,
-      env,
-      detached: true,
-      stdio: ["ignore", logFd, logFd],
-    },
+  const { child } = spawnWithFixtureLog(logFile, (logFd) =>
+    spawn(
+      process.execPath,
+      [
+        "--import",
+        FIXTURE_WATCHDOG,
+        createRequire(import.meta.url).resolve("next/dist/bin/next"),
+        // Match the package/Docker production build's default bundler and its
+        // configured aliases; forcing webpack retains a different build graph.
+        "build",
+      ],
+      {
+        cwd: WEB_DIR,
+        env,
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+      },
+    ),
   );
-
-  closeSync(logFd);
   const exit = new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", resolve);
@@ -404,23 +403,21 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
         options.isolation.policy,
       )
     : { file: command[0], args: command.slice(1) };
-  const logFd = openSync(logFile, "a");
-  const logStart = fstatSync(logFd).size;
   const startedAt = performance.now();
-  const child: ChildProcess = spawn(wrapped.file, wrapped.args, {
-    cwd: WEB_DIR,
-    env:
-      options.isolation?.driver.name === "bubblewrap"
-        ? linuxOuterEnvironment(options.isolation.policy!, env)
-        : env,
-    stdio:
-      options.isolation?.driver.name === "bubblewrap"
-        ? ["ignore", logFd, logFd, "pipe"]
-        : ["ignore", logFd, logFd],
-    detached: true,
-  });
-
-  closeSync(logFd);
+  const { child, logStart } = spawnWithFixtureLog(logFile, (logFd) =>
+    spawn(wrapped.file, wrapped.args, {
+      cwd: WEB_DIR,
+      env:
+        options.isolation?.driver.name === "bubblewrap"
+          ? linuxOuterEnvironment(options.isolation.policy!, env)
+          : env,
+      stdio:
+        options.isolation?.driver.name === "bubblewrap"
+          ? ["ignore", logFd, logFd, "pipe"]
+          : ["ignore", logFd, logFd],
+      detached: true,
+    }),
+  );
   const application =
     options.isolation?.driver.name === "bubblewrap"
       ? observeLinuxApplication(child)

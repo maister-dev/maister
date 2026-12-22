@@ -1,7 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
-import { closeSync, fstatSync, openSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -20,6 +19,7 @@ import {
 import { captureSupervisorProcessGroups } from "./capture-supervisor-process-groups";
 import {
   fixtureHasBound,
+  spawnWithFixtureLog,
   retryFixturePortAllocation,
   retryFixtureStart,
   startOwnedFixture,
@@ -299,33 +299,31 @@ async function startRealSupervisorAttempt(
   delete env.VITEST_POOL_ID;
   delete env.VITEST_WORKER_ID;
 
-  const logFd = openSync(logFile, "a");
-  const logStart = fstatSync(logFd).size;
   // The supervisor MUST be the direct child: pnpm's `.bin/tsx` shim and the
   // tsx CLI both put a proxy process in front (SIGKILL is never relayed), so
   // node runs `main.ts` itself with tsx registered as an import hook. It
   // leads its own process group so `kill()` reaches the adapters it spawns.
-  const child: ChildProcess = spawn(
-    process.execPath,
-    [
-      "--import",
-      FIXTURE_WATCHDOG,
-      "--import",
-      path.join(HERE, "fixture-listener.mjs"),
-      "--import",
-      TSX_LOADER,
-      SUPERVISOR_MAIN,
-      "--loopback",
-    ],
-    {
-      cwd: SUPERVISOR_DIR,
-      env,
-      stdio: ["ignore", logFd, logFd],
-      detached: true,
-    },
+  const { child, logStart } = spawnWithFixtureLog(logFile, (logFd) =>
+    spawn(
+      process.execPath,
+      [
+        "--import",
+        FIXTURE_WATCHDOG,
+        "--import",
+        path.join(HERE, "fixture-listener.mjs"),
+        "--import",
+        TSX_LOADER,
+        SUPERVISOR_MAIN,
+        "--loopback",
+      ],
+      {
+        cwd: SUPERVISOR_DIR,
+        env,
+        stdio: ["ignore", logFd, logFd],
+        detached: true,
+      },
+    ),
   );
-
-  closeSync(logFd);
 
   const owned = await startOwnedFixture({
     logStart,

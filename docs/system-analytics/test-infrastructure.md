@@ -190,6 +190,11 @@ attempts. Isolation and Stage D retain their own evidence protocols.
 
 ### Fixture ownership
 
+Start Web, Supervisor and production builds through `spawnWithFixtureLog`.
+The parent owns its append descriptor until the synchronous launch returns
+or throws. The child keeps its own copy. Preserve earlier attempts and use
+the returned offset for this launch's readiness evidence.
+
 For a real Supervisor startup, match `fixture-loopback-listening` to the
 registered child PID and requested port in the current launch's log segment.
 Only then accept the host key and boot ID from `/health`. A valid response

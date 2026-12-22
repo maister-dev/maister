@@ -2,6 +2,8 @@ import type { ChildProcess } from "node:child_process";
 import type { LinuxApplicationOutcome } from "./linux-isolation-protocol";
 import type { ProcessIdentity } from "./process-invocation";
 
+import { closeSync, fstatSync, openSync } from "node:fs";
+
 import pino from "pino";
 
 import {
@@ -21,6 +23,35 @@ const log = pino({
   name: "test-fixture",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+// Node duplicates the descriptor into the child during spawn. The parent
+// also owns it if argument validation rejects the launch synchronously.
+export function spawnWithFixtureLog(
+  logFile: string,
+  launch: (logFd: number) => ChildProcess,
+): { child: ChildProcess; logStart: number } {
+  const fd = openSync(logFile, "a");
+  let result: { child: ChildProcess; logStart: number };
+
+  try {
+    const logStart = fstatSync(fd).size;
+
+    result = { child: launch(fd), logStart };
+  } catch (error) {
+    try {
+      closeSync(fd);
+    } catch (cleanup) {
+      throw new AggregateError(
+        [error, cleanup],
+        "Fixture launch and log release failed",
+      );
+    }
+    throw error;
+  }
+  closeSync(fd);
+
+  return result;
+}
 
 // Register the web or supervisor under its invocation before readiness.
 // Bound graceful shutdown with verified group escalation, then prove the group is empty.
