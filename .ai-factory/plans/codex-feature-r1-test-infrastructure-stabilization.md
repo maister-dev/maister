@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: External transport race controls and remaining platform checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: Scratch snapshot conflict control and reference qualification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -287,7 +287,8 @@ pnpm validate:spaces-coverage
   - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
-  - [ ] Run both controlled conflict windows, gallery ordering and authorized live recovery.
+  - [x] Hold both user and service agent prompts, verify authorized and denied updates, then settle the user prompt between preview and mutation. Verify the work set shrinks, the stale write fails and its revision remains unchanged on both packaged transports.
+  - [ ] Exercise the Scratch writer conflict window, gallery ordering and authorized live recovery.
 - [ ] **T20 M** Verify master’s new real HTTP controls in `supervisor/src/__tests__/workload-company-runner-check.test.ts` under the unit project. Compare against parent code with the same witness supplied in an isolated reproduction. Distinguish completed POST, disconnect before reply and already-destroyed response. Exercise A/B and installed Stage D separately. A passing control needs no new product change. Force two eligible runners, one stale or refused, an unapplied grant, then revocation and regrant while a probe is in flight. Observe demand, dispatch, response and fenced write on direct, WSS and HTTPS polling where supported. Compare fresh suite vs singleton-contaminated order. Keep manual and user-request denial and actual installed-peer evidence.
   - [x] Pass the two real HTTP disconnect controls and P2-C1 with the binding revision predicate.
   - [ ] Complete stale-runner, revocation and installed transport experiments.
@@ -653,6 +654,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T10. The Ryuk-only experiment left the killed worker's database running at 30 s while a sibling held the shared lease. Terminal cleanup reported and removed it. The guarded test passed on Node 24.24.0 and 26.13.1 with two checked-out roots and one verified SIGKILL. The guard reported one leak, removed that exact container, verified no survivor, and the independent sibling read its committed value 2. The complete template owner passed 5/5 on both versions. Separate Node 24 experiment used a private synthetic Drizzle journal with SELECT 1/0. Startup rejected with 22012, the pool closed and Docker had no matching container.
 
 - T03 on clean master 177e92cda, Darwin arm64 Node 24.24.0, one worker, pg-template first clone test. Prime 3.84 s. Alternating warm on/off pairs measured 3.47/3.50, 3.44/3.42 and 3.52/3.71 s. No detectable slowdown outside noise in this small experiment. Four process samples and two private disk samples per observed run. The old unlabelled DB was initially recorded as 0. Repeating the exact control now yields null. SIGTERM where the child exits 0 changed observer exit 0 to 143 with child code retained. Six controls passed per Node line.
+
+- T19. Packaged stdio and Streamable HTTP passed 26/26. Verified two distinct U and S Runs, original duplicate IDs, denied reader and authorized update with work=2. The controlled user terminal changed work to 1 with the service Run still Running. The old digest returned 409 agent_binding_changed with no mutation on both transports. This proves the conflict mechanism, not the original hosted cause. Both Scratch releases also verify Run, session, adapter PID and process ownership. Web types, docs, contracts, 23 groups and 62 runner checks passed.
 
 ## Commit Plan
 

@@ -960,7 +960,9 @@ export async function readLogTail(
 
   try {
     const info = await handle.stat();
-    const buffer = new Uint8Array(Math.min(Math.max(0, info.size - startOffset), maxBytes));
+    const buffer = new Uint8Array(
+      Math.min(Math.max(0, info.size - startOffset), maxBytes),
+    );
     const { bytesRead } = await handle.read(
       buffer,
       0,
@@ -1199,7 +1201,8 @@ export async function removeInvocationContainers(
       });
     } catch (error) {
       if (error instanceof InvocationOwnershipError) throw error;
-      if ((await listInvocationContainers(invocation)).includes(id)) throw error;
+      if ((await listInvocationContainers(invocation)).includes(id))
+        throw error;
       // Concurrent normal teardown or Ryuk already removed this exact object.
     }
   }

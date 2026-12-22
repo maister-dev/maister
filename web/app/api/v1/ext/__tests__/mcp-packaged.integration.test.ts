@@ -61,8 +61,16 @@ import {
   type ProductionFaultFixture,
   type ProductionFaultSuite,
 } from "@/test-support/production-fault-fixture";
+import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
+import {
+  invocationFromEnvironment,
+  signalInvocationProcess,
+} from "@/test-support/process-invocation";
 import { freePort } from "@/test-support/real-supervisor";
-import { buildProductionWeb, productionWebBuild } from "@/test-support/real-web";
+import {
+  buildProductionWeb,
+  productionWebBuild,
+} from "@/test-support/real-web";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 type Profile = "personal-assistant" | "project-integration";
@@ -190,6 +198,51 @@ async function fixturePrompts(runId: string, count: number) {
   );
 }
 
+async function releaseFixturePrompt(
+  runId: string,
+  prompt: Readonly<{ sessionId: string; pid: number }>,
+): Promise<void> {
+  const invocation = invocationFromEnvironment();
+
+  if (!invocation) throw new Error("Controlled prompt has no owning lane");
+  const response = await fetch(
+    `${stack.supervisor.url}/sessions?runId=${encodeURIComponent(runId)}`,
+    { signal: AbortSignal.timeout(2_000) },
+  );
+
+  if (!response.ok)
+    throw new Error(
+      `Session lookup failed for ${runId}: HTTP ${response.status}`,
+    );
+  const sessions = z
+    .array(
+      z.object({
+        sessionId: z.string(),
+        acpSessionId: z.string().optional(),
+        adapterPid: z.number().optional(),
+        status: z.string(),
+      }),
+    )
+    .parse(await response.json())
+    .filter(
+      (s) =>
+        s.status === "live" &&
+        s.adapterPid === prompt.pid &&
+        s.acpSessionId === prompt.sessionId,
+    );
+
+  expect(sessions).toHaveLength(1);
+  const { adapter } = await captureOwnedAdapterProcess({
+    invocation,
+    supervisor: stack.supervisor,
+    sessionId: sessions[0].sessionId,
+    expected: { runId, acpSessionId: prompt.sessionId },
+  });
+
+  expect(adapter.pid).toBe(prompt.pid);
+  await signalInvocationProcess(invocation, adapter, "SIGUSR1");
+}
+
 async function publishScratchQuestion(runId: string) {
   const [prompt] = await fixturePrompts(runId, 1);
   const { client } = await createExecutionHosts({
@@ -234,7 +287,7 @@ async function publishScratchQuestion(runId: string) {
   });
 
   expect(result.status, await result.text()).toBe(202);
-  process.kill(prompt.pid, "SIGUSR1");
+  await releaseFixturePrompt(runId, prompt);
 }
 
 async function startHttp(profile: Profile) {
@@ -722,7 +775,7 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     const prompts = await fixturePrompts(runId, 2);
 
     expect(prompts).toHaveLength(2);
-    process.kill(prompts[1].pid, "SIGUSR1");
+    await releaseFixturePrompt(runId, prompts[1]);
     await expect
       .poll(async () => call(writer, "hitl_answer_get", item), {
         timeout: 30000,
@@ -788,7 +841,10 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
 
     for (;;) {
       const page = catalog.parse(
-        await call(reader, "agent_list", { slug, ...(cursor ? { cursor } : {}) }),
+        await call(reader, "agent_list", {
+          slug,
+          ...(cursor ? { cursor } : {}),
+        }),
       );
 
       if (page.items.some((agent) => agent.agentId === agentId)) break;
@@ -804,7 +860,7 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       error: true,
       status: 403,
     });
-    const accepted = new Set<string>();
+    const accepted = new Map<"U" | "S", string>();
 
     for (const kind of ["U", "S"] as const) {
       const client = await connect(
@@ -825,7 +881,7 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
         .object({ runId: z.string() })
         .parse(await call(client, "agent_event_submit", event));
 
-      accepted.add(first.runId);
+      accepted.set(kind, first.runId);
       const duplicate = await invoke(client, "agent_event_submit", event);
 
       expect(duplicate).toMatchObject({ error: true, status: 409 });
@@ -834,7 +890,12 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
         runId: first.runId,
       });
     }
-    expect(accepted.size).toBe(2);
+    expect(new Set(accepted.values()).size).toBe(2);
+    const userRun = z.string().parse(accepted.get("U"));
+    const serviceRun = z.string().parse(accepted.get("S"));
+    const [userPrompt] = await fixturePrompts(userRun, 1);
+
+    await fixturePrompts(serviceRun, 1);
     const target = { slug, agentId };
     const details = async () =>
       z
@@ -862,7 +923,8 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       enabled: true,
     };
     const digestSchema = z.object({ digest: z.string() });
-    const impact = digestSchema.parse(
+    const bindingImpact = digestSchema.extend({ impacts: z.array(z.string()) });
+    const impact = bindingImpact.parse(
       await call(config, "agent_binding_preview", {
         ...patch,
         action: "update",
@@ -878,7 +940,58 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       error: true,
       status: 403,
     });
+    expect(impact.impacts).toContain("work=2");
     await call(config, "agent_update", update);
+
+    // The first update ran with both exact ACP turns held. For the second
+    // preview change only the work set, keeping link and schedule guards fixed.
+    const current = await details();
+    const nextPatch = { ...patch, expectedRevision: current.linkRevision };
+    const previewBinding = async () =>
+      bindingImpact.parse(
+        await call(config, "agent_binding_preview", {
+          ...nextPatch,
+          action: "update",
+        }),
+      );
+    const before = await previewBinding();
+
+    expect(before.impacts).toContain("work=2");
+    await releaseFixturePrompt(userRun, userPrompt);
+    await expect
+      .poll(
+        async () => {
+          const { rows } = await stack.database.pool.query<{
+            id: string;
+            status: string;
+          }>(
+            "SELECT id, status FROM runs WHERE project_id=$1 AND source_agent_id=$2 AND id=ANY($3::text[])",
+            [projectId, agentId, [userRun, serviceRun]],
+          );
+
+          return Object.fromEntries(rows.map((row) => [row.id, row.status]));
+        },
+        { timeout: 30_000 },
+      )
+      .toEqual({
+        [userRun]: expect.stringMatching(/^(Done|Review)$/),
+        [serviceRun]: "Running",
+      });
+    const stale = await invoke(config, "agent_update", {
+      ...nextPatch,
+      impactDigest: before.digest,
+      operationKey: randomUUID(),
+    });
+
+    expect(stale).toMatchObject({ error: true, status: 409 });
+    expect(JSON.parse(stale.text)).toMatchObject({
+      details: { reason: "agent_binding_changed" },
+    });
+    expect(await details()).toEqual(current);
+    const after = await previewBinding();
+
+    expect(after.impacts).toContain("work=1");
+    expect(after.digest).not.toBe(before.digest);
     const scheduler = await personal("schedules:manage");
     const scheduleReader = await personal("schedules:read");
     const { binding } = z
