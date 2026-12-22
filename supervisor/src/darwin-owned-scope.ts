@@ -17,7 +17,7 @@ import { once } from "node:events";
 import { join } from "node:path";
 
 import { canonicalCommandJson } from "../../runtime/command-json";
-import { parseIsolationIntent } from "../../runtime/execution-isolation";
+import { isOfflineWorktreeCommandPolicy, parseIsolationIntent } from "../../runtime/execution-isolation";
 
 import { workspaceIsolationKey } from "./isolation-store";
 import {
@@ -312,17 +312,7 @@ export function assertDarwinOwnedCommandEnvironment(
     reservation.capabilityDigest !== intent.target.capabilityDigest ||
     reservation.policyDigest !== intent.policyDigest ||
     reservation.authorityDigest !== intent.authorityDigest ||
-    policy.workspace !== "worktree" ||
-    policy.network !== "none" ||
-    policy.hardLimits.length !== 0 ||
-    [
-      policy.destinationIds,
-      policy.serviceIds,
-      policy.toolIds,
-      policy.mcpIds,
-      policy.readOnlyRootIds,
-      policy.writableRootIds,
-    ].some((grants) => grants.length !== 0) ||
+    !isOfflineWorktreeCommandPolicy(policy) ||
     owner.hostSessionId !== undefined ||
     owner.resume !== undefined ||
     !owner.lifecycle ||

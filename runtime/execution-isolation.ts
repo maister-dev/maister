@@ -97,6 +97,15 @@ const intent = z.strictObject({
   .readonly();
 export type IsolationIntent = z.infer<typeof intent>;
 
+/** Policy limits of the current offline workspace command driver. */
+export function isOfflineWorktreeCommandPolicy(policy: IsolationIntent["policy"]): boolean {
+  return policy.workspace === "worktree" && policy.network === "none" &&
+    policy.hardLimits.length === 0 && [
+      policy.toolIds, policy.mcpIds, policy.destinationIds, policy.serviceIds,
+      policy.readOnlyRootIds, policy.writableRootIds,
+    ].every(ids => ids.length === 0);
+}
+
 export function parseIsolationIntent(value: unknown): IsolationIntent {
   return intent.parse(value);
 }

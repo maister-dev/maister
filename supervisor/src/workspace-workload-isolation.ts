@@ -10,7 +10,7 @@ import type { QualifiedWorkspaceCommand } from "./workspace-workload-process";
 
 import { randomUUID } from "node:crypto";
 
-import { isolationCapabilityDigest } from "../../runtime/execution-isolation";
+import { isOfflineWorktreeCommandPolicy, isolationCapabilityDigest } from "../../runtime/execution-isolation";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 import { workspaceIsolationKey } from "./isolation-store";
 import { SupervisorError } from "./types";
@@ -83,17 +83,7 @@ export function qualifyOfflineWorkspaceCommand(input: Readonly<{
     target.bootId !== state.bootId ||
     target.workspace?.id !== handle ||
     target.workspace.generation !== generation ||
-    policy.workspace !== "worktree" ||
-    policy.network !== "none" ||
-    [
-      policy.hardLimits,
-      policy.toolIds,
-      policy.mcpIds,
-      policy.destinationIds,
-      policy.serviceIds,
-      policy.readOnlyRootIds,
-      policy.writableRootIds,
-    ].some((values) => values.length)
+    !isOfflineWorktreeCommandPolicy(policy)
   ) throw offlineWorkspaceUnavailable();
 
   const deadline = Date.parse(intent.expiresAt);
