@@ -38,11 +38,47 @@ import {
 import { pgErrorOf } from "@/lib/db/pg-error";
 import * as mainSchema from "@/lib/db/schema";
 import {
-  closePostgresPool as closeTestPool,
+  closePostgresPool,
   createPostgresPool,
 } from "@/lib/db/pool-lifecycle";
 
-export { closeTestPool };
+type PoolObservation = {
+  poolId: string;
+  connects: number;
+  peakClients: number;
+  peakCheckedOut: number;
+  peakWaiting: number;
+};
+
+const observations = new WeakMap<Pool, PoolObservation>();
+
+export async function closeTestPool(pool: Pool): Promise<void> {
+  const observation = observations.get(pool);
+  let retired = false;
+
+  try {
+    await closePostgresPool(pool);
+    retired = true;
+  } finally {
+    if (observation) {
+      logger.info(
+        {
+          phase: "pool-retirement",
+          outcome: retired ? "closed" : "failed",
+          observationId: process.env.MAISTER_TEST_OBSERVATION_ID,
+          invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
+          ...observation,
+          remaining: pool.totalCount,
+          idle: pool.idleCount,
+          waiting: pool.waitingCount,
+          heapUsed: process.memoryUsage().heapUsed,
+        },
+        "PostgreSQL fixture pool retirement observed",
+      );
+      observations.delete(pool);
+    }
+  }
+}
 
 const MAIN_MIGRATIONS_FOLDER = "./lib/db/migrations";
 // Drizzle delimits statements within a migration file with this exact marker
@@ -154,30 +190,34 @@ export function createTestPool(
   const pool = createPostgresPool(options);
 
   if (process.env.MAISTER_TEST_RESOURCE_METRICS === "1") {
-    let connects = 0;
-    let peakClients = 0;
-    let peakWaiting = 0;
+    const observation: PoolObservation = {
+      poolId: randomUUID(),
+      connects: 0,
+      peakClients: 0,
+      peakCheckedOut: 0,
+      peakWaiting: 0,
+    };
 
+    observations.set(pool, observation);
+    logger.info(
+      {
+        phase: "pool-created",
+        poolId: observation.poolId,
+        observationId: process.env.MAISTER_TEST_OBSERVATION_ID,
+        invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
+      },
+      "PostgreSQL fixture pool created",
+    );
     pool.on("connect", () => {
-      connects++;
+      observation.connects++;
     });
     pool.on("acquire", () => {
-      peakClients = Math.max(peakClients, pool.totalCount);
-      peakWaiting = Math.max(peakWaiting, pool.waitingCount);
-    });
-    pool.on("remove", () => {
-      if (pool.totalCount !== 0) return;
-      logger.info(
-        {
-          phase: "pool-drained",
-          connects,
-          peakClients,
-          peakWaiting,
-          heapUsed: process.memoryUsage().heapUsed,
-          invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
-        },
-        "PostgreSQL fixture pool drained",
+      observation.peakClients = Math.max(observation.peakClients, pool.totalCount);
+      observation.peakCheckedOut = Math.max(
+        observation.peakCheckedOut,
+        pool.totalCount - pool.idleCount,
       );
+      observation.peakWaiting = Math.max(observation.peakWaiting, pool.waitingCount);
     });
   }
   // pg-pool has already removed the idle client when it reports this event.
