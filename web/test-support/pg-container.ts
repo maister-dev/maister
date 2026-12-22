@@ -9,7 +9,6 @@ import {
 } from "@testcontainers/postgresql";
 import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pino from "pino";
 import { type ClientBase, type Pool, type PoolConfig } from "pg";
 import { getContainerRuntimeClient } from "testcontainers";
@@ -22,7 +21,10 @@ import {
   registerContainerAllocation,
   registerContainer,
 } from "./process-invocation";
-import { migrateTestDatabase } from "./migrate-test-database";
+import {
+  migrateTestDatabase,
+  migrateTestDatabaseByFile,
+} from "./migrate-test-database";
 
 import {
   declareWriterCapability,
@@ -200,6 +202,8 @@ export function createTestPool(
       {
         phase: "pool-created",
         poolId: observation.poolId,
+        requestedMax: options.max ?? "default",
+        effectiveMax: pool.options.max,
         observationId: process.env.MAISTER_TEST_OBSERVATION_ID,
         invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
       },
@@ -692,6 +696,7 @@ export async function startBarePostgresTestDb(
         lane,
         lineage: "bare",
         phase: "ready",
+        poolId: observations.get(startedPool)?.poolId,
         durationMs: Date.now() - startedAt,
         containerId: startedContainer.getId(),
         endpoint: maskedEndpoint(databaseUrl),
@@ -752,12 +757,16 @@ export async function startMainPostgresTestDb(
   const startedAt = performance.now();
 
   try {
-    await migrate(database.db, { migrationsFolder: "./lib/db/migrations" });
+    const main = await migrateTestDatabaseByFile(database.pool, {
+      migrationsFolder: MAIN_MIGRATIONS_FOLDER,
+    });
+
     logger.info(
       {
         lane: options.lane ?? "integration",
         lineage: "main",
         phase: "migrate",
+        main,
         durationMs: performance.now() - startedAt,
         endpoint: maskedEndpoint(database.databaseUrl),
       },
@@ -1079,6 +1088,8 @@ async function startPostgresTestDbTemplate(
       {
         lane,
         phase: "clone-ready",
+        poolId: observations.get(pool)?.poolId,
+        controlPoolId: observations.get(controlPool)?.poolId,
         databaseName,
         containerId: template.container.getId(),
         durationMs: Date.now() - startedAt,

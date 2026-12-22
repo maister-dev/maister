@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 controlled activation deadline and C3 comparisons.. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C4 durable task admission, C5 activation retry and C7 broad Chromium.. Hosted CI is not authorized.
 
 ## Settings
 
@@ -242,7 +242,8 @@ pnpm --filter @maister/supervisor test:integration
   - [x] Resolve the 39 previously dynamic direct cutoffs from lexical bindings, parameter tables and conditional branches against the main journal.
   - [x] Link 41 reviewed wrapper calls in 31 integration files to Brain, Spaces, selected hosts, Linux lifecycle and production fault allocations. Include four child-process controls and the independent Ryuk worker. Keep E2E, smoke and generator sites separate.
   - [x] Time current, paired and cutoff migration paths, clone drops and template disposal. Match all ten ready clones to their drops, including the deliberate pool error.
-  - [ ] Compare actual pool use with static policies and verify specialized ownership across platforms.
+  - [x] Join 93 pool lifetimes against configured and effective caps, including template control pools. Verify current, paired and historical schema, migration rollback, clone teardown and unmodified writer constraints on Darwin arm64.
+  - [ ] Verify remaining specialized pool and container policies on their supported platforms.
 - [x] **T10 M** Exercise the existing main and main+Brain template contracts. Verify frozen source, independent writes of identical keys, clone URL propagation, committed visibility on a second connection, two workers/worktrees, template shutdown during allocation, connection leak refusal, failed migration and death. Close every pool before ordinary DROP, keep leak evidence and explicit errors. No FORCE drops or reuse of a failed template. Keep prepared data immutable, deterministic and independent of paths, clocks, authority or live sessions.
   - [x] Pass all five real template controls including concurrent private writes with identical keys and second-connection readback.
   - [x] Verify independent worktrees and owner death on Node 24 and 26. Verify a deliberate SQL migration failure with real PostgreSQL on Node 24.
@@ -560,6 +561,7 @@ pnpm test:runtime:compatibility
 - [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
   - [x] Compare the six-run PostgreSQL arms and retain the rejected result without claiming savings.
   - [x] Reject the full-lineage single submission for main-only fixtures under the frozen cold RSS guard. Retain the existing main+Brain contract unchanged.
+  - [x] Compare file-level main migration transport against stock with the same cold and warm guards. Retain all 541 migration files and confirm real PostgreSQL parity.
   - [ ] Complete matched suite-wide timing, memory, leak and build counts against the clean reference.
 - [ ] **T43 M** After independent owner authorization, verify all hosted jobs and artifacts below on the same final tested SHA. Inspect run ID, attempt, conclusion, platform, evidence and job steps. Re-run affected qualification after any fix, then qualify the complete new final SHA. Keep final receipts outside the frozen checkout. If authorization or infrastructure is absent leave hosted acceptance open.
 
@@ -934,6 +936,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C3 transport at 6d97248de, Node 24.22.3. All 12 measured readbacks and the warm prime passed. Cold median migration 1731.7 → 897.8 ms, lane 5034 → 4069 ms. Warm 1848.4 → 866.3 ms, lane 4994 → 4076 ms. All paired gains above 296 ms. Native max RSS paired median growth cold 7553024 bytes exceeds the stock span 2326528. Warm growth 10633216 bytes within 36569088. Do not adopt for main-only. C3 follow-up bound. The hot path allocates a joined copy and encoded buffer of the entire SQL lineage. In the same 6d97248de checkout compare one submission per pending migration including its ledger row inside the same transaction. Use the same blind protocol and thresholds as 77ccd1c5c, same arm ordering and number of pairs. Do not combine with or discard the rejected all-at-once results. Require fresh parity and failure controls before adoption.
 
 - C5 T18. Clean detached 248c5d4ee, macOS arm64 Node 24.22.3. Preflight 1/1, part 3/6 passed 14/14 across boot (10), concurrency (3) and capability finalization (1). One shared production build ID and a clean checkout after the invocation. Does not cover Intel, Linux or hosted acceptance.
+
+- C3 T09/T42. Paired 6d97248de main-only pilot on macOS arm64, Node 24.22.3, fresh PG16, same 541 files and readbacks. Three cold stock→file pairs gained 700, 924 and 735 ms. Cold migration median 1724.2→970.8 ms, lane 5004→4041 ms. After priming, warm gains 824, 794 and 730 ms. Warm migration median 1729.2→935.3 ms, lane 4838→4067 ms. Median paired native process max RSS deltas +425984 / −1818624 bytes within stock spans 35979264 / 44138496. All exceed the 296 ms timing guard. This is a focused transport result, not a process-tree or suite-wide claim. Keep historical SQL, paired lineage, production and clone scope unchanged. Current main-only submissions 4981→546, with a separate writable database for parity. Inherited workspace, triggers, Brain launch, mounts, wait resolver and three query owners 131/131, 55/55 pool retirements, 45 clone allocations, peak three checked-out clients under the default ten. No change to caps. PostgreSQL owners 21/21, 38/38 retirements including two deliberate close failures, zero remaining clients and waiters. All ten clones dropped including one close error. Both rollback paths retained 22012 and rolled back the first file and ledger. Docs, lint and Web typecheck passed.
 
 ## Commit Plan
 

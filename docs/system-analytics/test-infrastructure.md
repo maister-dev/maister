@@ -133,7 +133,10 @@ invocation and role, plus root and container counts. An empty array means
 no supported ledger was discovered. A null value means inspection failed.
 Registrations do not prove retirement. Use lane cleanup receipts for that.
 Web workers emit V8 memory peaks and CPU deltas for each file scope.
-Pair `pool-created` and `pool-retirement` by pool ID. Check remaining clients
+Pair `pool-created` and `pool-retirement` by pool ID. Compare `requestedMax`
+with the static policy and `effectiveMax` with observed peak clients and
+checkouts. Join `ready` and `clone-ready` to the pool by `poolId`. Clones
+identify the separate DDL pool with `controlPoolId`. Check remaining clients
 and waiters against teardown errors. A deliberately misclosed pool can
 produce a failed retirement even when zero clients remain.
 Match `clone-ready` and `clone-stop` by container ID and database name.
@@ -1584,13 +1587,20 @@ late success receipt after that phase has failed. Endpoint, TLS and socket
 selection must match Testcontainers, and a configured unreachable endpoint
 must fail explicitly. No container may start before both phases pass.
 
-`migrateTestDatabase` reads the committed lineages through Drizzle and preserves
-its ledger schema, hashes, timestamps, ordering and pending-migration selection.
-Main precedes Brain. It creates/checks the ledger, then submits all pending SQL
-and each corresponding ledger insertion together inside one Drizzle transaction.
-A fresh lineage takes six query submissions regardless of its file count; a
-no-op takes five. SQL bytes and full-lineage rollback remain unchanged, including
-the original failure cause. Every SQL fragment executes against real PostgreSQL.
+Both full-schema fixtures read committed migrations through Drizzle. They
+preserve its ledger schema, hashes, timestamps, ordering and pending-file
+selection. Each lineage executes inside one transaction. A failed later
+file rolls back earlier files and ledger writes and retains the original
+failure cause.
+
+- Main-only setup uses `migrateTestDatabaseByFile`. Each submission contains
+  one file and its ledger entry. The client avoids constructing an extra
+  SQL buffer containing the whole lineage.
+- The paired fixture uses `migrateTestDatabase` for main and then Brain.
+  Each fresh lineage takes six submissions. Both helpers take five for
+  a no-op with no pending files.
+
+Every SQL fragment executes against real PostgreSQL.
 The existing `pg-container.integration.test.ts` parity owner compares schema,
 seeds and both ledgers with the installed official migrator, exercises
 incremental application/reapplication and runtime-failure rollback, and records
