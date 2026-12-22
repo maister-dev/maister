@@ -320,7 +320,6 @@ export type E2EFixtures = {
   };
   byKey: {
     m11a: E2EProjectFixture;
-    outputRepairRework: E2EProjectFixture;
     m11b: E2EProjectFixture;
     // ADR-141: Review run behind its target / Done run with a conflicted PR.
     runSync: E2EProjectFixture;
@@ -362,11 +361,22 @@ export type E2EFixtures = {
   };
 };
 
-export type SpacesFixtures = Pick<
-  E2EFixtures,
-  "adminEmail" | "adminPassword"
-> & {
+export type BrowserBase = Pick<E2EFixtures, "adminEmail" | "adminPassword"> & {
   users: Pick<E2EFixtures["users"], "admin">;
+};
+
+export function loadBrowserBase(): BrowserBase {
+  const base: BrowserBase = JSON.parse(
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
+  );
+
+  if (!base.users?.admin?.id || !base.adminEmail || !base.adminPassword)
+    throw new Error("Missing seeded browser admin");
+
+  return base;
+}
+
+export type SpacesFixtures = BrowserBase & {
   byKey: Pick<E2EFixtures["byKey"], "spaces">;
 };
 

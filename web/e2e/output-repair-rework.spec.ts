@@ -2,49 +2,60 @@
 // rework workspace/session pickers, confirmationFingerprint-bound submission,
 // full rework (fresh-attempt) session lock, and Run UI output-repair visibility
 // without leaking private snapshots or raw acpSessionId values.
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
-
-type OutputRepairReworkFixture = {
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-  branch: string;
-  worktreePath: string;
-};
-
-function loadFixture(): OutputRepairReworkFixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { outputRepairRework: OutputRepairReworkFixture } };
-
-  return all.byKey.outputRepairRework;
-}
+import { withE2EDb } from "./_seed/db";
+import { loadBrowserBase } from "./_seed/fixtures";
+import { seedOutputRepairReworkFixture } from "./_seed/output-repair";
 
 test("E2E-RWS-06 @flow-controls Human Gate rework workspace/session pickers, full rework lock, fingerprint submission, and repair summary visibility", async ({
   page,
-}) => {
-  const fx = loadFixture();
+  context,
+}, testInfo) => {
+  const namespace = createHash("sha256")
+    .update(
+      JSON.stringify([
+        testInfo.project.name,
+        testInfo.testId,
+        testInfo.repeatEachIndex,
+      ]),
+    )
+    .digest("hex")
+    .slice(0, 20);
+  const fx = await withE2EDb((pool) =>
+    seedOutputRepairReworkFixture(
+      pool,
+      loadBrowserBase().users.admin.id,
+      namespace,
+    ),
+  );
 
   // First inspect the repaired node attempt in the Run view and verify private
   // snapshot text and raw acpSessionId never leak into the page.
-  await page.goto(`/runs/${fx.runId}?node=implement`);
-  const repairSummary = page
-    .locator('[data-testid="output-repair-summary"]')
-    .filter({ visible: true })
-    .first();
+  const attemptPage = await context.newPage();
 
-  await expect(repairSummary).toBeVisible();
-  await expect(repairSummary).toContainText("Output repaired (1 turn)");
-  await expect(repairSummary).not.toContainText("sess-e2e-impl-secret-token");
-  await expect(repairSummary).not.toContainText("PRIVATE_SNAPSHOT_DO_NOT_LEAK");
+  try {
+    await attemptPage.goto(`/runs/${fx.runId}?node=implement`);
+    const repairSummary = attemptPage
+      .locator('[data-testid="output-repair-summary"]')
+      .filter({ visible: true })
+      .first();
 
-  const runPageHtml = await page.content();
+    await expect(repairSummary).toBeVisible();
+    await expect(repairSummary).toContainText("Output repaired (1 turn)");
+    await expect(repairSummary).not.toContainText("sess-e2e-impl-secret-token");
+    await expect(repairSummary).not.toContainText(
+      "PRIVATE_SNAPSHOT_DO_NOT_LEAK",
+    );
 
-  expect(runPageHtml).not.toContain("PRIVATE_SNAPSHOT_DO_NOT_LEAK");
+    const runPageHtml = await attemptPage.content();
+
+    expect(runPageHtml).not.toContain("PRIVATE_SNAPSHOT_DO_NOT_LEAK");
+  } finally {
+    await attemptPage.close();
+  }
 
   await page.goto(`/runs/${fx.runId}?wb=review&scope=review`);
 
@@ -128,7 +139,9 @@ test("E2E-RWS-06 @flow-controls Human Gate rework workspace/session pickers, ful
   );
 
   await dialog
-    .locator('[data-testid="rework-workspace-policy-rewind-to-node-checkpoint"]')
+    .locator(
+      '[data-testid="rework-workspace-policy-rewind-to-node-checkpoint"]',
+    )
     .click();
   expect((await rewindPreviewPromise).status()).toBe(200);
   await expect(newSessionRadio).toBeChecked();
@@ -179,9 +192,7 @@ test("E2E-RWS-06 @flow-controls Human Gate rework workspace/session pickers, ful
       r.request().method() === "POST",
   );
 
-  await page
-    .locator('[data-testid="review-feedback-preview-confirm"]')
-    .click();
+  await page.locator('[data-testid="review-feedback-preview-confirm"]').click();
 
   const respond = await respondPromise;
 

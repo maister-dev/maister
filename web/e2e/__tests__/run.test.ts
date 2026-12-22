@@ -114,6 +114,7 @@ import {
   buildE2eMigrationEnvironment,
   buildE2ePlaywrightEnvironment,
   installE2eShutdownSignals,
+  e2eFailureExitCode,
   runE2eInvocation,
 } from "../run";
 
@@ -677,6 +678,9 @@ describe("E2E wrapper environment", () => {
         failure,
       ],
     });
+    await expect(invocation).rejects.toSatisfy(
+      (error: unknown) => e2eFailureExitCode(error) === 7,
+    );
     expect(stop).toHaveBeenCalledOnce();
   });
 

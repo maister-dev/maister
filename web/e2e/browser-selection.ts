@@ -10,7 +10,7 @@ const selection = z.object({
 });
 
 type Selection = z.infer<typeof selection>;
-type BrowserSeed = "native" | "spaces" | "standard";
+type BrowserSeed = "native" | "spaces" | "standard" | "base";
 
 const nativeOwners = new Set([
   "live-supervisor/live-company-brain-specialists.spec.ts",
@@ -37,6 +37,17 @@ export function selectBrowserSeed(owners: readonly string[]): BrowserSeed {
     owners.includes(setup)
   )
     return "spaces";
+
+  if (
+    owners.includes(setup) &&
+    scenarios.length > 0 &&
+    scenarios.every((owner) =>
+      ["authed", "flow-chromium", "flow-firefox"].some(
+        (project) => owner === project + "/output-repair-rework.spec.ts",
+      ),
+    )
+  )
+    return "base";
 
   return "standard";
 }

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import pino from "pino";
 
 import {
+  prepareBaseDatabase,
   prepareE2eDatabase,
   prepareNativeCompanyBrainDatabase,
   prepareSpacesDatabase,
@@ -59,6 +60,24 @@ export class E2eInvocationInterruptedError extends Error {
   constructor(readonly signal: E2eShutdownSignal) {
     super(`e2e invocation interrupted by ${signal}`);
   }
+}
+
+class E2eChildExitError extends Error {
+  constructor(
+    label: string,
+    readonly code: number,
+  ) {
+    super(`${label} exited with code ${code}`);
+  }
+}
+
+export function e2eFailureExitCode(error: unknown): number {
+  if (error instanceof AggregateError)
+    return e2eFailureExitCode(error.errors[0]);
+  if (error instanceof E2eInvocationInterruptedError)
+    return E2E_INTERRUPTION_EXIT_CODES[error.signal];
+
+  return error instanceof E2eChildExitError ? error.code : 1;
 }
 
 function shutdownSignalFromAbortReason(reason: unknown): E2eShutdownSignal {
@@ -419,7 +438,9 @@ export async function runE2eInvocation(
           ? prepareNativeCompanyBrainDatabase
           : seed === "spaces"
             ? prepareSpacesDatabase
-            : prepareE2eDatabase;
+            : seed === "base"
+              ? prepareBaseDatabase
+              : prepareE2eDatabase;
 
       const migrationEnvironment = buildE2eMigrationEnvironment(
         { ...environment, ...e2eInvocation.environment },
@@ -445,7 +466,7 @@ export async function runE2eInvocation(
             ),
         );
 
-        if (code !== 0) throw new Error(`${label} exited with code ${code}`);
+        if (code !== 0) throw new E2eChildExitError(label, code);
       });
       throwIfE2eInvocationInterrupted(signal);
       databaseUrl = testDatabase.databaseUrl;
@@ -476,8 +497,9 @@ export async function runE2eInvocation(
       );
 
       if (buildExit !== 0) {
-        invocationError = new Error(
-          `Production Web build exited with code ${buildExit}`,
+        invocationError = new E2eChildExitError(
+          "Production Web build",
+          buildExit,
         );
 
         return buildExit;
@@ -507,9 +529,7 @@ export async function runE2eInvocation(
     );
 
     if (playwrightExit !== 0)
-      invocationError = new Error(
-        `Playwright exited with code ${playwrightExit}`,
-      );
+      invocationError = new E2eChildExitError("Playwright", playwrightExit);
 
     if (playwrightExit === 0 && planned)
       await verifySelection(stateRoot, planned);
@@ -585,11 +605,26 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         }
 
         logger.error(
-          { error: error instanceof Error ? error.message : String(error) },
+          {
+            exitCode: e2eFailureExitCode(error),
+            error: error instanceof Error ? error.message : String(error),
+            causes:
+              error instanceof AggregateError
+                ? error.errors
+                    .slice(0, 8)
+                    .map((cause: unknown) =>
+                      cause instanceof E2eChildExitError
+                        ? cause.message
+                        : cause instanceof Error
+                          ? cause.name
+                          : "unknown",
+                    )
+                : undefined,
+          },
           "e2e wrapper failed",
         );
         process.stderr.write("e2e wrapper failed; inspect preceding logs\n");
-        process.exitCode = 1;
+        process.exitCode = e2eFailureExitCode(error);
       },
     )
     .finally(removeShutdownSignals);
