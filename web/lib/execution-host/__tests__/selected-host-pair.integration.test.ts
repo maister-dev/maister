@@ -79,13 +79,18 @@ import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source"
 import { MaisterError } from "@/lib/errors";
 import { seedRun } from "@/test-support/execution-host-seed";
 import { git } from "@/test-support/git-fixture";
-import { startMainPostgresTestDb } from "@/test-support/pg-container";
+import { startMainPostgresTestDb, startMainPostgresTestDbTemplate } from "@/test-support/pg-container";
+import { suiteDatabase } from "@/test-support/suite-database";
 import { withEnrolledSupervisors } from "@/test-support/enrolled-supervisor";
 import { closeWssAttachment, readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { requireInvitationRedemption, seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { seedTaskAgentFlowFacadeFixture } from "@/test-support/task-agent-flow-facade";
+
+const createCaseDatabase = suiteDatabase(() =>
+  startMainPostgresTestDbTemplate({ databaseName: "stage_d_pool" }),
+);
 
 const session = vi.hoisted(() => ({ userId: "" }));
 
@@ -240,7 +245,7 @@ it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignmen
 }, 180_000);
 
 it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "stage_d_queue_prefix" });
+  const database = await createCaseDatabase();
   const db: Db = database.db;
   const root = await mkdtemp(join(tmpdir(), "stage-d-queue-prefix-"));
   const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
@@ -311,7 +316,7 @@ it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async ()
 }, 180_000);
 
 it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a flow debit", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "stage_d_pool_contention" });
+  const database = await createCaseDatabase();
   const db: Db = database.db;
   const root = await mkdtemp(join(tmpdir(), "stage-d-pool-contention-"));
   const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);

@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C2 lifecycle controls and C3 pilot. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 pilot decision. Hosted CI is not authorized.
 
 ## Settings
 
@@ -448,6 +448,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - C1a. Master’s C-09 repair verified against the UI, service and Web schema. The selected checkout case rejected stale feedback without an answer, applied the refreshed guard triple and restored the captured base. The two rework-session suites passed 13/13 including isolated stale confirmation and same-payload replay. No production edit needed.
 
 - C2 partial. Invalid Supervisor state on restart reproduced 20 attempts instead of one. Restricting both entry points to a retired current-attempt bind error passed all 3 real-supervisor cases, including the competing listener. A numeric Playwright failure was lost on cleanup failure, now preserved first in an aggregate. Wrapper suite RED 1/22 then GREEN 22/22. Global setup releases its pool on startup and stop failure. Librarian no longer opts out of Ryuk. No live provider run.
+
+- C3 experiment only. Paired title selector K02|K04|K10|K11|IT-HPL-03. Each arm passed 36/36 selected, with eight intentionally filtered per invocation. Candidate seconds 45.33, 44.01, 44.88, 49.31, 48.59, 51.88, median 46.96 s. Three template containers and six clone closures per run versus six starts. Saving 9.395 s (16.7%) missed the 11.97 s screening floor. Peak individual RSS 565510144 bytes exceeded 520683520. Concurrent checks and warm images limit attribution. Reject adoption, keep the candidate commit for reproducibility. T11 open for isolated cold/warm and full resource measurements.
 
 ## Commit Plan
 
