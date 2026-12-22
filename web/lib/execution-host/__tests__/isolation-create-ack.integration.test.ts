@@ -36,6 +36,7 @@ import {
   projects,
   runs,
   runSessionIncarnations,
+  runSessions,
   runTranscriptStates,
   scratchRuns,
   users,
@@ -71,6 +72,7 @@ import {
   asCommandId,
   asExecutionWorkspaceId,
 } from "@/lib/execution-host/types";
+import { admitScratchPrompt } from "@/lib/scratch-runs/prompt-owner";
 import {
   seedLocalHost,
   seedProjectRow,
@@ -424,6 +426,7 @@ async function seedProtectedCreate(
     envelope,
     command,
     bindingId,
+    capability,
     policyDigest,
     createIntent,
   };
@@ -719,6 +722,9 @@ it("IT-EDGE-ISO-15 refreshes the original store between receipt waves", async ()
   }
 });
 
+const missingProofSchedule =
+  "session.created without proof, then original receipt after assignment supersession";
+
 it.each([
   "event",
   "direct ACK",
@@ -731,6 +737,7 @@ it.each([
   "retirement replay",
   "terminal retirement claims",
   "terminal retirement SQL locks",
+  missingProofSchedule,
   "late receipt",
   "new boot",
 ])(
@@ -750,6 +757,7 @@ it.each([
       envelope,
       command,
       bindingId,
+      capability,
       policyDigest,
       createIntent,
     } = await seedProtectedCreate();
@@ -793,36 +801,38 @@ it.each([
         result: withPid,
       }))).rejects.toMatchObject({ details: { invariant: "isolation_ack_mismatch" } });
     }
-    await expect(directAck(undefined)).rejects.toMatchObject({
-      details: { invariant: "isolation_ack_required" },
-    });
-    if (first === "direct ACK")
-      await expect(directAck({ ...proof, appliedAt: expiresAt.toISOString() }))
-        .rejects.toMatchObject({ details: { invariant: "isolation_ack_mismatch" } });
-    await expect(
-      directAck({
-        ...proof,
-        target: { ...proof.target, bootId: randomUUID() },
-      }),
-    ).rejects.toMatchObject({
-      details: { invariant: "isolation_ack_mismatch" },
-    });
-    expect(await incarnation(sessionId)).toBeUndefined();
-    await expect(
-      db.insert(executionCommands).values({
-        id: randomUUID(),
-        runId,
-        executionAssignmentId: assignmentId,
-        executionHostId: host.id,
-        assignmentEpoch: assignment.epoch,
-        kind: "session.prompt",
-        targetSessionId: sessionId,
-        payload: { stepId: "scratch" },
-        maxAttempts: 3,
-      }),
-    ).rejects.toMatchObject({
-      cause: { constraint: "isolation_binding_application_required" },
-    });
+    if (first !== missingProofSchedule) {
+      await expect(directAck(undefined)).rejects.toMatchObject({
+        details: { invariant: "isolation_ack_required" },
+      });
+      if (first === "direct ACK")
+        await expect(directAck({ ...proof, appliedAt: expiresAt.toISOString() }))
+          .rejects.toMatchObject({ details: { invariant: "isolation_ack_mismatch" } });
+      await expect(
+        directAck({
+          ...proof,
+          target: { ...proof.target, bootId: randomUUID() },
+        }),
+      ).rejects.toMatchObject({
+        details: { invariant: "isolation_ack_mismatch" },
+      });
+      expect(await incarnation(sessionId)).toBeUndefined();
+      await expect(
+        db.insert(executionCommands).values({
+          id: randomUUID(),
+          runId,
+          executionAssignmentId: assignmentId,
+          executionHostId: host.id,
+          assignmentEpoch: assignment.epoch,
+          kind: "session.prompt",
+          targetSessionId: sessionId,
+          payload: { stepId: "scratch" },
+          maxAttempts: 3,
+        }),
+      ).rejects.toMatchObject({
+        cause: { constraint: "isolation_binding_application_required" },
+      });
+    }
 
     const event = (
       sequence: number,
@@ -853,7 +863,7 @@ it.each([
             sessionName: "default",
             acpSessionId: result.acpSessionId,
             steeringSupported: false,
-            isolationApplied,
+            ...(isolationApplied === undefined ? {} : { isolationApplied }),
             ...changes,
           },
         },
@@ -866,21 +876,7 @@ it.each([
         expect(await incarnation(sessionId)).toBeUndefined();
       }
     }
-    const wrongSessionId = randomUUID();
-    const wrongEvent = await event(sequence, wrongSessionId, proof);
-
-    expect(wrongEvent.contiguousThrough).toBe(String(sequence++));
-
-    await projectCanonicalSessionLifecycle({ db, runId });
-    expect(await incarnation(wrongSessionId)).toBeUndefined();
-    const [retainedEvent] = await db
-      .select()
-      .from(executionEvents)
-      .where(eq(executionEvents.id, wrongEvent.eventId));
-
-    expect(retainedEvent.runSessionIncarnationId).toBeNull();
-
-    const fake = createFakeExecutionHost({ hostKey: host.hostKey });
+    const fake = createFakeExecutionHost({ hostKey: host.hostKey, bootId, storeId });
     const receipt = {
       commandId,
       runId,
@@ -927,6 +923,157 @@ it.each([
           .where(eq(executionCommands.id, commandId))
       )[0];
 
+    if (first === missingProofSchedule) {
+      const eventSequence = sequence++;
+      const missing = await event(eventSequence, sessionId, undefined);
+
+      expect(missing.contiguousThrough).toBe(String(eventSequence));
+      await expect(
+        projectCanonicalSessionLifecycle({ db, runId }),
+      ).resolves.toMatchObject({ poisoned: false });
+      const [stored] = await db
+        .select()
+        .from(executionEvents)
+        .where(eq(executionEvents.id, missing.eventId));
+
+      expect(stored).toMatchObject({
+        ingestDisposition: "accepted",
+        runSessionIncarnationId: null,
+      });
+      expect(stored.payload).not.toHaveProperty("isolationApplied");
+      expect(await readCommand()).toEqual(command);
+      expect(await incarnation(sessionId)).toBeUndefined();
+
+      const startPrompt = vi.fn(fake.transport.startPrompt);
+      const deliverInput = vi.fn(fake.transport.deliverInput);
+      const steer = vi.fn(fake.transport.steer);
+      const [registered] = await db
+        .select()
+        .from(executionHosts)
+        .where(eq(executionHosts.id, host.id));
+      const clients = createExecutionHosts({
+        db,
+        transport: { ...fake.transport, startPrompt, deliverInput, steer },
+      });
+      const expectNoFollowUp = async (id: string) => {
+        // Keep the fixture's original verified registration during this schedule.
+        primeResolverForTests(registered);
+        const client = await clients.forAssignment({ id }).finally(resetResolverForTests);
+        const refused = {
+          details: { reason: "isolation_unavailable", transport: "not_sent" },
+        };
+
+        await expect(
+          client.prompt(sessionId, { stepId: "scratch", prompt: "Fixture" }, {
+            admitOwner: (tx) =>
+              admitScratchPrompt(tx, client, sessionId, { variant: "initial" }),
+          }),
+        ).rejects.toMatchObject({
+          details: { causeCode: "scratch_admission_incarnation" },
+        });
+        await expect(
+          client.deliverInput(sessionId, {
+            kind: "permission",
+            action: "select",
+            requestId: "fixture",
+            optionId: "allow",
+          }),
+        ).rejects.toMatchObject(refused);
+        await expect(
+          db.transaction((tx) =>
+            client.prepareSteer(tx, sessionId, {
+              parentCommandId: randomUUID(),
+              contentBlocks: [{ type: "text", text: "Fixture" }],
+            }),
+          ).then((prepared) => prepared.deliver()),
+        ).rejects.toMatchObject(refused);
+      };
+
+      await expectNoFollowUp(assignmentId);
+      const successor = await db.transaction((tx) =>
+        mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
+      );
+      const [logical] = await db
+        .insert(runSessions)
+        .values({
+          id: randomUUID(),
+          runId,
+          sessionName: "default",
+          executionAssignmentId: successor.id,
+        })
+        .returning();
+      const late: CommandReceiptV2 = {
+        ...evidenceIdentity,
+        phase: "completed",
+        httpStatus: 201,
+        terminal: {
+          outcomeVersion: 2,
+          status: "succeeded",
+          eventId: missing.eventId,
+          streamId,
+          sequence: String(eventSequence),
+          result,
+          error: null,
+        },
+      };
+
+      expect(successor.epoch).toBe(assignment.epoch + 1);
+      const [observedHost] = await db.select().from(executionHosts)
+        .where(eq(executionHosts.id, host.id));
+
+      expect(observedHost.lastBootId).toBe(bootId);
+      expect(observedHost.capabilities?.isolation).toEqual(capability);
+      await expect(recoverExecutionCommands({
+        db,
+        graceMs: 0,
+        transport: {
+          ...fake.transport,
+          getCommandReceipt: async (id) =>
+            id === commandId ? normalizeCommandReceiptV2(late) : null,
+        },
+      })).resolves.toMatchObject({
+        folded: 1,
+        errors: [],
+      });
+      expect(await readCommand()).toMatchObject({ state: "succeeded", result });
+      expect(await incarnation(sessionId)).toBeUndefined();
+      await expectNoFollowUp(successor.id);
+      expect(startPrompt).not.toHaveBeenCalled();
+      expect(deliverInput).not.toHaveBeenCalled();
+      expect(steer).not.toHaveBeenCalled();
+      expect(
+        await db.select().from(runSessions).where(eq(runSessions.runId, runId)),
+      ).toEqual([logical]);
+      const [pending] = await db
+        .select()
+        .from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.id, bindingId));
+      const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+
+      expect(run.executionAssignmentId).toBe(successor.id);
+      expect(pending).toMatchObject({
+        commandId,
+        assignmentId,
+        state: "pending",
+        executionId: null,
+        appliedDigest: null,
+        incarnationId: null,
+        physicalRetiredAt: null,
+      });
+
+      return;
+    }
+
+    const wrongSessionId = randomUUID();
+    const wrongEvent = await event(sequence, wrongSessionId, proof);
+
+    expect(wrongEvent.contiguousThrough).toBe(String(sequence++));
+    await projectCanonicalSessionLifecycle({ db, runId });
+    expect(await incarnation(wrongSessionId)).toBeUndefined();
+    const [retainedEvent] = await db.select().from(executionEvents)
+      .where(eq(executionEvents.id, wrongEvent.eventId));
+
+    expect(retainedEvent.runSessionIncarnationId).toBeNull();
     await recover({ ...result, sessionId: wrongSessionId });
     expect((await readCommand()).state).toBe("queued");
     if (first === "rejected event first" || first === "rejected receipt first") {
