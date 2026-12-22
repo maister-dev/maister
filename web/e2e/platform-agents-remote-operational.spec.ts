@@ -10,6 +10,7 @@ import { expect, test } from "@playwright/test";
 
 import { withE2EDb, seedDefaultRunSession } from "./_seed/db";
 import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
+import { insertUser } from "./_seed/users";
 import { chooseSelectOption } from "./_seed/select-field";
 import contract from "./_seed/operational-contract.json" with { type: "json" };
 
@@ -46,6 +47,12 @@ async function loginAs(browser: Browser, user: E2EUserFixture): Promise<Page> {
   const context = await browser.newContext({ storageState: EMPTY_STORAGE });
   const page = await context.newPage();
 
+  await signIn(page, user);
+
+  return page;
+}
+
+async function signIn(page: Page, user: E2EUserFixture): Promise<void> {
   await page.goto("/login");
   await page.locator('input[name="email"]').fill(user.email);
   await page.locator('input[name="password"]').fill(user.password);
@@ -53,8 +60,6 @@ async function loginAs(browser: Browser, user: E2EUserFixture): Promise<Page> {
   await page.waitForURL((url) => !url.pathname.startsWith("/login"), {
     timeout: 60_000,
   });
-
-  return page;
 }
 
 const projectId = randomUUID();
@@ -699,6 +704,8 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
   test.describe.configure({ mode: "serial" });
 
   let companyId = "";
+  let admin: E2EUserFixture;
+  let member: E2EUserFixture;
   const companyGrantHostId = randomUUID();
   const companyPersonalHostId = randomUUID();
   const companyForbiddenHostId = randomUUID();
@@ -707,9 +714,30 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
   const COMPANY_FORBIDDEN_HOST_NAME = "Company Unbound Secret Host Q";
 
   test.beforeAll(async () => {
-    const fixtures = loadFixtures();
-    const adminId = fixtures.users.admin.id;
-    const memberId = fixtures.users.member.id;
+    // Policy changes must never grant capabilities to another journey's principal.
+    [admin, member] = await withE2EDb(
+      async (pool) =>
+        [
+          await insertUser(pool, {
+            name: "Host Grant Administrator",
+            email: `grant-admin-${companyGrantHostId}@example.test`,
+            role: "admin",
+            password: randomUUID(),
+            accountStatus: "active",
+            mustChangePassword: false,
+          }),
+          await insertUser(pool, {
+            name: "Personal Host Owner",
+            email: `host-owner-${companyPersonalHostId}@example.test`,
+            role: "member",
+            password: randomUUID(),
+            accountStatus: "active",
+            mustChangePassword: false,
+          }),
+        ] as const,
+    );
+    const adminId = admin.id;
+    const memberId = member.id;
 
     await withStageDHostFixtureTransaction(async (client) => {
       const existingCo = await client.query<{ id: string }>(
@@ -730,22 +758,14 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
       ]) {
         await client.query(
           `INSERT INTO company_grants (id, company_id, principal_type, principal_id, action, created_by)
-           SELECT $1, $2, 'user', $3, $4, $3
-           WHERE NOT EXISTS (
-             SELECT 1 FROM company_grants
-             WHERE company_id = $2 AND principal_type = 'user' AND principal_id = $3 AND action = $4 AND revoked_at IS NULL
-           )`,
+           VALUES ($1, $2, 'user', $3, $4, $3)`,
           [randomUUID(), companyId, adminId, action],
         );
       }
       // Grant company membership (knowledge:read only, NOT hosts:manage) to member so they can offer their personal host
       await client.query(
         `INSERT INTO company_grants (id, company_id, principal_type, principal_id, action, created_by)
-         SELECT $1, $2, 'user', $3, 'knowledge:read', $4
-         WHERE NOT EXISTS (
-           SELECT 1 FROM company_grants
-           WHERE company_id = $2 AND principal_type = 'user' AND principal_id = $3 AND action = 'knowledge:read' AND revoked_at IS NULL
-         )`,
+         VALUES ($1, $2, 'user', $3, 'knowledge:read', $4)`,
         [randomUUID(), companyId, memberId, adminId],
       );
 
@@ -800,7 +820,8 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
     context,
     baseURL,
   }) => {
-    const fixtures = loadFixtures();
+    await context.clearCookies();
+    await signIn(page, admin);
 
     // 1. Authorized admin grants shared company host (rev 1) and stale CAS returns 409
     const grantRes = await page.request.put(
@@ -921,7 +942,7 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
 
     // 4. Personal host owner offers -> admin grants -> owner withdraws (auto-revoking grant);
     //    and non-admin member without hosts:manage is denied admin routes (403) with zero host leaks
-    const memberPage = await loginAs(browser, fixtures.users.member);
+    const memberPage = await loginAs(browser, member);
     try {
       const offerRes = await memberPage.request.put(
         `/api/execution-hosts/${encodeURIComponent(companyPersonalHostId)}/company-offers/${encodeURIComponent(companyId)}`,
@@ -1093,7 +1114,7 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
         ).toBe(!wasChecked);
 
         // Personal host owner offers & withdraws their personal host to the company via /settings UI
-        const ownerPage = await loginAs(browser, fixtures.users.member);
+        const ownerPage = await loginAs(browser, member);
         try {
           await ownerPage.goto(
             `/settings?host=${encodeURIComponent(companyPersonalHostId)}#personal-execution-hosts`,

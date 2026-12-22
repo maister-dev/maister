@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 focused Chromium replays and C10 local qualification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C7 plan decision order and diff review, then C10 browser qualification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -326,6 +326,7 @@ pnpm validate:spaces-coverage
   - [x] Compare the failed run with two successful 32-answer paths. All three observed a launch yield. The single unsuccessful handoff included a projection failure.
   - [x] Trace IT-CBA-05 ordinals 2 through 32 across claim, current incarnation and accepted prompt on the real 32-answer path.
   - [x] Hold the turn 24 incarnation activation until the real lifecycle projection is retrying, confirm accepted prompts on turns 2–32 and prove the retried event binds to the active turn.
+  - [x] Reproduce ROC-10 granting shared users assignments:read and specialists:read before AV-06. Isolate policy principals. Verify all four remote operational and six specialist journeys in order without suppressing the duplicate-grant refusal.
   - [ ] Compare the combined delayed-create and projection deadline schedule with the original IT-CBA-05 interruption. Complete the stability streak.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -455,6 +456,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Join eleven Playwright lists to 119 specs and 136 project/file pairs. Validate the admin, native and Spaces result shapes. Distinguish declaring helpers from collecting specs.
   - [x] Verify mixed minimal sets in a real browser. The auth setup, rework and four Spaces journeys pass together on the admin, platform and Spaces sets.
   - [x] Register all 135 wrapper-owned pairs with their seed and known shared fixture reads. Preserve the separate Stage D TLS owner and reject unknown pairs before database startup.
+  - [x] Select admin and platform only for scheduler, MCP catalog and model suggestions. Confirm setup and five journeys on real Chromium with the minimal database.
   - [ ] Extract remaining domain-specific sets, account for indirect runtime dependencies and validate the narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
@@ -462,6 +464,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Separate the admin edit, filter and hard-delete accounts from the M13 assignment actor and M22 viewer. Verify the base, mixed Spaces and standard selectors.
   - [x] Verify auth setup and six independent account mutations and lookups in Chromium. Both fully parallel workers executed three cases each with no skips or retries.
   - [x] Move all seven rail cases off the shared serial project. Create only the requested Flow or Scratch state with project-local teardown. Confirm both repeats on two Chromium workers.
+  - [x] Give the clipboard Space a private project and remove owned records after use. Run E2E-CLIP-12 before PW-01 and preserve the assertion of exactly one expanded standalone project.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -472,6 +475,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Exercise the full Knowledge Firefox selection including authored drafts, Inbox badge isolation and real clipboard reads. Match all 40 outcomes to the independent list.
   - [x] Repeat Knowledge Firefox from a fresh database and run K07, AV-04 and Scratch copy in Chromium with two workers. Match both reports including the authentication dependency.
   - [x] Verify an actual revision change during a Next build prevents browser startup, then run the same title inventory on a stable revision with only admin and platform data.
+  - [x] Reproduce the exiting Project popover alongside the scheduler edit dialog. Await detachment by controlled list ID and identify the editor by its accessible name. Verify all three Scheduler journeys.
+  - [x] Require the actual package RSC response after revocation and separate stale operational revision feedback into the inline alert and the notification. Confirm both denial outcomes, 409, rearm and acknowledgement.
   - [ ] Complete broad browser acceptance, failure and parallel execution checks.
 - [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
 
@@ -507,6 +512,7 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Compare retained evidence from different worktree roots with explicit path ownership. Accept 183 exact reference cases, and reject the wrong worktree.
   - [x] Reconcile the full scripts, runtime and stand connector reports across both Node versions, including 18 nested cases.
   - [x] Compare all 742 remainder file paths and 5,999 expanded title occurrences with independent runtime discovery at d4dbd8fed. Keep the failed result separate from coverage approval.
+  - [x] Match all 421 default Chromium project and title paths including multiplicities at 71c97eb42. Keep seven failed and five serially blocked results out of acceptance. Verify all three External witnesses in that report.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -565,6 +571,7 @@ pnpm test:runtime:compatibility
   - [x] Match the corrected cold and warm 10,710/10,710 reports to runtime collection on 24.22.3. Confirm 10,703 retained titles and seven additions.
   - [x] Run the entire remainder at d4dbd8fed on Darwin arm64. Record all 18 failed owners, the setup skip and five unhandled rejections before targeted repair.
   - [x] Recheck all 18 failing remainder owners in focused runs after diagnosis. Preserve the original failed attempt and require a fresh complete run.
+  - [x] Complete one unmodified default Chromium selection at 71c97eb42 on Darwin arm64. Retain traces and all seven first failures before replaying affected owners.
   - [ ] Run the entire local matrix at the final candidate including all shards, remainder and mandatory native profiles.
 - [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
   - [x] Compare the six-run PostgreSQL arms and retain the rejected result without claiming savings.
@@ -958,6 +965,10 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T13. Initially missed bound helpers and then named callbacks. Shadowed calls, recursion, direct registrations, template prefixes and duplicate call sites now pass. Stage controls 68/68 on both Node lines, docs passed. The same 2,281 files, 41 fixture writers and 15 DB owners on Node 24.22.3 and 26.13.1. Of 4,424 Web integration writes, 1,770 are shared, 1,760 have visible callers including 326/328 shared Runs. Manual exceptions: admission-gate.recordingLaunch simulates a gated launch, judge-throttle.makeSpawn owns running vs pending links, the migration-agent-event-claims task SQL targets old columns. Delegate-agent-compat builds depth sessions for CONFIG 422, delegate-refusals creates another project for 409. Five Flow question sites use explicit current and 0406 strategies for orphan recovery. This is lexical attribution, not proof of validity or parameter execution.
 
 - C2 T06 on Darwin arm64. With two real proxies sharing the default Node agent, concurrent close returned ERR_SERVER_NOT_RUNNING and the server still had one connection after both owners closed. A private keep-alive agent, tracked transfers and shared shutdown left zero. Both closes fulfilled and a sibling continued serving. The five real HTTP controls passed on Node 24.22.3 and 26.13.1 including active SSE, independent idle peers, aborted upload and repeated failed disposal. pnpm validate:docs passed.
+
+- C7/C8/C10 at 71c97eb42, Node 24.22.3 Darwin arm64. The 17.9-minute default Chromium run matched all 421 independently listed project/title paths, including setup, in one attempt each. 409 passed, five failed, two timed out and five did not run after the specialist beforeAll failure. External browser validator 3/3. The seven failing owners were admin-scheduler, flow-package-viewer, plan-review-decisions, platform-agents-operational, product-workspace, review-comments and specialist-assignments. Retain this as a failure receipt, excluded from performance comparisons.
+
+- C7 T17/T26–29. Scheduler, MCP and suggestions selected only admin and platform (6/6 with setup). An exiting select dialog used to collide with the scheduler editor. Studio list revalidation used to redirect before the package link request. The operational refusal emitted both alert and toast. Clipboard linked the shared board into a Space, breaking PW-01. All these checks passed together in a replay whose separate Plan Review still failed. ROC-10 had granted the shared admin assignments:read, blocking all six specialist tests. All ten host and specialist journeys now passed in order, with the separate diff comment failure retained. Wrapper 26/26, Web types and 23 requirement groups passed.
 
 ## Commit Plan
 

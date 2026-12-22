@@ -375,12 +375,24 @@ test.describe("operational results, history and attention", () => {
     // A cleanup worker can advance the revision after the page was rendered.
     // The refusal must show localized feedback, and a refreshed retry must
     // still show its own success feedback through the shared provider.
-    await withE2EDb(async (pool) => {
-      await pool.query(
-        "UPDATE runs SET operational_cleanup=jsonb_set(operational_cleanup, '{revision}', '7') WHERE id=$1",
-        [failedId],
-      );
-    });
+    await page.route(
+      `**/api/runs/${failedId}/operational/cleanup/retry`,
+      async (route) => {
+        expect(route.request().postDataJSON()).toMatchObject({
+          expectedRevision: 6,
+        });
+        const changed = await withE2EDb((pool) =>
+          pool.query(
+            "UPDATE runs SET operational_cleanup=jsonb_set(operational_cleanup, '{revision}', '7') WHERE id=$1 AND operational_cleanup->>'revision'='6'",
+            [failedId],
+          ),
+        );
+
+        expect(changed.rowCount).toBe(1);
+        await route.continue();
+      },
+      { times: 1 },
+    );
     const [stale] = await Promise.all([
       page.waitForResponse(
         (response) =>
@@ -395,11 +407,15 @@ test.describe("operational results, history and attention", () => {
     ]);
 
     expect(stale.status()).toBe(409);
+    const failure = "Action failed. Refresh and review the current revision.";
+
     await expect(
-      page.getByText(
-        "Action failed. Refresh and review the current revision.",
-        { exact: true },
-      ),
+      page.getByTestId("operational-result").getByRole("alert"),
+    ).toHaveText(failure);
+    await expect(
+      page
+        .getByRole("region", { name: /notification/i })
+        .getByText(failure, { exact: true }),
     ).toBeVisible();
     await page.reload();
     const [retry] = await Promise.all([

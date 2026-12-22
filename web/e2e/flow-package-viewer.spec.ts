@@ -75,10 +75,27 @@ for (const denied of ["inactive", "password-reset"] as const) {
       await page.waitForURL((url) => !url.pathname.startsWith("/login"));
       await page.route(
         (url) => url.pathname === packagePath,
-        (route) =>
-          route.request().headers()["next-router-prefetch"] === "1"
-            ? route.abort()
-            : route.continue(),
+        async (route) => {
+          const headers = route.request().headers();
+
+          if (headers["next-router-prefetch"] === "1") return route.abort();
+          // Revoke at the request boundary. Earlier revocation lets a background
+          // refresh redirect the list before the real package click is sent.
+          expect(headers.rsc).toBe("1");
+          const updated = await withE2EDb((pool) =>
+            pool.query(
+              "UPDATE users SET account_status = $2, must_change_password = $3 WHERE id = $1",
+              [
+                userId,
+                denied === "inactive" ? "disabled" : "active",
+                denied === "password-reset",
+              ],
+            ),
+          );
+
+          expect(updated.rowCount).toBe(1);
+          await route.continue();
+        },
       );
       await page.goto("/studio/packages");
       const packageLink = page
@@ -86,24 +103,20 @@ for (const denied of ["inactive", "password-reset"] as const) {
         .getByRole("link", { name: "aif-flow-viewer v0.0.1" });
 
       await expect(packageLink).toBeVisible();
-      await withE2EDb((pool) =>
-        pool.query(
-          "UPDATE users SET account_status = $2, must_change_password = $3 WHERE id = $1",
-          [
-            userId,
-            denied === "inactive" ? "disabled" : "active",
-            denied === "password-reset",
-          ],
-        ),
-      );
-      const navigation = page.waitForRequest(
-        (request) =>
-          new URL(request.url()).pathname === packagePath &&
-          request.headers().rsc === "1",
-      );
+      const [navigation] = await Promise.all([
+        page.waitForResponse((response) => {
+          const headers = response.request().headers();
 
-      await packageLink.click();
-      await navigation;
+          return (
+            new URL(response.url()).pathname === packagePath &&
+            headers.rsc === "1" &&
+            headers["next-router-prefetch"] !== "1"
+          );
+        }),
+        packageLink.click(),
+      ]);
+
+      expect(navigation.status()).toBeLessThan(400);
       if (denied === "password-reset") {
         await expect(page).toHaveURL(/\/change-password$/);
       } else {

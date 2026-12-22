@@ -266,7 +266,10 @@ test("ADR-241 creates a cron+tz engine job and manages a project task schedule d
     const renamedSchedule = `${scheduleName} Updated`;
 
     await main.getByRole("button", { name: `Edit · ${scheduleName}` }).click();
-    const editDialog = page.getByRole("dialog");
+    const editDialog = page.getByRole("dialog", {
+      name: "Edit recurring schedule",
+      exact: true,
+    });
 
     await expect(editDialog).toBeVisible();
     await editDialog

@@ -10,6 +10,7 @@ import sharp from "sharp";
 import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { insertProjectRecord } from "./_seed/project-record";
 import { expectSelectedOption } from "./_seed/select-field";
 
 test.use({ actionTimeout: 15_000 });
@@ -329,20 +330,33 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
   page,
 }) => {
   const assertNoErrors = watchRuntimeErrors(page);
-  const { adminEmail, byKey } = loadFixtures();
+  const actor = loadFixtures().users.admin;
+  const projectId = randomUUID();
   const spaceId = randomUUID();
   const discussionId = randomUUID();
   const marker = randomUUID().slice(0, 8);
 
-  try {
-    await withE2EDb(async (pool) => {
-    const {
-      rows: [actor],
-    } = await pool.query<{ id: string }>(
-      "SELECT id FROM users WHERE email = $1",
-      [adminEmail],
-    );
+  await using owned = new AsyncDisposableStack();
 
+  owned.defer(() =>
+    withE2EDb(async (pool) => {
+      await pool.query("DELETE FROM projects WHERE id = $1", [projectId]);
+    }),
+  );
+  owned.defer(() =>
+    withE2EDb(async (pool) => {
+      await pool.query("DELETE FROM spaces WHERE id = $1", [spaceId]);
+    }),
+  );
+  await withE2EDb(async (pool) => {
+    // Linking the shared board would remove it from the standalone Product rail.
+    await insertProjectRecord(pool, {
+      id: projectId,
+      slug: `clip-project-${marker}`,
+      name: `Clipboard Project ${marker}`,
+      taskKey: `CL${marker.toUpperCase()}`,
+      nextTaskNumber: 1,
+    });
     await pool.query(
       "INSERT INTO spaces (id, slug, name, created_by_user_id) VALUES ($1, $2, $3, $4)",
       [spaceId, `clip-space-${marker}`, `Clipboard Space ${marker}`, actor.id],
@@ -353,7 +367,7 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
     );
     await pool.query(
       "INSERT INTO space_projects (id, space_id, project_id, added_in_generation) VALUES ($1, $2, $3, 1)",
-      [randomUUID(), spaceId, byKey.board.projectId],
+      [randomUUID(), spaceId, projectId],
     );
     await pool.query(
       "INSERT INTO space_discussions (id, scope_kind, space_id, title, created_by_user_id) VALUES ($1, 'space', $2, $3, $4)",
@@ -405,7 +419,9 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
     const view = page.getByTestId("discussion-view");
 
     await expect(view).toBeVisible();
-    const composer = view.getByTestId("discussion-composer").locator("textarea");
+    const composer = view
+      .getByTestId("discussion-composer")
+      .locator("textarea");
 
     await composer.click();
     await dispatchPastePng(composer, greenPngBase64, "space-followup.png");
@@ -425,10 +441,7 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
 
     await assertThumbnailLoaded(thumb);
   });
-    assertNoErrors();
-  } finally {
-    // No DB cleanup needed
-  }
+  assertNoErrors();
 });
 
 test("E2E-CLIP-12 Flow Studio AI Assistant pastes PNG on launch and follow-up", async ({

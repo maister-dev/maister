@@ -285,6 +285,12 @@ projects, tests and repeat indices cannot overwrite each other's data.
 The active workspace rail also uses the base installation. Each case owns
 a project and a runner. Only the task-link case provisions a Flow and task.
 Other rail cases create a private Scratch session. Delete by owned ID.
+Focused scheduler, MCP catalog and runner suggestion checks use the same
+admin and platform base. Give changes to company authority private principals.
+The remote host policy check logs in as its own administrator and personal
+host owner. Attaching a project to a Space removes it from the standalone
+rail. Use `insertProjectRecord` for an independent project that does not need
+a Git checkout and retire the Space and project by ID.
 Other standard selections receive the full seed.
 Run each native specialist spec separately with its setup dependency and an
 empty Run ledger. A mixed native selection fails before database startup.
