@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 corrected Web unit, C6 unfiltered prompt and native qualification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 unfiltered prompt owners and C10 post-format Web unit verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -297,6 +297,7 @@ pnpm validate:spaces-coverage
   - [x] Index timer and environment sites. Reproduce the IT-ROC-09 held driver and late handoff and the IT-RPW-04 restart socket failure.
   - [x] Reproduce three filtered event failures, give each case its own database and seed its stream frontier. Pass ten focused and three owner runs on Node 24.22.3.
   - [x] Reproduce the Darwin inspector deadline before the first counter write. Verify physical attempts and release the successful read on the timeout receipt on both Node lines.
+  - [x] Compare the failed run with two successful 32-answer paths. All three observed a launch yield. The single unsuccessful handoff included a projection failure.
   - [ ] Resolve the IT-CBA-05 normal interruption. Capture the exact turn at yield, check session incarnation and projector retry against redrive after a delayed create. One successful rerun cannot establish stability.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -453,6 +454,7 @@ pnpm --filter maister-web test:e2e:librarian
 - [ ] **T31 M** Join C1 records by requirement, precondition, actor, stimulus, observable outcome, boundary, transport, runtime, fault window and unique historical risk. Compare unit/service/route/packaged/browser/qualification and cross-package cases. Start with graph vs agent ownership, External service/route/wire, native vs fixture install, browser defaults vs specialized projects. Classify keep, parameterize, share setup, split, move, obsolete or identical.
   - [x] Classify repeated CI executions by Node, platform, installed transport and project. Preserve distinct replica witnesses.
   - [x] Review the sole repeated full title within one Darwin Web integration file. Retain all three pre-persistence validators.
+  - [x] Review all 15 repeated Web unit title groups across eight files. Keep their 41 input and outcome witnesses.
   - [ ] Complete the per-behavior comparison across unit, integration, browser and qualification cases.
 - [x] **T32 M** For every proposed deletion or move record original path/title/test and requirement IDs, guarantee, surviving or replacement path/title/IDs, owner, equivalence rationale, distinguishing fault and before/after collected result. Keep in the existing traceability matrix or checkpoint diff record for unnumbered tests. For obsolete behavior cite the retired requirement, removal revision and surviving current guard. If evidence is incomplete retain the original.
 - [ ] **T33 C** Parameterize equivalent data, move pure computations only after proving the original boundary has no additional failure mode, and replace incidental implementation assertions with user-visible or durable outcomes. Run old and replacement together against the same induced fault, require both to fail then pass. Preserve negative authorization, migration, concurrency, real transport, idempotency, process-death, recovery and platform witnesses. Keep historical artifacts immutable.
@@ -515,6 +517,7 @@ pnpm test:runtime:compatibility
 - [ ] **T41 M** Run the complete local matrix below from clean pinned sources, with the final partition and all changed specialized profiles. Verify actual collection and stable counts against the mapping, inventory after teardown, RED witnesses and incremental upgrade plus clean bootstrap. Recheck exact host, Node, DB, browser and role identity. Keep a failed attempt visible.
   - [x] Run local lint, types, Web units, Supervisor unit and integration, MCP, runtime, connector, contract validators, selected browsers and WI-08 at recorded checkpoints.
   - [x] Recheck 1,107 Web unit files, 10,709 cases including stream and browser selection controls.
+  - [x] Match the corrected cold and warm 10,710/10,710 reports to runtime collection on 24.22.3. Confirm 10,703 retained titles and seven additions.
   - [ ] Run the entire local matrix at the final candidate including all shards, remainder and mandatory native profiles.
 - [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
   - [x] Compare the six-run PostgreSQL arms and retain the rejected result without claiming savings.
@@ -638,6 +641,21 @@ The implementation advanced with focused reference runs while the complete C1 ba
 | C5–C6 | Run paired stale and uninterrupted admissions and readiness probes, Intel interruptions and installed controls. Complete prompt and Scratch fixture decomposition and compare fault witnesses and setup counts. Requalify the Company and remote owners on supported platforms. |
 | C7–C8 | Complete the per-spec seed dependency map and independent mutable data beyond the selected pilots. Verify all browser projects, including multilingual, native and parallel selections. Keep outstanding semantic duplicates until equivalent executions are proven. |
 | C9–C10 | Repeat the final partition including the verified packaged build. Complete per-job diagnostics and compare measured shard costs. Keep the existing shard rule unless paired data justifies a change. Run the full local matrix, physical and installed profiles and the same-source hosted manifest after authorization. |
+
+### Repeated Web unit titles
+
+The runtime list has 10,710 rows and 10,684 distinct file/title pairs. These 15 repeated pairs account for 41 executions. Preserve the registration count in each case. No deletions, moves or requirement changes.
+
+| Owner | Rows | Distinguishing inputs or outcomes |
+| --- | ---: | --- |
+| Project Agent route | 3 | Null, a multiline literal and an empty string reach schedule aggregation. |
+| Scratch HITL operator | 6 | 409 distinguishes resume from session end, 410 distinguishes pending state from refusal, 503 distinguishes unavailable delivery from outbox pressure. |
+| Package YAML writeback IT-CPC-07 | 3 | Duplicate key, alias and invalid project shape exercise different refusal rules. |
+| Repository fetch button | 4 | Conflict, busy operation, dirty worktree and wrong branch have distinct 409 guidance. |
+| Run terminal cause notice | 4 | EN and RU copy for unsupported notifications and session cleanup. |
+| Auto-promotion completion evidence | 6 | Gate status and base, plus CI source, currency, checks and generation. |
+| Flow verdict calibration | 6 | Two upper outliers, a negative, both infinities and NaN. |
+| Git error classifier | 9 | Separate host-key, HTTPS, missing repository and network message forms, including precedence over authentication failures. |
 
 ### Coverage disposition for changed schedules
 
@@ -799,6 +817,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1/C6 · T01/T24. Initial qualification discovery refused three missing profile inputs. With the event-plane and host-span flags and the local maister-plugins checkout at fbcf3fe22, list --no-staticParse matched 24 titles across 15 files on both revisions. No qualification body executed. Separately the seven Flow controls passed ten consecutive times, once in normal order and seeds 7340–48, each with a single container, migration and build and a clean terminal sweep. A first cold Web unit arm on 0120e9604 failed the same inspector as the reference (10,709/10,710, 534.033 s and 1,981,920 KiB tree peak). Retain it as a failure before f8a1037f2.
 
 - C1/C8/C10 · T01/T31/T41. Node 24.22.3 list --no-staticParse matched all 7,895 original Web integration registrations in 875 Darwin files. The only additions were a competing login listener, lost startup log retention and two-connection clone isolation. The three project-links cases with one title reject overlong astral text, embedded NUL and an unmatched surrogate. Keep all three independent denial witnesses. Collection is distinct from a passing execution. At this checkpoint runtime, docs, requirements, contracts, Stage A/B, External collection, Stage D evidence and Web typecheck passed. Scoped formatting removed all 232 lint warnings on changed Web lines, full Web lint 0 errors and 33,690 warnings on other lines.
+
+- C1/C5/C8/C10 · T01/T17/T31/T41. Node 24.22.3, Darwin arm64, one worker on detached 15c1abd5e. Cold 556.142 s, sampled RSS peak 1,861,824 KiB. Warm 516.230 s, 1,662,464 KiB. Both 10,710/10,710 from 1,107 files, matching the independent runtime list exactly. All 10,703 originals remain with seven new controls (five browser wrapper, one fake stream cancellation and one escaped fault log). No comparative speed claim with the failed reference and overlapping workloads. IT-CBA-05 normal on 3f9856200 passed the focused 32-answer path in 231.205 s. Observed last answer-to-activation intervals up to 22.979 s on the failed trace versus 11.407 and 11.207 s on two passing traces. Yields occurred in all three, the failed projection recovered to activation. Correlation alone does not resolve the missing prompt.
 
 ## Commit Plan
 
